@@ -19,6 +19,11 @@ internal static partial class StepPlanner
         }
 
         var residue = await i.SetResidue(side).ConfigureAwait(false);
+        if (residue is null)
+        {
+            return StepPlan.Wait(code, $"{gate}:{StartGates.InventoryPending}");
+        }
+
         if (residue.IsEmpty)
         {
             return null;
@@ -41,7 +46,11 @@ internal static partial class StepPlanner
             return null;
         }
 
-        var residue = await i.SetResidue(DrainSides.New).ConfigureAwait(false);
-        return residue.IsEmpty ? null : new GateFailure(KeyMoveGateIds.StartReceivingSets, $"{ReceivingNotEmpty}:{residue}");
+        return await i.SetResidue(DrainSides.New).ConfigureAwait(false) switch
+        {
+            null => new GateFailure(KeyMoveGateIds.StartReceivingSets, StartGates.InventoryPending),
+            { IsEmpty: true } => null,
+            var residue => new GateFailure(KeyMoveGateIds.StartReceivingSets, $"{ReceivingNotEmpty}:{residue}"),
+        };
     }
 }

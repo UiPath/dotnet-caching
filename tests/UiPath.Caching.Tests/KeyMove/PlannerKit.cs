@@ -138,7 +138,7 @@ internal static class PlannerKit
         PreflightResult? preflight = null,
         string? conflict = null,
         RetireVerdict? retire = null,
-        Func<string, Task<SetResidue>>? sets = null)
+        Func<string, Task<SetResidue?>>? sets = null)
     {
         facts ??= new FakeGroupFacts();
         data ??= new FakeGroupData();
@@ -158,9 +158,13 @@ internal static class PlannerKit
             TimeSpan.FromSeconds(60),
             facts,
             _ => Task.FromResult(preflight ?? new PreflightResult([], [UnlimitedPrimary])),
-            () => data.InspectStandardAsync(Group, CancellationToken.None),
+            async () =>
+            {
+                var (owned, blocked, stopped) = await data.InspectStandardAsync(Group, CancellationToken.None);
+                return (StandardCount?)new StandardCount(owned, blocked, stopped, false);
+            },
             () => mover.DrainAsync(Group, state, CancellationToken.None),
-            () => mover.ResidueInventoryAsync(Group, CancellationToken.None),
+            () => mover.ResidueInventoryAsync(Group, state, CancellationToken.None),
             () => Task.FromResult(retire ?? RetireVerdict.Done),
             sets);
     }

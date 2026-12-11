@@ -10,6 +10,15 @@ internal sealed class InstanceSetDrain(SetDrainGate source, SetDrainGate destina
     public Task<SetResidue> ResidueAsync(string group, string stateId, string side, CancellationToken cancellationToken) =>
         On(side).ResidueAsync(group, stateId, side, cancellationToken);
 
+    public Task<SetResidue?> LatestResidueAsync(string group, string stateId, string side, CancellationToken cancellationToken, bool hold = false) =>
+        On(side).LatestResidueAsync(group, stateId, side, cancellationToken, hold);
+
+    public ScanSpan? Span(string group, string stateId, string side) => On(side).Span(group, stateId, side);
+
+    public Task Flights(string group) => Task.WhenAll(source.Flights(group), destination.Flights(group));
+
+    public bool Unread(string group) => source.Unread(group) || destination.Unread(group);
+
     public Task<(int Deleted, bool Void)> DiscardAsync(string group, StateRecord state, string side, SetResidue approved) =>
         On(side).DiscardAsync(group, state, side, approved);
 

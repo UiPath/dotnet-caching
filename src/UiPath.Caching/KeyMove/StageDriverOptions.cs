@@ -2,6 +2,9 @@ namespace UiPath.Caching.KeyMove;
 
 internal sealed record StageDriverOptions
 {
+    /// <summary>The bound the step interval stays below, so a result that ends within one step is still fresh on the next.</summary>
+    public static TimeSpan InventoryReuse { get; } = InventoryMoverStatus.ReuseFor < SetDrainGate.ReuseFor ? InventoryMoverStatus.ReuseFor : SetDrainGate.ReuseFor;
+
     /// <summary>The age beyond which an advert is not fresh: the advertisement lifetime.</summary>
     public TimeSpan AdvertFresh { get; init; } = TimeSpan.FromSeconds(6);
 

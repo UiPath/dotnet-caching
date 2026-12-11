@@ -506,8 +506,9 @@ public sealed partial class InstanceMoveGateTests
         {
             Source = input.Source with
             {
-                Inventory = (_, refresh, _) =>
+                Inventory = (_, request, _) =>
                 {
+                    var refresh = request.Refresh;
                     reads.Add(refresh);
                     return Task.FromResult((refresh ? Inventory(foreignSourceKeys: ["FF"]) : Inventory(), !refresh));
                 },
@@ -527,8 +528,9 @@ public sealed partial class InstanceMoveGateTests
         {
             Source = input.Source with
             {
-                Inventory = (_, refresh, _) =>
+                Inventory = (_, request, _) =>
                 {
+                    var refresh = request.Refresh;
                     reads.Add(refresh);
                     return Task.FromResult((Inventory(foreignSourceKeys: Enumerable.Range(1, 100).Select(number => $"{number:X2}").ToArray()), true));
                 },
@@ -634,6 +636,39 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
+    [InlineData(30, true)]
+    [InlineData(29, false)]
+    public async Task A_close_after_the_drain_scans_again_once_the_failing_cached_scan_is_thirty_seconds_old(int ageSeconds, bool scansAgain)
+    {
+        var reads = new List<bool>();
+        var input = Ready();
+        var beforeDrain = Inventory(movable: 3) with { Residue = new Dictionary<string, long> { ["a"] = 3 }, ScannedAt = input.Time.GetUtcNow().AddSeconds(-ageSeconds) };
+        var source = input.Source with
+        {
+            Inventory = (_, request, _) =>
+            {
+                var refresh = request.Refresh;
+                reads.Add(refresh);
+                return Task.FromResult(refresh ? (Inventory(), false) : (beforeDrain, true));
+            },
+        };
+        var state = PlannerKit.State(KeyMoveStates.Copied, residue: new Dictionary<string, long> { ["a"] = 0 });
+
+        var failures = await InstanceMoveGates.CloseInventoryAsync(input with { Source = source, Start = input.Start with { State = state } }, Ct);
+
+        if (scansAgain)
+        {
+            failures.Should().BeEmpty("the close decides on the fresh scan after the drain, not on the cached one from before it");
+            reads.Should().Equal(false, true);
+        }
+        else
+        {
+            failures.Should().ContainSingle(failure => failure.Gate == KeyMoveGateIds.CloseInventory, "a failing scan younger than the reuse window stands");
+            reads.Should().Equal(false);
+        }
+    }
+
+    [Theory]
     [InlineData("destination")]
     [InlineData("copy")]
     [InlineData("close")]
@@ -644,8 +679,9 @@ public sealed partial class InstanceMoveGateTests
         var side = stage == "destination" ? input.Destination : input.Source;
         side = side with
         {
-            Inventory = (_, refresh, _) =>
+            Inventory = (_, request, _) =>
             {
+                var refresh = request.Refresh;
                 reads.Add(refresh);
                 var changed = stage == "copy" ? Inventory() with { Sets = 1 } : Inventory() with { Invalid = 1 };
                 return Task.FromResult((refresh ? changed : Inventory(), !refresh));
@@ -681,8 +717,9 @@ public sealed partial class InstanceMoveGateTests
         var sequence = new List<string>();
         var source = input.Source with
         {
-            Inventory = (_, refresh, _) =>
+            Inventory = (_, request, _) =>
             {
+                var refresh = request.Refresh;
                 sequence.Add(refresh ? "refresh" : "cached");
                 time.Advance(TimeSpan.FromMinutes(2));
                 return Task.FromResult((Inventory(), !refresh));

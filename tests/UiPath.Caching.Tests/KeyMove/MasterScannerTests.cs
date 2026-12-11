@@ -132,6 +132,32 @@ public class MasterScannerTests(RedisContainerFixture fixture)
         (await scanner.RunAsync([standard + "*", standard + "a:*", standard + "*:k1"], Collect, Ct)).Should().HaveCount(4).And.OnlyHaveUniqueItems();
     }
 
+    [Fact]
+    public async Task Every_page_that_continues_a_cursor_waits_for_the_pace_and_no_key_is_lost()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var pace = new CountingScanPace();
+        var scanner = new MasterScanner(() => kit.Kit.Mux.GetServers(), kit.Kit.Topology, 0, string.Empty, kit.Kit.Time, TimeSpan.Zero, pageSize: 100, pace: pace);
+        for (var i = 0; i < 1200; i++)
+        {
+            await kit.SetAsync(MoveSide.Standard, "a", "k" + i);
+        }
+
+        async Task<HashSet<string>> Collect(IAsyncEnumerable<string> keys)
+        {
+            var found = new HashSet<string>(StringComparer.Ordinal);
+            await foreach (var key in keys)
+            {
+                found.Add(key);
+            }
+
+            return found;
+        }
+
+        (await scanner.RunAsync([kit.Space.PrefixOf(MoveSide.Standard) + "*"], Collect, Ct)).Should().HaveCount(1200);
+        pace.Calls.Should().BeGreaterThanOrEqualTo(10, "1,200 keys at 100 a page take a dozen pages, and only the first one of the cursor goes without the pace");
+    }
+
     private static ClusterLayout Moved(ClusterLayout real) => new(
         [new MasterLayout(real.Masters[0].Endpoint, [new SlotRange(0, HashSlot.Count - 2)], 0), new MasterLayout(new DnsEndPoint("other.invalid", 1), [new SlotRange(HashSlot.Count - 1, HashSlot.Count - 1)], 0)]);
 }

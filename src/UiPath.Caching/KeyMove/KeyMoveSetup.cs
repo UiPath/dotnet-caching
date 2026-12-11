@@ -51,6 +51,9 @@ internal sealed record KeyMoveSetup(
     /// <summary>The instance move's journal over both data views.</summary>
     internal ContractJournal? ContractJournal { get; init; }
 
+    /// <summary>Spaces the pages of the node's scans; null scans without a pause.</summary>
+    internal IScanPace? ScanPace { get; init; }
+
     /// <summary>Overrides the retry clock and optionally wraps the topology for the router's inventory scanner in tests.</summary>
     internal (TimeProvider RetryClock, Func<IStateTopology, IStateTopology>? WrapTopology)? InventoryScanOverride { get; init; }
 

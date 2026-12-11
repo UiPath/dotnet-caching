@@ -30,6 +30,26 @@ public class StepPlannerSetsTests
 
     [Theory]
     [MemberData(nameof(Steps))]
+    public async Task A_step_waits_for_a_count_of_the_side_it_leaves_that_has_not_finished(string step)
+    {
+        var (state, _, code, gate, input) = Case(step);
+
+        var plan = await DecideAsync(input(state, Sets([], null)));
+
+        plan.Kind.Should().Be(StepKind.None);
+        plan.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert(code, $"{gate}:{StartGates.InventoryPending}"));
+    }
+
+    [Fact]
+    public async Task A_start_waits_for_a_count_of_the_receiving_side_that_has_not_finished()
+    {
+        var plan = await DecideAsync(Input(ReadyOff(), sets: Sets([], null)));
+
+        plan.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("start_blocked", $"{KeyMoveGateIds.StartReceivingSets}:{StartGates.InventoryPending}"));
+    }
+
+    [Theory]
+    [MemberData(nameof(Steps))]
     public async Task A_step_runs_once_the_side_it_leaves_holds_no_set(string step)
     {
         var (state, _, _, _, input) = Case(step);
@@ -130,7 +150,7 @@ public class StepPlannerSetsTests
         (await DecideAsync(Case("X5").Input(Case("X5").State, null))).Spec!.Code.Should().Be("X5");
     }
 
-    private static (StateRecord State, string Side, string Code, string Gate, Func<StateRecord, Func<string, Task<SetResidue>>?, StepInput> Input) Case(string step)
+    private static (StateRecord State, string Side, string Code, string Gate, Func<StateRecord, Func<string, Task<SetResidue?>>?, StepInput> Input) Case(string step)
     {
         var drained = new FakeMoverStatus { Report = FakeMoverStatus.Drained(0, ("a", 0)), Inventory = new Dictionary<string, long> { ["a"] = 0 } };
         return step switch
@@ -142,7 +162,7 @@ public class StepPlannerSetsTests
         };
     }
 
-    private static Func<string, Task<SetResidue>> Sets(List<string> asked, SetResidue residue) => side =>
+    private static Func<string, Task<SetResidue?>> Sets(List<string> asked, SetResidue? residue) => side =>
     {
         asked.Add(side);
         return Task.FromResult(residue);

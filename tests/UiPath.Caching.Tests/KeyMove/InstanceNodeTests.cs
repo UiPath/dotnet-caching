@@ -476,19 +476,31 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         {
             await stepped.WaitAsync(Ct);
             var input = PlannerKit.Input((await kit.ReadStateAsync())!, fresh: []) with { Group = kit.Group };
-            await node.GateInputs!.ForAsync(input, Ct);
+            await StartScansAsync(await node.GateInputs!.ForAsync(input, Ct));
+            node.GateInputs.StartSpan(kit.Group)!.Value.Changed.Should().BeNull();
 
             // A reconnect moves the view to a new connection and closes the old one.
             source = kit.Views.SourcePrefixed;
             await first.DisposeAsync();
+            var rebuiltAt = kit.Time.GetTimestamp();
             var gate = await node.GateInputs.ForAsync(input, Ct);
 
             await gate.Source.Invoking(side => side.ReadRawPeerState!(kit.Group, Ct)).Should().NotThrowAsync();
+            await StartScansAsync(gate);
+            node.GateInputs.StartSpan(kit.Group)!.Value.Changed.Should().Be(rebuiltAt, "rebuilt sides void the start round of the old ones");
         }
         finally
         {
             await node.StopAsync();
             await first.DisposeAsync();
+        }
+
+        async Task StartScansAsync(InstanceMoveGateInput gate)
+        {
+            foreach (var side in new[] { gate.Source, gate.Destination })
+            {
+                await side.Invoking(started => started.Inventory(null, new(false), Ct)).Should().ThrowAsync<InstanceEvidenceException>().WithMessage(InstanceInventoryCache.Pending);
+            }
         }
     }
 
@@ -639,7 +651,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         {
             (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
 
-            await node.StepDriverAsync(kit.Group, Ct);
+            await node.StepSettledAsync(kit.Group, Ct);
 
             alerts.Where(alert => alert.Code == "instance_gate_refused").Select(alert => alert.Detail).Should().NotBeEmpty()
                 .And.OnlyContain(detail => detail == "instance.prior_move:closed_swept_claims_required", "the node's driver runs its own gates");
@@ -650,6 +662,69 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         finally
         {
             await node.StopAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData("stale", true)]
+    [InlineData("followed", false)]
+    [InlineData("failed_over", true)]
+    public async Task An_instance_leader_holds_a_stale_standard_count_only_while_start_scans_begun_after_it_carry_the_round(string scans, bool countedAgain)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        await kit.SeedAsync();
+        var seeded = (await kit.ReadStateAsync())!;
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.DryRun, new DryRunStamp(kit.Time.GetUtcNow(), 1_000, "ok", seeded.Id).Encode());
+        var state = (await kit.ReadStateAsync())!;
+        IReadOnlyList<NodeAdvert> fleet = [PlannerKit.Advert("n1", fl: 5, ca: "c1", acks: state, scope: "s1", group: kit.Group), PlannerKit.Advert("n2", fl: 5, ca: "c1", acks: state, scope: "s1", group: kit.Group)];
+        var alerts = new List<KeyMoveAlert>();
+        var probed = await SnapshotAsync(kit, Ct);
+        var driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1), NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero };
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, alerts, gates: Gates(kit, Adverts(() => fleet), probed, TimeSpan.FromSeconds(3)), facts: new FakeGroupFacts { Claims = true, Instance = true }, stepped: stepped, driver: driver, clockSkew: Timeout.InfiniteTimeSpan);
+        using var connector = Connector(kit);
+        connector.GetPrimaries().Returns(kit.DstMux.GetServers().Where(server => !server.IsReplica));
+        await StartWithoutLeaseAsync(kit, node, connector, Adverts(() => fleet), stepped);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            await node.StepSettledAsync(kit.Group, Ct);
+            alerts.Should().Contain(alert => alert.Code == "instance_gate_refused", "the refused start keeps the group in Off with its scans read");
+            node.InventoryUnread(kit.Group).Should().BeFalse();
+
+            var gate = await node.GateInputs!.ForAsync(PlannerKit.Input(state, fresh: fleet) with { Group = kit.Group }, Ct);
+            if (scans == "stale")
+            {
+                kit.Time.Advance(InventoryMoverStatus.ReuseFor * 2);
+            }
+            else
+            {
+                // The count ended at 0 s; the start scans run again at 20 s, and the step at 40 s finds the count a window old.
+                kit.Time.Advance(TimeSpan.FromSeconds(20));
+                await ScanAsync(gate.Source, new(Refresh: true, Fence: "again"));
+                await ScanAsync(gate.Destination, new(Refresh: true, Fence: "again"));
+                kit.Time.Advance(TimeSpan.FromSeconds(20));
+                if (scans == "failed_over")
+                {
+                    kit.Generations.Change(RecordSide.Src);
+                    await ScanAsync(gate.Source, new(false));
+                }
+            }
+
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+            await node.StepDriverAsync(kit.Group, Ct);
+
+            node.InventoryUnread(kit.Group).Should().Be(countedAgain, "a stale count is held only while start scans begun within the window of its end run or are fresh, with no generation change since it began");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+
+        async Task ScanAsync(InstanceMoveGateSide side, GateInventoryRead request)
+        {
+            await side.Invoking(started => started.Inventory(null, request, Ct)).Should().ThrowAsync<InstanceEvidenceException>().WithMessage(InstanceInventoryCache.Pending);
+            await node.InventoryFlights(kit.Group);
         }
     }
 
@@ -665,7 +740,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         {
             var seeded = (await kit.ReadStateAsync())!;
             var stamp = DryRunStamp.TryParse((await kit.RawDst.HashGetAsync(kit.StateKey, StateFields.DryRun)).ToString());
-            await node.StepDriverAsync(kit.Group, Ct);
+            await node.StepSettledAsync(kit.Group, Ct);
 
             stamp.Should().NotBeNull("the leader ran the dry run itself, with no router dry run wired");
             stamp!.LeaderStateId.Should().Be(seeded.Id);
@@ -940,7 +1015,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         try
         {
             (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
-            await node.StepDriverAsync(kit.Group, Ct);
+            await node.StepSettledAsync(kit.Group, Ct);
 
             alerts.Should().NotContain(alert => alert.Code == "instance_gate_refused", "a group that is not an instance move reads no instance gate");
             (await kit.RawSrc.HashGetAsync(kit.Placement.Claim(RecordSide.Src).Key, "im:" + kit.Group)).ToString().Should().StartWith("pend|", "X1 takes the group's claim");
@@ -972,7 +1047,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         try
         {
             (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
-            await node.StepDriverAsync(kit.Group, Ct);
+            await node.StepSettledAsync(kit.Group, Ct);
 
             alerts.Where(alert => alert.Code == "instance_gate_refused").Select(alert => alert.Detail).Should().NotBeEmpty()
                 .And.OnlyContain(detail => detail.StartsWith("instance.", StringComparison.Ordinal), "the transition's own gate refused it");
@@ -1096,7 +1171,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         connector.GetPrimaries().Returns(kit.DstMux.GetServers().Where(server => !server.IsReplica));
         await StartWithoutLeaseAsync(kit, node, connector, Adverts(() => fleet), stepped);
         (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
-        await node.StepDriverAsync(kit.Group, Ct);
+        await node.StepSettledAsync(kit.Group, Ct);
         return (node, connector);
     }
 

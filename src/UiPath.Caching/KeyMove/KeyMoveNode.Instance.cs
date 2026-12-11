@@ -110,7 +110,7 @@ internal sealed partial class KeyMoveNode
         var (prefix, topology, caps) = side == RecordSide.Src
             ? (parts.Views.SourcePrefix, parts.SourceTopology, parts.Source)
             : (parts.Views.DestinationPrefix, parts.DestinationTopology, parts.Destination);
-        var scanner = new MasterScanner(() => barrier.Multiplexer.GetServers(), topology, barrier.Database, prefix, _time, ScanRetryDelay);
+        var scanner = new MasterScanner(() => barrier.Multiplexer.GetServers(), topology, barrier.Database, prefix, _time, ScanRetryDelay, pace: _setup.ScanPace);
         return new SetDrainGate(scanner, barrier, caps.MoveScriptsOn(barrier, SideCapabilities.Label(side)), parts.Placement.Names(side), _setup.Caches, _time, sidesOnInstances: true);
     }
 
@@ -147,7 +147,7 @@ internal sealed partial class KeyMoveNode
         var srcNames = parts.Placement.Names(RecordSide.Src);
         IStateReader SrcState() => new StateStore(views.SourcePrefixed, srcNames, parts.Source.MoveScriptsOn(views.SourcePrefixed, SideCapabilities.Label(RecordSide.Src)), sampler, _time);
         var readers = new InstanceGateReaders(srcClaim, dstClaim, SrcState, store, adverts, _setup.Caches, pause.ReadWaitProofAsync) { ReadCanary = CanaryAsync };
-        return new InstanceGateInputs(gates, parts, readers, _setup.Driver, _setup.State, _time);
+        return new InstanceGateInputs(gates, parts, readers, _setup.Driver, _setup.State, _time, _setup.ScanPace);
     }
 
     // The mover starts after the wiring, so the close canary is read at call time; a node without a mover has none, and the close gate refuses.

@@ -57,6 +57,17 @@ public sealed class KeyMoveStartupTests
         resolve.Should().Throw<InvalidOperationException>().WithMessage($"*RouterCaching:KeyMove:{name}*");
     }
 
+    [Fact]
+    public async Task The_key_move_node_scans_at_the_pace_of_the_mover()
+    {
+        await using var provider = Provider(App.InMemoryDefaultWithRedis);
+
+        var router = (Router)provider.GetRequiredService<IRouter>();
+
+        router.KeyMove!.Setup.ScanPace.Should().BeOfType<IntervalScanPace>("the node's own scans of the key space must not run unpaced")
+            .Which.Interval.Should().Be(new MoverOptions().MinScanInterval);
+    }
+
     [Theory]
     [InlineData("1", 1)]
     [InlineData(null, null)]

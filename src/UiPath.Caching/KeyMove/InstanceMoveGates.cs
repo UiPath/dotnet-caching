@@ -161,7 +161,14 @@ internal static partial class InstanceMoveGates
             }
         }
 
-        return Decide(input, options, window, generations, failures, noOrigin ? "X3" : "X3o");
+        var decision = Decide(input, options, window, generations, failures, noOrigin ? "X3" : "X3o");
+        if (decision.Approval is not null)
+        {
+            // The next copy decision needs a destination scan begun after this approval.
+            input.Destination.RenewInventoryFence?.Invoke();
+        }
+
+        return decision;
     }
 
     private static async Task<InstanceGateDecision> CloseAsync(
@@ -176,9 +183,12 @@ internal static partial class InstanceMoveGates
         var generations = await ReadGenerationsAsync(input, failures, cancellationToken).ConfigureAwait(false);
         if (generations is { } current)
         {
-            var reused = await CheckCloseInventoryAsync(input, options, current, window, failures, refresh: false, cancellationToken).ConfigureAwait(false);
-            if (reused && failures.Count == 0)
+            var checkedAt = failures.Count;
+            var (reused, scannedAt) = await CheckCloseInventoryAsync(input, options, current, window, failures, refresh: false, cancellationToken).ConfigureAwait(false);
+            if (reused && (failures.Count == checkedAt || ScannedAtLeastAgo(input, scannedAt, InventoryMoverStatus.ReuseFor)))
             {
+                // A reused scan can predate the drain: a passing one is confirmed at once, a failing one is scanned again once it is ReuseFor old.
+                failures.RemoveRange(checkedAt, failures.Count - checkedAt);
                 window.Reset();
                 await CheckCloseInventoryAsync(input, options, current, window, failures, refresh: true, cancellationToken).ConfigureAwait(false);
             }
@@ -220,8 +230,9 @@ internal static partial class InstanceMoveGates
             return false;
         }
 
-        var (source, reusedSource) = await ReadInventoryAsync(input.Source, input.Settings.ForeignSourceKeyListingMaxBytes, SourceInventory, failures, refresh, cancellationToken).ConfigureAwait(false);
-        var (destination, reusedDestination) = await ReadInventoryAsync(input.Destination, null, DestinationEmpty, failures, refresh, cancellationToken).ConfigureAwait(false);
+        var (holdSource, holdDestination) = PairHolds(input);
+        var (source, reusedSource) = await ReadInventoryAsync(input.Source, input.Settings.ForeignSourceKeyListingMaxBytes, SourceInventory, failures, new(refresh, Held: holdSource), cancellationToken).ConfigureAwait(false);
+        var (destination, reusedDestination) = await ReadInventoryAsync(input.Destination, null, DestinationEmpty, failures, new(refresh, Held: holdDestination), cancellationToken).ConfigureAwait(false);
         // The router writes the group's receiving streams and slot controls before any pend, so they are its own records at the start too.
         CheckInventories(input, source, destination, failures, allowStreams: true);
         if (failures.Count == 0 && source is not null && destination is not null)
@@ -283,7 +294,8 @@ internal static partial class InstanceMoveGates
     private static async Task<bool> CheckCopyInventoryAsync(
         InstanceMoveGateInput input, StageDriverOptions options, GenerationPair generations, GateWindow window, List<GateFailure> failures, bool refresh, CancellationToken cancellationToken)
     {
-        var (source, reused) = await ReadInventoryAsync(input.Source, null, DrainGate, failures, refresh, cancellationToken).ConfigureAwait(false);
+        var (holdSource, holdDestination) = window.AuthorizesTransition ? PairHolds(input) : default;
+        var (source, reused) = await ReadInventoryAsync(input.Source, null, DrainGate, failures, new(refresh, Held: holdSource), cancellationToken).ConfigureAwait(false);
         if (source is null)
         {
             return reused;
@@ -292,7 +304,7 @@ internal static partial class InstanceMoveGates
         CheckInventoryGeneration(source, generations.Src, "src", failures);
         CheckHashSizes(input, source, failures);
         var destination = window.AuthorizesTransition
-            ? await ReadCopyDestinationAsync(input, generations, source, failures, cancellationToken).ConfigureAwait(false)
+            ? await ReadCopyDestinationAsync(input, generations, source, holdDestination, failures, cancellationToken).ConfigureAwait(false)
             : null;
         if (failures.Count == 0)
         {
@@ -302,9 +314,10 @@ internal static partial class InstanceMoveGates
         return reused;
     }
 
-    private static async Task<InstanceInventory?> ReadCopyDestinationAsync(InstanceMoveGateInput input, GenerationPair generations, InstanceInventory source, List<GateFailure> failures, CancellationToken cancellationToken)
+    private static async Task<InstanceInventory?> ReadCopyDestinationAsync(
+        InstanceMoveGateInput input, GenerationPair generations, InstanceInventory source, bool held, List<GateFailure> failures, CancellationToken cancellationToken)
     {
-        var (destination, _) = await ReadInventoryAsync(input.Destination, null, DestinationEmpty, failures, refresh: true, cancellationToken).ConfigureAwait(false);
+        var (destination, _) = await ReadInventoryAsync(input.Destination, null, DestinationEmpty, failures, new(Refresh: true, input.Start.State.Identity, held), cancellationToken).ConfigureAwait(false);
         if (destination is not null)
         {
             CheckInventoryGeneration(destination, generations.Dst, "dst", failures);
@@ -355,7 +368,10 @@ internal static partial class InstanceMoveGates
         window.Include(options, src, dst);
     }
 
-    private static async Task<bool> CheckCloseInventoryAsync(
+    private static bool ScannedAtLeastAgo(InstanceMoveGateInput input, DateTimeOffset? scannedAt, TimeSpan age) =>
+        scannedAt is not { } at || input.Time.GetUtcNow() - at >= age;
+
+    private static async Task<(bool Reused, DateTimeOffset? ScannedAt)> CheckCloseInventoryAsync(
         InstanceMoveGateInput input, StageDriverOptions options, GenerationPair generations, GateWindow window, List<GateFailure> failures, bool refresh, CancellationToken cancellationToken)
     {
         var (inventory, reused) = await ReadCloseInventoryAsync(input, options, window, failures, refresh, cancellationToken).ConfigureAwait(false);
@@ -374,7 +390,7 @@ internal static partial class InstanceMoveGates
             await SameGenerationsAsync(input, generations, failures, cancellationToken).ConfigureAwait(false);
         }
 
-        return reused;
+        return (reused, inventory?.ScannedAt);
     }
 
     private static async Task<(InstanceInventory? Inventory, bool Reused)> ReadCloseInventoryAsync(
@@ -387,7 +403,7 @@ internal static partial class InstanceMoveGates
         var destination = SampleCloseFlagsAsync(input.Destination, group, period, window.AuthorizesTransition, stop.Token);
         try
         {
-            return await ReadInventoryAsync(input.Source, null, KeyMoveGateIds.CloseInventory, failures, refresh, cancellationToken).ConfigureAwait(false);
+            return await ReadInventoryAsync(input.Source, null, KeyMoveGateIds.CloseInventory, failures, new(refresh), cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -635,10 +651,14 @@ internal static partial class InstanceMoveGates
         readings.All(reading => reading.Side == role && reading.At <= now && now - reading.At <= MemoryMaxAge && reading.Memory.UsedBytes is >= 0) &&
         capabilities.Masters.All(master => readings.Any(reading => EndPointMatch.Same(reading.Memory.Endpoint, master.EndPoint)));
 
+    // The two sides' scans count as one: a finished side is held while the other runs, so a refresh restarts only a side the pair does not carry.
+    private static (bool Src, bool Dst) PairHolds(InstanceMoveGateInput input) =>
+        StartRound.Pair(input.Source.InventorySpan?.Invoke(), input.Destination.InventorySpan?.Invoke(), input.Time);
+
     private static async Task<(InstanceInventory? Inventory, bool Reused)> ReadInventoryAsync(
-        InstanceMoveGateSide side, long? listingBudget, string gate, List<GateFailure> failures, bool refresh, CancellationToken cancellationToken)
+        InstanceMoveGateSide side, long? listingBudget, string gate, List<GateFailure> failures, GateInventoryRead request, CancellationToken cancellationToken)
     {
-        return await ReadAsync(gate, () => side.Inventory(listingBudget, refresh, cancellationToken), failures).ConfigureAwait(false);
+        return await ReadAsync(gate, () => side.Inventory(listingBudget, request, cancellationToken), failures).ConfigureAwait(false);
     }
 
     private static Task<bool> ReadAsync(string gate, Func<Task> read, List<GateFailure> failures, string? side = null) =>

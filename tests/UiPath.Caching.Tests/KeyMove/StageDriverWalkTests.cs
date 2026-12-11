@@ -407,6 +407,72 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
         kit.Data.Standard.Should().Be(0);
     }
 
+    [Fact(Timeout = 60000)]
+    public async Task X3_never_waits_for_a_running_standard_count_and_reads_it_on_a_later_step()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.PrepareAsync();
+        await kit.StepUntilAsync("S1");
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        kit.Data.DuringCount = () =>
+        {
+            reached.TrySetResult();
+            return release.Task;
+        };
+
+        try
+        {
+            for (var n = 0; n < 10 && !reached.Task.IsCompleted; n++)
+            {
+                await kit.StepAsync().WaitAsync(TestContext.Current.CancellationToken);
+            }
+
+            await kit.StepAsync().WaitAsync(TestContext.Current.CancellationToken);
+            kit.Alerts.Should().Contain(("stage_pending", "standard_inventory_pending"));
+            (await kit.StateAsync()).State.Should().Be("S1");
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await kit.Driver.InventoryFlights(kit.Group);
+        await kit.StepUntilAsync("S3");
+    }
+
+    [Fact]
+    public async Task X3_counts_again_after_its_purge_and_never_acts_on_the_count_taken_before_it()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.PrepareAsync();
+        await kit.StepUntilAsync("S1");
+        kit.Data.Standard = 4;
+        kit.Data.Calls.Clear();
+
+        await kit.StepUntilAsync("S3");
+
+        kit.Data.Calls.Count(c => c == "purge_n").Should().Be(1, "the count of four was taken before the purge, so the next step counts again and finds none");
+        kit.Data.Calls.Count(c => c == "count").Should().Be(2);
+    }
+
+    [Fact]
+    public async Task X3_leaves_a_standard_key_written_after_its_count_began_as_an_inventory_in_the_step_did()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        await kit.PrepareAsync();
+        await kit.StepUntilAsync("S1");
+        kit.Data.DuringCount = async () => await kit.Kit.Db.PingAsync();
+
+        await kit.StepAsync();
+        await kit.Driver.InventoryFlights(kit.Group);
+        kit.Data.Standard = 1;
+        await kit.StepUntilAsync("S3");
+
+        kit.Data.Calls.Should().NotContain("purge_n", "the count that X3 commits on began before the key was written");
+        kit.Data.Standard.Should().Be(1);
+    }
+
     [Fact]
     public async Task Foreign_standard_keys_hold_the_transition_without_triggering_purge()
     {

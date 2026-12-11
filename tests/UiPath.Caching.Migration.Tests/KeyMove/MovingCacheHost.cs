@@ -281,10 +281,15 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     public async Task<StepOutcome?> StepAsync()
     {
         Clock.Advance(_stateOptions.ReplicaLagMax);
-        (await Node.HoldLeaseAsync(Group)).Should().BeTrue();
-        await ApplyStateAsync();
-        var step = await CompleteInventoryAsync(Driver.StepAsync(Group, Ct), _inventoryRetryClock);
-        await ApplyStateAsync();
+        var step = await StepOnceAsync();
+
+        // The leader reads an inventory that ran off its step on the next pass.
+        for (var pass = 0; pass < 3 && step?.Result is null && Driver.InventoryFlights(Group) is var flights && (!flights.IsCompleted || Driver.InventoryUnread(Group)); pass++)
+        {
+            await CompleteInventoryAsync(Task.WhenAny(flights), _inventoryRetryClock);
+            step = await StepOnceAsync();
+        }
+
         return step;
     }
 
@@ -413,9 +418,13 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             _stateOptions.StaleAfter(Poll),
             _facts,
             approved => new PreflightChecker(Topology, _stateOptions).CheckAsync(approved, Ct),
-            () => Runtime.Data.InspectStandardAsync(Group, Ct),
-            () => mover.DrainAsync(Group, state, Ct),
-            () => mover.ResidueInventoryAsync(Group, Ct),
+            async () =>
+            {
+                var (owned, blocked, stopped) = await Runtime.Data.InspectStandardAsync(Group, Ct);
+                return (StandardCount?)new StandardCount(owned, blocked, stopped, false);
+            },
+            () => mover.DrainSettledAsync(Group, state, Ct),
+            () => mover.ResidueSettledAsync(Group, state, Ct),
             () => throw new InvalidOperationException("This test only interrupts forward transitions."));
         var plan = await CompleteInventoryAsync(StepPlanner.DecideAsync(input, _driverOptions), retryClock);
         Assert.Equal(StepKind.Transit, plan.Kind);
@@ -613,6 +622,16 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             if (await Task.WhenAny(operation, timer) == operation)
             {
                 await waiting.CancelAsync();
+                try
+                {
+                    // A timer read in the same moment is applied, so a background scan waiting on it is not stranded.
+                    retryClock.Advance(await timer);
+                }
+                catch (OperationCanceledException)
+                {
+                    // No timer was read.
+                }
+
                 break;
             }
 
@@ -620,6 +639,15 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         }
 
         return await operation;
+    }
+
+    private async Task<StepOutcome?> StepOnceAsync()
+    {
+        (await Node.HoldLeaseAsync(Group)).Should().BeTrue();
+        await ApplyStateAsync();
+        var step = await CompleteInventoryAsync(Driver.StepAsync(Group, Ct), _inventoryRetryClock);
+        await ApplyStateAsync();
+        return step;
     }
 
     private async Task ApplyStateAsync()

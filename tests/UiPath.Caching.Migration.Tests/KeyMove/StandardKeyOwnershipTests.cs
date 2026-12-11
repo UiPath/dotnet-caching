@@ -51,18 +51,18 @@ public sealed class StandardKeyOwnershipTests(RedisFixture fixture)
         await kit.SetStateAsync("S3", direction: direction);
         await WriteStateAsync(kit, direction);
         var state = (await store.ReadAsync(kit.Group, Ct))!;
-        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
+        (await drain.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
 
         var foreign = direction == MoverPasses.Forward
             ? format.Format("entry", new StandardKeyParts(format.Parts, "3", "west"))
             : kit.L("foreign");
         var next = state with { Id = "next", AllAck = "next" };
         await kit.Db.StringSetAsync(foreign, "value");
-        (await drain.DrainAsync(kit.Group, next, Ct))!.Passed.Should().BeFalse();
+        (await drain.DrainSettledAsync(kit.Group, next, Ct))!.Passed.Should().BeFalse();
 
         await kit.Db.KeyDeleteAsync(foreign);
         clock.Advance(InventoryMoverStatus.ReuseFor);
-        (await drain.DrainAsync(kit.Group, next, Ct))!.Passed.Should().BeTrue();
+        (await drain.DrainSettledAsync(kit.Group, next, Ct))!.Passed.Should().BeTrue();
     }
 
     [Fact]
@@ -119,10 +119,10 @@ public sealed class StandardKeyOwnershipTests(RedisFixture fixture)
         await WriteStateAsync(kit, MoverPasses.Reverse);
         var state = (await store.ReadAsync(kit.Group, Ct))!;
 
-        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
+        (await drain.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
         await kit.Db.KeyDeleteAsync(old);
         clock.Advance(InventoryMoverStatus.ReuseFor);
-        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
+        (await drain.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
     }
 
     [Fact]
@@ -183,12 +183,12 @@ public sealed class StandardKeyOwnershipTests(RedisFixture fixture)
         result.Blocking.Should().Be(2);
         var drain = new InventoryMoverStatus(inventory, clock, (_, _, _) => Task.FromResult(true));
         var state = (await store.ReadAsync(kit.Group, Ct))!;
-        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
+        (await drain.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
 
         await db.KeyDeleteAsync([wrongVersion, wrongRegion]);
         clock.Advance(TimeSpan.FromSeconds(1));
-        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
-        (await drain.DrainAsync(kit.Group, state with { Id = "next" }, Ct))!.Passed.Should().BeTrue();
+        (await drain.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
+        (await drain.DrainSettledAsync(kit.Group, state with { Id = "next", AllAck = "next" }, Ct))!.Passed.Should().BeTrue();
 
         await WriteStateAsync(kit, "fwd");
         var unowned = kit.L("foreign");
@@ -222,18 +222,18 @@ public sealed class StandardKeyOwnershipTests(RedisFixture fixture)
         var both = (await inventory.RunAsync(kit.Group, state, Ct))!;
         both.Residue[kit.Cid].Should().Be(1);
         both.Blocking.Should().Be(1);
-        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
+        (await drain.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
 
         await kit.Db.KeyDeleteAsync(owned);
         clock.Advance(InventoryMoverStatus.ReuseFor);
         var blockedOnly = (await inventory.RunAsync(kit.Group, state, Ct))!;
         blockedOnly.Residue[kit.Cid].Should().Be(0);
         blockedOnly.Blocking.Should().Be(1);
-        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
+        (await drain.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
 
         await kit.Db.KeyDeleteAsync(blocking);
         clock.Advance(InventoryMoverStatus.ReuseFor);
-        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
+        (await drain.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
     }
 
     [Fact]
@@ -312,13 +312,13 @@ public sealed class StandardKeyOwnershipTests(RedisFixture fixture)
         await kit.Db.StringSetAsync(foreign, "foreign");
 
         var state = (await store.ReadAsync(kit.Group, Ct))!;
-        var blocked = (await drain.DrainAsync(kit.Group, state, Ct))!;
+        var blocked = (await drain.DrainSettledAsync(kit.Group, state, Ct))!;
         blocked.Residue[kit.Cid].Should().Be(0);
         blocked.Passed.Should().BeFalse();
 
         await kit.Db.KeyDeleteAsync(foreign);
         clock.Advance(InventoryMoverStatus.ReuseFor);
-        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
+        (await drain.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
     }
 
     [Fact]
@@ -401,10 +401,10 @@ public sealed class StandardKeyOwnershipTests(RedisFixture fixture)
         result.Blocking.Should().Be(1);
         result.Canary.Should().BeNull();
         var drain = new InventoryMoverStatus(inventory, kit.Clock, (_, _, _) => Task.FromResult(true));
-        (await drain.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
+        (await drain.DrainSettledAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse();
 
         await kit.Db.KeyDeleteAsync(foreign);
-        (await drain.DrainAsync(kit.Group, state with { Id = "next" }, Ct))!.Passed.Should().BeTrue();
+        (await drain.DrainSettledAsync(kit.Group, state with { Id = "next", AllAck = "next" }, Ct))!.Passed.Should().BeTrue();
     }
 
     private static (StateStore Store, MasterScanner Scanner) ScanServices(KeyMoveKit kit)

@@ -21,6 +21,14 @@ internal sealed class InstanceInventoryReader(
 
     public TimeProvider TimeProvider { get; } = time;
 
+    /// <summary>The gate's last inventory scan, finished or not, for tests.</summary>
+    internal Task GateInventoryFlight => _cache.Running;
+
+    internal ScanSpan? GateInventorySpan => _cache.Span;
+
+    /// <summary>Makes a fenced gate read accept only a scan begun after now.</summary>
+    public void RenewGateFence() => _cache.Renew();
+
     public InstanceInventoryReader ForDestinationGate(string claimKey, IReadOnlyCollection<string> requiredStreams) =>
         new(scanner, side, raw, registration, TimeProvider, dependencyServers, claimKey, requiredStreams.ToHashSet(StringComparer.Ordinal), hashCap);
 
@@ -28,29 +36,29 @@ internal sealed class InstanceInventoryReader(
         scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken), cancellationToken);
 
     public async Task<(InstanceInventory Inventory, bool Reused)> ReadForGateAsync(
-        IGenerationSource generations, RecordSide role, long? foreignSourceKeyListingMaxBytes, bool refresh, CancellationToken cancellationToken)
+        IGenerationSource generations, RecordSide role, long? foreignSourceKeyListingMaxBytes, GateInventoryRead request, CancellationToken cancellationToken)
     {
         var generation = await ReadGenerationAsync(generations, role, cancellationToken).ConfigureAwait(false);
         var (inventory, reused) = await scanner.RunWithLayoutAsync(
-            (primaries, layout) => _cache.ReadAsync(generation, layout, foreignSourceKeyListingMaxBytes, refresh, () => ReadCurrentAsync(primaries, layout), cancellationToken),
+            (primaries, layout) => _cache.ReadAsync(generation, layout, foreignSourceKeyListingMaxBytes, request, token => ReadCurrentAsync(primaries, layout, token), cancellationToken),
             cancellationToken).ConfigureAwait(false);
 
-        await CheckGenerationAsync().ConfigureAwait(false);
+        await CheckGenerationAsync(cancellationToken).ConfigureAwait(false);
         return (inventory with { Generation = generation }, reused);
 
-        async Task<InstanceInventory> ReadCurrentAsync(IReadOnlyList<IServer> primaries, ClusterLayout layout)
+        async Task<InstanceInventory> ReadCurrentAsync(IReadOnlyList<IServer> primaries, ClusterLayout layout, CancellationToken scanToken)
         {
             long? listingBudget = role == RecordSide.Src ? foreignSourceKeyListingMaxBytes : null;
-            var scanned = await ReadDatabaseAsync(primaries, listingBudget, cancellationToken).ConfigureAwait(false);
+            var scanned = await ReadDatabaseAsync(primaries, listingBudget, scanToken).ConfigureAwait(false);
             // Publish a cache entry only after the actual scan has a closing layout and generation.
-            await scanner.VerifyInstanceLayoutAsync(layout, cancellationToken).ConfigureAwait(false);
-            await CheckGenerationAsync().ConfigureAwait(false);
-            return scanned;
+            await scanner.VerifyInstanceLayoutAsync(layout, scanToken).ConfigureAwait(false);
+            await CheckGenerationAsync(scanToken).ConfigureAwait(false);
+            return scanned with { ScannedAt = TimeProvider.GetUtcNow() };
         }
 
-        async Task CheckGenerationAsync()
+        async Task CheckGenerationAsync(CancellationToken token)
         {
-            if (await ReadGenerationAsync(generations, role, cancellationToken).ConfigureAwait(false) != generation)
+            if (await ReadGenerationAsync(generations, role, token).ConfigureAwait(false) != generation)
             {
                 throw new InstanceEvidenceException("inventory_generation_changed");
             }
@@ -313,6 +321,7 @@ internal sealed class InstanceInventoryReader(
         var cursor = "0";
         do
         {
+            await scanner.PaceAsync(cursor, cancellationToken).ConfigureAwait(false);
             var response = await SideScan.ReadAsync(primary, database, cursor, "*", PageSize, null).WaitAsync(cancellationToken).ConfigureAwait(false);
             (cursor, var keys) = ParsePage(response);
             // The TYPE commands of a page are pipelined, so a page costs one round trip. A key that vanished before its TYPE reads "none" and is skipped.

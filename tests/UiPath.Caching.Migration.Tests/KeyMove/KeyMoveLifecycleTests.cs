@@ -40,6 +40,8 @@ public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
             fixture, wrapInventoryTopology: inner => topology = new SettlingInventoryTopology(inner.ReadLayoutAsync));
 
         await EnterCopyingAsync(host);
+        // The drain inventory starts once the copying acknowledgement gives it a canary to count.
+        await host.StepAsync();
 
         Assert.NotNull(topology);
         topology.Reads.Should().Be(3);
@@ -252,6 +254,7 @@ public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
         await host.SetStageAsync(3);
         await host.ExpectAlertAsync("start_blocked", KeyMoveGateIds.StartStandardEmpty);
         await host.Db.KeyDeleteAsync(unexpectedStandard).WaitAsync(Ct);
+        host.ExpireDrainInventory();
         await host.AdvanceAsync("S1");
         Assert.True(await host.SetAsync("ready", [71], deadline, Ct));
         ledger["ready"] = [71];

@@ -262,20 +262,39 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         var registration = new InstanceKeyRegistration((_, _) => "a");
 
         var source = new InstanceInventoryReader(Scanner(environment, [[]]), SideFor(RecordSide.Src), db, registration, TestTime());
-        var collected = (await source.ReadForGateAsync(generations, RecordSide.Src, DefaultBudget, false, Ct)).Inventory;
+        var collected = (await BackgroundInventory.ReadSettledAsync(() => source.ReadForGateAsync(generations, RecordSide.Src, DefaultBudget, new(false), Ct), () => source.GateInventoryFlight)).Inventory;
         collected.ForeignSourceKeysCollected.Should().BeTrue();
+        collected.ScannedAt.Should().Be(DateTimeOffset.UnixEpoch, "the gate scan is stamped when it finishes");
         collected.ForeignSourceKeyListingSha256.Should().Be(InstanceInventory.HashForeignSourceKeyListing([]));
 
-        var noBudget = (await source.ReadForGateAsync(generations, RecordSide.Src, null, false, Ct)).Inventory;
+        var noBudget = (await BackgroundInventory.ReadSettledAsync(() => source.ReadForGateAsync(generations, RecordSide.Src, null, new(false), Ct), () => source.GateInventoryFlight)).Inventory;
         noBudget.ForeignSourceKeysCollected.Should().BeFalse();
         noBudget.ForeignSourceKeyListingSha256.Should().BeNull();
 
         var destination = new InstanceInventoryReader(Scanner(environment, [[]]), SideFor(RecordSide.Dst), db, registration, TestTime());
-        var other = (await destination.ReadForGateAsync(generations, RecordSide.Dst, DefaultBudget, false, Ct)).Inventory;
+        var other = (await BackgroundInventory.ReadSettledAsync(() => destination.ReadForGateAsync(generations, RecordSide.Dst, DefaultBudget, new(false), Ct), () => destination.GateInventoryFlight)).Inventory;
         other.ForeignSourceKeysCollected.Should().BeFalse();
         other.ForeignSourceKeyListingSha256.Should().BeNull();
 
         InstanceSide SideFor(RecordSide role) => new(views, role, names, new SideCapabilities([], ScanMode.PerShard, false, [], []), [environment.KeyPrefix]);
+    }
+
+    [Fact]
+    public async Task The_instance_inventory_waits_the_pace_before_each_page_that_continues_a_cursor_and_not_before_the_first()
+    {
+        await using var environment = await MoveTestEnvironment.CreateAsync(fixture, true, openControl: false, allowAdmin: true);
+        var db = environment.Db;
+        using var views = MoveViews.Create(db, db, string.Empty);
+        var side = new InstanceSide(views, RecordSide.Src, new MoveKeyNames(string.Empty, environment.KeyPrefix, cluster: false), new SideCapabilities([], ScanMode.PerShard, false, [], []), [environment.KeyPrefix]);
+        var registration = new InstanceKeyRegistration((_, _) => "a");
+        var twoPages = new CountingScanPace();
+        var onePage = new CountingScanPace();
+
+        await new InstanceInventoryReader(Scanner(environment, [[environment.Make("one")], [environment.Make("two")]], pace: twoPages), side, db, registration, TestTime()).ReadAsync(DefaultBudget, Ct);
+        await new InstanceInventoryReader(Scanner(environment, [[environment.Make("only")]], pace: onePage), side, db, registration, TestTime()).ReadAsync(DefaultBudget, Ct);
+
+        twoPages.Calls.Should().Be(1, "only the page that continues the cursor waits");
+        onePage.Calls.Should().Be(0, "the first page of a cursor does not wait");
     }
 
     [Fact]
@@ -612,13 +631,20 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         var generations = Substitute.For<IGenerationSource>();
         var first = new ServerGeneration("before", "replication");
         var second = new ServerGeneration("after", "replication");
-        generations.ReadAsync(RecordSide.Src, Arg.Any<CancellationToken>()).Returns(first, second, second, second);
+        // The scan's closing generation read waits until the gate has read, so the gate finds the scan running.
+        var closing = new TaskCompletionSource<ServerGeneration?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        generations.ReadAsync(RecordSide.Src, Arg.Any<CancellationToken>()).Returns(Task.FromResult<ServerGeneration?>(first), closing.Task, Task.FromResult<ServerGeneration?>(second), Task.FromResult<ServerGeneration?>(second));
 
-        var read = () => reader.ReadForGateAsync(generations, RecordSide.Src, DefaultBudget, false, Ct);
-        await read.Should().ThrowAsync<InstanceEvidenceException>().WithMessage("inventory_generation_changed");
+        var read = () => reader.ReadForGateAsync(generations, RecordSide.Src, DefaultBudget, new(false), Ct);
+        await read.Should().ThrowAsync<InstanceEvidenceException>().WithMessage(InstanceInventoryCache.Pending);
+        closing.SetResult(second);
+        var flight = () => reader.GateInventoryFlight;
+        await flight.Should().ThrowAsync<InstanceEvidenceException>().WithMessage("inventory_generation_changed");
 
-        (await read()).Reused.Should().BeFalse();
-        (await read()).Reused.Should().BeTrue();
+        (await BackgroundInventory.ReadSettledAsync(read, flight)).Reused.Should().BeFalse();
+        var settled = reader.GateInventoryFlight;
+        (await read()).Reused.Should().BeFalse("the scan is still fresh");
+        reader.GateInventoryFlight.Should().BeSameAs(settled, "a fresh scan is read again, not scanned again");
     }
 
     [Fact]
@@ -700,10 +726,26 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         var scanner = new MasterScanner(kit.Mux.GetServers, topology, kit.Db.Database, prefix, kit.Time, TimeSpan.Zero, attempts: 1);
         var reader = new InstanceInventoryReader(scanner, side, kit.Db, new InstanceKeyRegistration((_, _) => null), kit.Time);
         var generations = Substitute.For<IGenerationSource>();
-        generations.ReadAsync(RecordSide.Src, Arg.Any<CancellationToken>()).Returns(_ => current);
+        // The scan's closing generation read waits until the gate has read, so the gate finds the scan running.
+        var closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        generations.ReadAsync(RecordSide.Src, Arg.Any<CancellationToken>()).Returns(_ => ReadGenerationAsync());
 
-        var read = () => reader.ReadForGateAsync(generations, RecordSide.Src, DefaultBudget, false, Ct);
-        await read.Should().ThrowAsync<InstanceEvidenceException>().WithMessage("inventory_generation_changed");
+        var read = () => reader.ReadForGateAsync(generations, RecordSide.Src, DefaultBudget, new(false), Ct);
+        await read.Should().ThrowAsync<InstanceEvidenceException>().WithMessage(InstanceInventoryCache.Pending);
+        closing.SetResult();
+        var flight = () => reader.GateInventoryFlight;
+        await flight.Should().ThrowAsync<InstanceEvidenceException>().WithMessage("inventory_generation_changed");
+
+        async Task<ServerGeneration?> ReadGenerationAsync()
+        {
+            if (Interlocked.Increment(ref reads) == 2)
+            {
+                await closing.Task;
+            }
+
+            return current;
+        }
     }
 
     [Fact]
@@ -735,7 +777,7 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         }
     }
 
-    private static MasterScanner Scanner(MoveTestEnvironment environment, IReadOnlyList<RedisKey[]>? pages = null, IReadOnlyDictionary<RedisKey, string>? types = null, int[]? populatedDatabases = null, RedisResult? primaryRole = null, ConcurrentQueue<string>? commands = null, ConcurrentQueue<CommandFlags>? typeFlags = null, Exception? typeFailure = null)
+    private static MasterScanner Scanner(MoveTestEnvironment environment, IReadOnlyList<RedisKey[]>? pages = null, IReadOnlyDictionary<RedisKey, string>? types = null, int[]? populatedDatabases = null, RedisResult? primaryRole = null, ConcurrentQueue<string>? commands = null, ConcurrentQueue<CommandFlags>? typeFlags = null, Exception? typeFailure = null, IScanPace? pace = null)
     {
         var servers = environment.Mux.GetServers();
         if (pages is not null)
@@ -767,7 +809,8 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
             string.Empty,
             TestTime(),
             TimeSpan.Zero,
-            attempts: 1);
+            attempts: 1,
+            pace: pace);
     }
 
     private static object InventoryReply(

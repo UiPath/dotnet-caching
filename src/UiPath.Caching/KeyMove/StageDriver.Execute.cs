@@ -10,6 +10,7 @@ internal sealed partial class StageDriver
 
     private const string StartBlockedAlert = "start_blocked";
     private const string StagePending = "stage_pending";
+    private const string StandardKeysRemain = "standard_keys_remain";
     private const string DestinationSweepAgain = "destination_sweep:not_cleared";
     private const string DrainDiscarded = "drain_discarded";
     private const string DrainDiscardVoid = "drain_discard_void";
@@ -475,35 +476,45 @@ internal sealed partial class StageDriver
             return true;
         }
 
-        // The standard side should be empty here. Purge owned residue and check again before advancing; a walk that stops on a hold leaves the step to the next pass.
-        var (owned, blocked, stopped) = await services.Data.InspectStandardAsync(group, cancellationToken).ConfigureAwait(false);
-        if (owned > 0 && !stopped)
+        // The standard side should be empty here. The count comes from the last inventory begun under this state and after the last purge; owned residue is purged here and counted again off the step.
+        var counted = await _standard.ReadAsync(group, state.Id, cancellationToken).ConfigureAwait(false);
+        if (counted is null)
         {
-            if (await GuardAsync(group, state.Id) is not { } guard)
-            {
-                return false;
-            }
-
-            if (!await services.Data.PurgeStandardAsync(group, guard with { StopWhenHeld = true }, cancellationToken).ConfigureAwait(false))
-            {
-                return false;
-            }
-
-            (owned, blocked, stopped) = await services.Data.InspectStandardAsync(group, cancellationToken).ConfigureAwait(false);
+            await RecordGateAsync(group, state, StagePending, StartGates.StandardInventoryPending).ConfigureAwait(false);
+            return false;
         }
 
-        if (stopped)
+        if (counted.Stopped)
         {
             return false;
         }
 
-        if (owned > 0 || blocked)
+        if (counted.Owned > 0)
         {
-            await RecordGateAsync(group, state, "stage_pending", "standard_keys_remain").ConfigureAwait(false);
+            await PurgeResidueAsync(group, state, counted.AfterPurge, cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+
+        if (counted.Blocked)
+        {
+            await RecordGateAsync(group, state, StagePending, StandardKeysRemain).ConfigureAwait(false);
             return false;
         }
 
         return true;
+    }
+
+    // A walk that stops on a hold leaves the step to the next pass; a count begun after an earlier purge that still finds keys says they remain.
+    private async Task PurgeResidueAsync(string group, StateRecord state, bool afterPurge, CancellationToken cancellationToken)
+    {
+        if (await GuardAsync(group, state.Id).ConfigureAwait(false) is not { } guard
+            || !await services.Data.PurgeStandardAsync(group, guard with { StopWhenHeld = true }, cancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        _standard.Purged(group, state.Id);
+        await RecordGateAsync(group, state, StagePending, afterPurge ? StandardKeysRemain : StartGates.StandardInventoryPending).ConfigureAwait(false);
     }
 
     private async Task<bool> SweepStandardAsync(string group, StateRecord state, CancellationToken cancellationToken)

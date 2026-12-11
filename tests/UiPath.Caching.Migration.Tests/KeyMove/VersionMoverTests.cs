@@ -77,7 +77,7 @@ public sealed class VersionMoverTests(RedisFixture fixture)
         var state = (await run.Store.ReadStoredAsync(run.Kit.Group, Ct))!;
         var status = new InventoryMoverStatus(run.Inventory, run.Clock, (_, _, _) => Task.FromResult(true));
 
-        var drain = await status.DrainAsync(run.Kit.Group, state, Ct);
+        var drain = await status.DrainSettledAsync(run.Kit.Group, state, Ct);
 
         Assert.NotNull(drain);
         drain.Passed.Should().BeFalse();
@@ -89,10 +89,10 @@ public sealed class VersionMoverTests(RedisFixture fixture)
         await using var run = await VersionRun.CreateAsync(fixture);
         var state = (await run.Store.ReadStoredAsync(run.Kit.Group, Ct))!;
         var status = new InventoryMoverStatus(run.Inventory, run.Clock, (_, _, _) => Task.FromResult(true));
-        (await status.DrainAsync(run.Kit.Group, state, Ct))!.Passed.Should().BeTrue();
+        (await status.DrainSettledAsync(run.Kit.Group, state, Ct))!.Passed.Should().BeTrue();
         run.Adverts.Add(new NodeAdvert("member", TimeSpan.Zero, [NodeAdvert.VersionToken(run.Kit.Cid, "v3")]));
 
-        var drain = await status.DrainAsync(run.Kit.Group, state, Ct);
+        var drain = await status.DrainSettledAsync(run.Kit.Group, state, Ct);
 
         Assert.NotNull(drain);
         drain.Passed.Should().BeFalse();

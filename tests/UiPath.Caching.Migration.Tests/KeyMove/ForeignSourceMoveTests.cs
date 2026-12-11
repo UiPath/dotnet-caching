@@ -199,7 +199,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         result.Droppable.Should().Be(1);
         result.Movable.Should().Be(0);
         var drain = new InventoryMoverStatus(inventory, kit.Clock, (_, _, _) => Task.FromResult(true));
-        (await drain.DrainAsync(kit.Group, (await store.ReadAsync(kit.Group, Ct))!, Ct))!.Passed.Should().BeTrue();
+        (await drain.DrainSettledAsync(kit.Group, (await store.ReadAsync(kit.Group, Ct))!, Ct))!.Passed.Should().BeTrue();
     }
 
     [Theory]

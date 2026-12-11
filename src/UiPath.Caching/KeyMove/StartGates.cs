@@ -5,6 +5,10 @@ internal static class StartGates
 {
     public const string InventoryStopped = "inventory_stopped";
 
+    public const string InventoryPending = "inventory_pending";
+
+    public const string StandardInventoryPending = "standard_inventory_pending";
+
     public static readonly string[] ReverseGates = [KeyMoveGateIds.StartKeyMoveSupport, KeyMoveGateIds.StartCutovers, KeyMoveGateIds.StartNodeList, KeyMoveGateIds.StartSnapshotFreshness];
 
     /// <param name="sidesOnInstances">The two sides are two instances, where a set cache keys the same on both, so the new-side check does not apply.</param>
@@ -92,8 +96,12 @@ internal static class StartGates
     /// <summary>A start requires an empty standard keyspace for the managed caches.</summary>
     public static async Task<GateFailure?> StandardEmptyAsync(StepInput i)
     {
-        var (owned, blocked, stopped) = await i.StandardInventory().ConfigureAwait(false);
-        return stopped ? new GateFailure(KeyMoveGateIds.StartStandardEmpty, InventoryStopped) : StandardEmpty((owned, blocked), KeyMoveGateIds.StartStandardEmpty);
+        return await i.StandardInventory().ConfigureAwait(false) switch
+        {
+            null => new GateFailure(KeyMoveGateIds.StartStandardEmpty, InventoryPending),
+            { Stopped: true } => new GateFailure(KeyMoveGateIds.StartStandardEmpty, InventoryStopped),
+            var counted => StandardEmpty((counted.Owned, counted.Blocked), KeyMoveGateIds.StartStandardEmpty),
+        };
     }
 
     public static async Task<GateFailure?> ReplicasAsync(StepInput i)

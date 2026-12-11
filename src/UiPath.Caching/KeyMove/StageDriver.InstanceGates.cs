@@ -8,6 +8,10 @@ internal sealed partial class StageDriver
     /// <summary>Whether a gate decision lets the step go on: a bound transition also needs the approval.</summary>
     internal static bool Accepts(InstanceGateDecision decision, bool bound) => decision.Failures.Count == 0 && (!bound || decision.Approval is not null);
 
+    // A gate that only waits for its inventory scans is pending, not refused.
+    internal static string GateAlert(InstanceGateDecision decision) =>
+        decision.Failures.Count > 0 && decision.Failures.All(failure => failure.Reason == InstanceInventoryCache.Pending) ? StagePending : InstanceGateRefusedAlert;
+
     // An instance group checks its start before the claim, so no claim is taken while the start is refused, and no node whose claim scripts refuse the instance fields sees one.
     private async Task<bool> InstanceStartAllowedAsync(string group, StateRecord state, StepInput input, InstanceMoveGateInput? gate, CancellationToken cancellationToken)
     {
@@ -66,7 +70,7 @@ internal sealed partial class StageDriver
         }
 
         var detail = decision.Failures.Count == 0 ? InstanceGatesUnavailable : string.Join(',', decision.Failures);
-        await RecordGateAsync(group, state, InstanceGateRefusedAlert, detail).ConfigureAwait(false);
+        await RecordGateAsync(group, state, GateAlert(decision), detail).ConfigureAwait(false);
         return false;
     }
 }

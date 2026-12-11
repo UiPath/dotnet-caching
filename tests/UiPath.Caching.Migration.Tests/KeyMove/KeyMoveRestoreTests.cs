@@ -102,6 +102,7 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
         (await host.InPlaceKeysAsync()).Should().Equal(host.InPlace("late-in-place-value"));
         await host.AssertValueAsync("kept", [1]);
         await host.WriteAsync("late-in-place-value", [10]);
+        host.ExpireDrainInventory();
         await host.AdvanceAsync("S5");
         await host.AssertValueAsync("late-in-place-value", [10]);
         (await host.InPlaceKeysAsync()).Should().BeEmpty();

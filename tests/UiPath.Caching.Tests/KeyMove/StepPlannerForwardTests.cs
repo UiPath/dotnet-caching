@@ -205,6 +205,18 @@ public class StepPlannerForwardTests
     }
 
     [Fact]
+    public async Task Close_waits_for_a_residue_inventory_that_has_not_finished()
+    {
+        var soaked = Copied.With((StateFields.CopiedAt, "0")) with { Residue = new Dictionary<string, long> { ["a"] = 0 } };
+        var pending = new FakeMoverStatus { Report = FakeMoverStatus.Drained(), Inventory = null };
+
+        var plan = await DecideAsync(Input(soaked, flag: Verdict(min: 5, confirmed: TimeSpan.FromMinutes(2)), mover: pending));
+
+        plan.Kind.Should().Be(StepKind.None);
+        plan.AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be($"{KeyMoveGateIds.CloseInventory}:{StartGates.InventoryPending}");
+    }
+
+    [Fact]
     public async Task Close_names_each_failing_gate()
     {
         var soaked = Copied.With((StateFields.CopiedAt, "0")) with { Residue = new Dictionary<string, long> { ["a"] = 2 } };

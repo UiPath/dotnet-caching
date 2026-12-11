@@ -26,7 +26,7 @@ public class KeyInventoryUnmappedTests(RedisContainerFixture fixture)
         var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true));
 
         var inventory = (await kit.Inventory.RunAsync(kit.Group, Ct))!;
-        var report = (await status.DrainAsync(kit.Group, await kit.StateAsync(), Ct))!;
+        var report = (await status.DrainSettledAsync(kit.Group, await kit.StateAsync(), Ct))!;
 
         inventory.Should().Match<InventoryResult>(r => r.ExpectedUnmapped == 1 && r.Movable == 0 && r.Ambiguous == 0);
         report.Should().Match<DrainReport>(r => r.Passed && r.ExpectedUnmapped == 1);

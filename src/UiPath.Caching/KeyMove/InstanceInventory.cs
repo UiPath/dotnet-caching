@@ -41,6 +41,9 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
     /// <summary>False when no listing was read, so an empty <see cref="ForeignSourceKeys"/> says nothing.</summary>
     public bool ForeignSourceKeysCollected { get; init; }
 
+    /// <summary>When the gate's scan finished; null when it is not known.</summary>
+    public DateTimeOffset? ScannedAt { get; init; }
+
     public string? ForeignSourceKeyListingSha256 => ForeignSourceKeysCollected ? HashForeignSourceKeyListing(ForeignSourceKeys) : null;
 
     public static string HashForeignSourceKeyListing(IEnumerable<string> physicalHexKeys)

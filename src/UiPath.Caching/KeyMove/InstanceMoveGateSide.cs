@@ -5,7 +5,7 @@ namespace UiPath.Caching.KeyMove;
 internal sealed record InstanceMoveGateSide(
     Func<CancellationToken, Task<ClaimRecord>> ReadClaim,
     Func<string, CancellationToken, Task<StateRecord?>> ReadState,
-    Func<long?, bool, CancellationToken, Task<(InstanceInventory Inventory, bool Reused)>> Inventory,
+    Func<long?, GateInventoryRead, CancellationToken, Task<(InstanceInventory Inventory, bool Reused)>> Inventory,
     Func<CancellationToken, Task<InstanceMovePreflight>> ReadPreflight,
     SideCapabilities? Capabilities,
     bool PrimaryOnly,
@@ -23,6 +23,14 @@ internal sealed record InstanceMoveGateSide(
 
     // Supplied by the leader from the acknowledged writes on this side.
     public Func<CancellationToken, Task<InstanceWaitProof?>>? ReadWaitProof { get; init; }
+
+    /// <summary>Makes the side's fenced inventory read wait for a scan begun after now.</summary>
+    public Action? RenewInventoryFence { get; init; }
+
+    /// <summary>The side's inventory scan in flight, finished or not, for tests.</summary>
+    internal Func<Task>? InventoryFlight { get; init; }
+
+    internal Func<ScanSpan?>? InventorySpan { get; init; }
 
     public static InstanceMoveGateSide FromReaders(
         RecordSide side,
@@ -56,7 +64,7 @@ internal sealed record InstanceMoveGateSide(
         return new InstanceMoveGateSide(
             cancellationToken => claim.ReadAsync().WaitAsync(cancellationToken),
             state.ReadAsync,
-            (budget, refresh, cancellationToken) => gateInventory.ReadForGateAsync(generations, side, budget, refresh, cancellationToken),
+            (budget, request, cancellationToken) => gateInventory.ReadForGateAsync(generations, side, budget, request, cancellationToken),
             cancellationToken => preflight.CheckInstanceAsync(side, inventory.TimeProvider, cancellationToken, preflightAdmin),
             capabilities,
             primaryOnly,
@@ -68,6 +76,9 @@ internal sealed record InstanceMoveGateSide(
             ObserveCloseFlags = ObserveCloseFlagsAsync,
             ReadRawPeerState = side == RecordSide.Src ? inventory.ReadRawStateAsync : null,
             ReadWaitProof = readWaitProof,
+            RenewInventoryFence = gateInventory.RenewGateFence,
+            InventoryFlight = () => gateInventory.GateInventoryFlight,
+            InventorySpan = () => gateInventory.GateInventorySpan,
         };
 
         async Task<InstanceSideView> ReadViewAsync(string group, CancellationToken cancellationToken)

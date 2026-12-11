@@ -496,7 +496,7 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
         var status = new InventoryMoverStatus(new KeyInventory(scanner, space, store, kit.Db, string.Empty, clock, values: values), clock, moverEvidence: Passes(kit, space).EvidenceAsync);
         try
         {
-            return (await status.DrainAsync(kit.Kit.Group, (await store.ReadAsync(kit.Kit.Group, Ct))!, Ct))!;
+            return (await status.DrainSettledAsync(kit.Kit.Group, (await store.ReadAsync(kit.Kit.Group, Ct))!, Ct))!;
         }
         finally
         {

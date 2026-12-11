@@ -264,6 +264,15 @@ internal sealed partial class KeyMoveNode
     internal Task<StepOutcome?> StepDriverAsync(string group, CancellationToken cancellationToken) =>
         _driver?.StepAsync(group, cancellationToken) ?? Task.FromResult<StepOutcome?>(null);
 
+    /// <summary>The driver's inventories in flight for the group, finished or not, for tests.</summary>
+    internal Task InventoryFlights(string group) => _driver?.InventoryFlights(group) ?? Task.CompletedTask;
+
+    /// <summary>Whether an in-place inventory of the group runs or finished unread, for tests.</summary>
+    internal bool InventoryUnread(string group) => _driver?.InventoryUnread(group) == true;
+
+    /// <summary>Whether the last step of the group waited on an inventory, for tests.</summary>
+    internal bool InventoryWaited(string group) => _driver?.InventoryWaited(group) == true;
+
     /// <summary>One tick of the node's own acknowledgement, with the checks it runs before acknowledging.</summary>
     internal bool StepAcknowledgement(string group) => new AckCoordinator(_monitor, _gate, _setup.Driver, _time, BeforeAck).Tick(group);
 
@@ -421,9 +430,9 @@ internal sealed partial class KeyMoveNode
         // The claim connection permits INFO and CLIENT ID for generation checks even when the application connection does not.
         var sweepUnits = claimConnection is null ? units : new MultiplexerScanUnits(() => claimConnection);
         var sweepTopology = claimConnection is null ? topology : TopologyFor(claimConnection);
-        var scanner = new MasterScanner(connector.GetPrimaries, topology, database.Database, prefix, _time, ScanRetryDelay);
+        var scanner = new MasterScanner(connector.GetPrimaries, topology, database.Database, prefix, _time, ScanRetryDelay, pace: _setup.ScanPace);
         var inventoryScanner = _setup.InventoryScanOverride is { } scanOverride
-            ? new MasterScanner(connector.GetPrimaries, scanOverride.WrapTopology?.Invoke(topology) ?? topology, database.Database, prefix, scanOverride.RetryClock, ScanRetryDelay)
+            ? new MasterScanner(connector.GetPrimaries, scanOverride.WrapTopology?.Invoke(topology) ?? topology, database.Database, prefix, scanOverride.RetryClock, ScanRetryDelay, pace: _setup.ScanPace)
             : scanner;
         return new Wiring(
             database.Multiplexer,

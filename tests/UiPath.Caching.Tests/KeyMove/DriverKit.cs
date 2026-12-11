@@ -44,6 +44,12 @@ internal sealed class DriverKit : IAsyncDisposable
 
     public StageDriver Driver { get; }
 
+    /// <summary>Lets the inventories a step started finish before the clock moves on, as a step interval would.</summary>
+    public bool SettleInventories { get; set; }
+
+    // Runs before and after each clock advance, so a row with counts on the test clock moves it only while they are parked.
+    public Func<Task>? Settle { get; set; }
+
     public StageCommands Commands { get; }
 
     public bool HoldsLease { get; set; } = true;
@@ -98,7 +104,22 @@ internal sealed class DriverKit : IAsyncDisposable
     public async Task<StepOutcome?> StepAsync(TimeSpan? advance = null)
     {
         var outcome = await Driver.StepAsync(Group, CancellationToken.None);
+        if (SettleInventories)
+        {
+            await Task.WhenAny(Driver.InventoryFlights(Group));
+        }
+
+        if (Settle is { } before)
+        {
+            await before();
+        }
+
         Kit.Time.Advance(advance ?? TimeSpan.FromSeconds(1));
+        if (Settle is { } after)
+        {
+            await after();
+        }
+
         return outcome;
     }
 

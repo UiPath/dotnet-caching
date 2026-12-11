@@ -42,6 +42,50 @@ public class SetDrainGateTests(RedisContainerFixture fixture)
         (await gate.ResidueAsync("another", "id1", DrainSides.Old, Ct)).IsEmpty.Should().BeTrue("the group has no set cache");
     }
 
+    [Fact(Timeout = 60000)]
+    public async Task A_step_never_waits_on_the_pages_of_a_count_and_a_count_is_fresh_from_its_end()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var kit = await StateKit.StandaloneAsync(fixture, true);
+        var pace = new HeldScanPace();
+        var (gate, old, _) = GateFor(kit, fixture.ServerVersion, pace: pace);
+        foreach (var name in new[] { "a", "b", "c" })
+        {
+            await kit.Db.SetAddAsync(old + name, "1");
+        }
+
+        var read = gate.LatestResidueAsync(kit.Group, "id1", DrainSides.Old, ct);
+        await pace.Asked.Task.WaitAsync(ct);
+
+        read.IsCompleted.Should().BeTrue("a rollback or close decision does not wait on the pages of the count");
+        (await read).Should().BeNull("no count has finished");
+        (await gate.LatestResidueAsync(kit.Group, "id1", DrainSides.Old, ct)).Should().BeNull("the count still runs");
+
+        kit.Time.Advance(SetDrainGate.ReuseFor);
+        pace.Release();
+        await gate.Flights(kit.Group).WaitAsync(ct);
+
+        (await gate.LatestResidueAsync(kit.Group, "id1", DrainSides.Old, ct))!.Members.Should().Be(3, "a count is fresh from its end, not its start");
+    }
+
+    [Fact]
+    public async Task A_held_receiving_count_outlives_its_window_and_starts_none_but_only_for_its_own_state()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true);
+        var (gate, _, _) = GateFor(kit, fixture.ServerVersion);
+        _ = await gate.LatestResidueAsync(kit.Group, "id1", DrainSides.New, Ct);
+        await gate.Flights(kit.Group);
+        (await gate.LatestResidueAsync(kit.Group, "id1", DrainSides.New, Ct))!.IsEmpty.Should().BeTrue();
+        gate.Span(kit.Group, "id1", DrainSides.New)!.Value.Ended.Should().NotBeNull();
+        kit.Time.Advance(SetDrainGate.ReuseFor * 2);
+
+        (await gate.LatestResidueAsync(kit.Group, "id1", DrainSides.New, Ct, hold: true))!.IsEmpty.Should().BeTrue("the round carries the count on");
+        gate.Unread(kit.Group).Should().BeFalse("a held count starts none");
+        gate.Span(kit.Group, "id2", DrainSides.New).Should().BeNull();
+        (await gate.LatestResidueAsync(kit.Group, "id2", DrainSides.New, Ct, hold: true)).Should().BeNull("a count is held only for the state it began under");
+        await gate.Flights(kit.Group);
+    }
+
     [Fact]
     public async Task A_scan_is_reused_for_a_while_and_only_under_the_same_identity()
     {
@@ -161,13 +205,13 @@ public class SetDrainGateTests(RedisContainerFixture fixture)
         state.Identity.Should().Be(stored.Identity);
     }
 
-    internal static (SetDrainGate Gate, string Old, string Standard) GateFor(StateKit kit, Version version, bool newKeys = false)
+    internal static (SetDrainGate Gate, string Old, string Standard) GateFor(StateKit kit, Version version, bool newKeys = false, IScanPace? pace = null)
     {
         var standard = kit.Group + ":n:";
         var old = newKeys ? standard : kit.Group + ":l:";
         var set = new KeyMoveCache("q", kit.Group, true, false, false, null, old + "*", k => old + k, k => k.StartsWith(old, StringComparison.Ordinal) ? k[old.Length..] : null, standard + "*", k => standard + k, k => k.StartsWith(standard, StringComparison.Ordinal) ? k[standard.Length..] : null, Kind: KeyMoveKind.Set);
         var strings = new KeyMoveCache("x", kit.Group, false, false, false, null, kit.Group + ":x:*", k => kit.Group + ":x:" + k, k => k, kit.Group + ":y:*", k => kit.Group + ":y:" + k, k => k);
-        var scanner = new MasterScanner(kit.Mux.GetServers, kit.Topology, kit.Db.Database, string.Empty, kit.Time, TimeSpan.Zero);
+        var scanner = new MasterScanner(kit.Mux.GetServers, kit.Topology, kit.Db.Database, string.Empty, kit.Time, TimeSpan.Zero, pageSize: pace is null ? 500 : 1, pace: pace);
         return (new SetDrainGate(scanner, kit.ControlDb, new MoveScripts(kit.ControlDb, true, version), kit.Names, [set, strings], kit.Time), old, standard);
     }
 
@@ -189,5 +233,21 @@ public class SetDrainGateTests(RedisContainerFixture fixture)
         }
 
         return state;
+    }
+
+    // Holds every continuing page until released.
+    private sealed class HeldScanPace : IScanPace
+    {
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Asked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Release() => _release.TrySetResult();
+
+        public ValueTask WaitAsync(CancellationToken cancellationToken)
+        {
+            Asked.TrySetResult();
+            return new ValueTask(_release.Task.WaitAsync(cancellationToken));
+        }
     }
 }
