@@ -14,6 +14,9 @@ internal interface IInstanceMoveRuntime
 
     InstanceSourceBreaker Breaker { get; }
 
+    /// <summary>The timings and hooks of a promotion a client runs before a field write, as the mover's own.</summary>
+    InstancePromotionOptions Promotion { get; }
+
     /// <summary>The state the node has adopted for the group, from memory with no I/O; null when it is not known.</summary>
     StateRecord? State(string group);
 

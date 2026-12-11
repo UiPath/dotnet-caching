@@ -17,6 +17,7 @@ internal sealed partial class InstanceWitness
     /// <param name="step">Names the step, operation id included; the token is the identity's prefix and the step. Only a call that repeats the whole step resumes it: the writer gives each call a fresh operation id, so its retry adds new tokens.</param>
     /// <param name="bump">Replaces the fence and, when marking, sets the marker to the token, in the effect's own atomic step.</param>
     /// <param name="wait">The replica wait after the effect, before WIT and CHK; null waits for nothing. An effect it does not confirm ends the step unknown.</param>
+    /// <param name="hash">The hash effect a value that is not null stands for; null for a string.</param>
     internal Task<CheckedMoveResult> WriteStepAsync(
         string group,
         string logical,
@@ -27,11 +28,12 @@ internal sealed partial class InstanceWitness
         string step,
         CheckedBump? bump,
         IReplicaWait? wait,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        InstanceHashEffect? hash = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(logical);
         ArgumentException.ThrowIfNullOrEmpty(step);
-        return CheckedStepAsync(group, logical, side, CheckedMoveExpectation.Identity(id), value, lifetime, WriteToken(id, step), wait, cancellationToken, bump: bump, proves: true);
+        return CheckedStepAsync(group, logical, side, CheckedMoveExpectation.Identity(id), value, lifetime, WriteToken(id, step), wait, cancellationToken, bump: bump, proves: true, hash: hash);
     }
 
     /// <summary>Whether a side can take one more token and one more peer witness for the key, and its proven tokens, taken out of the proven set once they are due for compaction.</summary>

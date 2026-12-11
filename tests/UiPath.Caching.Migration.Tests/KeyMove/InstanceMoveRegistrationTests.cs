@@ -97,20 +97,21 @@ public sealed class InstanceMoveRegistrationTests
     }
 
     [Fact]
-    public void A_hash_cache_in_an_instance_move_group_is_refused()
+    public void A_hash_cache_in_an_instance_move_group_builds_with_its_cap()
     {
         var builder = new RouterBuilder().Add(Cache("items", Group)).AddHash(new RouterHashCacheRegistration<Item>
         {
             Name = "fields",
             Group = Group,
+            MaxHashFields = 7,
             Source = new FakeHashBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch)),
             RedisKey = key => "l:fields:" + key,
             PendingWindow = TimeSpan.FromSeconds(30),
         });
 
-        var act = () => builder.UseInstanceMove(Options(Group), moves => Groups(moves, Group)).BuildKeyMove();
+        var setup = builder.UseInstanceMove(Options(Group), GroupsWithHash).BuildKeyMove()!;
 
-        act.Should().Throw<InvalidOperationException>().WithMessage("*'fields'*cannot move a hash cache*");
+        setup.Caches.Single(cache => cache.Name == "fields").Should().Match<KeyMoveCache>(cache => cache.Kind == KeyMoveKind.Hash && cache.MaxHashFields == 7);
     }
 
     [Theory]
@@ -136,7 +137,7 @@ public sealed class InstanceMoveRegistrationTests
     }
 
     [Fact]
-    public void A_hash_cache_with_no_source_never_reaches_the_instance_exemption_since_registration_refuses_it()
+    public void A_hash_cache_with_no_source_is_exempted_by_the_instance_move_like_a_string_cache()
     {
         var builder = new RouterBuilder().Add(Cache("items", Group)).AddHash(new RouterHashCacheRegistration<Item>
         {
@@ -147,9 +148,9 @@ public sealed class InstanceMoveRegistrationTests
             PendingWindow = TimeSpan.FromSeconds(30),
         });
 
-        var act = () => builder.UseInstanceMove(Options(Group), moves => Groups(moves, Group)).BuildKeyMove();
+        var setup = builder.UseInstanceMove(Options(Group), GroupsWithHash).BuildKeyMove()!;
 
-        act.Should().Throw<InvalidOperationException>().WithMessage("*'fields'*cannot move a hash cache*");
+        ((ISourcelessGroups)setup.Facts).SourcelessCaches(Group).Should().BeEmpty("the instance hash client attaches in every state, so a restarted node serves the cache without a source");
     }
 
     [Theory]
@@ -176,6 +177,19 @@ public sealed class InstanceMoveRegistrationTests
         {
             act.Should().NotThrow();
         }
+    }
+
+    private static void GroupsWithHash(KeyMoveBuilder moves)
+    {
+        Groups(moves, Group);
+        moves.AddCache(new KeyMoveCacheRegistration
+        {
+            Name = "fields",
+            Group = Group,
+            InPlacePattern = "fields:*",
+            ParseInPlaceKey = key => key,
+            StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, "lib:n", "fields"),
+        });
     }
 
     private static void Groups(KeyMoveBuilder moves, params string[] groups) => Groups(moves, durable: false, hardExpiry: false, groups);

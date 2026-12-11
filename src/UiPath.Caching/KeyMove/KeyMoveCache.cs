@@ -47,6 +47,9 @@ internal sealed record KeyMoveCache(
     /// <summary>The cache's writes are followed by a replica wait during an instance move.</summary>
     public bool Durable { get; init; }
 
+    /// <summary>The most fields a hash of this cache may have to be copied by an instance move; null takes the default.</summary>
+    public int? MaxHashFields { get; init; }
+
     /// <summary>The cache's entries must not outlive their expiry, which an instance move cannot promise.</summary>
     public bool HardExpiry { get; init; }
 

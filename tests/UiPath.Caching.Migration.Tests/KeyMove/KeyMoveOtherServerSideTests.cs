@@ -4,9 +4,9 @@ using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-[Collection("RedisIntegration")]
+[Collection("TwoServers")]
 [Trait("Category", "Integration")]
-public sealed class KeyMoveOtherServerSideTests(RedisFixture fixture)
+public sealed class KeyMoveOtherServerSideTests(RedisFixture fixture) : IClassFixture<RedisFixture>
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 

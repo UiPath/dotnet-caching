@@ -258,7 +258,8 @@ internal sealed partial class MoveScripts
         var reply = await EvaluateAsync(InstanceSnapshotScript, [effect.Control, effect.Data, effect.Fence, effect.Marker, .. sets], args).ConfigureAwait(false);
         if (reply is null)
         {
-            return await WatchedSnapshotAsync(effect, sets, id, read).ConfigureAwait(false);
+            // Only a script computes a hash's digest, so a hash unit on a side without scripts refuses rather than read the hash as a string.
+            return hash ? null : await WatchedSnapshotAsync(effect, sets, id, read).ConfigureAwait(false);
         }
 
         return reply.IsNull || (RedisResult[]?)reply is not { } parts

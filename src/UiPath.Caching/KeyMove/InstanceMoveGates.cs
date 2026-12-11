@@ -290,7 +290,7 @@ internal static partial class InstanceMoveGates
         }
 
         CheckInventoryGeneration(source, generations.Src, "src", failures);
-        CheckHashKeys(input, source, failures);
+        CheckHashSizes(input, source, failures);
         var destination = window.AuthorizesTransition
             ? await ReadCopyDestinationAsync(input, generations, source, failures, cancellationToken).ConfigureAwait(false)
             : null;
@@ -584,7 +584,7 @@ internal static partial class InstanceMoveGates
             }
 
             failures.AddRange(InstanceCapabilityGates.CheckDrain(input, source));
-            CheckHashKeys(input, source, failures);
+            CheckHashSizes(input, source, failures);
         }
 
         if (destination is not null && DestinationNotEmpty(destination, input.Start.Group, allowStreams) is { } empty)
@@ -593,13 +593,12 @@ internal static partial class InstanceMoveGates
         }
     }
 
-    // The instance copy promotes strings only, so a hash key of the group's caches would keep every pass unclean and the group in the copying state.
-    private static void CheckHashKeys(InstanceMoveGateInput input, InstanceInventory source, List<GateFailure> failures)
+    private static void CheckHashSizes(InstanceMoveGateInput input, InstanceInventory source, List<GateFailure> failures)
     {
-        var hashes = input.Caches.Sum(cache => source.HashKeys.GetValueOrDefault(cache.Cache));
-        if (hashes > 0)
+        var tooLarge = input.Caches.Where(cache => cache.MaxHashFields > 0).Sum(cache => source.HashTooLarge.GetValueOrDefault(cache.Cache));
+        if (tooLarge > 0)
         {
-            failures.Add(new GateFailure(KeyMoveGateIds.StartHashKeys, string.Create(CultureInfo.InvariantCulture, $"src:hash_keys={hashes}")));
+            failures.Add(new GateFailure(KeyMoveGateIds.StartHashTooLarge, string.Create(CultureInfo.InvariantCulture, $"src:hash_too_large={tooLarge}")));
         }
     }
 

@@ -10,11 +10,11 @@ internal sealed partial class MoveScripts
 
     private const string ExecAbortReply = "EXECABORT";
 
-    // ARGV 18 to 21 of the checked effect: identity only ('1') or a hash compared by its digest ('h'), the new fence and its life, and the marker set to the token. ARGV 22 on: the members the token set must hold.
+    // ARGV 18 to 21 of the checked effect: identity only ('1') or a hash compared by its digest ('h'), the new fence and its life, and the marker set to the token. ARGV 22 the hash effect ('' for a string), 23 the count of its arguments, then the arguments, then the members the token set must hold.
     private const string WriterOption = "1";
     private const string HashCompareOption = "h";
 
-    private const string CheckedEffectScript = ControlLiveLua + WitnessDigestLua + HeldValueLua + """
+    private const string CheckedEffectScript = ControlLiveLua + WitnessDigestLua + HeldValueLua + HashEffectLua + """
         local function check(command, ...)
           local reply = redis.pcall(command, ...)
           if type(reply) == 'table' and reply.err then
@@ -32,6 +32,8 @@ internal sealed partial class MoveScripts
         end
         local indexed = ARGV[15] ~= ''
         local journaled = #KEYS > 5 and not indexed
+        local hash_op = ARGV[22]
+        local members = 24 + tonumber(ARGV[23])
         local function preconditions()
           local control = live(KEYS[1], ARGV[1])
           if control == 'fenced' then return exit_fenced end
@@ -42,7 +44,7 @@ internal sealed partial class MoveScripts
             or data_value(KEYS[3]) ~= value(4)
             or check('GET', KEYS[4]) ~= value(6)) then return 0 end
           if ARGV[17] ~= '' and check('SCARD', KEYS[5]) ~= tonumber(ARGV[17]) then return 0 end
-          for i = 22, #ARGV do
+          for i = members, #ARGV do
             if check('SISMEMBER', KEYS[5], ARGV[i]) ~= 1 then return 0 end
           end
           if indexed and check('SCARD', KEYS[5]) >= tonumber(ARGV[16]) then return 4 end
@@ -56,6 +58,8 @@ internal sealed partial class MoveScripts
         local next = value(8)
         if not next then
           check('DEL', KEYS[3])
+        elseif hash_op ~= '' then
+          hash_effect(KEYS[3], hash_op, 24, members - 1, ARGV[10])
         elseif ARGV[10] == '-1' then
           check('SET', KEYS[3], next)
         else
@@ -153,7 +157,8 @@ internal sealed partial class MoveScripts
         TimeProvider timeProvider,
         CancellationToken cancellationToken,
         Func<bool>? owned = null,
-        CheckedBump? bump = null)
+        CheckedBump? bump = null,
+        InstanceHashEffect? hash = null)
     {
         CheckLife(lifetime, nameof(lifetime));
         ArgumentException.ThrowIfNullOrEmpty(expected.Id);
@@ -164,7 +169,7 @@ internal sealed partial class MoveScripts
             throw new ArgumentException("A bump needs a new fence that lives at least 1 ms.", nameof(bump));
         }
 
-        return CheckedEffectCoreAsync(keys, expected, value, lifetime, token, timeProvider, null, null, index, cancellationToken, owned, bump);
+        return CheckedEffectCoreAsync(keys, expected, value, lifetime, token, timeProvider, null, null, index, cancellationToken, owned, bump, hash);
     }
 
     internal async Task DeleteCheckedTokenSetsAsync(IEnumerable<RedisKey> tokenSets, CancellationToken cancellationToken)
@@ -422,13 +427,19 @@ internal sealed partial class MoveScripts
         WitnessIndex? index,
         CancellationToken cancellationToken,
         Func<bool>? owned = null,
-        CheckedBump? bump = null)
+        CheckedBump? bump = null,
+        InstanceHashEffect? hash = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (UsesScripts)
         {
             RequireOwnership(owned);
-            return await CheckedScriptAsync(keys, expected, value, lifetime, token, tokenLifetime, journal, index, bump).ConfigureAwait(false);
+            return await CheckedScriptAsync(keys, expected, value, lifetime, token, tokenLifetime, journal, index, bump, hash).ConfigureAwait(false);
+        }
+
+        if (hash is not null)
+        {
+            return new CheckedMoveResult(CheckedMoveOutcome.Refused, CheckedMoveResult.HashScriptsRequired);
         }
 
         var clock = timeProvider ?? TimeProvider.System;
@@ -459,7 +470,8 @@ internal sealed partial class MoveScripts
         long? tokenLifetime,
         CheckedJournalWrite? journal,
         WitnessIndex? index,
-        CheckedBump? bump)
+        CheckedBump? bump,
+        InstanceHashEffect? hash)
     {
         static RedisValue Present(RedisValue value) => value.IsNull ? "0" : "1";
         static RedisValue Argument(RedisValue value) => value.IsNull ? RedisValue.EmptyString : value;
@@ -470,6 +482,7 @@ internal sealed partial class MoveScripts
             { Hash: true } => HashCompareOption,
             _ => RedisValue.EmptyString,
         };
+        var hashArguments = hash?.ScriptArguments() ?? [];
         try
         {
             var reply = await _db.ScriptEvaluateAsync(
@@ -483,6 +496,7 @@ internal sealed partial class MoveScripts
                     index?.Member ?? RedisValue.EmptyString, WitnessTokenLimit, expected.Tokens ?? RedisValue.EmptyString,
                     Compare(expected), bump?.Fence ?? RedisValue.EmptyString,
                     bump is { } bumped ? bumped.FenceLife : RedisValue.EmptyString, Option(bump is { Mark: true }),
+                    hash?.Letter ?? RedisValue.EmptyString, hashArguments.Length, .. hashArguments,
                     .. expected.Members ?? [],
                 ],
                 Master).ConfigureAwait(false);

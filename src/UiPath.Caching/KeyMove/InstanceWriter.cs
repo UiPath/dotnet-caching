@@ -25,6 +25,9 @@ internal sealed class InstanceWriter
     private const string SecondStep = ":2";
     private const string UnknownProgram = "The write program {0} has no steps.";
 
+    // The value of a write whose effect is a hash: it only tells the write from a delete.
+    private static readonly RedisValue HashWritten = "h";
+
     // The move id that lost its contract, by group; a state with another id is a new move and writes again.
     private readonly ConcurrentDictionary<string, string> _broken = new(StringComparer.Ordinal);
     private readonly InstanceWitness _witness;
@@ -82,12 +85,23 @@ internal sealed class InstanceWriter
     /// <param name="lifetime">The life of the value in milliseconds, or <see cref="MoveScripts.NoExpiry"/>; a delete ignores it.</param>
     internal Task<InstanceWriteResult> WriteAsync(
         string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, RedisValue value, long lifetime, CancellationToken cancellationToken) =>
-        WriteAsync(group, logical, cache, adopted, value, lifetime, onlyIfAbsent: false, cancellationToken);
+        WriteAsync(new WriteRequest(group, logical, cache, adopted, value, lifetime), onlyIfAbsent: false, cancellationToken);
+
+    /// <summary>Writes the hash effect, or deletes the key when it is null, under the state the node has adopted.</summary>
+    /// <param name="lifetime">The life of a replaced or merged hash in milliseconds, or <see cref="MoveScripts.NoExpiry"/>; a field delete and a key delete ignore it.</param>
+    internal Task<InstanceWriteResult> WriteHashAsync(
+        string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, InstanceHashEffect? effect, long lifetime, CancellationToken cancellationToken) =>
+        WriteAsync(HashRequest(group, logical, cache, adopted, effect, lifetime), onlyIfAbsent: false, cancellationToken);
+
+    /// <summary>Replaces an absent hash on the source, as <see cref="FillAsync"/> writes a value.</summary>
+    internal Task<InstanceWriteResult> FillHashAsync(
+        string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, InstanceHashEffect effect, long lifetime, CancellationToken cancellationToken) =>
+        WriteAsync(HashRequest(group, logical, cache, adopted, effect, lifetime), onlyIfAbsent: true, cancellationToken);
 
     /// <summary>Writes <paramref name="value"/> on the source only while the key holds nothing; any state but forward preparing and switching is not sent, and so is a key that holds a value.</summary>
     internal Task<InstanceWriteResult> FillAsync(
         string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, RedisValue value, long lifetime, CancellationToken cancellationToken) =>
-        WriteAsync(group, logical, cache, adopted, value, lifetime, onlyIfAbsent: true, cancellationToken);
+        WriteAsync(new WriteRequest(group, logical, cache, adopted, value, lifetime), onlyIfAbsent: true, cancellationToken);
 
     /// <summary>The steps of an admitted program. A program with no steps here, <see cref="InstanceWriteProgram.Closed"/> included, throws before any command.</summary>
     internal async Task<InstanceWriteResult> RunAsync(InstanceWriteProgram program, WriteCall call, CancellationToken cancellationToken)
@@ -124,9 +138,31 @@ internal sealed class InstanceWriter
         }
     }
 
-    private async Task<InstanceWriteResult> WriteAsync(
-        string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, RedisValue value, long lifetime, bool onlyIfAbsent, CancellationToken cancellationToken)
+    // A hash effect travels beside a value that only says a write is not a delete.
+    private static WriteRequest HashRequest(string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, InstanceHashEffect? effect, long lifetime)
     {
+        if (effect is null)
+        {
+            return new WriteRequest(group, logical, cache, adopted, RedisValue.Null, MoveScripts.NoExpiry);
+        }
+
+        var life = effect.Op == InstanceHashOp.DeleteFields ? MoveScripts.NoExpiry : lifetime;
+        return new WriteRequest(group, logical, cache, adopted, HashWritten, life, effect);
+    }
+
+    private static Task<bool> PlainEffectAsync(MoveScripts scripts, RedisKey data, WriteCall call)
+    {
+        if (call.Value.IsNull)
+        {
+            return scripts.PlainDeleteAsync(data);
+        }
+
+        return call.Hash is { } hash ? scripts.PlainHashAsync(data, hash, call.Lifetime) : scripts.PlainSetAsync(data, call.Value, call.Lifetime);
+    }
+
+    private async Task<InstanceWriteResult> WriteAsync(WriteRequest request, bool onlyIfAbsent, CancellationToken cancellationToken)
+    {
+        var (group, logical, cache, adopted, value, lifetime, hash) = request;
         ArgumentException.ThrowIfNullOrEmpty(group);
         ArgumentException.ThrowIfNullOrEmpty(logical);
         ArgumentNullException.ThrowIfNull(cache);
@@ -158,7 +194,7 @@ internal sealed class InstanceWriter
             return new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.ReplicaUnavailable);
         }
 
-        var call = new WriteCall(group, logical, adopted.Id, value, lifetime, MoveScripts.NewNonce(), cache.Durable ? _replicaWait : null, onlyIfAbsent);
+        var call = new WriteCall(group, logical, adopted.Id, value, lifetime, MoveScripts.NewNonce(), cache.Durable ? _replicaWait : null, onlyIfAbsent, hash);
         return await RunAsync(program, call, cancellationToken).ConfigureAwait(false);
     }
 
@@ -219,7 +255,7 @@ internal sealed class InstanceWriter
         {
             // The command is not abandoned once sent: a cancellation could not tell a landed write from one never sent.
             cancellationToken.ThrowIfCancellationRequested();
-            await (call.Value.IsNull ? scripts.PlainDeleteAsync(data) : scripts.PlainSetAsync(data, call.Value, call.Lifetime)).ConfigureAwait(false);
+            await PlainEffectAsync(scripts, data, call).ConfigureAwait(false);
         }
         catch (Exception ex) when (Failure(ex))
         {
@@ -301,13 +337,17 @@ internal sealed class InstanceWriter
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var step = value.IsNull
-                ? scripts.SourceDeleteAsync(effect.Data, effect.Control, call.Id)
-                : scripts.SourceSetAsync(effect.Data, effect.Control, call.Id, value, call.Lifetime, call.OnlyIfAbsent);
+            var step = (value.IsNull, call.HashOf(value)) switch
+            {
+                (true, _) => scripts.SourceDeleteAsync(effect.Data, effect.Control, call.Id),
+                (_, { } hash) => scripts.SourceHashSetAsync(effect.Data, effect.Control, call.Id, hash, call.Lifetime, call.OnlyIfAbsent),
+                _ => scripts.SourceSetAsync(effect.Data, effect.Control, call.Id, value, call.Lifetime, call.OnlyIfAbsent),
+            };
             return await step.ConfigureAwait(false) switch
             {
                 MoveScripts.IdentityMismatch => new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.IdentityChanged),
                 MoveScripts.Found => new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.Existed),
+                MoveScripts.HashScriptsRequired => new InstanceWriteResult(InstanceWriteOutcome.NotSent, CheckedMoveResult.HashScriptsRequired),
                 _ => null,
             };
         }
@@ -500,7 +540,7 @@ internal sealed class InstanceWriter
         try
         {
             var lifetime = value.IsNull ? MoveScripts.NoExpiry : call.Lifetime;
-            result = await _witness.WriteStepAsync(call.Group, call.Logical, side, call.Id, value, lifetime, call.Operation + step, bump, call.Wait, cancellationToken).ConfigureAwait(false);
+            result = await _witness.WriteStepAsync(call.Group, call.Logical, side, call.Id, value, lifetime, call.Operation + step, bump, call.Wait, cancellationToken, call.HashOf(value)).ConfigureAwait(false);
         }
         catch (Exception ex) when (Failure(ex))
         {
@@ -568,8 +608,16 @@ internal sealed class InstanceWriter
         }
     }
 
+    /// <param name="Hash">The hash effect a value that is not null stands for; null for a string.</param>
     internal readonly record struct WriteCall(
-        string Group, string Logical, string Id, RedisValue Value, long Lifetime, string Operation, IReplicaWait? Wait, bool OnlyIfAbsent = false);
+        string Group, string Logical, string Id, RedisValue Value, long Lifetime, string Operation, IReplicaWait? Wait, bool OnlyIfAbsent = false, InstanceHashEffect? Hash = null)
+    {
+        /// <summary>The hash effect of a step that writes <paramref name="value"/>: none for a delete.</summary>
+        internal InstanceHashEffect? HashOf(RedisValue value) => value.IsNull ? null : Hash;
+    }
+
+    private readonly record struct WriteRequest(
+        string Group, string Logical, InstanceMoveCacheRequirements Cache, StateRecord Adopted, RedisValue Value, long Lifetime, InstanceHashEffect? Hash = null);
 
     private readonly record struct Room(InstanceWriteResult? Full, RedisValue[] Src, RedisValue[] Dst);
 }

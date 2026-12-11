@@ -558,7 +558,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
             gate.DestinationBarrierAllowsAdmin.Should().BeTrue();
             gate.PriorGroups.Should().Equal(kit.Group);
             gate.OtherGroups.Should().Equal("other");
-            gate.Caches.Should().ContainSingle().Which.Should().Be(new InstanceMoveCacheRequirements("c1", HashFieldsExpire: true, Streams: true));
+            gate.Caches.Should().ContainSingle().Which.Should().Be(new InstanceMoveCacheRequirements("c1", Streams: true, MaxHashFields: InstancePromotionOptions.DefaultMaxHashFields));
             gate.PlainWritesDrained.Should().BeTrue();
             (await gate.ReadPlainWritesDrained!(Ct)).Should().BeTrue();
 

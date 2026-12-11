@@ -190,6 +190,8 @@ public sealed partial class InstanceMoveClearRedisTests(TwoServerFixture fixture
 
         public InstanceSourceBreaker Breaker => inner.Breaker;
 
+        public InstancePromotionOptions Promotion => inner.Promotion;
+
         public StateRecord? State(string group) => inner.State(group);
 
         public bool ControlsAgree(string group, string id) => inner.ControlsAgree(group, id);

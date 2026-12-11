@@ -16,6 +16,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 {
     public const string Group = "g1";
     public const string CacheName = "items";
+    public const string HashCacheName = "fields";
 
     /// <summary>The flag of a group that does not move.</summary>
     public const int Off = 2;
@@ -25,6 +26,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     private const string Acl = "ACL";
     private const string FormatMoveField = "rt:";
     private const string KeyMove = Section + ":KeyMove:";
+    private const string ForeignSourceKeys = "foreign_source_keys=";
+    private const int ListedForeignKeys = 10;
+    private const int SourceDatabases = 16;
 
     // Well within one step, so each step passes the stable windows.
     private const string StableWindow = "00:00:01";
@@ -239,6 +243,20 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         (await scripts.FieldsAsync(key, state.Id, [(StateFields.DryRun, stamp.Encode())], [])).Should().Be(MoveScripts.Written);
     }
 
+    /// <summary>Writes a hash of the hash cache to the source server, as the app's source connection stores it.</summary>
+    public async Task WriteSourceHashAsync(string key, HashEntry[] fields)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        await mux.GetDatabase().HashSetAsync($"{SourcePrefix}{LibraryPrefix}n:{HashCacheName}:{key}", fields);
+    }
+
+    /// <summary>A hash of the hash cache as the destination server holds it.</summary>
+    public async Task<HashEntry[]> DestinationHashAsync(string key)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        return await mux.GetDatabase().HashGetAllAsync($"{LibraryPrefix}n:{HashCacheName}:{key}");
+    }
+
     /// <summary>The data keys of the moved cache still on the source server.</summary>
     public async Task<IReadOnlyList<string>> SourceDataKeysAsync()
     {
@@ -275,7 +293,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     }
 
     /// <summary>The alerts the move raised, newest last, for a failure message.</summary>
-    public string Diagnostics() => string.Join(" ", _alerts.TakeLast(10).Select(alert => $"{alert.Code}({alert.Detail})"));
+    public string Diagnostics()
+    {
+        var alerts = string.Join(" ", _alerts.TakeLast(10).Select(alert => $"{alert.Code}({alert.Detail})"));
+        return _alerts.Any(alert => alert.Detail.Contains(ForeignSourceKeys, StringComparison.Ordinal)) ? $"{alerts} foreign: {ForeignKeys()}" : alerts;
+    }
 
     public async ValueTask DisposeAsync()
     {
@@ -302,6 +324,26 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     private static bool At(StateRecord state, string target, string direction) =>
         state.Durable && state.State == target && (target == KeyMoveStates.Off || state.Direction == direction);
+
+    // The source keys outside this fleet, which the source inventory counts as foreign.
+    private string ForeignKeys()
+    {
+        try
+        {
+            using var mux = ConnectionMultiplexer.Connect(TwoServerFixture.Src!);
+            var server = mux.GetServers()[0];
+            var keys = Enumerable.Range(0, SourceDatabases)
+                .SelectMany(database => server.Keys(database, pageSize: 100).Select(key => (Database: database, Key: key.ToString())))
+                .Where(entry => entry.Database != 0 || !entry.Key.StartsWith(SourcePrefix, StringComparison.Ordinal))
+                .Take(ListedForeignKeys)
+                .Select(entry => $"{entry.Database}/{entry.Key}");
+            return string.Join(",", keys);
+        }
+        catch (RedisException error)
+        {
+            return error.Message;
+        }
+    }
 
     // Every node runs its own lease loop and may take the free lease first; the others give it up so the leader is the one that steps.
     private async Task LeadAsync()
@@ -365,19 +407,12 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
         services.AddCachingRouter(
             configuration,
-            router => router
+            router => WithHashCache(router
                 .UseLibraryWhen(_ => true)
                 .UseCutoverWhen(_ => true)
                 .UseNodeIdentity($"ime{_id}{name}")
-                .Add(new RouterCacheRegistration<Item> { Name = CacheName, Group = Group, WithoutSource = true, RedisKey = key => key })
-                .UseInstanceMove(move, moves => moves.UseLibraryKeyPrefix(LibraryPrefix).OnAlert(_alerts.Enqueue).AddGroup(Group, listed: true).AddCache(new KeyMoveCacheRegistration
-                {
-                    Name = CacheName,
-                    Group = Group,
-                    InPlacePattern = CacheName + ":*",
-                    ParseInPlaceKey = key => key,
-                    StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, LibraryPrefix + "n", CacheName),
-                })),
+                .Add(new RouterCacheRegistration<Item> { Name = CacheName, Group = Group, WithoutSource = true, RedisKey = key => key }))
+                .UseInstanceMove(move, moves => WithHashMove(moves.UseLibraryKeyPrefix(LibraryPrefix).OnAlert(_alerts.Enqueue).AddGroup(Group, listed: true).AddCache(MoveCache(CacheName)))),
             Section);
         var provider = services.BuildServiceProvider();
         _providers.Add(provider);
@@ -390,6 +425,27 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await router.KeyMove.Stages.StopAsync();
         return router;
     }
+
+    // The hash cache sets no MaxHashFields, so every part of the move reads the default cap.
+    private RouterBuilder WithHashCache(RouterBuilder router) =>
+        _options.HashCache ? router.AddHash(new RouterHashCacheRegistration<Item> { Name = HashCacheName, Group = Group, WithoutSource = true, RedisKey = key => key }) : router;
+
+    private void WithHashMove(KeyMoveBuilder moves)
+    {
+        if (_options.HashCache)
+        {
+            moves.AddCache(MoveCache(HashCacheName));
+        }
+    }
+
+    private KeyMoveCacheRegistration MoveCache(string name) => new()
+    {
+        Name = name,
+        Group = Group,
+        InPlacePattern = name + ":*",
+        ParseInPlaceKey = key => key,
+        StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, LibraryPrefix + "n", name),
+    };
 
     // The app's own source connection, under its hash-tagged key prefix.
     private async Task<IRedisConnector> SourceConnectorAsync()
@@ -452,5 +508,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>The destination runs no scripts and no WAIT for this fleet's connections.</summary>
         public bool DestinationWithoutScripts { get; init; }
+
+        /// <summary>Also registers a hash cache with no field cap of its own.</summary>
+        public bool HashCache { get; init; }
     }
 }

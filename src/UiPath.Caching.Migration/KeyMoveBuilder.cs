@@ -97,7 +97,7 @@ public sealed class KeyMoveBuilder
     }
 
     /// <param name="instanceGroups">The groups of an instance move; then every group must be one, since a node runs one kind of move.</param>
-    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null, IReadOnlySet<string>? instanceGroups = null)
+    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null, IReadOnlySet<string>? instanceGroups = null, IReadOnlyDictionary<string, int>? hashMaxFields = null)
     {
         var prefix = _libraryPrefix ?? throw new InvalidOperationException("Key move needs UseLibraryKeyPrefix.");
         RefuseGlob(prefix);
@@ -109,7 +109,6 @@ public sealed class KeyMoveBuilder
 
         var groups = ValidateGroups();
         RefuseMixedMoves(groups, instanceGroups);
-        RefuseInstanceHashes(routed, hashNames, instanceGroups);
         var caches = new List<KeyMoveCache>();
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var cache in _caches)
@@ -120,7 +119,7 @@ public sealed class KeyMoveBuilder
                 throw new InvalidOperationException($"The key move cache '{cache.Name}' is added twice; a cache belongs to one group and is registered once.");
             }
 
-            caches.Add(Convert(cache, groups, routed, readVersion, prefix, hashNames, setNames));
+            caches.Add(Convert(cache, groups, routed, readVersion, prefix, hashNames, setNames, hashMaxFields));
         }
 
         ValidateRelationships(groups, caches, names, routed);
@@ -128,7 +127,7 @@ public sealed class KeyMoveBuilder
         RefuseSharedPatterns(caches);
         var registrations = _groups.Select(g => new GroupRegistration(g.Name, true, g.Listed, [.. caches.Where(c => c.Group == g.Name).Select(c => c.Name)], InstanceMove: instanceGroups is not null)).ToArray();
         // A cache of an instance group attaches through the instance client in any state, so only a cache that waits for Done and swept counts.
-        var sourceless = routed.Where(r => r.Value.Sourceless && names.Contains(r.Key) && !AttachesInAnyState(r.Key, r.Value.Group, hashNames, instanceGroups))
+        var sourceless = routed.Where(r => r.Value.Sourceless && names.Contains(r.Key) && !AttachesInAnyState(r.Value.Group, instanceGroups))
             .GroupBy(r => r.Value.Group, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g.Select(r => r.Key).Order(StringComparer.Ordinal)], StringComparer.Ordinal);
         var facts = new RegisteredGroupFacts(caches, claimWired: true, sourceless, [.. registrations.Where(r => r.InstanceMove).Select(r => r.Name)]);
@@ -151,7 +150,11 @@ public sealed class KeyMoveBuilder
         }
     }
 
-    private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, string prefix, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? setNames)
+    // One cap per hash cache, the registration's or the default, so the mover, the gates, the sweeper, the dry run and the client all read the same one.
+    private static int HashCapOf(string name, IReadOnlyDictionary<string, int>? hashMaxFields) =>
+        hashMaxFields is not null && hashMaxFields.TryGetValue(name, out var cap) ? cap : InstancePromotionOptions.DefaultMaxHashFields;
+
+    private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, string prefix, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? setNames, IReadOnlyDictionary<string, int>? hashMaxFields)
     {
         var router = RequireRoutedCache(cache, groups, routed);
         RefuseOtherParts(cache, router);
@@ -163,11 +166,13 @@ public sealed class KeyMoveBuilder
         var keys = new StandardKeys(format, parts, own, nameOf);
         ValidateStandardFormat(cache, keys.OwnParts, prefix, pattern);
         var inPlace = InPlaceKeysOf(cache, router);
+        var kind = KindOf(cache, hashNames, setNames);
 
-        return new KeyMoveCache(cache.Name, cache.Group, cache.NoOrigin || cache.AtMostOnce, cache.AtMostOnce, cache.AcceptRefill, cache.MaxSourceTtl, cache.InPlacePattern, router.InPlaceKey, cache.ParseInPlaceKey, pattern, keys.Format, keys.Parse, InPlaceOwnership(cache.OwnsInPlaceKey, router.SourceOwnership), cache.OwnsStandardKey, cache.MoveMinTtl, Kind: KindOf(cache, hashNames, setNames))
+        return new KeyMoveCache(cache.Name, cache.Group, cache.NoOrigin || cache.AtMostOnce, cache.AtMostOnce, cache.AcceptRefill, cache.MaxSourceTtl, cache.InPlacePattern, router.InPlaceKey, cache.ParseInPlaceKey, pattern, keys.Format, keys.Parse, InPlaceOwnership(cache.OwnsInPlaceKey, router.SourceOwnership), cache.OwnsStandardKey, cache.MoveMinTtl, Kind: kind)
         {
             Durable = cache.Durable,
             HardExpiry = cache.HardExpiry,
+            MaxHashFields = kind == KeyMoveKind.Hash ? HashCapOf(cache.Name, hashMaxFields) : null,
             InPlaceKind = router.SourceKeyKind,
             SourceLayoutValidation = router.SourceLayoutValidation,
             ReadSourcePayloadBytes = router.ReadSourcePayloadBytes,
@@ -562,22 +567,8 @@ public sealed class KeyMoveBuilder
         }
     }
 
-    private static bool AttachesInAnyState(string cache, string group, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? instanceGroups) =>
-        instanceGroups?.Contains(group) == true && hashNames?.Contains(cache) != true;
-
-    // The instance client covers string and set caches: a hash cache would read and write the destination while its data is still on the source.
-    private static void RefuseInstanceHashes(IReadOnlyDictionary<string, RoutedEntry> routed, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? instanceGroups)
-    {
-        if (instanceGroups is null || hashNames is null)
-        {
-            return;
-        }
-
-        if (routed.FirstOrDefault(entry => hashNames.Contains(entry.Key) && instanceGroups.Contains(entry.Value.Group)).Key is { } hash)
-        {
-            throw new InvalidOperationException($"Hash cache '{hash}' is in an instance move group, and an instance move cannot move a hash cache.");
-        }
-    }
+    // A cache of an instance move group, string or hash, attaches its instance client in every state, so a restarted node serves it without a source.
+    private static bool AttachesInAnyState(string group, IReadOnlySet<string>? instanceGroups) => instanceGroups?.Contains(group) == true;
 
     // A moving cache must keep clear of the keyspaces of the caches the app uses directly, by its scan patterns.
     private void RefuseExcludedOverlap(List<KeyMoveCache> caches)

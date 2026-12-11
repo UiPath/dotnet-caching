@@ -6,9 +6,9 @@ using UiPath.Caching.Migration.Tests.Support;
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
 // Runs the harness scenarios with the real client and servers. At each Redis command the scheduler chooses which actor proceeds.
-[Collection("RedisIntegration")]
+[Collection("TwoServers")]
 [Trait("Category", "Integration")]
-public sealed class KeyMoveInterleavingTests(RedisFixture fixture)
+public sealed class KeyMoveInterleavingTests(RedisFixture fixture) : IClassFixture<RedisFixture>
 {
     private static readonly InterleavingScenario[] Scenarios =
     [

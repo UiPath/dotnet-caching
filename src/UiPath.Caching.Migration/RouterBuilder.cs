@@ -19,6 +19,7 @@ public sealed class RouterBuilder
     private readonly HashSet<string> _names = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _excluded = new(StringComparer.Ordinal);
     private readonly HashSet<string> _hashNames = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _hashMaxFields = new(StringComparer.Ordinal);
     private readonly HashSet<string> _setNames = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ISetCache> _setCaches = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Func<IServiceProvider, ISetCache>> _setFactories = new(StringComparer.Ordinal);
@@ -245,6 +246,11 @@ public sealed class RouterBuilder
         }
 
         _hashNames.Add(registration.Name);
+        if (registration.MaxHashFields is { } maxFields)
+        {
+            _hashMaxFields[registration.Name] = maxFields;
+        }
+
         if (registration.WithoutSource)
         {
             _sourcelessGroups.Add(registration.Group);
@@ -461,7 +467,7 @@ public sealed class RouterBuilder
     {
         if (_keyMove is { } given)
         {
-            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames, InstanceMove is null ? null : InstanceMoveGroups);
+            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames, InstanceMove is null ? null : InstanceMoveGroups, _hashMaxFields);
         }
 
         if (KeyMove?.Caches.FirstOrDefault(cache => _routed.TryGetValue(cache.Name, out var entry) && entry is { SourceOwnsLayout: true, SourceKeyKind: null }) is { } sourceCache)

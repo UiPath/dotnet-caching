@@ -30,6 +30,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         Witness = parts.Reads;
         Breaker = parts.Breaker;
         Writer = new InstanceWriter(parts.Effects, parts.Breaker, InstanceWriter.FenceLife, parts.Wait);
+        Promotion = new InstancePromotionOptions(InstanceWriter.FenceLife, InstancePromotionOptions.DefaultCaptureToSnapshotMax, changes);
         NodeParts = parts.Node;
     }
 
@@ -38,6 +39,8 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
     public InstanceWriter Writer { get; }
 
     public InstanceSourceBreaker Breaker { get; }
+
+    public InstancePromotionOptions Promotion { get; }
 
     public InstanceHostOptions Options { get; }
 

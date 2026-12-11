@@ -431,27 +431,47 @@ public sealed partial class InstanceMoveGateTests
     [Theory]
     [InlineData(0)]
     [InlineData(2)]
-    public async Task A_source_that_holds_hash_keys_of_the_group_is_refused_at_the_start_and_before_the_copy(long hashes)
+    public async Task A_source_that_holds_hashes_over_the_cap_is_refused_at_the_start_and_before_the_copy(long tooLarge)
     {
-        // Hash keys of a cache outside the group do not count.
-        var inventory = Inventory(movable: 3) with { HashKeys = new Dictionary<string, long> { ["a"] = hashes, ["other"] = 5 } };
-        var start = WithSource(Ready() with { Caches = [new InstanceMoveCacheRequirements("a")] }, inventory);
+        // Hashes of a cache outside the group do not count, and hashes under the cap pass.
+        var inventory = Inventory(movable: 3) with
+        {
+            HashKeys = new Dictionary<string, long> { ["a"] = 5, ["other"] = 5 },
+            HashTooLarge = new Dictionary<string, long> { ["a"] = tooLarge, ["other"] = 7 },
+        };
+        var caches = new[] { new InstanceMoveCacheRequirements("a", MaxHashFields: 4096) };
+        var start = WithSource(Ready() with { Caches = caches }, inventory);
         var (copy, target) = CopyCase();
-        copy = WithSource(copy with { Caches = [new InstanceMoveCacheRequirements("a")] }, inventory);
+        copy = WithSource(copy with { Caches = caches }, inventory);
 
         IReadOnlyList<GateFailure>[] decisions = [await CheckAsync(start), (await InstanceMoveGates.BeforeCopyAsync(copy, PlannerKit.Defaults, Ct, target)).Failures];
 
         foreach (var failures in decisions)
         {
-            if (hashes == 0)
+            if (tooLarge == 0)
             {
-                failures.Should().NotContain(failure => failure.Gate == KeyMoveGateIds.StartHashKeys);
+                failures.Should().NotContain(failure => failure.Gate == KeyMoveGateIds.StartHashTooLarge);
             }
             else
             {
-                failures.Should().ContainSingle(failure => failure.Gate == KeyMoveGateIds.StartHashKeys).Which.Reason.Should().Be("src:hash_keys=2");
+                failures.Should().ContainSingle(failure => failure.Gate == KeyMoveGateIds.StartHashTooLarge).Which.Reason.Should().Be("src:hash_too_large=2");
             }
         }
+    }
+
+    [Fact]
+    public async Task A_hash_cache_passes_the_capability_gate_on_a_side_without_hash_field_expiry_but_needs_scripts_on_both_sides()
+    {
+        var input = Ready() with { Caches = [new InstanceMoveCacheRequirements("a", MaxHashFields: 4096)] };
+        var caps = Caps();
+        var old = caps with { Masters = [caps.Masters[0] with { Version = new Version(6, 2), HashFieldTtl = false }] };
+        var plain = caps with { Masters = [caps.Masters[0] with { Scripts = false }] };
+
+        var passing = await CheckAsync(input with { Source = input.Source with { Capabilities = old }, Destination = input.Destination with { Capabilities = old } });
+        var refusing = await CheckAsync(input with { Destination = input.Destination with { Capabilities = plain } });
+
+        passing.Should().NotContain(failure => failure.Reason.Contains("hash_field_expiry_unavailable", StringComparison.Ordinal) || failure.Reason.Contains("hash_scripts_unavailable", StringComparison.Ordinal));
+        refusing.Should().Contain(failure => failure.Reason == "dst: hash_scripts_unavailable");
     }
 
     [Fact]

@@ -207,6 +207,42 @@ public sealed class InstanceInventoryReaderEvidenceTests
     }
 
     [Fact]
+    public async Task Owned_hashes_over_the_cap_are_counted_by_a_pipelined_length_read_of_hashes_only()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [Library + "a"] = "string",
+            [Library + "small"] = "hash",
+            [Library + "edge"] = "hash",
+            [Library + "big"] = "hash",
+            [new MoveKeyNames(string.Empty, Library, cluster: false).State("a").ToString()] = "hash",
+        };
+        primary.HashLengths[Library + "small"] = 1;
+        primary.HashLengths[Library + "edge"] = 4;
+        primary.HashLengths[Library + "big"] = 5;
+
+        var inventory = await Reader([primary], RecordSide.Src, out _, new InstanceKeyRegistration((_, _) => "a"), hashCap: 4).ReadAsync(Budget, Ct);
+
+        inventory.HashKeys.Should().Equal(new Dictionary<string, long> { ["a"] = 3 });
+        inventory.HashTooLarge.Should().Equal(new Dictionary<string, long> { ["a"] = 1 });
+        primary.HashLengthReads.Select(key => key.ToString()).Should().BeEquivalentTo(Library + "small", Library + "edge", Library + "big");
+    }
+
+    [Fact]
+    public async Task No_length_is_read_when_the_group_has_no_hash_cache()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [Library + "h1"] = "hash" };
+        primary.HashLengths[Library + "h1"] = 99;
+
+        var inventory = await Reader([primary], RecordSide.Src, out _, new InstanceKeyRegistration((_, _) => "a")).ReadAsync(Budget, Ct);
+
+        inventory.HashTooLarge.Should().BeEmpty();
+        primary.HashLengthReads.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task A_slot_control_hash_is_attributed_to_its_group()
     {
         var primary = new ScriptedPrimary(First);
@@ -308,7 +344,7 @@ public sealed class InstanceInventoryReaderEvidenceTests
 
     private static InstanceInventoryReader Reader(ScriptedPrimary primary, RecordSide role, out IDatabase raw) => Reader([primary], role, out raw);
 
-    private static InstanceInventoryReader Reader(ScriptedPrimary[] primaries, RecordSide role, out IDatabase raw, InstanceKeyRegistration? registration = null)
+    private static InstanceInventoryReader Reader(ScriptedPrimary[] primaries, RecordSide role, out IDatabase raw, InstanceKeyRegistration? registration = null, int hashCap = 0)
     {
         var source = Substitute.For<IDatabase>();
         var sourceMux = Substitute.For<IConnectionMultiplexer>();
@@ -325,6 +361,6 @@ public sealed class InstanceInventoryReaderEvidenceTests
         var topology = new ScriptedTopology(primaries);
         var time = new ManualTimeProvider();
         var scanner = new MasterScanner(() => primaries.Select(primary => primary.Server), topology, 0, string.Empty, time, TimeSpan.Zero, attempts: 1);
-        return new InstanceInventoryReader(scanner, side, raw, registration ?? new InstanceKeyRegistration((_, _) => null), time, dependencyServers: () => []);
+        return new InstanceInventoryReader(scanner, side, raw, registration ?? new InstanceKeyRegistration((_, _) => null), time, dependencyServers: () => [], hashCap: hashCap);
     }
 }

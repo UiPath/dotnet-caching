@@ -3,7 +3,7 @@ namespace UiPath.Caching.KeyMove;
 internal sealed partial class KeyMoveNode
 {
     // The longest capture-to-snapshot time of one promotion, as in place.
-    private static readonly TimeSpan CaptureToSnapshotMax = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan CaptureToSnapshotMax = InstancePromotionOptions.DefaultCaptureToSnapshotMax;
 
     private InstanceRun? _instanceRun;
 
@@ -65,7 +65,7 @@ internal sealed partial class KeyMoveNode
             : null;
         var status = parts.Movers is null ? null : new InstanceMoverStatus(movers.GetValueOrDefault, parts.Generations);
         var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, _time, _setup.Driver.AdvertFresh / 2, ownership: OwnershipOf);
-        var dryRun = parts.Movers is null ? null : new InstanceDryRun(parts.Movers.Sides, ScansOf, OwnershipOf, HoldsLease, _time, _setup.Driver.DryRunMaxAge, DryRunPace);
+        var dryRun = parts.Movers is null ? null : new InstanceDryRun(parts.Movers.Sides, ScansOf, OwnershipOf, HoldsLease, _time, _setup.Driver.DryRunMaxAge, DryRunPace, maxHashFields: HashCap());
         return new InstanceRun(movers, markers, status, streams, canary, dryRun);
     }
 
@@ -79,13 +79,14 @@ internal sealed partial class KeyMoveNode
         _setup.State.MarkerOrphanAfter,
         _time,
         (kind, detail) => Alert(group, kind, detail),
-        _setup.MarkerSweepScheduled);
+        _setup.MarkerSweepScheduled,
+        hashFields: InstanceKeyOwners.HashFieldsOf(_setup.KeySpace, group, HashCap(group)));
 
     private (InstanceMover Mover, InstanceSweeper Sweeper) BuildMover(string group, InstanceNodeParts parts, InstanceMoverParts moving)
     {
         void Report(string kind, string detail) => Alert(group, kind, detail);
         Task<StateRecord?> ReadAsync(CancellationToken cancellationToken) => ReadStateAsync(group, cancellationToken);
-        var options = new InstanceMoverOptions(new InstancePromotionOptions(InstanceWriter.FenceLife, CaptureToSnapshotMax, moving.EffectChanges))
+        var options = new InstanceMoverOptions(new InstancePromotionOptions(InstanceWriter.FenceLife, CaptureToSnapshotMax, moving.EffectChanges) { MaxHashFields = HashCap(group) })
         {
             Report = Report,
             Ownership = OwnershipOf(group),
@@ -97,6 +98,8 @@ internal sealed partial class KeyMoveNode
     }
 
     private Func<string, InstanceKeyOwnership> OwnershipOf(string group) => InstanceKeyOwners.Of(_setup.KeySpace, group);
+
+    private int HashCap(string? group = null) => _setup.Caches.Where(cache => cache.Kind == KeyMoveKind.Hash && (group is null || cache.Group == group)).Select(cache => cache.MaxHashFields ?? InstancePromotionOptions.DefaultMaxHashFields).DefaultIfEmpty(InstancePromotionOptions.DefaultMaxHashFields).Max();
 
     private IReadOnlyList<MoveScan> ScansOf(string group) => MoveScan.For(_setup.KeySpace, group, MoveSide.Standard);
 

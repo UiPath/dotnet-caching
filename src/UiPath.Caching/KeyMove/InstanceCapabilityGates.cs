@@ -82,9 +82,9 @@ internal static class InstanceCapabilityGates
             yield return new GateFailure(CapabilitiesGate, $"{side}: hash_scan_or_expiry_unavailable");
         }
 
-        if (input.Caches.Any(cache => cache.HashFieldsExpire) && !caps.HashFieldTtl)
+        if (input.Caches.Any(cache => cache.MaxHashFields > 0) && !caps.Scripts)
         {
-            yield return new GateFailure(CapabilitiesGate, $"{side}: hash_field_expiry_unavailable");
+            yield return new GateFailure(CapabilitiesGate, $"{side}: hash_scripts_unavailable");
         }
     }
 

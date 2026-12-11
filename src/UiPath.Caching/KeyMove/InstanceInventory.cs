@@ -13,8 +13,11 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
 
     public long Streams { get; init; }
 
-    /// <summary>The owned data keys that are hashes, per owning cache. The instance copy promotes strings only.</summary>
+    /// <summary>The owned data keys that are hashes, per owning cache.</summary>
     public IReadOnlyDictionary<string, long> HashKeys { get; init; } = new Dictionary<string, long>();
+
+    /// <summary>The owned hash keys with more fields than the reader's cap, per owning cache.</summary>
+    public IReadOnlyDictionary<string, long> HashTooLarge { get; init; } = new Dictionary<string, long>();
 
     public long TransferRecords { get; init; }
 
