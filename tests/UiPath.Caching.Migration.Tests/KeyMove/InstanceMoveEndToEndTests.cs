@@ -12,6 +12,9 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
     private const int Copying = 3;
     private const int Copied = 4;
     private const int Done = 5;
+
+    // More clock reads than one read and its single catch-up take; a read that keeps catching up spends them.
+    private const int ClockReadsOfOneRead = 1000;
     private const string GateRefused = "instance_gate_refused";
     private const string SourceScriptsRequired = "src: drain_requires_scripts";
 
@@ -193,7 +196,11 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         foreach (var wait in new[] { TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(40) })
         {
             fleet.Clock.Advance(wait);
-            await fleet.Invoking(_ => history.ReadAsync(fleet.Cache(1), key, "unheld", Ct)).Should().ThrowAsync<CacheUnavailableException>();
+            using (fleet.Clock.LimitTimestampReads(ClockReadsOfOneRead))
+            {
+                await fleet.Invoking(_ => history.ReadAsync(fleet.Cache(1), key, "unheld", Ct)).Should().ThrowAsync<CacheUnavailableException>();
+            }
+
             ages.Add(fleet.SinceStateRead(1));
         }
 
