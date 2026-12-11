@@ -214,25 +214,25 @@ internal sealed partial class InstanceTransitionSequence
         var srcPending = MoveScripts.SourceBootstrapOp(source.Key, source.Value, state.Id);
         var dstSpend = MoveScripts.EnrollmentOp(dst.Key, dst.Value, used, fence);
         var srcSpend = MoveScripts.EnrollmentOp(source.Key, source.Value, used, null, sourceBootstrap: state.Id);
-        var dstRoster = new PromotionRoster(registration.DstPromotionTargets);
-        var srcRoster = new PromotionRoster(registration.SrcPromotionTargets);
-        return await ConfirmAsync(dstState, dstPending, dstRoster, "Dst pending bootstrap").ConfigureAwait(false) ??
-            await ConfirmAsync(src, srcPending, srcRoster, "Src pending bootstrap").ConfigureAwait(false) ??
-            await ConfirmAsync(dstState, dstSpend, dstRoster, "Dst enrollment spend").ConfigureAwait(false) ??
-            await ConfirmAsync(src, srcSpend, srcRoster, "Src enrollment spend").ConfigureAwait(false);
+        var dstNodeList = new PromotionNodeList(registration.DstPromotionTargets);
+        var srcNodeList = new PromotionNodeList(registration.SrcPromotionTargets);
+        return await ConfirmAsync(dstState, dstPending, dstNodeList, "Dst pending bootstrap").ConfigureAwait(false) ??
+            await ConfirmAsync(src, srcPending, srcNodeList, "Src pending bootstrap").ConfigureAwait(false) ??
+            await ConfirmAsync(dstState, dstSpend, dstNodeList, "Dst enrollment spend").ConfigureAwait(false) ??
+            await ConfirmAsync(src, srcSpend, srcNodeList, "Src enrollment spend").ConfigureAwait(false);
 
-        async Task<TransitionResult?> ConfirmAsync(ServerRecordWriter writer, RecordOp op, PromotionRoster roster, string step)
+        async Task<TransitionResult?> ConfirmAsync(ServerRecordWriter writer, RecordOp op, PromotionNodeList nodeList, string step)
         {
             if (await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is { } lost)
             {
                 return lost;
             }
 
-            var write = await writer.RunAsync(op, wayBack: false, roster: roster).ConfigureAwait(false);
+            var write = await writer.RunAsync(op, wayBack: false, nodeList: nodeList).ConfigureAwait(false);
             return write switch
             {
                 { Confirmed: true, Code: MoveScripts.Written } => null,
-                { Outcome: BarrierOutcome.ReplicaRosterMismatch } => new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: $"the {step} promotion roster does not match ROLE"),
+                { Outcome: BarrierOutcome.ReplicaNodeListMismatch } => new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: $"the {step} promotion node list does not match ROLE"),
                 _ => new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: $"the {step} is unconfirmed"),
             };
         }

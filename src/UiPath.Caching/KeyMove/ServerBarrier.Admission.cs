@@ -46,7 +46,7 @@ internal sealed partial class ServerBarrier
                 return Refused(code);
             }
 
-            var outcome = await ConfirmAsync(target with { Server = server }, written, roster: null).ConfigureAwait(false);
+            var outcome = await ConfirmAsync(target with { Server = server }, written, nodeList: null).ConfigureAwait(false);
             return new RecordWrite(outcome ?? BarrierOutcome.NotConfirmed, code, null, Proof: written.Proof);
         }
         catch (Exception ex) when (Transient(ex) || ex is TimeoutException)
@@ -123,7 +123,7 @@ internal sealed partial class ServerBarrier
 
         var code = written > 0 ? MoveScripts.Written : MoveScripts.AlreadyWrittenOrOlder;
         if (proof is { } held && Equals(await database.IdentifyEndpointAsync(ops[0].Key, Master).ConfigureAwait(false), server.EndPoint) &&
-            await ConfirmAsync(target, held, roster: null).ConfigureAwait(false) is { } outcome)
+            await ConfirmAsync(target, held, nodeList: null).ConfigureAwait(false) is { } outcome)
         {
             return new RecordWrite(outcome, code, null, Proof: held.Proof);
         }

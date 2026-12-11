@@ -28,6 +28,6 @@ internal static class NoSource
             return;
         }
 
-        throw new InvalidOperationException($"Cache '{cacheName}' is registered with no source, but its group '{group}' is not Done and swept (it is {acting.State}). Keep the source registered until the move is Done and its in-place keys are swept.");
+        throw new InvalidOperationException($"Cache '{cacheName}' is registered with no source, but its group '{group}' is not Done and swept (it is {KeyMoveStates.NameOf(acting.State, acting.Direction)}). Keep the source registered until the move is Done and its in-place keys are swept.");
     }
 }

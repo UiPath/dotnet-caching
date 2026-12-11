@@ -387,7 +387,7 @@ internal sealed class InstanceClaimRecovery(
         }
         else
         {
-            alert?.Invoke(group, ClaimOrphan, "the done certificate lacks matching durable S5 sweep evidence");
+            alert?.Invoke(group, ClaimOrphan, "the done certificate lacks matching durable done sweep evidence");
         }
     }
 

@@ -18,5 +18,5 @@ internal enum BarrierOutcome
     OwnerChanged,
 
     /// <summary>An eligible promotion target is unconfigured or missing from ROLE.</summary>
-    ReplicaRosterMismatch,
+    ReplicaNodeListMismatch,
 }
