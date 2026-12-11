@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
+using UiPath.Caching.Negotiation;
 using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.Broadcast;
@@ -211,6 +212,11 @@ public sealed class RouterSeamsIntegrationTests(RedisContainerFixture fixture) :
     {
         await node.SubscriptionConnectedAsync();
         await BroadcastNodeSignals.ReadyAsync(topic, Clock(node), due);
+
+        if (node.GetRequiredService<RedisStreamsTopicProvider>() is { Enabled: true } streams)
+        {
+            (await streams.DecideAsync(Timeout.InfiniteTimeSpan, Ct).WaitAsync(WaitBound, Ct)).Should().Be(StreamsState.Supported);
+        }
     }
 
     /// <summary>One read of the topic's reader per call: the clock ends the wait it is in, at most the longest backoff, and the next wait it begins ends the read. A new timer of the node is no sign of it: a late reconfigure of the client starts one of its own.</summary>
