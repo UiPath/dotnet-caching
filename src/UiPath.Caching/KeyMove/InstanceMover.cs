@@ -32,6 +32,7 @@ internal sealed class InstanceMover
     internal const string GenerationRestart = "generation";
     internal const string UnavailableAlert = "instance_mover_unavailable";
     internal const string TargetDiffersAlert = "instance_target_differs";
+    internal const string HashRefusedAlert = "instance_hash_refused";
 
     private readonly string _group;
     private readonly InstanceWitness _witness;
@@ -43,6 +44,7 @@ internal sealed class InstanceMover
     private Pass? _pass;
     private int _unavailable;
     private bool _differing;
+    private bool _hashRefusing;
 
     public InstanceMover(
         string group,
@@ -179,6 +181,7 @@ internal sealed class InstanceMover
         _pass = null;
         Certificate = null;
         _differing = false;
+        _hashRefusing = false;
     }
 
     // The marks come first, so a change during the reads below restarts the pass at once.
@@ -277,18 +280,18 @@ internal sealed class InstanceMover
         return ownership != InstanceKeyOwnership.Group;
     }
 
-    // Null goes on with the page. The instance promotion moves strings only, so a key of another kind in the plan stays and fails the pass.
+    // Null goes on with the page. Strings and hashes move; a key of another kind in the plan stays and fails the pass.
     private async Task<InstanceMoverStep?> MoveKeyAsync(Pass pass, StateRecord state, MoveScan scan, string logical, CancellationToken cancellationToken)
     {
-        if (scan.Kind != KeyMoveKind.String)
+        if (scan.Kind is not { } kind || kind is not (KeyMoveKind.String or KeyMoveKind.Hash))
         {
             Fail(pass);
             return null;
         }
 
         var outcome = state.State == KeyMoveStates.Done
-            ? await _witness.SweepAsync(_group, logical, state, _options.Promotion, cancellationToken).ConfigureAwait(false)
-            : await _witness.PromoteAsync(_group, logical, state, _options.Promotion, cancellationToken).ConfigureAwait(false);
+            ? await _witness.SweepAsync(_group, logical, kind, state, _options.Promotion, cancellationToken).ConfigureAwait(false)
+            : await _witness.PromoteAsync(_group, logical, kind, state, _options.Promotion, cancellationToken).ConfigureAwait(false);
         switch (Classify(outcome))
         {
             case KeyResult.Moved:
@@ -305,6 +308,7 @@ internal sealed class InstanceMover
                 break;
             default:
                 pass.Differs += outcome == InstancePromotionOutcome.TargetDiffers ? 1 : 0;
+                pass.HashRefused += outcome is InstancePromotionOutcome.HashTooLarge or InstancePromotionOutcome.HashFieldTtl ? 1 : 0;
                 Fail(pass);
                 break;
         }
@@ -325,6 +329,22 @@ internal sealed class InstanceMover
         {
             _options.Report?.Invoke(TargetDiffersAlert, $"{_group}:{ended.Differs}");
             _differing = true;
+        }
+    }
+
+    // A hash the copy refuses stays on its side, so the drain waits until an operator acts; the alert is raised once per run of such passes.
+    private void ReportHashRefused(InstanceMoverPass ended)
+    {
+        if (ended.HashRefused == 0)
+        {
+            _hashRefusing = false;
+            return;
+        }
+
+        if (!_hashRefusing)
+        {
+            _options.Report?.Invoke(HashRefusedAlert, $"{_group}:{ended.HashRefused}");
+            _hashRefusing = true;
         }
     }
 
@@ -349,6 +369,7 @@ internal sealed class InstanceMover
 
         var ended = pass.Summary();
         ReportDiffers(ended);
+        ReportHashRefused(ended);
         var clean = ended.Counted && ended.Failed == 0;
         var drained = clean && ended.Confirming && ended.Moved == 0;
         Certificate = drained ? new InstanceDrainCertificate(_group, state.Id, state.MoveId.GetValueOrDefault(), state.Direction, ScanPlan, now, ended.Restarts) : null;
@@ -403,6 +424,8 @@ internal sealed class InstanceMover
 
         public long Differs { get; set; }
 
+        public long HashRefused { get; set; }
+
         public void Advance(string cursor, int scans)
         {
             if (cursor != "0")
@@ -421,6 +444,6 @@ internal sealed class InstanceMover
             Ended = ++Unit >= Units.Length;
         }
 
-        public InstanceMoverPass Summary() => new(Confirming, Counted, Restarts, Moved, Failed, Differs);
+        public InstanceMoverPass Summary() => new(Confirming, Counted, Restarts, Moved, Failed, Differs, HashRefused);
     }
 }

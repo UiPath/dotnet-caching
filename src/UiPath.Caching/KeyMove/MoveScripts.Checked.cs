@@ -10,10 +10,11 @@ internal sealed partial class MoveScripts
 
     private const string ExecAbortReply = "EXECABORT";
 
-    // ARGV 18 to 21 of the checked effect: identity only, the new fence and its life, and the marker set to the token. ARGV 22 on: the members the token set must hold.
+    // ARGV 18 to 21 of the checked effect: identity only ('1') or a hash compared by its digest ('h'), the new fence and its life, and the marker set to the token. ARGV 22 on: the members the token set must hold.
     private const string WriterOption = "1";
+    private const string HashCompareOption = "h";
 
-    private const string CheckedEffectScript = ControlLiveLua + WitnessDigestLua + """
+    private const string CheckedEffectScript = ControlLiveLua + WitnessDigestLua + HeldValueLua + """
         local function check(command, ...)
           local reply = redis.pcall(command, ...)
           if type(reply) == 'table' and reply.err then
@@ -25,6 +26,10 @@ internal sealed partial class MoveScripts
           if ARGV[index] == '0' then return false end
           return ARGV[index + 1]
         end
+        local function data_value(key)
+          if ARGV[18] == 'h' then return held_value(key, digest_count(value(4))) end
+          return check('GET', key)
+        end
         local indexed = ARGV[15] ~= ''
         local journaled = #KEYS > 5 and not indexed
         local function preconditions()
@@ -34,7 +39,7 @@ internal sealed partial class MoveScripts
           if journaled and check('HEXISTS', KEYS[6], ARGV[13]) ~= 0 then return 3 end
           if check('SISMEMBER', KEYS[5], ARGV[11]) ~= 0 then return 2 end
           if ARGV[18] ~= '1' and (check('GET', KEYS[2]) ~= value(2)
-            or check('GET', KEYS[3]) ~= value(4)
+            or data_value(KEYS[3]) ~= value(4)
             or check('GET', KEYS[4]) ~= value(6)) then return 0 end
           if ARGV[17] ~= '' and check('SCARD', KEYS[5]) ~= tonumber(ARGV[17]) then return 0 end
           for i = 22, #ARGV do
@@ -459,6 +464,12 @@ internal sealed partial class MoveScripts
         static RedisValue Present(RedisValue value) => value.IsNull ? "0" : "1";
         static RedisValue Argument(RedisValue value) => value.IsNull ? RedisValue.EmptyString : value;
         static RedisValue Option(bool on) => on ? WriterOption : RedisValue.EmptyString;
+        static RedisValue Compare(CheckedMoveExpectation expected) => expected switch
+        {
+            { IdentityOnly: true } => WriterOption,
+            { Hash: true } => HashCompareOption,
+            _ => RedisValue.EmptyString,
+        };
         try
         {
             var reply = await _db.ScriptEvaluateAsync(
@@ -470,7 +481,7 @@ internal sealed partial class MoveScripts
                     tokenLifetime is { } ttl ? ttl : RedisValue.EmptyString,
                     journal?.Field ?? RedisValue.EmptyString, journal?.Payload ?? RedisValue.EmptyString,
                     index?.Member ?? RedisValue.EmptyString, WitnessTokenLimit, expected.Tokens ?? RedisValue.EmptyString,
-                    Option(expected.IdentityOnly), bump?.Fence ?? RedisValue.EmptyString,
+                    Compare(expected), bump?.Fence ?? RedisValue.EmptyString,
                     bump is { } bumped ? bumped.FenceLife : RedisValue.EmptyString, Option(bump is { Mark: true }),
                     .. expected.Members ?? [],
                 ],

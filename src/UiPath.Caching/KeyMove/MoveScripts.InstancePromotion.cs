@@ -48,11 +48,13 @@ internal sealed partial class MoveScripts
         """;
 
     // KEYS 1 control, 2 data, 3 fence, 4 marker, then the evidence sets the caller compares. ARGV 1 id, 2 the letters of the fields to read (v l f m),
-    // or e for the presence of the value without the value, 3 '1' when the server takes PEXPIRETIME.
+    // or e for the presence of the value without the value, d for the value of a hash unit (a hash's digest), or h for the fields of a hash,
+    // 3 '1' when the server takes PEXPIRETIME, with d or h: 4 the most fields a hash may have, and with h: 5 '1' when the server takes HPTTL. h sets the digest
+    // as the value and appends {refusal, fields} after the sets: refusal 1 too many fields, 2 a field TTL, 3 a key of another type.
     // The reply carries the absolute expiry after the marker, on the source's clock. Before 7.0 it is TIME plus PTTL, taken only when a second TIME
     // reads the same millisecond: before 7.0 both clocks run during a script, so one read alone can be a millisecond short. Three failed tries
     // leave it unmeasured (-3).
-    private const string InstanceSnapshotScript = """
+    private const string InstanceSnapshotScript = HeldValueLua + """
         local identity = redis.call('HGET', KEYS[1], 'id')
         if identity ~= ARGV[1] then return false end
         local function wants(field) return string.find(ARGV[2], field, 1, true) ~= nil end
@@ -60,7 +62,12 @@ internal sealed partial class MoveScripts
           local t = redis.call('TIME')
           return t[1] * 1000 + math.floor(t[2] / 1000)
         end
-        local value = wants('v') and redis.call('GET', KEYS[2]) or (wants('e') and redis.call('EXISTS', KEYS[2]) == 1 and '1')
+        local value, hash
+        if wants('h') then
+          value, hash = hash_fields(KEYS[2], tonumber(ARGV[4]), ARGV[5] == '1')
+        else
+          value = wants('v') and redis.call('GET', KEYS[2]) or wants('d') and held_value(KEYS[2], tonumber(ARGV[4])) or (wants('e') and redis.call('EXISTS', KEYS[2]) == 1 and '1')
+        end
         local life, expiry = -2, -2
         if wants('l') then
           life = redis.call('PTTL', KEYS[2])
@@ -81,6 +88,7 @@ internal sealed partial class MoveScripts
         end
         local reply = {identity, value, life, wants('f') and redis.call('GET', KEYS[3]), wants('m') and redis.call('GET', KEYS[4]), string.format('%.0f', expiry)}
         for i = 5, #KEYS do reply[#reply + 1] = redis.call('SMEMBERS', KEYS[i]) end
+        if hash then reply[#reply + 1] = hash end
         return reply
         """;
 
@@ -235,12 +243,16 @@ internal sealed partial class MoveScripts
 
     /// <summary>SNAP: the fields and evidence sets <paramref name="read"/> names, in one atomic read under the control identity; null when the identity refuses.</summary>
     /// <remarks>A field not read is null, and a life not read is -2. With <see cref="InstanceRead.Presence"/> alone the value is "1" when present.</remarks>
-    internal async Task<InstanceSnapshot?> InstanceSnapshotAsync(InstanceWitnessKeys keys, string id, InstanceRead read)
+    /// <param name="hashFields">Above 0 the key belongs to a hash unit of at most this many fields: its value is read as the digest a hash snapshot gives, which only the script computes.</param>
+    internal async Task<InstanceSnapshot?> InstanceSnapshotAsync(InstanceWitnessKeys keys, string id, InstanceRead read, int hashFields = 0)
     {
         var effect = keys.Key.Effect;
         var sets = SnapshotSets(keys, read);
-        var reply = await EvaluateAsync(
-            InstanceSnapshotScript, [effect.Control, effect.Data, effect.Fence, effect.Marker, .. sets], [id, SnapshotFields(read), ExpiryTime ? "1" : "0"]).ConfigureAwait(false);
+        var hash = hashFields > 0;
+        var fields = hash ? SnapshotFields(read).Replace("v", DigestLetter, StringComparison.Ordinal) : SnapshotFields(read);
+        var expiry = ExpiryTime ? "1" : "0";
+        RedisValue[] args = hash ? [id, fields, expiry, hashFields] : [id, fields, expiry];
+        var reply = await EvaluateAsync(InstanceSnapshotScript, [effect.Control, effect.Data, effect.Fence, effect.Marker, .. sets], args).ConfigureAwait(false);
         if (reply is null)
         {
             return await WatchedSnapshotAsync(effect, sets, id, read).ConfigureAwait(false);
