@@ -3,7 +3,7 @@ using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-// A group that has not started, and S0, use the router's per-group path with the same allocations and no extra commands.
+// A group that has not started, and one that is off, use the router's per-group path with the same allocations and no extra commands.
 public sealed class KeyMoveHotPathTests
 {
     private const int Calls = 2000;

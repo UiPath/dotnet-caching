@@ -129,7 +129,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>SMGC: removes an obsolete marker, one bound to neither the record's current binding value nor its retiring one.</summary>
-    /// <returns>1 removed, 0 the marker is not there or changed, -1 the marker is live or retiring and stays.</returns>
     public async Task<long> SupersessionGcAsync(RedisKey control, string field, string expected)
     {
         var reply = await EvaluateAsync(SmgcScript, [control], [field, expected]).ConfigureAwait(false);
@@ -165,7 +164,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>SRCDELG: the deletion of L whose authority is a marker; the marker's binding value must be the record's current one or its retiring one.</summary>
-    /// <returns>-1 identity, -9 the binding ended, otherwise the delete count.</returns>
     public async Task<long> SourceDeleteGuardedAsync(RedisKey key, RedisKey control, string id, string binding)
     {
         var reply = await EvaluateAsync(SrcDelGuardedScript, [key, control], [id, binding]).ConfigureAwait(false);
@@ -200,7 +198,6 @@ internal sealed partial class MoveScripts
         }).ConfigureAwait(false);
     }
 
-    /// <returns>-1 identity, -2 for a record above 2,048 fields, otherwise its new length.</returns>
     public async Task<long> CompactControlAsync(RedisKey control, string id)
     {
         var reply = await EvaluateAsync(CompactScript, [control], [id]).ConfigureAwait(false);

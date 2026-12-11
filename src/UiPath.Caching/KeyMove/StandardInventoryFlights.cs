@@ -3,14 +3,12 @@ using System.Runtime.CompilerServices;
 
 namespace UiPath.Caching.KeyMove;
 
-/// <summary>The standard inventory of the start gate and X3, run off the step one at a time per group; the step reads the last one finished and never waits for a scan.</summary>
-/// <remarks>A result counts only for the state it began under and only when no purge of the group came after its start. Each group's loop calls it alone.</remarks>
+/// <summary>The standard inventory of the start gate and the switch to copying, run off the step one at a time per group; the step reads the last one finished and never waits for a scan.</summary>
 internal sealed class StandardInventoryFlights(IGroupDataOps data, TimeProvider time)
 {
     private readonly ConcurrentDictionary<string, Entry> _groups = new(StringComparer.Ordinal);
 
     /// <summary>The last finished inventory that counts for <paramref name="stateId"/>, or null while none does.</summary>
-    /// <param name="hold">Keeps the last count usable past its reuse window and starts none, while the start round carries it on.</param>
     public async Task<StandardCount?> ReadAsync(string group, string stateId, CancellationToken cancellationToken, bool hold = false)
     {
         var entry = _groups.GetOrAdd(group, _ => new Entry());

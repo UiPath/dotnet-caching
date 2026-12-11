@@ -1,12 +1,6 @@
 namespace UiPath.Caching;
 
-/// <summary>
-/// Blocking forwarders over the <see cref="IHashCache{T}"/> async API. Each blocks on the
-/// underlying call via <c>.AsTask().GetAwaiter().GetResult()</c> — use only from sync call sites
-/// that can tolerate the thread-blocking cost.
-/// </summary>
-// Excluded from coverage — forwarders with no behavior of their own; the async impls are what
-// tests exercise.
+/// <summary>Blocking forwarders over the <see cref="IHashCache{T}"/> async API; use only from sync call sites that can tolerate blocking the thread.</summary>
 [ExcludeFromCodeCoverage]
 public static class HashCacheSyncExtensions
 {

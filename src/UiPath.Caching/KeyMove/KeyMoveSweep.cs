@@ -3,13 +3,6 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The sweep of N for one cache: every standard key the cache owns, with its forward fence and its staging keys, unlinked in batches.</summary>
-/// <remarks>
-/// The scan covers the cache's own standard patterns and, for the fences, the same patterns behind the <c>mg:</c> keyspace, through the connector prefix as
-/// <see cref="MasterScanner"/> applies it. A key is unlinked only when the key space says this cache alone owns it (the data key a fence or staging key was made for),
-/// so a cache whose name shares a prefix, a cache the app uses directly and a key of the move itself are never touched.
-/// The reverse fences and staging keys name an in-place key by hash, so no per-cache pattern reaches them; they are short-lived and every publish through them is refused while the gate is closed.
-/// </remarks>
-/// <param name="database">The connection that adds the connector prefix to every key.</param>
 internal sealed class KeyMoveSweep(MasterScanner scanner, IGroupKeySpace space, IDatabase database, MoveKeyNames names, int batchSize = 512)
 {
     private const string FencePrefix = MoveKeyNames.Keyspace + ":";
@@ -18,7 +11,6 @@ internal sealed class KeyMoveSweep(MasterScanner scanner, IGroupKeySpace space, 
     /// <summary>Unlinks what the cache owns in N and returns how many keys went; stops with <see cref="OperationCanceledException"/> when <paramref name="cancellationToken"/> is cancelled.</summary>
     public Task<long> SweepAsync(string group, string cacheId, CancellationToken cancellationToken) => SweepAsync(group, cacheId, () => false, cancellationToken);
 
-    /// <param name="lockLost">Asked before every batch is unlinked: a Clear whose lock has lapsed may have had its gates reopened, so no further key is deleted.</param>
     public async Task<long> SweepAsync(string group, string cacheId, Func<bool> lockLost, CancellationToken cancellationToken)
     {
         var data = space.PatternsOf(group, cacheId, MoveSide.Standard);

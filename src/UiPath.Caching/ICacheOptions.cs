@@ -12,11 +12,6 @@ public interface ICacheOptions
 
     bool? ConnectionMonitorEnabled { get; set; }
 
-    /// <summary>
-    /// When true, <c>GetOrAddAsync</c> caches a generator's null / empty result instead of re-invoking the
-    /// generator on every call; explicit <c>SetAsync(key, null)</c> and <c>SetAsync(key, empty)</c>
-    /// likewise persist the sentinel instead of removing the entry. Default false preserves legacy
-    /// behavior for callers that haven't opted in.
-    /// </summary>
+    /// <summary>When true, <c>GetOrAddAsync</c> caches a generator's null or empty result instead of re-invoking the generator, and <c>SetAsync(key, null)</c> or an empty value persists the sentinel instead of removing the entry. Default false.</summary>
     bool CacheNullValues { get => false; set => _ = value; }
 }

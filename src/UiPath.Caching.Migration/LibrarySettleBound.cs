@@ -17,8 +17,6 @@ internal static class LibrarySettleBound
     /// <summary>The library never relaxes a timeout past this.</summary>
     internal static readonly TimeSpan Ceiling = TimeSpan.FromSeconds(600);
 
-    /// <param name="pipeline">The library pipeline timeout of one call.</param>
-    /// <param name="liveConfiguration">The configuration of the multiplexer that sent the command, or null when none was ever seen.</param>
     public static TimeSpan Compute(TimeSpan pipeline, string? liveConfiguration) =>
         pipeline + (CommandTimeout(liveConfiguration) ?? Ceiling);
 

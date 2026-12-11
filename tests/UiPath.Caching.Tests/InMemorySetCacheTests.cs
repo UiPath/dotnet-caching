@@ -17,15 +17,7 @@ public class InMemorySetCacheTests
     [Fact]
     public void Name_is_InMemory() => CreateSut().Name.Should().Be("InMemory");
 
-    /// <summary>
-    /// The snapshot is keyed on the serializer's <c>byte[]</c> output, which compares by reference.
-    /// A populated local tier is authoritative, so without structural equality the wrong answer is
-    /// never corrected against the backing tier.
-    /// </summary>
-    /// <summary>
-    /// With a passthrough serializer the snapshot would otherwise hold the caller's own array, so
-    /// mutating it after the add would change an element's hash from inside the set.
-    /// </summary>
+    /// <summary>With a passthrough serializer the snapshot would otherwise hold the caller's own array, so mutating it after the add would change an element's hash from inside the set.</summary>
     [Fact]
     public async Task A_member_mutated_after_being_added_does_not_corrupt_the_snapshot()
     {

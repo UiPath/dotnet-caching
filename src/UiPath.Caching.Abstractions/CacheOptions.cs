@@ -27,11 +27,7 @@ public class CacheOptions
 
     public string DefaultCache { get; set; } = KnownCacheProviderNames.InMemoryRedis;
 
-    /// <summary>
-    /// Off when null or blank, the default: a named provider that is unknown, disabled or not registered gives <see cref="DefaultCache"/>.
-    /// When set, a known provider that is disabled or not registered gives this provider instead, an unknown name throws, and this
-    /// name is checked when the factory is built. A null or blank provider name gives <see cref="DefaultCache"/> either way.
-    /// </summary>
+    /// <summary>Off when null or blank, the default. When set, a known provider that is disabled or not registered gives this provider instead of <see cref="DefaultCache"/>, and an unknown name throws when the factory is built.</summary>
     public string? DisabledProviderFallback { get; set; }
 
     public string DefaultTopic { get; set; } = KnownTopicNames.RedisStreams;
@@ -53,41 +49,15 @@ public class CacheOptions
     public bool ConnectionMonitorEnabled { get; set; } = true;
 
 
-    /// <summary>
-    /// Initial wait between distributed-lock acquire retries when the lock is contended.
-    /// The interval doubles after every failed attempt up to <see cref="DistributedLockMaxPollInterval"/>.
-    /// Actual delays vary ±20% due to jitter applied at each step to de-synchronize concurrent waiters.
-    /// Defaults to 50 ms. Must be greater than zero and ≤ <see cref="IMultilayerCacheOptions.DistributedLockTimeout"/>;
-    /// otherwise the first retry sleep clamps to the remaining wait budget, neutralizing exponential backoff
-    /// and limiting the loop to ~1–2 acquire attempts.
-    /// </summary>
+    /// <summary>Initial wait between distributed-lock acquire retries, doubled after each failed attempt up to <see cref="DistributedLockMaxPollInterval"/> with about ±20% jitter. Defaults to 50 ms; must be greater than zero and at most <see cref="IMultilayerCacheOptions.DistributedLockTimeout"/>, or backoff is neutralized.</summary>
     public TimeSpan DistributedLockPollInterval { get; set; } = TimeSpan.FromMilliseconds(50);
 
-    /// <summary>
-    /// Upper bound for the exponential-backoff retry interval used by the distributed lock.
-    /// Defaults to 500 ms. Must be greater than or equal to <see cref="DistributedLockPollInterval"/>.
-    /// Values above <see cref="IMultilayerCacheOptions.DistributedLockTimeout"/> are accepted but have no
-    /// effect — the remaining-wait clamp on each sleep takes over before the cap is reached.
-    /// </summary>
+    /// <summary>Upper bound for the distributed lock's backoff interval. Defaults to 500 ms; must be at least <see cref="DistributedLockPollInterval"/>.</summary>
     public TimeSpan DistributedLockMaxPollInterval { get; set; } = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>
-    /// Per-cache-instance policies keyed by name. <see cref="ICache{T}"/> / <see cref="IHashCache{T}"/>
-    /// bind a policy by name at construction (defaulting to <c>typeof(T).FullName!</c>); the resolved
-    /// policy drives lock settings, foreground factory timeout, hydrating-cache behavior, and the
-    /// L1/L2 TTLs via <see cref="CachePolicy.LocalExpiration"/> /
-    /// <see cref="CachePolicy.LocalExpirationDisconnected"/> /
-    /// <see cref="CachePolicy.DistributedExpiration"/>. Per-call <c>expiration</c> arguments still
-    /// take precedence over the policy's L2 TTL. Names not registered fall back to
-    /// <see cref="DefaultCachePolicy"/>.
-    /// </summary>
+    /// <summary>Per-cache-instance policies keyed by name; a cache binds one at construction (default <c>typeof(T).FullName!</c>) and an unregistered name falls back to <see cref="DefaultCachePolicy"/>. A per-call <c>expiration</c> still takes precedence over the policy's L2 TTL.</summary>
     public IDictionary<string, CachePolicy> Policies { get; set; } = new Dictionary<string, CachePolicy>();
 
-    /// <summary>
-    /// Fallback policy used when a cache instance's name is not registered in <see cref="Policies"/>.
-    /// When null, each cache implementation materializes its own effective default from its provider
-    /// options (<c>IMultilayerCacheOptions.LocalMaxExpiration</c>, <c>DefaultExpiration</c>, lock
-    /// fields, etc.) at construction.
-    /// </summary>
+    /// <summary>Fallback policy for a cache instance whose name is not in <see cref="Policies"/>; when null, each cache builds its own default from its provider options.</summary>
     public CachePolicy? DefaultCachePolicy { get; set; }
 }

@@ -1,7 +1,7 @@
 namespace UiPath.Caching.Migration;
 
 /// <summary>Formats logical standard keys without the connector prefix.</summary>
-/// <remarks>Parsing a formatted key returns its canonical caller key and all parts in declared order. Formatting those results reproduces the exact key, which every matching pattern must cover.</remarks>
+/// <remarks>Formatting what parsing returns reproduces the exact key, which every matching pattern must cover.</remarks>
 public interface IStandardKeyFormat
 {
     /// <summary>The stable, unique names of the parts in wire order.</summary>

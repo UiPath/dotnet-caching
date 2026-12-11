@@ -3,10 +3,7 @@ using System.Text.Json;
 
 namespace UiPath.Caching.Broadcast;
 
-/// <summary>
-/// Finds a JSON event's top-level source property and compares its text with one source's, allocating nothing.
-/// Linked into UiPath.Caching.CloudEvents.
-/// </summary>
+/// <summary>Finds a JSON event's top-level source property and compares its text with one source's, allocating nothing. Linked into UiPath.Caching.CloudEvents.</summary>
 internal sealed class JsonSourceMatcher : IEventSourceMatcher
 {
     private readonly byte[] _property;
@@ -18,11 +15,7 @@ internal sealed class JsonSourceMatcher : IEventSourceMatcher
         _texts = texts;
     }
 
-    /// <summary>
-    /// A matcher for the texts of <paramref name="source"/> a node writes, each kept only when <paramref name="decodeProbe"/>,
-    /// the formatter's own decode of a payload carrying it, gives an event SameSource counts as <paramref name="source"/>'s.
-    /// Null when no text passes.
-    /// </summary>
+    /// <summary>A matcher for the texts of <paramref name="source"/> a node writes, each kept only when <paramref name="decodeProbe"/> gives an event SameSource counts as <paramref name="source"/>'s; null when no text passes.</summary>
     public static JsonSourceMatcher? Create(ReadOnlySpan<byte> property, Uri source, Func<string, IEvent?> decodeProbe)
     {
         var normalized = Normalized(source);
@@ -39,10 +32,7 @@ internal sealed class JsonSourceMatcher : IEventSourceMatcher
         return texts.Count == 0 ? null : new JsonSourceMatcher(property.ToArray(), [.. texts]);
     }
 
-    /// <summary>
-    /// True when the payload is one JSON object whose source property, present once, is a string equal to one of the texts.
-    /// Any other shape, a second source property and malformed JSON are not this source's.
-    /// </summary>
+    /// <summary>True when the payload is one JSON object whose source property, present once, is a string equal to one of the texts; any other shape or malformed JSON is not this source's.</summary>
     public bool IsFromSource(ReadOnlyMemory<byte> payload)
     {
         try

@@ -3,7 +3,6 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The inventory on the masters: owned keys of the source side per cache, those a mover would still move, and the canary.</summary>
-/// <param name="database">The view without the connector prefix, for the life of a physical key.</param>
 internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, StateStore store, IDatabase database, string connectorPrefix, TimeProvider time, Action<KeyMoveAlert>? alert = null, IValueClassifier? values = null)
 {
     private const int LifeBatch = 256;

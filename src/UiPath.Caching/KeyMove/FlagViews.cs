@@ -7,8 +7,6 @@ internal sealed class FlagViews(StageDriverOptions options, TimeProvider time)
 {
     private readonly ConcurrentDictionary<string, GroupSamples> _groups = new(StringComparer.Ordinal);
 
-    /// <param name="stageFlag">The flag value the current state stands for: 2 for off, 3 for preparing to copying, 4 for copied, 5 for done.</param>
-    /// <param name="confirmLevel">The level whose continuous agreement is measured (the CloseConfirm level), or null.</param>
     public FlagVerdict Sample(string group, IReadOnlyList<NodeAdvert> fresh, int stageFlag, int? confirmLevel = null, bool requireContinuousSamples = false)
     {
         var samples = _groups.GetOrAdd(group, _ => new GroupSamples());

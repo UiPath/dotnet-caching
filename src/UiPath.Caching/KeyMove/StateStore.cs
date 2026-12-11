@@ -34,7 +34,7 @@ internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, Mo
 
     public Task<long> ServerMicrosecondsAsync(string group) => scripts.ServerMicrosecondsAsync(names.State(group));
 
-    /// <summary>X0 for the managed cache ids <paramref name="cacheIds"/>: creates the off state, or refreshes the set of a off state; any later stage is refused.</summary>
+    /// <summary>Creates the off state for the managed cache ids <paramref name="cacheIds"/>, or refreshes the set of an off state; any later stage is refused.</summary>
     public async Task<InitResult> InitAsync(string group, IEnumerable<string> cacheIds, CancellationToken cancellationToken)
     {
         var caches = StateRecord.EncodeCaches(cacheIds);

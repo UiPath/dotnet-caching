@@ -3,8 +3,6 @@ using System.Runtime.ExceptionServices;
 namespace UiPath.Caching;
 
 /// <summary>A value fail-safe returned in place of a generation: never stored, and reported as not generated and with no live expiration.</summary>
-/// <param name="failure">The generator's error, when fail-safe answered it.</param>
-/// <param name="late">The generator's own answer, when fail-safe stopped waiting for it.</param>
 internal sealed class StaleEntry<T>(StaleValue value, ICacheEntry<T?> kept, Exception? failure = null, Task<ICacheEntry<T?>?>? late = null) : ICacheEntry<T?>, IStaleEntry
 {
     public T? Value => kept.Value;

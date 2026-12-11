@@ -8,10 +8,7 @@ internal static class NoSource
     public static NotSupportedException ClearRefused(string cacheName) =>
         new($"Cache '{cacheName}' is registered with no source, and the router clears keys only through its source.");
 
-    /// <summary>
-    /// A cache of a key move group works without its source only once the group is Done and swept: before that the source gives the layout of the in-place keys
-    /// that the move reads and writes, and a reverse move needs it. The library route of such a cache is refused until then, so the router stays in bypass.
-    /// </summary>
+    /// <summary>A cache of a key move group works without its source only once the group is Done and swept; before that the move needs the source's layout of the in-place keys, so the library route is refused and the router stays in bypass.</summary>
     public static void RequireDoneAndSwept(IKeyMovePlane plane, string cacheName, string group)
     {
         var rules = plane.LiveRulesFor(group);

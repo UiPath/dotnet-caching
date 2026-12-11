@@ -9,11 +9,7 @@ using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.Distributed;
 
-/// <summary>
-/// Exercises the recommended tier against a real Redis. The other adapter tests substitute
-/// <see cref="IHashCache"/> or run on the InMemory tier, so the hash wire layout, the physical keyspace and
-/// metadata-only refresh are only verified here — through StackExchange.Redis, as deployments use it.
-/// </summary>
+/// <summary>Exercises the recommended tier against a real Redis; the other adapter tests substitute <see cref="IHashCache"/> or use the InMemory tier, so the hash wire layout, physical keyspace and metadata-only refresh are verified only here.</summary>
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public class DistributedCacheRedisIntegrationTests(RedisContainerFixture fixture)
@@ -138,10 +134,7 @@ public class DistributedCacheRedisIntegrationTests(RedisContainerFixture fixture
         await cache.RemoveAsync(key, token);
     }
 
-    /// <summary>
-    /// The provider sets <see cref="RedisCacheOptions.AwaitRefresh"/>, so the extension is in effect when the
-    /// call returns and the result reports whether it applied — neither is true fire-and-forget.
-    /// </summary>
+    /// <summary>The provider sets <see cref="RedisCacheOptions.AwaitRefresh"/>, so the extension is in effect when the call returns and the result reports whether it applied; neither is true fire-and-forget.</summary>
     [Fact]
     public async Task Refresh_is_applied_and_reported_before_it_returns()
     {

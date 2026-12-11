@@ -1,10 +1,6 @@
 namespace UiPath.Caching.Config;
 
-/// <summary>
-/// Forces <see cref="RedisCacheOptions.CacheNullValues"/> on whenever the wrapping
-/// <see cref="InMemoryRedisCacheOptions"/> has it on, so cached nulls survive L1 eviction and stay
-/// visible across nodes.
-/// </summary>
+/// <summary>Forces <see cref="RedisCacheOptions.CacheNullValues"/> on whenever the wrapping <see cref="InMemoryRedisCacheOptions"/> has it on, so cached nulls survive L1 eviction and stay visible across nodes.</summary>
 internal sealed class PropagateCacheNullValuesFromMultilayer : IPostConfigureOptions<RedisCacheOptions>
 {
     private readonly IOptions<InMemoryRedisCacheOptions> _source;

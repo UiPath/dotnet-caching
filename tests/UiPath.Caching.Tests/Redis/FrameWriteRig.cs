@@ -13,10 +13,7 @@ using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Redis;
 
-/// <summary>
-/// Nodes over a real Redis for the write side of the entry frame: a write gate a test closes, a write pipeline whose attempts a test can hold or
-/// repeat, a serializer hook, a counting clock whose UTC reading and timestamp move apart, and the command log of the read tests.
-/// </summary>
+/// <summary>Nodes over a real Redis for the write side of the entry frame: a write gate a test closes, a write pipeline whose attempts a test can hold or repeat, a serializer hook, a counting clock whose UTC reading and timestamp move apart, and the command log of the read tests.</summary>
 internal sealed class FrameWriteRig : IAsyncDisposable
 {
     public static readonly TimeSpan Window = TimeSpan.FromSeconds(60);

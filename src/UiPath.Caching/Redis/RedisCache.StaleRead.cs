@@ -12,7 +12,6 @@ internal sealed partial class RedisCache
 
     private interface IReadShape<in T, out TResult> : IReadTelemetry
     {
-        /// <param name="fromRead">False for the miss entry made after the read, which says nothing of what the read found.</param>
         static abstract TResult Of(ICacheEntry<T?> entry, bool fromRead, bool expired, RedisKey key, in TelemetryScope operation);
     }
 

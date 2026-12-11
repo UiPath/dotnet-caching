@@ -70,7 +70,6 @@ internal sealed class VersionRegistry
     }
 
     /// <summary>Before serving through the library, a node stamps its own version and anchor together for every versioned cache of <paramref name="group"/>, then seeds the previous version once.</summary>
-    /// <param name="cancellationToken">The start's token: a Redis call that does not answer does not hold the start past it.</param>
     public async Task StampAsync(IDatabase database, MoveKeyNames names, string group, CancellationToken cancellationToken = default)
     {
         var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
@@ -110,9 +109,6 @@ internal sealed class VersionRegistry
     }
 
     /// <summary>The leader's step: stamps the own and advertised versions with the time now, seeds the previous version once, and prunes the versions older than the cache's longest entry life that no standard key holds.</summary>
-    /// <param name="ownScope">The scope token of this node's adverts: a node of another scope adds no version.</param>
-    /// <param name="fresh">The adverts of the live nodes.</param>
-    /// <param name="hasStandardKeys">Whether any key matches the glob.</param>
     public async Task RecordAsync(IDatabase database, MoveKeyNames names, string group, string? ownScope, IReadOnlyList<NodeAdvert> fresh, Func<string, CancellationToken, Task<bool>> hasStandardKeys, CancellationToken cancellationToken)
     {
         var now = _time.GetUtcNow().ToUnixTimeMilliseconds();

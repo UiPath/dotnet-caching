@@ -73,7 +73,7 @@ public sealed partial class EntryFrameReadIntegrationTests
         (await Db.KeyExistsAsync(raw)).Should().BeTrue("an expired frame is no unreadable value");
     }
 
-    // T1, UseKeyDeadline (FR4; teeth-keydeadline-C9strict): judged by its frame expiration alone, the entry would end in an hour.
+    // UseKeyDeadline: judged by its frame expiration alone, the entry would end in an hour.
     [Theory]
     [InlineData(Scripts.Off)]
     [InlineData(Scripts.On)]

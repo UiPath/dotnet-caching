@@ -41,6 +41,5 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>What a marked write rests on in the control record: the field that names the binding, its value, the limit, and whether the marker field already exists.</summary>
-    /// <param name="Refusal">0 to go on, otherwise <see cref="NoBinding"/> or <see cref="RecordFull"/>, and nothing is changed.</param>
     private readonly record struct MarkerAdmission(long Refusal, RedisValue BindingFieldValue, string BindingField, RedisValue Binding, RedisValue Limit, bool Present, long Ceiling);
 }

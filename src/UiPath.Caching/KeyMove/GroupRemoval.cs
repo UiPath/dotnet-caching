@@ -3,9 +3,6 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary><c>RemoveGroup</c>, the one command that deletes control records and the state, for a off group or a done group whose sweep completed.</summary>
-/// <remarks>The claim field goes first, the records next and the state last, so a command that stopped half way is repeated from the state it left.</remarks>
-/// <param name="dropClaim">CLAIMDROP of the move claim, which another change owns; null when the group takes no claim.</param>
-/// <param name="sets">What a done group with a set cache must show before it goes; null checks nothing.</param>
 internal sealed class GroupRemoval(
     StateStore store,
     MoveScripts stateScripts,

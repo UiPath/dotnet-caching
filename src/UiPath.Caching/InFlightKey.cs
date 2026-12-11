@@ -1,7 +1,6 @@
 namespace UiPath.Caching;
 
 /// <summary>A composed key, the type read under it and the local lifetimes a hit is kept for, the parts of a policy a shared read uses: reads that differ in any of them are not shared.</summary>
-/// <remarks>Each lifetime is held as its ticks, half the size of a nullable one, since every run and its place in the table hold a copy of the key.</remarks>
 internal readonly record struct InFlightKey
 {
     // The ticks of a lifetime that is not set. The lowest lifetime there is has the same ticks, so it is held as one tick more and never reads as not set.

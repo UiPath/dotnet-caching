@@ -28,6 +28,5 @@ internal interface IReplayTier
 
     ValueTask<ReplayAnswer> ReplaySetAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, long stamp, CancellationToken cancellationToken);
 
-    /// <param name="random">The random bits of the tombstone, fixed per note so a second try writes the same bytes.</param>
     ValueTask<ReplayAnswer> ReplayRemoveAsync(CacheKey cacheKey, long stamp, ushort random, CancellationToken cancellationToken);
 }

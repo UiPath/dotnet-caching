@@ -1,10 +1,6 @@
 namespace UiPath.Caching;
 
-/// <summary>
-/// The monotonic anchor of a deadline that a framed write holds: a <see cref="TimeProvider.GetTimestamp"/> reading taken before the UTC reading
-/// that made or validated the deadline, and the life the deadline had at that UTC reading. A send counts the life left on both clocks, so a UTC
-/// clock set back after the capture adds nothing. Default is no anchor.
-/// </summary>
+/// <summary>The monotonic anchor of a deadline that a framed write holds: a <see cref="TimeProvider.GetTimestamp"/> reading taken before the UTC reading that made or validated the deadline, and the life the deadline had at that UTC reading. A send counts the life left on both clocks, so a UTC clock set back after the capture adds nothing. Default is no anchor.</summary>
 internal readonly record struct WriteAnchor(long Stamp, TimeSpan Life)
 {
     public bool IsSet => Life > TimeSpan.Zero;

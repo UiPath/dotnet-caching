@@ -20,14 +20,14 @@ public sealed class ReverseJourneyTests(RedisFixture fixture)
         await kit.SeedAsync(Keys.ToDictionary(k => k, k => ("v-" + k, (TimeSpan?)null)));
         var expected = Keys.ToDictionary(k => k, k => (string?)("v-" + k));
 
-        // Forward S3: two keys promoted by reads, one written, one deleted; the rest stay in L.
+        // Forward copying: two keys promoted by reads, one written, one deleted; the rest stay in L.
         await ReadAllAsync(client, expected, "k0", "k1");
         await SetAsync(client, expected, "k2", "w2");
         await RemoveAsync(client, expected, "k3");
         (await kit.Kit.ExistsAsync(kit.Kit.N("k0"))).Should().BeTrue();
         (await kit.Kit.ExistsAsync(kit.Kit.L("k4"))).Should().BeTrue("a key no read or write touched stays in L");
 
-        // S1(rev): Src is N; reads take N first and promote nothing, a write lands on N and deletes L, a delete clears both.
+        // Returning: Src is N; reads take N first and promote nothing, a write lands on N and deletes L, a delete clears both.
         await kit.Kit.SetStateAsync("S1", direction: "rev");
         await ExpectAsync(client, expected);
         (await kit.Kit.ExistsAsync(kit.Kit.L("k0"))).Should().BeFalse("an S1(rev) read leaves the N-only key in N");
@@ -35,7 +35,7 @@ public sealed class ReverseJourneyTests(RedisFixture fixture)
         await RemoveAsync(client, expected, "k1");
         await ExpectAsync(client, expected);
 
-        // S3(rev): reads promote back, the reverse mover moves the rest, and a write lands on L.
+        // Copying back: reads promote back, the reverse mover moves the rest, and a write lands on L.
         await kit.Kit.SetStateAsync("S3", direction: "rev");
         await ReadAllAsync(client, expected, "k0");
         await kit.RunOnePassAsync(kit.Host(state: () => kit.State(direction: "rev")), "rev");
@@ -43,7 +43,7 @@ public sealed class ReverseJourneyTests(RedisFixture fixture)
         await SetAsync(client, expected, "k5", "w5");
         await ExpectAsync(client, expected);
 
-        // S4(rev): nothing is left in N, and every key reads from L.
+        // Copied back: nothing is left in N, and every key reads from L.
         await kit.Kit.SetStateAsync("S4", direction: "rev");
         await ExpectAsync(client, expected);
         await ExpectLayoutAsync(kit.Kit, expected);
@@ -57,7 +57,7 @@ public sealed class ReverseJourneyTests(RedisFixture fixture)
         await kit.SeedAsync(Keys.ToDictionary(k => k, k => ("v-" + k, (TimeSpan?)null)));
         var expected = Keys.ToDictionary(k => k, k => (string?)("v-" + k));
 
-        // The forward mover drains L, and S4 writes N only.
+        // The forward mover drains L, and the copied state writes N only.
         await kit.RunOnePassAsync(kit.Host());
         foreach (var key in Keys)
         {
@@ -100,7 +100,7 @@ public sealed class ReverseJourneyTests(RedisFixture fixture)
             await kit.SetAsync(kit.L(key), expected[key]);
         }
 
-        // Forward S3: two hashes promoted by reads, a merge into one, a field delete from another.
+        // Forward copying: two hashes promoted by reads, a merge into one, a field delete from another.
         await HashReadAsync(client, "k0", expected["k0"]);
         await HashReadAsync(client, "k1", expected["k1"]);
         await MergeAsync(client, expected, "k2", "c", "3");
@@ -114,7 +114,7 @@ public sealed class ReverseJourneyTests(RedisFixture fixture)
             (await kit.Kit.ExistsAsync(other)).Should().BeFalse($"{holder} is the only copy");
         }
 
-        // S1(rev): field writes are refused there, while a whole replace and a key delete run.
+        // Returning: field writes are refused there, while a whole replace and a key delete run.
         await kit.Kit.SetStateAsync("S1", direction: "rev");
         await ExpectHashesAsync(client, expected);
         (await client.SetAsync("k4", KeyMoveHashKit.Items(("z", "9")), Merge(), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
@@ -123,7 +123,7 @@ public sealed class ReverseJourneyTests(RedisFixture fixture)
         expected.Remove("k5");
         await ExpectHashesAsync(client, expected);
 
-        // S3(rev): reads and merges promote what N holds. Field deletes clear the named fields directly in N and L.
+        // Copying back: reads and merges promote what N holds. Field deletes clear the named fields directly in N and L.
         await kit.Kit.SetStateAsync("S3", direction: "rev");
         await MergeAsync(client, expected, "k0", "d", "4");
         await RemoveFieldAsync(client, expected, "k1", "b");

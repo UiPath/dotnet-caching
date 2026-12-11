@@ -1,10 +1,6 @@
 namespace UiPath.Caching.Redis;
 
-/// <summary>
-/// The deadline a fill, a compare-and-swap or a stamped write carries down to its sends. The plain one is today's: the bytes as given and the
-/// UTC remainder. The anchored one is the framed branch's: the send form of the bytes and the remainder on both clocks. The two
-/// differ only in type, so the plain instantiation keeps the shape of today's states and the anchored one adds its 16-byte anchor.
-/// </summary>
+/// <summary>The deadline a fill, a compare-and-swap or a stamped write carries down to its sends. The plain one holds the bytes as given and the UTC remainder; the anchored one holds the send form of the bytes and the remainder on both clocks. The two differ only in type, so the plain instantiation keeps the shape of the existing states and the anchored one adds its 16-byte anchor.</summary>
 internal sealed partial class RedisCache
 {
     private interface IWriteDeadline

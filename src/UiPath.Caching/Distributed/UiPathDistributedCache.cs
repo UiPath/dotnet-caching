@@ -5,12 +5,7 @@ using UiPath.Caching.Config;
 
 namespace UiPath.Caching.Distributed;
 
-/// <summary>
-/// <see cref="IDistributedCache"/> over an <see cref="IHashCache"/>. Keys are always case-sensitive;
-/// each entry is a hash of <c>data</c> plus <c>absexp</c>/<c>sldexp</c> expiration metadata, so a
-/// refresh reads the metadata without transferring the payload. The caller's key is trimmed before the key strategy sees it,
-/// so a strategy returning <see cref="CacheKeyCasing.Verbatim"/> can add text but cannot restore the caller's whitespace.
-/// </summary>
+/// <summary><see cref="IDistributedCache"/> over an <see cref="IHashCache"/>. Keys are case-sensitive; each entry is a hash of <c>data</c> plus <c>absexp</c>/<c>sldexp</c> metadata, so a refresh reads the metadata without the payload. The caller's key is trimmed before the key strategy sees it, so a <see cref="CacheKeyCasing.Verbatim"/> strategy cannot restore the whitespace.</summary>
 internal sealed partial class UiPathDistributedCache : IDistributedCache
 {
     private const string DataField = "data";
@@ -32,13 +27,6 @@ internal sealed partial class UiPathDistributedCache : IDistributedCache
     private readonly TimeProvider _clock;
     private readonly ILogger _logger;
 
-    /// <param name="keyStrategy">
-    /// Applied to every composed key — <see cref="UiPathDistributedCacheOptions.CacheKeyStrategy"/> as resolved
-    /// by registration. Applied here rather than through the backing provider's own
-    /// <c>ICacheOptions.CacheKeyStrategy</c>, which the Redis tier's hash cache does not consult; going
-    /// through the provider would make the stored key depend on the tier.
-    /// </param>
-    /// <param name="tierRetainsValues">True for the memory-backed tiers, which keep the values they are handed, so a borrowed buffer is copied before the write.</param>
     public UiPathDistributedCache(
         IHashCache cache,
         UiPathDistributedCacheOptions options,
@@ -101,17 +89,11 @@ internal sealed partial class UiPathDistributedCache : IDistributedCache
         return WriteAsync(key, value, options, token).AsTask();
     }
 
-    /// <summary>
-    /// Past its absolute deadline. Reported as a miss and left to expire on its own: deleting it here would
-    /// race a writer that has just replaced the value.
-    /// </summary>
+    /// <summary>Past its absolute deadline: reported as a miss and left to expire, since deleting it would race a writer that has just replaced the value.</summary>
     private static bool IsExpired(DateTimeOffset? absolute, DateTimeOffset now) =>
         absolute is { } cap && cap <= now;
 
-    /// <summary>
-    /// The stored payload. Metadata without a data field is a hit with an empty payload, because the hash
-    /// layer reports a zero-length value as absent.
-    /// </summary>
+    /// <summary>The stored payload. Metadata without a data field is a hit with an empty payload, because the hash layer reports a zero-length value as absent.</summary>
     private static ReadOnlyMemory<byte> Payload(IDictionary<string, ReadOnlyMemory<byte>> fields) =>
         fields.TryGetValue(DataField, out var data) ? data : default;
 
@@ -123,14 +105,7 @@ internal sealed partial class UiPathDistributedCache : IDistributedCache
             ? array
             : payload.ToArray();
 
-    /// <summary>
-    /// Decodes both expiration fields, or reports a miss. The accepted values are exactly the ones a write can
-    /// produce, so a stored entry always round-trips and anything else — a field the hash layer returned empty
-    /// because the key is absent, text that does not parse, or a number outside the field's range — is a miss.
-    /// Presence and meaning are settled in this one pass on purpose: deciding them separately let a value
-    /// satisfy the presence test and then decode to "no expiration", which serves the payload as an entry that
-    /// never expires.
-    /// </summary>
+    /// <summary>Decodes both expiration fields, or reports a miss. It accepts exactly what a write can produce, and settles presence and meaning in one pass: deciding them separately let a value pass the presence test and decode to no expiration, serving an entry that never expires.</summary>
     private static bool TryDecodeMetadata(IDictionary<string, ReadOnlyMemory<byte>> fields, out EntryMetadata metadata)
     {
         metadata = default;
@@ -146,14 +121,7 @@ internal sealed partial class UiPathDistributedCache : IDistributedCache
         return true;
     }
 
-    /// <summary>
-    /// One field. True with a value, true with null for the <see cref="Absent"/> sentinel, false when the field
-    /// holds something no write could have produced. A write emits either the sentinel or a strictly positive
-    /// tick count within the field's range: an absolute deadline is required to be in the future, and
-    /// <see cref="DistributedCacheEntryOptions.SlidingExpiration"/> only permits positive durations. Parsed
-    /// straight from the bytes: only a leading sign is tolerated around the digits, because that is all
-    /// <see cref="EncodeTicks"/> emits, and the whole field has to be consumed.
-    /// </summary>
+    /// <summary>One field: true with a value, true with null for the <see cref="Absent"/> sentinel, false for what no write could have produced (the sentinel or a strictly positive tick count within range). Parsed from the bytes, tolerating only a leading sign, as <see cref="EncodeTicks"/> emits.</summary>
     private static bool TryDecodeTicks(IDictionary<string, ReadOnlyMemory<byte>> fields, string field, long maxTicks, out long? ticks)
     {
         ticks = null;
@@ -246,10 +214,7 @@ internal sealed partial class UiPathDistributedCache : IDistributedCache
         }
     }
 
-    /// <summary>
-    /// Writes the entry, honoring "until removed" literally: <see cref="DateTimeOffset.MaxValue"/> persists
-    /// the key. Tested before the configured default so that default cannot silently override the flag.
-    /// </summary>
+    /// <summary>Writes the entry, honoring "until removed" literally: <see cref="DateTimeOffset.MaxValue"/> persists the key. Tested before the configured default so that default cannot override the flag.</summary>
     private ValueTask<bool> StoreAsync(
         CacheKey cacheKey,
         IDictionary<string, ReadOnlyMemory<byte>> fields,
@@ -325,17 +290,11 @@ internal sealed partial class UiPathDistributedCache : IDistributedCache
         return fields;
     }
 
-    /// <summary>
-    /// Slide-by-rewrite writes the entry back, so it needs the payload in hand even on a refresh; that
-    /// tier's read is in-process, which makes pulling every field free.
-    /// </summary>
+    /// <summary>Slide-by-rewrite writes the entry back, so it needs the payload even on a refresh; that tier's read is in-process, so pulling every field is free.</summary>
     private string[] FieldsToRead(bool includeData) =>
         includeData || _slideByRewrite ? EntryFields : MetadataFields;
 
-    /// <summary>
-    /// Extends the entry's deadline. Memory-backed tiers write it back instead of refreshing, because their
-    /// refresh evicts the local entry and the inner cache cannot restore it.
-    /// </summary>
+    /// <summary>Extends the entry's deadline. Memory-backed tiers write it back, because their refresh evicts the local entry and the inner cache cannot restore it.</summary>
     private async ValueTask SlideAsync(
         CacheKey cacheKey,
         IDictionary<string, ReadOnlyMemory<byte>> fields,

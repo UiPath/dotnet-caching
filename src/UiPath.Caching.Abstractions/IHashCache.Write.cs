@@ -90,7 +90,6 @@ public partial interface IHashCache
     ValueTask<bool> RefreshAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default);
 
     /// <inheritdoc cref="RefreshAsync{T}(CacheKey, CachePolicy, CancellationToken)"/>
-    /// <remarks>Builds the key from the text, normalized as <c>new CacheKey(text)</c> normalizes it.</remarks>
     [OverloadResolutionPriority(2)]
     sealed ValueTask<bool> RefreshAsync<T>(ref CacheKeyHandler cacheKey, CachePolicy? policy, CancellationToken token = default) =>
         RefreshAsync<T>(cacheKey.ToCacheKey(), policy, token);
@@ -98,7 +97,6 @@ public partial interface IHashCache
     ValueTask<bool> RefreshAsync<T>(CacheKey cacheKey, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default);
 
     /// <inheritdoc cref="RefreshAsync{T}(CacheKey, TimeSpan, CachePolicy, CancellationToken)"/>
-    /// <remarks>Builds the key from the text, normalized as <c>new CacheKey(text)</c> normalizes it.</remarks>
     [OverloadResolutionPriority(2)]
     sealed ValueTask<bool> RefreshAsync<T>(ref CacheKeyHandler cacheKey, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default) =>
         RefreshAsync<T>(cacheKey.ToCacheKey(), expiration, policy, token);
@@ -106,7 +104,6 @@ public partial interface IHashCache
     ValueTask<bool> RefreshAsync<T>(CacheKey cacheKey, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default);
 
     /// <inheritdoc cref="RefreshAsync{T}(CacheKey, DateTimeOffset, CachePolicy, CancellationToken)"/>
-    /// <remarks>Builds the key from the text, normalized as <c>new CacheKey(text)</c> normalizes it.</remarks>
     [OverloadResolutionPriority(2)]
     sealed ValueTask<bool> RefreshAsync<T>(ref CacheKeyHandler cacheKey, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default) =>
         RefreshAsync<T>(cacheKey.ToCacheKey(), expiration, policy, token);
@@ -114,7 +111,6 @@ public partial interface IHashCache
     ValueTask<bool> RefreshAsync<T>(CacheKey cacheKey, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default);
 
     /// <inheritdoc cref="RefreshAsync{T}(CacheKey, HashCacheEntryOptions, CachePolicy, CancellationToken)"/>
-    /// <remarks>Builds the key from the text, normalized as <c>new CacheKey(text)</c> normalizes it.</remarks>
     [OverloadResolutionPriority(2)]
     sealed ValueTask<bool> RefreshAsync<T>(ref CacheKeyHandler cacheKey, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) =>
         RefreshAsync<T>(cacheKey.ToCacheKey(), options, policy, token);
@@ -134,7 +130,6 @@ public partial interface IHashCache
             : throw new NotSupportedException($"{GetType().Name} does not remove single fields of a hash.");
 
     /// <inheritdoc cref="RemoveFieldsAsync{T}(CacheKey, string[], CancellationToken)"/>
-    /// <remarks>Builds the key from the text, normalized as <c>new CacheKey(text)</c> normalizes it.</remarks>
     [OverloadResolutionPriority(2)]
     sealed ValueTask<bool> RemoveFieldsAsync<T>(ref CacheKeyHandler cacheKey, string[] fields, CancellationToken token = default) =>
         RemoveFieldsAsync<T>(cacheKey.ToCacheKey(), fields, token);
@@ -154,7 +149,6 @@ public partial interface IHashCache
     ValueTask<bool> SetMetadataAsync<T>(CacheKey cacheKey, IDictionary<string, string?> metadata, CancellationToken token = default);
 
     /// <inheritdoc cref="SetMetadataAsync{T}(CacheKey, IDictionary{string, string}, CancellationToken)"/>
-    /// <remarks>Builds the key from the text, normalized as <c>new CacheKey(text)</c> normalizes it.</remarks>
     [OverloadResolutionPriority(2)]
     sealed ValueTask<bool> SetMetadataAsync<T>(ref CacheKeyHandler cacheKey, IDictionary<string, string?> metadata, CancellationToken token = default) =>
         SetMetadataAsync<T>(cacheKey.ToCacheKey(), metadata, token);

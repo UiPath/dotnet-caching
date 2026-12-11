@@ -3,8 +3,6 @@ using System.Collections.Concurrent;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The deletes of a cache's other versions that did not commit: each version has a worker of its own that sends them again until the cache's entry life ends, and sweeps the version instead once more than <see cref="InvalidationRetrier.MaxKeys"/> keys wait.</summary>
-/// <param name="delete">Sends the delete of a key to a version again; true once it committed.</param>
-/// <param name="sweep">Deletes every key of a version; true once it ran.</param>
 internal sealed class VersionDeleteRetries(RouterCore core, TimeSpan life, Func<string, string, ValueTask<bool>> delete, Func<string, ValueTask<bool>> sweep)
 {
     private readonly ConcurrentDictionary<string, InvalidationRetrier> _workers = new(StringComparer.Ordinal);
@@ -21,8 +19,6 @@ internal sealed class VersionDeleteRetries(RouterCore core, TimeSpan life, Func<
     }
 
     /// <summary>Sends a delete to a version again through that version's client; a version that left the union since the failure has no key left to delete.</summary>
-    /// <param name="clients">The clients of the other versions; null while the library is not up.</param>
-    /// <param name="remove">The delete of the client type, a static lambda so the call makes no delegate.</param>
     public static async ValueTask<bool> SendAgainAsync<TClient>(VersionClients<TClient>? clients, VersionUnion versions, string version, string key, Func<TClient, string, CancellationToken, ValueTask<WriteResult>> remove, CancellationToken stopToken)
         where TClient : class
     {

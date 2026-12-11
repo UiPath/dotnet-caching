@@ -4,7 +4,6 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Redis;
 
-
 internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
 {
     private const string NoSessionId = "(null)";
@@ -90,11 +89,7 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
         return _sessions.TryGetValue(sessionId, out var entry) ? entry.Session : _defaultSession;
     }
 
-    /// <summary>
-    /// sessionId null => no session
-    /// sessionId empty/white space => default session
-    /// sessionId not empty => custom session
-    /// </summary>
+    /// <summary>A null <paramref name="sessionId"/> means no session, an empty or white space one the default session, and any other a custom session.</summary>
     public IDisposable CreateSession(string? sessionId)
     {
         if (_disposed || !_options.ProfilerEnabled)
@@ -266,7 +261,6 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
         {
             LogFailedToProcessProfiledCommands(ex, profileInfo.SessionId);
         }
-
     }
 
     [LoggerMessage(Level = LogLevel.Trace, Message = "Disposing profiling session {SessionId}. Count:{Count}")]

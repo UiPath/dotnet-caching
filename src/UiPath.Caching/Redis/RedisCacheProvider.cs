@@ -111,10 +111,7 @@ public sealed class RedisCacheProvider : ICacheProvider
         return NewInventory().CountAsync(keyPattern, token);
     }
 
-    /// <summary>
-    /// As <see cref="CountFormatsByKeyAsync(CacheKey, CancellationToken)"/>, with the reason each value is where it is as well as its format: see <see cref="FormatInventoryReport"/>.
-    /// Each string costs a <c>PTTL</c> and a headerless one a <c>STRLEN</c> besides the three-byte read, so run it off the request path, as the sweep is.
-    /// </summary>
+    /// <summary>As <see cref="CountFormatsByKeyAsync(CacheKey, CancellationToken)"/>, with the reason each value is where it is as well as its format: see <see cref="FormatInventoryReport"/>. Each string costs a <c>PTTL</c> and a headerless one a <c>STRLEN</c> besides the three-byte read, so run it off the request path, as the sweep is.</summary>
     public Task<FormatInventoryReport> CountFormatsByReasonAsync(CacheKey keyPattern, CancellationToken token = default) =>
         CountFormatsByReasonAsync(keyPattern, DefaultSweepGroup, token);
 
@@ -147,16 +144,10 @@ public sealed class RedisCacheProvider : ICacheProvider
         return report;
     }
 
-    /// <summary>
-    /// Rewrites the strings under <paramref name="keyPattern"/> that are stored in another format into the format the default policy writes, in place, for as long as
-    /// <paramref name="options"/> allows; hashes are not swept. It is the pass <c>Serializer.MigrateOnRead</c> cannot make: values that are not read, have no TTL, or were skipped.
-    /// </summary>
+    /// <summary>Rewrites the strings under <paramref name="keyPattern"/> that are stored in another format into the format the default policy writes, in place, for as long as <paramref name="options"/> allows; hashes are not swept. It is the pass <c>Serializer.MigrateOnRead</c> cannot make: values that are not read, have no TTL, or were skipped.</summary>
     /// <remarks>
-    /// A value converts only if it comes out the same, by the compare-and-set that a read's rewrite uses: it replaces the exact bytes that were read, keeps the TTL, and
-    /// never creates a key, so a writer or a delete that came meanwhile wins. It calls no origin and writes no event. Whether the node list allows the target format is asked
-    /// again for each key, and the first refusal ends the pass; so does a Redis error that is not the key's own (a timeout, a dropped connection, a busy or loading server), which returns the report with a cursor to resume from. It shares the one-minute claim window and the byte budget of <c>MigrateOnRead</c>, but takes its own rate from
-    /// <see cref="FormatSweepOptions.RatePerSecond"/>. Cancellation throws; use <see cref="FormatSweepOptions.Budget"/> to stop with a cursor. Throws <see cref="InvalidOperationException"/>
-    /// when no serializer is registered or the default policy writes JSON, since there is no format to move toward.
+    /// A value converts only if it comes out the same, by the compare-and-set a read's rewrite uses, so a writer or a delete that came meanwhile wins; it calls no origin and writes no event. The first refusal by the node list, or a Redis error that is not the key's own (a timeout, a dropped connection, a busy or loading server), ends the pass and returns the report with a cursor to resume from.
+    /// It shares the one-minute claim window and the byte budget of <c>MigrateOnRead</c>, but takes its own rate from <see cref="FormatSweepOptions.RatePerSecond"/>. Cancellation throws; use <see cref="FormatSweepOptions.Budget"/> to stop with a cursor. Throws <see cref="InvalidOperationException"/> when no serializer is registered or the default policy writes JSON.
     /// </remarks>
     public Task<FormatSweepReport> SweepFormatsAsync<T>(CacheKey keyPattern, FormatSweepOptions options, CancellationToken token = default)
         where T : class

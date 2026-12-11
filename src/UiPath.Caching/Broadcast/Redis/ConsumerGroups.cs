@@ -2,10 +2,7 @@ using System.Globalization;
 
 namespace UiPath.Caching.Broadcast.Redis;
 
-/// <summary>
-/// Creates a group with the count of entries before where it starts, which Redis 7.0 otherwise leaves unknown until the
-/// group reads, so a trim before its first read shows in the counts.
-/// </summary>
+/// <summary>Creates a group with the count of entries before where it starts, which Redis 7.0 leaves unknown until the group reads, so a trim before its first read shows in the counts.</summary>
 internal static class ConsumerGroups
 {
     // The server's clock and the stream's head in one call, so both come from the node that owns the stream.

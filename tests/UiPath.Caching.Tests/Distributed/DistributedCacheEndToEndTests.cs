@@ -140,10 +140,7 @@ public class DistributedCacheEndToEndTests
         });
         return services.BuildServiceProvider();
     }
-    /// <summary>
-    /// Drives both the adapter and the backing memory cache, so expiration can be advanced
-    /// deterministically instead of racing the wall clock.
-    /// </summary>
+    /// <summary>Drives both the adapter and the backing memory cache, so expiration can be advanced deterministically instead of racing the wall clock.</summary>
     private sealed class FakeClock(DateTimeOffset now) : ISystemClock
     {
         public DateTimeOffset UtcNow { get; private set; } = now;

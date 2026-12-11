@@ -3,7 +3,7 @@ using static UiPath.Caching.Tests.KeyMove.PlannerKit;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-// C9 and the receiving-side checks: a step that leaves a side behind waits until that side of the set caches holds no set, or deletes what an approval covers.
+// The receiving-side checks: a step that leaves a side behind waits until that side of the set caches holds no set, or deletes what an approval covers.
 public class StepPlannerSetsTests
 {
     private static readonly StateRecord Preparing = State("S1", ep: 11, prev: "S0:none:0:10:id10");

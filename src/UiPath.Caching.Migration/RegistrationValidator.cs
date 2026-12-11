@@ -7,10 +7,7 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
 
-/// <summary>
-/// The library settings of the router's stack that would change what the application's own client sees, checked when the router is built.
-/// Every setting the router depends on has a rule here; a library option added later is caught by the test that pins the option list.
-/// </summary>
+/// <summary>The library settings of the router's stack that would change what the application's own client sees, checked when the router is built; a test pins the option list so a new option is caught.</summary>
 internal static class RegistrationValidator
 {
     internal const string ExpectedReplicasPerMasterSetting = "ExpectedReplicasPerMaster";

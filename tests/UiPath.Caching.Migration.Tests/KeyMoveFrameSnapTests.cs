@@ -8,7 +8,7 @@ using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests;
 
-// MR1 to MR6: a windowed frame is judged on a matched pair only, the value and the TTL of one transaction on the master, timed from its send.
+// A windowed frame is judged on a matched pair only, the value and the TTL of one transaction on the master, timed from its send.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public sealed class KeyMoveFrameSnapTests(RedisFixture fixture)
@@ -38,7 +38,7 @@ public sealed class KeyMoveFrameSnapTests(RedisFixture fixture)
         RedisBefore,
     }
 
-    // KS1: the snap of a key move client, on a replica first or on the master. KS2: the snapshot of the in-place side. KS3: the batch read.
+    // The snap of a key move client (on a replica first or on the master), the snapshot of the in-place side, and the batch read.
     public enum Site
     {
         ReplicaSnap,
@@ -389,7 +389,7 @@ public sealed class KeyMoveFrameSnapTests(RedisFixture fixture)
         var ttl = await kit.Client.TimeToLiveAsync("k", Ct);
         var expires = await kit.Client.ExpireTimeAsync("k", Ct);
 
-        // I-KM8: the documented limit. A windowed frame answers its physical life, window included, as PTTL does on the library path.
+        // The documented limit: a windowed frame answers its physical life, window included, as PTTL does on the library path.
         ttl!.Value.Should().BeCloseTo(physical, TimeSpan.FromSeconds(5));
         expires!.Value.Should().BeCloseTo(now + physical, TimeSpan.FromSeconds(5));
     }
@@ -529,7 +529,7 @@ public sealed class KeyMoveFrameSnapTests(RedisFixture fixture)
         node.IsLocal("k").Should().BeFalse();
         FrameTiers.MayHaveMet(library).Should().BeTrue();
 
-        // The monotonic clock passes the fresh bound: the library cache refuses the entry (HS6), and the read misses.
+        // The monotonic clock passes the fresh bound: the library cache refuses the entry, and the read misses.
         rig.Clock.Advance(TimeSpan.FromSeconds(11));
         (await node.Cache.TryGetAsync("k", Ct)).Should().BeNull();
     }

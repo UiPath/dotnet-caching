@@ -3,13 +3,7 @@ using System.Runtime.CompilerServices;
 
 namespace UiPath.Caching;
 
-/// <summary>
-/// What fail-safe falls back to: per key, the entry last kept locally under a fail-safe policy, until its local expiry plus the
-/// policy's maximum stale age. Never read as a hit. Any removal or invalidation of the key drops it, a peer's one included, which
-/// is heard before the key's own token is told. The values live in the local tier's own cache, under keys no cache key can equal:
-/// at no size while the local entry holds the same payload, and from that entry's expiry at its size and at low priority, so the
-/// tier's one size limit covers both and its compaction takes kept values before live entries.
-/// </summary>
+/// <summary>What fail-safe falls back to: per key, the entry last kept locally under a fail-safe policy, until its local expiry plus the policy's maximum stale age. Never read as a hit. Any removal or invalidation of the key drops it, a peer's one included, which is heard before the key's own token is told. The values live in the local tier's own cache, under keys no cache key can equal: at no size while the local entry holds the same payload, and from that entry's expiry at its size and at low priority, so the tier's one size limit covers both and its compaction takes kept values before live entries.</summary>
 internal sealed partial class StaleValues : IDisposable, ITopicWatcherOwner
 {
     internal const int CommitLocks = 1024;
@@ -44,7 +38,6 @@ internal sealed partial class StaleValues : IDisposable, ITopicWatcherOwner
     private long _epoch;
     private bool _disposed;
 
-    /// <param name="local">The local tier's cache, which holds the kept values too.</param>
     public StaleValues(ITopicProvider topics, Uri? source, TimeProvider clock, IMemoryCacheOptions memoryOptions, IMemoryCache local, ILogger logger)
     {
         _topics = topics;
@@ -81,9 +74,6 @@ internal sealed partial class StaleValues : IDisposable, ITopicWatcherOwner
     }
 
     /// <summary>Keeps <paramref name="entry"/> for the key until <paramref name="localDeadline"/> plus <paramref name="maxStaleAge"/>; null, and the key's value dropped, when its topic is not watched, that is already past, <paramref name="epoch"/> is no longer the store's, or a peer changed a key of its stripe since <paramref name="change"/>.</summary>
-    /// <param name="size">The size the local tier charged the entry, which the value takes over when that entry expires: a size asked for again then could differ, or fail.</param>
-    /// <param name="epoch">What <see cref="EpochFor"/> returned before the value was committed locally: everything kept was dropped since when it moved, and this value is from before that.</param>
-    /// <param name="change">What <see cref="ChangeFor"/> returned before the value was committed locally: a peer's change heard since, even with nothing kept, refuses the keep.</param>
     public StaleValue? Keep(string name, TopicKey topic, ICacheEntry entry, DateTimeOffset localDeadline, long size, TimeSpan maxStaleAge, long epoch, long change)
     {
         var until = maxStaleAge.Ticks > DateTimeOffset.MaxValue.UtcTicks - localDeadline.UtcTicks ? DateTimeOffset.MaxValue : localDeadline + maxStaleAge;
@@ -217,14 +207,6 @@ internal sealed partial class StaleValues : IDisposable, ITopicWatcherOwner
     }
 
     /// <summary>Settles a value kept for <paramref name="entry"/> once the entry may have left the local tier before the keep.</summary>
-    /// <param name="custom">An entry the cache's own factory did not make: it cannot be told apart from one a peer's change took, so it is dropped, as before.</param>
-    /// <param name="changed">The entry's change token fired: a peer's change reached the key while the entry was, or was being, stored.</param>
-    /// <remarks>
-    /// A peer's change heard by the store since the write was refused by the keep already; one heard only by the entry's token, which may come first or
-    /// later in a dispatch, drops the value here. A local entry needs nothing more. Otherwise the entry's recorded leaving decides: its own expiry keeps
-    /// the value, charged at its size, since a slow keep must not lose it, and any other leaving drops it. An entry not yet heard leaving keeps it: its
-    /// leaving is always reported, and settles it later.
-    /// </remarks>
     public void Settle(string name, StaleValue kept, ICacheEntry entry, bool local, bool custom, bool changed)
     {
         if (local && !changed)
@@ -330,7 +312,6 @@ internal sealed partial class StaleValues : IDisposable, ITopicWatcherOwner
     }
 
     /// <summary>How the entry left, for its kept value: an observed entry that left on its bound has expired, unless a peer's change fired its token, which drops the value on its own road.</summary>
-    /// <remarks>The UTC and the monotonic clock drift apart by slew, so the bound can fire a moment before the UTC deadline, and always first after a backward step.</remarks>
     private EvictionReason Leaving(ICacheEntry entry, EvictionReason reason) =>
         reason == EvictionReason.TokenExpired
         && entry is ObservedEntry { Observed: var observed }
@@ -369,10 +350,7 @@ internal sealed partial class StaleValues : IDisposable, ITopicWatcherOwner
         }
     }
 
-    /// <summary>
-    /// The local entry has expired, so its kept value holds the payload alone from here: the value is stored again at the entry's size and at
-    /// low priority. A tier with no room for it refuses it, and takes out the one stored before: the value is then not kept.
-    /// </summary>
+    /// <summary>The local entry has expired, so its kept value holds the payload alone from here: the value is stored again at the entry's size and at low priority. A tier with no room for it refuses it, and takes out the one stored before: the value is then not kept.</summary>
     private void Charge(string name, ICacheEntry entry)
     {
         var key = new KeptKey(name);

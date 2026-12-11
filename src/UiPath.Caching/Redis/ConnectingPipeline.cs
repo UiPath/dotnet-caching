@@ -37,7 +37,6 @@ internal sealed class ConnectingPipeline(IRedisConnector redis, IResiliencePipel
             cancellationToken);
 
     /// <summary>Starts the connect; a connector that throws instead of returning a faulted task fails the command the same way.</summary>
-    /// <remarks>Decided once: a completed connect is consumed here and never looked at again, since a pooled source may be reused once consumed; one still running is handed back in <paramref name="pending"/> to be awaited once.</remarks>
     private static bool TryConnect(IRedisConnector redis, CancellationToken token, out ValueTask pending, out bool connected, [System.Diagnostics.CodeAnalysis.NotNullWhen(false)] out Exception? failure)
     {
         pending = default;

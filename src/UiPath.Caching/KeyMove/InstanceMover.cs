@@ -3,22 +3,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
-/// <summary>
-/// Moves one group's keys between the two instances of the copying state, one scan page per step: forward from L on the source to N on the destination,
-/// in reverse from N back to L. A clean pass is followed by confirming passes, and a clean confirming pass that moved nothing is the drain certificate.
-/// </summary>
-/// <remarks>
-/// <para>
-/// A pass starts again from the first primary when either instance shows a connection change, a key rolled that was not seen rolled before, or a
-/// generation at the end of the pass that differs from its start: a rollback can bring back a key the pass already went past. A key still rolled from an
-/// earlier report fails the pass instead, so no certificate is issued until the leader repairs it.
-/// </para>
-/// <para>
-/// In the forward done state before <c>lswept</c> the same passes sweep: each owned L left on the source is deleted under the done identity, and the
-/// certificate says the source holds none. <see cref="InstanceSweeper"/> then stores <c>lswept</c>.
-/// </para>
-/// <para>The host runs one step at a time and waits between steps on its own clock. No cache call reaches the mover.</para>
-/// </remarks>
+/// <summary>Moves one group's keys between the two instances of the copying state, one scan page per step: forward from the in-place keys on the source to the standard keys on the destination, in reverse back. A clean confirming pass that moved nothing is the drain certificate.</summary>
 internal sealed class InstanceMover
 {
     internal const string RestartedAlert = "instance_mover_restarted";
@@ -88,7 +73,6 @@ internal sealed class InstanceMover
     public InstanceDrainCertificate? Certificate { get; private set; }
 
     /// <summary>Runs one step: reads the state, checks the headroom of the side the copy writes to, then scans one page and promotes its keys.</summary>
-    /// <remarks>Any other exception, such as a multiplexer disposed under the step, reaches the host, which builds a new mover.</remarks>
     public async Task<InstanceMoverStep> RunOnceAsync(CancellationToken cancellationToken)
     {
         try
@@ -110,10 +94,7 @@ internal sealed class InstanceMover
         }
     }
 
-    /// <summary>
-    /// Drops the pass and the certificate. The host calls it between steps, never while one runs, when this node loses the leader lease, so a later
-    /// lease starts a full pass.
-    /// </summary>
+    /// <summary>Drops the pass and the certificate. The host calls it between steps, never while one runs, when this node loses the leader lease, so a later lease starts a full pass.</summary>
     public void Reset()
     {
         Drop();

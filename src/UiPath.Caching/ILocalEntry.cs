@@ -1,7 +1,6 @@
 namespace UiPath.Caching;
 
 /// <summary>The local-tier bookkeeping of a cache entry: read mark, refresh links and local deadline.</summary>
-/// <remarks><see cref="LocalDeadline"/> and <see cref="ReplacedBy"/> share storage and are mutually exclusive. Local-only caches record the deadline, and caches backed by a shared tier record the peer-refresh sequence.</remarks>
 internal interface ILocalEntry
 {
     const int NeverRead = 0;

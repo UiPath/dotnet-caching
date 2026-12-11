@@ -4,7 +4,7 @@ using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-// Hash fills: a generator result on a miss is a whole-hash NX create. In S1 and S2 it is FILLH on L with no fence; in S3 and S4 it is FILLH on N's staging key with the fence replaced; in S5 it is standard.
+// Hash fills: a generator result on a miss is a whole-hash NX create. While preparing and switching it is FILLH on L with no fence; while copying and copied it is FILLH on N's staging key with the fence replaced; when done it is standard.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public sealed class KeyMoveHashFillTests(RedisFixture fixture)

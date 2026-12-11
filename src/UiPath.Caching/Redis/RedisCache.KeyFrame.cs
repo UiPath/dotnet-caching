@@ -63,10 +63,7 @@ internal sealed partial class RedisCache
         return ReadOfKeyReply(reply, sentAt, _readsTombstones);
     }
 
-    /// <summary>
-    /// The first step of the logical-life read: one transaction on the master with the first three bytes and the PTTL, taking the timestamp right before it is sent.
-    /// A value that may be a frame with a window is read again by the anchored read, which judges it with the full grammar.
-    /// </summary>
+    /// <summary>The first step of the logical-life read: one transaction on the master with the first three bytes and the PTTL, taking the timestamp right before it is sent. A value that may be a frame with a window is read again by the anchored read, which judges it with the full grammar.</summary>
     private async ValueTask<KeyRead> ReadKeyByTransactionAsync(RedisKey key, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -237,10 +234,7 @@ internal sealed partial class RedisCache
         return LogicalLife(read) is { } life ? life.Deadline.UtcDateTime : null;
     }
 
-    /// <summary>
-    /// The deadline a result call reports for a value its run read without one. A frame with a window has none to report, so a value that was
-    /// rewritten into one since is not paired with a deadline of its own; any other value gets the deadline of this read.
-    /// </summary>
+    /// <summary>The deadline a result call reports for a value its run read without one. A frame with a window has none to report, so a value rewritten into one since is not paired with a deadline of its own; any other value gets the deadline of this read.</summary>
     private async ValueTask<DateTimeOffset?> ReadDeadlineByFrameAsync<T>(CacheKey cacheKey, CancellationToken token) =>
         await RunAsync(
             _read,

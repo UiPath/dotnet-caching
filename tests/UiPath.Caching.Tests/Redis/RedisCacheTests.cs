@@ -3165,13 +3165,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         await _database.DidNotReceive().StringSetAsync(_redisKey, Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>(), Arg.Any<CommandFlags>());
     }
 
-    /// <summary>
-    /// The write used to accept a deadline in the past and turn it into a delete. Expiration is no
-    /// longer nullable, so a past deadline is a bad argument rather than a shorthand, and it is
-    /// rejected before the key is touched at all. (<c>SetInternalAsync</c> still guards a
-    /// non-positive resolved duration — that path is now only reachable from a misconfigured
-    /// provider default, not from a caller.)
-    /// </summary>
+    /// <summary>A past deadline is a bad argument rejected before the key is touched, not a shorthand for a delete; <c>SetInternalAsync</c> still guards a non-positive resolved duration, reachable only from a misconfigured provider default.</summary>
     [Fact]
     public async Task SetAsync_rejects_a_past_expiration_even_when_CacheNullValues_true()
     {

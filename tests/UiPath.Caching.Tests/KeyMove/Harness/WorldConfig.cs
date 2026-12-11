@@ -2,8 +2,6 @@ using System.Collections.Immutable;
 
 namespace UiPath.Caching.Tests.KeyMove.Harness;
 
-/// <param name="MaxCapture">CaptureToSnapshotMax on the virtual clock.</param>
-/// <param name="SplitCapReply">Gives the client a step between CAP's execution and the arrival of its reply.</param>
 internal sealed record WorldConfig(ImmutableArray<KeySpec> Keys, ModelFaults Faults)
 {
     public long FenceTtl { get; init; } = 100;

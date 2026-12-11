@@ -2,8 +2,8 @@ namespace UiPath.Caching.KeyMove;
 
 internal static partial class StepPlanner
 {
-    // Compare registered and stored cache sets. In preparing and switching, once fresh adverts agree, X12 adopts the set under a new identity that every node acknowledges
-    // before X3. From copying onward, the set is frozen and outside caches stay unmanaged on every node. Elsewhere, only report drift.
+    // Compare registered and stored cache sets. In preparing and switching, once fresh adverts agree, the repair adopts the set under a new identity that every node acknowledges
+    // before the switch to copying. From copying onward, the set is frozen and outside caches stay unmanaged on every node. Elsewhere, only report drift.
     private static (StepPlan? Plan, IReadOnlyList<StageAlert> Alerts) CacheDrift(StepInput i)
     {
         var state = i.State;

@@ -37,11 +37,7 @@ public sealed class TopicFactory : ITopicFactory, IDisposable
         _disposed = true;
     }
 
-    /// <summary>
-    /// Resolves a topic provider by name. When <see cref="CacheOptions.BroadcastEnabled"/> is <c>false</c>
-    /// every resolution returns <see cref="NullTopicProvider"/>, so setting the flag at runtime silences
-    /// broadcast even for providers that were registered before it was read.
-    /// </summary>
+    /// <summary>Resolves a topic provider by name; when <see cref="CacheOptions.BroadcastEnabled"/> is <c>false</c> every resolution returns <see cref="NullTopicProvider"/>, even for providers registered before the flag was read.</summary>
     public ITopicProvider Get(string? providerName = null) =>
         !_options.BroadcastEnabled
             ? NullTopicProvider.Instance

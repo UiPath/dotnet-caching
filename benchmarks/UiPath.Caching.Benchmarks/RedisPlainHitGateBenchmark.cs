@@ -6,10 +6,7 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Benchmarks;
 
-/// <summary>
-/// The local hit of a get-or-add with an explicit expiration on a layered cache over Redis on the fake connector, with entry metadata off and on.
-/// Public members only, so the same file runs on a build without the write anchor. Each measured call is a local hit: the fake sees no command on its key and no write.
-/// </summary>
+/// <summary>The local hit of a get-or-add with an explicit expiration on a layered cache over a fake Redis connector, with entry metadata off and on. Uses public members only, so the same file runs on a build without the write anchor.</summary>
 [MemoryDiagnoser]
 public class RedisPlainHitGateBenchmark
 {

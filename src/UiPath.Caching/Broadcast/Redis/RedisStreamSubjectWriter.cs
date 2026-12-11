@@ -177,8 +177,6 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
     }
 
     /// <summary>A subscriber is joining: marks the topic in use and, with no group known, wakes the reader to make it.</summary>
-    /// <returns>A mark for <see cref="LostSince"/>.</returns>
-    /// <remarks>Runs on the caller's thread, often a request's, so it neither waits nor sends a command.</remarks>
     [SuppressMessage("Major Code Smell", "S2589:Boolean expressions should not be gratuitous", Justification = "The reader sets the volatile _groupExists between the two reads; the second one is the handshake.")]
     internal int MarkSubscribed()
     {
@@ -707,11 +705,7 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
         }
     }
 
-    /// <summary>
-    /// Where a group made again after a read resumes: at <paramref name="id"/> while the stream still holds the entry read
-    /// there, else at the start. NOGROUP cannot tell a group removed from a stream replaced, and a stream made anew can
-    /// reuse ids at or below the last one read, which a group resumed there would never deliver; a replay only drops local copies.
-    /// </summary>
+    /// <summary>Where a group made again after a read resumes: at <paramref name="id"/> while the stream still holds the entry read there, else at the start, since a stream made anew can reuse ids at or below the last one read. A replay only drops local copies.</summary>
     private async Task<RedisValue> ResumeAtAsync(RedisValue id)
     {
         try
@@ -813,7 +807,6 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
     }
 
     /// <summary>Checks for a gap and reads in one script, so a trim cannot land between the check and the read.</summary>
-    /// <param name="full">Take the group's position from the server; otherwise check against the last one known.</param>
     private async Task<StreamEntry[]> CheckAndReadAsync(bool full)
     {
         _checkForGap = false;
@@ -866,7 +859,6 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
     }
 
     /// <summary>Checks for a gap with the read sent behind the check, so no round trip is added and the state checked is the one the read starts from.</summary>
-    /// <param name="full">Take the group's position from the server; otherwise check against the last one known.</param>
     private async Task<StreamEntry[]> CheckThenReadAsync(bool full)
     {
         // Cleared first, so a recovery raised while the pair is in flight makes the next check take the position from the server;
@@ -1229,4 +1221,3 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
     [LoggerMessage(Level = LogLevel.Trace, Message = "Event received. Id {EventId}  Topic : {Topic}, StreamId: {StreamId}")]
     private partial void LogEventReceived(string? eventId, RedisKey topic, string? streamId);
 }
-

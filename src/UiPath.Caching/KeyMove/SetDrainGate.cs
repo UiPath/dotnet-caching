@@ -5,9 +5,6 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The drained side of a group's set caches: what it still holds, read from the masters, and its approved discard through SDELD.</summary>
-/// <remarks>Within one identity the drained side only shrinks, so a residue is fresh for <see cref="ReuseFor"/> from the end of its count, then recounted on its own keys; only an empty recount scans the masters again. Counts run off the step, one at a time per group and side.</remarks>
-/// <param name="control">The database under the connector prefix, where the set keys and control records are.</param>
-/// <param name="sidesOnInstances">The two sides are two instances, so a cache whose key is the same on both still has an old side to drain.</param>
 internal sealed class SetDrainGate(MasterScanner scanner, IDatabase control, MoveScripts scripts, MoveKeyNames names, IReadOnlyList<KeyMoveCache> caches, TimeProvider time, bool sidesOnInstances = false) : ISetDrain
 {
     public static readonly TimeSpan ReuseFor = TimeSpan.FromSeconds(30);
@@ -17,7 +14,7 @@ internal sealed class SetDrainGate(MasterScanner scanner, IDatabase control, Mov
     private readonly ConcurrentDictionary<(string Group, string Side), Held> _recent = new();
     private readonly ConcurrentDictionary<(string Group, string Side), SetFlight> _flights = new();
 
-    /// <summary>The side a step out of <paramref name="state"/> leaves behind: the old side at X5, the new side at X6 and X10; null elsewhere.</summary>
+    /// <summary>The side a step out of <paramref name="state"/> leaves behind: the old side at the finish, the new side at the abort and at the end of the way back; null elsewhere.</summary>
     public static string? DrainedSide(StateRecord state) => (state.State, state.Direction) switch
     {
         (KeyMoveStates.Copied, MoverPasses.Forward) => DrainSides.Old,
@@ -89,7 +86,6 @@ internal sealed class SetDrainGate(MasterScanner scanner, IDatabase control, Mov
     public bool Unread(string group) => _flights.Keys.Any(k => k.Group == group);
 
     /// <summary>Deletes each set of <paramref name="approved"/> through SDELD, which refuses a set whose member count changed.</summary>
-    /// <returns>The sets deleted, and whether a set's count changed, which voids the approval.</returns>
     public async Task<(int Deleted, bool Void)> DiscardAsync(string group, StateRecord state, string side, SetResidue approved)
     {
         _recent.TryRemove((group, side), out _);

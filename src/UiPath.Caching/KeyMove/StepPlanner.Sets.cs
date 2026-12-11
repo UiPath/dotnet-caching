@@ -4,7 +4,7 @@ internal static partial class StepPlanner
 {
     private const string ReceivingNotEmpty = "receiving_not_empty";
 
-    // C9 and the receiving-side checks: the side a step leaves behind holds no set, or an approved discard deletes exactly the sets it holds.
+    // The receiving-side checks: the side a step leaves behind holds no set, or an approved discard deletes exactly the sets it holds.
     private static async Task<StepPlan?> SetsLeftAsync(StepInput i, string side, string code, string gate)
     {
         // A node keying a set on the new side hides its sets from a leader that drains only the old layout; over two instances both sides key the same.
@@ -38,7 +38,7 @@ internal static partial class StepPlanner
     private static async Task<StepPlan?> StreamsLeftAsync(StepInput i, string code, string gate) =>
         i.StreamsLeft is { } streams && await streams().ConfigureAwait(false) is { } left ? StepPlan.Wait(code, $"{gate}:{left}") : null;
 
-    // G14 for sets: nothing was added to the new side, so a set there is not the move's and the start refuses it.
+    // For sets: nothing was added to the new side, so a set there is not the move's and the start refuses it.
     private static async Task<GateFailure?> ReceivingSetsAsync(StepInput i)
     {
         if (i.SetResidue is null)

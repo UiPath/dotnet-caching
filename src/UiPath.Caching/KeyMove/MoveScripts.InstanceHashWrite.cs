@@ -13,7 +13,6 @@ internal sealed partial class MoveScripts
         """;
 
     /// <summary>SRCSET of a hash: the hash effect on a source key under the identity; with <paramref name="onlyIfAbsent"/> an existing key is left alone.</summary>
-    /// <returns>-1, 2 when <paramref name="onlyIfAbsent"/> found the key, <see cref="HashScriptsRequired"/> on a side without scripts, 1.</returns>
     internal async Task<long> SourceHashSetAsync(RedisKey key, RedisKey control, string id, InstanceHashEffect effect, long px, bool onlyIfAbsent)
     {
         CheckLife(px, nameof(px));

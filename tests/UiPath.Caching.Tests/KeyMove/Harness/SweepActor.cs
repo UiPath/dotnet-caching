@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Tests.KeyMove.Harness;
 
-// The S5 sweep of L: delete the residue, confirm on the master, wait for replication, store lswept, and let one node see it.
+// The done-state sweep of L: delete the residue, confirm on the master, wait for replication, store lswept, and let one node see it.
 internal sealed record SweepActor(string Name, int Node, int Key, int AdoptNode) : Actor(Name, Node)
 {
     private const string Control = ShardStore.ControlKey;

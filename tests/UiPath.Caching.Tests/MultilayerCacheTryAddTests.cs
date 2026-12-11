@@ -12,11 +12,7 @@ using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests;
 
-/// <summary>
-/// Conditional add across the two tiers. The invariant: L1 never arbitrates while an L2 exists — a
-/// key missing locally may still exist in the shared store, so a local probe would hand the same win
-/// to every node.
-/// </summary>
+/// <summary>Conditional add across the two tiers. The invariant: L1 never arbitrates while an L2 exists; a key missing locally may still exist in the shared store, so a local probe would hand the same win to every node.</summary>
 public class MultilayerCacheTryAddTests(ITestContextAccessor testContextAccessor) : IAsyncLifetime
 {
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
@@ -135,11 +131,7 @@ public class MultilayerCacheTryAddTests(ITestContextAccessor testContextAccessor
         _memoryCache.DidNotReceive().CreateEntry(_cacheKey.Name);
     }
 
-    /// <summary>
-    /// A deadline that has passed used to be a silent no-op returning false. The expiration is no
-    /// longer nullable, so there is nothing left for such a value to mean and it is rejected at the
-    /// boundary instead of being confused with "somebody else holds the key".
-    /// </summary>
+    /// <summary>A deadline that has passed used to be a silent no-op returning false. The expiration is no longer nullable, so there is nothing left for such a value to mean and it is rejected at the boundary instead of being confused with "somebody else holds the key".</summary>
     [Fact]
     public async Task TryAdd_rejects_an_expiration_that_has_already_passed()
     {
@@ -389,12 +381,7 @@ public class MultilayerCacheTryAddTests(ITestContextAccessor testContextAccessor
     }
 }
 
-/// <summary>
-/// The memory-only provider: a real <see cref="MultilayerCache"/> over <see cref="NullCache"/>, so
-/// the local tier is the storage <em>and</em> the arbiter. Exclusion here is in-process only, which
-/// is the honest ceiling for a cache with no shared store — these tests pin that it is at least
-/// correct within the process.
-/// </summary>
+/// <summary>The memory-only provider: a real <see cref="MultilayerCache"/> over <see cref="NullCache"/>, so the local tier is the storage <em>and</em> the arbiter; exclusion here is in-process only, and these tests pin that it is correct within the process.</summary>
 public class InMemoryCacheTryAddTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;

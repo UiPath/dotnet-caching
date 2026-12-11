@@ -7,11 +7,6 @@ using UiPath.Caching.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The connector views of an instance move: a prefixed view and a raw view of each instance.</summary>
-/// <remarks>
-/// The prefixed views carry data, fences, control records, the claim, node list, locks and events; the raw views are for scans only. The key map
-/// strips and restores the Src connection prefix. The views keep the connectors and resolve their databases on every access, because a reconnect
-/// replaces and disposes the multiplexer.
-/// </remarks>
 internal sealed class MoveViews : IDisposable
 {
     private const string UntaggedSourcePrefix =
@@ -99,7 +94,6 @@ internal sealed class MoveViews : IDisposable
         throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, UntaggedSourcePrefix, found));
     }
 
-    /// <param name="configured">The configured key prefix of each connector, which the connector's own prefix detection confirms; empty takes the detected one.</param>
     public static async Task<MoveViews> CreateAsync(IRedisConnector source, IRedisConnector destination, ConfiguredPrefixes configured, ILogger logger, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(source);

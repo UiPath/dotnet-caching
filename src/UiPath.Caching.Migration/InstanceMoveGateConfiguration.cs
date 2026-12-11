@@ -8,7 +8,6 @@ internal static class InstanceMoveGateConfiguration
     private const string SectionName = "InstanceMove";
     private const string DestinationPubSub = "DestinationPubSub";
 
-    /// <remarks><c>DestinationPubSub</c> is the application's opt-in to Pub/Sub invalidation on the destination when the source runs Streams.</remarks>
     public static InstanceMoveGateInput Bind(InstanceMoveGateInput input, IConfigurationSection router) =>
         input with
         {

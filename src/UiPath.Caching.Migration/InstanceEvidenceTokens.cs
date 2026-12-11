@@ -3,8 +3,6 @@ using UiPath.Caching.KeyMove;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The registration evidence of an instance move that the start and copy gates read in each node's advert.</summary>
-/// <param name="rules">What the node does for a group, including the state it acts on.</param>
-/// <param name="receiving">Whether the group's caches read their invalidations on the destination.</param>
 internal sealed class InstanceEvidenceTokens(InstanceMoveRegistrationEvidence evidence, IReadOnlyList<string> groups, Func<string, GroupRules> rules, Func<string, bool> receiving) : IAdvertisementTokens
 {
     private const string IdentityConflict = "identity_conflict";

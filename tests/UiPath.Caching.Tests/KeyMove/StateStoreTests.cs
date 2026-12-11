@@ -141,7 +141,7 @@ public class StateStoreTests(RedisContainerFixture fixture)
         var target = StateKit.TargetFrom(init, "S1", "fwd", 0);
         (await kit.Sequence.RunAsync(kit.Group, StateKit.Expecting(init), target, null, CancellationToken.None)).Outcome.Should().Be(TransitionOutcome.Completed);
 
-        // The state shard rolled back to the S0 identity; the control record kept the S1 one.
+        // The state shard rolled back to the off identity; the control record kept the preparing one.
         await kit.Db.KeyDeleteAsync(kit.StateKey);
         await kit.Db.HashSetAsync(
             kit.StateKey,

@@ -8,10 +8,7 @@ using UiPath.Caching.Tests.Telemetry;
 
 namespace UiPath.Caching.Tests;
 
-/// <summary>
-/// <see cref="CachePolicy.FailSafeDistributedReadTimeout"/>: past a slow inner read of a get-or-add miss with a kept value, the generator runs,
-/// and the kept value is served only if the generator fails or runs past <see cref="CachePolicy.FailSafeTimeout"/>.
-/// </summary>
+/// <summary><see cref="CachePolicy.FailSafeDistributedReadTimeout"/>: after a slow inner read of a get-or-add miss with a kept value the generator runs, and the kept value is served only if it fails or runs past <see cref="CachePolicy.FailSafeTimeout"/>.</summary>
 public sealed class FailSafeDistributedReadTimeoutTests : IDisposable
 {
     private const string ServedEvent = "uipath.caching.fail_safe.served";

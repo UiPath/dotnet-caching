@@ -39,7 +39,7 @@ internal sealed record ModelFaults
 
     public bool LsweptWithoutWait { get; init; }
 
-    // This fault is outside the negative-control suite. It models an S1 read of a no-origin cache that returns an L miss without confirming the control identity.
+    // This fault is outside the negative-control suite. It models a read while preparing of a no-origin cache that returns an L miss without confirming the control identity.
     public bool S1MissWithoutIdentityCheck { get; init; }
 
     // This harness-only fault makes a forward no-origin write delete the source first, showing that the harness can detect a stored key being read as a miss.

@@ -510,10 +510,6 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     }
 
     /// <summary>Why the group's owner counts as departed, or null to keep it.</summary>
-    /// <remarks>
-    /// Kept: a fresh owner, one that cannot be judged, a node list that cannot be read, and every group before Redis 7.2, where a consumer's idle time
-    /// ignores read attempts and so cannot protect a live owner that restarted. The consumers read on the way are returned for reuse.
-    /// </remarks>
     private async Task<(string? Reason, StreamConsumerInfo[]? Consumers)> DepartureAsync(StreamContext context, StreamGroupInfo groupInfo, CancellationToken cancellationToken)
     {
         if (_nodeList is null || !_idleCountsAttempts || string.IsNullOrEmpty(groupInfo.Name))
@@ -555,7 +551,6 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     }
 
     /// <summary>The quarantine every departed-group delete takes.</summary>
-    /// <remarks>Recorded on the first pass that finds the owner departed, deleted once it has served its wait and still is.</remarks>
     private async Task DeleteDepartedAsync(StreamContext context, StreamGroupInfo groupInfo, string reason, CancellationToken cancellationToken)
     {
         var quarantinedAt = await GetQuarantinedAtAsync(context, groupInfo).ConfigureAwait(false);
@@ -588,10 +583,6 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     }
 
     /// <summary>Right before the delete, whether the group is still the delete's to take.</summary>
-    /// <remarks>
-    /// This maintainer still holds the lock (no overlapping pass), and a fresh read of the node list still finds the owner departed for the same reason, so
-    /// an owner that came back with the same id is kept.
-    /// </remarks>
     private async Task<bool> StillDepartedAsync(StreamContext context, StreamGroupInfo groupInfo, string reason, CancellationToken cancellationToken)
     {
         if (await Database.LockQueryAsync(_lockKey, CommandFlags.DemandMaster).ConfigureAwait(false) != _lockValue)
@@ -604,7 +595,6 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     }
 
     /// <summary>Deletes the group in one script on the stream's server unless a consumer of it read within the floor, or it has none.</summary>
-    /// <remarks>An owner that restarted and read again keeps its group. Without scripts the check and the delete are two commands.</remarks>
     private async Task<bool> DestroyIfIdleAsync(RedisKey stream, string group, string reason)
     {
         var floor = (long)(reason == "absent_idle"

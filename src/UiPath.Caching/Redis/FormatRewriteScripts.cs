@@ -2,11 +2,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.Redis;
 
-/// <summary>
-/// Rewrites a stored value only while it still holds the bytes that were read, so a write that raced the rewrite is never overwritten.
-/// The caller decides what to send (the format the nodes can read now, not the one a policy wants) and whether a value is too large to compare,
-/// and keeps scripts off once <c>scriptRefused</c> is told, since a refused call costs a failed round trip before the fallback.
-/// </summary>
+/// <summary>Rewrites a stored value only while it still holds the bytes that were read, so a write that raced the rewrite is never overwritten. The caller decides what to send (the format the nodes can read now, not the one a policy wants) and whether a value is too large to compare, and keeps scripts off once <c>scriptRefused</c> is told, since a refused call costs a failed round trip.</summary>
 internal static class FormatRewriteScripts
 {
     private const string StringScript =
@@ -23,8 +19,6 @@ internal static class FormatRewriteScripts
     private const int FallbackBatch = 8;
 
     /// <summary>Whether the key held <paramref name="expected"/> and now holds <paramref name="value"/>, with the TTL it had; a key that changed, went away or holds another type is left alone and never created.</summary>
-    /// <param name="useScripts">False sends a transaction that checks the value instead, for a server that refuses scripts.</param>
-    /// <param name="scriptRefused">Told when the server refuses the script, which then falls back to the transaction for this call.</param>
     public static async Task<bool> RewriteStringAsync(
         IDatabase db, RedisKey key, ReadOnlyMemory<byte> expected, ReadOnlyMemory<byte> value, bool useScripts = true, Action<Exception>? scriptRefused = null)
     {
@@ -106,9 +100,6 @@ internal static class FormatRewriteScripts
     }
 
     /// <summary>How many fields held their expected bytes and now hold the new ones; a field that changed or is missing is skipped, and a hash with none of them, or a key of another type, is never created or changed.</summary>
-    /// <param name="fields">Each field once, and none of the reserved ones: the version counter and the metadata are not serialized values.</param>
-    /// <param name="useScripts">False sends one transaction per field instead, which skips a field the same way.</param>
-    /// <param name="scriptRefused">Told when the server refuses the script, which then falls back to the transactions for this call.</param>
     public static async Task<int> RewriteHashFieldsAsync(
         IDatabase db,
         RedisKey key,

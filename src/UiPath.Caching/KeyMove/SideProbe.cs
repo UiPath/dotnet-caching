@@ -5,15 +5,6 @@ using UiPath.Caching.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Probes one side of a move: every master its view reaches, then scan, slot enforcement, and every command it denies.</summary>
-/// <remarks>
-/// Each master is probed for hash commands, scripts, a watched transaction, replicas, WAIT and eviction policy. The script and the transaction run
-/// control record commands on disposable keys that carry a per-call nonce. Use a dedicated connection. WAIT is skipped when ROLE lists zero replicas.
-/// Otherwise it can block for up to three seconds per attempt, with at most five attempts on each master, probed serially.
-/// Key commands run through the side's view, since the user's ACL may restrict key patterns; ROLE,
-/// WAIT, CONFIG and INFO run on the master's own server. Every probe key gets its expiry in the command or script that creates it, and DEL and PEXPIRE
-/// are tried on absent keys before the first write; a master whose probe keys cannot be deleted is reported in <see cref="SideCapabilities.Uncleaned"/>. Time
-/// (the scan budget, the probe expiry) comes from the <see cref="TimeProvider"/> the caller passes.
-/// </remarks>
 internal static partial class SideProbe
 {
     // A key is created
@@ -65,15 +56,6 @@ internal static partial class SideProbe
         return await ProbeAsync(connector.Database, probePrefix, scanPattern, peerOptions: options, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
-    /// <param name="database">The side's view: the Src prefixed view or the Dst view.</param>
-    /// <param name="probePrefix">The library prefix and keyspace probe keys are written under, so they never meet application keys.</param>
-    /// <param name="scanPattern">The pattern the mover scans with on this side, matched as the server stores keys.</param>
-    /// <param name="slotEnforced">Set by configuration instead of probed, for a server whose policy is known.</param>
-    /// <param name="scanCount">The COUNT of each scan step; tests lower it to force many steps.</param>
-    /// <param name="timeProvider">The clock of the scan budget and the probe expiry; <see cref="TimeProvider.System"/> when null.</param>
-    /// <param name="competingDatabase">A second connection to the same side, with the same database and key prefix.</param>
-    /// <param name="peerOptions">The configured connection options, including the credential provider, for opening a peer when none is supplied.</param>
-    /// <param name="cancellationToken">Cancels the probe, including the scan, which can walk the whole keyspace of every primary.</param>
     public static Task<SideCapabilities> ProbeAsync(
         IDatabase database,
         string probePrefix,
@@ -86,16 +68,6 @@ internal static partial class SideProbe
         CancellationToken cancellationToken = default) =>
         ProbeAsync(database, probePrefix, scanPattern, DefaultScanBudget, slotEnforced, scanCount, timeProvider, competingDatabase, peerOptions, cancellationToken);
 
-    /// <param name="database">The side's view: the Src prefixed view or the Dst view.</param>
-    /// <param name="probePrefix">The library prefix and keyspace probe keys are written under, so they never meet application keys.</param>
-    /// <param name="scanPattern">The pattern the mover scans with on this side, matched as the server stores keys.</param>
-    /// <param name="scanBudget">The time the scan may take, 30 s by default of the other overload; null is a full traversal. The scan is then <see cref="ScanMode.Incomplete"/>.</param>
-    /// <param name="slotEnforced">Set by configuration instead of probed, for a server whose policy is known.</param>
-    /// <param name="scanCount">The COUNT of each scan step; tests lower it to force many steps.</param>
-    /// <param name="timeProvider">The clock of the scan budget and the probe expiry; <see cref="TimeProvider.System"/> when null.</param>
-    /// <param name="competingDatabase">A second connection to the same side, with the same database and key prefix.</param>
-    /// <param name="peerOptions">The configured connection options, including the credential provider, for opening a peer when none is supplied.</param>
-    /// <param name="cancellationToken">Cancels the probe, including the scan, which can walk the whole keyspace of every primary.</param>
     public static async Task<SideCapabilities> ProbeAsync(
         IDatabase database,
         string probePrefix,
@@ -152,11 +124,6 @@ internal static partial class SideProbe
     }
 
     /// <summary>The connected primaries the view reaches, each with a probe key base it owns, and the primaries that are not connected.</summary>
-    /// <remarks>
-    /// Slot tags in order until every connected primary is covered or the slots run out. A prefix that pins every key to one slot reaches one master, which
-    /// is right: all keys live there. A server that is not a cluster is covered by one key. A primary that is listed but not connected is never probed or
-    /// dropped: it is returned as unreachable.
-    /// </remarks>
     private static async Task<(List<(EndPoint EndPoint, string Key)> Masters, List<EndPoint> Unreachable)> MastersAsync(IDatabase database, string probePrefix, string nonce, CancellationToken cancellationToken)
     {
         var primaries = database.Multiplexer.GetServers().Where(static s => !s.IsReplica).ToList();
@@ -251,7 +218,6 @@ internal static partial class SideProbe
     }
 
     /// <summary>DEL and PEXPIRE on keys that do not exist, before the first write: whether the probe keys can be deleted, and whether a key can be given an expiry.</summary>
-    /// <remarks>ACL checks the command, not the key's existence. A denied DEL is reported; every probe write still carries its expiry, so a key that cannot be deleted expires.</remarks>
     private static async Task<(bool CanDelete, bool CanExpire)> PreflightAsync(IDatabase database, EndPoint endpoint, RedisKey[] keys, List<string> denied)
     {
         var canDelete = true;
@@ -280,7 +246,6 @@ internal static partial class SideProbe
     }
 
     /// <summary>Deletes the probe keys, so a script that stopped halfway on a denial does not leave a key of the wrong type for the next probe.</summary>
-    /// <remarks>A master whose keys cannot be deleted is added to <paramref name="uncleaned"/> once: the keys expire on their own, and the report says so.</remarks>
     private static async Task CleanAsync(IDatabase database, EndPoint endpoint, RedisKey[] keys, bool canDelete, List<EndPoint> uncleaned)
     {
         try
@@ -331,7 +296,6 @@ internal static partial class SideProbe
     }
 
     /// <summary>HSET, HSETNX, HGETALL, HKEYS, HLEN and HDEL on the control-like key, outside a script.</summary>
-    /// <remarks>The first HSET, which creates the hash, runs with its PEXPIRE in one script, or in one transaction where scripts are refused. It does not run at all when the key could neither be deleted nor given an expiry.</remarks>
     private static async Task<bool> HashesAsync(IDatabase database, EndPoint endpoint, RedisKey key, List<string> denied)
     {
         try
@@ -357,7 +321,6 @@ internal static partial class SideProbe
     }
 
     /// <summary>HSET and PEXPIRE together: one script, else one transaction, else the two commands one after the other; false when the transaction ran but did not commit.</summary>
-    /// <remarks>A denial of HSET itself throws, and <see cref="HashesAsync"/> reports it. The last form is not atomic, but is the only one on a server that refuses both scripts and transactions.</remarks>
     private static async Task<bool> CreateHashAsync(IDatabase database, RedisKey key)
     {
         try
@@ -548,10 +511,6 @@ internal static partial class SideProbe
     }
 
     /// <summary><c>CLIENT ID</c> and plain <c>INFO</c> on the master's own server: what proves a WAIT ran on the connection that sent the write.</summary>
-    /// <remarks>
-    /// An explicit refusal is reported in the notes. BUSY, LOADING, a client timeout or a dropped connection leaves the proof inconclusive.
-    /// INFO has no section argument, because Redis 6 refuses more than one.
-    /// </remarks>
     private static async Task<(bool ClientIdDenied, bool InfoDenied, bool NeedsAdmin)> ProofAsync(IServer server, List<string> denied)
     {
         var (clientIdDenied, clientIdNeedsAdmin) = await ProofCommandAsync(server, "CLIENT ID", denied, "CLIENT", "ID").ConfigureAwait(false);
@@ -641,10 +600,6 @@ internal static partial class SideProbe
     }
 
     /// <summary><c>SCAN 0 MATCH pattern COUNT n</c> answers on every scan unit, and its loop ends.</summary>
-    /// <remarks>
-    /// One SCAN step runs on every unit first, so a refusal on any unit fails the scan. Only then does the traversal run, from
-    /// each unit's cursor; it is cancellable and bounded by <paramref name="budget"/>, and a loop still running when it ends makes the scan <see cref="ScanMode.Incomplete"/>.
-    /// </remarks>
     private static async Task<ScanMode> ScanAsync(List<IServer> units, int database, string pattern, bool proxy, List<string> denied, int count, TimeSpan? budget, TimeProvider clock, CancellationToken cancellationToken)
     {
         if (units.Count == 0)
@@ -723,7 +678,6 @@ internal static partial class SideProbe
         return true;
     }
 
-    /// <returns>The cursor the step ended on; "0" when the unit is done.</returns>
     private static async Task<string> ScanStepAsync(IServer unit, int database, string cursor, string pattern, int count, string? type = null)
     {
         var reply = await SideScan.ReadAsync(unit, database, cursor, pattern, count, type).ConfigureAwait(false);

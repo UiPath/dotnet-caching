@@ -3,10 +3,7 @@ using System.Text;
 
 namespace UiPath.Caching.Negotiation;
 
-/// <summary>
-/// What a node tells the others about itself: the value and event formats it reads, per-policy read lists, the Pub/Sub channels it has confirmed a subscription
-/// to and how many pattern subscriptions it holds, a field reserved for migration capabilities, and whether the node is leaving. A node that lists no event formats reads none it can name.
-/// </summary>
+/// <summary>What a node tells the others about itself: the value and event formats it reads, per-policy read lists, the Pub/Sub channels it has confirmed a subscription to, how many pattern subscriptions it holds, a field reserved for migration capabilities, and whether it is leaving. A node that lists no event formats reads none it can name.</summary>
 internal sealed record NodeAdvertisement(
     string Library,
     string Instance,

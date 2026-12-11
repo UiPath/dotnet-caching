@@ -3,7 +3,7 @@ using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-// ALLACK writes the time of S3 in the same step as the acknowledgement, so one is never found without the other.
+// ALLACK writes the time of the switch to copying in the same step as the acknowledgement, so one is never found without the other.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public class AllAckT3Tests(RedisContainerFixture fixture)

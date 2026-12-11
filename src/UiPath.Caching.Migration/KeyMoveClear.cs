@@ -3,10 +3,6 @@ using UiPath.Caching.KeyMove;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The router's Clear of one cache under key move: the gate protocol of the core around the cache's own two events and sweep.</summary>
-/// <remarks>
-/// <see cref="ClearOutcome.Unavailable"/> (a transition without a durable state, or another Clear holding the lock) is tried again after a short wait, up to <see cref="KeyMoveStateOptions.ClearRetries"/> attempts;
-/// <see cref="ClearOutcome.Failed"/> and the end of the attempts throw <see cref="CacheUnavailableException"/>. Nothing here is wired into the router yet.
-/// </remarks>
 internal sealed class KeyMoveClear
 {
     private static readonly TimeSpan DefaultBackoff = TimeSpan.FromMilliseconds(200);
@@ -22,13 +18,6 @@ internal sealed class KeyMoveClear
     private readonly TimeSpan _backoff;
     private readonly TimeProvider _time;
 
-    /// <param name="gated">The gate protocol: <c>KeyMoveRuntime.Clear.ClearAsync</c>.</param>
-    /// <param name="sweepN">The sweep of N: <c>KeyMoveRuntime.Sweep.SweepAsync</c>.</param>
-    /// <param name="sourceClear">The source's own Clear, which empties L.</param>
-    /// <param name="clearLocal">Empties this node's local tier of the cache; with <paramref name="publishClear"/> it is each of the two events, as <c>RoutedCache</c> does around its source clear.</param>
-    /// <param name="publishClear">Announces the clear to the peers.</param>
-    /// <param name="attempts"><see cref="KeyMoveStateOptions.ClearRetries"/>.</param>
-    /// <param name="backoff">The wait before a retry, doubled each time; null for the default.</param>
     public KeyMoveClear(
         string group,
         string cacheId,

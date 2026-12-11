@@ -95,7 +95,6 @@ internal sealed partial class MoveScripts
         [StateFields.Ep, StateFields.Id, StateFields.Durable, InstanceWitness.RepairIdentity, StateFields.WitnessQuarantine, StateFields.WitnessQuarantineRelease];
 
     /// <summary>CTLSYNC: the monotone write of a transition into one control record, creating it when absent; the gates are replaced as a set.</summary>
-    /// <returns>1 written; 0 for an older <c>ep</c> or a repeat of this one (which rewrites the id, so a following WAIT has an offset to confirm); -5 for the same <c>ep</c> under another id.</returns>
     public async Task<long> ControlSyncAsync(RedisKey control, ControlRecord record) =>
         await ControlSyncWrite(control, record).RunAsync().ConfigureAwait(false);
 
@@ -104,7 +103,6 @@ internal sealed partial class MoveScripts
         new(this, CtlSyncScript, [control], ControlSyncArguments(record), () => PlanControlSyncAsync(control, record));
 
     /// <summary>CTLCOMMIT: marks the record of this transition committed; a repeat writes the flag again, so a following WAIT has an offset to confirm.</summary>
-    /// <returns>1 committed, 0 for another <c>ep</c>, -5 for the same <c>ep</c> under another id; the controller treats 0 and -5 as failures.</returns>
     public async Task<long> ControlCommitAsync(RedisKey control, long ep, string id) =>
         await ControlCommitWrite(control, ep, id).RunAsync().ConfigureAwait(false);
 
@@ -132,8 +130,6 @@ internal sealed partial class MoveScripts
         });
 
     /// <summary>GATE: sets the gate of a cache under the identity, for Clear; with <paramref name="expect"/> only while the gate still holds it.</summary>
-    /// <param name="expect">The value the gate must hold, or empty for any; a delayed reopen of an old Clear then cannot reopen a newer gate.</param>
-    /// <returns>-1 for another identity, 0 when the expectation failed, 1 set (also for a repeat, which writes the value again).</returns>
     public async Task<long> GateAsync(RedisKey control, string id, string cid, string value, string expect = "")
     {
         MoveKeyNames.ValidateName(cid, nameof(cid));

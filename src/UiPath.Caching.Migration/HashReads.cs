@@ -78,7 +78,6 @@ internal sealed class HashReads<T>(KeyMoveHashClientParts<T> parts)
     public ValueTask At(SchedulePointStep step) => parts.Schedule.AtAsync(step);
 
     /// <summary>The fields and the remaining life of a hash, together: one transaction on a primary, or two commands on a replica.</summary>
-    /// <param name="cap">When set, the field count is asked first and a hash above it is reported without being read.</param>
     public async ValueTask<HashSnap> SnapAsync(KeyMoveData? data, string key, bool replica, SchedulePointStep step, CancellationToken cancellationToken, int? cap = null, bool propagateFailures = false, bool measureCappedTtl = false)
     {
         cancellationToken.ThrowIfCancellationRequested();

@@ -152,7 +152,6 @@ internal sealed partial class MoveScripts
         """;
 
     /// <summary>TRANSIT: a compare-and-set that replaces the stored identity with the target one at <c>dur=0</c>, or creates the hash when the expectation is absence.</summary>
-    /// <returns>1 written; 0 when the stored state is not the expected one; 2 for a repeat of the stored target, which rewrites its id; <see cref="LeaseNotHeld"/> when the fence's lease is not the caller's.</returns>
     public async Task<long> TransitAsync(RedisKey state, StateExpectation expected, StateTarget target, LeaseFence? fence = null) =>
         await TransitWrite(state, expected, target, fence).RunAsync().ConfigureAwait(false);
 
@@ -164,8 +163,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>DURABLE: marks the stored identity committed and copies it into <c>prev</c>; a repeat writes both again, so a following WAIT has an offset to confirm.</summary>
-    /// <param name="release">The claim certificate <c>rel</c>, written in the same step for a off target of a group that holds a claim; empty for none.</param>
-    /// <returns>1 written (also for a repeat); 0 when the stored id differs or the hash is unreadable.</returns>
     public async Task<long> DurableAsync(RedisKey state, string id, string release = "") =>
         await DurableWrite(state, id, release).RunAsync().ConfigureAwait(false);
 
@@ -192,7 +189,6 @@ internal sealed partial class MoveScripts
         });
 
     /// <summary>CMTBEGIN: marks on the state that the commit of this identity begins, before the first CTLCOMMIT. An abandon is refused from then on, and a begin is refused once the id is replaced, so the two are arbitrated by the one key both write. A repeat writes the marker again.</summary>
-    /// <returns>1 marked; 0 when the stored id differs; <see cref="LeaseNotHeld"/> when the fence's lease is not the caller's.</returns>
     public async Task<long> CommitBeginAsync(RedisKey state, string id, LeaseFence? fence = null) =>
         await CommitBeginWrite(state, id, fence).RunAsync().ConfigureAwait(false);
 
@@ -227,8 +223,6 @@ internal sealed partial class MoveScripts
         });
 
     /// <summary>ALLACK: records that every fresh node acknowledged the identity, only while it is the stored one; a repeat writes the same value again.</summary>
-    /// <param name="t3At">The time of the first acknowledgement of a copying identity, written in the same step so it is never missing next to <c>allAck</c>; null for any other state.</param>
-    /// <returns>1 written; 0 when the stored id differs; <see cref="LeaseNotHeld"/> when the fence's lease is not the caller's.</returns>
     public async Task<long> AllAckAsync(RedisKey state, string id, LeaseFence? fence = null, long? t3At = null)
     {
         var stamp = t3At?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
@@ -266,7 +260,7 @@ internal sealed partial class MoveScripts
         }).ConfigureAwait(false);
     }
 
-    /// <summary>X0: creates the off state above the server clock and <paramref name="highestRecordEp"/>, or refreshes the set of a off state; any later stage is refused.</summary>
+    /// <summary>Creates the off state above the server clock and <paramref name="highestRecordEp"/>, or refreshes the set of an off state; any later stage is refused.</summary>
     public async Task<InitResult> InitAsync(RedisKey state, string caches, string cacheSet, long highestRecordEp, long updatedAt)
     {
         var micros = await ServerMicrosecondsAsync(state).ConfigureAwait(false);

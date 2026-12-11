@@ -5,12 +5,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.OpenTelemetry;
 
-/// <summary>
-/// An <see cref="ICachingTelemetryProvider"/> backed by <see cref="System.Diagnostics.ActivitySource"/>
-/// and <see cref="System.Diagnostics.Metrics.Meter"/>. Register it with
-/// <c>ICachingBuilder.AddOpenTelemetry()</c> and subscribe to the <see cref="ActivitySourceName"/>
-/// source / <see cref="MeterName"/> meter in your OpenTelemetry pipeline.
-/// </summary>
+/// <summary>An <see cref="ICachingTelemetryProvider"/> backed by <see cref="System.Diagnostics.ActivitySource"/> and <see cref="System.Diagnostics.Metrics.Meter"/>; subscribe to <see cref="ActivitySourceName"/> and <see cref="MeterName"/> in your OpenTelemetry pipeline.</summary>
 public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IDisposable, ITelemetryListening
 {
     public const string ActivitySourceName = "UiPath.Caching";

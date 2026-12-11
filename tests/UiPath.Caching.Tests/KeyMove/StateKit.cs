@@ -102,7 +102,7 @@ internal sealed class StateKit : IAsyncDisposable
 
     public static StateExpectation Expecting(StateRecord from) => StateExpectation.Holding(from.Ep, from.Id, 1);
 
-    // Writes the S0 state with a durable identity, as Init does, and returns it.
+    // Writes the off state with a durable identity, as Init does, and returns it.
     public async Task<StateRecord> InitAsync(params string[] caches)
     {
         (await Store.InitAsync(Group, caches, CancellationToken.None)).Code.Should().Be(MoveScripts.StateCreated);

@@ -3,7 +3,7 @@ using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-// The way back through the leader's loop: FlagLowerHold, X7 gates, X8 to X10, X13, holds, and a raise during a reverse.
+// The way back through the leader's loop: FlagLowerHold, the turn-back gates, the steps from returning to off, the step back from copied to copying, holds, and a raise during a reverse.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public class StageDriverReverseTests(RedisContainerFixture fixture)
@@ -233,7 +233,7 @@ public class StageDriverReverseTests(RedisContainerFixture fixture)
         await kit.PrepareAsync();
         await kit.StepUntilAsync("S1");
 
-        // The inventory before X3 is where a large group spends minutes; the operator holds and lowers the flag meanwhile.
+        // The inventory before the switch to copying is where a large group spends minutes; the operator holds and lowers the flag meanwhile.
         kit.Data.Standard = 1;
         kit.Data.AfterFirstCount = async () =>
         {
@@ -305,7 +305,7 @@ public class StageDriverReverseTests(RedisContainerFixture fixture)
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
         await kit.PrepareAsync();
-        // The start inventory runs inside the planner and X1 has no pre-step, so only the way back undoes a flag lowered during it.
+        // The start inventory runs inside the planner and the start has no pre-step, so only the way back undoes a flag lowered during it.
         kit.Data.DuringCount = () =>
         {
             kit.Fleet.All(n => n.Fl = 2);

@@ -1,9 +1,6 @@
 namespace UiPath.Caching;
 
-/// <summary>
-/// Runs a removal a fixed delay after each request, in request order. One timer serves the cache: it is armed when
-/// the queue gains its first item, re-armed for the next item's remaining delay, and idle while the queue is empty.
-/// </summary>
+/// <summary>Runs a removal a fixed delay after each request, in request order. One timer serves the cache: it is armed when the queue gains its first item, re-armed for the next item's remaining delay, and idle while the queue is empty.</summary>
 internal sealed class RepeatInvalidations : IDisposable
 {
     private readonly Lock _gate = new();

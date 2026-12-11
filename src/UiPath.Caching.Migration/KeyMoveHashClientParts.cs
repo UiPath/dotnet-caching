@@ -2,12 +2,6 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
-/// <param name="NoOrigin">The cache declares <c>NoOrigin</c>, which <c>AtMostOnce</c> implies.</param>
-/// <param name="InPlaceKey">The caller key to L, in logical text.</param>
-/// <param name="StandardKey">K1N: the caller key to N.</param>
-/// <param name="MaxHashFields">The most fields a hash may have to be promoted.</param>
-/// <param name="Plain">The path of off and of an unmanaged cache.</param>
-/// <param name="Mappable">False for a key whose maps do not round trip, which is never promoted.</param>
 internal sealed record KeyMoveHashClientParts<T>(
     string Group,
     string CacheId,
@@ -47,7 +41,6 @@ internal sealed record KeyMoveHashClientParts<T>(
         SourceData is { } source ? source() : destination;
 
     /// <summary>The parts of another version of the cache: the same steps over that version's L and N.</summary>
-    /// <param name="standardOf">The caller key and a version to N; null when N carries no version, so every version shares the own N.</param>
     public KeyMoveHashClientParts<T> ForVersion(string version, Func<string, string, string> versionedKey, Func<string, string, string>? standardOf, IHashPathClient<T> plain) =>
         this with
         {

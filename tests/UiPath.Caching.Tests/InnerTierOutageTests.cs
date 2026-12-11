@@ -360,13 +360,6 @@ public class InnerTierOutageTests
     }
 
     /// <summary>The end of a shared read raced against readers that still arrive, with no read held open: the read ends before it yields or after, with a value or a failure.</summary>
-    /// <remarks>
-    /// What this can show, on the interleavings a run happens to produce: a reader that is never woken, a read left in the table when its round is over,
-    /// and a reader handed a value or a failure that is not of its round. A key is read in two rounds, a failing one and then one that finds the value,
-    /// so a failed read left behind would hand the second round the failure of the first.
-    /// What it cannot show: that one inner read is shared, since a reader that arrives after a read ended starts a new one by design. It also cannot show
-    /// that no interleaving breaks these, since it only samples them.
-    /// </remarks>
     [Fact]
     public async Task Readers_that_arrive_while_a_shared_read_ends_get_the_outcome_of_their_round_and_none_hangs()
     {

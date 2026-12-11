@@ -139,8 +139,6 @@ internal sealed partial class RedisHashCache
     private T? ReadValue<T>(RedisValue value, ReadableFormats? readable, ref int unreadable, bool quiet = false) =>
         ReadValue<T>(value, readable, ref unreadable, out _, quiet);
 
-    /// <param name="sourceFormat">The format id the value was stored under, 0 for JSON; -1 when the call does not look for one, or the value was a miss.</param>
-    /// <param name="quiet">True for a decode that is not a read: a failing serializer is not logged.</param>
     private T? ReadValue<T>(RedisValue value, ReadableFormats? readable, ref int unreadable, out int sourceFormat, bool quiet = false)
     {
         sourceFormat = -1;

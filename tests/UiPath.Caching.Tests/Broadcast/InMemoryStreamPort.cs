@@ -5,11 +5,7 @@ using UiPath.Caching.Broadcast.Redis;
 
 namespace UiPath.Caching.Tests.Broadcast;
 
-/// <summary>
-/// A stream with one group, in memory. An operation can be held until the test releases or fails it, and runs against
-/// the state as of its release. A check sent with a read is one <see cref="Op.Read"/>, held with it and answered from
-/// the state the read runs against, as Redis runs the two back to back.
-/// </summary>
+/// <summary>A stream with one group, in memory; an operation can be held until the test releases or fails it and runs against the state as of its release, and a check sent with a read is one <see cref="Op.Read"/> answered from the state the read runs against.</summary>
 internal sealed class InMemoryStreamPort(RedisValue group, RedisValue field) : IStreamPort
 {
     private readonly object _lock = new();

@@ -3,10 +3,7 @@ using UiPath.Caching.Broadcast.Redis;
 
 namespace UiPath.Caching.Negotiation;
 
-/// <summary>
-/// One hash per keyspace of advertisements, each stamped with the server's clock when written and aged against the server's clock when read,
-/// so a node's own clock never enters.
-/// </summary>
+/// <summary>One hash per keyspace of advertisements, stamped with the server's clock when written and aged against it when read, so a node's own clock never enters.</summary>
 internal sealed class NodeListStore(IRedisConnector redis, RedisKey key)
 {
     internal const string WriteScript = """

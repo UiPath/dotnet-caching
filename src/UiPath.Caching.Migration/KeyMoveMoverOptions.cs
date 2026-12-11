@@ -1,10 +1,6 @@
 namespace UiPath.Caching.Migration;
 
 /// <summary>The pace and memory limits of the key-move mover, read live and checked by <see cref="KeyMoveMoverOptionsValidator"/>.</summary>
-/// <remarks>
-/// Internal: the mover is built inside the library; with no binding the defaults apply. Every rate, the cap of the node when it is set, has a floor
-/// (<see cref="FloorKeysPerSecond"/> and <see cref="FloorBytesPerSecond"/>), so the longest single wait is about one key and one value (at most 256 KiB) at the floor: some 4 minutes.
-/// </remarks>
 internal sealed class KeyMoveMoverOptions
 {
     /// <summary>The lowest rate the validator accepts, in keys per second: one key waits at most 10 s.</summary>

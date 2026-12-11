@@ -243,8 +243,6 @@ internal sealed partial class MultilayerHashCache
         }
     }
 
-    /// <param name="policy">The policy the hash is kept under, which says whether a peer's write refreshes it; fields kept without the hash never are.</param>
-    /// <param name="read">Counts the entry as read now; a refresh keep passes false and inherits the read time of the copy it replaces.</param>
     private bool MemorySet<T>(InternalHashCacheEntryOptions options, IDictionary<string, T?> value, TimeSpan? maxExpiration, bool keepWhenAbsent = false, CachePolicy? policy = null, bool read = true)
     {
         if (!options.Partial)

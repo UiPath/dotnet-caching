@@ -3,7 +3,7 @@ using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-// FU3: a reader, a batch read and a create that meet a live marker help the writer's cleanup, and publish nothing.
+// A reader, a batch read and a create that meet a live marker help the writer's cleanup, and publish nothing.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public sealed class KeyMoveMarkerReadTests(RedisFixture fixture)

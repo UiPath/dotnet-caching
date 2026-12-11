@@ -5,7 +5,6 @@ using UiPath.Caching.Redis;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The per-key promotion (CAP, the snapshot of the source side, decode, encode, PUB, EXISTS, CMPDEL, and the capture-to-snapshot bound), shared by the read-through and the mover.</summary>
-/// <remarks>A run with no <see cref="MoverFlavor"/> is the read-through. Forward, the source is L and the target N under G with an <c>nx</c> publish; reverse, the source is N and the target L under GL with a <c>set</c> publish, since N is the authority.</remarks>
 internal sealed class KeyPromotion<T>
     where T : class
 {
@@ -19,8 +18,6 @@ internal sealed class KeyPromotion<T>
     private readonly IKeyMoveCodec<T> _target;
     private readonly IMoveSide<T>? _reverseTarget;
 
-    /// <param name="readThrough">Told when a read-through's capture meets a live supersession marker; the mover's handler comes with its <see cref="MoverFlavor"/>.</param>
-    /// <param name="reverse">The source is N, reached through <paramref name="source"/>, and the target is L.</param>
     public KeyPromotion(KeyMoveClientParts<T> parts, IMoveSide<T> source, ISupersessionHandler? readThrough = null, bool reverse = false, IMoveSide<T>? reverseTarget = null)
     {
         _p = parts ?? throw new ArgumentNullException(nameof(parts));
@@ -141,9 +138,6 @@ internal sealed class KeyPromotion<T>
     }
 
     /// <summary>Promotes <paramref name="key"/> under <paramref name="unit"/>, which the caller admitted and disposes.</summary>
-    /// <param name="mover">Null for a read-through.</param>
-    /// <param name="attempt">How many times the fence has moved already for this key.</param>
-    /// <param name="ownership">Asked before CAP, PUB and the compare-delete, the steps that write; the read-through passes <see cref="AlwaysOwned.Instance"/>.</param>
     public ValueTask<PromotionResult<T>> RunAsync(string key, MoverFlavor? mover, AdmittedUnit unit, KeyMoveData data, int attempt, IMoveOwnership ownership, CancellationToken cancellationToken)
     {
         if (!MapsReverseTarget(key))

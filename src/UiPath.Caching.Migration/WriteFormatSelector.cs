@@ -5,12 +5,6 @@ using UiPath.Caching.KeyMove;
 namespace UiPath.Caching.Migration;
 
 /// <summary>Picks the write and read policy of one call by its group.</summary>
-/// <remarks>
-/// A write is MessagePack only while the group is switched and the gate is open, the envelope in every other case (the library's own JSON when the router has none).
-/// The setting is read from its poller cache on every write. A read that fails keeps the last answer. A group never read, or one whose answer names no known format, writes the envelope and clears the group's wanted bit: the group is never moved toward MessagePack by a setting that cannot be read, and holds the gate no longer.
-/// The library still applies its own negotiation to a MessagePack write, so a node that joined without having cut over turns the write back to the envelope there.
-/// A group whose keys are moving keeps the format it has: a switch that has not happened waits until the move is over, so promoters, the mover and a reverse never meet L in two formats.
-/// </remarks>
 internal sealed partial class WriteFormatSelector(PolledGroups<string?> format, CutoverCoordinator cutovers, ILogger logger)
 {
     private const string Held = "format_switch_held";
@@ -32,10 +26,6 @@ internal sealed partial class WriteFormatSelector(PolledGroups<string?> format, 
         group => groups.Contains(group) && (!monitor.HasRead(group) || Moving(monitor.RulesFor(group)));
 
     /// <summary>The policy of one read: none while the group is ready for MessagePack, else the envelope, so a stack-wide rewrite on read never converts a group that is not.</summary>
-    /// <remarks>
-    /// ready is the group's own state: it asks for MessagePack and is applied, acknowledged, switched and durable. The gate is not asked, since the library holds a rewrite on its own gate, which covers every group that asks.
-    /// The envelope policy names no rewrite target, so a default <c>MigrateOnRead</c> does nothing for it.
-    /// </remarks>
     public static CachePolicy? ReadPolicy(GroupCutover cutover) => cutover.Wanted && cutover.Applied && cutover.Acked && cutover.Switched && cutover.Durable ? null : WriteFormats.Envelope;
 
     /// <summary>Whether the group has finished its configured format switch, or has settled on the envelope.</summary>

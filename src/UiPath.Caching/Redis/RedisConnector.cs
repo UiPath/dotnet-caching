@@ -773,7 +773,6 @@ public sealed partial class RedisConnector : IRedisConnector
             TaskScheduler.Default);
     }
 
-    /// <returns>Null stale endpoints when no connected node carries a cluster configuration, so membership can never be judged; judged false when this refresh could not decide.</returns>
     private async Task<(List<EndPoint>? Stale, bool Judged)> FindStaleEndpointsAsync(IConnectionMultiplexer multiplexer, bool topologyChanged)
     {
         var now = _clock.GetTimestamp();

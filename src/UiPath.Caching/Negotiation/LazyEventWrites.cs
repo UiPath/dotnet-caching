@@ -1,8 +1,6 @@
 namespace UiPath.Caching.Negotiation;
 
-/// <summary>
-/// Asks the negotiation on first use, not when the formatter is built: the topic providers that need the formatter are what the negotiation is built from.
-/// </summary>
+/// <summary>Asks the negotiation on first use, not when the formatter is built, because the topic providers that need the formatter are what the negotiation is built from.</summary>
 internal sealed class LazyEventWrites(EventFormatRegistry registry, Func<FormatNegotiation?> negotiation) : IEventWrites
 {
     private IEventWrites? _inner;

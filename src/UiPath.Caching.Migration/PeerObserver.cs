@@ -3,7 +3,6 @@ using UiPath.Caching.Broadcast;
 namespace UiPath.Caching.Migration;
 
 /// <summary>Evicts on a peer's key event; anything that says events were or may have been missed clears the cache's local entries.</summary>
-/// <param name="skipRouters">Drops the events of every router node too: on a direct cache's topic, a router's events are the copies of what this node hears on the router's own topic.</param>
 internal sealed class PeerObserver(Uri ownSource, Action<string> evict, Action clear, bool skipRouters = false) : IObserver<ICacheEvent>, IMissedEventsObserver
 {
     /// <summary>The query pair every router stack adds to its source identity.</summary>

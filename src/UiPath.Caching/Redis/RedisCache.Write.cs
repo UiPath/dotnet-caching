@@ -181,7 +181,6 @@ internal sealed partial class RedisCache
     }
 
     /// <summary>Borrowed memory is safe here because every write awaits its command and the connection copies the value while writing it; pooled memory goes back only then.</summary>
-    /// <remarks>A format that frames gets the room of its longest head before the value, so the frame is completed there instead of in a copy.</remarks>
     private (RedisValue Value, SerializedPayload Payload) SerializeValue<T, TFormat>(T? value, TFormat format)
         where TFormat : struct, IValueFormat
     {
@@ -456,11 +455,7 @@ internal sealed partial class RedisCache
         default,
         token);
 
-    /// <summary>
-    /// <c>SET key value EX … NX</c> in one round-trip: Redis decides, so no probe precedes the write.
-    /// Safe to retry — an attempt whose reply was lost is refused by the key it just wrote, and
-    /// reports the same <c>false</c> the exception would have.
-    /// </summary>
+    /// <summary><c>SET key value EX … NX</c> in one round-trip: Redis decides, so no probe precedes the write. Safe to retry: an attempt whose reply was lost is refused by the key it just wrote, and reports the same <c>false</c> the exception would have.</summary>
     private async ValueTask<bool> TryAddInternalAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, T? value, TimeSpan expiration, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {

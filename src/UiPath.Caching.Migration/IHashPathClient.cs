@@ -19,7 +19,6 @@ internal interface IHashPathClient<T>
     /// <summary>The group's keys are moving: the client runs key move forms.</summary>
     bool Moving => false;
 
-    /// <param name="fields">The fields to return, or null for the whole hash.</param>
     ValueTask<HashRead<T>> ReadAsync(string key, string[]? fields, CancellationToken cancellationToken);
 
     /// <summary>Whether the key is present; null when the client cannot say.</summary>

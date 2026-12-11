@@ -1,11 +1,6 @@
 namespace UiPath.Caching;
 
-/// <summary>
-/// Source-compatibility overloads for pre-CachePolicy call sites. Each forwards to the
-/// policy-bearing <see cref="ICache"/> member with <c>policy: null</c>.
-/// </summary>
-// Excluded from coverage — forwarders with no behavior of their own; the policy-bearing impls
-// are what tests exercise.
+/// <summary>Source-compatibility overloads for call sites from before <c>CachePolicy</c>; each forwards with <c>policy: null</c>.</summary>
 [ExcludeFromCodeCoverage]
 public static class CacheExtensions
 {

@@ -137,7 +137,6 @@ internal sealed partial class RouterCore(TimeProvider clock, PolledGroups<bool> 
     public Task StopPollersAsync() => BoundedStop.CompletesAsync(Task.WhenAll(AllPolled().Select(source => source.DisposeAsync().AsTask())), CleanupBound, Clock);
 
     /// <summary>Completes when the background work has ended; a task that fails or is stopped counts as ended.</summary>
-    /// <remarks>Removes the completed tasks itself: their removal continuation may not have run yet, and waiting on them again would spin.</remarks>
     public async Task DrainAsync()
     {
         while (true)

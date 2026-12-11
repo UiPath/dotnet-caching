@@ -69,7 +69,7 @@ internal sealed class ClearKit : IAsyncDisposable
 
     public async Task<StateRecord> StateAsync() => (await Store.ReadAsync(Kit.Group, CancellationToken.None))!;
 
-    // From S0 (no state yet) to S1 and on to the target, each as a completed transition.
+    // From off (no state yet) to preparing and on to the target, each as a completed transition.
     public async Task MoveToAsync(string state)
     {
         if (await Store.ReadAsync(Kit.Group, CancellationToken.None) is null)

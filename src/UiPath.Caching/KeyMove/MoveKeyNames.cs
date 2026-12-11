@@ -21,9 +21,6 @@ internal sealed class MoveKeyNames
 
     private readonly int? _prefixSlot;
 
-    /// <param name="connectorPrefix">The prefix the connection prepends to every key; empty for none.</param>
-    /// <param name="libraryPrefix">The library key prefix that starts every name carrying no data key, so two deployments on one server never share them.</param>
-    /// <param name="cluster">False names one control record per group, with no tags.</param>
     public MoveKeyNames(string connectorPrefix, string libraryPrefix, bool cluster)
     {
         ConnectorPrefix = connectorPrefix ?? throw new ArgumentNullException(nameof(connectorPrefix));

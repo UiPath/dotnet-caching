@@ -26,14 +26,7 @@ public class HashCache<T> : IHashCache<T>, ISpanKeyHashCache<T>
 
     public string Name => _cache.Name;
 
-    /// <summary>
-    /// Resolved <see cref="CachePolicy"/> snapshot taken at construction. Supplied directly via the
-    /// base ctor's <c>policy</c> argument, or resolved by the DI-injected <c>ICachePolicyFactory</c>
-    /// (falling back to <see cref="IPolicyDefaults.PolicyFactory"/> when no DI factory is registered).
-    /// <c>null</c> when neither source is wired — the underlying <see cref="IHashCache"/> then coalesces
-    /// to its factory's <c>Default</c> on every call, so cache-wide
-    /// <c>CacheOptions.DefaultCachePolicy</c> defaults are still honored.
-    /// </summary>
+    /// <summary>The <see cref="CachePolicy"/> snapshot taken at construction, from the policy argument or the policy factory; null when neither is wired, and the underlying <see cref="IHashCache"/> then uses its factory's <c>Default</c> on every call.</summary>
     public CachePolicy? Policy { get; }
 
     [OverloadResolutionPriority(1)]

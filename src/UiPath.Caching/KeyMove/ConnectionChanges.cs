@@ -5,10 +5,6 @@ using UiPath.Caching.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Counts connection failures, restores, internal errors and configuration changes on every multiplexer of a move.</summary>
-/// <remarks>
-/// A promotion that captured the count before CAP abandons when it changed; for the instance move both servers count. Over connectors it
-/// follows a reconnect: the replacement counts as a change, the old multiplexer is detached and the new one attached.
-/// </remarks>
 internal sealed class ConnectionChanges : IDisposable
 {
     private readonly Lock _gate = new();
@@ -68,7 +64,6 @@ internal sealed class ConnectionChanges : IDisposable
     public bool ChangedSince(RecordSide side, long mark) => (side == RecordSide.Src ? SourceCurrent : DestinationCurrent) != mark;
 
     /// <summary>Samples the optional restore signal on a dedicated side connection during control-plane checks.</summary>
-    /// <remarks>A reconnect can produce both an event and a new connection ID. The counter is used to detect change, so both increments are valid.</remarks>
     public async Task SampleClientIdAsync(RecordSide side, IServer server, CancellationToken cancellationToken)
     {
         long id;

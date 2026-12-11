@@ -21,7 +21,6 @@ internal interface IMoveSide<T>
     /// <summary>Reads bytes and remaining life together on the master.</summary>
     ValueTask<KeyMoveSnap> SnapshotAsync(string logical, CancellationToken cancellationToken);
 
-    /// <returns>Null when the probe could not be made.</returns>
     ValueTask<bool?> ExistsAsync(string logical, CancellationToken cancellationToken);
 
     Task<RedisValue> ControlIdAsync(string logical);

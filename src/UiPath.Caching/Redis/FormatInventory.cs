@@ -136,10 +136,7 @@ internal sealed class FormatInventory(
         return new(database, multiplexer.GetDatabase(database.Database), prefixBytes, stringPattern, hashPattern, primaries);
     }
 
-    /// <summary>
-    /// As <see cref="CountAsync(CacheKey, CancellationToken)"/>, with why a value is where it is: its format, empty, over the size a rewrite carries, or without a TTL; a hash is
-    /// sampled and said so. Each key costs a <c>PTTL</c> and, for a headerless string, a <c>STRLEN</c>, so this is a tool for an operator, not for a request.
-    /// </summary>
+    /// <summary>As <see cref="CountAsync(CacheKey, CancellationToken)"/>, with why a value is where it is: its format, empty, over the size a rewrite carries, or without a TTL; a hash is sampled. Each key costs a <c>PTTL</c> and, for a headerless string, a <c>STRLEN</c>, so this is a tool for an operator, not for a request.</summary>
     internal async Task<FormatInventoryReport> CountByReasonAsync(CacheKey keyPattern, int maxValueBytes, CancellationToken token)
     {
         if (keyPattern.IsNull)

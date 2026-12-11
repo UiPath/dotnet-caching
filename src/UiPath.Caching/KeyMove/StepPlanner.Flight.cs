@@ -2,7 +2,7 @@ namespace UiPath.Caching.KeyMove;
 
 internal static partial class StepPlanner
 {
-    // Only transitions the flag can call off; the way back that has begun (X8 to X11) and a repair run to the end.
+    // Only transitions the flag can call off; the way back that has begun (returning on to the abandon) and a repair run to the end.
     internal static string? Classify(StateRecord state)
     {
         var prev = state.Prev.Split(':');

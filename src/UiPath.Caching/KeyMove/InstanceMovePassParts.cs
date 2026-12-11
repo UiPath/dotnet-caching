@@ -1,9 +1,5 @@
 namespace UiPath.Caching.KeyMove;
 
-/// <param name="Scripts">The state scripts on the destination, which hold the group's state.</param>
-/// <param name="Topology">The layout of each instance, for the durability probe.</param>
-/// <param name="Durable">True for a group with a cache whose writes wait for replicas, the only groups probed.</param>
-/// <param name="RepairPending">True while rolled keys of the group wait for their repair; a hold on a roll stays until then.</param>
 internal sealed record InstanceMovePassParts(
     MovePlacement Placement,
     MoveScripts Scripts,

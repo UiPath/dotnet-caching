@@ -3,7 +3,6 @@ using System.Runtime.CompilerServices;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Runs the gate's inventory scan off the gate, one at a time, and reuses scans and stable inventory refusals for the same generation and layout.</summary>
-/// <remarks>The gate never waits for a scan: while none has finished for its generation and layout it fails with <see cref="Pending"/>. A scan is fresh for <see cref="InventoryMoverStatus.ReuseFor"/> after its end, or while held, and reused after; a refresh or a fenced read starts a new scan once none is fresh.</remarks>
 internal sealed class InstanceInventoryCache(TimeProvider time)
 {
     public const string Pending = "inventory_pending";

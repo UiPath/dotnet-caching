@@ -273,7 +273,6 @@ internal sealed partial class RedisCache : IFillManyTier
         }
     }
 
-    /// <returns>The positions whose winner is a frame with a window that the late read could not judge; null when there are none.</returns>
     private List<int>? ReadFillSlotResults<T, TFormat>(
         KeyValuePair<CacheKey, T?>[] entries,
         RedisKey[] redisKeys,

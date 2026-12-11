@@ -5,7 +5,6 @@ using UiPath.Caching.KeyMove;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The promotion of one hash: the fields are staged in the target's slot, published by one rename under the fence, and the source is deleted by a compare of every field.</summary>
-/// <remarks>Forward, L to N in copying with an <c>nx</c> publish. Reverse, N to L in copying-back with a <c>set</c> publish and user fields only; a reverse run always captures at once, as an ensure does, because its caller has already read N.</remarks>
 internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashReads<T> reads, NegativeHints hints, ISupersessionHandler helper, bool reverse = false)
     where T : class
 {

@@ -31,11 +31,7 @@ public class UiPathDistributedCacheTests
         _cache = Build();
     }
 
-    /// <summary>
-    /// Values no write can produce, per field. Each is a miss: serving one would hand back the payload with its
-    /// expiration silently dropped — as an entry that never expires — which is the failure this decode exists to
-    /// prevent. Whitespace padding is included because the writer never emits it.
-    /// </summary>
+    /// <summary>Values no write can produce, per field. Each is a miss, since serving one would return the payload as an entry that never expires; whitespace padding is included because the writer never emits it.</summary>
     public static TheoryData<string?> RejectedMetadataValues() =>
     [
         (string?)null,            // field present, empty value — the shape a Redis miss returns
@@ -51,11 +47,7 @@ public class UiPathDistributedCacheTests
         "9223372036854775808",    // one past long.MaxValue: does not parse
     ];
 
-    /// <summary>
-    /// The expiration shapes a caller can write, as serializable parts rather than a
-    /// <see cref="DistributedCacheEntryOptions"/> — the options type is not serializable, so passing it
-    /// directly leaves the runner unable to enumerate the rows individually.
-    /// </summary>
+    /// <summary>The expiration shapes a caller can write, as serializable parts, since <see cref="DistributedCacheEntryOptions"/> is not serializable and the runner could not enumerate the rows.</summary>
     public static TheoryData<TimeSpan?, TimeSpan?, DateTimeOffset?> WriteShapes() => new()
     {
         { null, null, null },
@@ -193,10 +185,7 @@ public class UiPathDistributedCacheTests
             .Should().ThrowAsync<InvalidOperationException>()).WithMessage("*CacheKeyStrategy*empty key*");
     }
 
-    /// <summary>
-    /// A strategy rebuilding the key instead of using <see cref="CacheKey.WithName"/> picks up the ambient
-    /// casing, which would lowercase a case-significant caller key with the original spelling already lost.
-    /// </summary>
+    /// <summary>A strategy rebuilding the key instead of using <see cref="CacheKey.WithName"/> picks up the ambient casing, which would lowercase a case-significant caller key with the original spelling already lost.</summary>
     [Fact]
     public async Task Key_strategy_dropping_case_sensitivity_fails_loudly()
     {
@@ -534,10 +523,7 @@ public class UiPathDistributedCacheTests
         ttl.Should().Be(TimeSpan.MaxValue);
     }
 
-    /// <summary>
-    /// The hash layer reports a zero-length field as absent, so metadata presence is what distinguishes
-    /// "our entry with an empty payload" from "not our entry".
-    /// </summary>
+    /// <summary>The hash layer reports a zero-length field as absent, so metadata presence is what distinguishes "our entry with an empty payload" from "not our entry".</summary>
     [Fact]
     public async Task Empty_payload_reads_back_as_empty_not_a_miss()
     {
@@ -577,10 +563,7 @@ public class UiPathDistributedCacheTests
     public async Task Rejected_sliding_expiration_is_a_miss(string? value) =>
         await AssertMetadataIsRejected(SlidingExpirationField, value);
 
-    /// <summary>
-    /// The two fields carry different quantities, so their ranges differ: an absolute deadline is a
-    /// <see cref="DateTime"/> tick count, a sliding window a <see cref="TimeSpan"/> one, which reaches further.
-    /// </summary>
+    /// <summary>The two fields carry different quantities, so their ranges differ: an absolute deadline is a <see cref="DateTime"/> tick count, a sliding window a <see cref="TimeSpan"/> one, which reaches further.</summary>
     [Fact]
     public async Task Field_ranges_follow_the_quantity_each_field_carries()
     {
@@ -604,11 +587,7 @@ public class UiPathDistributedCacheTests
         (await _cache.GetAsync("k", token)).Should().Equal(Payload, "the same number is a valid TimeSpan");
     }
 
-    /// <summary>
-    /// Whatever a write produces must decode as a hit. This is the property that keeps the accepted set and the
-    /// producible set in step: validating and decoding separately let the two rule sets drift, which is what
-    /// turned malformed metadata into a never-expiring entry.
-    /// </summary>
+    /// <summary>Whatever a write produces must decode as a hit, which keeps the accepted set and the producible set in step; separate validating and decoding let them drift and turned malformed metadata into a never-expiring entry.</summary>
     [Theory]
     [MemberData(nameof(WriteShapes))]
     public async Task Everything_a_write_produces_decodes_as_a_hit(
@@ -640,10 +619,7 @@ public class UiPathDistributedCacheTests
         (await _cache.GetAsync("k", token)).Should().Equal(Payload);
     }
 
-    /// <summary>
-    /// RedisHashCache returns a dictionary containing every requested field with null values when HMGET
-    /// finds nothing, so field presence alone cannot mean "entry exists".
-    /// </summary>
+    /// <summary>RedisHashCache returns a dictionary containing every requested field with null values when HMGET finds nothing, so field presence alone cannot mean "entry exists".</summary>
     [Fact]
     public async Task Redis_shaped_miss_is_a_miss_not_an_empty_payload()
     {
@@ -668,11 +644,7 @@ public class UiPathDistributedCacheTests
     };
 
 
-    /// <summary>
-    /// The storage key the default strategy produces. Tests whose subject is not the key's shape go
-    /// through this, so "prefix plus separator" is asserted in one place — as the default, not as the
-    /// contract — rather than restated in every expectation.
-    /// </summary>
+    /// <summary>The storage key the default strategy produces. Tests whose subject is not the key's shape go through this, so "prefix plus separator" is asserted in one place; as the default, not as the contract; rather than restated in every expectation.</summary>
     private static string Key(string callerKey) =>
         new PrefixCacheKeyStrategy(UiPathDistributedCacheOptions.DefaultKeyPrefix)
             .GetCacheKey<ReadOnlyMemory<byte>>(new CacheKey(callerKey, CacheKeyCasing.Sensitive)).Name;

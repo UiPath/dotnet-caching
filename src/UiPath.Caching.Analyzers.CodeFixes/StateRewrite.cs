@@ -20,8 +20,6 @@ internal static class StateRewrite
     }
 
     /// <summary>The call with the state inserted before <paramref name="argument"/> and the generator made static, or null when there is no safe rewrite.</summary>
-    /// <param name="stateTypeIsLast">Whether the overload's state type is its last type parameter.</param>
-    /// <param name="verify">Whether to compile the rewritten call in place first; the code fix defers that to when it is applied.</param>
     public static Rewritten? Rewrite(SemanticModel model, ArgumentSyntax argument, string stateParameter, bool stateTypeIsLast, CancellationToken cancellationToken, bool verify = true)
     {
         if (argument.SyntaxTree.Options is not CSharpParseOptions { LanguageVersion: >= LanguageVersion.CSharp9 }
@@ -256,7 +254,6 @@ internal static class StateRewrite
             && argument.Parameter?.GetAttributes().Any(attribute => attribute.AttributeClass?.Name == "CallerArgumentExpressionAttribute") == true);
 
     /// <summary>The state arguments, the lambda parameters that receive them, how the body reaches each captured value through them, and the captures whose references change.</summary>
-    /// <param name="ownerArgument">Whether there are two captures, each its own state, for the owner and argument overload.</param>
     private static (ImmutableArray<ExpressionSyntax> States, ImmutableArray<string> Parameters, Func<ISymbol, ExpressionSyntax> Access, ImmutableArray<ISymbol> Rewritten) StateShape(
         ImmutableArray<ISymbol> captured, ImmutableHashSet<string> usedNames, ImmutableHashSet<string> declaredNames, bool ownerArgument)
     {

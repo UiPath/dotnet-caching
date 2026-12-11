@@ -5,8 +5,7 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
 
-/// <summary>A set cache of the router: the application's set cache, or the drain switch while its group moves. A cache that the key move setup names refuses
-/// every call until the library is up, since a node that does not know its group's state must not add to either side; any other is served at once.</summary>
+/// <summary>A set cache of the router: the application's set cache, or the drain switch while its group moves. A cache the key move setup names refuses every call until the library is up.</summary>
 internal sealed class RoutedSetCache : IRouterParticipant, ISetCache
 {
     private const string InstanceMoveNeedsRedis = "Set cache '{0}' is in a group with an instance move, so it must be the Redis-only set cache.";
@@ -18,8 +17,6 @@ internal sealed class RoutedSetCache : IRouterParticipant, ISetCache
     private readonly bool _inKeyMoveGroup;
     private volatile ISetCache? _library;
 
-    /// <param name="moves">The key move setup names the cache.</param>
-    /// <param name="instanceMove">The cache's group has an instance move; like a named cache, it serves nothing until the library attaches.</param>
     public RoutedSetCache(RouterCore core, RouterSetCacheRegistration registration, bool moves, bool instanceMove = false)
     {
         _core = core;

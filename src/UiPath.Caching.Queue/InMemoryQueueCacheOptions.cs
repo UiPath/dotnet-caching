@@ -1,11 +1,6 @@
 namespace UiPath.Caching;
 
-/// <summary>
-/// Options for the in-memory queue-cache backing (the <c>InMemory</c> provider), shared by all its
-/// collection kinds — like <see cref="InMemoryCacheOptions"/> is shared by the normal and hash
-/// caches. Mirrors that type's memory-tier knobs; the set cache stores each set as a single
-/// <see cref="IMemoryCache"/> entry.
-/// </summary>
+/// <summary>Options for the in-memory queue-cache backing (the <c>InMemory</c> provider), shared by all its collection kinds; mirrors the memory-tier knobs of <see cref="InMemoryCacheOptions"/>, and the set cache stores each set as one <see cref="IMemoryCache"/> entry.</summary>
 public sealed class InMemoryQueueCacheOptions : IMultilayerSetCacheOptions
 {
     /// <summary>Indicates whether the in-memory set cache is enabled.</summary>

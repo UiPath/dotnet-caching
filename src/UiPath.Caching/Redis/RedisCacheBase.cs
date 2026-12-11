@@ -359,7 +359,6 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
         positions.Length == items.Length ? items : Array.ConvertAll(positions, i => items[i]);
 
     /// <summary>Waits for the first connect without blocking a thread, before a step that must run ahead of the command, such as reading the keys' slots; free once connected.</summary>
-    /// <remarks>The wait runs inside <paramref name="pipeline"/>, which connects first, so its timeout, retries and circuit bound it as they bound the command. A pipeline that gives up throws, and the caller handles that as a failed command.</remarks>
     private protected ValueTask EnsureConnectedAsync(IResiliencePipeline pipeline, CancellationToken token)
     {
         var connect = _redis.ConnectAsync(token);
@@ -409,12 +408,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     /// <summary>Whether a read can fetch value and expiration in one script; otherwise it sends a <c>GET</c> with <c>PTTL</c>.</summary>
     private protected bool IsReadScriptAvailable() => SupportsExpireTime && !_noReadScript;
 
-    /// <summary>
-    /// Runs a read-only script when the server has PEXPIRETIME (Redis 7) and has not refused scripts.
-    /// Null tells the caller to read with a <c>GET</c> and <c>PTTL</c>: scripts are off, or the server just refused one, which turns them off for good.
-    /// Until one script has succeeded, any failure counts as a refusal, so a server or proxy that cannot run them, whatever it answers, never turns reads into misses;
-    /// after that, only a refusal (unknown or not permitted) does, and other errors propagate to the read pipeline.
-    /// </summary>
+    /// <summary>Runs a read-only script when the server has PEXPIRETIME (Redis 7) and has not refused scripts. Null tells the caller to read with a <c>GET</c> and <c>PTTL</c>: scripts are off, or the server just refused one, which turns them off for good. Until one script has succeeded, any failure counts as a refusal, so a server or proxy that cannot run them never turns reads into misses; after that, only a refusal (unknown or not permitted) does, and other errors propagate to the read pipeline.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private protected async ValueTask<RedisResult?> TryReadScriptAsync(string script, RedisKey[] keys, Action<Exception> logUnavailable, RedisValue[]? values = null)
     {

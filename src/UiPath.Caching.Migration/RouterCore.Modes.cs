@@ -252,10 +252,6 @@ internal sealed partial class RouterCore
     }
 
     /// <summary>Waits for every pending window to its real deadline; past <see cref="CleanupBound"/> one warning lists the keys still pending, and the wait goes on.</summary>
-    /// <remarks>
-    /// A pending key's final announcement must come after its window: a peer that refills the old value before then would miss a commit that lands late. A write
-    /// of unknown outcome therefore costs a slower shutdown; a process killed during that wait falls into the crash case, where peers rely on their local cap.
-    /// </remarks>
     public async Task SettlePendingAsync(IRouterParticipant[] participants)
     {
         var settled = Task.WhenAll(participants.Select(p => p.WhenPendingSettledAsync()));
@@ -432,7 +428,6 @@ internal sealed partial class RouterCore
     private Task ReconcileInBackground(CancellationToken cancellationToken) => ReconcileAsync(cancellationToken, deliver: false);
 
     /// <summary>Moves the router to the mode its settings ask for, one transition at a time; false when it could not get there.</summary>
-    /// <param name="deliver">Whether to wait for the handlers of the notifications; background work never does, so a handler may stop the router.</param>
     private async Task<bool> ReconcileAsync(CancellationToken cancellationToken, bool deliver = true)
     {
         // Counted from here to the end of the transition, so a stop waits for it before it disposes the lock it holds.

@@ -42,7 +42,6 @@ public static class DistributedCacheCollectionExtensions
             return builder;
         }
 
-
         if (providerName is KnownCacheProviderNames.InMemory or KnownCacheProviderNames.InMemoryRedis)
         {
             builder.Services.TryAddMemoryCacheFactory();
@@ -74,11 +73,7 @@ public static class DistributedCacheCollectionExtensions
     private static void RegisterAdapter(IServiceCollection services, ServiceDescriptor adapter) =>
         services.Replace(adapter);
 
-    /// <summary>
-    /// Honors the tier's own <c>Enabled</c> switch the way <see cref="CacheFactory"/> does. The switch is read
-    /// from the tier's options before the provider is resolved, so a disabled tier yields a null cache instead
-    /// of first demanding the infrastructure that provider would need.
-    /// </summary>
+    /// <summary>Honors the tier's own <c>Enabled</c> switch as <see cref="CacheFactory"/> does, read before the provider is resolved, so a disabled tier yields a null cache without demanding the provider's infrastructure.</summary>
     private static IHashCache CreateHashCache(IServiceProvider sp, object serviceKey, string providerName)
     {
         if (!IsTierEnabled(sp, providerName))
@@ -100,16 +95,7 @@ public static class DistributedCacheCollectionExtensions
             _ => true,
         };
 
-    /// <summary>
-    /// The multilayer tier keeps entries in a local layer that only broadcast invalidates across nodes, so
-    /// without effective broadcast a node serves stale sessions indefinitely. Every switch that can turn it off
-    /// is checked, not just the registration: a registered <c>ChangeTokenFactory</c> is replaced by the null one
-    /// inside <see cref="InMemoryRedisCacheProvider"/> when its own <c>BroadcastEnable</c> is false, and
-    /// <c>TopicFactory</c> hands out a null provider when <see cref="CacheOptions.BroadcastEnabled"/> is false —
-    /// either leaves the wiring present but inert. Checked when the provider is resolved rather than from a
-    /// completion callback, because <c>AddInMemoryRedis</c> installs its wiring from one and callbacks run in
-    /// registration order, which would make this depend on call order.
-    /// </summary>
+    /// <summary>Rejects a multilayer tier with no effective broadcast, since its local layer is invalidated across nodes only by broadcast. Every switch that can turn it off is checked, when the provider is resolved and not from a completion callback, which would depend on registration order.</summary>
     private static void RequireTierPrerequisites(IServiceProvider sp, string providerName)
     {
         if (providerName != KnownCacheProviderNames.InMemoryRedis)
@@ -175,16 +161,7 @@ public static class DistributedCacheCollectionExtensions
     private static AdapterPolicyFactory? AdapterPolicies(IServiceProvider sp) =>
         sp.GetService<ICachePolicyFactory>() is { } factory ? new AdapterPolicyFactory(factory) : null;
 
-    /// <summary>
-    /// Writes without a caller expiration take a default TTL; reject configurations where one resolves
-    /// non-positive, so such a write would expire on arrival. The fallback is resolved in the order the
-    /// backing cache applies it, which differs by case: a named policy passed per-operation beats the tier
-    /// default (<see cref="MultilayerCacheBase"/>), but with no named policy the cache builds its default from
-    /// the tier default as the primary and the factory default as the fallback
-    /// (<see cref="CachePolicyMerger"/>), so the tier default wins there — and
-    /// <see cref="CachePolicy.DefaultDistributedExpiration"/> under both, which is why "nothing configured"
-    /// is no longer a rejectable state.
-    /// </summary>
+    /// <summary>Rejects configurations where a write with no caller expiration resolves a non-positive default TTL, so it would expire on arrival. A named policy passed per operation beats the tier default (<see cref="MultilayerCacheBase"/>); with none, the tier default is the primary and the factory default the fallback (<see cref="CachePolicyMerger"/>).</summary>
     private static void EnsureBoundedWrites(IServiceProvider sp, string providerName, UiPathDistributedCacheOptions options)
     {
         if (options.AllowUnboundedEntries && options.DefaultEntryExpiration is not null)
@@ -260,10 +237,7 @@ public static class DistributedCacheCollectionExtensions
                 $"Supported: {KnownCacheProviderNames.Redis}, {KnownCacheProviderNames.InMemoryRedis}, {KnownCacheProviderNames.InMemory}."),
         };
 
-    /// <summary>
-    /// Sole factory the multilayer tier's L2 resolves <see cref="KnownCacheProviderNames.Redis"/> against, so
-    /// it reaches the distributed-keyspace provider rather than the application's.
-    /// </summary>
+    /// <summary>Sole factory the multilayer tier's L2 resolves <see cref="KnownCacheProviderNames.Redis"/> against, so it reaches the distributed-keyspace provider rather than the application's.</summary>
     private static CacheFactory CreatePrivateRedisFactory(
         IServiceProvider sp, UiPathDistributedCacheOptions options, string differentiator) =>
         new CacheFactory(
@@ -271,10 +245,7 @@ public static class DistributedCacheCollectionExtensions
             [CreateRedisProvider(sp, options, differentiator)],
             AdapterPolicies(sp));
 
-    /// <summary>
-    /// The connection is resolved before the keyspace is composed, so a missing one still reports itself
-    /// rather than surfacing as whatever the key strategy happens to complain about first.
-    /// </summary>
+    /// <summary>The connection is resolved before the keyspace is composed, so a missing one reports itself rather than a key strategy complaint.</summary>
     private static RedisCacheProvider CreateRedisProvider(
         IServiceProvider sp, UiPathDistributedCacheOptions options, string differentiator)
     {
@@ -301,10 +272,7 @@ public static class DistributedCacheCollectionExtensions
             AlwaysMaskKeyMaskingPolicy.Instance);
     }
 
-    /// <summary>
-    /// Copy of the Redis options carrying a distinct key differentiator, so the distributed cache's
-    /// keyspace is disjoint from the application's caches. The DI singleton is left untouched.
-    /// </summary>
+    /// <summary>Copy of the Redis options with a distinct key differentiator, so the distributed cache's keyspace is disjoint from the application's. The DI singleton is left untouched.</summary>
     private static RedisCacheOptions WithDistributedKeyspace(
         RedisCacheOptions source,
         UiPathDistributedCacheOptions options,
@@ -330,14 +298,7 @@ public static class DistributedCacheCollectionExtensions
         return copy;
     }
 
-    /// <summary>
-    /// Copy of the tier's options with the cache-key strategy neutralized. The multilayer caches apply
-    /// <c>ICacheOptions.CacheKeyStrategy</c> (<c>HashCacheEntryBuilder</c>) on top of the key the adapter has
-    /// already composed, so an application strategy configured on the tier would transform these keys a second
-    /// time — making the stored key tier-dependent, and letting a lossy or ambient-insensitive strategy undo
-    /// the adapter's case-sensitivity. The distributed cache composes its key through
-    /// <see cref="UiPathDistributedCacheOptions.CacheKeyStrategy"/> instead. The DI singleton is left untouched.
-    /// </summary>
+    /// <summary>Copy of the tier's options with the cache-key strategy neutralized, since an application strategy would transform keys the adapter already composed a second time. The DI singleton is left untouched.</summary>
     private static InMemoryCacheOptions WithNeutralCacheKeyStrategy(InMemoryCacheOptions source)
     {
         var copy = source.ShallowCopy();
@@ -353,17 +314,7 @@ public static class DistributedCacheCollectionExtensions
         return copy;
     }
 
-    /// <summary>
-    /// The differentiator only separates the keyspace if the factory honors it. A factory that ignores the
-    /// value it is handed — easy to write, and inherited from the application when it configures its own —
-    /// would put distributed entries under the application's own keys with nothing to show for it, so prove
-    /// the composed keys actually differ instead of assuming. The two factories are kept apart because they
-    /// can differ: when only the distributed one is overridden, the application still uses its own, and
-    /// probing the override against itself would miss an override that lands on a real application key. The
-    /// probe key goes through <paramref name="keyStrategy"/> first, so it has the shape the adapter really
-    /// sends — a Redis strategy keyed on the composed shape would otherwise map live entries onto the
-    /// application's keyspace while the probe sampled a name the adapter never uses.
-    /// </summary>
+    /// <summary>Proves the composed keys actually differ, since the differentiator separates the keyspace only if the factory honors it. The two factories are probed apart, and the probe key goes through <paramref name="keyStrategy"/> first so it has the shape the adapter really sends.</summary>
     private static void EnsureDifferentiatedKeyspace(
         IRedisKeyStrategyFactory distributedFactory,
         IRedisKeyStrategyFactory applicationFactory,
@@ -385,17 +336,7 @@ public static class DistributedCacheCollectionExtensions
         }
     }
 
-    /// <summary>
-    /// The keys the application's own Redis caches would produce. <c>RedisCache</c> and <c>RedisHashCache</c>
-    /// resolve their strategy through the <see cref="Type"/> overload, so the probe has to use it too: a custom
-    /// factory may implement the two overloads differently, and comparing only the string one would let a
-    /// colliding layout through. The string overload is probed for every reserved keyspace, for a factory that
-    /// only implements that and for the packages layered on top, whose cache types this assembly cannot name.
-    /// <para>Every reserved keyspace is rendered through the application's factory, which is exact for caches
-    /// and approximate for anything that composes its keys elsewhere — broadcast streams, for one, go through
-    /// <c>RedisStreamKeyStrategy</c>. Catching those exactly would mean each reservation carrying its own
-    /// renderer.</para>
-    /// </summary>
+    /// <summary>The keys the application's own Redis caches would produce: through the <see cref="Type"/> overload, as <c>RedisCache</c> and <c>RedisHashCache</c> resolve their strategy, and through the string overload for every reserved keyspace. Exact for caches, approximate for keys composed elsewhere, such as broadcast streams.</summary>
     private static IEnumerable<(string Description, RedisKey Key)> ApplicationProbes(
         IRedisKeyStrategyFactory inner, CacheOptions cacheOptions, CacheKey probe, IEnumerable<IReservedRedisKeyspace> reserved)
     {
@@ -447,10 +388,7 @@ public static class DistributedCacheCollectionExtensions
         return true;
     }
 
-    /// <summary>
-    /// Forces the differentiator regardless of what the caller asks for, so every cache built from these
-    /// options lands in the distributed keyspace. The application's own factory is kept for everything else.
-    /// </summary>
+    /// <summary>Forces the differentiator whatever the caller asks for, so every cache built from these options lands in the distributed keyspace. The application's own factory serves everything else.</summary>
     private sealed class DistributedRedisKeyStrategyFactory : IRedisKeyStrategyFactory
     {
         private readonly IRedisKeyStrategyFactory _inner;

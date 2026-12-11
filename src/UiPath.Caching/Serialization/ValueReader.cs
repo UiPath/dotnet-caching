@@ -28,7 +28,6 @@ internal sealed class ValueReader(ISerializerProxy<byte[]> json, ValueSerializer
     public bool SniffsFor(CachePolicy? policy) =>
         !registry.IsEmpty && (_proxyIsHeaderFree || WritesHeaders(policy));
 
-    /// <param name="readable">A known format outside it is an excluded miss, which keeps the key; null accepts every registered format.</param>
     public ReadOutcome<T> Read<T>(byte[] value, ReadableFormats? readable = null) => Read<T>(value.AsMemory(), readable);
 
     /// <summary>As <see cref="Read{T}(byte[], ReadableFormats?)"/>, without copying a slice, such as a frame's inner bytes, unless a proxy other than the default must have an array.</summary>

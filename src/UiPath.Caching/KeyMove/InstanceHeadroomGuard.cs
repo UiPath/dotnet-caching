@@ -3,18 +3,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
-/// <summary>
-/// Pauses the copy before the instance it writes to runs out of memory: every primary of that side must keep the reserve free and stay under the
-/// ceiling share of its limit. Forward the copy writes to the destination; in reverse it writes to the source and frees the destination, so a full
-/// destination never pauses the reverse copy.
-/// </summary>
-/// <remarks>
-/// The start gate refuses only clear misfits; this guard is the protection while the copy runs. A reading stands for one interval, and for no time
-/// while the copy goes on within one reserve of the pause, so near the limit the mover reads before each key. It fails closed: an unreadable reading, a
-/// primary with no used bytes or a negative limit, and a reading with no primary all pause. A limit of zero is maxmemory 0, which has no limit, so it never pauses. It sets no hold, so writes and transitions go on. One guard serves
-/// one mover, whose steps never overlap, so it takes no lock.
-/// </remarks>
-/// <param name="read">The memory of one side's primaries, read on the dedicated admin connection.</param>
+/// <summary>Pauses the copy before the instance it writes to runs out of memory: every primary of that side must keep the reserve free and stay under the ceiling share of its limit. Forward it checks the destination; in reverse the source, so a full destination never pauses the reverse copy.</summary>
 internal sealed class InstanceHeadroomGuard(Func<RecordSide, CancellationToken, Task<IReadOnlyList<PrimaryMemory>>> read, InstanceMoverOptions options, TimeProvider time)
 {
     internal const string PausedAlert = "instance_mover_paused";

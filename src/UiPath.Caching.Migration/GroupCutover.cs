@@ -34,7 +34,6 @@ internal sealed class GroupCutover(string group)
     public bool Wanted => Volatile.Read(ref _wanted) == 1;
 
     /// <summary>A MessagePack write of the group is in flight.</summary>
-    /// <remarks>Between its gate check and its end; the gate covers the group meanwhile, whatever the setting says.</remarks>
     public bool Writing => Volatile.Read(ref _writing) > 0;
 
     /// <summary>Counts the withdrawals of an acknowledged cutover; a state read confirms only the withdrawal that began before it.</summary>

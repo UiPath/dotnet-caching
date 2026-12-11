@@ -4,14 +4,11 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>SCAN on every master through the server API, which does not apply the connector prefix: the pattern starts with it and each result has it stripped.</summary>
-/// <remarks>A key that several patterns match is returned once, under the first of them. A scan needs every slot owned by a connected master and no change of ownership while it ran, otherwise it is repeated, and it fails when that never settles.</remarks>
-/// <param name="pace">Awaited before each page that continues a cursor; null scans without a pause.</param>
 internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTopology topology, int database, string connectorPrefix, TimeProvider time, TimeSpan retryDelay, int pageSize = 500, int attempts = 3, IScanPace? pace = null)
 {
     private const CommandFlags Master = CommandFlags.DemandMaster;
 
     /// <summary>Runs <paramref name="consume"/> over the keys of every master; its result is the one of the attempt in which the slot map did not change.</summary>
-    /// <param name="consume">Called afresh for each attempt, so it must start from empty state.</param>
     public Task<T> RunAsync<T>(IReadOnlyList<string> patterns, Func<IAsyncEnumerable<string>, Task<T>> consume, CancellationToken cancellationToken) =>
         RunCoreAsync((Scanner: this, Patterns: patterns, Consume: consume), static (state, primaries, _, token) => state.Consume(state.Scanner.KeysAsync(primaries, state.Patterns, token)), cancellationToken);
 

@@ -5,12 +5,7 @@ public static class CacheFactoryExtensions
     public static ICache<T> CreateCache<T>(this ICacheFactory factory, string? providerName = null) =>
         new Cache<T>(factory.CreateCache(providerName));
 
-    /// <summary>
-    /// A typed cache on <paramref name="providerName"/> with <paramref name="keyStrategy"/> and <paramref name="policy"/>, returned as
-    /// <see cref="ICache{T}"/> as the overload without them returns it. It calls <see cref="ICacheFactory.CreateCache(string)"/> with the
-    /// provider as passed, so the factory decides what a disabled or unknown name gives. A null <paramref name="keyStrategy"/> keeps the
-    /// default key strategy.
-    /// </summary>
+    /// <summary>A typed cache on <paramref name="providerName"/> with <paramref name="keyStrategy"/> and <paramref name="policy"/>, as <see cref="ICache{T}"/>; the factory decides what a disabled or unknown name gives, and a null <paramref name="keyStrategy"/> keeps the default key strategy.</summary>
     public static ICache<T> CreateCache<T>(this ICacheFactory factory, string providerName, ICacheKeyStrategy? keyStrategy = null, CachePolicy? policy = null)
     {
         ArgumentNullException.ThrowIfNull(factory);

@@ -14,10 +14,6 @@ internal sealed partial class InstanceWitness
     }
 
     /// <summary>One step of a writer program in a two-copy state: the effect under the control identity alone, WIT on the peer, then CHK on this side.</summary>
-    /// <param name="step">Names the step, operation id included; the token is the identity's prefix and the step. Only a call that repeats the whole step resumes it: the writer gives each call a fresh operation id, so its retry adds new tokens.</param>
-    /// <param name="bump">Replaces the fence and, when marking, sets the marker to the token, in the effect's own atomic step.</param>
-    /// <param name="wait">The replica wait after the effect, before WIT and CHK; null waits for nothing. An effect it does not confirm ends the step unknown.</param>
-    /// <param name="hash">The hash effect a value that is not null stands for; null for a string.</param>
     internal Task<CheckedMoveResult> WriteStepAsync(
         string group,
         string logical,
@@ -37,7 +33,6 @@ internal sealed partial class InstanceWitness
     }
 
     /// <summary>Whether a side can take one more token and one more peer witness for the key, and its proven tokens, taken out of the proven set once they are due for compaction.</summary>
-    /// <remarks>Read before the write's first step, so every proven token returned was applied on the side before the write's own effect there.</remarks>
     internal Task<WitnessRoom> WitnessRoomAsync(string group, string logical, RecordSide side, string id)
     {
         var records = placement.Names(side).WitnessRecords(side, group, logical);
@@ -51,7 +46,7 @@ internal sealed partial class InstanceWitness
         return scripts(side).ReturnProvenAsync(records.Effect.Control, records.Proven, id, tokens);
     }
 
-    /// <summary>CMP1: the peer of a side drops its witnesses of that side's retired tokens, before the side drops the tokens.</summary>
+    /// <summary>The peer of a side drops its witnesses of that side's retired tokens, before the side drops the tokens.</summary>
     internal Task<bool> RetirePeerWitnessesAsync(string group, string logical, RecordSide side, string id, RedisValue[] tokens, CancellationToken cancellationToken)
     {
         var other = Other(side);
@@ -59,7 +54,7 @@ internal sealed partial class InstanceWitness
         return scripts(other).RetireTokensAsync(peer.Effect.Control, peer.PeerWitnesses, peer.PeerDigest, default, default, id, tokens).WaitAsync(cancellationToken);
     }
 
-    /// <summary>CMP2: a side drops its retired tokens from its token set, except the one that is its marker, which stays proven.</summary>
+    /// <summary>A side drops its retired tokens from its token set, except the one that is its marker, which stays proven.</summary>
     internal Task<bool> RetireTokensAsync(string group, string logical, RecordSide side, string id, RedisValue[] tokens, CancellationToken cancellationToken)
     {
         var records = placement.Names(side).WitnessRecords(side, group, logical);

@@ -1,10 +1,6 @@
 namespace UiPath.Caching.Config;
 
-/// <summary>
-/// Refuses configuration still written under an options key a major release removed. The binder skips a key it
-/// cannot place without a word, so a leftover alias would quietly turn into the default: an L1 cap
-/// gone, not renamed.
-/// </summary>
+/// <summary>Refuses configuration still written under an options key a major release removed. The binder skips a key it cannot place without a word, so a leftover alias would quietly turn into the default: an L1 cap gone, not renamed.</summary>
 internal static class RemovedConfigurationKeys
 {
     internal static readonly IReadOnlyList<(string Old, string? New)> Multilayer =

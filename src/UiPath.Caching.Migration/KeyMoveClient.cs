@@ -97,7 +97,6 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
     }
 
     /// <summary>A client of another version of the cache: the steps of the same state over that version's L and N, with its own in-place side.</summary>
-    /// <param name="standardOf">The caller key and a version to N; null when N carries no version, so every version shares the own N.</param>
     internal static KeyMoveClient<T> ForVersion(KeyMoveClientParts<T> parts, string version, Func<string, string, string> versionedKey, Func<string, string, string>? standardOf, IPathClient<T> plain) =>
         new(parts with
         {
@@ -160,7 +159,6 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
         _p.Plane.Alert(_p.Group, RetryExhaustedAlert, $"{_p.CacheId}:{key}");
     }
 
-    /// <returns>The unit, or null when none can be admitted; Replan when the gate holds another identity than the rules the caller planned under, in which case the whole operation is built again.</returns>
     private Task<(AdmittedUnit? Unit, bool Replan)> AdmitAsync(bool promotion, string? expectedId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();

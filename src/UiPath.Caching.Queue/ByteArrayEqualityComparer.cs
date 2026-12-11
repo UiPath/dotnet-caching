@@ -1,11 +1,6 @@
 namespace UiPath.Caching;
 
-/// <summary>
-/// <see cref="MemorySetCache"/> keys its snapshot on serialized members, and <c>byte[]</c> compares
-/// by reference. Without structural equality every lookup misses, and
-/// <see cref="MultilayerSetCache.ContainsItemAsync{T}"/> reports that as an authoritative answer
-/// rather than falling through to the backing tier.
-/// </summary>
+/// <summary>Structural equality for <c>byte[]</c> members: <see cref="MemorySetCache"/> keys its snapshot on serialized members, and by-reference equality would make every lookup miss and report that as authoritative.</summary>
 internal sealed class ByteArrayEqualityComparer : IEqualityComparer<byte[]>
 {
     public static readonly ByteArrayEqualityComparer Instance = new();

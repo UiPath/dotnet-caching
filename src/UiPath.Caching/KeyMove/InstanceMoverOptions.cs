@@ -1,7 +1,6 @@
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The settings of the mover over two instances and of its headroom guard.</summary>
-/// <param name="Promotion">The timings and hooks of each key's promotion.</param>
 internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
 {
     /// <summary>COUNT of one SCAN call; one call is one step.</summary>

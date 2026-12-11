@@ -83,7 +83,6 @@ internal sealed partial class ConnectorKeyPrefix
     }
 
     /// <summary>The bytes the server sees, for hashing a key; <paramref name="configuredKey"/> is <paramref name="configured"/> already encoded.</summary>
-    /// <remarks>Only a SCAN pattern needs the prefix glob-free, so a prefix skipped for that is still hashed with.</remarks>
     public RedisKey GetKey(IDatabase database, string configured, RedisKey configuredKey, ILogger logger)
     {
         var prefix = Get(database, configured, logger);
@@ -95,10 +94,7 @@ internal sealed partial class ConnectorKeyPrefix
         return Volatile.Read(ref _skippedBytes) is { } skipped ? skipped : configuredKey;
     }
 
-    /// <summary>
-    /// The prefix the connector's database prepends, as bytes, for a caller that escapes it itself: asked of the database's type, else of the server (<c>ECHO</c>),
-    /// else the configured one. Unlike <see cref="Get"/>, a prefix with glob characters is returned, and nothing is kept or logged.
-    /// </summary>
+    /// <summary>The prefix the connector's database prepends, as bytes, for a caller that escapes it itself: asked of the database's type, else of the server (<c>ECHO</c>), else the configured one. Unlike <see cref="Get"/>, a prefix with glob characters is returned, and nothing is kept or logged.</summary>
     internal static async ValueTask<byte[]> ResolveBytesAsync(IDatabase database, string configured)
     {
         if (TryRead(database, out var read))

@@ -91,7 +91,6 @@ internal sealed partial class KeyMoveClient<T>
         : ReadAdmittedSourceAsync(key, static (self, callerKey, plan, token) => self.ReadExpirationAsync(callerKey, plan, token), unavailable: null, cancellationToken);
 
     /// <summary>Creates an absent key using the write form for the current state, after checking both sides.</summary>
-    /// <param name="lifetime">The claim's relative life; null for none. A create is new data, so its life is relative to the create.</param>
     public ValueTask<TryAddResult<T>> TryAddAsync(string key, T value, TimeSpan? lifetime, CancellationToken cancellationToken)
     {
         var deadline = _p.SourceLayout is not null && lifetime is { } life ? _p.Clock.GetUtcNow() + life : (DateTimeOffset?)null;

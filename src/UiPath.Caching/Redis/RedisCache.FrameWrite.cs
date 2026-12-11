@@ -54,7 +54,6 @@ internal sealed partial class RedisCache
     }
 
     /// <summary>The frame of <paramref name="serialized"/>: completed in place when the head fits the room before the value, which leaves the value bytes as they are, else built in a copy.</summary>
-    /// <remarks>The room is the caller's claim, so it is checked against the memory itself. A room longer than the bytes before the value, or shorter than the head, takes the copy, which is right for any memory.</remarks>
     internal static RedisValue Frame(RedisValue serialized, DateTimeOffset expiration, TimeSpan window, in FrameSpec spec, int headRoom, long stamp = 0)
     {
         ReadOnlyMemory<byte> inner = serialized;
@@ -99,8 +98,6 @@ internal sealed partial class RedisCache
     internal long WriteStampNow() => _writeStamp ? FrameWrites.WriteStampNow() : 0;
 
     /// <summary>The stored bytes and the physical life of a relative lifetime: a frame whose expiration is now plus the lifetime, with the window added to the TTL. The given pair for no spec, a closed gate, a reserved first byte, or no expiry with nothing else to say: a deadline spec or a stamp makes a frame without one.</summary>
-    /// <param name="headRoom">The room the payload of <paramref name="serialized"/> owns before it. A head that fits is written there, so the frame shares the payload's array. Such a frame is valid only until the payload is framed again or disposed: a second frame writes its head over the first one.</param>
-    /// <param name="age">How long ago the value was read from its origin, for a fill; its write stamp is that far behind the clock.</param>
     internal (RedisValue Stored, TimeSpan Lifetime) Framed(RedisValue serialized, TimeSpan lifetime, in FrameSpec spec, int headRoom = 0, TimeSpan age = default) =>
         FramedWith(serialized, lifetime, spec, StampFor(spec, age), headRoom);
 
@@ -117,9 +114,6 @@ internal sealed partial class RedisCache
     }
 
     /// <summary>As <see cref="Framed"/>, for a deadline: the frame expiration is <paramref name="deadline"/>, and the physical deadline adds the window.</summary>
-    /// <param name="headRoom">As for <see cref="Framed"/>. A frame completed in the room is valid only until the payload is framed again or disposed.</param>
-    /// <param name="age">As for <see cref="Framed"/>.</param>
-    /// <param name="stamp">A stamp to write as it is, which a replay takes from its note; it is written only while the gates are open, as the stamp of a write is. Zero takes the stamp of <paramref name="spec"/> and <paramref name="age"/>.</param>
     internal (RedisValue Stored, DateTimeOffset Deadline) FramedUntil(RedisValue serialized, DateTimeOffset deadline, in FrameSpec spec, int headRoom = 0, TimeSpan age = default, long stamp = 0) =>
         FramedUntilWith(serialized, deadline, spec, stamp != 0 ? GatedStamp(stamp) : StampFor(spec, age), headRoom);
 

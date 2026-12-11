@@ -5,7 +5,6 @@ internal sealed partial class RedisHashCache
     private static CommandFlags QueuedFlags(List<Task>? commands) =>
         commands is null ? CommandFlags.DemandMaster | CommandFlags.FireAndForget : CommandFlags.DemandMaster;
 
-    /// <param name="commands">Given for a traced operation: the commands are then answered, not fired and forgotten, and their tasks are collected so that a refusal reads as a failure.</param>
     private static void QueueExpirationUpdate(ITransaction transaction, RedisKey redisKey, DateTimeOffset expiration, List<Task>? commands = null)
     {
         var flags = QueuedFlags(commands);

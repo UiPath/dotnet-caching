@@ -7,13 +7,7 @@ public static class NamedCachingCollectionExtensions
 {
     private const string DefaultSectionName = "Caching";
 
-    /// <summary>
-    /// A second caching stack on its own Redis connection, its caches, locks, topics and connector reached under
-    /// <paramref name="name"/> as keyed services, anything else through <see cref="INamedCaching.Expose{TService}()"/>.
-    /// It reads the same section as the application's caching, which must be registered too, and keeps its own L1
-    /// caches; its connection is <c>Connections:{name}</c> laid over <c>Connections:Redis</c>, so unset keys are
-    /// inherited. <paramref name="configure"/> is the usual chain without <c>AddRedisConnection</c>.
-    /// </summary>
+    /// <summary>A second caching stack on its own Redis connection, its caches, locks, topics and connector reached under <paramref name="name"/> as keyed services. It reads the same section as the application's caching and keeps its own L1 caches; its connection is <c>Connections:{name}</c> laid over <c>Connections:Redis</c>, so unset keys are inherited.</summary>
     /// <param name="configureConnection">Connection settings that need code, applied after both sections are bound.</param>
     /// <param name="configureServices">Registrations for the stack's container, made before the chain; the application's container is passed for what must be shared.</param>
     public static INamedCaching AddNamedCaching(
@@ -26,11 +20,7 @@ public static class NamedCachingCollectionExtensions
         Action<IServiceCollection, IServiceProvider>? configureServices = null) =>
         AddNamedCaching(services, name, configuration, configure, sectionName, configureConnection, configureServices, sharePrimaryConnector: false);
 
-    /// <summary>
-    /// <see cref="AddNamedCaching(IServiceCollection, string, IConfiguration, Action{ICachingBuilder}, string, Action{RedisConnectionOptions}?, Action{IServiceCollection, IServiceProvider}?)"/>
-    /// on the application's own <see cref="IRedisConnector"/>, which stays the application's: the stack opens no connection, exposes no connector, and runs no stream maintainer.
-    /// It is a node of its own, with <c>?stack={name}</c> added to the source URI, so its Streams consumer group is its own; topic keys and cache names may then repeat the application's.
-    /// </summary>
+    /// <summary><see cref="AddNamedCaching(IServiceCollection, string, IConfiguration, Action{ICachingBuilder}, string, Action{RedisConnectionOptions}?, Action{IServiceCollection, IServiceProvider}?)"/> on the application's own <see cref="IRedisConnector"/>, which stays the application's: the stack opens no connection, exposes no connector and runs no stream maintainer. It is a node of its own, with <c>?stack={name}</c> added to the source URI.</summary>
     public static INamedCaching AddNamedCachingOnPrimaryConnection(
         this IServiceCollection services,
         string name,

@@ -9,7 +9,6 @@ internal enum BarrierOutcome
     NoReplica,
 
     /// <summary>After the retries WAIT gave 0, timed out or failed.</summary>
-    /// <remarks>0 proves nothing (a managed service in maintenance). Before the commit the transition waits, after it <c>wait_skipped</c>.</remarks>
     NotConfirmed,
 
     /// <summary>A way-back transition skipped the barrier at once: this master already failed one within the episode.</summary>

@@ -2,13 +2,7 @@ using System.Globalization;
 
 namespace UiPath.Caching.KeyMove;
 
-/// <summary>
-/// The proof that the moving side holds no key left to move: a clean confirming pass that moved nothing, after a clean pass, both begun after every
-/// node acknowledged the copying state. In the done state it is the proof of the sweep: the source holds no L left to delete.
-/// </summary>
-/// <param name="Generations">The generation pair read at the start and again at the end of the confirming pass: the same both times.</param>
-/// <param name="Restarts">How often the confirming pass behind it started again from the first primary.</param>
-/// <remarks>The state record names no group, so <see cref="IsCurrent"/> cannot compare it: the gate holds the certificate of its own group's mover.</remarks>
+/// <summary>The proof that the moving side holds no key left to move: a clean confirming pass that moved nothing, after a clean pass, both begun after every node acknowledged the copying state. In the done state it proves the sweep: the source holds no in-place key left to delete.</summary>
 internal sealed record InstanceDrainCertificate(string Group, string StateId, long MoveId, string Direction, string ScanPlan, GenerationPair Generations, int Restarts)
 {
     /// <summary>The identity the certificate rests on, for the gate's record.</summary>

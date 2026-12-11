@@ -3,11 +3,7 @@ using System.Text.RegularExpressions;
 namespace UiPath.Caching.Redis;
 internal static class RedisUtils
 {
-    /// <summary>
-    /// Phrase a RESP server uses when it does not implement a command. Matched as a case-insensitive substring, not a prefix:
-    /// Redis answers <c>ERR unknown command 'X', with args beginning with:</c>, but a proxy can rewrite the <c>ERR</c> prefix and
-    /// managed services phrase it their own way.
-    /// </summary>
+    /// <summary>Phrase a RESP server uses when it does not implement a command, matched as a case-insensitive substring, not a prefix: Redis answers <c>ERR unknown command 'X', with args beginning with:</c>, but a proxy can rewrite the <c>ERR</c> prefix and managed services phrase it their own way.</summary>
     private const string UnknownCommandErrorMessage = "unknown command";
 
     private const RegexOptions Matching = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;

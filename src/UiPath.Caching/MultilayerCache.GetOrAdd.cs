@@ -308,9 +308,6 @@ internal sealed partial class MultilayerCache
         return GetOrAddInternalAsync(cacheKey, state, generator, expiration: null, ResolveDuration(policy), policy.JitterMaxDuration, policy, seen, localMissed, token);
     }
 
-    /// <param name="expiration">The caller's write deadline, or null for a policy write, whose jittered deadline the miss path draws.</param>
-    /// <param name="seen">The local writes counter, read before the caller's first read of the local tier.</param>
-    /// <param name="localMissed">True when that read found nothing under the key, so the miss path need not read it again.</param>
     private ValueTask<T?> GetOrAddInternalAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<T?>> generator, DateTimeOffset? expiration, TimeSpan effectiveDuration, TimeSpan? rehydrateJitter, CachePolicy policy, long seen, bool localMissed, CancellationToken token)
     {
         // Not async: the miss path's lock delegates capture these parameters, and an async method would build that closure on a hit too.

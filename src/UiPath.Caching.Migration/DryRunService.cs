@@ -5,7 +5,6 @@ namespace UiPath.Caching.Migration;
 /// <summary>Runs the dry run of a group on request and stores its report beside the group's state.</summary>
 internal sealed class DryRunService(KeyMoveSetup setup, KeyMoveNode node, Func<string, MoveSide, DryRunner> createRunner, TimeProvider time)
 {
-    /// <param name="direction"><c>fwd</c> reads the in-place keys and stores a report without the leader's identity, so the start gate does not take it; <c>rev</c> counts the standard keys by ownership and stores no stamp.</param>
     public async Task<DryRunReport> RunAsync(string group, string direction, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(group);

@@ -5,33 +5,11 @@ namespace UiPath.Caching.KeyMove;
 
 internal sealed partial class InstanceWitness
 {
-    /// <summary>
-    /// Moves one key between the two copies of the copying state: from the source L to N forward, from N back to L in reverse. CAP takes the target fence,
-    /// SNAP reads the source value with its tokens, VCHK compares them with the witness the target holds, PUB publishes, EXIST confirms the target and CMPDEL
-    /// deletes the source copy. Each effect is witnessed on the peer and checked on its own side before the next step.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// A capture that finds a marker on its target runs the writer's cleanup instead and publishes nothing; a reverse unit cleans a marker of the source
-    /// the same way. A reverse unit whose delete of the destination copy landed also cleans a marker the source holds then. A forward publish never lands on a destination that
-    /// holds effects: a delete, or an equal value that cannot outlive the source's, lets the source copy go; anything else keeps both copies.
-    /// </para>
-    /// <para>
-    /// Writer rule (D15 O1), which this method relies on and does not check: in the forward two-copy states every write, delete and TTL refresh ends on
-    /// the destination. A writer deletes the source copy and proves it, then writes or deletes the destination copy, replacing its fence, and proves it.
-    /// The no-origin marker variant writes the destination first, setting the marker to the token of that write in the same step, then deletes the source
-    /// and clears the marker. No forward effect ends on the source or leaves a live value there. A writer that breaks this rule leaves a forward read
-    /// stale behind a published copy, and a copy that then expires looks like a delete, so a later unit deletes the newer source value.
-    /// </para>
-    /// </remarks>
+    /// <summary>Moves one key between the two copies of the copying state: source to target forward, back in reverse. The steps are CAP, SNAP, VCHK, PUB, EXIST and CMPDEL, and each effect is witnessed on the peer and checked on its own side before the next.</summary>
     internal Task<InstancePromotionOutcome> PromoteAsync(string group, string logical, StateRecord adopted, InstancePromotionOptions options, CancellationToken cancellationToken) =>
         PromoteAsync(group, logical, KeyMoveKind.String, adopted, options, cancellationToken);
 
-    /// <summary>
-    /// <see cref="PromoteAsync(string, string, StateRecord, InstancePromotionOptions, CancellationToken)"/> of a key of <paramref name="kind"/>. A hash goes as its fields' raw bytes:
-    /// SNAP reads them with their digest, STAGE writes them to a staging hash in the data key's slot on the target, and PUB renames it over the data key.
-    /// The digest stands for the value in every compare, so CMPDEL deletes the source hash only while it holds the fields the snapshot read.
-    /// </summary>
+    /// <summary><see cref="PromoteAsync(string, string, StateRecord, InstancePromotionOptions, CancellationToken)"/> of a key of <paramref name="kind"/>. A hash goes as its fields' raw bytes: SNAP reads them with their digest, STAGE writes them to a staging hash in the data key's slot on the target, PUB renames it over the data key, and CMPDEL deletes the source hash only while it holds the fields the snapshot read.</summary>
     internal async Task<InstancePromotionOutcome> PromoteAsync(
         string group, string logical, KeyMoveKind kind, StateRecord adopted, InstancePromotionOptions options, CancellationToken cancellationToken)
     {
@@ -64,7 +42,6 @@ internal sealed partial class InstanceWitness
     }
 
     /// <summary>The writer's cleanup of a marker (TCH, CLEAN1 through the other side, WIT, CHK, CLEAN2), for a promoter or the sweeper of the two-copy states of either direction.</summary>
-    /// <param name="changes">Connection changes on either instance; a change after this call starts ends the cleanup before CLEAN1.</param>
     internal Task<InstancePromotionOutcome> CleanMarkerAsync(
         string group, string logical, StateRecord adopted, RedisValue marker, ConnectionChanges? changes, CancellationToken cancellationToken) =>
         CleanMarkerAsync(group, logical, adopted, marker, 0, changes, cancellationToken);
@@ -315,8 +292,8 @@ internal sealed partial class InstanceWitness
         return InstancePromotionOutcome.TargetRolled;
     }
 
-    // A source effect witnessed between SNAP and VCHK is a miss of a healthy source, and so is a token of the source that a compaction retired. The source is
-    // rolled only when its tokens still lack what the target witnessed in a new read (T3) and the target still witnesses it in a read after it (W4).
+    // A source effect witnessed between SNAP and VCHK is a miss of a healthy source, and so is a token of the source that a compaction retired.
+    // The source is rolled only when its tokens still lack what the target witnessed in a new read and the target still witnesses it in a read after it.
     private async Task<InstancePromotionOutcome> SourceMissAsync(PromotionUnit unit, WitnessSample peer, CancellationToken cancellationToken)
     {
         var source = Keys(unit.Group, unit.Logical, unit.Source);

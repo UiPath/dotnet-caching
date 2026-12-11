@@ -96,7 +96,6 @@ public sealed class KeyMoveBuilder
         return this;
     }
 
-    /// <param name="instanceGroups">The groups of an instance move; then every group must be one, since a node runs one kind of move.</param>
     internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null, IReadOnlySet<string>? instanceGroups = null, IReadOnlyDictionary<string, int>? hashMaxFields = null)
     {
         var prefix = _libraryPrefix ?? throw new InvalidOperationException("Key move needs UseLibraryKeyPrefix.");

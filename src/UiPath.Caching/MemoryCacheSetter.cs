@@ -67,14 +67,10 @@ internal abstract class MemoryCacheSetter(
     private ICacheEntrySizeProvider SizeProvider { get; } = memoryCacheOptions.SizeProvider ?? new DefaultCacheEntrySizeProvider();
 
     /// <summary>Generic over the options so the caches' option structs come in as they are, not boxed into the interface.</summary>
-    /// <param name="refresh">How to refresh the entry when a peer writes its key; null drops it then.</param>
     public bool Set<TOptions>(TOptions options, ICacheEntry item, Type entryType, TimeSpan? maxExpiration, PeerRefreshTarget? refresh = null)
         where TOptions : ICacheEntryOptions =>
         Set(options, item, entryType, maxExpiration, refresh, out _, out _);
 
-    /// <param name="deadline">When the local tier stops serving the entry: its expiration, or the cap of <paramref name="maxExpiration"/> as read for this write.</param>
-    /// <param name="size">The size the tier charges the entry; zero in a tier with no size limit.</param>
-    /// <param name="kept">The fail-safe values, told when the entry leaves, for an entry kept under fail-safe in a tier with a size limit.</param>
     public bool Set<TOptions>(TOptions options, ICacheEntry item, Type entryType, TimeSpan? maxExpiration, PeerRefreshTarget? refresh, out DateTimeOffset deadline, out long size, StaleValues? kept = null)
         where TOptions : ICacheEntryOptions
     {

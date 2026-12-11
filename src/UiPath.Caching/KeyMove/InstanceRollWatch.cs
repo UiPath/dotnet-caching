@@ -1,7 +1,6 @@
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Counts the distinct keys seen rolled on each instance, per group, so a mover pass can tell a new rollback from a key that is still waiting for its repair.</summary>
-/// <remarks>Pass <see cref="Report"/> as the roll report of <see cref="InstanceWitness"/>. A key reported again adds nothing until the set is reset.</remarks>
 internal sealed class InstanceRollWatch
 {
     /// <summary>The most keys kept; past it the set starts empty again, so the next reports count as new and restart a pass once more.</summary>

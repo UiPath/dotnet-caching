@@ -21,9 +21,6 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
     /// <summary>When off, events wait in <see cref="Node.Published"/> for <see cref="Deliver"/>.</summary>
     public bool AutoDeliver { get; set; } = true;
 
-    /// <param name="monitorsConnection">The node follows <see cref="PeerInner.IsConnected"/>, and keeps its local tier when the connection returns.</param>
-    /// <param name="timeout">The node's cache timeout, which also bounds a peer refresh's wait in the queue and its read; the options' default when null.</param>
-    /// <param name="clock">The node's clock for local expirations, defaulting to a manual clock at the Unix epoch.</param>
     public Node Add(string name, bool peerFieldUpdates = true, int maxFields = 16, int maxBytes = 1024, bool monitorsConnection = false, Telemetry.RecordingTelemetryProvider? telemetry = null, TimeSpan? timeout = null, TimeProvider? clock = null, TimeSpan? repeatInvalidationAfter = null)
     {
         var node = new Node(this, name, peerFieldUpdates, maxFields, maxBytes, monitorsConnection, telemetry, timeout, clock ?? defaultClock ?? new ManualTimeProvider(DateTimeOffset.UnixEpoch), repeatInvalidationAfter);

@@ -79,18 +79,7 @@ internal sealed partial class MultilayerCache
         return SetCoreAsync(keyValues, GetExpiration(expiration), policy ?? _defaultPolicy, default(PlainInnerWriter), token);
     }
 
-    /// <summary>
-    /// One path for every provider: take the local lock, probe the local tier, let the L2 decide,
-    /// then populate the local tier — the reverse of <c>SetAsync</c>, which writes both tiers
-    /// unconditionally. The probe is what narrows an L2 that retains nothing, and so grants every
-    /// caller a win, back to one winner per process; where the L2 does arbitrate, a local hit means
-    /// the key was already claimed or read here, so the loss is reported without a round-trip. That
-    /// can cost a win the L2 would have granted, when the local copy outlived the shared one — the
-    /// fail-closed direction the ambiguous <c>false</c> already covers. A disconnected L2 answers
-    /// for itself (<c>RedisCache</c> checks its connection first) rather than being gated on
-    /// <c>GetInnerCacheDisconnected</c>, whose state also covers the broadcast transport: a dead
-    /// topic must not stop a healthy Redis.
-    /// </summary>
+    /// <summary>One path for every provider: take the local lock, probe the local tier, let the L2 decide, then populate the local tier, the reverse of <c>SetAsync</c>. The probe narrows an L2 that retains nothing, and so grants every caller a win, back to one winner per process; it can cost a win the L2 would have granted when the local copy outlived the shared one, the fail-closed direction the ambiguous <c>false</c> already covers. A disconnected L2 answers for itself rather than being gated on <c>GetInnerCacheDisconnected</c>, whose state also covers the broadcast transport: a dead topic must not stop a healthy Redis.</summary>
     public ValueTask<bool> TryAddAsync<T>(CacheKey cacheKey, T? value, CachePolicy? policy, CancellationToken token = default)
     {
         policy ??= _defaultPolicy;
@@ -268,14 +257,7 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    /// <summary>
-    /// Probe the local tier, then let the L2 decide. The probe is what narrows a store that retains
-    /// nothing — and therefore grants every caller a win — back to one winner per process; where the
-    /// L2 does arbitrate, a local hit means the key was already claimed or read here, so reporting
-    /// the loss early is both correct and a round-trip saved. It can cost a win the L2 would have
-    /// granted, when the local copy outlived the shared one; that is the fail-closed direction the
-    /// ambiguous <c>false</c> already covers.
-    /// </summary>
+    /// <summary>Probe the local tier, then let the L2 decide. The probe narrows a store that retains nothing back to one winner per process, and a local hit reports the loss early and saves a round-trip. It can cost a win the L2 would have granted when the local copy outlived the shared one, the fail-closed direction the ambiguous <c>false</c> already covers.</summary>
     private async ValueTask<bool> TryAddUnderLocalLockAsync<T, TWriter>(CacheEntryOptions options, T? value, CachePolicy policy, TimeSpan? localMaxExpiration, TWriter call)
         where TWriter : struct, IInnerWriter
     {
@@ -771,10 +753,6 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    /// <param name="policy">The policy the value is kept under, which says whether a peer's write refreshes it; none drops it then.</param>
-    /// <param name="read">Counts the entry as read now; a refresh keep passes false and inherits the read time of the copy it replaces.</param>
-    /// <param name="failSafe">The policy whose fail-safe settings apply when <paramref name="policy"/> is left out so that no peer's write refreshes the entry.</param>
-    /// <param name="inTurn">The call is already in the key's local turn.</param>
     private bool MemorySet<T>(CacheEntryOptions options, T value, TimeSpan? maxExpiration, ICacheEntry<T>? item = null, CachePolicy? policy = null, bool read = true, CachePolicy? failSafe = null, bool inTurn = false)
     {
         var keeps = (failSafe ?? policy)?.FailSafeEnabled == true;

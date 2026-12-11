@@ -33,10 +33,7 @@ internal sealed class ValueMigration(FormatMigrator migrator, ValueRewriter rewr
         return new(migrator, new ValueRewriter(services.GetRequiredService<ISerializerProxy<byte[]>>(), registry), registry, services.GetService<FormatNegotiation>()?.Negotiator);
     }
 
-    /// <summary>
-    /// Whether a value stored as <paramref name="stored"/> is to be rewritten into <paramref name="target"/>: only while the node list lets the target be written,
-    /// so a node holding the format back at JSON rewrites nothing, and only from a format the target's serializer does not own.
-    /// </summary>
+    /// <summary>Whether a value stored as <paramref name="stored"/> is to be rewritten into <paramref name="target"/>: only while the node list lets the target be written, so a node holding the format back at JSON rewrites nothing, and only from a format the target's serializer does not own.</summary>
     public bool Wants(ICacheValueSerializer target, ReadOnlySpan<byte> stored)
     {
         // A framed value is left as it is: a rewrite would drop its frame.

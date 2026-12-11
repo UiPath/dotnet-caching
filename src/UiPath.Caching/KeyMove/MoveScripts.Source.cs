@@ -42,7 +42,6 @@ internal sealed partial class MoveScripts
         """;
 
     /// <summary>SRCDEL: deletes a source key under the identity.</summary>
-    /// <returns>-1 or the delete count.</returns>
     public async Task<long> SourceDeleteAsync(RedisKey key, RedisKey control, string id)
     {
         var reply = await EvaluateAsync(SrcDelScript, [key, control], [id]).ConfigureAwait(false);
@@ -67,7 +66,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>SRCSET: writes a source key under the identity; with <paramref name="onlyIfAbsent"/> an existing key is left alone.</summary>
-    /// <returns>-1, 2 when <paramref name="onlyIfAbsent"/> found the key, 1.</returns>
     public async Task<long> SourceSetAsync(RedisKey key, RedisKey control, string id, RedisValue value, long px, bool onlyIfAbsent, SourceLayout? layout = null)
     {
         CheckLife(px, nameof(px));
@@ -86,7 +84,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>SRCEXP: refreshes the life of a key that exists, on whichever side holds it; -1 removes the expiry.</summary>
-    /// <returns>-1, 0 when the key is absent, 1 (also for a live key that already had no expiry).</returns>
     public async Task<long> SourceExpireAsync(RedisKey key, RedisKey control, string id, long px)
     {
         CheckLife(px, nameof(px));
@@ -127,7 +124,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>CMPDEL: deletes the source only while it holds exactly <paramref name="expected"/>; a key of another type reads as changed.</summary>
-    /// <returns>-1, 0 when the key changed or is gone, 1.</returns>
     public async Task<long> CompareDeleteAsync(RedisKey key, RedisKey control, string id, RedisValue expected, Func<bool>? owned = null, SourceLayout? layout = null)
     {
         if (layout is not null)
@@ -173,7 +169,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>CMPDELH: deletes the source hash only while it holds exactly these fields and values; a key of another type reads as changed.</summary>
-    /// <returns>-1, 0 when the hash changed or is gone, 1.</returns>
     public async Task<long> CompareDeleteHashAsync(RedisKey key, RedisKey control, string id, IReadOnlyList<HashEntry> expected, Func<bool>? owned = null)
     {
         var args = new RedisValue[2 + (expected.Count * 2)];

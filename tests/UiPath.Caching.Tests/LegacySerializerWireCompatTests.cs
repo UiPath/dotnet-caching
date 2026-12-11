@@ -3,10 +3,7 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.Tests;
 
-/// <summary>
-/// Entries written by 1.x's <c>SystemJsonSerializerProxy</c> must read back unchanged through the
-/// default. This is what makes the seam change source-only rather than a data migration.
-/// </summary>
+/// <summary>Entries written by 1.x's <c>SystemJsonSerializerProxy</c> must read back unchanged through the default. This is what makes the seam change source-only rather than a data migration.</summary>
 public class LegacySerializerWireCompatTests
 {
 

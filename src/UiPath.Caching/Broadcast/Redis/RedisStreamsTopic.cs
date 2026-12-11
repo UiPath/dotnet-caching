@@ -106,7 +106,6 @@ public sealed partial class RedisStreamsTopic<T> : ITopic<T>, ITopicSubscription
     {
     }
 
-    /// <param name="onRefused">Told of an exception that may mean the server does not run, or will not let this node run, the Streams commands: from a publish, a read or a group create.</param>
     internal RedisStreamsTopic(
         TopicKey topicKey,
         IConnectionState connectionState,
@@ -311,7 +310,6 @@ public sealed partial class RedisStreamsTopic<T> : ITopic<T>, ITopicSubscription
     internal RedisStreamsTopicOptions GetResolvedOptionsForTests() => _streamOptions;
 
     /// <summary>Whether the multiplexer prepends a channel prefix, which the subscription gets and a script's channel argument does not.</summary>
-    /// <remarks>A key prefix does not matter: the script's stream key gets it, and neither its channel nor the subscription does.</remarks>
     private static bool PrefixesChannels(IDatabase database)
     {
         try
@@ -680,7 +678,6 @@ public sealed partial class RedisStreamsTopic<T> : ITopic<T>, ITopicSubscription
     }
 
     /// <summary>Moves the doorbell from the built-in sharded channel to the literal one of the same name, once the server refused SPUBLISH or SSUBSCRIBE (Redis 6.2, Kvrocks, some proxies). Nodes that switched and nodes still on the sharded channel do not hear each other's doorbells; that is acceptable, as a doorbell is a hint and the poll interval backstops it. A custom channel strategy is never switched.</summary>
-    /// <returns>Whether the doorbell is on the literal channel now, so the refusal is dealt with.</returns>
     private bool SwitchToLiteral(Exception exception)
     {
         if (!_builtInSharded || _notify is not { } current)
@@ -758,10 +755,7 @@ public sealed partial class RedisStreamsTopic<T> : ITopic<T>, ITopicSubscription
         }
     }
 
-    /// <summary>
-    /// The entry's fields: the payload first, under the configured name, then the event's source, which a reader compares
-    /// with its own before it decodes anything. A 3.0 reader takes the payload by name and ignores the second field.
-    /// </summary>
+    /// <summary>The entry's fields: the payload under the configured name, then the event's source, which a reader compares with its own before it decodes. A 3.0 reader ignores the second field.</summary>
     private NameValueEntry[] Fields(T @event)
     {
         var payload = new NameValueEntry(_context.FieldName, _formatter.Encode(@event));

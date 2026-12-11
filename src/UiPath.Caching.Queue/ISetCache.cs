@@ -1,29 +1,15 @@
 namespace UiPath.Caching;
 
-/// <summary>
-/// A distributed cache backed by a Redis set: an unordered collection of unique members.
-/// Despite the Caching.Queue package name, this is not a FIFO/LIFO queue — members have no
-/// insertion order and PopAsync removes a random member (Redis SPOP). Use the dedicated list
-/// caches when order matters.
-/// </summary>
+/// <summary>A distributed cache backed by a Redis set: an unordered collection of unique members. Despite the package name this is not a FIFO or LIFO queue; PopAsync removes a random member (Redis SPOP).</summary>
 /// <remarks>
-/// <para><b>Expiration.</b> The <c>expiration</c> parameter is not nullable. A caller with nothing to
-/// say about lifetime calls the overload that has no <c>expiration</c> parameter and gets
-/// <see cref="CachePolicy.DistributedExpiration"/>, then the cache default; a caller that passes one
-/// means it, so a duration that is not positive — or a deadline that has already passed — is
-/// rejected with <see cref="ArgumentOutOfRangeException"/> rather than silently ignored. See
-/// <see cref="CacheExpiration"/>. The no-op implementations in this package read no argument at all
-/// and so enforce nothing.</para>
+/// The <c>expiration</c> parameter is not nullable: a caller with no opinion uses the overload without it and gets <see cref="CachePolicy.DistributedExpiration"/>, then the cache default.
+/// A duration that is not positive, or a deadline already passed, is rejected with <see cref="ArgumentOutOfRangeException"/>; the no-op implementations in this package enforce nothing.
 /// </remarks>
 public interface ISetCache : IDisposable
 {
     string Name { get; }
 
-    /// <remarks>
-    /// Expiration applies to the whole key, not to individual members (Redis sets have no per-member
-    /// TTL). Every AddAsync call re-applies the resolved expiration, so adding any member resets the
-    /// TTL of the entire set.
-    /// </remarks>
+    /// <remarks>Expiration applies to the whole key, not to individual members (Redis sets have no per-member TTL); every AddAsync call re-applies it, so adding any member resets the TTL of the entire set.</remarks>
     ValueTask<bool> AddAsync<T>(CacheKey cacheKey, T item, CachePolicy? policy, CancellationToken token = default);
 
     /// <inheritdoc cref="AddAsync{T}(CacheKey, T, CachePolicy?, CancellationToken)"/>
@@ -35,16 +21,10 @@ public interface ISetCache : IDisposable
     /// <inheritdoc cref="AddAsync{T}(CacheKey, T, CachePolicy?, CancellationToken)"/>
     ValueTask<long> AddAsync<T>(CacheKey cacheKey, IEnumerable<T> items, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default);
 
-    /// <summary>
-    /// Removes and returns a random member of the set (Redis SPOP). The set is unordered, so this is
-    /// not a FIFO/LIFO dequeue — callers must not assume any insertion order.
-    /// </summary>
+    /// <summary>Removes and returns a random member of the set (Redis SPOP); the set is unordered, so assume no FIFO or LIFO order.</summary>
     ValueTask<T?> PopAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default);
 
-    /// <summary>
-    /// Removes and returns up to count random members of the set (Redis SPOP). The set is unordered,
-    /// so this is not a FIFO/LIFO dequeue — callers must not assume any insertion order.
-    /// </summary>
+    /// <summary>Removes and returns up to count random members of the set (Redis SPOP); the set is unordered, so assume no FIFO or LIFO order.</summary>
     ValueTask<IReadOnlyCollection<T?>> PopAsync<T>(CacheKey cacheKey, long count, CachePolicy? policy, CancellationToken token = default);
 
     ValueTask<IReadOnlyCollection<T?>> MembersAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default);

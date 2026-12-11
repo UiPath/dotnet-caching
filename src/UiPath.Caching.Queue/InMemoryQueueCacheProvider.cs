@@ -2,13 +2,7 @@ using UiPath.Caching.Locking;
 
 namespace UiPath.Caching;
 
-/// <summary>
-/// <see cref="IQueueCacheProvider"/> for the in-process backing. Mirrors
-/// <c>InMemoryCacheProvider</c> exactly: it produces a <see cref="MultilayerSetCache"/> over
-/// <see cref="NullSetCache.Instance"/>, so the multilayer's local tier is the storage — the
-/// multilayer detects the no-op inner and serves mutations from its local tier, the way it serves
-/// them while disconnected.
-/// </summary>
+/// <summary><see cref="IQueueCacheProvider"/> for the in-process backing: a <see cref="MultilayerSetCache"/> over <see cref="NullSetCache.Instance"/>, so the local tier is the storage and serves mutations as it does while disconnected.</summary>
 public sealed class InMemoryQueueCacheProvider : IQueueCacheProvider
 {
     private readonly InMemoryQueueCacheOptions _options;

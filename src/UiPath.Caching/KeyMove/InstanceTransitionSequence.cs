@@ -4,11 +4,6 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 // Rechecking both generations narrows the race before DURABLE. The two servers cannot perform the recheck and write atomically.
-/// <param name="report">Receives barrier and witness recovery alerts, including <c>witness_exit_recovery_unproven</c>, <c>witness_repair_quarantined</c> and <c>witness_quarantine_released</c>.</param>
-/// <param name="registrations">The application's instance move group registrations for first enable and ordinary Init.</param>
-/// <param name="nodeLease">The node's own leader lease of a group, which a bootstrap holds so that it runs on the node that leads the group; null takes a lease of its own.</param>
-/// <param name="groups">The node's per-group gate, shared with its driver, so a bootstrap and a driver step of one group never overlap.</param>
-/// <param name="readFencedEpochFloor">The recovery authority for force initialization: the highest epoch of any old actor or in-flight write that could affect the group, or null when that fence cannot be proved.</param>
 internal sealed partial class InstanceTransitionSequence(
     MovePlacement placement,
     SideConnections conns,

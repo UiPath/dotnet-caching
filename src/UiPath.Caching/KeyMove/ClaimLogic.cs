@@ -88,9 +88,6 @@ internal static class ClaimLogic
         return RestoreOpen(view, field, token, descriptor, expected, own);
     }
 
-    /// <param name="target"><c>cert</c>, <c>idle</c> or <c>closed</c>.</param>
-    /// <param name="epoch">For <c>cert</c> only; otherwise empty.</param>
-    /// <param name="terminal"><c>off</c> or <c>done</c> for <c>cert</c> only; otherwise empty.</param>
     public static ClaimDecision Release(
         IReadOnlyList<KeyValuePair<string, string>> record, string field, string token, string target, string epoch, string terminal, string expected = "", string missing = "", string pendRevision = "", string expectedRevision = "")
     {

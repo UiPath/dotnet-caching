@@ -1,9 +1,6 @@
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The cache traits and claim registration for a key move group.</summary>
-/// <param name="claimWired">A real move claim is wired, which a router group needs before it may start.</param>
-/// <param name="sourceless">The caches registered with no source, by group.</param>
-/// <param name="instanceGroups">The groups whose sides are two instances.</param>
 internal sealed class RegisteredGroupFacts(
     IReadOnlyList<KeyMoveCache> caches,
     bool claimWired = false,
@@ -36,7 +33,7 @@ internal sealed class RegisteredGroupFacts(
         return all.Length == 0 || all.Any(c => c.MaxSourceTtl is null) ? null : all.Max(c => c.MaxSourceTtl);
     }
 
-    /// <summary>X11 needs every managed cache to accept a refill, and at least one.</summary>
+    /// <summary>The abandon from done to off needs every managed cache to accept a refill, and at least one.</summary>
     public bool AllAcceptRefill(string group, IReadOnlyList<string> cacheIds) =>
         cacheIds.Count > 0 && cacheIds.All(id => caches.Any(c => c.Group == group && c.Name == id && c.AcceptRefill));
 

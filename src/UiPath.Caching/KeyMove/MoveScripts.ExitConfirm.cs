@@ -49,7 +49,6 @@ internal sealed partial class MoveScripts
         !InstanceWitness.IsTwoCopyStage(state, direction) && !confirmed.StartsWith(id + "|", StringComparison.Ordinal);
 
     /// <summary>Reads, on the kept primary, that its live generation is the settled one and its control is still fenced at the Copied identity.</summary>
-    /// <returns>1 confirmed; 0 when the control moved or lost its fence; <see cref="ControlGenerationChanged"/> when the generation is not the settled one.</returns>
     internal async Task<long> ConfirmExitSettleAsync(RedisKey control, string copiedId, long fenceEp, string generation)
     {
         if (!UsesScripts)
@@ -61,7 +60,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>Closes the settle and records the confirmed generation, while the state and the Dst control still hold the settle's identities and fence.</summary>
-    /// <returns>1 released; 0 when an identity or the fence changed; <see cref="LeaseNotHeld"/>; <see cref="StateHeld"/> under an operator hold.</returns>
     internal async Task<long> ExitReleaseAsync(RedisKey state, LeaseFence fence, RedisKey control, ExitSettleRecord settle, string generation, bool keptEntered)
     {
         if (!UsesScripts)

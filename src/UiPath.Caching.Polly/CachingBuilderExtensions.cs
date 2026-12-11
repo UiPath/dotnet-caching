@@ -49,14 +49,7 @@ public static class CachingBuilderExtensions
         return builder.AddCallback();
     }
 
-    /// <summary>
-    /// Registers a named resilience pipeline. The <paramref name="name"/> is the scope passed to
-    /// <see cref="IResiliencePipelineProvider.Get"/>; <paramref name="configureOptions"/> configures
-    /// the <see cref="ResiliencePoliciesOptions"/> used to build that pipeline. Call this after
-    /// <see cref="AddResilienceStrategies(ICachingBuilder, Action{ResiliencePoliciesOptions}, Action{TelemetryOptions})"/>;
-    /// it can also retune the predefined <see cref="ResiliencePipelineNames.Read"/> /
-    /// <see cref="ResiliencePipelineNames.Write"/> pipelines.
-    /// </summary>
+    /// <summary>Registers a named resilience pipeline, the scope passed to <see cref="IResiliencePipelineProvider.Get"/>; call it after <see cref="AddResilienceStrategies(ICachingBuilder, Action{ResiliencePoliciesOptions}, Action{TelemetryOptions})"/>. It can also retune the predefined <see cref="ResiliencePipelineNames.Read"/> and <see cref="ResiliencePipelineNames.Write"/> pipelines.</summary>
     public static ICachingBuilder AddResiliencePipeline(this ICachingBuilder builder, string name, Action<ResiliencePoliciesOptions> configureOptions)
     {
         ArgumentNullException.ThrowIfNull(builder);

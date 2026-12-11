@@ -518,7 +518,7 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
         (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(junk);
     }
 
-    // In S4 a hash that L still holds, promotable or not, makes a merge fail closed; a replace is never blocked.
+    // When copied a hash that L still holds, promotable or not, makes a merge fail closed; a replace is never blocked.
     [Fact]
     public async Task In_S4_a_merge_fails_closed_while_L_holds_the_hash_and_works_when_it_does_not_and_a_replace_is_never_blocked()
     {
@@ -834,7 +834,7 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse("nothing to store is a delete of the key");
     }
 
-    // Live writes and deletes in S3, then the drain, with the union read of every key agreeing with what was written.
+    // Live writes and deletes while copying, then the drain, with the union read of every key agreeing with what was written.
     [Fact]
     public async Task Live_writes_and_deletes_in_S3_leave_every_hash_readable_with_no_stale_field_and_stay_so_through_S4_and_S5()
     {

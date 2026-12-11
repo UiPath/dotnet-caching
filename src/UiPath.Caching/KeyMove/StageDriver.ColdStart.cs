@@ -4,7 +4,7 @@ internal sealed partial class StageDriver
 {
     private const string NoClaim = "-";
 
-    // X11. A stored marker on the state records that the operator's abandon began, so a leader that takes over repeats the missing step.
+    // The abandon from done to off. A stored marker on the state records that the operator's abandon began, so a leader that takes over repeats the missing step.
     private async Task<TransitionResult?> ColdStartAsync(string group, StateRecord state, StepInput input, CancellationToken cancellationToken)
     {
         var key = services.Names.State(group);

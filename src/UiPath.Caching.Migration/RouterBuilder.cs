@@ -179,10 +179,7 @@ public sealed class RouterBuilder
         return this;
     }
 
-    /// <summary>
-    /// Lets router nodes and nodes that use a direct <see cref="ICache{T}"/> of the same value type evict each other's local copies, as in a rolling deploy that mixes them.
-    /// Each string cache also publishes its key events and clears on the topic such a direct cache uses, and listens to it. Off by default: without it, the router uses its own topics only.
-    /// </summary>
+    /// <summary>Lets router nodes and nodes that use a direct <see cref="ICache{T}"/> of the same value type evict each other's local copies, as in a rolling deploy that mixes them: each string cache also publishes its key events and clears on the topic such a direct cache uses, and listens to it. Off by default: the router uses its own topics only.</summary>
     /// <param name="topicKeys">The topic key strategy the direct caches use; null for the default strategy with the router stack's key separator.</param>
     public RouterBuilder UseDirectPeerTopics(ITopicKeyStrategy? topicKeys = null)
     {
@@ -272,8 +269,7 @@ public sealed class RouterBuilder
         return this;
     }
 
-    /// <summary>Registers a set cache that <paramref name="cache"/> builds from the container when the router is created, with no <see cref="RouterSetCacheRegistration.Cache"/>.
-    /// A cache that a key move group names must be the Redis-only <see cref="RedisSetCache"/>, or the router is not created.</summary>
+    /// <summary>Registers a set cache that <paramref name="cache"/> builds from the container when the router is created, with no <see cref="RouterSetCacheRegistration.Cache"/>; one a key move group names must be the Redis-only <see cref="RedisSetCache"/>, or the router is not created.</summary>
     public RouterBuilder AddSet(RouterSetCacheRegistration registration, Func<IServiceProvider, ISetCache> cache)
     {
         ArgumentNullException.ThrowIfNull(registration);
@@ -353,8 +349,7 @@ public sealed class RouterBuilder
 
     /// <summary>A live setting polled in the background, every 30 seconds unless set, and read from its cache on every library write: the group's value format, <c>"messagepack"</c>, <c>"json"</c> or null for <c>"json"</c>.</summary>
     /// <remarks>
-    /// <c>"json"</c> writes the older client's envelope, or the library's own JSON without one. <c>"messagepack"</c> writes MessagePack only while the group is cut over, acknowledged and switched, every node reads it, and the gate
-    /// over the groups that ask for it is open; until then the group writes the envelope. Setting it back to <c>"json"</c> downgrades at once, and the group never returns to the older client.
+    /// <c>"json"</c> writes the older client's envelope, or the library's own JSON without one. <c>"messagepack"</c> writes MessagePack only while the group is cut over, acknowledged and switched, every node reads it, and the gate over the groups that ask for it is open; until then the group writes the envelope. Setting it back to <c>"json"</c> downgrades at once, and the group never returns to the older client.
     /// A read that fails keeps the last answer; a group never read, or an answer that is not one of these names, writes the envelope. Needs <see cref="UseCutoverWhen"/> and <see cref="UseValueSerializers"/>.
     /// </remarks>
     public RouterBuilder UseWriteFormatWhen(Func<string, CancellationToken, ValueTask<string?>> format, TimeSpan? pollInterval = null)

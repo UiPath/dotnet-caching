@@ -2,7 +2,7 @@ using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-// The mover runs only in a forward S3 whose identity every node acknowledged, and stops when the state moves on.
+// The mover runs only in a forward copying state whose identity every node acknowledged, and stops when the state moves on.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public sealed class MoverStateWindowTests(RedisFixture fixture)

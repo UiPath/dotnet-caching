@@ -7,14 +7,12 @@ using UiPath.Caching.Redis;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The sweep a router Clear runs over the keys of a cache's other versions: SCAN in pages on every primary, then UNLINK in batches, one slot per command on a cluster, as the key move Clear deletes.</summary>
-/// <param name="prefix">The prefix the connector puts on every key, as text: the scan looks under it and strips it, and the delete puts it back on a bare database.</param>
 internal sealed class VersionKeySweep(IRedisConnector connector, string prefix, TimeProvider time, int batchSize = 512) : IVersionSweep
 {
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary>Resolves the connector's prefix once, when the library starts, so a prefix no pattern can carry fails the start rather than a later Clear.</summary>
-    /// <param name="configuredPrefix">The configured key prefix; the prefix the connector's database prepends wins, as for the format inventory.</param>
     /// <exception cref="InvalidOperationException">The connector's prefix is not UTF-8 text.</exception>
     public static async Task<VersionKeySweep> CreateAsync(IRedisConnector connector, string configuredPrefix, TimeProvider time, CancellationToken cancellationToken)
     {

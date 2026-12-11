@@ -3,7 +3,6 @@ using StackExchange.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The hash effect of an instance write.</summary>
-/// <param name="Args">Field and value pairs for a replace or a merge, field names for a delete.</param>
 internal sealed record InstanceHashEffect(InstanceHashOp Op, RedisValue[] Args)
 {
     internal string Letter => Op switch

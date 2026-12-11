@@ -129,9 +129,5 @@ internal sealed partial class KeyMoveNode
         }
     }
 
-    /// <param name="Status">The drain the driver reads, from each group's certificate; null when the node runs no mover.</param>
-    /// <param name="Canary">The close canary over the source; null when the node runs no mover.</param>
-    /// <param name="Markers">The marker sweeper of each instance group with data scans.</param>
-    /// <param name="DryRun">The dry run of an instance group before its start; null when the node runs no mover.</param>
     private sealed record InstanceRun(Dictionary<string, InstanceGroupMover> Movers, Dictionary<string, InstanceMarkerSweeper> Markers, InstanceMoverStatus? Status, InstanceStreamDrain? Streams, InstanceCanary? Canary, InstanceDryRun? DryRun);
 }

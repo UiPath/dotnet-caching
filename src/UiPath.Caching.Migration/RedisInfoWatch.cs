@@ -22,7 +22,6 @@ internal sealed class RedisInfoWatch
     private Exception? _lastError;
     private long _lastAt;
 
-    /// <param name="read">Reads the nodes; <see cref="Over"/> builds the one that reads a connection.</param>
     public RedisInfoWatch(Func<CancellationToken, Task<IReadOnlyList<NodeInfo>>> read, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time)
     {
         _read = read ?? throw new ArgumentNullException(nameof(read));

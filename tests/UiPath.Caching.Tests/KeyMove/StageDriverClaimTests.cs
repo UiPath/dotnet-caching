@@ -3,7 +3,7 @@ using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
-// Tests taking the router group's move claim at X1, releasing it into S0, and the operator abandoning a closed group in X11, using a fake claim.
+// Tests taking the router group's move claim at the start, releasing it into off, and the operator abandoning a closed group from done, using a fake claim.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public class StageDriverClaimTests(RedisContainerFixture fixture)

@@ -56,10 +56,7 @@ public class SystemJsonByteSerializerProxyTests
         _proxy.Deserialize<byte[]>(stored).Should().BeEmpty();
     }
 
-    /// <summary>
-    /// Must stay non-null: a null payload reaches StackExchange.Redis as <c>RedisValue.Null</c>,
-    /// which throws on SADD and on the multi-field HSET, and stores nothing on the single-value paths.
-    /// </summary>
+    /// <summary>Must stay non-null: a null payload reaches StackExchange.Redis as <c>RedisValue.Null</c>, which throws on SADD and on the multi-field HSET, and stores nothing on the single-value paths.</summary>
     [Fact]
     public void Null_serializes_to_the_json_null_literal_never_to_a_null_payload()
     {

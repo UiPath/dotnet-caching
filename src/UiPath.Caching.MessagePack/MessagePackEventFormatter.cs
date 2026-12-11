@@ -5,11 +5,7 @@ using UiPath.Caching.Broadcast;
 
 namespace UiPath.Caching.MessagePack;
 
-/// <summary>
-/// An event as the format id byte and a MessagePack map with integer keys: 0 id, 1 type, 2 source, 3 key, 4 the known
-/// properties, 5 any other property as JSON bytes. The id is binary when it is a lowercase GUID and the type an integer
-/// when it is a known one; peer fields are raw bytes. A key it does not know is skipped, so a later version may add one.
-/// </summary>
+/// <summary>An event as the format id byte and a MessagePack map with integer keys (0 id, 1 type, 2 source, 3 key, 4 known properties, 5 other properties as JSON bytes); an unknown key is skipped so a later version may add one.</summary>
 internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEvent>
 {
     private const int IdKey = 0;

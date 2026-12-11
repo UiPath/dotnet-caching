@@ -255,7 +255,7 @@ public sealed class KeyMoveWriteTests(RedisFixture fixture)
 
         (await kit.Client.SetAsync("k", new Item("v1"), null, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
 
-        // Under S3 the first SRCDEL was refused; the unit ran again as an S5 write, which is a standard write of N.
+        // While copying the first SRCDEL was refused; the unit ran again as a done-state write, which is a standard write of N.
         kit.Schedule.Steps.Should().Equal(SchedulePointStep.SourceDelete, SchedulePointStep.StandardWrite);
         kit.Plane.CatchUps.Should().Be(0, "a unit the gate re-admitted needs no read of the state");
         (await kit.GetAsync(kit.N("k"))).Should().Be("v1");

@@ -6,12 +6,7 @@ internal sealed partial class MultilayerCache
     private static CancellationToken RunToken(in CacheEntryOptions options, in GenerationScope scope) =>
         options.Token.IsCancellationRequested && !scope.IsAbandoned ? scope.Token : options.Token;
 
-    /// <summary>
-    /// A generated value that asks for less than both tiers (<see cref="GeneratedValue{T}.Storage"/>): <see cref="GeneratedStorage.MemoryOnly"/> is kept in
-    /// the local tier only, with no inner write and no event; <see cref="GeneratedStorage.None"/> is kept nowhere. Either way the caller, and the calls that
-    /// joined the run, get the value. Runs before the check for a value already past its expiration, which keeps nothing and leaves the kept value as
-    /// <see cref="GeneratedStorage.None"/> does. An undefined storage throws.
-    /// </summary>
+    /// <summary>A generated value that asks for less than both tiers (<see cref="GeneratedValue{T}.Storage"/>): <see cref="GeneratedStorage.MemoryOnly"/> is kept in the local tier only, with no inner write and no event; <see cref="GeneratedStorage.None"/> is kept nowhere. Either way the caller and the joined calls get the value. Runs before the check for a value already past its expiration; an undefined storage throws.</summary>
     private ValueTask<ICacheEntry<T?>> StoreScoped<T>(CacheEntryOptions options, GeneratedValue<T> generated, CachePolicy policy, in GenerationScope scope)
     {
         var memoryOnly = GeneratedStorageCheck.Defined(generated.Storage) == GeneratedStorage.MemoryOnly;
@@ -58,10 +53,7 @@ internal sealed partial class MultilayerCache
         return DropStaleCopyAsync(tier, options, entry, policy, RunToken(options, scope));
     }
 
-    /// <summary>
-    /// A value that skips fail-safe and is stored in both tiers replaces the expired copy only when the shared write happens. When it did not, as the tier reads as down, the write failed or
-    /// the value is a null that is not cached, the copy stays and is refused as a failed removal is; when it did, the key's note ends.
-    /// </summary>
+    /// <summary>A value that skips fail-safe and is stored in both tiers replaces the expired copy only when the shared write happens. When it did not (the tier reads as down, the write failed or the value is an uncached null) the copy stays and is refused as a failed removal is; when it did, the key's note ends.</summary>
     private void SettleSkippedStore(string name, CachePolicy? skipped, bool written, long began)
     {
         if (skipped is not { } original || !StaleCopy.Wanted(original) || !_innerTier.GivesStaleCopies)
@@ -123,12 +115,7 @@ internal sealed partial class MultilayerCache
         return entry;
     }
 
-    /// <summary>
-    /// Keeps the value locally in the key's turn, for the disconnected cap after a read the inner tier could not confirm. Refused when the key was written
-    /// or removed since the generator started, and when the local tier already holds a value for it: the caller missed there, so that value came after the miss,
-    /// from a write or a read of this node, and no inner fill is made to arbitrate between the two. A refused keep reads no entry as served and counts no
-    /// change of the key's stripe.
-    /// </summary>
+    /// <summary>Keeps the value locally in the key's turn, for the disconnected cap after a read the inner tier could not confirm. Refused when the key was written or removed since the generator started, or when the local tier already holds a value for it, since that value came after the miss and no inner fill arbitrates. A refused keep reads no entry as served and counts no change of the key's stripe.</summary>
     private bool KeepScopedLocally<T>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry, in GenerationScope scope)
     {
         var max = GetInnerCacheDisconnected() || scope.InnerUnconfirmed ? DisconnectedLifetime(policy) : ConnectedLifetime(policy);

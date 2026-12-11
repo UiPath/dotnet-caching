@@ -1,9 +1,5 @@
 namespace UiPath.Caching.KeyMove;
 
-/// <param name="AutoHoldSet">Reason for a new <c>hold:auto</c>.</param>
-/// <param name="AllAck">Store <c>allAck</c>: every fresh node acknowledged the stored identity.</param>
-/// <param name="Discard">For <see cref="StepKind.DiscardSets"/>, the side and the sets the approval covers.</param>
-/// <param name="Caches">For <see cref="StepKind.RebuildCaches"/>, the encoded managed set to write.</param>
 internal sealed record StepPlan(
     StepKind Kind,
     TransitionSpec? Spec = null,

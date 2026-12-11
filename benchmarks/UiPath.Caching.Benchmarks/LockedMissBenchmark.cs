@@ -4,7 +4,7 @@ using Microsoft.Extensions.Hosting;
 
 namespace UiPath.Caching.Benchmarks;
 
-/// <summary>Local A3 comparison: a cold GetOrAdd on InMemoryRedis with the distributed lock off, on, and on with DistributedLockSkipReread.</summary>
+/// <summary>A cold GetOrAdd on InMemoryRedis with the distributed lock off, on, and on with DistributedLockSkipReread.</summary>
 [MemoryDiagnoser]
 public class LockedMissBenchmark
 {

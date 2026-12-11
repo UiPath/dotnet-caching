@@ -79,7 +79,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>Removes tokens from one set of a key, its digest kept in step, and from the proven set when one is given, while the control identity holds.</summary>
-    /// <remarks>The token that is the given marker stays in the set and goes back to the proven set. Without scripts the digest is deleted instead, so samples read the full sets until it is rebuilt.</remarks>
     internal async Task<bool> RetireTokensAsync(RedisKey control, RedisKey set, RedisKey digest, RedisKey proven, RedisKey marker, string id, RedisValue[] tokens) =>
         await RetireTokensResultAsync(control, set, digest, proven, marker, id, tokens).ConfigureAwait(false) == Written;
 

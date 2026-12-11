@@ -39,7 +39,6 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>The generation itself: under the key's distributed lock when one is enabled, which is taken by the caller that runs it, held until the run ends, and followed by a read of both tiers that may find what another process stored; otherwise the generator at once. The frame returned ends the shared run, when the scope carries one.</summary>
-    /// <param name="innerRead">What the caller's read of the inner tier just found. A miss the tier confirmed lets <c>DistributedLockSkipReread</c> take a lock got at its first attempt with no second inner read.</param>
     private ValueTask<object?> GenerateGuardedAsync<T, TGenerator>(
         CacheEntryOptions options,
         TGenerator generator,
@@ -202,7 +201,6 @@ internal sealed partial class MultilayerCache
     private ValueTask<object?> RunGeneratorAndStoreEntryAsync<T>(CacheEntryOptions cacheEntryOptions, Func<CancellationToken, Task<T?>> generator, CachePolicy policy, GenerationScope scope) =>
         RunGeneratorAndStoreEntryAsync(cacheEntryOptions, generator, static (f, ct) => f(ct), policy, scope, localOnly: false);
 
-    /// <param name="localOnly">The cache has no inner tier: the value is kept locally at once, with no inner write to order it behind.</param>
     private ValueTask<object?> RunGeneratorAndStoreEntryAsync<T, TState>(CacheEntryOptions cacheEntryOptions, TState state, Func<TState, CancellationToken, Task<T?>> generator, CachePolicy policy, GenerationScope scope, bool localOnly) =>
         policy.FailSafeEnabled == true
             ? RunOrStaleAsync<T, TState, T?>(cacheEntryOptions, state, generator, policy, scope, localOnly, static (c, v, expiration) => c._cacheEntryFactory.Create<T?>(v, expiration), static (c, o, v, p, s, l) => c.StoreGeneratedEntryAsync(o, v, p, s, l))
@@ -444,7 +442,6 @@ internal sealed partial class MultilayerCache
     private ValueTask<object?> RunGeneratedAndStoreEntryAsync<T>(CacheEntryOptions cacheEntryOptions, Func<CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy policy, GenerationScope scope) =>
         RunGeneratedAndStoreEntryAsync(cacheEntryOptions, generator, static (f, ct) => f(ct), policy, scope, localOnly: false);
 
-    /// <param name="localOnly">As on <see cref="RunGeneratorAndStoreEntryAsync{T, TState}"/>.</param>
     private ValueTask<object?> RunGeneratedAndStoreEntryAsync<T, TState>(CacheEntryOptions cacheEntryOptions, TState state, Func<TState, CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy policy, GenerationScope scope, bool localOnly) =>
         policy.FailSafeEnabled == true
             ? RunOrStaleAsync<T, TState, GeneratedValue<T>>(cacheEntryOptions, state, generator, policy, scope, localOnly, static (c, g, expiration) => c._cacheEntryFactory.Create<T?>(g.Value, g.Expiration ?? expiration), static (c, o, v, p, s, l) => c.StoreGeneratedValueAsync(o, v, p, s, l))

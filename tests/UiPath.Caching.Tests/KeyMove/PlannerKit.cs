@@ -169,7 +169,7 @@ internal static class PlannerKit
             sets);
     }
 
-    // The S0 state with a recent dry run, so every start gate holds.
+    // The off state with a recent dry run, so every start gate holds.
     public static StateRecord ReadyOff(params string[] approvals)
     {
         var state = State(fields: (StateFields.DryRun, new DryRunStamp(DateTimeOffset.UnixEpoch.AddDays(29), 1_000, "ok", "id10").Encode()));

@@ -64,7 +64,6 @@ internal sealed partial class MultilayerCache
     private bool AnnouncesFill(CachePolicy policy, string name) => InLateStore || (StaleCopy.Wanted(policy) && MayHoldStaleCopy(name));
 
     /// <summary>A run under a fail-safe policy: as the ordinary run, with the kept value in place of a generator that failed or runs late.</summary>
-    /// <param name="store">Stores a generated result, as the ordinary run of its shape does.</param>
     private async ValueTask<object?> RunOrStaleAsync<T, TState, TResult>(
         CacheEntryOptions options,
         TState state,
@@ -97,12 +96,7 @@ internal sealed partial class MultilayerCache
         return entry;
     }
 
-    /// <summary>
-    /// The generator's result, or, under fail-safe with a value kept for the key, that value when the generator throws or runs past
-    /// <see cref="CachePolicy.FailSafeTimeout"/>. A generator past the timeout runs on and stores its result through <paramref name="store"/>,
-    /// unless the key was removed, invalidated or written since it started. Under the distributed lock the soft timeout does not apply: the
-    /// lease would end while the generator still runs, and a peer's newer value could be overwritten.
-    /// </summary>
+    /// <summary>The generator's result, or under fail-safe the kept value when the generator throws or runs past <see cref="CachePolicy.FailSafeTimeout"/>. A generator past the timeout runs on and stores its result through <paramref name="store"/>, unless the key was removed, invalidated or written since. Under the distributed lock the soft timeout does not apply: the lease would end while the generator still runs, and a peer's newer value could be overwritten.</summary>
     private async ValueTask<(TResult Result, ICacheEntry<T?>? Stale)> GenerateOrStaleAsync<T, TState, TResult>(
         CacheEntryOptions options,
         TState state,
@@ -131,10 +125,7 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    /// <summary>
-    /// The generation under the soft timeout. The generator gets a token of its own: the caller's, or the run's, cancels it until the timeout,
-    /// and only the cache's disposal after, since a late generator outlives the call and the run that started it.
-    /// </summary>
+    /// <summary>The generation under the soft timeout. The generator gets a token of its own: the caller's, or the run's, cancels it until the timeout, and only the cache's disposal after, since a late generator outlives the call and the run that started it.</summary>
     private async ValueTask<(TResult Result, ICacheEntry<T?>? Stale)> GenerateWithinAsync<T, TState, TResult>(
         TimeSpan timeout,
         StaleValue replaced,
@@ -212,10 +203,7 @@ internal sealed partial class MultilayerCache
             : entryOf(this, result, expiration);
     }
 
-    /// <summary>
-    /// Whether <paramref name="kept"/>, which a run fell back to, answers a caller that joined the run: false when the caller gets what the run
-    /// would have answered without fail-safe, and null when the value is no longer the one kept, so the caller needs a generation of its own.
-    /// </summary>
+    /// <summary>Whether <paramref name="kept"/>, which a run fell back to, answers a caller that joined the run: false when the caller gets what the run would have answered without fail-safe, and null when the value is no longer the one kept, so the caller needs a generation of its own.</summary>
     private bool? ServesJoined<T>(string name, CachePolicy policy, StaleValue kept)
     {
         if (policy.FailSafeEnabled != true)
@@ -281,7 +269,6 @@ internal sealed partial class MultilayerCache
         return won.Token;
     }
 
-    /// <param name="innerUnconfirmed">The generation followed a read the inner tier could not confirm, so its value is kept locally only, late as on time.</param>
     private async Task<ICacheEntry<T?>?> FinishLateAsync<T, TResult>(Task<TResult> generation, CancellationTokenSource own, CacheEntryOptions options, Type entryType, CachePolicy policy, bool localOnly, bool innerUnconfirmed, StaleValue replaced, (TimeSpan Elapsed, long At)? ran, Func<MultilayerCache, CacheEntryOptions, TResult, CachePolicy, GenerationScope, bool, ValueTask<ICacheEntry<T?>>> store)
     {
         var outcome = OutcomeFailed;

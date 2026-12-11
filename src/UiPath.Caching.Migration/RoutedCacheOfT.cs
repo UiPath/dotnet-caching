@@ -53,8 +53,6 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     private Announcement? _spareAnnouncement;
 
     /// <summary>A cache whose library is not there yet: <see cref="Prepare(LibraryParts)"/> brings it in.</summary>
-    /// <param name="version">The value <see cref="RouterCacheRegistration{T}.Version"/> gave when the router was built; null for an unversioned cache.</param>
-    /// <param name="sourceClearAttested">Whether <see cref="KeyMoveBuilder.AttestSharedSourceFence"/> was called, which a source Clear of a moved cache needs.</param>
     public RoutedCache(RouterCore core, RouterCacheRegistration<T> registration, string? version = null, bool moveManaged = false, bool sourceClearAttested = false)
     {
         _core = core;
@@ -521,11 +519,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         return new LibraryAttachment(this, library, publisher, topic, subscription, direct, versions, (topics, events, sweep)) { Channel = channel };
     }
 
-    /// <summary>
-    /// Publishes on the cache's own topic and, with direct peer topics, on the topic a direct cache of the value type uses; published only once both took it,
-    /// so the retrier sends both again. Without direct peer topics this is the own publish alone.
-    /// </summary>
-    /// <param name="ownTopic">False publishes on the direct peer topic alone, which is then published for nothing without direct peer topics.</param>
+    /// <summary>Publishes on the cache's own topic and, with direct peer topics, on a direct cache's topic; published only once both took it, so the retrier sends both again.</summary>
     private ValueTask<bool> PublishOnTopicsAsync<TState>(TState state, Func<(TState State, TopicKey Topic), ValueTask<bool>> publish, bool ownTopic = true)
     {
         if (_direct is not { } direct)

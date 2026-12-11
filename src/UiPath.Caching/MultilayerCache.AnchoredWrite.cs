@@ -1,9 +1,6 @@
 namespace UiPath.Caching;
 
-/// <summary>
-/// The writes of a layered cache whose shared tier takes the anchor. Each builds its options with the anchor and hands the instant and the anchor to the tier; the batch, chunk, add and
-/// recorded writes share the bodies of today's path through <see cref="AnchoredInnerWriter"/>, whose wrappers keep today's methods as they were, so their allocation pins hold.
-/// </summary>
+/// <summary>The writes of a layered cache whose shared tier takes the anchor: each builds its options with the anchor and hands the instant and the anchor to the tier. The batch, chunk, add and recorded writes share the existing bodies through <see cref="AnchoredInnerWriter"/>, whose wrappers keep the existing methods as they were, so their allocation pins hold.</summary>
 internal sealed partial class MultilayerCache
 {
     private ValueTask<bool> SetCoreAnchoredAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor handed, CachePolicy policy, CancellationToken token) =>

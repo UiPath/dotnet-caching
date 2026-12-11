@@ -5,7 +5,6 @@ using UiPath.Caching.Negotiation;
 namespace UiPath.Caching.Migration;
 
 /// <summary>Router entries in the node hash, in its <c>{server ms}|{text}</c> layout, stamped and aged by the server's clock.</summary>
-/// <param name="database">Acquires the database; it runs off the caller's thread and a wait on it ends with the caller's token, so a stalled connection never holds a stop.</param>
 internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask<IDatabase>> database, RedisKey key)
 {
     private const char StampSeparator = '|';

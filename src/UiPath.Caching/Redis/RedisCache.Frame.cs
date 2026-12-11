@@ -630,7 +630,6 @@ internal sealed partial class RedisCache : IValidatorWriteTier
     /// <summary>The key's deadline at the judgment: the UTC clock now plus the life left, with one reading of each clock; null for a key without a TTL.</summary>
     private DateTimeOffset? AnchoredDeadline(KeyLife life, out DateTimeOffset now) => AnchoredDeadline(life, out now, out _);
 
-    /// <param name="judgedAt">The timestamp of the judgment: the life left was measured to it.</param>
     private DateTimeOffset? AnchoredDeadline(KeyLife life, out DateTimeOffset now, out long judgedAt)
     {
         var remaining = life.Remaining(Clock, out judgedAt);

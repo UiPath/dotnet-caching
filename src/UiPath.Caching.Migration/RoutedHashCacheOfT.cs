@@ -32,7 +32,6 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
     private int _noVersionSetLogged;
 
     /// <summary>A cache whose library is not there yet: <see cref="Prepare(LibraryParts)"/> brings it in.</summary>
-    /// <param name="version">The value <see cref="RouterHashCacheRegistration{T}.Version"/> gave when the router was built; null for an unversioned cache.</param>
     public RoutedHashCache(RouterCore core, RouterHashCacheRegistration<T> registration, string? version = null)
     {
         _core = core;

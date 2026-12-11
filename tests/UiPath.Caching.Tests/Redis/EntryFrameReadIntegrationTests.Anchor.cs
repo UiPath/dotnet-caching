@@ -5,8 +5,8 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Tests.Redis;
 
-// The anchored read (AN1, AN2): the TTL counts from a timestamp taken before the send, and the judgment reads each clock once.
-// Until Task 3.2 gives a format a window, a value read sends its GET first and reaches the anchored read on a frame with a window.
+// The anchored read: the TTL counts from a timestamp taken before the send, and the judgment reads each clock once.
+// Until a format has a window, a value read sends its GET first and reaches the anchored read on a frame with a window.
 public sealed partial class EntryFrameReadIntegrationTests
 {
     private static readonly Read[] AnchoredReads = [Read.Get, Read.BatchGet, Read.Probe, Read.Entry, Read.BatchEntry, Read.Layered, Read.LayeredBatch, Read.Snapshot, Read.Fill, Read.Change];
@@ -38,7 +38,7 @@ public sealed partial class EntryFrameReadIntegrationTests
 
     public static TheoryData<Read, Scripts> BothSidesReads => Cross([Read.Entry, Read.BatchEntry, Read.Result, Read.Layered, Read.LayeredBatch], [Scripts.Off, Scripts.On, Scripts.Refused]);
 
-    // T1, AnchorAtSend (AN1; teeth-anchor-C9strict): a TTL added on receipt would keep the frame fresh one second after the hold.
+    // AnchorAtSend: a TTL added on receipt would keep the frame fresh one second after the hold.
     [Theory]
     [MemberData(nameof(ValueReadsPastTheEnd))]
     public async Task A_value_read_whose_reply_waits_past_the_logical_end_is_a_miss(Read read, Scripts scripts, Bound bound)
@@ -175,7 +175,7 @@ public sealed partial class EntryFrameReadIntegrationTests
         await StoreAsync(raw, stored == Stored.Plain ? inner : EntryFrame.Write(inner, DateTimeOffset.MaxValue, TimeSpan.Zero, EntryValidators.From("\"e\"", null)), TimeSpan.FromSeconds(30));
         await node.Cache.GetAsync<string>(key, null, Ct);
         node.ClearLog();
-        // The reader's clock is past the key's end: a GET holds no TTL to judge by, as on the base build (PV4, the limit).
+        // The reader's clock is past the key's end: a GET holds no TTL to judge by, as on the base build (a known limit).
         _time.Advance(TimeSpan.FromHours(1));
 
         (await node.Cache.GetAsync<string>(key, null, Ct)).Should().Be("P");
@@ -411,7 +411,7 @@ public sealed partial class EntryFrameReadIntegrationTests
         node.Log().Should().Equal(get, "PTTL", "MULTI", get, "PTTL", "EXEC");
     }
 
-    // M1: the reply waits 5 seconds. A TTL of 61 seconds leaves 56 at the judgment, inside the window.
+    // The reply waits 5 seconds. A TTL of 61 seconds leaves 56 at the judgment, inside the window.
     [Theory]
     [MemberData(nameof(LateReplyReads))]
     public async Task A_reply_that_is_processed_late_never_extends_a_windowed_frame(Read read, Scripts scripts)
@@ -530,7 +530,7 @@ public sealed partial class EntryFrameReadIntegrationTests
         entries[1].Value.Expiration.Should().BeCloseTo(sent + TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(1));
     }
 
-    // T1, AnchorMono (AN1, AN2; teeth-anchormono-C9strict_noLim): an anchor on the UTC clock gives back the 10 seconds of the step.
+    // AnchorMono: an anchor on the UTC clock gives back the 10 seconds of the step.
     [Theory]
     [MemberData(nameof(UtcStepsDuringRead))]
     public async Task A_step_of_the_UTC_clock_during_a_read_never_extends_a_windowed_frame(Read read, Scripts scripts, int stepSeconds)

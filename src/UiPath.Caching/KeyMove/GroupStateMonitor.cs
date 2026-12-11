@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The snapshot loop of a node: reads the state of every registered group at startup (retrying until the answer is definitive), keeps relevant groups polled, and answers <see cref="RulesFor"/> from memory, so no hot path reads Redis.</summary>
-/// <param name="alert">Told once each time a group's alert becomes active.</param>
 internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? alert = null) : IAckedIdentitySource
 {
     private readonly ConcurrentDictionary<string, GroupTracker> _groups = new(StringComparer.Ordinal);

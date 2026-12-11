@@ -81,7 +81,6 @@ public abstract partial class MultilayerCacheBase
     }
 
     /// <summary>Runs <paramref name="process"/> over chunks of the input, a few in flight at a time.</summary>
-    /// <remarks>A cancel throws between or within chunks and leaves what ran done; a known size above the threshold gets one topic-wide event, not one per key.</remarks>
     private protected async ValueTask<IReadOnlyList<CacheKey>> RunBatchAsync<TItem, TState>(
         IEnumerable<TItem> items,
         TState state,
@@ -176,7 +175,6 @@ public abstract partial class MultilayerCacheBase
     /// <summary>The first <see cref="Count"/> items were issued, the rest not.</summary>
     private protected readonly record struct Issued(bool[] Results, int Count, bool Cancelled);
 
-    /// <remarks>A known <paramref name="total"/> sizes each chunk to what is left of it, so a small batch allocates no full chunk; 0 means unknown.</remarks>
     private sealed class BatchRun<TItem, TState>(TState state, Func<TState, TItem[], int, bool, ValueTask<List<CacheKey>?>> process, bool announce, int chunkSize, int total, int concurrent, CancellationToken token)
     {
         private readonly Queue<Task<List<CacheKey>?>> _running = new();

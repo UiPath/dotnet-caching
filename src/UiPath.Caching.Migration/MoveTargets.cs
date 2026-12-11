@@ -4,7 +4,6 @@ using UiPath.Caching.KeyMove;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The mover's targets of each group, filled as the router binds the client of each cache.</summary>
-/// <remarks>A cache the application has not resolved yet has no target: the mover alerts <c>mover_no_target</c> for its keys and the inventory keeps the drain blocked.</remarks>
 internal sealed class MoveTargets
 {
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, IMoveTarget>> _groups = new(StringComparer.Ordinal);

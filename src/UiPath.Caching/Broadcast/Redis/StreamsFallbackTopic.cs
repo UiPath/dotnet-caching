@@ -2,12 +2,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Broadcast.Redis;
 
-/// <summary>
-/// The topic of a Streams provider that may have to leave Streams. It starts on Streams, as the plain Streams topic does, and
-/// publishes and listens over it while <see cref="BroadcastCapability"/> probes in the background; a server that turns out not to
-/// run Streams moves it to the Pub/Sub fallback, or switches it off. Its observers never move; one bridge observer moves between
-/// the topics beneath it, so a switch costs them one <see cref="MissedEventsReason.Lost"/> and no resubscribing.
-/// </summary>
+/// <summary>The topic of a Streams provider that may have to leave Streams: it starts on Streams while <see cref="BroadcastCapability"/> probes, and a server without Streams moves it to the Pub/Sub fallback or switches it off. Its observers never move, so a switch costs them one <see cref="MissedEventsReason.Lost"/> and no resubscribing.</summary>
 internal sealed partial class StreamsFallbackTopic : ITopic<ICacheEvent>, ITopicSubscriptionState, IDetachableTopic<ICacheEvent>
 {
     // A publish may meet a refusal on Streams and another on the Pub/Sub it moves to: it follows both, ending where the topic is off.
@@ -25,9 +20,6 @@ internal sealed partial class StreamsFallbackTopic : ITopic<ICacheEvent>, ITopic
     private State _state = State.Initial;
     private volatile bool _worked;
 
-    /// <param name="createStreams">Makes the Streams topic, which the topic starts on unless the server is known not to run Streams. It is given the action the topic calls on its first successful read.</param>
-    /// <param name="telemetry">Told once for each switch, by <see cref="Metrics.TransportChanged"/>.</param>
-    /// <param name="onLeftStreams">Called when the topic stops being on Streams, by a switch or by dispose; more than once is harmless.</param>
     public StreamsFallbackTopic(
         TopicKey topicKey,
         BroadcastCapability capability,

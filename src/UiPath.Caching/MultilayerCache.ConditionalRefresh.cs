@@ -218,10 +218,7 @@ internal sealed partial class MultilayerCache
         return new(_cacheEntryFactory.Create<T?>(value, options.Expiration));
     }
 
-    /// <summary>
-    /// Stores a confirmed value under the guard of a late store, so every write site checks in the key's write turn that it is still the kept value.
-    /// When nothing was written and it is no longer kept, the generator runs again with an empty context and its answer is stored and returned.
-    /// </summary>
+    /// <summary>Stores a confirmed value under the guard of a late store, so every write site checks in the key's write turn that it is still the kept value. When nothing was written and it is no longer kept, the generator runs again with an empty context and its answer is stored and returned.</summary>
     private async ValueTask<ICacheEntry<T?>> StoreConfirmedAsync<T>(CacheEntryOptions original, CacheEntryOptions options, T? value, IRefreshConfirmation<T> run, CachePolicy stored, CachePolicy policy, GenerationScope scope, bool localOnly, WriteAnchor? anchor)
     {
         ConfirmedStoreStarting?.Invoke();
@@ -377,9 +374,7 @@ internal sealed partial class MultilayerCache
     {
         public virtual WriteAnchor? Anchor => null;
 
-        /// <summary>
-        /// A NotModified carries the attempt that supplied the kept value. If that value is gone, ask again with an empty context.
-        /// </summary>
+        /// <summary>A NotModified carries the attempt that supplied the kept value. If that value is gone, ask again with an empty context.</summary>
         public async Task<GeneratorResult<T>> InvokeAsync(CancellationToken token)
         {
             cache.ConditionalRefreshStarting?.Invoke();

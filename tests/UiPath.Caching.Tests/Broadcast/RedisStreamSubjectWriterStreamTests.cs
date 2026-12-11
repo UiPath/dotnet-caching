@@ -574,11 +574,7 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
         return waiter;
     }
 
-    /// <summary>
-    /// A server below 7.0 with "a" (1-0) in the stream before the reader makes its group at the head, so the first entry
-    /// is not past the group; subscribed, read once with the group's position taken from the server, and waiting with the
-    /// poll far away, so each read that follows is a signal's, within the poll interval unless the clock is moved.
-    /// </summary>
+    /// <summary>A server below 7.0 with "a" (1-0) in the stream before the reader makes its group at the head; subscribed, read once, and waiting with the poll far away, so each later read is a signal's unless the clock is moved.</summary>
     private async Task<(RedisStreamSubjectWriter<ICacheEvent> Sut, ObservedWaiter Waiter)> StartBelow7Async()
     {
         _redis.Version.Returns(Version.Parse("6.2.0"));

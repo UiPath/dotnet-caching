@@ -976,7 +976,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
 
         using var stepped = new SemaphoreSlim(0);
 
-        // The destination's memory limit goes unread once the pend is on the source, so only the bound X1 gate refuses.
+        // The destination's memory limit goes unread once the pend is on the source, so only the bound start gate refuses.
         var (node, connector) = await StartReadyAsync(kit, alerts, stepped, _ => kit.RawSrc.HashExists(kit.Placement.Claim(RecordSide.Src).Key, "im:" + kit.Group) ? null : 1L << 30);
         using var _ = connector;
         try
@@ -1130,7 +1130,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         return connector;
     }
 
-    // A group at S0 whose X1 gates pass: a closed router move before it, both registration evidence tokens, full capabilities and a destination memory limit.
+    // A group that is off whose start gates pass: a closed router move before it, both registration evidence tokens, full capabilities and a destination memory limit.
     // The lead key names another node until the loop's own first step ended, so that step holds no lease and takes nothing whatever the lease loop's timing.
     // The lease loop's refused first attempt has ended too, so it cannot drop the lease the row takes next.
     // The server clocks run on while the test clock stands, so the rows that start this way do not check the skew.

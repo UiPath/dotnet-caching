@@ -2,16 +2,8 @@ using System.Text.Json;
 
 namespace UiPath.Caching;
 
-/// <summary>
-/// Stores byte payloads verbatim and UTF-8 JSON for everything else, decided by the type argument.
-/// <c>AddDistributedCache</c> gives this to its own provider, whose payload is caller bytes the
-/// caller has already serialized.
-/// </summary>
-/// <remarks>
-/// Registering this app-wide is a wire-format change: it returns stored bytes as-is rather than
-/// base64-decoding what <see cref="SystemJsonByteSerializerProxy"/> wrote, and cannot detect the
-/// difference. Relocate the keyspace when switching an existing deployment over.
-/// </remarks>
+/// <summary>Stores byte payloads verbatim and UTF-8 JSON for everything else, decided by the type argument; <c>AddDistributedCache</c> gives this to its own provider, whose payload is caller bytes already serialized.</summary>
+/// <remarks>Registering this app-wide is a wire-format change: it returns stored bytes as-is rather than base64-decoding what <see cref="SystemJsonByteSerializerProxy"/> wrote, and cannot detect the difference. Relocate the keyspace when switching an existing deployment over.</remarks>
 public class RawByteSerializerProxy(JsonSerializerOptions? options = null)
     : SystemJsonByteSerializerProxy(options)
 {

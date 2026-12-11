@@ -245,8 +245,6 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>SNAP: the fields and evidence sets <paramref name="read"/> names, in one atomic read under the control identity; null when the identity refuses.</summary>
-    /// <remarks>A field not read is null, and a life not read is -2. With <see cref="InstanceRead.Presence"/> alone the value is "1" when present.</remarks>
-    /// <param name="hashFields">Above 0 the key belongs to a hash unit of at most this many fields: its value is read as the digest a hash snapshot gives, which only the script computes.</param>
     internal async Task<InstanceSnapshot?> InstanceSnapshotAsync(InstanceWitnessKeys keys, string id, InstanceRead read, int hashFields = 0)
     {
         var effect = keys.Key.Effect;
@@ -276,17 +274,7 @@ internal sealed partial class MoveScripts
         return holds.Any(static hold => !hold.IsNullOrEmpty);
     }
 
-    /// <summary>
-    /// PUB of an instance move: publishes under the control identity, the captured fence and the witness of the source VCHK compared, replaces the fence and
-    /// records a persistent token. The value expires at <c>tcap + life</c>, on this server's clock alone.
-    /// </summary>
-    /// <returns>
-    /// -1 identity, 0 fence moved or gone, -14 the witness of the source changed, -15 this server's clock stepped back since the capture,
-    /// 2 the target holds the same value and it cannot outlive the source copy, 3 another value or one that may outlive it, 4 a delete
-    /// (2 to 4 nx only; 2 and 4 record the token alone), -3 past the deadline, -6 token set full, 1 published, -13 a value with a life before 6.2 without scripts.
-    /// </returns>
-    /// <param name="witnesses">The set on the target that witnesses the source's tokens.</param>
-    /// <param name="owned">Checked before each watched attempt; false ends the publish with <see cref="OwnershipLostException"/>.</param>
+    /// <summary>PUB of an instance move: publishes under the control identity, the captured fence and the witness the source VCHK compared, replaces the fence and records a persistent token. The value expires at <c>tcap + life</c>, on this server's clock alone.</summary>
     internal async Task<long> InstancePublishAsync(CheckedMoveKeys keys, RedisKey witnesses, string id, InstancePublication publication, WitnessIndex index, Func<bool>? owned = null)
     {
         RequireIndexName(index);

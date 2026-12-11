@@ -4,7 +4,6 @@ internal static class InstanceMoveCapacity
 {
     internal const string Gate = "instance.capacity";
 
-    /// <param name="capacityBytes">The configured memory of each destination primary, which wins over its maxmemory as in the format move; null reads maxmemory.</param>
     public static IEnumerable<GateFailure> Check(
         InstanceMoveGateSettings settings, IReadOnlyList<InstanceMemoryReading> source, IReadOnlyList<InstanceMemoryReading> destination, InstanceInventory inventory, bool slotEnforced, long? capacityBytes = null)
     {

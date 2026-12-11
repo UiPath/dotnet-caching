@@ -3,13 +3,7 @@ using UiPath.Caching.Broadcast.Redis;
 
 namespace UiPath.Caching.Negotiation;
 
-/// <summary>
-/// Advertises this node and, where it decides what it writes, reads the node list, on timers off the read and write paths. It advertises first
-/// when it starts, and writes a departing advertisement when it stops, so the nodes that outlive it count it as gone and not as unaccounted for.
-/// Over Pub/Sub the order is the other way round for a subscription: a node says it is subscribed only once the server has confirmed it, and says so
-/// at once, because a claim made before the subscription would hide a subscriber that says nothing. Advertisements are written one at a time, each
-/// from what the node holds when its turn comes, and none after the departing one.
-/// </summary>
+/// <summary>Advertises this node and, where it decides what it writes, reads the node list, on timers off the read and write paths. It advertises first when it starts and writes a departing advertisement when it stops, so the nodes that outlive it count it as gone. Over Pub/Sub a node says it is subscribed only once the server has confirmed it, and says so at once. Advertisements are written one at a time, and none after the departing one.</summary>
 internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : IHostedService
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(2);

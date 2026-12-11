@@ -1,10 +1,6 @@
 namespace UiPath.Caching;
 
-/// <summary>
-/// The mark a fill token carries for a generation whose inner read failed (<see cref="IUnconfirmedMiss"/>): its value is kept locally only, under the
-/// same watch. It rides in the token so that no frame grows.
-/// </summary>
-/// <remarks>Every token a watch gives, and <see cref="BackgroundWrites.Untracked"/>, lies in [-2^62, 2^62); a marked token is one of them with bit 62 flipped, so it lies outside.</remarks>
+/// <summary>The mark a fill token carries for a generation whose inner read failed (<see cref="IUnconfirmedMiss"/>): its value is kept locally only, under the same watch. It rides in the token so that no frame grows.</summary>
 internal static class FillTokens
 {
     private const long Unconfirmed = 1L << 62;

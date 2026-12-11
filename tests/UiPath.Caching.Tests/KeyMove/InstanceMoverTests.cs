@@ -322,7 +322,6 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
         return (await kit.ReadStateAsync())!;
     }
 
-    // Runs the action before the first script this database sends.
     private static IDatabase BeforeFirstScript(IDatabase database, Action action)
     {
         var fired = 0;

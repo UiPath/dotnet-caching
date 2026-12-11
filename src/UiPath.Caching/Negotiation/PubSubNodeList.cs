@@ -2,20 +2,10 @@ using System.Net;
 
 namespace UiPath.Caching.Negotiation;
 
-/// <summary>
-/// Finds the subscribers of a Pub/Sub channel that no advertisement accounts for. A subscriber is local to the server it connected to, so the live count
-/// is the sum of <c>PUBSUB NUMSUB</c> over every server, one round trip per server for all the channels and for <c>PUBSUB NUMPAT</c>, which counts the
-/// pattern subscriptions NUMSUB leaves out; what advertisements account for is the sum of the subscriptions they list, patterns included, and a node that is leaving may or may not still hold its own. More than that is a node that advertises nothing. Fewer is the
-/// opposite: a node that went away, whose claim outlives it. A count that does not add up either way counts against a format only once two views running
-/// show it on the same channel, so a node that has subscribed and not yet advertised, or one that is resubscribing, is absorbed, and a count counts for an
-/// upgrade only once two views running show every channel clean over the same number of servers.
-/// </summary>
+/// <summary>Finds the subscribers of a Pub/Sub channel that no advertisement accounts for. A subscriber is local to its server, so the live count is the sum of <c>PUBSUB NUMSUB</c> over every server, plus <c>PUBSUB NUMPAT</c> for the pattern subscriptions NUMSUB leaves out; advertisements account for the sum of the subscriptions they list, patterns included. More is a node that advertises nothing; fewer is a node that went away, whose claim outlives it. A mismatch counts against a format only once two views running show it on the same channel, and a count counts for an upgrade only once two views running show every channel clean over the same number of servers.</summary>
 internal sealed class PubSubNodeList(ISubscriberSource source)
 {
-    /// <summary>
-    /// Stands for the pattern subscriptions of the servers in the counts and the claims. <c>PUBSUB NUMPAT</c> counts the whole server, not the channels of this
-    /// node, so another app that subscribes to a pattern is in it too.
-    /// </summary>
+    /// <summary>Stands for the pattern subscriptions of the servers in the counts and the claims. <c>PUBSUB NUMPAT</c> counts the whole server, not the channels of this node, so another app that subscribes to a pattern is in it too.</summary>
     public const string PatternKey = "(patterns)";
 
     private readonly Lock _gate = new();
@@ -26,10 +16,6 @@ internal sealed class PubSubNodeList(ISubscriberSource source)
     public Task<SubscriberReading> ReadAsync(IReadOnlyCollection<string> channels, IReadOnlyDictionary<string, long> accounted, CancellationToken cancellationToken) =>
         ReadAsync(channels, accounted, new Dictionary<string, long>(), cancellationToken);
 
-    /// <param name="channels">The channels this node listens on.</param>
-    /// <param name="accounted">The subscriptions the nodes that read have confirmed, per channel.</param>
-    /// <param name="leaving">The subscriptions nodes that are leaving claimed, per channel: each may or may not still be held, until its advertisement expires.</param>
-    /// <param name="cancellationToken">Cancels the read.</param>
     public async Task<SubscriberReading> ReadAsync(IReadOnlyCollection<string> channels, IReadOnlyDictionary<string, long> accounted, IReadOnlyDictionary<string, long> leaving, CancellationToken cancellationToken)
     {
         try

@@ -11,7 +11,6 @@ internal interface ILibraryBatch<T>
 
     ValueTask<bool> RemoveAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken);
 
-    /// <param name="expiry">Relative or absolute as the caller gave it: the library takes the life when it stores what the generator made.</param>
     ValueTask<KeyValuePair<TState, T?>[]> GetOrAddAsync<TState>(KeyValuePair<string, TState>[] entries, Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>> generator, CacheExpiry expiry, CancellationToken cancellationToken)
         where TState : notnull;
 }

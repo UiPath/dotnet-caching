@@ -22,7 +22,7 @@ public interface IRouter
     ISetCache GetSet(string cacheName);
 
     /// <summary>Clears one routed cache by name. A group whose keys are moving has its own clear.</summary>
-    /// <remarks>An in-place clear blocks local writers while draining and scanning. The router source timeout bounds the local drain, the pending-mutation wait and lease acquisition. Each scan has the configured cache scan timeout and observes caller cancellation. Cleanup has a fresh budget. The local fence reopens when that budget ends, and the shared source fence remains held until the scan stops and the lease is released.</remarks>
+    /// <remarks>An in-place clear blocks local writers while draining and scanning, bounded by the router source timeout and the cache scan timeout. The shared source fence stays held until the scan stops and the lease is released.</remarks>
     /// <exception cref="NotSupportedException">The cache is registered with no source, which is the only way the router clears keys.</exception>
     Task ClearAsync(string cacheName, CancellationToken cancellationToken = default);
 

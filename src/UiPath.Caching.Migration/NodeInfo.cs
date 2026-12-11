@@ -3,16 +3,6 @@ using System.Globalization;
 namespace UiPath.Caching.Migration;
 
 /// <summary>What one <c>INFO</c> reply says about a node that the mover cares about.</summary>
-/// <param name="Unit">The scan unit the node belongs to.</param>
-/// <param name="IsReplica">Whether the node is a replica of the unit's primary.</param>
-/// <param name="UsedMemory">Bytes of <c>used_memory</c>.</param>
-/// <param name="MaxMemory">Bytes of <c>maxmemory</c>; zero means no limit.</param>
-/// <param name="Policy">The <c>maxmemory_policy</c>.</param>
-/// <param name="EvictedKeys">The running count of <c>evicted_keys</c>.</param>
-/// <param name="CpuSeconds">The running <c>used_cpu_sys</c> plus <c>used_cpu_user</c>.</param>
-/// <param name="ReplOffset">The replication offset: <c>master_repl_offset</c> on a primary, <c>slave_repl_offset</c> on a replica.</param>
-/// <param name="LinkUp">On a replica, whether <c>master_link_status</c> is <c>up</c>; null on a primary.</param>
-/// <param name="Node">The replica's identity within its unit; empty for a primary.</param>
 internal sealed record NodeInfo(string Unit, bool IsReplica, long UsedMemory, long MaxMemory, string Policy, long EvictedKeys, double CpuSeconds, long? ReplOffset, bool? LinkUp, string Node = "")
 {
     /// <summary>A replica the topology names that the connection cannot reach: no reading, and its link counts as down.</summary>

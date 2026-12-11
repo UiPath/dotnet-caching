@@ -106,7 +106,7 @@ internal static partial class StepPlanner
     private static async Task<bool> CleanPassAsync(StepInput i) =>
         i.State.Direction == "rev" || await i.Drain().ConfigureAwait(false) is { Canary: 0 };
 
-    // Forward copied residue and copied time are written after X4. If a crash or failed write omitted them, the leader writes them from a master inventory.
+    // Forward copied residue and copied time are written after the step from copying to copied. If a crash or failed write omitted them, the leader writes them from a master inventory.
     private static async Task RepairForwardAsync(StepInput i, List<(string, string)> fields)
     {
         var state = i.State;

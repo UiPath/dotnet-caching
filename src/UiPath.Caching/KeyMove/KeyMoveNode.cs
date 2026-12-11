@@ -7,7 +7,6 @@ using UiPath.Caching.Redis;
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The key move parts of one node: snapshot loop, flag poller, acknowledgements, leases, leader driver and control upkeep.</summary>
-/// <remarks>The advert tokens exist from construction; everything that needs Redis starts with <c>StartAsync</c> and is rebuilt when the connection is replaced, which also restarts the driver, so its view and stability waits begin again and a <c>Runtime</c> an app kept goes stale. A setup with no group runs nothing.</remarks>
 internal sealed partial class KeyMoveNode
 {
     internal const string UnmirroredPrefixMessage = "The connector's database applies a key prefix that RedisCacheOptions.KeyPrefix does not mirror; set KeyPrefix to the same prefix.";
@@ -132,8 +131,6 @@ internal sealed partial class KeyMoveNode
         }
     }
 
-    /// <param name="adverts">The router entries of the node hash; null starts the snapshot and the acknowledgements and no leader.</param>
-    /// <param name="ownScope">The scope token of this node's adverts.</param>
     public async Task StartAsync(IRedisConnector connector, string connectorPrefix, IAdvertSource? adverts, string? ownScope, CancellationToken cancellationToken)
     {
         if (_stop is not null)
@@ -695,7 +692,7 @@ internal sealed partial class KeyMoveNode
     private async Task<IReadOnlyList<NodeAdvert>?> AdvertsAsync(CancellationToken cancellationToken) =>
         _adverts is { } adverts ? await adverts.ReadAsync(cancellationToken).ConfigureAwait(false) : null;
 
-    // Before acknowledging off from X11, a node recycles its data connections once for that identity and advertises rc.
+    // Before acknowledging off after the abandon from done to off, a node recycles its data connections once for that identity and advertises rc.
     private bool BeforeAck(string group, ActedState acting)
     {
         if (_setup.BeforeAck is { } hook && !hook(group, acting))

@@ -22,11 +22,7 @@ public readonly struct CacheKey : IEquatable<CacheKey>
     {
     }
 
-    /// <summary>
-    /// Builds a key. <see cref="CacheKeyCasing.Insensitive"/> trims and lowercases the name, <see cref="CacheKeyCasing.Sensitive"/> only trims,
-    /// <see cref="CacheKeyCasing.Verbatim"/> keeps it exactly (null or empty is the empty key, whitespace-only throws; <see cref="Verbatim(string)"/> throws for all three).
-    /// An unrecognized value is rejected rather than treated as sensitive, which would silently stop lowercasing and relocate every key built with it.
-    /// </summary>
+    /// <summary>Builds a key. <see cref="CacheKeyCasing.Insensitive"/> trims and lowercases the name, <see cref="CacheKeyCasing.Sensitive"/> only trims, <see cref="CacheKeyCasing.Verbatim"/> keeps it exactly (null or empty is the empty key, whitespace-only throws); an unrecognized value is rejected, not treated as sensitive.</summary>
     public CacheKey(string? name, CacheKeyCasing casing)
     {
         Casing = casing;
@@ -55,11 +51,7 @@ public readonly struct CacheKey : IEquatable<CacheKey>
         };
     }
 
-    /// <summary>
-    /// Process-global casing for keys built without an explicit mode; seeded from <c>CacheOptions.KeyCasing</c>.
-    /// Set only at startup. Rejects a value outside the enum on assignment rather than at the next key built,
-    /// since this is global state and the throw would otherwise surface far from the assignment that caused it.
-    /// </summary>
+    /// <summary>Process-global casing for keys built without an explicit mode, seeded from <c>CacheOptions.KeyCasing</c>. Set only at startup; a value outside the enum is rejected on assignment, not at the next key built.</summary>
     public static CacheKeyCasing DefaultCasing
     {
         get => _defaultCasing;

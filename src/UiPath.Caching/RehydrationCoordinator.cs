@@ -43,7 +43,6 @@ internal sealed class RehydrationCoordinator(
     // unbounded for high-cardinality caches where a key fails once and never recurs.
     private readonly ConcurrentDictionary<string, (int Count, long FailedAt)> _failureCount = new(StringComparer.Ordinal);
 
-    /// <param name="rehydrateAsync">Records on the run the keys it adopted from the inner tier instead of generating.</param>
     public bool TryTrigger(
         CacheKey cacheKey,
         DateTimeOffset entryExpiration,

@@ -5,7 +5,6 @@ using UiPath.Caching.Serialization;
 namespace UiPath.Caching;
 
 /// <summary>Writes JSON into an array rented from <see cref="Pool"/>. One per thread, since serializing is synchronous; a nested call takes a fresh one. A payload up to 16 KB is returned in its own exact-size array; a larger one keeps the rented array until the payload is disposed.</summary>
-/// <remarks>A caller that puts a head before the payload asks for head room: that many bytes stay free before the payload, in the same array, and the payload owns them.</remarks>
 internal sealed class PooledJsonWriter : IBufferWriter<byte>
 {
     private const int MinimumBufferSize = 256;

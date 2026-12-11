@@ -41,13 +41,7 @@ public abstract partial class MultilayerCacheBase
     private protected virtual string StaleCopyIgnoredReason =>
         HearsPeers ? "its shared tier does not hand back expired copies (RedisCacheOptions.EntryMetadataEnabled is off, or the tier is not Redis)" : "it hears no peer events";
 
-    /// <summary>
-    /// Notes that a generated value for <paramref name="name"/> could not remove the expired copy Redis holds, as the tier reads as down or the removal failed. While the note lasts,
-    /// <see cref="RefusesStale"/> keeps this node from adopting or serving a copy that is not newer than the value. The note is made for the policy's stale age, however long, and is removed
-    /// when a removal of the key is confirmed, when a newer copy or a fresh value is read, at the cap when its time has passed, or when the tier is back and its time has passed.
-    /// A key already noted is always updated. A new key is noted only while fewer than <see cref="OwedStaleDropCap"/> keys are; past that the cache fails closed, and the first key
-    /// that is not noted is logged: every stale copy is refused until the longest such key's stale age has passed.
-    /// </summary>
+    /// <summary>Notes that a generated value for <paramref name="name"/> could not remove the expired copy Redis holds, so <see cref="RefusesStale"/> keeps this node from adopting or serving a copy that is not newer. The note lasts for the policy's stale age and ends on a confirmed removal, a newer copy or fresh value read, or when the tier is back and its time has passed. A new key is noted only while fewer than <see cref="OwedStaleDropCap"/> keys are; past that the cache fails closed and logs the first key not noted.</summary>
     internal void OweStaleDrop(string name, CachePolicy policy)
     {
         // A cache that adopts no copy reads no note.
