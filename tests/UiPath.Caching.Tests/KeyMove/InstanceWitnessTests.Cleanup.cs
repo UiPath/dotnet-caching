@@ -6,10 +6,12 @@ namespace UiPath.Caching.Tests.KeyMove;
 
 public sealed partial class InstanceWitnessTests
 {
+    private const string SettledField = "wsd";
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Completing_a_pass_deletes_the_evidence_and_index_entries_and_keeps_the_data(bool scripts)
+    public async Task Completing_a_pass_deletes_the_evidence_fences_and_index_entries_and_keeps_the_data(bool scripts)
     {
         await using var kit = await OpenCheckpointedAsync(scripts);
         var state = (await kit.ReadStateAsync())!;
@@ -18,6 +20,13 @@ public sealed partial class InstanceWitnessTests
         (await EffectAsync(witness, kit, state.Id, keys[0], RecordSide.Dst, RedisValue.Null, "a")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
         (await EffectAsync(witness, kit, state.Id, keys[1], RecordSide.Src, RedisValue.Null, "b")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
         await SeedReceiptsAsync(kit, keys);
+        var foreign = kit.LibraryPrefix + "not-in-the-move";
+        foreach (var key in keys.Append(foreign))
+        {
+            await kit.RawSrc.StringSetAsync(Records(kit, RecordSide.Src, key).Effect.Fence, "fence", TimeSpan.FromHours(1));
+            await kit.RawDst.StringSetAsync(Records(kit, RecordSide.Dst, key).Effect.Fence, "fence", TimeSpan.FromHours(1));
+        }
+
         var src = witness.Keys(kit.Group, keys[0], RecordSide.Src).Checkpoints;
         var dst = witness.Keys(kit.Group, keys[0], RecordSide.Dst).Checkpoints;
         (await kit.RawSrc.KeyExistsAsync([src.Tokens, src.PeerWitnesses])).Should().Be(2, "the entry wrote a checkpoint");
@@ -30,11 +39,13 @@ public sealed partial class InstanceWitnessTests
             (await kit.RawDst.KeyExistsAsync(EvidenceKeys(kit, RecordSide.Dst, key))).Should().Be(0);
         }
 
-        (await kit.RawSrc.KeyExistsAsync([src.Tokens, src.PeerWitnesses])).Should().Be(0);
-        (await kit.RawDst.KeyExistsAsync([dst.Tokens, dst.PeerWitnesses])).Should().Be(0);
+        (await kit.RawSrc.KeyExistsAsync([src.Tokens, src.PeerWitnesses, src.Retired])).Should().Be(0);
+        (await kit.RawDst.KeyExistsAsync([dst.Tokens, dst.PeerWitnesses, dst.Retired])).Should().Be(0);
 
         (await kit.RawDst.StringGetAsync(keys[0])).Should().Be((RedisValue)"a");
         (await kit.RawSrc.StringGetAsync(keys[1])).Should().Be((RedisValue)"b");
+        (await kit.RawSrc.KeyExistsAsync(Records(kit, RecordSide.Src, foreign).Effect.Fence)).Should().BeTrue("a key the move never witnessed keeps its fence");
+        (await kit.RawDst.KeyExistsAsync(Records(kit, RecordSide.Dst, foreign).Effect.Fence)).Should().BeTrue("a key the move never witnessed keeps its fence");
     }
 
     [Theory]
@@ -170,6 +181,62 @@ public sealed partial class InstanceWitnessTests
         }
     }
 
+    // Without scripts the injected failure already stops the settle pass, so only the scripts path reaches the cut between the two retires.
+    [Fact]
+    public async Task A_completion_cut_between_the_retires_of_a_source_effect_resumes_without_settling_again()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "source-cut";
+        var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
+        (await EffectAsync(witness, kit, state.Id, logical, RecordSide.Src, RedisValue.Null, "value")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
+        var failure = new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "the destination stopped answering");
+        var stopped = WithDatabases(kit, kit.RawSrc, FailRetire(kit.RawDst, failure));
+
+        (await stopped.CompleteAsync(kit.Group, state.Id, () => true, Ct)).Should().BeFalse();
+        (await kit.RawSrc.KeyExistsAsync(Records(kit, RecordSide.Src, logical).Effect.Tokens)).Should().BeFalse("the source retire ran before the cut");
+        (await kit.RawDst.KeyExistsAsync(Records(kit, RecordSide.Dst, logical).PeerWitnesses)).Should().BeTrue("the destination still holds its witness of the source token");
+
+        (await witness.CompleteAsync(kit.Group, state.Id, () => true, Ct)).Should().BeTrue();
+        (await kit.RawSrc.KeyExistsAsync(EvidenceKeys(kit, RecordSide.Src, logical))).Should().Be(0);
+        (await kit.RawDst.KeyExistsAsync(EvidenceKeys(kit, RecordSide.Dst, logical))).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_completion_cut_after_the_source_retire_resumes_on_the_settle_record_the_source_alone_holds(bool scripts)
+    {
+        await using var kit = await OpenAsync(scripts);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "source-record";
+        var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
+        (await EffectAsync(witness, kit, state.Id, logical, RecordSide.Src, RedisValue.Null, "value")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
+        var tokens = Records(kit, RecordSide.Src, logical).Effect.Tokens;
+        var stopped = false;
+
+        // The lease is lost once the source retire lands, then the destination loses its settle record.
+        (await witness.CompleteAsync(kit.Group, state.Id, StopAfterSourceRetire, Ct)).Should().BeFalse();
+        stopped.Should().BeTrue();
+        (await kit.RawDst.HashDeleteAsync(kit.DstRecord, SettledField)).Should().BeTrue();
+        (await kit.RawSrc.HashGetAsync(kit.SrcRecord, SettledField)).Should().Be((RedisValue)state.Id);
+
+        (await witness.CompleteAsync(kit.Group, state.Id, () => true, Ct)).Should().BeTrue();
+        (await kit.RawSrc.KeyExistsAsync(EvidenceKeys(kit, RecordSide.Src, logical))).Should().Be(0);
+        (await kit.RawDst.KeyExistsAsync(EvidenceKeys(kit, RecordSide.Dst, logical))).Should().Be(0);
+
+        bool StopAfterSourceRetire()
+        {
+            if (stopped || kit.RawSrc.KeyExists(tokens))
+            {
+                return true;
+            }
+
+            stopped = true;
+            return false;
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -243,7 +310,11 @@ public sealed partial class InstanceWitnessTests
     {
         var names = kit.Placement.Names(side);
         var records = Records(kit, side, logical);
-        return [records.Effect.Tokens, records.PeerWitnesses, names.WitnessKeyReceipt(logical, peer: false), names.WitnessKeyReceipt(logical, peer: true), names.WitnessIndex(kit.Group, 0)];
+        return
+        [
+            records.Effect.Tokens, records.PeerWitnesses, names.WitnessKeyReceipt(logical, peer: false), names.WitnessKeyReceipt(logical, peer: true),
+            names.WitnessIndex(kit.Group, 0), records.Effect.Fence,
+        ];
     }
 
     private static async Task SeedReceiptsAsync(TwoServerKit kit, string[] keys)

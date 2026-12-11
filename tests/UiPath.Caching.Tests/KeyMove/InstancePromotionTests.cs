@@ -62,6 +62,24 @@ public sealed partial class InstancePromotionTests(TwoServerFixture fixture)
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_fence_of_a_promotion_that_found_no_source_goes_with_the_completion(bool scripts)
+    {
+        await using var kit = await OpenAsync(scripts);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "absent-fenced";
+        var witness = Witness(kit);
+        var fence = Records(kit, RecordSide.Dst, logical).Effect.Fence;
+        (await witness.PromoteAsync(kit.Group, logical, state, Options(kit), Ct)).Should().Be(InstancePromotionOutcome.SourceAbsent);
+        (await kit.RawDst.KeyExistsAsync(fence)).Should().BeTrue("the capture took the fence before it found no source");
+
+        (await witness.CompleteAsync(kit.Group, state.Id, () => true, Ct)).Should().BeTrue();
+
+        (await kit.RawDst.KeyExistsAsync(fence)).Should().BeFalse();
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]
     [InlineData(true, true)]

@@ -118,12 +118,12 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         await SourceDrainedAsync(fleet);
     }
 
-    // From a two-copy stage the way back ends with the reverse exit, and the destination sweep after Off clears its pending field.
+    // From a two-copy stage the way back ends with the reverse exit, the destination sweep after Off clears its pending field, and a new move starts.
     [Theory]
     [InlineData(KeyMoveStates.Preparing)]
     [InlineData(KeyMoveStates.Copying)]
     [InlineData(KeyMoveStates.Copied)]
-    public async Task A_lowered_flag_takes_the_move_back_toward_the_source_and_the_app_keeps_its_values(string from)
+    public async Task A_lowered_flag_takes_the_move_back_toward_the_source_and_the_app_keeps_its_values_until_a_new_move_starts(string from)
     {
         await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
         var history = new InstanceMoveHistory();
@@ -154,6 +154,13 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         await SweptAsync(fleet);
 
         await load.StageAsync("back at " + KeyMoveStates.Off);
+        (await fleet.MoveRecordsAsync()).Should().BeEmpty("the sweep retires the move's records before it clears the pending field");
+
+        // The destination is empty again, so a new move starts.
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        await fleet.AdvanceAsync(KeyMoveStates.Preparing);
+        await load.StageAsync("started again at " + KeyMoveStates.Preparing);
         history.Violations.Should().BeEmpty();
     }
 

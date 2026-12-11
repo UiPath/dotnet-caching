@@ -4,11 +4,12 @@ namespace UiPath.Caching.KeyMove;
 
 /// <summary>
 /// The final-stage delete of an instance move: the mover's passes sweep L on the source, and a drained sweep stores <c>lswept</c> on the destination,
-/// only after every effect on either instance, the sweep's deletes included, is witnessed on the other and none is rolled. There is no override.
+/// only after every effect on either instance, the sweep's deletes included, is witnessed on the other, none is rolled, and the move's records are
+/// retired on both. There is no override.
 /// </summary>
 /// <remarks>
-/// A later rollback of the source shows as rolled, because the destination holds the witness of every delete. A destination failover that loses
-/// <c>lswept</c> reopens the sweep state: the mover sweeps again, finds nothing, and the sweeper stores it again. The host runs one step at a time.
+/// A destination failover that loses <c>lswept</c> reopens the sweep state: the mover sweeps again, witnesses and retires whatever it deletes, and
+/// the sweeper stores it again. The host runs one step at a time.
 /// </remarks>
 internal sealed class InstanceSweeper(
     string group,
@@ -63,9 +64,9 @@ internal sealed class InstanceSweeper(
             return InstanceMoverStep.Waiting(StaleWait);
         }
 
-        // The leader's witness pass: each side's tokens are written into the other's witness set, a roll refuses, and the pass ends only with every
-        // token witnessed and on the generations it began with. A destination that lost the witness of a delete is witnessed again here.
-        if (!await witness.SettleAsync(group, state.Id, store.HoldsLease, cancellationToken).ConfigureAwait(false))
+        // The leader's witness pass: each side's tokens are written into the other's witness set, a roll refuses, and only then are the evidence,
+        // fences and checkpoints retired, all on the generations the pass began with. A destination that lost the witness of a delete is witnessed again here.
+        if (!await witness.CompleteAsync(group, state.Id, store.HoldsLease, cancellationToken).ConfigureAwait(false))
         {
             store.Report?.Invoke(UnverifiedAlert, group);
             return InstanceMoverStep.Waiting(UnverifiedWait);

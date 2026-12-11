@@ -40,7 +40,7 @@ public sealed partial class InstanceExitPublicationTests
         var (off, lease) = await OffAfterReverseExitAsync(kit);
         var purges = 0;
 
-        var cleared = await kit.Sequence.SweepDestinationAsync(kit.Group, off.Id, _ => Purge(ref purges), lease.Fence, Ct);
+        var cleared = await kit.Sequence.SweepDestinationAsync(kit.Group, off.Id, _ => Purge(ref purges), lease.Fence, lease.HoldsLease!, Ct);
 
         cleared.Should().BeTrue();
         purges.Should().Be(1);
@@ -53,11 +53,11 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var (off, lease) = await OffAfterReverseExitAsync(kit);
 
-        var first = await kit.Sequence.SweepDestinationAsync(kit.Group, off.Id, _ => FailOver(kit), lease.Fence, Ct);
+        var first = await kit.Sequence.SweepDestinationAsync(kit.Group, off.Id, _ => FailOver(kit), lease.Fence, lease.HoldsLease!, Ct);
 
         first.Should().BeFalse();
         (await kit.ReadStateAsync())!.Field(StateFields.DestinationSweepPending).Should().Be(off.Id);
-        (await kit.Sequence.SweepDestinationAsync(kit.Group, off.Id, _ => Task.CompletedTask, lease.Fence, Ct)).Should().BeTrue();
+        (await kit.Sequence.SweepDestinationAsync(kit.Group, off.Id, _ => Task.CompletedTask, lease.Fence, lease.HoldsLease!, Ct)).Should().BeTrue();
         (await kit.ReadStateAsync())!.Field(StateFields.DestinationSweepPending).Should().BeEmpty();
     }
 
@@ -69,12 +69,33 @@ public sealed partial class InstanceExitPublicationTests
         var purges = 0;
         kit.Generations.Unknown(RecordSide.Dst, true);
 
-        var cleared = await kit.Sequence.SweepDestinationAsync(kit.Group, off.Id, _ => Purge(ref purges), lease.Fence, Ct);
+        var cleared = await kit.Sequence.SweepDestinationAsync(kit.Group, off.Id, _ => Purge(ref purges), lease.Fence, lease.HoldsLease!, Ct);
 
         cleared.Should().BeFalse();
         purges.Should().Be(0);
         kit.Generations.Unknown(RecordSide.Dst, false);
         (await kit.ReadStateAsync())!.Field(StateFields.DestinationSweepPending).Should().Be(off.Id);
+    }
+
+    [Fact]
+    public async Task A_sweep_that_lost_the_lease_retires_no_record_and_keeps_the_field()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (off, lease) = await OffAfterReverseExitAsync(kit);
+        var purges = 0;
+        var logical = kit.LibraryPrefix + "fenced";
+        var fence = Records(kit, RecordSide.Dst, logical).Effect.Fence;
+        await kit.RawDst.StringSetAsync(fence, "fence", TimeSpan.FromHours(1));
+        await kit.RawDst.SetAddAsync(kit.Placement.Names(RecordSide.Dst).WitnessIndex(kit.Group, 0), logical);
+
+        var cleared = await kit.Sequence.SweepDestinationAsync(kit.Group, off.Id, _ => Purge(ref purges), lease.Fence, () => false, Ct);
+
+        cleared.Should().BeFalse();
+        (await kit.RawDst.KeyExistsAsync(fence)).Should().BeTrue("no record is retired without the lease");
+        (await kit.ReadStateAsync())!.Field(StateFields.DestinationSweepPending).Should().Be(off.Id);
+        (await kit.Sequence.SweepDestinationAsync(kit.Group, off.Id, _ => Purge(ref purges), lease.Fence, lease.HoldsLease!, Ct)).Should().BeTrue();
+        purges.Should().Be(2);
+        (await kit.RawDst.KeyExistsAsync(fence)).Should().BeFalse();
     }
 
     [Theory]
@@ -86,7 +107,7 @@ public sealed partial class InstanceExitPublicationTests
         var (off, lease) = await OffAfterReverseExitAsync(kit);
         var fence = staleLease ? lease.Fence! with { Token = "stale" } : lease.Fence;
 
-        var cleared = await kit.Sequence.SweepDestinationAsync(kit.Group, staleLease ? off.Id : "other", _ => Task.CompletedTask, fence, Ct);
+        var cleared = await kit.Sequence.SweepDestinationAsync(kit.Group, staleLease ? off.Id : "other", _ => Task.CompletedTask, fence, lease.HoldsLease!, Ct);
 
         cleared.Should().BeFalse();
         (await kit.ReadStateAsync())!.Field(StateFields.DestinationSweepPending).Should().Be(off.Id);
