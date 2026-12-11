@@ -2,10 +2,7 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
-/// <summary>
-/// What an instance move group gives a cache: its adopted state, and the witness, writer and breaker that run its reads and writes.
-/// The producer must give the witness and the writer a multiplexer each per instance, so the effects and their replica WAIT never queue the reads of the cache; the client refuses a runtime where they share one.
-/// </summary>
+/// <summary>What an instance move group gives a cache: its adopted state, and the witness, writer and breaker, each with its own multiplexer per instance so a replica WAIT never queues a read.</summary>
 internal interface IInstanceMoveRuntime
 {
     InstanceWitness Witness { get; }
@@ -23,10 +20,7 @@ internal interface IInstanceMoveRuntime
     /// <summary>True while the node has not read the group's state, so a read may catch up once.</summary>
     bool Unanswered(string group);
 
-    /// <summary>
-    /// The adopted state with a unit counted in the epoch gate, which the caller disposes when its operation ends; null when no state is known or the node has no identity.
-    /// The unit is counted before the state is read, so a move that starts afterwards waits for the operation. <see cref="InstanceAdmission.Enter"/> does it.
-    /// </summary>
+    /// <summary>The adopted state with a unit counted in the epoch gate before the state is read, which the caller disposes; null when no state is known or the node has no identity.</summary>
     InstanceAdmission? Admit(string group);
 
     /// <summary>As <see cref="Admit"/> for a read, which runs under <see cref="InstanceAdmission.ReadState"/>.</summary>
