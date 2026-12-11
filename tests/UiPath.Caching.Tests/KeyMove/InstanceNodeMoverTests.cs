@@ -568,8 +568,11 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, shared), "both");
         await kit.RawDst.StringSetAsync(Data(kit, RecordSide.Dst, kit.LibraryPrefix + "c1:dst"), "destination");
 
-        var tally = await DryRun(kit, space).ScanAsync(kit.Group, Ct);
+        using var changes = new ConnectionChanges(Array.Empty<IConnectionMultiplexer>());
 
+        var tally = await DryRun(kit, space, MoverParts(kit, changes: changes).Sides).ScanAsync(kit.Group, Ct);
+
+        tally.Summary().Should().Be("movable=2,ambiguous=1");
         tally.Movable.Should().Be(2, "only the source is scanned, and a key only another group owns is that group's");
         tally.Ambiguous.Should().Be(1, "the mover fails its pass on a key shared across groups");
         tally.Bytes.Should().Be(5 + 3 + owned.Sum(key => kit.Views.SourcePrefix.Length + key.Length));
@@ -636,8 +639,11 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         await kit.RawSrc.HashSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:h"), [new HashEntry("f", "v"), new HashEntry("g", "w")]);
         await kit.RawSrc.HashSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:wide"), [new HashEntry("a", "1"), new HashEntry("b", "2"), new HashEntry("c", "3")]);
 
-        var tally = await DryRun(kit, space, maxHashFields: 2).ScanAsync(kit.Group, Ct);
+        using var changes = new ConnectionChanges(Array.Empty<IConnectionMultiplexer>());
 
+        var tally = await DryRun(kit, space, MoverParts(kit, changes: changes).Sides, maxHashFields: 2).ScanAsync(kit.Group, Ct);
+
+        tally.Summary().Should().Be("movable=1,hash=1");
         tally.Movable.Should().Be(1);
         tally.HashFields.Should().Be(2);
         tally.RefusedHashes.Should().Be(1, "the copy takes no hash over the field limit");
@@ -847,7 +853,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     private static MultiplexerTopology Topology(TwoServerKit kit, RecordSide side) =>
         new(kit.Conns.Barrier(side).Multiplexer, side == RecordSide.Src ? kit.Views.SourcePrefix : string.Empty, true, kit.SrcCapabilities.Version, 0, barrierWait: kit.Options.BarrierWait, time: kit.Time);
 
-    private static (InstanceWitness Witness, InstanceMoverSides Sides) MoverParts(TwoServerKit kit, InstanceRollWatch? watch = null, Func<RecordSide, IReadOnlyList<IServer>>? primaries = null, IDatabase? src = null)
+    private static (InstanceWitness Witness, InstanceMoverSides Sides) MoverParts(TwoServerKit kit, InstanceRollWatch? watch = null, Func<RecordSide, IReadOnlyList<IServer>>? primaries = null, IDatabase? src = null, ConnectionChanges? changes = null)
     {
         var rolls = watch ?? new InstanceRollWatch();
         var witness = new InstanceWitness(kit.Placement, side => side == RecordSide.Src ? kit.SrcCapabilities.MoveScriptsOn(src ?? kit.RawSrc, "src") : kit.DstCapabilities.MoveScriptsOn(kit.RawDst, "dst"), kit.Generations, kit.Time, rolls.Report);
@@ -860,7 +866,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
                 return Task.FromResult(primaries?.Invoke(side) ?? [mux.GetServer(mux.GetEndPoints()[0])]);
             },
             kit.Generations,
-            kit.Views.Changes,
+            changes ?? kit.Views.Changes,
             rolls);
         return (witness, sides);
     }
