@@ -20,7 +20,7 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
     private readonly TimeProvider _clock;
     private readonly Func<TimeSpan> _settleWithin;
     private readonly InstanceMoveSteps _steps;
-    private readonly InstanceRefusedReads _refused = new();
+    private readonly InstanceRefusedReads _refused;
 
     /// <param name="holdAdmission">Takes over the unit of an operation whose outcome is unknown, for the window its command can still land in; without it the client releases the unit when the window ends.</param>
     internal InstanceMoveClient(
@@ -32,6 +32,7 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
         _standardKey = standardKey;
         _codec = codec;
         _runtime = runtime;
+        _refused = new(runtime.CommitCheck(group));
         _clock = clock;
         _settleWithin = settleWithin;
         _steps = new(group, standardKey, runtime, clock, settleWithin, holdAdmission);
@@ -57,7 +58,8 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
             while (true)
             {
                 RedisValue? bytes = null;
-                var behind = _refused.Holds(_runtime.State(_group));
+                var view = _runtime.State(_group);
+                var behind = _refused.Holds(view);
                 if (!behind)
                 {
                     using var admission = _runtime.AdmitRead(_group);
@@ -67,9 +69,10 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
                     }
                     else
                     {
-                        var failures = FailuresFor(admission.State);
-                        bytes = await ReadBytesAsync(logical, admission.State, failures, cancellationToken).ConfigureAwait(false);
-                        behind = NoteRefused(admission.State, failures);
+                        var state = _refused.ReadUnder(view, admission.State);
+                        var failures = FailuresFor(state);
+                        bytes = await ReadBytesAsync(logical, state, failures, cancellationToken).ConfigureAwait(false);
+                        behind = NoteRefused(state, failures);
                     }
                 }
 
@@ -84,7 +87,7 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
                 }
 
                 caughtUp = true;
-                await _runtime.CatchUpAsync(_group, cancellationToken).ConfigureAwait(false);
+                await _refused.CatchUpAsync(_runtime, _group, logical, cancellationToken).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
@@ -157,7 +160,7 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
             return false;
         }
 
-        _refused.Refused(state);
+        _refused.Refused(state, _runtime.State(_group));
         return true;
     }
 

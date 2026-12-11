@@ -410,6 +410,8 @@ public sealed class InstanceMoveClearTests : RouterTestBase
 
         public bool Unanswered(string group) => inner.Unanswered(group);
 
+        public InstanceCommitCheck CommitCheck(string group) => inner.CommitCheck(group);
+
         public bool ControlsAgree(string group, string id) => inner.ControlsAgree(group, id);
 
         public KeyMoveData DataOf(RecordSide side) => inner.DataOf(side);

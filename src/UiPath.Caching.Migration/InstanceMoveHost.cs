@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Hosting;
 using StackExchange.Redis;
 using UiPath.Caching.Broadcast;
@@ -19,9 +20,12 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
     private readonly IReadOnlyDictionary<string, InstanceTransport> _transports;
     private readonly InstanceKeyScan _scan;
     private readonly Owned _owned;
+    private readonly TimeProvider _time;
+    private readonly ConcurrentDictionary<string, InstanceCommitCheck> _commits = new(StringComparer.Ordinal);
 
-    private InstanceMoveHost(InstanceHostOptions options, KeyMoveNode node, MovePlacement placement, Parts parts, Connections effects, IReadOnlyDictionary<string, InstanceTransport> transports, Owned owned)
+    private InstanceMoveHost(InstanceHostOptions options, KeyMoveNode node, MovePlacement placement, Parts parts, Connections effects, IReadOnlyDictionary<string, InstanceTransport> transports, Owned owned, TimeProvider time)
     {
+        _time = time;
         Options = options;
         _node = node;
         _transports = transports;
@@ -117,7 +121,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
                     ? GatesOf(options, gates, node.Setup.KeySpace, (views.SourcePrefix, views.DestinationPrefix), (srcSide, dstSide), probed, ct => CapabilitySnapshot.ReadAsync(generations, ProbeAsync, ct))
                     : null,
             });
-            return new InstanceMoveHost(options, node, placement, parts, effects, transports, owned);
+            return new InstanceMoveHost(options, node, placement, parts, effects, transports, owned, time);
         }
         catch
         {
@@ -139,6 +143,8 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
     public InstanceAdmission? Admit(string group) => InstanceAdmission.Enter(_node.Gate, State, group);
 
     public InstanceAdmission? AdmitRead(string group) => InstanceAdmission.Enter(_node.Gate, ReadState, group);
+
+    public InstanceCommitCheck CommitCheck(string group) => _commits.GetOrAdd(group, name => new InstanceCommitCheck(_time, () => _node.Monitor.StateReads(name)));
 
     // A gate behind the adopted state needs no read, as the ack tick would move it there; a state read younger than the poll of a refused write's wait is reused.
     public async Task CatchUpAsync(string group, CancellationToken cancellationToken)

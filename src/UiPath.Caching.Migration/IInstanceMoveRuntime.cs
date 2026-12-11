@@ -32,6 +32,9 @@ internal interface IInstanceMoveRuntime
     /// <summary>As <see cref="Admit"/> for a read, which runs under <see cref="InstanceAdmission.ReadState"/>.</summary>
     InstanceAdmission? AdmitRead(string group);
 
+    /// <summary>The check, shared by the group's reads on this node, of whether the control records took the identity of the node's pending state.</summary>
+    InstanceCommitCheck CommitCheck(string group);
+
     /// <summary>Moves the gate to the identity the node acts under and, when it already showed it, reads the group's state first; for a read that found the node behind the move.</summary>
     Task CatchUpAsync(string group, CancellationToken cancellationToken);
 

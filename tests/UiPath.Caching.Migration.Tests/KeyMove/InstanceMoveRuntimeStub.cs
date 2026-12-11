@@ -9,6 +9,8 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
 {
     private static readonly SideCapabilities Offline = new([], ScanMode.PerShard, false, [], []);
 
+    private InstanceCommitCheck? _commits;
+
     public EpochGate Gate { get; } = new();
 
     public StateRecord? Current { get; set; }
@@ -31,6 +33,14 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
 
     public int CatchUps { get; private set; }
 
+    // The node's state reads: a catch-up reads the state, and a test may count a poll.
+    public long StateReads { get; set; }
+
+    public TimeProvider Time { get; init; } = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+
+    // A state the node moves to between a read's view of the state and its admission.
+    public Action? Admitting { get; set; }
+
     // What the node's state read finds when a read catches up, such as a state a transition wrote meanwhile.
     public Func<Task>? CatchingUp { get; set; }
 
@@ -46,7 +56,7 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
         var witness = new InstanceWitness(null!, _ => new MoveScripts(reads, true, null), null!, time);
         var placement = new MovePlacement(MoveViews.Create(effects, effects, string.Empty), "app", "lib:", Offline, Offline, dstCluster: false);
         var writer = new InstanceWriter(new InstanceWitness(placement, _ => new MoveScripts(effects, true, null), null!, time), breaker, TimeSpan.FromHours(1));
-        return new InstanceMoveRuntimeStub { Witness = witness, Writer = writer, Breaker = breaker };
+        return new InstanceMoveRuntimeStub { Witness = witness, Writer = writer, Breaker = breaker, Time = time };
     }
 
     // A stub whose data is a placeholder that no command reaches.
@@ -64,6 +74,8 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
 
     public bool Unanswered(string group) => NoAnswer;
 
+    public InstanceCommitCheck CommitCheck(string group) => _commits ??= new InstanceCommitCheck(Time, () => StateReads);
+
     public InstanceAdmission? Admit(string group)
     {
         if (SwitchesGate && Current is { } current)
@@ -77,6 +89,7 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
     // A read is admitted under the durable state a pending one leaves, which the gate shows, as the ack tick switches it to the identity the node acts under.
     public InstanceAdmission? AdmitRead(string group)
     {
+        Admitting?.Invoke();
         if (SwitchesGate && InstanceAdmission.ReadState(Current) is { } acting)
         {
             Gate.Switch(group, acting.Ep, acting.Id);
@@ -88,6 +101,7 @@ internal sealed class InstanceMoveRuntimeStub : IInstanceMoveRuntime
     public async Task CatchUpAsync(string group, CancellationToken cancellationToken)
     {
         CatchUps++;
+        StateReads++;
         if (CatchingUp is { } catchingUp)
         {
             await catchingUp();
