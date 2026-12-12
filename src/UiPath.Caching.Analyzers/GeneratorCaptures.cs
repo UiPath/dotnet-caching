@@ -51,10 +51,10 @@ internal static class GeneratorCaptures
     // Keeps the candidates `body` really uses, then follows the local functions declared outside `scope` that it calls.
     private static void Collect(SemanticModel model, IOperation body, SyntaxNode scope, IEnumerable<ISymbol> candidates, HashSet<ISymbol> found, HashSet<ISymbol> visited)
     {
-        var uses = Uses(body);
+        var (symbols, usesThis, localFunctions) = Uses(body);
         // A query's range variable reaches the operations as the parameter of a lambda the compiler makes, so it counts as data flow says.
-        found.UnionWith(candidates.Where(symbol => !DeclaredWithin(symbol, scope) && (IsThis(symbol) ? uses.This : symbol is IRangeVariableSymbol || uses.Symbols.Contains(symbol))));
-        foreach (var function in uses.LocalFunctions)
+        found.UnionWith(candidates.Where(symbol => !DeclaredWithin(symbol, scope) && (IsThis(symbol) ? usesThis : symbol is IRangeVariableSymbol || symbols.Contains(symbol))));
+        foreach (var function in localFunctions)
         {
             if (function.IsStatic
                 || DeclaredWithin(function, scope)

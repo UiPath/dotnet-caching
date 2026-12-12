@@ -3,6 +3,7 @@ using System.Reflection;
 namespace UiPath.Caching.Migration.Tests.Support;
 
 // Forwards every call of an interface to a target, unless the interceptor answers it first.
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1852", Justification = "DispatchProxy.Create rejects a sealed proxy type.")]
 internal class InterceptingProxy : DispatchProxy
 {
     public static readonly object Proceed = new();
