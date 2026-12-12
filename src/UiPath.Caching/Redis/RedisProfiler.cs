@@ -269,17 +269,8 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to process redis profiled commands in {SessionId}")]
     private partial void LogFailedToProcessProfiledCommands(Exception ex, string? sessionId);
 
-    private sealed record RedisProfileEntry
+    private sealed record RedisProfileEntry(ProfilingSession Session, long Created)
     {
-        public RedisProfileEntry(ProfilingSession session, long created)
-        {
-            Session = session;
-            Created = created;
-        }
-        public ProfilingSession Session { get; }
-
-        public long Created { get; }
-
         public int Count { get; set; }
     }
 }
