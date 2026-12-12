@@ -12,6 +12,32 @@ internal static class PlannerKit
 
     public static readonly PrimaryMemory UnlimitedPrimary = new(new DnsEndPoint("primary", 6379), 10_000, 0);
 
+    extension(StateRecord state)
+    {
+        public StateRecord Approved(string kind, string confirm = "ok")
+        {
+            var approval = new Approval(kind, state.Identity, string.Empty, "op", confirm);
+            return state.With((StateFields.ApprovalPrefix + kind, approval.Encode()));
+        }
+
+        public StateRecord ApprovedDiscard(SetResidue residue)
+        {
+            var approval = new Approval(ApprovalKinds.DrainDiscard, state.Identity, residue.Digest, "op", "ok");
+            return state.With((StateFields.ApprovalPrefix + ApprovalKinds.DrainDiscard, approval.Encode()));
+        }
+
+        public StateRecord With(params (string Field, string Value)[] fields)
+        {
+            var values = new Dictionary<string, string>(state.Values ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+            foreach (var (field, value) in fields)
+            {
+                values[field] = value;
+            }
+
+            return state with { Values = values, FieldNames = [.. values.Keys] };
+        }
+    }
+
     public static StateRecord State(
         string state = "S0",
         string direction = "fwd",
@@ -29,29 +55,6 @@ internal static class PlannerKit
     {
         var values = fields.ToDictionary(f => f.Field, f => f.Value, StringComparer.Ordinal);
         return new StateRecord(state, direction, ep, "id" + ep, durable, nPop, prev, null, caches, StateRecord.HashOfCaches(caches), string.Empty, swept, claim, string.Empty, string.Empty, holdOp, holdAuto, residue, [.. values.Keys], values);
-    }
-
-    public static StateRecord Approved(this StateRecord state, string kind, string confirm = "ok")
-    {
-        var approval = new Approval(kind, state.Identity, string.Empty, "op", confirm);
-        return state.With((StateFields.ApprovalPrefix + kind, approval.Encode()));
-    }
-
-    public static StateRecord ApprovedDiscard(this StateRecord state, SetResidue residue)
-    {
-        var approval = new Approval(ApprovalKinds.DrainDiscard, state.Identity, residue.Digest, "op", "ok");
-        return state.With((StateFields.ApprovalPrefix + ApprovalKinds.DrainDiscard, approval.Encode()));
-    }
-
-    public static StateRecord With(this StateRecord state, params (string Field, string Value)[] fields)
-    {
-        var values = new Dictionary<string, string>(state.Values ?? new Dictionary<string, string>(), StringComparer.Ordinal);
-        foreach (var (field, value) in fields)
-        {
-            values[field] = value;
-        }
-
-        return state with { Values = values, FieldNames = [.. values.Keys] };
     }
 
     public static NodeAdvert Advert(string node, int? fl = 3, bool km = true, bool cutover = true, bool kmg = true, string? ca = "a", StateRecord? acks = null, string? scope = null, int? snap = 0, int? pi = 0, long? rc = null, bool byp = false, string? group = null, bool binding = true, bool floor = true, bool readers = true, bool formatSettled = true, bool instanceClaim = true)

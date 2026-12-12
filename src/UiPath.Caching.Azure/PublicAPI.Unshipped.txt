@@ -1,1 +1,4 @@
 #nullable enable
+UiPath.Caching.Config.AzureCachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!)
+UiPath.Caching.Config.AzureCachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddAzureEntraAuthentication(System.Action<UiPath.Caching.Azure.AzureEntraOptions!>? configure = null) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.AzureCachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddAzureEntraAuthentication(string! sectionName) -> UiPath.Caching.Config.ICachingBuilder!

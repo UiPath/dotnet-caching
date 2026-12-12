@@ -10,23 +10,26 @@ public static class CachingBuilderExtensions
 {
     private const string TelemetryEnabledKey = "TelemetryEnabled";
 
-    public static ICachingBuilder AddOpenTelemetry(this ICachingBuilder builder) =>
+    extension(ICachingBuilder builder)
+    {
+        public ICachingBuilder AddOpenTelemetry() =>
         builder.AddOpenTelemetry(TelemetryEnabledKey);
 
-    public static ICachingBuilder AddOpenTelemetry(this ICachingBuilder builder, string fieldName) =>
-        builder.AddOpenTelemetry(builder.Configuration.GetValue<bool?>(fieldName).GetValueOrDefault(true));
+        public ICachingBuilder AddOpenTelemetry(string fieldName) =>
+            builder.AddOpenTelemetry(builder.Configuration.GetValue<bool?>(fieldName).GetValueOrDefault(true));
 
-    public static ICachingBuilder AddOpenTelemetry(this ICachingBuilder builder, bool enabled)
-    {
-        if (builder.Enabled && enabled)
+        public ICachingBuilder AddOpenTelemetry(bool enabled)
         {
-            builder.Services.TryAddSingleton<ICachingTelemetryProvider, CachingTelemetryProvider>();
-        }
-        else
-        {
-            builder.Services.TryAddSingleton<ICachingTelemetryProvider>(NullTelemetryProvider.Instance);
-        }
+            if (builder.Enabled && enabled)
+            {
+                builder.Services.TryAddSingleton<ICachingTelemetryProvider, CachingTelemetryProvider>();
+            }
+            else
+            {
+                builder.Services.TryAddSingleton<ICachingTelemetryProvider>(NullTelemetryProvider.Instance);
+            }
 
-        return builder;
+            return builder;
+        }
     }
 }
