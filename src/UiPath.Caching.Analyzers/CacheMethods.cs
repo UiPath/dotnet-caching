@@ -25,11 +25,10 @@ internal sealed class CacheMethods
         _cancellationToken = cancellationToken;
         _task = task;
         _valueTask = valueTask;
-        _generatorMethodNames = cacheTypes
+        _generatorMethodNames = [.. cacheTypes
             .SelectMany(type => type.GetMembers().OfType<IMethodSymbol>())
             .Where(method => method.Parameters.Any(parameter => IsGenerator(parameter.Type)))
-            .Select(method => method.Name)
-            .ToImmutableHashSet();
+            .Select(method => method.Name)];
     }
 
     public static CacheMethods? Create(Compilation compilation)
@@ -56,6 +55,22 @@ internal sealed class CacheMethods
         && definition.Parameters[ordinal - 1].Type is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } state
         && definition.Parameters[ordinal].Type is INamedTypeSymbol { TypeArguments.Length: > 0 } generator
         && SymbolEqualityComparer.Default.Equals(generator.TypeArguments[0], state);
+
+    /// <summary>The classic static method behind an extension block member, and the receiver parameters it adds in front; any other method as it is.</summary>
+    public static (IMethodSymbol Method, int Offset) Implementation(IMethodSymbol method)
+    {
+        if (method.ContainingType is not { IsExtension: true })
+        {
+            return (method, 0);
+        }
+
+        var offset = method.IsStatic ? 0 : 1;
+        // Roslyn 5.0 leaves AssociatedExtensionImplementation null for a member read from metadata.
+        return (method.AssociatedExtensionImplementation ?? FindImplementation(method.OriginalDefinition)) is { } implementation ? (implementation, offset) : (method, 0);
+    }
+
+    /// <summary>Whether <paramref name="method"/> has the name of a cache member that takes a generator: a cheap filter before any symbol work.</summary>
+    public bool HasGeneratorName(IMethodSymbol method) => _generatorMethodNames.Contains(method.Name);
 
     /// <summary>Whether <paramref name="method"/> is a cache member, an extension of one, or a class member that implements one, and may take a generator.</summary>
     public bool IsCacheMethod(IMethodSymbol method)
@@ -90,6 +105,32 @@ internal sealed class CacheMethods
         var key = ((ISymbol)definition, generatorOrdinal);
         return _siblings.TryGetValue(key, out var known) ? known : _siblings.GetOrAdd(key, FindSibling(definition, generatorOrdinal));
     }
+
+    /// <summary>The implementation of an extension block member in its static class: the block's type parameters, then the member's, and the receiver first unless the member is static.</summary>
+    internal static IMethodSymbol? FindImplementation(IMethodSymbol member)
+    {
+        var block = member.ContainingType;
+        var offset = member.IsStatic ? 0 : 1;
+        return block.ContainingType?.GetMembers(member.Name).OfType<IMethodSymbol>().FirstOrDefault(candidate =>
+            candidate.IsStatic
+            && candidate.IsExtensionMethod == (offset == 1)
+            && candidate.TypeParameters.Length == block.TypeParameters.Length + member.TypeParameters.Length
+            && candidate.Parameters.Length == member.Parameters.Length + offset
+            && (offset == 0 || (block.ExtensionParameter is { } receiver && SameType(receiver.Type, candidate.Parameters[0].Type, block)))
+            && member.Parameters.All(parameter => parameter.RefKind == candidate.Parameters[parameter.Ordinal + offset].RefKind && SameType(parameter.Type, candidate.Parameters[parameter.Ordinal + offset].Type, block)));
+    }
+
+    private static bool SameType(ITypeSymbol type, ITypeSymbol other, INamedTypeSymbol block) => (type, other) switch
+    {
+        (ITypeParameterSymbol parameter, ITypeParameterSymbol implementation) =>
+            implementation.TypeParameterKind == TypeParameterKind.Method
+            && implementation.Ordinal == (parameter.TypeParameterKind == TypeParameterKind.Method ? block.TypeParameters.Length + parameter.Ordinal : parameter.Ordinal),
+        (INamedTypeSymbol { IsGenericType: true } named, INamedTypeSymbol { IsGenericType: true } implementation) =>
+            SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, implementation.OriginalDefinition)
+            && named.TypeArguments.Zip(implementation.TypeArguments, (a, b) => SameType(a, b, block)).All(same => same),
+        (IArrayTypeSymbol array, IArrayTypeSymbol implementation) => array.Rank == implementation.Rank && SameType(array.ElementType, implementation.ElementType, block),
+        _ => SymbolEqualityComparer.Default.Equals(type, other),
+    };
 
     private static ImmutableArray<IParameterSymbol> OwnParameters(IMethodSymbol method) =>
         method.IsExtensionMethod ? method.Parameters.RemoveAt(0) : method.Parameters;

@@ -14,9 +14,9 @@
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
     <PackageReference Include="Microsoft.Testing.Extensions.HangDump" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.CodeFix.Testing" />
-    <!-- 4.12+ honors OverloadResolutionPriority and knows C# 13; the binding tests need both. -->
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" VersionOverride="4.14.0" />
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" VersionOverride="4.14.0" />
+    <!-- The compiler of the pinned SDK: it binds calls to the library's extension blocks as consumers on C# 14 see them. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" VersionOverride="5.12.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" VersionOverride="5.12.0" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" />
   </ItemGroup>
 

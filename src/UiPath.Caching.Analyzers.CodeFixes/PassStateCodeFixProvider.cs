@@ -15,7 +15,7 @@ public sealed class PassStateCodeFixProvider : CodeFixProvider
     private const string Title = "Pass captured values as state";
 
     /// <inheritdoc/>
-    public override ImmutableArray<string> FixableDiagnosticIds { get; } = ImmutableArray.Create(CapturingGeneratorAnalyzer.DiagnosticId);
+    public override ImmutableArray<string> FixableDiagnosticIds { get; } = [CapturingGeneratorAnalyzer.DiagnosticId];
 
     /// <inheritdoc/>
     public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
