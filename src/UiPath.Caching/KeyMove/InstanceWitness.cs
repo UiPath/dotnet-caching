@@ -54,7 +54,7 @@ internal sealed partial class InstanceWitness(
 
     /// <summary>Applies a checked string effect and proves its token on the two primaries before returning success; a retry with the same operation id resumes it.</summary>
     /// <remarks>
-    /// The writer seam of the two-copy states. A forward writer built on it must keep the writer rule that <see cref="PromoteAsync"/> relies on:
+    /// The writer seam of the two-copy states. A forward writer built on it must keep the writer rule that <see cref="PromoteAsync(string, string, StateRecord, InstancePromotionOptions, CancellationToken)"/> relies on:
     /// every write, delete and TTL refresh deletes the source copy first and ends on the destination, replacing its fence. The no-origin marker variant
     /// writes the destination first, with the marker set to that write's token in the same step, then deletes the source and clears the marker.
     /// No forward effect may end on the source.

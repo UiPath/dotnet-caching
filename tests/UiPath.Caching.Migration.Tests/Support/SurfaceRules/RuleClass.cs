@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Migration;
+namespace UiPath.Caching.Migration.Tests.Support.SurfaceRules;
 
 internal enum RuleClass
 {

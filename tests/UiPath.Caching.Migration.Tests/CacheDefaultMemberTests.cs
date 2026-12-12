@@ -1,3 +1,5 @@
+using UiPath.Caching.Migration.Tests.Support.SurfaceRules;
+
 namespace UiPath.Caching.Migration.Tests;
 
 // The sealed members of ICache<T> are what a service calls most (the span-key forms, the many-key forms); each must reach the router only through an abstract member that has a rule.

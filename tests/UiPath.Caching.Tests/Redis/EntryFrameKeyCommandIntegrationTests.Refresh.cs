@@ -1253,7 +1253,6 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
         };
     }
 
-    /// <summary>Runs <paramref name="act"/> with the server's MONITOR open and answers the commands the server ran on the key, the ones inside a script included.</summary>
 
     private async Task<RefreshCase> RefreshBeginAsync(bool scripts = false, bool awaited = true, bool tombstone = false, Func<string, string>? user = null, bool metadata = true, bool clientClock = false)
     {
@@ -1283,6 +1282,7 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
         }
     }
 
+    /// <summary>Runs <paramref name="act"/> with the server's MONITOR open and answers the commands the server ran on the key, the ones inside a script included.</summary>
     private async Task<(T Result, List<(string Source, string Command)> Server, List<(string Command, CommandFlags Flags)> Client)> RefreshObservedAsync<T>(RefreshCase c, Func<Task<T>> act)
     {
         Assert.SkipWhen(fixture.IsCluster, "MONITOR sees one node.");

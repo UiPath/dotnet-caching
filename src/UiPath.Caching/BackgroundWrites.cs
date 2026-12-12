@@ -274,7 +274,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
 
     public void Drain() => DrainAsync().GetAwaiter().GetResult();
 
-    /// <summary>Taken before an inner read whose value <see cref="Fill"/> may keep locally.</summary>
+    /// <summary>Taken before an inner read whose value <see cref="Fill{TState}(string, long, TState, Func{TState, bool})"/> may keep locally.</summary>
     public long Mark(string key) => _counting ? Volatile.Read(ref _changes[Stripe(key)]) : Untracked;
 
     /// <summary>Null, and nothing kept, when the key or one sharing its stripe changed since <paramref name="mark"/>, or a write of the key is in flight; otherwise what <paramref name="set"/> returned.</summary>

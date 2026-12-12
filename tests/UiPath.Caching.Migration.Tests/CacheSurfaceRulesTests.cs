@@ -1,3 +1,5 @@
+using UiPath.Caching.Migration.Tests.Support.SurfaceRules;
+
 namespace UiPath.Caching.Migration.Tests;
 
 // The ICache<T> surface of a routed cache: every member has one rule in the table, and the rule is what the member does on the library path, on the source path and in bypass.

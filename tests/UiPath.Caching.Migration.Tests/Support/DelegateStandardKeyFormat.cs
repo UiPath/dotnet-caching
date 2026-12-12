@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Migration.Tests;
+namespace UiPath.Caching.Migration.Tests.Support;
 
 internal sealed class DelegateStandardKeyFormat(string pattern, Func<string, string> format, Func<string, string?> parse) : IStandardKeyFormat
 {

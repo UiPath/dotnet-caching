@@ -94,7 +94,6 @@ public sealed partial class EntryFrameReadIntegrationTests(RedisContainerFixture
         return new Answer(!ran, ran ? null : value, null, ran);
     }
 
-    /// <summary>A frame whose frame expiration is <paramref name="life"/> from the reader's now, on a key whose TTL is <paramref name="keyTtl"/>, the life plus the window by default.</summary>
     private static void OnceAfterReply(Node node, Action act)
     {
         node.Redis.AfterAnchoredRead = () =>
@@ -143,6 +142,7 @@ public sealed partial class EntryFrameReadIntegrationTests(RedisContainerFixture
         }
     }
 
+    /// <summary>A frame whose frame expiration is <paramref name="life"/> from the reader's now, on a key whose TTL is <paramref name="keyTtl"/>, the life plus the window by default.</summary>
     private async Task StoreFrameAsync(Node node, RedisKey raw, string? value, TimeSpan life, TimeSpan? keyTtl = null, EntryValidators? validators = null, TimeSpan? window = null)
     {
         var inner = value is null ? [] : node.Encode(value, null);

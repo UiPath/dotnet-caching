@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Migration;
+namespace UiPath.Caching.Migration.Tests.Support.SurfaceRules;
 
 /// <summary>The one rule of every member of <see cref="ICache{T}"/> that a routed cache implements; the sealed members forward to these.</summary>
 internal static class CacheMemberRules
