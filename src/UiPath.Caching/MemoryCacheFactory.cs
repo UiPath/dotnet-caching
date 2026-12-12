@@ -1,6 +1,6 @@
 namespace UiPath.Caching;
 
-public sealed class MemoryCacheFactory(TimeProvider clock, ILoggerFactory loggerFactory) : IMemoryCacheFactory
+public sealed class MemoryCacheFactory(TimeProvider clock, ILoggerFactory loggerFactory) : IMemoryCacheFactory, IExtendsInPlace
 {
     // MemoryCache reads an ISystemClock; adapting the one TimeProvider keeps it judging deadlines by the same "now".
     private readonly ISystemClock _systemClock = new SystemClockAdapter(clock);

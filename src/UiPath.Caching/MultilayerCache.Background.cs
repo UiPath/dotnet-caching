@@ -17,14 +17,14 @@ internal sealed partial class MultilayerCache : IAsyncDisposable
             return SetNotedInBackground(options, value, policy, ticket, entry);
         }
 
-        return _background.Run(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Policy: policy, Entry: entry), static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.DisconnectedLifetime(s.Policy), s.Entry, s.Policy), static (s, token) =>
-            s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.WriteDetachedAsync(s.Options, s.Value, s.Policy, token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry), static s => s.Cache.Layered<T>().PublishSetAsync(s.Options), token));
+        return _background.Run(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Policy: policy, Entry: entry, Commit: NewCommit()), static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.DisconnectedLifetime(s.Policy), s.Entry, s.Policy, commit: s.Commit), static (s, token) =>
+            s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.WriteDetachedAsync(s.Options, s.Value, s.Policy, token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry, s.Commit), static s => s.Cache.Layered<T>().PublishSetAsync(s.Options), token));
     }
 
     // Its own state, which carries the ticket, so a write with no ticket keeps the state it had.
     private bool? SetNotedInBackground<T>(CacheEntryOptions options, T? value, CachePolicy policy, WriteReplay.Ticket ticket, ICacheEntry<T?> entry) =>
-        _background.Run(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Policy: policy, Entry: entry, Ticket: ticket), static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.DisconnectedLifetime(s.Policy), s.Entry, s.Policy), static (s, token) =>
-            s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.WriteNotedDetachedAsync(s.Options, s.Value, s.Policy, s.Ticket, token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry), static s => s.Cache.Layered<T>().PublishSetAsync(s.Options), token));
+        _background.Run(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Policy: policy, Entry: entry, Ticket: ticket, Commit: NewCommit()), static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.DisconnectedLifetime(s.Policy), s.Entry, s.Policy, commit: s.Commit), static (s, token) =>
+            s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.WriteNotedDetachedAsync(s.Options, s.Value, s.Policy, s.Ticket, token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry, s.Commit), static s => s.Cache.Layered<T>().PublishSetAsync(s.Options), token));
 
     /// <summary>False when the reserved place went back: the caller writes in the foreground.</summary>
     private bool FillInBackground<T>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry, long fill)
@@ -38,9 +38,9 @@ internal sealed partial class MultilayerCache : IAsyncDisposable
 
         var queued = _background.RunWithoutEvent(
             name,
-            (Cache: this, Options: options, Value: value, Policy: policy, Entry: entry, Fill: fill),
-            static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.DisconnectedLifetime(s.Policy), s.Entry, s.Policy),
-            static (s, token) => s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.FillDetachedAsync(s.Options, s.Value, s.Policy, s.Entry, s.Fill, token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry), publish: null, token),
+            (Cache: this, Options: options, Value: value, Policy: policy, Entry: entry, Fill: fill, Commit: NewCommit()),
+            static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.DisconnectedLifetime(s.Policy), s.Entry, s.Policy, commit: s.Commit),
+            static (s, token) => s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.FillDetachedAsync(s.Options, s.Value, s.Policy, s.Entry, s.Fill, token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry, s.Commit), publish: null, token),
             static s => s.Cache.EndFill(s.Options.CacheKey.Name, s.Fill)) is not null;
         if (!queued && watched)
         {
@@ -92,10 +92,13 @@ internal sealed partial class MultilayerCache : IAsyncDisposable
         return written;
     }
 
-    private void PromoteDetached<T>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry)
+    private void PromoteDetached<T>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry, LocalCommit? commit)
     {
-        ApplyLocal(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Policy: policy, Entry: entry), static s =>
-            s.Cache.IsLocalEntry(s.Options.CacheKey.Name, s.Entry) && s.Cache.MemorySet(s.Options, s.Value, s.Cache.ConnectedLifetime(s.Policy), s.Entry, s.Policy));
+        ApplyLocal(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Policy: policy, Entry: entry, Commit: commit), static s =>
+            s.Cache.IsLocalEntry(s.Options.CacheKey.Name, s.Entry) && s.Cache.MemorySet(s.Options, s.Value, s.Cache.ConnectedLifetime(s.Policy), s.Entry, s.Policy, commit: s.Commit));
     }
+
+    /// <summary>Where the first store of a background write leaves its memory-cache entry for the promotion; null where the promotion stores again.</summary>
+    private LocalCommit? NewCommit() => _promotesInPlace ? new LocalCommit() : null;
 
 }

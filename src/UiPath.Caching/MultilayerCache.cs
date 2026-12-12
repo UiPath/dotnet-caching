@@ -14,6 +14,9 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
 
     private readonly bool _sharedInner;
 
+    /// <summary>Whether a background write's promotion moves the deadline of the entry it stored first, rather than storing the entry again.</summary>
+    private readonly bool _promotesInPlace;
+
     private readonly bool _sharesObservedClock;
 
     private readonly InFlight<InFlightKey, object?> _generations = new();
@@ -64,6 +67,8 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
             RecordsLocalDeadline = !_innerTier.IsShared,
         };
         _sharedInner = _innerTier.IsShared;
+        // Over a tier that is not shared, a token's change rebuilds the entry with the cap its first store gave it, which a move in place would leave at the disconnected one.
+        _promotesInPlace = _sharedInner && memoryCacheFactory is IExtendsInPlace;
         StartReplay(Math.Max(0, (multiLayerCacheOptions as InMemoryRedisCacheOptions)?.DisconnectedWriteReplayLimit ?? 0));
     }
 
