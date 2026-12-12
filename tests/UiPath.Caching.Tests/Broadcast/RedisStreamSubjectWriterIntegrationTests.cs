@@ -69,7 +69,7 @@ public class RedisStreamSubjectWriterIntegrationTests(RedisContainerFixture fixt
                 await channel.Reader.ReadAsync(TestContext.Current.CancellationToken).AsTask().WaitAsync(TestContext.Current.CancellationToken);
             }
 
-            await waiter.WaitForIdleAsync();
+            await waiter.ReadAsync();
 
             (await db.StreamPendingAsync(stream, group)).PendingMessageCount.Should().Be(0, "the deleted entry is acknowledged too");
         }
@@ -277,7 +277,7 @@ public class RedisStreamSubjectWriterIntegrationTests(RedisContainerFixture fixt
 
             (await NextAsync(channel)).Id.Should().Be("theirs-new");
             (await NextAsync(channel)).Id.Should().Be("theirs-old");
-            await waiter.WaitForIdleAsync();
+            await waiter.ReadAsync();
 
             (await db.StreamPendingAsync(stream, group)).PendingMessageCount.Should().Be(0, "the own entries are acknowledged too");
             (await LastDeliveredAsync(db, stream, group)).Should().Be(last);

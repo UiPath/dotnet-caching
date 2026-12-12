@@ -2714,8 +2714,10 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
     {
         for (var i = 0; i < count; i++)
         {
-            await _clock.WhenTimerAsync(() => _clock.HasTimers);
-            _clock.Advance(_clock.NextTimerDueIn);
+            while (!_clock.TryAdvanceToNextTimer())
+            {
+                await _clock.WhenTimerAsync(() => _clock.HasTimers);
+            }
         }
     }
 
