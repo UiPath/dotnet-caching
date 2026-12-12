@@ -13,7 +13,7 @@ public class FormatMigratorTests
     private static readonly DateTimeOffset Start = new(2026, 11, 12, 0, 0, 0, TimeSpan.Zero);
 
     [ThreadStatic]
-    private static bool _inTryEnqueue;
+    private static bool InTryEnqueue;
 
     private readonly RecordingTelemetryProvider _telemetry = new();
     private readonly ManualTimeProvider _clock = new(Start);
@@ -28,18 +28,18 @@ public class FormatMigratorTests
 
         // A pool thread can be reused, so a thread id cannot tell inline from queued; a flag set only during the call can.
         bool offered;
-        _inTryEnqueue = true;
+        InTryEnqueue = true;
         try
         {
             offered = sut.TryEnqueue(Owner, "k", "Redis", 1, ranInsideTheCall, static tcs => _ =>
             {
-                tcs.SetResult(_inTryEnqueue);
+                tcs.SetResult(InTryEnqueue);
                 return ValueTask.FromResult(RewriteTally.Of(RewriteOutcome.Done));
             });
         }
         finally
         {
-            _inTryEnqueue = false;
+            InTryEnqueue = false;
         }
 
         offered.Should().BeTrue();

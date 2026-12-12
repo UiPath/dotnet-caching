@@ -13,7 +13,7 @@ internal sealed class PooledJsonWriter : IBufferWriter<byte>
     private const int KeepLimit = 64 * 1024;
 
     [ThreadStatic]
-    private static PooledJsonWriter? _cached;
+    private static PooledJsonWriter? ThreadCached;
 
     private Utf8JsonWriter? _json;
     private JsonSerializerOptions? _jsonOptions;
@@ -26,8 +26,8 @@ internal sealed class PooledJsonWriter : IBufferWriter<byte>
     /// <summary>The bytes <see cref="JsonSerializer.SerializeToUtf8Bytes{TValue}(TValue, JsonSerializerOptions?)"/> writes for <c>(object?)value</c>: the <see cref="object"/> contract, so a converter registered for <see cref="object"/> sees every value and otherwise the runtime type picks the converter.</summary>
     public static SerializedPayload Serialize<T>(T? value, JsonSerializerOptions? options, int headRoom = 0)
     {
-        var writer = _cached ?? new PooledJsonWriter();
-        _cached = null;
+        var writer = ThreadCached ?? new PooledJsonWriter();
+        ThreadCached = null;
         try
         {
             writer.Reserve(headRoom);
@@ -43,15 +43,15 @@ internal sealed class PooledJsonWriter : IBufferWriter<byte>
         }
         finally
         {
-            _cached = writer;
+            ThreadCached = writer;
         }
     }
 
     /// <summary>The bytes <paramref name="serializer"/> writes behind its format header, in the same pooled buffer type as the JSON path. <paramref name="formatIds"/> are the ids the registry validated, not the serializer's live list.</summary>
     public static SerializedPayload SerializeValue<T>(ICacheValueSerializer serializer, ReadOnlySpan<int> formatIds, T value, int headRoom = 0)
     {
-        var writer = _cached ?? new PooledJsonWriter();
-        _cached = null;
+        var writer = ThreadCached ?? new PooledJsonWriter();
+        ThreadCached = null;
         try
         {
             writer.Reserve(headRoom);
@@ -64,7 +64,7 @@ internal sealed class PooledJsonWriter : IBufferWriter<byte>
         }
         finally
         {
-            _cached = writer;
+            ThreadCached = writer;
         }
     }
 

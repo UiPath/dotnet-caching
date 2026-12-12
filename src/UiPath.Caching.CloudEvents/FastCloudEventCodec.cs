@@ -15,8 +15,8 @@ internal sealed class FastCloudEventCodec
     private const int DataSeen = 32;
     private const int AllSeen = IdSeen | TypeSeen | SourceSeen | ContentTypeSeen | SpecVersionSeen | DataSeen;
 
-    [ThreadStatic] private static ArrayBufferWriter<byte>? _buffer;
-    [ThreadStatic] private static Utf8JsonWriter? _writer;
+    [ThreadStatic] private static ArrayBufferWriter<byte>? ThreadBuffer;
+    [ThreadStatic] private static Utf8JsonWriter? ThreadWriter;
 
     private readonly Utf8TextCache<string> _types = new(static text => text);
     private readonly Utf8TextCache<Uri> _sources = new(static text => new Uri(text, UriKind.RelativeOrAbsolute));
@@ -36,12 +36,12 @@ internal sealed class FastCloudEventCodec
             return false;
         }
 
-        var buffer = _buffer ??= new ArrayBufferWriter<byte>(512);
+        var buffer = ThreadBuffer ??= new ArrayBufferWriter<byte>(512);
         buffer.ResetWrittenCount();
-        var writer = _writer;
+        var writer = ThreadWriter;
         if (writer is null)
         {
-            _writer = writer = new Utf8JsonWriter(buffer);
+            ThreadWriter = writer = new Utf8JsonWriter(buffer);
         }
         else
         {
@@ -64,8 +64,8 @@ internal sealed class FastCloudEventCodec
         {
             if (buffer.Capacity > MaxRetainedBufferBytes)
             {
-                _buffer = null;
-                _writer = null;
+                ThreadBuffer = null;
+                ThreadWriter = null;
             }
         }
     }

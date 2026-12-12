@@ -9,7 +9,7 @@ namespace UiPath.Caching.Redis;
 public abstract class RedisCacheBase : IConnectionState, IDisposable
 {
     private static readonly AsyncLocal<bool> MasterDemanded = new();
-    private static int _demands;
+    private static int Demands;
 
     private readonly IRedisConnector _redis;
     private readonly IConnectionState _connectionState;
@@ -140,7 +140,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     {
         var scope = new MasterScope();
         MasterDemanded.Value = true;
-        Interlocked.Increment(ref _demands);
+        Interlocked.Increment(ref Demands);
         return scope;
     }
 
@@ -534,7 +534,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     }
 
     // The counter keeps the AsyncLocal off the hot path while no scope is open anywhere.
-    private static bool MasterIsDemanded() => Volatile.Read(ref _demands) != 0 && MasterDemanded.Value;
+    private static bool MasterIsDemanded() => Volatile.Read(ref Demands) != 0 && MasterDemanded.Value;
 
     private async ValueTask<TResult> NoteAfterAsync<TResult>(RedisKey key, ValueTask<TResult> write)
     {
@@ -558,7 +558,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
             {
                 MasterDemanded.Value = _outer;
-                Interlocked.Decrement(ref _demands);
+                Interlocked.Decrement(ref Demands);
             }
         }
     }
