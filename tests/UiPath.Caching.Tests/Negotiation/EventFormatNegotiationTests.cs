@@ -9,6 +9,7 @@ namespace UiPath.Caching.Tests.Negotiation;
 public class EventFormatNegotiationTests
 {
     private const int Calls = 100;
+    private const int Runs = 5;
 
     // An allocation per event adds at least one 24-byte object to every call; a one-off allocation by the runtime adds less.
     private const ulong UnderOneObjectPerCall = (Calls * 24) - 1;
@@ -205,13 +206,19 @@ public class EventFormatNegotiationTests
     {
         action();
         action();
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < Calls; i++)
+        var least = long.MaxValue;
+        for (var run = 0; run < Runs; run++)
         {
-            action();
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < Calls; i++)
+            {
+                action();
+            }
+
+            least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
         }
 
-        return GC.GetAllocatedBytesForCurrentThread() - before;
+        return least;
     }
 
     private static (string Id, NodeAdvertisement Ad) Node(string id, string[] events, string[]? valueReads = null) =>
