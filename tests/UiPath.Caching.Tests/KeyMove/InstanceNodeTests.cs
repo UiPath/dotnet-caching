@@ -499,7 +499,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         {
             foreach (var side in new[] { gate.Source, gate.Destination })
             {
-                await side.Invoking(started => started.Inventory(null, new(false), Ct)).Should().ThrowAsync<InstanceEvidenceException>().WithMessage(InstanceInventoryCache.Pending);
+                await BackgroundInventory.ReadSettledAsync(() => side.Inventory(null, new(false), Ct), side.InventoryFlight!);
             }
         }
     }
@@ -723,7 +723,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
 
         async Task ScanAsync(InstanceMoveGateSide side, GateInventoryRead request)
         {
-            await side.Invoking(started => started.Inventory(null, request, Ct)).Should().ThrowAsync<InstanceEvidenceException>().WithMessage(InstanceInventoryCache.Pending);
+            await BackgroundInventory.ReadSettledAsync(() => side.Inventory(null, request, Ct), side.InventoryFlight!);
             await node.InventoryFlights(kit.Group);
         }
     }
