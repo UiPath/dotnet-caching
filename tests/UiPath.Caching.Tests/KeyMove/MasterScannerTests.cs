@@ -117,7 +117,7 @@ public class MasterScannerTests(RedisContainerFixture fixture)
         await kit.SetAsync(MoveSide.Standard, "b", "k4");
         var standard = kit.Space.PrefixOf(MoveSide.Standard);
 
-        async Task<List<string>> Collect(IAsyncEnumerable<string> keys)
+        static async Task<List<string>> Collect(IAsyncEnumerable<string> keys)
         {
             var found = new List<string>();
             await foreach (var key in keys)
@@ -143,7 +143,7 @@ public class MasterScannerTests(RedisContainerFixture fixture)
             await kit.SetAsync(MoveSide.Standard, "a", "k" + i);
         }
 
-        async Task<HashSet<string>> Collect(IAsyncEnumerable<string> keys)
+        static async Task<HashSet<string>> Collect(IAsyncEnumerable<string> keys)
         {
             var found = new HashSet<string>(StringComparer.Ordinal);
             await foreach (var key in keys)

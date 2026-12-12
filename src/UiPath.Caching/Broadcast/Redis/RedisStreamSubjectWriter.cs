@@ -8,9 +8,9 @@ namespace UiPath.Caching.Broadcast.Redis;
 internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
     where T : IEvent
 {
-    private const string EventInvalid = "Caching." + nameof(RedisStreamSubjectWriter<T>) + "." + nameof(DispatchEventsAsync) + ".InvalidEvent";
-    private const string EventUndecodable = "Caching." + nameof(RedisStreamSubjectWriter<T>) + "." + nameof(DispatchEventsAsync) + ".UndecodableEvent";
-    private const string EventReceived = "Caching." + nameof(RedisStreamSubjectWriter<T>) + "." + nameof(DispatchEventsAsync) + ".EventReceived";
+    private const string EventInvalid = "Caching." + nameof(RedisStreamSubjectWriter<>) + "." + nameof(DispatchEventsAsync) + ".InvalidEvent";
+    private const string EventUndecodable = "Caching." + nameof(RedisStreamSubjectWriter<>) + "." + nameof(DispatchEventsAsync) + ".UndecodableEvent";
+    private const string EventReceived = "Caching." + nameof(RedisStreamSubjectWriter<>) + "." + nameof(DispatchEventsAsync) + ".EventReceived";
     // The entries a group made at the head skipped, read back to see whose they were; more than this counts as a loss.
     private const int SkippedEntriesChecked = 256;
     private const string PropTopicKey = "TopicKey";

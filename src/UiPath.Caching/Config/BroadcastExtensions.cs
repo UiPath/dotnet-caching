@@ -149,7 +149,7 @@ public static class BroadcastExtensions
             if (!string.Equals(existing.TopicsSection.Path, topicsSection.Path, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
-                    $"A {nameof(PerTopicOptionsRegistry<TOptions>)} for {typeof(TOptions).Name} is already registered against section '{existing.TopicsSection.Path}'; a different section '{topicsSection.Path}' was requested. Call AddRedis* once per provider with a consistent sectionName.");
+                    $"A {nameof(PerTopicOptionsRegistry<>)} for {typeof(TOptions).Name} is already registered against section '{existing.TopicsSection.Path}'; a different section '{topicsSection.Path}' was requested. Call AddRedis* once per provider with a consistent sectionName.");
             }
             return;
         }

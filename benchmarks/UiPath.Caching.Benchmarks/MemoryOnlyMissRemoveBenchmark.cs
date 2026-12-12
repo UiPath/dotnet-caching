@@ -75,7 +75,7 @@ public class MemoryOnlyMissRemoveBenchmark
 
         foreach (var batch in _batches)
         {
-            _cache.RemoveManyAsync(batch.Select(e => e.Key).ToArray()).AsTask().GetAwaiter().GetResult();
+            _cache.RemoveManyAsync([.. batch.Select(e => e.Key)]).AsTask().GetAwaiter().GetResult();
         }
     }
 

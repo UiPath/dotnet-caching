@@ -213,7 +213,7 @@ internal sealed class MultilayerSetCache : ISetCache
     private static IEnumerable<T> Materialize<T>(IEnumerable<T> items)
     {
         ArgumentNullException.ThrowIfNull(items);
-        return items as IReadOnlyCollection<T> ?? items.ToArray();
+        return items as IReadOnlyCollection<T> ?? [.. items];
     }
 
     private static string Key(CacheKey cacheKey, CancellationToken token)

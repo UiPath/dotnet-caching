@@ -375,7 +375,7 @@ public class RedisCacheSerializerTests(ITestContextAccessor testContextAccessor)
         (await sut.GetAsync<string>(["a", "b"], policy: null, Token)).Select(v => v.Value).Should().Equal(null, null);
         (await sut.GetCacheEntryAsync<string>("k", policy: null, Token)).Found.Should().BeFalse();
         (await sut.GetCacheEntriesAsync<string>(["a", "b"], policy: null, Token)).Select(v => v.Value.Found).Should().Equal(false, false);
-        Task<string?> Generate(CancellationToken token) => Task.FromResult<string?>("fresh");
+        static Task<string?> Generate(CancellationToken token) => Task.FromResult<string?>("fresh");
         (await sut.GetOrAddAsync<string>("k", Generate, TimeSpan.FromMinutes(1), policy: null, Token)).Should().Be("fresh");
 
         AssertNothingDeleted();

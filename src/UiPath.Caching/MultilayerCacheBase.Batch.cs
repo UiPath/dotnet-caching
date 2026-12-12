@@ -93,10 +93,7 @@ public abstract partial class MultilayerCacheBase
         var known = items.TryGetNonEnumeratedCount(out var total);
         var topicWide = known && BatchTopicInvalidationThreshold is { } threshold && total > threshold;
         var composed = items as ComposedKeys<TItem>;
-        if (composed is not null)
-        {
-            composed.RestoredPerChunk = true;
-        }
+        composed?.RestoredPerChunk = true;
 
         var run = new BatchRun<TItem, TState>(state, process, !topicWide, BatchChunkSize, known ? total : 0, BatchConcurrentChunks, token) { Composed = composed };
         CacheKey? first = null;

@@ -24,7 +24,7 @@ public sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
     /// <summary>The longest a test waits for a timer, so a regression fails instead of hanging.</summary>
     private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
 
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly List<ManualTimer> _timers = [];
     private readonly Fakes.TestSignal _timerCreated = new();
     private readonly List<(int Count, TaskCompletionSource Done)> _timerWaiters = [];

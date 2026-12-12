@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.Tests.KeyMove.Harness;
 

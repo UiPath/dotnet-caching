@@ -7,7 +7,7 @@ internal sealed class RefusingTelemetryProvider(string failingEvent, bool refuse
 {
     public static readonly InvalidOperationException Failure = new("telemetry sink refused");
 
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly List<string> _events = [];
     private readonly List<Exception> _exceptions = [];
 

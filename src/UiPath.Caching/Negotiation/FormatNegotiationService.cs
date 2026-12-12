@@ -162,7 +162,7 @@ internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : 
                 : await negotiation.NodeList.BlockersAsync(streams, AgesByNode(current), cancellationToken).ConfigureAwait(false);
             var subscribers = await ReadSubscribersAsync(channels, uncountable, readers, current.Where(a => a.Advertisement.Left), cancellationToken).ConfigureAwait(false);
             negotiator.Observe(new NodeListView(readers, blockers, Complete: streams.Count > 0 || channels.Count > 0 || uncountable.Count > 0, subscribers));
-            await Prune(all.Where(a => a.Age > gone).ToList(), cancellationToken).ConfigureAwait(false);
+            await Prune([.. all.Where(a => a.Age > gone)], cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && !Stopping())
         {

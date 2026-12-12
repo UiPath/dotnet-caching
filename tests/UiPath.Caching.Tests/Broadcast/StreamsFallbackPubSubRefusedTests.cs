@@ -334,7 +334,7 @@ public sealed class StreamsFallbackPubSubRefusedTests : IDisposable
 
     private sealed class Observer : IObserver<ICacheEvent>, IMissedEventsObserver
     {
-        private readonly object _gate = new();
+        private readonly Lock _gate = new();
         private readonly List<MissedEventsReason> _missed = [];
 
         public IReadOnlyList<MissedEventsReason> Missed

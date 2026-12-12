@@ -327,7 +327,7 @@ public partial class MoveScriptsIntegrationTests
         await env.Db.StreamCreateConsumerGroupAsync(stream, "dead", "0-0");
         await env.Db.StreamReadGroupAsync(stream, "dead", "c", ">");
         var moved = (await env.Db.StreamGroupInfoAsync(stream)).Single(g => g.Name == "dead").LastDeliveredId!;
-        RedisValue[] AbandonedAt(string position) => [MoveTestEnvironment.Id, Old, "-", "-", "dead", position];
+        static RedisValue[] AbandonedAt(string position) => [MoveTestEnvironment.Id, Old, "-", "-", "dead", position];
 
         ((long)await env.Db.ScriptEvaluateAsync(MoveScripts.StreamRetireScript, [stream, env.Ctl], AbandonedAt("0-0"))).Should().Be(MoveScripts.StreamNotDrained, "the group is no longer where it was checked");
         (await env.Db.KeyExistsAsync(stream)).Should().BeTrue();

@@ -112,7 +112,7 @@ public class RedisConnectorSelectProbeTests
     private sealed class Server
     {
         private readonly IConnectionMultiplexer _multiplexer = Substitute.For<IConnectionMultiplexer>();
-        private readonly object _gate = new();
+        private readonly Lock _gate = new();
         private readonly Dictionary<int, HashSet<string>> _keys = [];
 
         public Server(int selected, bool ignoresSelect, bool cluster = false, Exception? writeFault = null, Exception? existsFault = null, Task? writeGate = null)

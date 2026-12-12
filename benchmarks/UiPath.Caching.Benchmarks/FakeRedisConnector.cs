@@ -143,8 +143,8 @@ internal sealed class FakeRedisStore : IDisposable
 #pragma warning restore CS0618
         var result = returnType.GetGenericArguments()[0];
         var source = Activator.CreateInstance(typeof(TaskCompletionSource<>).MakeGenericType(result))!;
-        source.GetType().GetMethod(nameof(TaskCompletionSource<int>.SetException), [typeof(Exception)])!.Invoke(source, [exception]);
-        return source.GetType().GetProperty(nameof(TaskCompletionSource<int>.Task))!.GetValue(source)!;
+        source.GetType().GetMethod(nameof(TaskCompletionSource<>.SetException), [typeof(Exception)])!.Invoke(source, [exception]);
+        return source.GetType().GetProperty(nameof(TaskCompletionSource<>.Task))!.GetValue(source)!;
     }
 
     public Task<RedisValue> Get(RedisKey key)

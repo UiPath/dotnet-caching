@@ -28,20 +28,20 @@ public class MessagePackEventFormatterTests
         static byte[] Body(WriteBody write) => Raw(write).ToArray();
         return new()
         {
-            { "the source", Body((ref MessagePackWriter w) => { w.WriteMapHeader(1); w.Write(2); w.Write("urn:node-a"); }), true },
-            { "after a nested value it skips", Body((ref MessagePackWriter w) => { w.WriteMapHeader(2); w.Write(99); w.WriteArrayHeader(1); w.WriteMapHeader(1); w.Write(1); w.Write("x"); w.Write(2); w.Write("urn:node-a"); }), true },
-            { "another source", Body((ref MessagePackWriter w) => { w.WriteMapHeader(1); w.Write(2); w.Write("urn:node-b"); }), false },
-            { "a prefix of the source", Body((ref MessagePackWriter w) => { w.WriteMapHeader(1); w.Write(2); w.Write("urn:node-"); }), false },
-            { "no source", Body((ref MessagePackWriter w) => { w.WriteMapHeader(1); w.Write(3); w.Write("k"); }), false },
-            { "a nil source", Body((ref MessagePackWriter w) => { w.WriteMapHeader(1); w.Write(2); w.WriteNil(); }), false },
-            { "a source that is not text", Body((ref MessagePackWriter w) => { w.WriteMapHeader(1); w.Write(2); w.Write(7); }), false },
-            { "a second source, which would win the decode", Body((ref MessagePackWriter w) => { w.WriteMapHeader(2); w.Write(2); w.Write("urn:node-a"); w.Write(2); w.Write("urn:node-b"); }), false },
-            { "a key that is not a number", Body((ref MessagePackWriter w) => { w.WriteMapHeader(1); w.Write("2"); w.Write("urn:node-a"); }), false },
-            { "a body that is not a map", Body((ref MessagePackWriter w) => w.WriteArrayHeader(0)), false },
-            { "trailing bytes", Body((ref MessagePackWriter w) => { w.WriteMapHeader(1); w.Write(2); w.Write("urn:node-a"); w.WriteNil(); }), false },
-            { "a truncated map", Body((ref MessagePackWriter w) => { w.WriteMapHeader(2); w.Write(2); w.Write("urn:node-a"); }), false },
-            { "a count beyond an int", Body((ref MessagePackWriter w) => w.WriteRaw([0xDF, 0xFF, 0xFF, 0xFF, 0xFF])), false },
-            { "a count the body cannot hold", Body((ref MessagePackWriter w) => w.WriteMapHeader(100_000_000)), false },
+            { "the source", Body((ref w) => { w.WriteMapHeader(1); w.Write(2); w.Write("urn:node-a"); }), true },
+            { "after a nested value it skips", Body((ref w) => { w.WriteMapHeader(2); w.Write(99); w.WriteArrayHeader(1); w.WriteMapHeader(1); w.Write(1); w.Write("x"); w.Write(2); w.Write("urn:node-a"); }), true },
+            { "another source", Body((ref w) => { w.WriteMapHeader(1); w.Write(2); w.Write("urn:node-b"); }), false },
+            { "a prefix of the source", Body((ref w) => { w.WriteMapHeader(1); w.Write(2); w.Write("urn:node-"); }), false },
+            { "no source", Body((ref w) => { w.WriteMapHeader(1); w.Write(3); w.Write("k"); }), false },
+            { "a nil source", Body((ref w) => { w.WriteMapHeader(1); w.Write(2); w.WriteNil(); }), false },
+            { "a source that is not text", Body((ref w) => { w.WriteMapHeader(1); w.Write(2); w.Write(7); }), false },
+            { "a second source, which would win the decode", Body((ref w) => { w.WriteMapHeader(2); w.Write(2); w.Write("urn:node-a"); w.Write(2); w.Write("urn:node-b"); }), false },
+            { "a key that is not a number", Body((ref w) => { w.WriteMapHeader(1); w.Write("2"); w.Write("urn:node-a"); }), false },
+            { "a body that is not a map", Body((ref w) => w.WriteArrayHeader(0)), false },
+            { "trailing bytes", Body((ref w) => { w.WriteMapHeader(1); w.Write(2); w.Write("urn:node-a"); w.WriteNil(); }), false },
+            { "a truncated map", Body((ref w) => { w.WriteMapHeader(2); w.Write(2); w.Write("urn:node-a"); }), false },
+            { "a count beyond an int", Body((ref w) => w.WriteRaw([0xDF, 0xFF, 0xFF, 0xFF, 0xFF])), false },
+            { "a count the body cannot hold", Body((ref w) => w.WriteMapHeader(100_000_000)), false },
         };
     }
 
@@ -272,7 +272,7 @@ public class MessagePackEventFormatterTests
     [Fact]
     public void An_event_type_this_version_does_not_know_by_number_is_refused()
     {
-        var body = Raw((ref MessagePackWriter w) =>
+        var body = Raw((ref w) =>
         {
             w.WriteMapHeader(1);
             w.Write(1);
@@ -290,7 +290,7 @@ public class MessagePackEventFormatterTests
     [InlineData(0)]
     public void A_binary_id_that_is_not_sixteen_bytes_is_refused(int length)
     {
-        var body = Raw((ref MessagePackWriter w) =>
+        var body = Raw((ref w) =>
         {
             w.WriteMapHeader(1);
             w.Write(0);
@@ -313,7 +313,7 @@ public class MessagePackEventFormatterTests
     [InlineData(0L, false)]
     public void An_expiry_outside_the_range_of_a_date_is_refused_and_the_ends_of_the_range_are_not(long ticks, bool peer)
     {
-        var body = Raw((ref MessagePackWriter w) =>
+        var body = Raw((ref w) =>
         {
             w.WriteMapHeader(1);
             w.Write(4);
@@ -338,7 +338,7 @@ public class MessagePackEventFormatterTests
     [Fact]
     public void A_null_metadata_map_reads_as_null_and_a_null_one_is_written_back_as_null()
     {
-        var body = Raw((ref MessagePackWriter w) =>
+        var body = Raw((ref w) =>
         {
             w.WriteMapHeader(1);
             w.Write(4);
@@ -616,7 +616,7 @@ public class MessagePackEventFormatterTests
     public void A_map_count_the_body_can_hold_does_not_size_the_allocation(int shape)
     {
         const int Entries = 500_000;
-        var body = Raw((ref MessagePackWriter w) =>
+        var body = Raw((ref w) =>
         {
             w.WriteMapHeader(1);
             w.Write(shape == 0 ? 5 : 4);
@@ -650,7 +650,7 @@ public class MessagePackEventFormatterTests
     [Fact]
     public void A_key_this_version_does_not_know_is_skipped()
     {
-        var body = Raw((ref MessagePackWriter w) =>
+        var body = Raw((ref w) =>
         {
             w.WriteMapHeader(3);
             w.Write(2);
@@ -672,7 +672,7 @@ public class MessagePackEventFormatterTests
     [Fact]
     public void Nesting_beyond_the_untrusted_data_limit_is_refused()
     {
-        var body = Raw((ref MessagePackWriter w) =>
+        var body = Raw((ref w) =>
         {
             w.WriteMapHeader(1);
             w.Write(99);
@@ -694,7 +694,7 @@ public class MessagePackEventFormatterTests
     [InlineData(false)]
     public void A_count_the_body_cannot_hold_is_refused_and_nothing_is_allocated_for_it(bool inProperties)
     {
-        var body = Raw((ref MessagePackWriter w) =>
+        var body = Raw((ref w) =>
         {
             w.WriteMapHeader(1);
             if (inProperties)

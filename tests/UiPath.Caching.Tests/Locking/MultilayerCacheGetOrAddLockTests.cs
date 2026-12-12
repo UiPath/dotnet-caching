@@ -9,7 +9,7 @@ public class MultilayerCacheGetOrAddLockTests(ITestContextAccessor testContextAc
 {
     private readonly ManualTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
-    private readonly object _sutLock = new();
+    private readonly Lock _sutLock = new();
 
     private ICache _innerCache = default!;
     private IChangeTokenFactory _changeTokenFactory = default!;

@@ -2166,7 +2166,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         var token = testContextAccessor.Current.CancellationToken;
         _database.StringGetAsync(_redisKey, Arg.Any<CommandFlags>()).Returns(_serializer.Serialize("cached"));
 
-        Task<string?> Generate(CancellationToken _) => throw new InvalidOperationException("the generator ran on a hit");
+        static Task<string?> Generate(CancellationToken _) => throw new InvalidOperationException("the generator ran on a hit");
 
         for (var i = 0; i < 3; i++)
         {

@@ -69,10 +69,7 @@ internal static class FakeTimeBroadcast
         var live = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void Lit() => live.TrySetResult();
         var streams = BroadcastNodeSignals.Inner(topic) as RedisStreamsTopic<ICacheEvent>;
-        if (streams is not null)
-        {
-            streams.NotifyLiveSet += Lit;
-        }
+        streams?.NotifyLiveSet += Lit;
 
         try
         {
@@ -91,10 +88,7 @@ internal static class FakeTimeBroadcast
         }
         finally
         {
-            if (streams is not null)
-            {
-                streams.NotifyLiveSet -= Lit;
-            }
+            streams?.NotifyLiveSet -= Lit;
         }
     }
 

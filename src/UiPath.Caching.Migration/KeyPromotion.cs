@@ -284,7 +284,7 @@ internal sealed class KeyPromotion<T>
         }
 
         byte[] encoded;
-        WriteLease lease = default;
+        WriteLease lease;
         try
         {
             encoded = Encode(snap, served, out lease);

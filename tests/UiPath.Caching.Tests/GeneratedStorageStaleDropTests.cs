@@ -273,7 +273,7 @@ public sealed class GeneratedStorageStaleDropTests
         node.Inner.IsConnected = false;
         var noted = new List<string>();
         node.Cache.StaleDropNoted = noted.Add;
-        CachePolicy Brief(int milliseconds) => new() { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeCooldown = TimeSpan.Zero, FailSafeMaxStaleAge = TimeSpan.FromMilliseconds(milliseconds) };
+        static CachePolicy Brief(int milliseconds) => new() { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeCooldown = TimeSpan.Zero, FailSafeMaxStaleAge = TimeSpan.FromMilliseconds(milliseconds) };
         await node.Cache.GetOrAddWithExpirationAsync<string>(new CacheKey("first"), _ => Task.FromResult(KeptInMemory()), Brief(100), Ct);
         for (var i = 0; i < Cap - 1; i++)
         {
@@ -534,7 +534,7 @@ public sealed class GeneratedStorageStaleDropTests
         var node = peers.Add("a", clock: _clock, localClock: _clock);
         node.Inner.IsConnected = false;
         var cache = node.Cache;
-        CachePolicy Brief(int seconds) => new() { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeCooldown = TimeSpan.Zero, FailSafeMaxStaleAge = TimeSpan.FromSeconds(seconds) };
+        static CachePolicy Brief(int seconds) => new() { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeCooldown = TimeSpan.Zero, FailSafeMaxStaleAge = TimeSpan.FromSeconds(seconds) };
         var start = cache.StaleDropNow();
         cache.StaleDropEarliestEnd.Should().Be(long.MaxValue, "no note is made");
 

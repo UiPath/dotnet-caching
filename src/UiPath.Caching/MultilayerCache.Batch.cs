@@ -495,10 +495,7 @@ internal sealed partial class MultilayerCache
         {
             requestStates[i] = missStates[stillMissing[i]];
             mappedKeys[i] = missOptions[stillMissing[i]].CacheKey;
-            if (missedOptions is not null)
-            {
-                missedOptions[i] = missOptions[stillMissing[i]];
-            }
+            missedOptions?[i] = missOptions[stillMissing[i]];
         }
 
         if (missedOptions is not null)

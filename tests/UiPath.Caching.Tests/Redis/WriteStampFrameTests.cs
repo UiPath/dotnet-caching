@@ -515,7 +515,7 @@ public class WriteStampFrameTests
         var off = Cache(new RedisCacheOptions { EntryMetadataEnabled = true, RemoveTombstone = TimeSpan.FromSeconds(30), ReadScriptsEnabled = false }, Capturing(sent), clock: counting);
         var on = Cache(new RedisCacheOptions { EntryMetadataEnabled = true, RemoveTombstone = TimeSpan.FromSeconds(30), WriteStamp = true, ReadScriptsEnabled = false }, Capturing(sent), clock: counting);
         var windowed = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeDistributedMaxStaleAge = TimeSpan.FromHours(1) };
-        Task<string?> Generate(CancellationToken token) => Task.FromResult<string?>("generated");
+        static Task<string?> Generate(CancellationToken token) => Task.FromResult<string?>("generated");
         _ = await off.GetOrAddAsync<string>("warm", Generate, TimeSpan.FromMinutes(1), windowed, TestContext.Current.CancellationToken);
         _ = await on.GetOrAddAsync<string>("warm", Generate, TimeSpan.FromMinutes(1), windowed, TestContext.Current.CancellationToken);
 

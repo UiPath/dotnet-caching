@@ -15,7 +15,7 @@ internal sealed class RedisInfoWatch
     private readonly TimeProvider _time;
     private readonly MemoryRules _rules = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly object _state = new();
+    private readonly Lock _state = new();
     private readonly long _origin;
     private readonly Dictionary<string, (double Cpu, long At)> _cpu = [with(StringComparer.Ordinal)];
     private InfoReading? _last;

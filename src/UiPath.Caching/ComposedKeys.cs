@@ -52,11 +52,11 @@ internal class ComposedKeys<TItem>(IEnumerable<TItem> source, Func<TItem, CacheK
 
         if (_originals is not null)
         {
-            return failed.Select(k => _originals.TryGetValue(k.Name, out var original) ? original : k).ToList();
+            return [.. failed.Select(k => _originals.TryGetValue(k.Name, out var original) ? original : k)];
         }
 
         var names = new HashSet<string>(failed.Select(k => k.Name), StringComparer.Ordinal);
-        return source.Select(keyOf).Where(k => names.Contains(compose(k).Name)).ToList();
+        return [.. source.Select(keyOf).Where(k => names.Contains(compose(k).Name))];
     }
 
     /// <summary>Every caller key of a counted input, in its order.</summary>

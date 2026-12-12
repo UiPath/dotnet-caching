@@ -298,7 +298,7 @@ public sealed class InstanceMoveClientOperationsTests(TwoServerFixture fixture)
     [MemberData(nameof(ConditionalForms))]
     public async Task A_conditional_write_that_times_out_keeps_its_unit_counted_until_the_settle_window_has_passed(string form)
     {
-        IDatabase Lost(IDatabase database) => DatabaseHooks.Failing(database, () => new TimeoutException("The reply was lost."));
+        static IDatabase Lost(IDatabase database) => DatabaseHooks.Failing(database, () => new TimeoutException("The reply was lost."));
         await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: new InstanceMoveRig.RigOptions { EffectsOnSrc = Lost });
         var state = await rig.UseAsync(KeyMoveStates.Off);
         var gate = rig.Runtime.Gate;
@@ -318,7 +318,7 @@ public sealed class InstanceMoveClientOperationsTests(TwoServerFixture fixture)
     [InlineData(InstanceMoveRig.DoneSwept, WriteOutcome.NotSent)]
     public async Task A_destination_write_that_never_left_is_unknown_once_the_source_copy_was_deleted(string stage, WriteOutcome expected)
     {
-        IDatabase Queued(IDatabase database) => DatabaseHooks.Failing(database, () => new RedisTimeoutException(CommandFlags.None, "The command was never sent.", CommandStatus.WaitingToBeSent));
+        static IDatabase Queued(IDatabase database) => DatabaseHooks.Failing(database, () => new RedisTimeoutException(CommandFlags.None, "The command was never sent.", CommandStatus.WaitingToBeSent));
         await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: new InstanceMoveRig.RigOptions { EffectsOnDst = Queued });
         await rig.UseAsync(stage);
 

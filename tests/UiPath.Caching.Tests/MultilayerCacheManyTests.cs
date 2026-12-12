@@ -405,7 +405,7 @@ public class MultilayerCacheManyTests
             {
                 var seen = call.ArgAt<IEnumerable<CacheKey>>(0).ToList();
                 seen.Select(k => k.Name).Should().OnlyContain(n => n.StartsWith("p:", StringComparison.Ordinal));
-                return new ValueTask<IReadOnlyList<CacheKey>>(seen.Where(k => k.Name.EndsWith('2')).ToList());
+                return new ValueTask<IReadOnlyList<CacheKey>>([.. seen.Where(k => k.Name.EndsWith('2'))]);
             });
         var cache = new Cache<string>(inner, new PrefixCacheKeyStrategy("p"));
 
@@ -694,7 +694,7 @@ public class MultilayerCacheManyTests
 
     private sealed class Harness : IDisposable
     {
-        private readonly object _gate = new();
+        private readonly Lock _gate = new();
         private readonly TestSignal _changed = new();
 
         public Harness(int chunk = 500, int concurrent = 1, int? threshold = null)
