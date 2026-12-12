@@ -602,9 +602,12 @@ public class FastCloudEventCodecTests
 
 internal static class CloudEventTestExtensions
 {
-    public static CloudEvent With(this CloudEvent cloudEvent, Action<CloudEvent> change)
+    extension(CloudEvent cloudEvent)
     {
-        change(cloudEvent);
-        return cloudEvent;
+        public CloudEvent With(Action<CloudEvent> change)
+        {
+            change(cloudEvent);
+            return cloudEvent;
+        }
     }
 }

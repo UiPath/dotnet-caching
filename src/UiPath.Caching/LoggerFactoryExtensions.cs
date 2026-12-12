@@ -3,6 +3,9 @@ namespace UiPath.Caching;
 [ExcludeFromCodeCoverage]
 internal static class LoggerFactoryExtensions
 {
-    internal static ILogger<T> Create<T>(this ILoggerFactory? loggerFactory) =>
+    extension(ILoggerFactory? loggerFactory)
+    {
+        internal ILogger<T> Create<T>() =>
         loggerFactory?.CreateLogger<T>() ?? NullLogger<T>.Instance;
+    }
 }

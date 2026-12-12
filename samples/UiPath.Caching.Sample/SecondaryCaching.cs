@@ -12,25 +12,28 @@ public static class SecondaryCaching
 {
     public const string Key = "SecondaryRedis";
 
-    public static IServiceCollection AddSecondaryCaching(this IServiceCollection services, IConfiguration configuration)
+    extension(IServiceCollection services)
     {
-        services
-            .AddNamedCaching(
-                Key,
-                configuration,
-                b => b
-                    .AddBroadcast()
-                    .AddRedis()
-                    .AddInMemoryRedis()
-                    .AddMemory()
-                    .AddQueueInMemoryRedis()
-                    .AddResilienceStrategies()
-                    .AddCloudEvents(),
-                // The instrumentation itself stays on the application's container.
-                configureServices: (child, root) => child.AddTransient<IConnectionMultiplexerFactory>(sp =>
-                    new OpenTelemetryConnectionMultiplexerFactory(sp.GetRequiredService<IOptions<RedisConnectionOptions>>(), root)))
-            .ExposeQueueCaches();
+        public IServiceCollection AddSecondaryCaching(IConfiguration configuration)
+        {
+            services
+                .AddNamedCaching(
+                    Key,
+                    configuration,
+                    b => b
+                        .AddBroadcast()
+                        .AddRedis()
+                        .AddInMemoryRedis()
+                        .AddMemory()
+                        .AddQueueInMemoryRedis()
+                        .AddResilienceStrategies()
+                        .AddCloudEvents(),
+                    // The instrumentation itself stays on the application's container.
+                    configureServices: (child, root) => child.AddTransient<IConnectionMultiplexerFactory>(sp =>
+                        new OpenTelemetryConnectionMultiplexerFactory(sp.GetRequiredService<IOptions<RedisConnectionOptions>>(), root)))
+                .ExposeQueueCaches();
 
-        return services;
+            return services;
+        }
     }
 }

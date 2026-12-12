@@ -29,35 +29,38 @@ public static class MoveSampleSetup
     private const string LibraryPrefix = "lib:";
     private const string StandardApp = LibraryPrefix + "sample";
 
-    /// <summary>Adds the router of the configured step; without a step nothing is added and the sample runs as before.</summary>
-    public static IServiceCollection AddMoveSample(this IServiceCollection services, IConfiguration configuration)
+    extension(IServiceCollection services)
     {
-        var step = configuration[StepKey];
-        if (string.IsNullOrEmpty(step))
+        /// <summary>Adds the router of the configured step; without a step nothing is added and the sample runs as before.</summary>
+        public IServiceCollection AddMoveSample(IConfiguration configuration)
         {
+            var step = configuration[StepKey];
+            if (string.IsNullOrEmpty(step))
+            {
+                return services;
+            }
+
+            if (step is not (FormatStep or InstanceStep))
+            {
+                throw new InvalidOperationException($"{StepKey} must be {FormatStep} or {InstanceStep}, not {step}.");
+            }
+
+            var source = configuration[SourceKey] ?? throw new InvalidOperationException($"{SourceKey} names the old server.");
+
+            // The flags live outside both moved servers, as an app's settings would, so neither move sees them as foreign keys.
+            var flagStore = configuration[FlagStoreKey] ?? throw new InvalidOperationException($"{FlagStoreKey} names the server that holds the flags.");
+            var store = Connect(flagStore);
+            var sample = new MoveSampleState(step, Connect(source), new MoveSampleFlags(store), new ItemOrigin(store));
+            services.AddSingleton(sample);
+            if (step == FormatStep)
+            {
+                UsePrefixedConnection(services);
+            }
+
+            var routerConfiguration = RouterConfiguration(configuration, step);
+            services.AddCachingRouter(routerConfiguration, router => ConfigureRouter(router, sample, configuration), RouterSection);
             return services;
         }
-
-        if (step is not (FormatStep or InstanceStep))
-        {
-            throw new InvalidOperationException($"{StepKey} must be {FormatStep} or {InstanceStep}, not {step}.");
-        }
-
-        var source = configuration[SourceKey] ?? throw new InvalidOperationException($"{SourceKey} names the old server.");
-
-        // The flags live outside both moved servers, as an app's settings would, so neither move sees them as foreign keys.
-        var flagStore = configuration[FlagStoreKey] ?? throw new InvalidOperationException($"{FlagStoreKey} names the server that holds the flags.");
-        var store = Connect(flagStore);
-        var sample = new MoveSampleState(step, Connect(source), new MoveSampleFlags(store), new ItemOrigin(store));
-        services.AddSingleton(sample);
-        if (step == FormatStep)
-        {
-            UsePrefixedConnection(services);
-        }
-
-        var routerConfiguration = RouterConfiguration(configuration, step);
-        services.AddCachingRouter(routerConfiguration, router => ConfigureRouter(router, sample, configuration), RouterSection);
-        return services;
     }
 
     /// <summary>The router's settings: the app's own, with a source URI per node and, on the old server, the app's key prefix.</summary>

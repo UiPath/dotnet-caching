@@ -220,3 +220,77 @@ UiPath.Caching.Redis.RedisCacheOptions.FrameClock.get -> UiPath.Caching.Redis.Fr
 UiPath.Caching.Redis.RedisCacheOptions.FrameClock.set -> void
 UiPath.Caching.InMemoryRedisCacheOptions.DisconnectedWriteReplayLimit.get -> int
 UiPath.Caching.InMemoryRedisCacheOptions.DisconnectedWriteReplayLimit.set -> void
+UiPath.Caching.Broadcast.EventExtensions.extension(UiPath.Caching.Broadcast.IEvent!)
+UiPath.Caching.Broadcast.EventExtensions.extension(UiPath.Caching.Broadcast.IEvent!).SameSource(System.Uri! currentSource) -> bool
+UiPath.Caching.CacheFactoryExtensions.extension(UiPath.Caching.ICacheFactory!)
+UiPath.Caching.CacheFactoryExtensions.extension(UiPath.Caching.ICacheFactory!).CreateCache<T>(string! providerName, UiPath.Caching.ICacheKeyStrategy? keyStrategy = null, UiPath.Caching.CachePolicy? policy = null) -> UiPath.Caching.ICache<T>!
+UiPath.Caching.CacheFactoryExtensions.extension(UiPath.Caching.ICacheFactory!).CreateCache<T>(string? providerName = null) -> UiPath.Caching.ICache<T>!
+UiPath.Caching.CacheFactoryExtensions.extension(UiPath.Caching.ICacheFactory!).CreateHashCache<T>(string! providerName, UiPath.Caching.ICacheKeyStrategy? keyStrategy = null) -> UiPath.Caching.IHashCache<T>!
+UiPath.Caching.CacheFactoryExtensions.extension(UiPath.Caching.ICacheFactory!).CreateHashCache<T>(string? providerName = null) -> UiPath.Caching.IHashCache<T>!
+UiPath.Caching.Config.BroadcastExtensions.extension(UiPath.Caching.Config.ICachingBuilder!)
+UiPath.Caching.Config.BroadcastExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddBroadcast() -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.BroadcastExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddBroadcast(bool enabled) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.BroadcastExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddBroadcast(string! fieldName) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.BroadcastExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddRedisPubSub(System.Action<UiPath.Caching.Broadcast.Redis.RedisPubSubTopicOptions!>! configureOptions) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.BroadcastExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddRedisPubSub(System.Action<UiPath.Caching.Broadcast.Redis.RedisPubSubTopicOptions!>! configureOptions, string! sectionName) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.BroadcastExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddRedisPubSub(string! sectionName = "Broadcast:RedisPubSub") -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.BroadcastExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddRedisStreams(System.Action<UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions!>! configureOptions) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.BroadcastExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddRedisStreams(System.Action<UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions!>! configureOptions, string! sectionName) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.BroadcastExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddRedisStreams(string! sectionName = "Broadcast:RedisStreams") -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.BroadcastExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).ConfigureRedisPubSubTopic(string! topicName, System.Action<UiPath.Caching.Broadcast.Redis.RedisPubSubTopicOptions!>! configure) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.BroadcastExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).ConfigureRedisStreamsTopic(string! topicName, System.Action<UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions!>! configure) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.CachingBuilderFactoryExtensions.extension(UiPath.Caching.Config.ICachingBuilder!)
+UiPath.Caching.Config.CachingBuilderFactoryExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).UseCacheFactory(System.Func<System.IServiceProvider!, UiPath.Caching.ICacheFactory!>! factory) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.CachingBuilderFactoryExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).UseCacheFactory(UiPath.Caching.ICacheFactory! instance) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.CachingBuilderFactoryExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).UseCacheFactory<T>() -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.CachingBuilderFactoryExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).UseCachePolicyFactory(System.Func<System.IServiceProvider!, UiPath.Caching.ICachePolicyFactory!>! factory) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.CachingBuilderFactoryExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).UseCachePolicyFactory(UiPath.Caching.ICachePolicyFactory! instance) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.CachingBuilderFactoryExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).UseCachePolicyFactory<T>() -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.HostBuilderExtensions.extension(Microsoft.Extensions.Hosting.IHostBuilder!)
+UiPath.Caching.Config.HostBuilderExtensions.extension(Microsoft.Extensions.Hosting.IHostBuilder!).ConfigureCaching(System.Action<UiPath.Caching.Config.ICachingBuilder!>! configureCaching) -> Microsoft.Extensions.Hosting.IHostBuilder!
+UiPath.Caching.Config.InMemoryCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!)
+UiPath.Caching.Config.InMemoryCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddMemory(System.Action<UiPath.Caching.InMemoryCacheOptions!>! configure) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.InMemoryCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddMemory(string! sectionName = "InMemory") -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.InMemoryRedisCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!)
+UiPath.Caching.Config.InMemoryRedisCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddInMemoryRedis(System.Action<UiPath.Caching.InMemoryRedisCacheOptions!>! configure) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.InMemoryRedisCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddInMemoryRedis(string! sectionName = "InMemoryRedis") -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.KeyMaskingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!)
+UiPath.Caching.Config.KeyMaskingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddKeyMasking(UiPath.Caching.Logging.IKeyMaskingPolicy! policy) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.KeyMaskingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddKeyMasking(params string![]! maskedKeyPrefixes) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.KeyMaskingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddKeyMasking<TPolicy>() -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.LockCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!)
+UiPath.Caching.Config.LockCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddRedisDistributedLock() -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.RedisCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!)
+UiPath.Caching.Config.RedisCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddIRedisPlannedMaintenance(bool enabled) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.RedisCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddRedis(System.Action<UiPath.Caching.Redis.RedisCacheOptions!>! configure) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.RedisCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddRedis(string! sectionName = "Redis") -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.RedisCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddRedisConfigurationOptionsProvider(System.Func<System.IServiceProvider!, UiPath.Caching.Redis.IRedisConfigurationOptionsProvider!>! factory) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.RedisCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddRedisConnection(System.Action<UiPath.Caching.Redis.RedisConnectionOptions!>! configure) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.RedisCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddRedisConnection(string! sectionName = "Connections:Redis") -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.RedisCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddRedisConnection(string! sectionName, System.Action<UiPath.Caching.Redis.RedisConnectionOptions!>! configure) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.RedisCollectionExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddRedisProfiler(bool enabled) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.ServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!)
+UiPath.Caching.Config.ServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).AddCaching(Microsoft.Extensions.Configuration.IConfiguration! configuration, System.Action<UiPath.Caching.Config.ICachingBuilder!>? configure = null, string! sectionName = "Caching") -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+UiPath.Caching.Config.ServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).AddCaching(Microsoft.Extensions.Configuration.IConfiguration! configuration, string! sectionName = "Caching") -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+UiPath.Caching.Config.ServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).AddCaching(Microsoft.Extensions.Configuration.IConfigurationSection! configuration) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+UiPath.Caching.Config.ServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).AddCaching(Microsoft.Extensions.Configuration.IConfigurationSection? configuration = null, System.Action<UiPath.Caching.Config.ICachingBuilder!>? configure = null, System.Action<UiPath.Caching.CacheOptions!>? configureOptions = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+UiPath.Caching.Config.ServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).AddCaching(System.Action<UiPath.Caching.Config.ICachingBuilder!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+UiPath.Caching.Config.ServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).AddCaching(System.Action<UiPath.Caching.Config.ICachingBuilder!>! configure, System.Action<UiPath.Caching.CacheOptions!>! configureOptions) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+UiPath.Caching.Config.ServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).TryAddMemoryCacheFactory() -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+UiPath.Caching.Config.ServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).TryAddTimeProvider() -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+UiPath.Caching.Config.ServiceCollectionExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).TryConfigure<TOptions>(System.Action<TOptions!>! configureOptions) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+UiPath.Caching.Config.ValueSerializerBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!)
+UiPath.Caching.Config.ValueSerializerBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddJsonValueSerializer(string! name = "json-headered", System.Text.Json.JsonSerializerOptions? options = null) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.ValueSerializerBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddValueSerializer(string! name, System.Collections.Generic.IReadOnlyList<int>! formatIds, System.Func<System.IServiceProvider!, UiPath.Caching.ICacheValueSerializer!>! factory) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.MemoryCacheExtensions.extension(Microsoft.Extensions.Caching.Memory.IMemoryCache!)
+UiPath.Caching.MemoryCacheExtensions.extension(Microsoft.Extensions.Caching.Memory.IMemoryCache!).Monitor(UiPath.Caching.ICacheOptions! cacheOptions, UiPath.Caching.Telemetry.ICachingTelemetryProvider! telemetryProvider, string! name) -> System.IDisposable!
+UiPath.Caching.Redis.ProfiledCommandExtensions.extension(StackExchange.Redis.Profiling.IProfiledCommand!)
+UiPath.Caching.Redis.ProfiledCommandExtensions.extension(StackExchange.Redis.Profiling.IProfiledCommand!).GetCommandName() -> string!
+UiPath.Caching.Redis.ProfiledCommandExtensions.extension(StackExchange.Redis.Profiling.IProfiledCommand!).GetStatement() -> string!
+UiPath.Caching.Redis.ProfiledCommandExtensions.extension(StackExchange.Redis.Profiling.IProfiledCommand!).GetTarget() -> string?
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!)
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions.extension(Microsoft.Extensions.DependencyInjection.IServiceCollection!).ReserveRedisKeyspace(string! keyspace, string! owner) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions.extension(System.Collections.Generic.IEnumerable<UiPath.Caching.Redis.IReservedRedisKeyspace!>!)
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions.extension(UiPath.Caching.Redis.IReservedRedisKeyspace!)
+UiPath.Caching.TypeExtensions.extension(System.Type!)
+UiPath.Caching.TypeExtensions.extension(System.Type!).GetAllPublicConstantValues<T>() -> System.Collections.Generic.List<T>!
