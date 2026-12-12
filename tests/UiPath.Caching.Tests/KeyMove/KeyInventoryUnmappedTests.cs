@@ -150,7 +150,7 @@ public class KeyInventoryUnmappedTests(RedisContainerFixture fixture)
             _listener.RecordObservableInstruments();
             lock (_values)
             {
-                return new Dictionary<string, long>(_values);
+                return [with(_values)];
             }
         }
 

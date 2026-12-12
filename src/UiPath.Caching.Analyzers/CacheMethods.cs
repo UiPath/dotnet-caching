@@ -99,7 +99,7 @@ internal sealed class CacheMethods
 
     private static string? Match(IMethodSymbol closure, IMethodSymbol candidate, int generator, out Dictionary<ITypeParameterSymbol, ITypeSymbol> map)
     {
-        map = new Dictionary<ITypeParameterSymbol, ITypeSymbol>(SymbolEqualityComparer.Default);
+        map = [with(SymbolEqualityComparer.Default)];
         var parameters = OwnParameters(closure);
         var others = OwnParameters(candidate);
         if (others.Length != parameters.Length + (generator >= 0 ? 1 : 0))

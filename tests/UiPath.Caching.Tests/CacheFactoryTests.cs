@@ -126,7 +126,7 @@ public class CacheFactoryTests : IAsyncLifetime
 
     public ValueTask InitializeAsync()
     {
-        _providers = _fixture.CreateMany<ICacheProvider>().ToList();
+        _providers = [.. _fixture.CreateMany<ICacheProvider>()];
         _providers.ForEach(p => p.Enabled.Returns(true));
         _defaultProvider = _providers.Skip(1).First();
         _cacheOptions = new CacheOptions

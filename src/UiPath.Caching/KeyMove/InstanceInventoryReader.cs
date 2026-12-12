@@ -195,7 +195,7 @@ internal sealed class InstanceInventoryReader(
     private async Task<HashSet<int>> DatabasesAsync(IServer primary, CancellationToken cancellationToken)
     {
         var text = await scanner.ReadPrimaryInfoAsync(primary, "keyspace", cancellationToken).ConfigureAwait(false);
-        return InstanceKeyspace.Parse(text).Keys.ToHashSet();
+        return [.. InstanceKeyspace.Parse(text).Keys];
     }
 
     private async Task<InstanceInventory> ReadDatabaseAsync(IReadOnlyList<IServer> primaries, long? foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken)
@@ -440,21 +440,21 @@ internal sealed class InstanceInventoryReader(
 
         public long ReceivingStreams { get; set; }
 
-        public Dictionary<string, long> HashKeys { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, long> HashKeys { get; } = [with(StringComparer.Ordinal)];
 
-        public Dictionary<string, long> HashTooLarge { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, long> HashTooLarge { get; } = [with(StringComparer.Ordinal)];
 
         public long TransferRecords => Counts.GetValueOrDefault(InstanceKeyClass.TransferRecord);
 
         public Dictionary<int, long> SlotKeys { get; } = [];
 
-        public Dictionary<string, long> Residue { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, long> Residue { get; } = [with(StringComparer.Ordinal)];
 
-        public Dictionary<string, long> SlotControlsByGroup { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, long> SlotControlsByGroup { get; } = [with(StringComparer.Ordinal)];
 
-        public Dictionary<string, long> AdmissionControlsByGroup { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, long> AdmissionControlsByGroup { get; } = [with(StringComparer.Ordinal)];
 
-        public HashSet<string> Groups { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> Groups { get; } = [with(StringComparer.Ordinal)];
 
         public void Add(InventoryEntry entry)
         {

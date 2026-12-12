@@ -241,7 +241,7 @@ internal sealed class RehydrationCoordinator(
             catch (Exception ex)
             {
                 await SettleFailedRunAsync(keys, handles!, run, groupKey, entryType).ConfigureAwait(false);
-                telemetry.TryTrackEvent(EventFailed, Tags(AdoptedTag(run).Append(KeyValuePair.Create(TagExceptionType, ex.GetType().Name)).ToArray()));
+                telemetry.TryTrackEvent(EventFailed, Tags([.. AdoptedTag(run), KeyValuePair.Create(TagExceptionType, ex.GetType().Name)]));
                 handles = null;
             }
         }
@@ -273,7 +273,7 @@ internal sealed class RehydrationCoordinator(
                 tags.Add(new(TagBatchSize, size.ToString(CultureInfo.InvariantCulture)));
             }
             tags.AddRange(extra);
-            return tags.ToArray();
+            return [.. tags];
         }
     }
 
@@ -296,7 +296,7 @@ internal sealed class RehydrationCoordinator(
             }
         }
 
-        IncrementFailureCounts(generated.ToArray());
+        IncrementFailureCounts([.. generated]);
         await ReleaseLocksAsync(released, groupKey, entryType).ConfigureAwait(false);
     }
 

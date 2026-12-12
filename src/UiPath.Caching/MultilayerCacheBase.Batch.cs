@@ -169,7 +169,7 @@ public abstract partial class MultilayerCacheBase
             return failed;
         }
 
-        return items is ComposedKeys<TItem> composed ? composed.Originals() : items.Select(keyOf).ToList();
+        return items is ComposedKeys<TItem> composed ? composed.Originals() : [.. items.Select(keyOf)];
     }
 
     /// <summary>The first <see cref="Count"/> items were issued, the rest not.</summary>

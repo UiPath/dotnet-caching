@@ -14,7 +14,7 @@ internal sealed class InvalidationRetrier(
     private static readonly TimeSpan MaxDelay = TimeSpan.FromSeconds(5);
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, Waiting> _keys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Waiting> _keys = [with(StringComparer.Ordinal)];
     private Waiting? _clear;
     private bool _running;
 

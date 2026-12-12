@@ -1089,9 +1089,7 @@ public class InnerTierOutageTests
         var state = (IConnectionState)inner;
         state.IsConnected.Returns(false);
         inner.GetCacheEntriesAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
-            .Returns(call => new ValueTask<KeyValuePair<CacheKey, ICacheEntry<string?>>[]>(call.Arg<CacheKey[]>()
-                .Select(k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, new TestCacheEntry<string?> { Value = "v", Expiration = Clock.GetUtcNow().AddHours(1) }))
-                .ToArray()));
+            .Returns(call => new ValueTask<KeyValuePair<CacheKey, ICacheEntry<string?>>[]>([.. call.Arg<CacheKey[]>().Select(k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, new TestCacheEntry<string?> { Value = "v", Expiration = Clock.GetUtcNow().AddHours(1) }))]));
         inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(_ => new ValueTask<ICacheEntry<string?>>(new TestCacheEntry<string?> { Value = "v", Expiration = Clock.GetUtcNow().AddHours(1) }));
         var now = Clock.GetUtcNow();

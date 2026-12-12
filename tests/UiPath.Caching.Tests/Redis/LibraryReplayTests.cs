@@ -368,7 +368,7 @@ public class LibraryReplayTests
 
         await rig.RestoreAsync();
 
-        rig.Landed.Should().Equal(told ? LandedBoth : Array.Empty<string>());
+        rig.Landed.Should().Equal(told ? LandedBoth : []);
     }
 
     [Fact]

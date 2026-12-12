@@ -59,7 +59,7 @@ public class ConnectionStateMonitorTests : IAsyncLifetime
 
     public ValueTask InitializeAsync()
     {
-        _connectionStates = _fixture.CreateMany<IConnectionState>(2).ToArray();
+        _connectionStates = [.. _fixture.CreateMany<IConnectionState>(2)];
         _fixture.Inject(_connectionStates);
         _fixture.Inject(TimeSpan.FromMilliseconds(100));
         return ValueTask.CompletedTask;

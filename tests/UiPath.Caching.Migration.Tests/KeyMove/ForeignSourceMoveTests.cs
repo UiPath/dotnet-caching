@@ -338,7 +338,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
                     (await timed).Should().Be(WriteOutcome.Committed);
                 }
 
-                return states.Select(state => KeyValuePair.Create<int, Item?>(state, new Item("factory"))).ToArray();
+                return [.. states.Select(state => KeyValuePair.Create<int, Item?>(state, new Item("factory")))];
             },
             Ct);
 
@@ -1349,7 +1349,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         await PutAsync(kit, "null", null);
         await PutAsync(kit, "value", "value");
         var cache = (ICache<Item>)node.Cache;
-        var got = await cache.GetAsync(new CacheKey[] { "null", "value" }, Ct);
+        var got = await cache.GetAsync(["null", "value"], Ct);
         got.Select(pair => pair.Value).Should().Equal(null, new Item("value"));
         source.BatchReads.Should().Be(1);
         (await node.Cache.GetOrAddAsync(

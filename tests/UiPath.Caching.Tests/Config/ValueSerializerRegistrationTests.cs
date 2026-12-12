@@ -296,7 +296,7 @@ public class ValueSerializerRegistrationTests
     }
 
     private static List<ValueSerializerRegistration> Registrations(IServiceCollection services) =>
-        services.Select(d => d.ImplementationInstance).OfType<ValueSerializerRegistration>().ToList();
+        [.. services.Select(d => d.ImplementationInstance).OfType<ValueSerializerRegistration>()];
 
     private sealed class NullIdsSerializer : ICacheValueSerializer
     {

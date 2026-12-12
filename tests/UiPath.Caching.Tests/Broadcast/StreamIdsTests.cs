@@ -14,8 +14,8 @@ public class StreamIdsTests
                 RedisResult.Create((RedisValue)"stream"),
                 RedisResult.Create(
                 [
-                    RedisResult.Create([RedisResult.Create((RedisValue)"1-0"), RedisResult.Create(new RedisValue[] { "f", "a" })]),
-                    RedisResult.Create([RedisResult.Create((RedisValue)"2-0"), RedisResult.Create(new RedisValue[] { "f", "b", "g", "c" })]),
+                    RedisResult.Create([RedisResult.Create((RedisValue)"1-0"), RedisResult.Create(["f", "a"])]),
+                    RedisResult.Create([RedisResult.Create((RedisValue)"2-0"), RedisResult.Create(["f", "b", "g", "c"])]),
                 ]),
             ]),
         ]);
@@ -134,7 +134,7 @@ public class StreamIdsTests
 
     private static RedisResult Groups(string lastDelivered, long? entriesRead) => RedisResult.Create(
     [
-        RedisResult.Create(new RedisValue[] { "name", "other", "last-delivered-id", "0-0" }),
-        RedisResult.Create(new RedisValue[] { "name", "node", "last-delivered-id", lastDelivered, "entries-read", entriesRead is { } read ? read : RedisValue.Null }),
+        RedisResult.Create(["name", "other", "last-delivered-id", "0-0"]),
+        RedisResult.Create(["name", "node", "last-delivered-id", lastDelivered, "entries-read", entriesRead is { } read ? read : RedisValue.Null]),
     ]);
 }

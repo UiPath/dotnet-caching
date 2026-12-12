@@ -904,7 +904,7 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
 
     private async Task DispatchEventsAsync(StreamEntry[] events, bool acknowledge)
     {
-        List<RedisValue> ids = new(events.Length);
+        List<RedisValue> ids = [with(events.Length)];
         try
         {
             foreach (StreamEntry @event in events)

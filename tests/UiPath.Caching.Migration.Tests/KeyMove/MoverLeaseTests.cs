@@ -23,7 +23,7 @@ public sealed class MoverLeaseTests(RedisFixture fixture)
     public async Task The_cursor_is_stored_after_each_batch_under_the_lease_and_a_finished_pass_leaves_none_and_releases_the_lease()
     {
         await using var kit = await MoverKit.CreateAsync(fixture);
-        await kit.SeedAsync(Enumerable.Range(0, 40).Select(i => $"k{i}").ToArray());
+        await kit.SeedAsync([.. Enumerable.Range(0, 40).Select(i => $"k{i}")]);
         var gate = new GateTarget(kit.Target, blockAt: 12);
         var host = kit.Host(Small, _ => gate);
         var unit = (await kit.UnitIdsAsync()).Single();

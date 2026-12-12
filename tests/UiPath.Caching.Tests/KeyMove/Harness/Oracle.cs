@@ -47,7 +47,7 @@ internal sealed class Oracle
         _deadlines = deadlines;
     }
 
-    public Oracle Clone() => new(_keys, [.. _logs.Select(l => l.Clone())], new Dictionary<string, long>(_deadlines));
+    public Oracle Clone() => new(_keys, [.. _logs.Select(l => l.Clone())], [with(_deadlines)]);
 
     public int BeginMutation(int key, string? value)
     {

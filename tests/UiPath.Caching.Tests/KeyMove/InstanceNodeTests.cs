@@ -1115,7 +1115,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
     private static IAdvertSource NoAdverts()
     {
         var adverts = Substitute.For<IAdvertSource>();
-        adverts.ReadAsync(default).ReturnsForAnyArgs(Array.Empty<NodeAdvert>());
+        adverts.ReadAsync(default).ReturnsForAnyArgs([]);
         return adverts;
     }
 

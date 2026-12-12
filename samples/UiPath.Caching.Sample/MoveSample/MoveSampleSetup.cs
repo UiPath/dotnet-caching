@@ -140,7 +140,7 @@ public static class MoveSampleSetup
     };
 
     private static string NodeIdentity(string sourceUri) =>
-        new(sourceUri.Where(char.IsAsciiLetterOrDigit).ToArray());
+        new([.. sourceUri.Where(char.IsAsciiLetterOrDigit)]);
 }
 
 /// <summary>The step this node runs, its connection to the old server, the flags every node reads, the items' origin, and the last alerts of the move.</summary>

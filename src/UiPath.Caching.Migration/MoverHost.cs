@@ -17,7 +17,7 @@ internal sealed class MoverHost
     private readonly TimeProvider _time;
     private readonly MoverOptions _options;
     private readonly IMoveRate _rate;
-    private readonly Dictionary<string, (MoverUnitRunner Runner, CancellationTokenSource Stop, Task Task)> _running = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (MoverUnitRunner Runner, CancellationTokenSource Stop, Task Task)> _running = [with(StringComparer.Ordinal)];
     private CancellationTokenSource? _stop;
     private Task? _loop;
     private bool _stopping;
@@ -180,7 +180,7 @@ internal sealed class MoverHost
         }
         finally
         {
-            await StopUnitsAsync(_running.Keys.ToArray()).ConfigureAwait(false);
+            await StopUnitsAsync([.. _running.Keys]).ConfigureAwait(false);
         }
     }
 
@@ -194,7 +194,7 @@ internal sealed class MoverHost
         var key = work is null ? AllowedCopy(state, rules) : new RunningKey(state!.Ep, state.Id, work.Phase, work.Plan);
         if (key != _runningKey)
         {
-            await StopUnitsAsync(_running.Keys.ToArray()).ConfigureAwait(false);
+            await StopUnitsAsync([.. _running.Keys]).ConfigureAwait(false);
             _runningKey = key;
         }
 

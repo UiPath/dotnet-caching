@@ -28,7 +28,7 @@ public sealed class AcmeRedisTests(RedisFixture fixture) : AcmeNodeTests(fixture
         await hashes.SetAsync(key, new Dictionary<string, Profile?> { ["a"] = new("one", 1) }, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5)), PolicyOf(node, Policy), Ct);
 
         (await Raw(small))!.Take(2).Should().Equal(0x1F, 0x00);
-        (await Raw(large))!.Take(2).Should().Equal(new byte[] { 0x1F, 0x01 }, "a large payload takes the plugin's own gzip id");
+        (await Raw(large))!.Take(2).Should().Equal([0x1F, 0x01], "a large payload takes the plugin's own gzip id");
         (await cache.GetAsync<Profile>(small, PolicyOf(node, Policy), Ct)).Should().Be(new Profile("small", 1));
         (await cache.GetAsync<Profile>(large, policy: null, Ct)).Should().Be(bigValue, "a reader without a policy finds the id in the header");
         (await hashes.GetAsync<Profile>(key, PolicyOf(node, Policy), Ct)).Should().ContainKey("a").WhoseValue.Should().Be(new Profile("one", 1));
@@ -113,7 +113,7 @@ public sealed class AcmeRedisTests(RedisFixture fixture) : AcmeNodeTests(fixture
 
         await telemetry.WaitForMetricAsync(Metrics.SerializerRewrite, "outcome", "lossy", Ct);
         telemetry.Count(Metrics.SerializerRewrite, "outcome", "lossy").Should().BeGreaterThan(0);
-        (await Raw(key))!.Take(2).Should().Equal(new byte[] { 0x1F, (byte)expectedLowByte }, "a lossy value is skipped, not moved");
+        (await Raw(key))!.Take(2).Should().Equal([0x1F, (byte)expectedLowByte], "a lossy value is skipped, not moved");
     }
 
     [Fact]

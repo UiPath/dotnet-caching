@@ -356,7 +356,7 @@ internal sealed class InMemoryStreamPort(RedisValue group, RedisValue field) : I
 
         RedisValue entriesRead = _read is { } r ? r : RedisValue.Null;
         var groups = full && _hasGroup
-            ? new[] { RedisResult.Create(new RedisValue[] { "name", group, "last-delivered-id", Id(_delivered), "entries-read", entriesRead }) }
+            ? new[] { RedisResult.Create(["name", group, "last-delivered-id", Id(_delivered), "entries-read", entriesRead]) }
             : [];
         var entries = ReadCore(StreamConstants.UndeliveredMessages, noAck: false);
         return RedisResult.Create(

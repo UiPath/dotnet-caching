@@ -17,13 +17,13 @@ public sealed partial class SourceCapabilitiesTests
 
         var expected = allowReads ? item : null;
         (await node.Cache.TryGetAsync("key", Ct)).Should().Be(expected);
-        (await cache.GetAsync(new CacheKey[] { "key" }, Ct)).Should().ContainSingle().Which.Value.Should().Be(expected);
+        (await cache.GetAsync(["key"], Ct)).Should().ContainSingle().Which.Value.Should().Be(expected);
         node.IsLocal("key").Should().BeFalse();
         source.PointWrites.Should().Be(0);
         Clock.Advance(TimeSpan.FromSeconds(3));
 
         (await node.Cache.TryGetAsync("key", Ct)).Should().BeNull();
-        (await cache.GetAsync(new CacheKey[] { "key" }, Ct)).Should().ContainSingle().Which.Value.Should().BeNull();
+        (await cache.GetAsync(["key"], Ct)).Should().ContainSingle().Which.Value.Should().BeNull();
         source.Rows["foreign/key"].Validity!.PhysicalUntil.Should().Be(physical);
     }
 
@@ -398,7 +398,7 @@ public sealed partial class SourceCapabilitiesTests
             await finish.Task.WaitAsync(token);
         };
 
-        var read = cache.GetAsync(new CacheKey[] { "refilled", "missing" }, Ct).AsTask();
+        var read = cache.GetAsync(["refilled", "missing"], Ct).AsTask();
         try
         {
             await entered.Task.WaitAsync(Ct);
@@ -450,7 +450,7 @@ public sealed partial class SourceCapabilitiesTests
             Clock.Advance(timeout);
             (await point).Should().Be(WriteOutcome.Committed);
 
-            var batch = node.Router.Get<Item>(CacheName).RemoveAsync(new CacheKey[] { "second", "third" }, Ct).AsTask();
+            var batch = node.Router.Get<Item>(CacheName).RemoveAsync(["second", "third"], Ct).AsTask();
             await node.Time.WaitForTimerWhileRunningAsync(timeout, batch, Ct);
             bridge.SecondEntered.Task.IsCompleted.Should().BeFalse();
             bridge.Release.TrySetResult();
@@ -469,7 +469,7 @@ public sealed partial class SourceCapabilitiesTests
         var timeout = TimeSpan.FromSeconds(19);
         var bridge = new HeldBridge();
         var node = await OpenAsync(new InPlaceSource(), bridge: bridge, bridgeMaxPending: 1, sourceTimeout: timeout);
-        var batch = node.Router.Get<Item>(CacheName).RemoveAsync(new CacheKey[] { "first", "second", "third" }, Ct).AsTask();
+        var batch = node.Router.Get<Item>(CacheName).RemoveAsync(["first", "second", "third"], Ct).AsTask();
         try
         {
             await bridge.FirstEntered.Task.WaitAsync(Ct);

@@ -171,7 +171,7 @@ public sealed class FrameClockOptionIntegrationTests(RedisContainerFixture fixtu
         hit.Should().Be(Stored);
         miss.Should().Be(Missed(probe));
         AnchoredLog(hitLog, scripts, windowedPolicy);
-        AnchoredLog(missLog.Take(hitLog.Count).ToList(), scripts, windowedPolicy);
+        AnchoredLog([.. missLog.Take(hitLog.Count)], scripts, windowedPolicy);
     }
 
     [Theory]

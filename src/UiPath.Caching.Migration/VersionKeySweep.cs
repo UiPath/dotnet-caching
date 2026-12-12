@@ -78,7 +78,7 @@ internal sealed class VersionKeySweep(IRedisConnector connector, string prefix, 
     // A cluster takes one slot per command; elsewhere one command carries the whole batch.
     private static async Task<long> UnlinkAsync(IDatabase data, string prefix, List<string> batch, bool cluster)
     {
-        var groups = cluster ? batch.GroupBy(key => HashSlot.Of(prefix, key)).Select(g => g.ToArray()).ToArray() : [batch.ToArray()];
+        var groups = cluster ? batch.GroupBy(key => HashSlot.Of(prefix, key)).Select(g => g.ToArray()).ToArray() : [[.. batch]];
         var results = await Task.WhenAll(groups.Select(keys => data.ExecuteAsync("UNLINK", [.. keys.Select(k => (object)(RedisKey)k)], CommandFlags.DemandMaster))).ConfigureAwait(false);
         return results.Sum(r => (long)r);
     }

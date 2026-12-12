@@ -7,7 +7,7 @@ namespace UiPath.Caching.Migration;
 /// <summary>The streams of each instance move group, which the stream maintainers on both instances leave alone while the group's move lasts.</summary>
 internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams> streams, string prefix)
 {
-    private readonly Dictionary<string, bool> _lasts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> _lasts = [with(StringComparer.Ordinal)];
     private readonly HashSet<string> _caches = new(streams.Values.SelectMany(held => held.Caches), StringComparer.Ordinal);
     private readonly Lock _gate = new();
 
@@ -26,7 +26,7 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
         if (!options.BroadcastEnabled)
         {
             // With broadcast off no invalidation reaches a stream, so a group holds and drains none: its caches move as plain caches.
-            return new InstanceStreams(new Dictionary<string, Streams>(StringComparer.Ordinal), keys.GetRedisKey(string.Empty).ToString());
+            return new InstanceStreams([with(StringComparer.Ordinal)], keys.GetRedisKey(string.Empty).ToString());
         }
 
         var moved = groups.ToHashSet(StringComparer.Ordinal);

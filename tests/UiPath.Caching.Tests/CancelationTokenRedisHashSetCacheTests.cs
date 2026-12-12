@@ -24,7 +24,7 @@ public class CancelationTokenRedisHashSetCacheTests
     public Task Get_fields() =>
         ValidateCancellationToken(async (sut, token) =>
         {
-            await sut.GetAsync<string>((CacheKey)_fixture.Create<string>(), _fixture.CreateMany<string>().ToArray(), token: token);
+            await sut.GetAsync<string>((CacheKey)_fixture.Create<string>(), [.. _fixture.CreateMany<string>()], token: token);
         });
 
     [Fact]

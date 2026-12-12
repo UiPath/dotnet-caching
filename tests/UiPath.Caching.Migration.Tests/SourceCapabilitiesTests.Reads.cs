@@ -271,7 +271,7 @@ public sealed partial class SourceCapabilitiesTests
                     await resume.Task.WaitAsync(token);
                 }
 
-                return states.Select(state => KeyValuePair.Create<int, Item?>(state, new Item($"generated {state}"))).ToArray();
+                return [.. states.Select(state => KeyValuePair.Create<int, Item?>(state, new Item($"generated {state}")))];
             },
             Ct).AsTask();
 
@@ -341,7 +341,7 @@ public sealed partial class SourceCapabilitiesTests
                     Clock.Advance(TimeSpan.FromSeconds(1));
                 }
 
-                return states.Select(state => KeyValuePair.Create<int, Item?>(state, new Item($"generated {state}"))).ToArray();
+                return [.. states.Select(state => KeyValuePair.Create<int, Item?>(state, new Item($"generated {state}")))];
             },
             Ct);
 
@@ -455,7 +455,7 @@ public sealed partial class SourceCapabilitiesTests
                     Clock.Advance(TimeSpan.FromSeconds(1));
                 }
 
-                return states.Select(state => KeyValuePair.Create<int, Item?>(state, generated)).ToArray();
+                return [.. states.Select(state => KeyValuePair.Create<int, Item?>(state, generated))];
             },
             Ct);
 
@@ -572,7 +572,7 @@ public sealed partial class SourceCapabilitiesTests
                     Clock.AfterNextRead(() => Clock.AfterNextRead(() => contestedRead.TrySetResult()));
                 }
 
-                return states.Select(state => KeyValuePair.Create<int, Item?>(state, generated)).ToArray();
+                return [.. states.Select(state => KeyValuePair.Create<int, Item?>(state, generated))];
             },
             Ct).AsTask();
 

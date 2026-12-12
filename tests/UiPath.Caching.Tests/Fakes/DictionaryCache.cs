@@ -135,7 +135,7 @@ internal class DictionaryCache : ICache
     public ValueTask<bool> SetAsync<T>(KeyValuePair<CacheKey, T?>[] keyValues, CachePolicy? policy, CancellationToken token = default)
     {
         SetCalls++;
-        SetKeySets.Add(keyValues.Select(kv => kv.Key).ToArray());
+        SetKeySets.Add([.. keyValues.Select(kv => kv.Key)]);
         foreach (var kv in keyValues)
         {
             if (kv.Value is null && !CacheNullValues)

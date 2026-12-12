@@ -17,8 +17,8 @@ internal sealed class InstanceMarkerSweeper
     private readonly Action<Task>? _scheduled;
     private readonly int _count;
     private readonly Func<string, int>? _hashFields;
-    private readonly Dictionary<string, long> _firstSeen = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _firstSeen = [with(StringComparer.Ordinal)];
+    private readonly HashSet<string> _seen = [with(StringComparer.Ordinal)];
     private Pass? _pass;
     private string? _stateId;
     private bool _failing;
