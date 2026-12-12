@@ -219,7 +219,7 @@ public sealed class PolledFlagTests
 
         public int Count => Volatile.Read(ref _count);
 
-        public ValueTask<bool> ReadAsync(CancellationToken cancellationToken)
+        public ValueTask<bool> ReadAsync(CancellationToken _)
         {
             Interlocked.Increment(ref _count);
             return Fails ? throw new InvalidOperationException("source down") : ValueTask.FromResult(Value);

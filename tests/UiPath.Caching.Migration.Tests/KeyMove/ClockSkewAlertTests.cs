@@ -255,7 +255,7 @@ public sealed class ClockSkewAlertTests(RedisFixture fixture)
 
         public int Started => Volatile.Read(ref _started);
 
-        public Task<ClockReading?> ReadAsync(EndPoint server, CancellationToken cancellationToken)
+        public Task<ClockReading?> ReadAsync(EndPoint server, CancellationToken _)
         {
             Servers?.Add(server);
             if (Interlocked.Increment(ref _started) == 1 && Host is { } host)
@@ -281,7 +281,7 @@ public sealed class ClockSkewAlertTests(RedisFixture fixture)
 
         public void Release() => Interlocked.Exchange(ref _held, null)?.TrySetResult(Aligned);
 
-        public Task<ClockReading?> ReadAsync(EndPoint master, CancellationToken cancellationToken)
+        public Task<ClockReading?> ReadAsync(EndPoint _, CancellationToken _1)
         {
             if (Volatile.Read(ref _held) is not { } held)
             {

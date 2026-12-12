@@ -77,7 +77,7 @@ internal sealed partial class MultilayerCache
 
         public long Version(bool write) => 0;
 
-        public ValueTask<bool> WriteInnerAsync(AnchoredOptions options, T? value, CachePolicy policy, bool keepRefused, BackgroundWrites.Keeper keeper) => Plain.WriteInnerAsync(options, value, policy, keepRefused, keeper);
+        public ValueTask<bool> WriteInnerAsync(AnchoredOptions options, T? value, CachePolicy policy, bool keepRefused, BackgroundWrites.Keeper keeper) => Plain.WriteInnerAsync(options, value, policy, keepRefused);
 
         public ValueTask<bool> AnnounceSetAsync(AnchoredOptions options, VersionedWrite counted) => Plain.AnnounceSetAsync(options.Options, counted);
     }
