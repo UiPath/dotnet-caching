@@ -1,7 +1,5 @@
 #nullable enable
 UiPath.Caching.Polly.CachingBuilderExtensions
-UiPath.Caching.Polly.IResiliencePipelineFactory
-UiPath.Caching.Polly.IResiliencePipelineFactory.Create<TResult>(string? scope, TResult defaultValue) -> Polly.ResiliencePipeline<TResult>!
 UiPath.Caching.Polly.ResiliencePipelineFactory
 UiPath.Caching.Polly.ResiliencePipelineFactory.LoggerFactory.get -> Microsoft.Extensions.Logging.ILoggerFactory!
 UiPath.Caching.Polly.ResiliencePipelineFactory.ResilienceOptions.get -> UiPath.Caching.Polly.ResiliencePoliciesOptions!

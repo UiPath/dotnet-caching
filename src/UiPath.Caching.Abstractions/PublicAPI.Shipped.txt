@@ -266,10 +266,6 @@ UiPath.Caching.LockProfile.DistributedLockExpiry.get -> System.TimeSpan?
 UiPath.Caching.LockProfile.DistributedLockExpiry.init -> void
 UiPath.Caching.LockProfile.DistributedLockTimeout.get -> System.TimeSpan?
 UiPath.Caching.LockProfile.DistributedLockTimeout.init -> void
-UiPath.Caching.LockProfile.LocalLockEnabled.get -> bool?
-UiPath.Caching.LockProfile.LocalLockEnabled.init -> void
-UiPath.Caching.LockProfile.LocalLockTimeout.get -> System.TimeSpan?
-UiPath.Caching.LockProfile.LocalLockTimeout.init -> void
 UiPath.Caching.LockProfile.LockProfile() -> void
 UiPath.Caching.Locking.IDistributedLock
 UiPath.Caching.Locking.IDistributedLock.AcquireAsync(string! key, System.TimeSpan expiry, System.TimeSpan waitTimeout, System.Threading.CancellationToken token) -> System.Threading.Tasks.ValueTask<System.IAsyncDisposable!>
@@ -1099,5 +1095,209 @@ UiPath.Caching.LockProfile.DistributedLockSkipReread.get -> bool?
 UiPath.Caching.LockProfile.DistributedLockSkipReread.init -> void
 UiPath.Caching.Broadcast.IEventSourceMatcher
 UiPath.Caching.Broadcast.IEventSourceMatcher.IsFromSource(System.ReadOnlyMemory<byte> payload) -> bool
-UiPath.Caching.Broadcast.IEventSourceMatcherProvider
-UiPath.Caching.Broadcast.IEventSourceMatcherProvider.CreateSourceMatcher(System.Uri! source) -> UiPath.Caching.Broadcast.IEventSourceMatcher?
+const UiPath.Caching.CacheValueFormats.FirstConsumer = 16 -> int
+const UiPath.Caching.CacheValueFormats.FirstExtended = 256 -> int
+const UiPath.Caching.CacheValueFormats.Json = 1 -> int
+const UiPath.Caching.CacheValueFormats.JsonName = "json" -> string!
+const UiPath.Caching.CacheValueFormats.UnknownName = "unknown" -> string!
+const UiPath.Caching.CacheValueFormats.LastConsumer = 30 -> int
+const UiPath.Caching.CacheValueFormats.LastExtended = 511 -> int
+UiPath.Caching.CacheValueFormats
+UiPath.Caching.ICacheValueSerializer
+UiPath.Caching.ICacheValueSerializer.Deserialize<T>(int formatId, System.Buffers.ReadOnlySequence<byte> source) -> T?
+UiPath.Caching.ICacheValueSerializer.FormatIds.get -> System.Collections.Generic.IReadOnlyList<int>!
+UiPath.Caching.ICacheValueSerializer.Serialize<T>(T value, System.Buffers.IBufferWriter<byte>! target) -> int
+UiPath.Caching.CachePolicy.Serializer.get -> UiPath.Caching.SerializerPolicy?
+UiPath.Caching.CachePolicy.Serializer.init -> void
+UiPath.Caching.SerializerPolicy
+UiPath.Caching.SerializerPolicy.MigrateOnRead.get -> bool?
+UiPath.Caching.SerializerPolicy.MigrateOnRead.init -> void
+UiPath.Caching.SerializerPolicy.Read.get -> System.Collections.Generic.IReadOnlyList<string!>?
+UiPath.Caching.SerializerPolicy.Read.init -> void
+UiPath.Caching.SerializerPolicy.SerializerPolicy() -> void
+UiPath.Caching.SerializerPolicy.Write.get -> string?
+UiPath.Caching.SerializerPolicy.Write.init -> void
+UiPath.Caching.CachePolicy.FailSafeAllowStaleReads.get -> bool?
+UiPath.Caching.CachePolicy.LocalExpirationOnRead.get -> System.TimeSpan?
+UiPath.Caching.CachePolicy.LocalExpirationOnRead.init -> void
+UiPath.Caching.CachePolicy.LocalJitterMaxDuration.get -> System.TimeSpan?
+UiPath.Caching.CachePolicy.LocalJitterMaxDuration.init -> void
+UiPath.Caching.CachePolicy.FailSafeAllowStaleReads.init -> void
+UiPath.Caching.CachePolicy.FailSafeCooldown.get -> System.TimeSpan?
+UiPath.Caching.CachePolicy.FailSafeCooldown.init -> void
+UiPath.Caching.CachePolicy.FailSafeDistributedReadTimeout.get -> System.TimeSpan?
+UiPath.Caching.CachePolicy.FailSafeDistributedReadTimeout.init -> void
+UiPath.Caching.CachePolicy.FailSafeDistributedEnabled.get -> bool?
+UiPath.Caching.CachePolicy.FailSafeDistributedEnabled.init -> void
+UiPath.Caching.CachePolicy.FailSafeDistributedMaxStaleAge.get -> System.TimeSpan?
+UiPath.Caching.CachePolicy.FailSafeDistributedMaxStaleAge.init -> void
+UiPath.Caching.CachePolicy.FailSafeEnabled.get -> bool?
+UiPath.Caching.CachePolicy.FailSafeEnabled.init -> void
+UiPath.Caching.CachePolicy.FailSafeMaxStaleAge.get -> System.TimeSpan?
+UiPath.Caching.CachePolicy.FailSafeMaxStaleAge.init -> void
+UiPath.Caching.CachePolicy.FailSafeTimeout.get -> System.TimeSpan?
+UiPath.Caching.CachePolicy.FailSafeTimeout.init -> void
+UiPath.Caching.GeneratedStorage
+UiPath.Caching.GeneratedStorage.Both = 0 -> UiPath.Caching.GeneratedStorage
+UiPath.Caching.GeneratedStorage.MemoryOnly = 1 -> UiPath.Caching.GeneratedStorage
+UiPath.Caching.GeneratedStorage.None = 2 -> UiPath.Caching.GeneratedStorage
+UiPath.Caching.GeneratedValue<T>.SkipFailSafe.get -> bool
+UiPath.Caching.GeneratedValue<T>.SkipFailSafe.init -> void
+UiPath.Caching.GeneratedValue<T>.Storage.get -> UiPath.Caching.GeneratedStorage
+UiPath.Caching.GeneratedValue<T>.Storage.init -> void
+UiPath.Caching.ICacheEntry.IsStale.get -> bool
+const UiPath.Caching.Broadcast.CacheEventPropertyNames.Expiration = "_expiration_" -> string!
+const UiPath.Caching.Broadcast.CacheEventPropertyNames.Metadata = "_metadata_" -> string!
+const UiPath.Caching.Broadcast.CacheEventPropertyNames.PeerExpiration = "_peerExpiration_" -> string!
+const UiPath.Caching.Broadcast.CacheEventPropertyNames.PeerFields = "_peerFields_" -> string!
+const UiPath.Caching.Broadcast.CacheEventPropertyNames.PeerMetadata = "_peerMetadata_" -> string!
+const UiPath.Caching.Broadcast.CacheEventPropertyNames.Version = "_version_" -> string!
+UiPath.Caching.Broadcast.CacheEventPropertyNames
+UiPath.Caching.Telemetry.ITelemetryListening
+UiPath.Caching.Telemetry.ITelemetryListening.IsListening.get -> bool
+UiPath.Caching.Telemetry.NullTelemetryProvider.IsListening.get -> bool
+UiPath.Caching.Broadcast.ITopicSubscriptionState
+UiPath.Caching.Broadcast.ITopicSubscriptionState.IsSubscribed.get -> bool
+static UiPath.Caching.CacheKey.Verbatim(string! name) -> UiPath.Caching.CacheKey
+UiPath.Caching.CacheKeyCasing.Verbatim = 2 -> UiPath.Caching.CacheKeyCasing
+~override UiPath.Caching.ChangeResult<T>.Equals(object obj) -> bool
+~override UiPath.Caching.ChangeResult<T>.ToString() -> string
+~override UiPath.Caching.FillResult<T>.Equals(object obj) -> bool
+~override UiPath.Caching.FillResult<T>.ToString() -> string
+override UiPath.Caching.ChangeResult<T>.GetHashCode() -> int
+override UiPath.Caching.FillResult<T>.GetHashCode() -> int
+static UiPath.Caching.CacheExtensions.SetIfChangedAsync<T>(this UiPath.Caching.ICache! cache, UiPath.Caching.CacheKey cacheKey, T? value, System.Collections.Generic.IEqualityComparer<T>! comparer, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ChangeResult<T>>
+static UiPath.Caching.CacheExtensions.SetIfChangedAsync<T>(this UiPath.Caching.ICache! cache, UiPath.Caching.CacheKey cacheKey, T? value, System.Collections.Generic.IEqualityComparer<T>! comparer, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ChangeResult<T>>
+static UiPath.Caching.CacheExtensions.TryFillAsync<T>(this UiPath.Caching.ICache! cache, UiPath.Caching.CacheKey cacheKey, T? value, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.FillResult<T>>
+static UiPath.Caching.CacheExtensions.TryFillAsync<T>(this UiPath.Caching.ICache! cache, UiPath.Caching.CacheKey cacheKey, T? value, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.FillResult<T>>
+static UiPath.Caching.ChangeResult<T>.operator !=(UiPath.Caching.ChangeResult<T> left, UiPath.Caching.ChangeResult<T> right) -> bool
+static UiPath.Caching.ChangeResult<T>.operator ==(UiPath.Caching.ChangeResult<T> left, UiPath.Caching.ChangeResult<T> right) -> bool
+static UiPath.Caching.FillResult<T>.operator !=(UiPath.Caching.FillResult<T> left, UiPath.Caching.FillResult<T> right) -> bool
+static UiPath.Caching.FillResult<T>.operator ==(UiPath.Caching.FillResult<T> left, UiPath.Caching.FillResult<T> right) -> bool
+UiPath.Caching.ChangeOutcome
+UiPath.Caching.ChangeOutcome.Failed = 0 -> UiPath.Caching.ChangeOutcome
+UiPath.Caching.ChangeOutcome.Filled = 1 -> UiPath.Caching.ChangeOutcome
+UiPath.Caching.ChangeOutcome.Replaced = 3 -> UiPath.Caching.ChangeOutcome
+UiPath.Caching.ChangeOutcome.Unchanged = 2 -> UiPath.Caching.ChangeOutcome
+UiPath.Caching.ChangeResult<T>
+UiPath.Caching.ChangeResult<T>.ChangeResult() -> void
+UiPath.Caching.ChangeResult<T>.ChangeResult(UiPath.Caching.ChangeOutcome Outcome, T? Current, System.DateTimeOffset? Expiration = null) -> void
+UiPath.Caching.ChangeResult<T>.Current.get -> T?
+UiPath.Caching.ChangeResult<T>.Current.init -> void
+UiPath.Caching.ChangeResult<T>.Deconstruct(out UiPath.Caching.ChangeOutcome Outcome, out T? Current, out System.DateTimeOffset? Expiration) -> void
+UiPath.Caching.ChangeResult<T>.Equals(UiPath.Caching.ChangeResult<T> other) -> bool
+UiPath.Caching.ChangeResult<T>.Expiration.get -> System.DateTimeOffset?
+UiPath.Caching.ChangeResult<T>.Expiration.init -> void
+UiPath.Caching.ChangeResult<T>.Outcome.get -> UiPath.Caching.ChangeOutcome
+UiPath.Caching.ChangeResult<T>.Outcome.init -> void
+UiPath.Caching.FillOutcome
+UiPath.Caching.FillOutcome.Added = 1 -> UiPath.Caching.FillOutcome
+UiPath.Caching.FillOutcome.Existed = 2 -> UiPath.Caching.FillOutcome
+UiPath.Caching.FillOutcome.Failed = 0 -> UiPath.Caching.FillOutcome
+UiPath.Caching.FillOutcome.Removed = 4 -> UiPath.Caching.FillOutcome
+UiPath.Caching.FillOutcome.Unreadable = 3 -> UiPath.Caching.FillOutcome
+UiPath.Caching.FillResult<T>
+UiPath.Caching.FillResult<T>.Deconstruct(out UiPath.Caching.FillOutcome Outcome, out T? Existing, out System.DateTimeOffset? Expiration) -> void
+UiPath.Caching.FillResult<T>.Equals(UiPath.Caching.FillResult<T> other) -> bool
+UiPath.Caching.FillResult<T>.Existing.get -> T?
+UiPath.Caching.FillResult<T>.Existing.init -> void
+UiPath.Caching.FillResult<T>.Expiration.get -> System.DateTimeOffset?
+UiPath.Caching.FillResult<T>.Expiration.init -> void
+UiPath.Caching.FillResult<T>.FillResult() -> void
+UiPath.Caching.FillResult<T>.FillResult(UiPath.Caching.FillOutcome Outcome, T? Existing, System.DateTimeOffset? Expiration = null) -> void
+UiPath.Caching.FillResult<T>.Outcome.get -> UiPath.Caching.FillOutcome
+UiPath.Caching.FillResult<T>.Outcome.init -> void
+UiPath.Caching.ICache.SetIfChangedAsync<T>(ref UiPath.Caching.CacheKeyHandler cacheKey, T? value, System.Collections.Generic.IEqualityComparer<T>! comparer, System.DateTimeOffset expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ChangeResult<T>>
+UiPath.Caching.ICache.SetIfChangedAsync<T>(ref UiPath.Caching.CacheKeyHandler cacheKey, T? value, System.Collections.Generic.IEqualityComparer<T>! comparer, System.TimeSpan expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ChangeResult<T>>
+UiPath.Caching.ICache.SetIfChangedAsync<T>(UiPath.Caching.CacheKey cacheKey, T? value, System.Collections.Generic.IEqualityComparer<T>! comparer, System.DateTimeOffset expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ChangeResult<T>>
+UiPath.Caching.ICache.SetIfChangedAsync<T>(UiPath.Caching.CacheKey cacheKey, T? value, System.Collections.Generic.IEqualityComparer<T>! comparer, System.TimeSpan expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ChangeResult<T>>
+UiPath.Caching.ICache.TryFillAsync<T>(ref UiPath.Caching.CacheKeyHandler cacheKey, T? value, System.DateTimeOffset expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.FillResult<T>>
+UiPath.Caching.ICache.TryFillAsync<T>(ref UiPath.Caching.CacheKeyHandler cacheKey, T? value, System.TimeSpan expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.FillResult<T>>
+UiPath.Caching.ICache.TryFillAsync<T>(UiPath.Caching.CacheKey cacheKey, T? value, System.DateTimeOffset expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.FillResult<T>>
+UiPath.Caching.ICache.TryFillAsync<T>(UiPath.Caching.CacheKey cacheKey, T? value, System.TimeSpan expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.FillResult<T>>
+UiPath.Caching.ICache<T>.SetIfChangedAsync(ref UiPath.Caching.CacheKeyHandler cacheKey, T? value, System.Collections.Generic.IEqualityComparer<T>! comparer, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ChangeResult<T>>
+UiPath.Caching.ICache<T>.SetIfChangedAsync(ref UiPath.Caching.CacheKeyHandler cacheKey, T? value, System.Collections.Generic.IEqualityComparer<T>! comparer, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ChangeResult<T>>
+UiPath.Caching.ICache<T>.SetIfChangedAsync(UiPath.Caching.CacheKey cacheKey, T? value, System.Collections.Generic.IEqualityComparer<T>! comparer, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ChangeResult<T>>
+UiPath.Caching.ICache<T>.SetIfChangedAsync(UiPath.Caching.CacheKey cacheKey, T? value, System.Collections.Generic.IEqualityComparer<T>! comparer, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ChangeResult<T>>
+UiPath.Caching.ICache<T>.TryFillAsync(ref UiPath.Caching.CacheKeyHandler cacheKey, T? value, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.FillResult<T>>
+UiPath.Caching.ICache<T>.TryFillAsync(ref UiPath.Caching.CacheKeyHandler cacheKey, T? value, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.FillResult<T>>
+UiPath.Caching.ICache<T>.TryFillAsync(UiPath.Caching.CacheKey cacheKey, T? value, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.FillResult<T>>
+UiPath.Caching.ICache<T>.TryFillAsync(UiPath.Caching.CacheKey cacheKey, T? value, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.FillResult<T>>
+UiPath.Caching.NullCache.SetIfChangedAsync<T>(UiPath.Caching.CacheKey cacheKey, T? value, System.Collections.Generic.IEqualityComparer<T>! comparer, System.DateTimeOffset expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ChangeResult<T>>
+UiPath.Caching.NullCache.SetIfChangedAsync<T>(UiPath.Caching.CacheKey cacheKey, T? value, System.Collections.Generic.IEqualityComparer<T>! comparer, System.TimeSpan expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ChangeResult<T>>
+UiPath.Caching.NullCache.TryFillAsync<T>(UiPath.Caching.CacheKey cacheKey, T? value, System.DateTimeOffset expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.FillResult<T>>
+UiPath.Caching.NullCache.TryFillAsync<T>(UiPath.Caching.CacheKey cacheKey, T? value, System.TimeSpan expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.FillResult<T>>
+UiPath.Caching.IMigrationCache
+static UiPath.Caching.CacheExtensions.AsMigrationCache(this UiPath.Caching.ICache! cache) -> UiPath.Caching.IMigrationCache!
+~override UiPath.Caching.SnapshotRead<T>.Equals(object obj) -> bool
+~override UiPath.Caching.SnapshotRead<T>.ToString() -> string
+override UiPath.Caching.SnapshotRead<T>.GetHashCode() -> int
+static UiPath.Caching.SnapshotRead<T>.operator !=(UiPath.Caching.SnapshotRead<T> left, UiPath.Caching.SnapshotRead<T> right) -> bool
+static UiPath.Caching.SnapshotRead<T>.operator ==(UiPath.Caching.SnapshotRead<T> left, UiPath.Caching.SnapshotRead<T> right) -> bool
+UiPath.Caching.IMigrationCache.DeleteAsync<T>(UiPath.Caching.CacheKey cacheKey, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.StoreOutcome>
+UiPath.Caching.IMigrationCache.ReadSnapshotAsync<T>(UiPath.Caching.CacheKey cacheKey, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.SnapshotRead<T>>
+UiPath.Caching.IMigrationCache.WriteAsync<T>(UiPath.Caching.CacheKey cacheKey, T? value, System.DateTimeOffset expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.StoreOutcome>
+UiPath.Caching.NullCache.DeleteAsync<T>(UiPath.Caching.CacheKey cacheKey, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.StoreOutcome>
+UiPath.Caching.NullCache.ReadSnapshotAsync<T>(UiPath.Caching.CacheKey cacheKey, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.SnapshotRead<T>>
+UiPath.Caching.NullCache.WriteAsync<T>(UiPath.Caching.CacheKey cacheKey, T? value, System.DateTimeOffset expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.StoreOutcome>
+UiPath.Caching.SnapshotOutcome
+UiPath.Caching.SnapshotOutcome.Absent = 1 -> UiPath.Caching.SnapshotOutcome
+UiPath.Caching.SnapshotOutcome.Failed = 0 -> UiPath.Caching.SnapshotOutcome
+UiPath.Caching.SnapshotOutcome.Found = 2 -> UiPath.Caching.SnapshotOutcome
+UiPath.Caching.SnapshotOutcome.Unreadable = 3 -> UiPath.Caching.SnapshotOutcome
+UiPath.Caching.SnapshotRead<T>
+UiPath.Caching.SnapshotRead<T>.Deconstruct(out UiPath.Caching.SnapshotOutcome Outcome, out UiPath.Caching.ICacheEntry<T?>? Entry) -> void
+UiPath.Caching.SnapshotRead<T>.Entry.get -> UiPath.Caching.ICacheEntry<T?>?
+UiPath.Caching.SnapshotRead<T>.Entry.init -> void
+UiPath.Caching.SnapshotRead<T>.Equals(UiPath.Caching.SnapshotRead<T> other) -> bool
+UiPath.Caching.SnapshotRead<T>.Outcome.get -> UiPath.Caching.SnapshotOutcome
+UiPath.Caching.SnapshotRead<T>.Outcome.init -> void
+UiPath.Caching.SnapshotRead<T>.SnapshotRead() -> void
+UiPath.Caching.SnapshotRead<T>.SnapshotRead(UiPath.Caching.SnapshotOutcome Outcome, UiPath.Caching.ICacheEntry<T?>? Entry) -> void
+UiPath.Caching.StoreOutcome
+UiPath.Caching.StoreOutcome.Committed = 2 -> UiPath.Caching.StoreOutcome
+UiPath.Caching.StoreOutcome.Failed = 0 -> UiPath.Caching.StoreOutcome
+UiPath.Caching.StoreOutcome.NotSent = 1 -> UiPath.Caching.StoreOutcome
+UiPath.Caching.StoreOutcome.Unknown = 3 -> UiPath.Caching.StoreOutcome
+UiPath.Caching.AddOutcome
+UiPath.Caching.AddOutcome.Added = 2 -> UiPath.Caching.AddOutcome
+UiPath.Caching.AddOutcome.Exists = 3 -> UiPath.Caching.AddOutcome
+UiPath.Caching.AddOutcome.Failed = 0 -> UiPath.Caching.AddOutcome
+UiPath.Caching.AddOutcome.NotSent = 1 -> UiPath.Caching.AddOutcome
+UiPath.Caching.AddOutcome.Unknown = 4 -> UiPath.Caching.AddOutcome
+UiPath.Caching.IMigrationCache.TryCreateAsync<T>(UiPath.Caching.CacheKey cacheKey, T? value, System.DateTimeOffset expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.AddOutcome>
+UiPath.Caching.NullCache.TryCreateAsync<T>(UiPath.Caching.CacheKey cacheKey, T? value, System.DateTimeOffset expiration, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.AddOutcome>
+UiPath.Caching.Broadcast.ITopic<T>.Refused -> System.Action<System.Exception!>?
+UiPath.Caching.Broadcast.ITopic<T>.Transport.get -> string?
+UiPath.Caching.Broadcast.IEventFormatterProxy<T>.CreateSourceMatcher(System.Uri! source) -> UiPath.Caching.Broadcast.IEventSourceMatcher?
+UiPath.Caching.GeneratorContext<T>
+UiPath.Caching.GeneratorContext<T>.GeneratorContext() -> void
+UiPath.Caching.GeneratorContext<T>.HasPreviousValue.get -> bool
+UiPath.Caching.GeneratorContext<T>.PreviousValue.get -> T?
+UiPath.Caching.GeneratorContext<T>.ETag.get -> string?
+UiPath.Caching.GeneratorContext<T>.LastModified.get -> System.DateTimeOffset?
+UiPath.Caching.GeneratorContext<T>.NotModified(System.DateTimeOffset? expiration = null) -> UiPath.Caching.GeneratorResult<T>
+UiPath.Caching.GeneratorContext<T>.Modified(T? value, string? etag = null, System.DateTimeOffset? lastModified = null, System.DateTimeOffset? expiration = null) -> UiPath.Caching.GeneratorResult<T>
+static UiPath.Caching.GeneratorContext<T>.WithPrevious(T? value, string? etag = null, System.DateTimeOffset? lastModified = null) -> UiPath.Caching.GeneratorContext<T>
+UiPath.Caching.GeneratorResult<T>
+UiPath.Caching.GeneratorResult<T>.GeneratorResult() -> void
+UiPath.Caching.GeneratorResult<T>.Value.get -> T?
+UiPath.Caching.GeneratorResult<T>.Expiration.get -> System.DateTimeOffset?
+UiPath.Caching.GeneratorResult<T>.ETag.get -> string?
+UiPath.Caching.GeneratorResult<T>.LastModified.get -> System.DateTimeOffset?
+UiPath.Caching.GeneratorResult<T>.IsNotModified.get -> bool
+UiPath.Caching.GeneratorResult<T>.SkipFailSafe.get -> bool
+UiPath.Caching.GeneratorResult<T>.SkipFailSafe.init -> void
+UiPath.Caching.ICache.GetOrAddAsync<T>(UiPath.Caching.CacheKey cacheKey, System.Func<UiPath.Caching.GeneratorContext<T>, System.Threading.CancellationToken, System.Threading.Tasks.Task<UiPath.Caching.GeneratorResult<T>>!>! generator, UiPath.Caching.CachePolicy! policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T?>
+UiPath.Caching.ICache.GetOrAddAsync<T, TState>(UiPath.Caching.CacheKey cacheKey, TState state, System.Func<TState, UiPath.Caching.GeneratorContext<T>, System.Threading.CancellationToken, System.Threading.Tasks.Task<UiPath.Caching.GeneratorResult<T>>!>! generator, UiPath.Caching.CachePolicy! policy, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T?>
+UiPath.Caching.ICache<T>.GetOrAddAsync(UiPath.Caching.CacheKey cacheKey, System.Func<UiPath.Caching.GeneratorContext<T>, System.Threading.CancellationToken, System.Threading.Tasks.Task<UiPath.Caching.GeneratorResult<T>>!>! generator, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T?>
+UiPath.Caching.ICache<T>.GetOrAddAsync<TState>(UiPath.Caching.CacheKey cacheKey, TState state, System.Func<TState, UiPath.Caching.GeneratorContext<T>, System.Threading.CancellationToken, System.Threading.Tasks.Task<UiPath.Caching.GeneratorResult<T>>!>! generator, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T?>
+UiPath.Caching.GeneratorResult<T>.ValidateContext(UiPath.Caching.GeneratorContext<T> context) -> UiPath.Caching.GeneratorResult<T>
+UiPath.Caching.IConditionalRefreshCache
+UiPath.Caching.IConditionalRefreshCache.GetOrAddAsync<T, TState>(UiPath.Caching.CacheKey cacheKey, TState state, System.Func<TState, UiPath.Caching.GeneratorContext<T>, System.Threading.CancellationToken, System.Threading.Tasks.Task<UiPath.Caching.GeneratorResult<T>>!>! generator, UiPath.Caching.CachePolicy? policy, System.Threading.CancellationToken token) -> System.Threading.Tasks.ValueTask<T?>
+UiPath.Caching.IConditionalRefreshCache<T>
+UiPath.Caching.IConditionalRefreshCache<T>.GetOrAddAsync<TState>(UiPath.Caching.CacheKey cacheKey, TState state, System.Func<TState, UiPath.Caching.GeneratorContext<T>, System.Threading.CancellationToken, System.Threading.Tasks.Task<UiPath.Caching.GeneratorResult<T>>!>! generator, System.Threading.CancellationToken token) -> System.Threading.Tasks.ValueTask<T?>
+UiPath.Caching.CacheOptions.DisabledProviderFallback.get -> string?
+UiPath.Caching.CacheOptions.DisabledProviderFallback.set -> void
+UiPath.Caching.CacheOptions.KeyNamespace.get -> string!
+UiPath.Caching.CacheOptions.KeyNamespace.set -> void
