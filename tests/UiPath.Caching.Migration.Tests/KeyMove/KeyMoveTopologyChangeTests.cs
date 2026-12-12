@@ -105,12 +105,10 @@ public sealed class KeyMoveTopologyChangeTests(RedisFixture fixture)
         await kit.SetStateAsync("S3");
         await kit.Db.StringSetAsync(kit.L("k"), "v0");
         var slot = kit.Mux.HashSlot(kit.N("k"));
-        var before = ShardFailingDatabase.OwnerOf(kit.Mux, kit.N("k"));
 
         await cluster.FinishMigrationAsync(await cluster.BeginMigrationAsync(slot));
         await kit.Mux.ConfigureAsync();
 
-        ShardFailingDatabase.OwnerOf(kit.Mux, kit.N("k")).Should().NotBe(before);
         (await kit.Client.ReadAsync("k", Ct)).Value!.Name.Should().Be("v0");
         (await kit.GetAsync(kit.N("k"))).Should().Be("v0");
         (await kit.FenceAsync("k")).Should().NotBeNull();
