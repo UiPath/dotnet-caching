@@ -24,33 +24,36 @@ public static class TypeExtensions
         {typeof(string), "string"},
     }.ToFrozenDictionary();
 
-    public static List<T> GetAllPublicConstantValues<T>(this Type type) =>
+    extension(Type type)
+    {
+        public List<T> GetAllPublicConstantValues<T>() =>
         [.. type
             .GetFields(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
             .Where(fi => fi.IsLiteral && !fi.IsInitOnly && fi.FieldType == typeof(T))
             .Select(x => x.GetRawConstantValue())
             .OfType<T>()];
 
-    internal static string GetCacheFriendlyTypeName(this Type type, char separator)
-    {
-        if (type.IsGenericParameter || !type.IsGenericType)
+        internal string GetCacheFriendlyTypeName(char separator)
         {
-            return TypesToFriendlyNames.TryGetValue(type, out var friendlyName) ? friendlyName : type.Name;
-        }
-
-        var builder = new StringBuilder();
-        var name = type.Name;
-        builder.Append(name, 0, name.IndexOf('`')).Append(separator);
-        var first = true;
-        foreach (var arg in type.GetGenericArguments())
-        {
-            if (!first)
+            if (type.IsGenericParameter || !type.IsGenericType)
             {
-                builder.Append(',');
+                return TypesToFriendlyNames.TryGetValue(type, out var friendlyName) ? friendlyName : type.Name;
             }
-            builder.Append(GetCacheFriendlyTypeName(arg, separator));
-            first = false;
+
+            var builder = new StringBuilder();
+            var name = type.Name;
+            builder.Append(name, 0, name.IndexOf('`')).Append(separator);
+            var first = true;
+            foreach (var arg in type.GetGenericArguments())
+            {
+                if (!first)
+                {
+                    builder.Append(',');
+                }
+                builder.Append(GetCacheFriendlyTypeName(arg, separator));
+                first = false;
+            }
+            return builder.ToString();
         }
-        return builder.ToString();
     }
 }

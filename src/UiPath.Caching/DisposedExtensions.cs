@@ -3,9 +3,12 @@ using System.Diagnostics;
 namespace UiPath.Caching;
 internal static class DisposedExtensions
 {
-    [StackTraceHidden, DebuggerStepThrough]
-    public static void ThrowIfDisposed(this IDisposable disposable, [DoesNotReturnIf(true)] bool condition)
+    extension(IDisposable disposable)
     {
-        ObjectDisposedException.ThrowIf(condition, disposable);
+        [StackTraceHidden, DebuggerStepThrough]
+        public void ThrowIfDisposed([DoesNotReturnIf(true)] bool condition)
+        {
+            ObjectDisposedException.ThrowIf(condition, disposable);
+        }
     }
 }

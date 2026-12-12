@@ -1,2 +1,6 @@
 #nullable enable
 UiPath.Caching.OpenTelemetry.CachingTelemetryProvider.IsListening.get -> bool
+UiPath.Caching.OpenTelemetry.CachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!)
+UiPath.Caching.OpenTelemetry.CachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddOpenTelemetry() -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.OpenTelemetry.CachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddOpenTelemetry(bool enabled) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.OpenTelemetry.CachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddOpenTelemetry(string! fieldName) -> UiPath.Caching.Config.ICachingBuilder!
