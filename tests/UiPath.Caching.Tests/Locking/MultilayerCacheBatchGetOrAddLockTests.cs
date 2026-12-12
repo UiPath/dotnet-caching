@@ -32,18 +32,20 @@ public class MultilayerCacheBatchGetOrAddLockTests(ITestContextAccessor testCont
     private ICacheEventFactory _cacheEventFactory = default!;
     private InMemoryRedisCacheOptions _options = default!;
     private TopicKey _topicKey = default!;
-    private MultilayerCache? _sut;
+
     private MultilayerCache Sut
     {
         get
         {
-            if (_sut is not null)
+            if (field is not null)
             {
-                return _sut;
+                return field;
             }
 
-            lock (_sutLock) { return _sut ??= RunTables.Track(_fixture.Create<MultilayerCache>()); }
+            lock (_sutLock) { return field ??= RunTables.Track(_fixture.Create<MultilayerCache>()); }
         }
+
+        set;
     }
 
     [Fact]

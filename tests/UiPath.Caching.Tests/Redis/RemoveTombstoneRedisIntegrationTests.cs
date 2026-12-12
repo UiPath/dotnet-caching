@@ -20,12 +20,11 @@ public sealed class RemoveTombstoneRedisIntegrationTests(RedisContainerFixture f
 
     private readonly string _app = $"tb{Guid.NewGuid():N}"[..10];
     private readonly List<ServiceProvider> _nodes = [];
-    private ManualTimeProvider? _time;
     private ConnectionMultiplexer? _raw;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private ManualTimeProvider Clock => _time ??= new(new DateTimeOffset(Server().Time(), TimeSpan.Zero));
+    private ManualTimeProvider Clock { get => field ??= new(new DateTimeOffset(Server().Time(), TimeSpan.Zero)); set; }
 
     private IDatabase Raw => (_raw ??= ConnectionMultiplexer.Connect(fixture.ConnectionString)).GetDatabase();
 

@@ -32,5 +32,5 @@ internal sealed partial class KeyMoveNode
     /// <summary>The exact value of the group's claim field the commands act on; null when it is absent or the node keeps no claim.</summary>
     internal async Task<string?> ReadClaimAsync(string group) => _claims is { } claims ? await claims.ReadAsync(group).ConfigureAwait(false) : null;
 
-    private Task<ClaimCommandOutcome> RunClaimAsync(string group, Func<IClaimCommands, Task<ClaimCommandOutcome>> run) => RunClaimAsync(_claims, group, run, _setup.Alert);
+    private Task<ClaimCommandOutcome> RunClaimAsync(string group, Func<IClaimCommands, Task<ClaimCommandOutcome>> run) => RunClaimAsync(_claims, group, run, Setup.Alert);
 }

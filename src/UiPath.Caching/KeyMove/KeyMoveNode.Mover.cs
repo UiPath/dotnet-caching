@@ -50,7 +50,7 @@ internal sealed partial class KeyMoveNode
         if (parts.Movers is { } moving)
         {
             // A group with no string cache walks an empty plan, so its certificate and sweep still come.
-            foreach (var group in _setup.Groups.Where(group => group.InstanceMove).Select(group => group.Name))
+            foreach (var group in Setup.Groups.Where(group => group.InstanceMove).Select(group => group.Name))
             {
                 movers[group] = new InstanceGroupMover(group, () => BuildMover(group, parts, moving), (kind, detail) => Alert(group, kind, detail));
                 if (ScansOf(group).Count > 0)
@@ -64,8 +64,8 @@ internal sealed partial class KeyMoveNode
             ? new InstanceStreamDrain(new StreamDrainGate(parts.Placement, _time, (kind, detail) => Alert(string.Empty, kind, detail), departedNodes: held.DepartedNodes, hold: held.Hold), held.StreamsOf)
             : null;
         var status = parts.Movers is null ? null : new InstanceMoverStatus(movers.GetValueOrDefault, parts.Generations);
-        var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, _time, _setup.Driver.AdvertFresh / 2, ownership: OwnershipOf);
-        var dryRun = parts.Movers is null ? null : new InstanceDryRun(parts.Movers.Sides, ScansOf, OwnershipOf, HoldsLease, _time, _setup.Driver.DryRunMaxAge, DryRunPace, maxHashFields: HashCap(), cacheOf: CacheOf);
+        var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, _time, Setup.Driver.AdvertFresh / 2, ownership: OwnershipOf);
+        var dryRun = parts.Movers is null ? null : new InstanceDryRun(parts.Movers.Sides, ScansOf, OwnershipOf, HoldsLease, _time, Setup.Driver.DryRunMaxAge, DryRunPace, maxHashFields: HashCap(), cacheOf: CacheOf);
         return new InstanceRun(movers, markers, status, streams, canary, dryRun);
     }
 
@@ -76,11 +76,11 @@ internal sealed partial class KeyMoveNode
         OwnershipOf(group),
         cancellationToken => ReadStateAsync(group, cancellationToken),
         moving.EffectChanges,
-        _setup.State.MarkerOrphanAfter,
+        Setup.State.MarkerOrphanAfter,
         _time,
         (kind, detail) => Alert(group, kind, detail),
-        _setup.MarkerSweepScheduled,
-        hashFields: InstanceKeyOwners.HashFieldsOf(_setup.KeySpace, group, HashCap(group)));
+        Setup.MarkerSweepScheduled,
+        hashFields: InstanceKeyOwners.HashFieldsOf(Setup.KeySpace, group, HashCap(group)));
 
     private (InstanceMover Mover, InstanceSweeper Sweeper) BuildMover(string group, InstanceNodeParts parts, InstanceMoverParts moving)
     {
@@ -99,20 +99,20 @@ internal sealed partial class KeyMoveNode
         return (mover, new InstanceSweeper(group, mover, moving.Witness, parts.Generations, ReadAsync, store));
     }
 
-    private Func<string, InstanceKeyOwnership> OwnershipOf(string group) => InstanceKeyOwners.Of(_setup.KeySpace, group);
+    private Func<string, InstanceKeyOwnership> OwnershipOf(string group) => InstanceKeyOwners.Of(Setup.KeySpace, group);
 
-    private int HashCap(string? group = null) => _setup.Caches.Where(cache => cache.Kind == KeyMoveKind.Hash && (group is null || cache.Group == group)).Select(cache => cache.MaxHashFields ?? InstancePromotionOptions.DefaultMaxHashFields).DefaultIfEmpty(InstancePromotionOptions.DefaultMaxHashFields).Max();
+    private int HashCap(string? group = null) => Setup.Caches.Where(cache => cache.Kind == KeyMoveKind.Hash && (group is null || cache.Group == group)).Select(cache => cache.MaxHashFields ?? InstancePromotionOptions.DefaultMaxHashFields).DefaultIfEmpty(InstancePromotionOptions.DefaultMaxHashFields).Max();
 
-    private Func<string, string> CacheOf(string group) => InstanceKeyOwners.CacheOf(_setup.KeySpace, group);
+    private Func<string, string> CacheOf(string group) => InstanceKeyOwners.CacheOf(Setup.KeySpace, group);
 
-    private IReadOnlyList<MoveScan> ScansOf(string group) => MoveScan.For(_setup.KeySpace, group, MoveSide.Standard);
+    private IReadOnlyList<MoveScan> ScansOf(string group) => MoveScan.For(Setup.KeySpace, group, MoveSide.Standard);
 
     // A marker sweep pass runs once per upkeep interval, so an orphan marker can stand up to one interval past the orphan time.
     private IEnumerable<Task> MoverLoops(CancellationToken cancellationToken) =>
         _instanceRun is { } run
-            ? run.Movers.Select(pair => Task.Run(() => pair.Value.LoopAsync(() => HoldsLease(pair.Key), _setup.State.PollInterval, _time, cancellationToken), CancellationToken.None))
+            ? run.Movers.Select(pair => Task.Run(() => pair.Value.LoopAsync(() => HoldsLease(pair.Key), Setup.State.PollInterval, _time, cancellationToken), CancellationToken.None))
                 .Concat(run.Markers.Select(pair => Task.Run(
-                    () => pair.Value.LoopAsync(() => HoldsLease(pair.Key), _setup.State.PollInterval, _setup.State.UpkeepInterval, cancellationToken), CancellationToken.None)))
+                    () => pair.Value.LoopAsync(() => HoldsLease(pair.Key), Setup.State.PollInterval, Setup.State.UpkeepInterval, cancellationToken), CancellationToken.None)))
             : [];
 
     private void StopInstanceRun()

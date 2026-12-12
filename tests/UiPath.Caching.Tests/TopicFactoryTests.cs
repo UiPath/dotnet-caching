@@ -10,8 +10,7 @@ public class TopicFactoryTests : IAsyncLifetime
     private ITopicProvider _defaultProvider = default!;
     private TopicKey _topicKey = default!;
 
-    private TopicFactory? _sut = null;
-    private TopicFactory Sut => _sut ??= new TopicFactory(Options.Create(_cacheOptions), _providers);
+    private TopicFactory Sut { get => field ??= new TopicFactory(Options.Create(_cacheOptions), _providers); set; } = null;
 
     [Theory]
     [InlineData("")]
@@ -34,7 +33,7 @@ public class TopicFactoryTests : IAsyncLifetime
     [Fact]
     public void Empty_factory()
     {
-        _sut = new TopicFactory(Options.Create(_cacheOptions));
+        Sut = new TopicFactory(Options.Create(_cacheOptions));
         Sut.Get(_fixture.Create<string>()).Should().BeOfType<NullTopicProvider>();
     }
 

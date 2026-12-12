@@ -41,7 +41,6 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     private string _streamsSearchPattern = string.Empty;
     private bool _searchPatternIsDerived;
     private PeriodicTimer? _timer;
-    private RedisKey _lockKey;
     private IRedisKeyStrategy _hashKeyStrategy = default!;
     private string _quarantineMarker = string.Empty;
 
@@ -78,7 +77,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
     internal Task Task { get; private set; } = Task.CompletedTask;
 
-    internal RedisKey LockKey => _lockKey;
+    internal RedisKey LockKey { get; private set; }
 
     internal bool HoldsDepartedSnapshot => _departed is not null;
 
@@ -124,7 +123,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         }
 
         _nodeList = new NodeListStore(_redis, NodeListStore.KeyFor(_cacheOptions, _redisOptions));
-        _lockKey = stringKeyStrategy.GetRedisKey(LibraryKeyNames.MaintainerLock(_cacheOptions.Separator));
+        LockKey = stringKeyStrategy.GetRedisKey(LibraryKeyNames.MaintainerLock(_cacheOptions.Separator));
         _hashKeyStrategy = hashKeyStrategy;
         _quarantineMarker = LibraryKeyNames.QuarantineMarker(_cacheOptions.Separator);
         _supportsXtrimMinId = new Lazy<bool>(() => _redis.Version >= Version.Parse("6.2.0"));
@@ -142,7 +141,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         bool ownsLock = false;
         try
         {
-            ownsLock = await Database.LockTakeAsync(_lockKey, _lockValue, _streamOptions.MaintainerCheckInterval, CommandFlags.DemandMaster).ConfigureAwait(false);
+            ownsLock = await Database.LockTakeAsync(LockKey, _lockValue, _streamOptions.MaintainerCheckInterval, CommandFlags.DemandMaster).ConfigureAwait(false);
             if (!ownsLock)
             {
                 return;
@@ -166,7 +165,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             {
                 try
                 {
-                    await Database.LockReleaseAsync(_lockKey, _lockValue, CommandFlags.DemandMaster).ConfigureAwait(false);
+                    await Database.LockReleaseAsync(LockKey, _lockValue, CommandFlags.DemandMaster).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -578,7 +577,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     /// <summary>Right before the delete, whether the group is still the delete's to take.</summary>
     private async Task<bool> StillDepartedAsync(StreamContext context, StreamGroupInfo groupInfo, string reason, CancellationToken cancellationToken)
     {
-        if (await Database.LockQueryAsync(_lockKey, CommandFlags.DemandMaster).ConfigureAwait(false) != _lockValue)
+        if (await Database.LockQueryAsync(LockKey, CommandFlags.DemandMaster).ConfigureAwait(false) != _lockValue)
         {
             return false;
         }

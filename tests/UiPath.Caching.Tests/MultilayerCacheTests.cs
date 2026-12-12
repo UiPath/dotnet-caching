@@ -1,4 +1,5 @@
 #pragma warning disable CA2012 // NSubstitute setups call the ValueTask-returning members without consuming the result.
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging;
@@ -33,13 +34,12 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
     private CacheKey _innerMultiKey = default!;
     private ILogger _logger = default!;
 
-    private MultilayerCache? _sut = null;
-
     public interface ITopicProviderWithConnectionState : ITopicProvider, IConnectionState
     {
     }
 
-    private MultilayerCache Sut => _sut ??= RunTables.Track(_fixture.Create<MultilayerCache>());
+    [AllowNull]
+    private MultilayerCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerCache>()); set; } = null;
 
     [Fact]
     public void An_inner_tier_that_tracks_invalidations_is_told_of_them()
@@ -481,7 +481,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
     public async Task GetOrAdd_stores_generator_null_when_CacheNullValues_true()
     {
         _options.CacheNullValues = true;
-        _sut = null; // rebuild with updated options
+        Sut = null; // rebuild with updated options
         var generatorWasCalled = false;
         Task<string?> Generator(CancellationToken _)
         {
@@ -534,7 +534,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
     public async Task Set_null_with_CacheNullValues_persists_through_inner_cache()
     {
         _options.CacheNullValues = true;
-        _sut = null;
+        Sut = null;
         _innerCache.SetAsync<string?>(_innerCacheKey, default, Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
         _topic.PublishAsync(Arg.Any<ICacheEvent>(), Arg.Any<CancellationToken>())
@@ -569,7 +569,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
     public async Task Multi_set_keeps_null_entries_in_set_path_when_CacheNullValues_true()
     {
         _options.CacheNullValues = true;
-        _sut = null;
+        Sut = null;
         _innerCache.SetAsync<string?>(Arg.Any<KeyValuePair<CacheKey, string?>[]>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
 
@@ -592,7 +592,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
     public async Task Multi_set_forwards_caller_expiration_to_inner_cache()
     {
         _options.CacheNullValues = true;
-        _sut = null;
+        Sut = null;
         _innerCache.SetAsync<string?>(Arg.Any<KeyValuePair<CacheKey, string?>[]>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
         var ttl = TimeSpan.FromMinutes(7);

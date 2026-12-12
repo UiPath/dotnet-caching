@@ -7,9 +7,7 @@ public class ShardPrefixRedisKeyStrategyTests
     public string _prefix = default!;
     public char _separator = default!;
 
-    private ShardPrefixRedisKeyStrategy? _sut = null;
-
-    private ShardPrefixRedisKeyStrategy Sut => _sut ??= new ShardPrefixRedisKeyStrategy(_prefix, _separator);
+    private ShardPrefixRedisKeyStrategy Sut { get => field ??= new ShardPrefixRedisKeyStrategy(_prefix, _separator); set; } = null;
 
 
     [Theory]

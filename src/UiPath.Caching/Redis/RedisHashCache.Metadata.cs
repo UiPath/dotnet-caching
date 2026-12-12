@@ -31,7 +31,7 @@ internal sealed partial class RedisHashCache
 
                     using (payload)
                     {
-                        if (_cacheNullValues)
+                        if (CachesNulls)
                         {
                             ret = await _write.ExecuteAsync(static async (s, token) =>
                             {
@@ -59,7 +59,7 @@ internal sealed partial class RedisHashCache
                         }
                     }
                 }
-                else if (_cacheNullValues)
+                else if (CachesNulls)
                 {
                     ret = await _write.ExecuteAsync(static async (s, token) =>
                     {
@@ -150,7 +150,7 @@ internal sealed partial class RedisHashCache
         metadata = MetadataToWrite(metadata, writer);
         if (metadata != null)
         {
-            if (_cacheNullValues)
+            if (CachesNulls)
             {
                 transaction.AddCondition(Condition.KeyExists(redisKey));
             }
@@ -174,7 +174,7 @@ internal sealed partial class RedisHashCache
             }
             return payload;
         }
-        if (_cacheNullValues)
+        if (CachesNulls)
         {
             transaction.AddCondition(Condition.KeyExists(redisKey));
             var marker = transaction.HashSetAsync(redisKey, EmptyMarkerEntries(), QueuedFlags(commands));
@@ -190,9 +190,9 @@ internal sealed partial class RedisHashCache
 
     /// <summary>The metadata a write asks to store: none for an empty hash unless nulls are cached, which keeps the empty hash as its metadata.</summary>
     private IDictionary<string, string?>? MetadataRequested(int valueCount, IDictionary<string, string?>? metadata) =>
-        valueCount > 0 || _cacheNullValues ? metadata : null;
+        valueCount > 0 || CachesNulls ? metadata : null;
 
     /// <summary>With a non-JSON serializer the metadata field is left out when it is empty and nulls are not cached, so the hash reads back with none; the JSON default keeps writing it as it always has.</summary>
     private IDictionary<string, string?>? MetadataToWrite(IDictionary<string, string?>? metadata, ICacheValueSerializer? writer) =>
-        writer is not null && !_cacheNullValues && metadata is { Count: 0 } ? null : metadata;
+        writer is not null && !CachesNulls && metadata is { Count: 0 } ? null : metadata;
 }

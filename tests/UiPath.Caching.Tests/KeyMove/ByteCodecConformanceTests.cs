@@ -18,11 +18,10 @@ public sealed class ByteCodecConformanceTests(RedisContainerFixture fixture) : I
     private readonly string _app = $"bc{Guid.NewGuid():N}"[..10];
     private readonly List<ServiceProvider> _providers = [];
     private ConnectionMultiplexer? _raw;
-    private ManualTimeProvider? _time;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private ManualTimeProvider Time => _time ??= new(new DateTimeOffset(DateTime.SpecifyKind(Db.Multiplexer.GetServer(Db.Multiplexer.GetEndPoints()[0]).Time(), DateTimeKind.Utc)));
+    private ManualTimeProvider Time { get => field ??= new(new DateTimeOffset(DateTime.SpecifyKind(Db.Multiplexer.GetServer(Db.Multiplexer.GetEndPoints()[0]).Time(), DateTimeKind.Utc))); set; }
 
     private IDatabase Db => (_raw ??= ConnectionMultiplexer.Connect(fixture.ConnectionString)).GetDatabase();
 

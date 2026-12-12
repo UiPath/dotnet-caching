@@ -6,15 +6,13 @@ namespace UiPath.Caching.Migration;
 internal sealed class KeyMover<T> : IMoveTarget
     where T : class
 {
-    private readonly KeyMoveClientParts<T> _p;
     private readonly KeyPromotion<T> _promotion;
     private readonly KeyPromotion<T> _reversePromotion;
-    private readonly ISupersessionHandler _supersession;
 
     public KeyMover(KeyMoveClientParts<T> parts, ISupersessionHandler? supersession = null)
     {
-        _p = parts ?? throw new ArgumentNullException(nameof(parts));
-        _supersession = supersession ?? SkipSupersession.Instance;
+        Parts = parts ?? throw new ArgumentNullException(nameof(parts));
+        Supersession = supersession ?? SkipSupersession.Instance;
         var source = parts.Source ?? new InPlaceMoveSide<T>(parts.Plane, parts.Group, parts.InPlaceKey, parts.InPlace, parts.Mappable, parts.Clock, parts.SourceLayout, parts.SourceCachesNulls);
         _promotion = new KeyPromotion<T>(parts, source);
 
@@ -23,22 +21,22 @@ internal sealed class KeyMover<T> : IMoveTarget
         _reversePromotion = new KeyPromotion<T>(parts, standard, reverse: true, reverseTarget: source);
     }
 
-    public string CacheId => _p.CacheId;
+    public string CacheId => Parts.CacheId;
 
-    public bool NoOrigin => _p.NoOrigin;
+    public bool NoOrigin => Parts.NoOrigin;
 
     /// <summary>The target of each other live version; null when the cache's keys carry no version.</summary>
     public Func<string, IMoveTarget>? Versions { get; init; }
 
-    internal ISupersessionHandler Supersession => _supersession;
+    internal ISupersessionHandler Supersession { get; }
 
-    internal KeyMoveClientParts<T> Parts => _p;
+    internal KeyMoveClientParts<T> Parts { get; }
 
     public IMoveTarget? ForVersion(string version) => Versions?.Invoke(version);
 
     public ValueTask<MoveResult> MoveAsync(string key, TimeSpan minTtl, string identity, IMoveOwnership ownership, Action<long, long>? observeSourceTtl, CancellationToken cancellationToken) =>
         // A NoOrigin cache is moved in full, whatever the minimum says.
-        MoveWithAsync(_promotion, key, new MoverFlavor(_p.NoOrigin ? TimeSpan.Zero : minTtl, _supersession, observeSourceTtl), identity, ownership, cancellationToken);
+        MoveWithAsync(_promotion, key, new MoverFlavor(Parts.NoOrigin ? TimeSpan.Zero : minTtl, Supersession, observeSourceTtl), identity, ownership, cancellationToken);
 
     public ValueTask<MoveResult> MoveBackAsync(string key, string identity, IMoveOwnership ownership, CancellationToken cancellationToken)
     {
@@ -49,7 +47,7 @@ internal sealed class KeyMover<T> : IMoveTarget
     }
 
     public ValueTask<DryRunProbe> ProbeAsync(string key, TimeSpan minTtl, bool decode, CancellationToken cancellationToken) =>
-        _promotion.ProbeAsync(key, new MoverFlavor(_p.NoOrigin ? TimeSpan.Zero : minTtl, _supersession), decode, cancellationToken);
+        _promotion.ProbeAsync(key, new MoverFlavor(Parts.NoOrigin ? TimeSpan.Zero : minTtl, Supersession), decode, cancellationToken);
 
     private static MoveResult ResultOf(PromotionResult<T> result) => result.Kind switch
     {
@@ -113,7 +111,7 @@ internal sealed class KeyMover<T> : IMoveTarget
     // One admitted run of the promotion; the skip is set when the key cannot be promoted under this runner's identity now.
     private async ValueTask<(PromotionResult<T> Result, MoveResult? Skipped)> PromoteOnceAsync(KeyPromotion<T> promotion, string key, MoverFlavor flavor, string identity, int attempt, IMoveOwnership ownership, CancellationToken cancellationToken)
     {
-        using var unit = _p.Plane.Enter(_p.Group, promotion: true);
+        using var unit = Parts.Plane.Enter(Parts.Group, promotion: true);
         if (unit is null)
         {
             return (default, MoveResult.Skip("not_admitted"));
@@ -125,7 +123,7 @@ internal sealed class KeyMover<T> : IMoveTarget
             return (default, MoveResult.Skip("identity"));
         }
 
-        if (_p.Plane.Data is not { } data || !data.IsConnected())
+        if (Parts.Plane.Data is not { } data || !data.IsConnected())
         {
             return (default, MoveResult.Skip("unavailable"));
         }

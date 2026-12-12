@@ -9,9 +9,7 @@ public class PrefixRedisKeyStrategyTests
     public string _prefix = default!;
     public char _separator = default!;
 
-    private PrefixRedisKeyStrategy? _sut = null;
-
-    private PrefixRedisKeyStrategy Sut => _sut ??= new PrefixRedisKeyStrategy(_prefix, _separator);
+    private PrefixRedisKeyStrategy Sut { get => field ??= new PrefixRedisKeyStrategy(_prefix, _separator); set; } = null;
 
     [Theory]
     [InlineData("app", ' ')]

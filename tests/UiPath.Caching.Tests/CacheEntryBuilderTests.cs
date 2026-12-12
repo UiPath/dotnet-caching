@@ -8,9 +8,8 @@ public class CacheEntryBuilderTests : IAsyncLifetime
     private ITopicKeyStrategy _topicKeyStrategy = default!;
     private CacheKey _cacheKey = default!;
     private TopicKey _topicKey = default!;
-    private CacheEntryBuilder? _sut = null;
 
-    private CacheEntryBuilder Sut => _sut ??= _fixture.Create<CacheEntryBuilder>();
+    private CacheEntryBuilder Sut { get => field ??= _fixture.Create<CacheEntryBuilder>(); set; } = null;
 
     [Fact]
     public void Entry_for_Null_CacheKey()

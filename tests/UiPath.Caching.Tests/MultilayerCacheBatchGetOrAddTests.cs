@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Caching.Memory;
 using UiPath.Caching.Tests.Fakes;
 
@@ -38,9 +39,9 @@ public class MultilayerCacheBatchGetOrAddTests(ITestContextAccessor testContextA
     private ICacheEventFactory _cacheEventFactory = default!;
     private InMemoryRedisCacheOptions _options = default!;
     private TopicKey _topicKey = default!;
-    private MultilayerCache? _sut;
 
-    private MultilayerCache Sut => _sut ??= RunTables.Track(_fixture.Create<MultilayerCache>());
+    [AllowNull]
+    private MultilayerCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerCache>()); set; }
 
     [Fact]
     public async Task Generator_receives_only_missing_states_and_runs_once()
@@ -154,7 +155,7 @@ public class MultilayerCacheBatchGetOrAddTests(ITestContextAccessor testContextA
     public async Task Explicit_null_is_not_written_when_CacheNullValues_is_off()
     {
         _options.CacheNullValues = false;
-        _sut = null;
+        Sut = null;
         var token = testContextAccessor.Current.CancellationToken;
 
         var result = await Sut.GetOrAddAsync<string, long>(
@@ -171,7 +172,7 @@ public class MultilayerCacheBatchGetOrAddTests(ITestContextAccessor testContextA
     public async Task Explicit_null_is_written_when_CacheNullValues_is_on()
     {
         _options.CacheNullValues = true;
-        _sut = null;
+        Sut = null;
         var token = testContextAccessor.Current.CancellationToken;
 
         await Sut.GetOrAddAsync<string, long>(
@@ -396,7 +397,7 @@ public class MultilayerCacheBatchGetOrAddTests(ITestContextAccessor testContextA
     {
         _cacheKeyStrategy.GetCacheKey<string>(Arg.Any<CacheKey>())
             .Returns(c => (CacheKey)("p:" + c.Arg<CacheKey>().Name));
-        _sut = null;
+        Sut = null;
 
         var result = await Sut.GetOrAddAsync<string, long>(
             [new((CacheKey)"a", 7L)],

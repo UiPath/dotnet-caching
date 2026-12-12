@@ -11,8 +11,7 @@ public class RedisCacheProviderTests : IAsyncLifetime
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
     private RedisCacheOptions _options = default!;
 
-    private RedisCacheProvider? _sut = null;
-    private RedisCacheProvider Sut => _sut ??= _fixture.Create<RedisCacheProvider>();
+    private RedisCacheProvider Sut { get => field ??= _fixture.Create<RedisCacheProvider>(); set; } = null;
 
     [Fact]
     public void Works_as_expected()

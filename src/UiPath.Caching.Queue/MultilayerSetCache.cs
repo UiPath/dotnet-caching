@@ -2,7 +2,6 @@ namespace UiPath.Caching;
 
 internal sealed class MultilayerSetCache : ISetCache
 {
-    private readonly string _name;
     private readonly ISetCache _inner;
     private readonly bool _sharedInner;
     private readonly IMemoryCache _memoryCache;
@@ -27,7 +26,7 @@ internal sealed class MultilayerSetCache : ISetCache
         ArgumentNullException.ThrowIfNull(memoryCacheFactory);
         ArgumentNullException.ThrowIfNull(serializer);
         ArgumentNullException.ThrowIfNull(options);
-        _name = name;
+        Name = name;
         _inner = inner;
         _sharedInner = inner is not NullSetCache;
         _clock = clock;
@@ -40,7 +39,7 @@ internal sealed class MultilayerSetCache : ISetCache
         _defaultExpiration = options.DefaultExpiration;
     }
 
-    public string Name => _name;
+    public string Name { get; }
 
     public async ValueTask<bool> AddAsync<T>(CacheKey cacheKey, T item, CachePolicy? policy, CancellationToken token = default)
     {

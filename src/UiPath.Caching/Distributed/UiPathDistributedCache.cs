@@ -20,7 +20,6 @@ internal sealed partial class UiPathDistributedCache : IDistributedCache
 
     private readonly IHashCache _cache;
     private readonly ICacheKeyStrategy _keyStrategy;
-    private readonly CachePolicy? _policy;
     private readonly TimeSpan? _defaultEntryExpiration;
     private readonly bool _allowUnboundedEntries;
     private readonly bool _slideByRewrite;
@@ -44,7 +43,7 @@ internal sealed partial class UiPathDistributedCache : IDistributedCache
         _allowUnboundedEntries = options.AllowUnboundedEntries;
         // Its writes borrow the caller's memory, so none may outlive the call: the hash cache is told no background writes whatever the policy says.
         // The values are the caller's own bytes, so they are stored as they are and never behind a value serializer's format header.
-        _policy = policy is null ? null : CachePolicyMerger.Merge(AdapterPolicyFactory.Overlay, policy);
+        Policy = policy is null ? null : CachePolicyMerger.Merge(AdapterPolicyFactory.Overlay, policy);
         _slideByRewrite = slideByRewrite;
         TierRetainsValues = tierRetainsValues;
         _logger = logger;
@@ -54,7 +53,7 @@ internal sealed partial class UiPathDistributedCache : IDistributedCache
 
     internal bool TierRetainsValues { get; }
 
-    internal CachePolicy? Policy => _policy;
+    internal CachePolicy? Policy { get; }
 
     public byte[]? Get(string key) =>
         GetAsync(key).GetAwaiter().GetResult();
@@ -223,14 +222,14 @@ internal sealed partial class UiPathDistributedCache : IDistributedCache
     {
         if (ttl is null && _allowUnboundedEntries)
         {
-            return _cache.SetAsync(cacheKey, fields, DateTimeOffset.MaxValue, _policy, token);
+            return _cache.SetAsync(cacheKey, fields, DateTimeOffset.MaxValue, Policy, token);
         }
 
         // Caller TTL, else this adapter's configured default. With neither, the provider's own
         // default applies — which is what the overload carrying no expiration asks for.
         return (ttl ?? _defaultEntryExpiration) is { } duration
-            ? _cache.SetAsync(cacheKey, fields, duration, _policy, token)
-            : _cache.SetAsync(cacheKey, fields, _policy, token);
+            ? _cache.SetAsync(cacheKey, fields, duration, Policy, token)
+            : _cache.SetAsync(cacheKey, fields, Policy, token);
     }
 
     /// <summary>Composes the storage key by running the configured strategy over the validated caller key.</summary>
@@ -263,7 +262,7 @@ internal sealed partial class UiPathDistributedCache : IDistributedCache
     {
         var cacheKey = Encode(key);
         var fields = await _cache
-            .GetAsync<ReadOnlyMemory<byte>>(cacheKey, FieldsToRead(includeData), _policy, token)
+            .GetAsync<ReadOnlyMemory<byte>>(cacheKey, FieldsToRead(includeData), Policy, token)
             .ConfigureAwait(false);
         if (fields is null || !TryDecodeMetadata(fields, out var metadata))
         {
@@ -303,11 +302,11 @@ internal sealed partial class UiPathDistributedCache : IDistributedCache
     {
         if (_slideByRewrite)
         {
-            _ = await _cache.SetAsync(cacheKey, fields, new HashCacheEntryOptions(target), _policy, token).ConfigureAwait(false);
+            _ = await _cache.SetAsync(cacheKey, fields, new HashCacheEntryOptions(target), Policy, token).ConfigureAwait(false);
             return;
         }
 
-        _ = await _cache.RefreshAsync<ReadOnlyMemory<byte>>(cacheKey, target, _policy, token).ConfigureAwait(false);
+        _ = await _cache.RefreshAsync<ReadOnlyMemory<byte>>(cacheKey, target, Policy, token).ConfigureAwait(false);
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Distributed cache write for key {Key} was not applied by the backing cache.")]
