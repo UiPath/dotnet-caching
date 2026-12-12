@@ -456,12 +456,14 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         await kit.RawDst.StringSetAsync(Data(kit, RecordSide.Dst, own), "written");
         await kit.RawDst.StringSetAsync(Marker(kit, own), "m1");
 
-        // The destination connection changes before the cleanup's first call to the source.
+        // The destination connection changes before each cleanup's first call to the source.
         var changed = 0;
-        var src = InterceptingProxy.Wrap(kit.RawSrc, (_, _) =>
+        var cleaned = Data(kit, RecordSide.Src, own);
+        var src = InterceptingProxy.Wrap(kit.RawSrc, (_, args) =>
         {
-            if (Interlocked.Exchange(ref changed, 1) == 0)
+            if (args is [_, RedisKey[] keys, ..] && keys.Contains(cleaned))
             {
+                Interlocked.Increment(ref changed);
                 kit.Views.Changes.Observe(RecordSide.Dst);
             }
 
@@ -488,7 +490,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
             }
 
             using var scope = new AssertionScope();
-            changed.Should().Be(1, "the cleanup ran");
+            changed.Should().BeGreaterThan(0, "the cleanup ran");
             (await kit.RawDst.StringGetAsync(Marker(kit, own))).Should().Be((RedisValue)"m1");
             (await kit.RawSrc.KeyExistsAsync(Data(kit, RecordSide.Src, own))).Should().BeTrue();
         }
