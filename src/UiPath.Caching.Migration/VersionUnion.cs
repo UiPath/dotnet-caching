@@ -1,20 +1,13 @@
 namespace UiPath.Caching.Migration;
 
 /// <summary>The versions a delete of a versioned cache reaches besides the node's own: the previous version and the durable set of its group.</summary>
-internal sealed class VersionUnion
+internal sealed class VersionUnion(string own, string? previous)
 {
-    private readonly string _own;
-    private readonly string? _previous;
+    private readonly string _own = own;
+    private readonly string? _previous = previous;
     private volatile Func<IReadOnlyList<string>?>? _durable;
     private volatile Func<bool>? _sharesStandardKeys;
-    private volatile Memo _memo;
-
-    public VersionUnion(string own, string? previous)
-    {
-        _own = own;
-        _previous = previous;
-        _memo = new Memo(null, previous is null ? [] : [previous]);
-    }
+    private volatile Memo _memo = new Memo(null, previous is null ? [] : [previous]);
 
     /// <summary>Every version but the own one. The previous version is live until a read of the durable set shows it pruned; then come the members of the set in their order.</summary>
     public string[] Others

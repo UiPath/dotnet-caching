@@ -83,12 +83,11 @@ public class QueueCacheFactoryTests
     public class MyService { }
 #pragma warning restore S2094
 
-    private sealed class DependsOnQueueCacheFactory
+    private sealed class DependsOnQueueCacheFactory(IQueueCacheFactory factory)
     {
 #pragma warning disable S1144 // Constructed by the service provider.
-        public DependsOnQueueCacheFactory(IQueueCacheFactory factory) => SetCache = factory.CreateSetCache();
 #pragma warning restore S1144
 
-        public ISetCache SetCache { get; }
+        public ISetCache SetCache { get; } = factory.CreateSetCache();
     }
 }

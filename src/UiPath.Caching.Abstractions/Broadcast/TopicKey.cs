@@ -1,18 +1,15 @@
 namespace UiPath.Caching.Broadcast;
 
-public readonly struct TopicKey : IEquatable<TopicKey>
+public readonly struct TopicKey(string? name) : IEquatable<TopicKey>
 {
     public TopicKey()
         : this(string.Empty)
     {
     }
 
-    public TopicKey(string? name) =>
-        Name = name?.Trim().ToLowerInvariant() ?? string.Empty;
-
     public static TopicKey Null { get; } = new TopicKey(null);
 
-    public string Name { get; }
+    public string Name { get; } = name?.Trim().ToLowerInvariant() ?? string.Empty;
 
     public bool IsNull => string.IsNullOrEmpty(Name);
 

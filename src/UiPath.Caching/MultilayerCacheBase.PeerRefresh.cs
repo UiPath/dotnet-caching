@@ -783,20 +783,13 @@ public abstract partial class MultilayerCacheBase
         }
 
         /// <summary>The tags of each metric and event, built once per refresher.</summary>
-        private sealed class Tags
+        private sealed class Tags(string cacheName)
         {
-            public Tags(string cacheName)
-            {
-                Cache = [new(TagCache, cacheName)];
-                Discarded = [new(TagCache, cacheName), new(TagReason, ReasonNewerLocal)];
-                Dropped = [.. Reasons.Select(reason => new TelemetryTags<string>([new KeyValuePair<string, string>(TagCache, cacheName), new KeyValuePair<string, string>(TagReason, reason)]))];
-            }
+            public TelemetryTags<string> Cache { get; } = [new(TagCache, cacheName)];
 
-            public TelemetryTags<string> Cache { get; }
+            public TelemetryTags<string> Discarded { get; } = [new(TagCache, cacheName), new(TagReason, ReasonNewerLocal)];
 
-            public TelemetryTags<string> Discarded { get; }
-
-            public TelemetryTags<string>[] Dropped { get; }
+            public TelemetryTags<string>[] Dropped { get; } = [.. Reasons.Select(reason => new TelemetryTags<string>([new KeyValuePair<string, string>(TagCache, cacheName), new KeyValuePair<string, string>(TagReason, reason)]))];
         }
     }
 }

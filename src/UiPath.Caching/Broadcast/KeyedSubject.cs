@@ -2,26 +2,19 @@ using System.Collections.Concurrent;
 
 namespace UiPath.Caching.Broadcast;
 
-internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEvent
+internal sealed partial class KeyedSubject<T>(ILogger logger, TimeSpan? slowObserverThreshold = null, TimeProvider? clock = null) : IEventSubject<T> where T : IEvent
 {
     // Per key, its observer, or its observers as an array replaced whole on every change under the keyed lock: readers take the value as it is. One token per entry is the norm, so one observer is held without an array.
     private readonly ConcurrentDictionary<string, object> _keyedObservers = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<IObserver<T>, byte> _broadcastObservers = new();
     private readonly Lock _keyedLock = new();
 
-    private readonly ILogger _logger;
-    private readonly TimeSpan _slowObserverThreshold;
-    private readonly TimeProvider _clock;
+    private readonly ILogger _logger = logger;
+    private readonly TimeSpan _slowObserverThreshold = slowObserverThreshold ?? TimeSpan.MaxValue;
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private volatile bool _completed;
     // Replaced whole under the keyed lock, so a dispatch reads it without allocating.
     private volatile IObserver<T>[] _firstObservers = [];
-
-    public KeyedSubject(ILogger logger, TimeSpan? slowObserverThreshold = null, TimeProvider? clock = null)
-    {
-        _logger = logger;
-        _clock = clock ?? TimeProvider.System;
-        _slowObserverThreshold = slowObserverThreshold ?? TimeSpan.MaxValue;
-    }
 
     public IDisposable Subscribe(IObserver<T> observer) =>
         Add(observer, out var key) ? new Subscription(this, key, observer) : Disposable.Empty;

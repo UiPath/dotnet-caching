@@ -59,16 +59,10 @@ public class EventDispatcherTests
         Data = new CacheEventData(key),
     };
 
-    private sealed class RecordingSubject : IEventSubject<ICacheEvent>
+    private sealed class RecordingSubject(string? throwOnKey = null, bool throwAlways = false) : IEventSubject<ICacheEvent>
     {
-        private readonly string? _throwOnKey;
-        private readonly bool _throwAlways;
-
-        public RecordingSubject(string? throwOnKey = null, bool throwAlways = false)
-        {
-            _throwOnKey = throwOnKey;
-            _throwAlways = throwAlways;
-        }
+        private readonly string? _throwOnKey = throwOnKey;
+        private readonly bool _throwAlways = throwAlways;
 
         public List<string?> Keys { get; } = [];
         public int ThrowCount { get; private set; }

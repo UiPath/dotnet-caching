@@ -7,7 +7,7 @@ using UiPath.Caching.Telemetry;
 namespace UiPath.Caching.Redis;
 
 [ExcludeFromCodeCoverage(Justification = "Wires up StackExchange.Redis ServerMaintenanceEvent — exercised only by real Azure Cache for Redis planned-maintenance notifications.")]
-public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedService, IDisruptionState
+public sealed class RedisPlannedMaintenance(ICachingTelemetryProvider telemetryProvider, IRedisConnector redisConnector, TimeProvider clock) : IRedisPlannedMaintenance, IHostedService, IDisruptionState
 {
     /// <summary>How long a notification stays recognisable as one already recorded, and so what bounds the set.</summary>
     private static readonly TimeSpan MinSeenRetention = TimeSpan.FromSeconds(30);
@@ -16,8 +16,8 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     private static readonly ConfigurationOptions MaintenanceDefaults = new();
 #pragma warning restore SER010
 
-    private readonly ICachingTelemetryProvider _telemetryProvider;
-    private readonly IRedisConnector _redisConnector;
+    private readonly ICachingTelemetryProvider _telemetryProvider = telemetryProvider;
+    private readonly IRedisConnector _redisConnector = redisConnector;
     private readonly TimeSpan _probingTime = TimeSpan.FromMinutes(10);
     private readonly TimeSpan _probeInterval = TimeSpan.FromSeconds(1);
     private readonly TimeSpan _hangingTime = TimeSpan.FromSeconds(10);
@@ -37,7 +37,7 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     // Per live family, so a replay cannot change it after its claim expires.
     private readonly Dictionary<MaintenanceNotificationType, HashSet<string>> _familyIdentities = [];
 #pragma warning restore SER010
-    private readonly TimeProvider _clock;
+    private readonly TimeProvider _clock = clock;
     private readonly IOptions<CacheOptions>? _cacheOptions;
     private readonly IOptions<RedisCacheOptions>? _redisOptions;
     private readonly CancellationTokenSource _cancellationTokenSource = new();
@@ -60,13 +60,6 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     private bool _cancellationDisposed;
     private int _stopped;
     private long _maintenanceInProgress;
-
-    public RedisPlannedMaintenance(ICachingTelemetryProvider telemetryProvider, IRedisConnector redisConnector, TimeProvider clock)
-    {
-        _clock = clock;
-        _telemetryProvider = telemetryProvider;
-        _redisConnector = redisConnector;
-    }
 
     /// <summary>Writes the probe key under the app's <see cref="CacheOptions.KeyNamespace"/>.</summary>
     public RedisPlannedMaintenance(ICachingTelemetryProvider telemetryProvider, IRedisConnector redisConnector, TimeProvider clock, IOptions<CacheOptions> cacheOptions, IOptions<RedisCacheOptions> redisOptions)

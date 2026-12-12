@@ -1,20 +1,13 @@
 namespace UiPath.Caching;
 
-internal sealed class CacheEntryBuilder
+internal sealed class CacheEntryBuilder(
+    ICacheKeyStrategy cacheKeyStrategy,
+    ITopicKeyStrategy topicKeyStrategy,
+    TimeProvider clock)
 {
-    private readonly ICacheKeyStrategy _cacheKeyStrategy;
-    private readonly ITopicKeyStrategy _topicKeyStrategy;
-    private readonly TimeProvider _clock;
-
-    public CacheEntryBuilder(
-        ICacheKeyStrategy cacheKeyStrategy,
-        ITopicKeyStrategy topicKeyStrategy,
-        TimeProvider clock)
-    {
-        _cacheKeyStrategy = cacheKeyStrategy;
-        _topicKeyStrategy = topicKeyStrategy;
-        _clock = clock;
-    }
+    private readonly ICacheKeyStrategy _cacheKeyStrategy = cacheKeyStrategy;
+    private readonly ITopicKeyStrategy _topicKeyStrategy = topicKeyStrategy;
+    private readonly TimeProvider _clock = clock;
 
     public ICacheKeyStrategy KeyStrategy => _cacheKeyStrategy;
 

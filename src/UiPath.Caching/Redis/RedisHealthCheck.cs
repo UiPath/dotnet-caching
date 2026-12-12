@@ -2,16 +2,10 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 namespace UiPath.Caching.Redis;
 [ExcludeFromCodeCoverage(Justification = "Pings a live IConnectionMultiplexer and reads its Status/IsConnected/OperationCount — depends on a real Redis endpoint.")]
-public class RedisHealthCheck : IHealthCheck
+public class RedisHealthCheck(IRedisConnector redisConnector, IRedisPlannedMaintenance? redisPlannedMaintenance = null) : IHealthCheck
 {
-    private readonly IRedisConnector _redisConnector;
-    private readonly IRedisPlannedMaintenance? _redisPlannedMaintenance;
-
-    public RedisHealthCheck(IRedisConnector redisConnector, IRedisPlannedMaintenance? redisPlannedMaintenance = null)
-    {
-        _redisConnector = redisConnector;
-        _redisPlannedMaintenance = redisPlannedMaintenance;
-    }
+    private readonly IRedisConnector _redisConnector = redisConnector;
+    private readonly IRedisPlannedMaintenance? _redisPlannedMaintenance = redisPlannedMaintenance;
 
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {

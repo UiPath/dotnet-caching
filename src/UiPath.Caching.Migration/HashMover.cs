@@ -4,19 +4,13 @@ using UiPath.Caching.KeyMove;
 namespace UiPath.Caching.Migration;
 
 /// <summary>Promotes hash keys found by the mover using the cache's supersession handler.</summary>
-internal sealed class HashMover<T> : IMoveTarget
+internal sealed class HashMover<T>(KeyMoveHashClientParts<T> parts, HashPromotion<T> promotion) : IMoveTarget
     where T : class
 {
     private const int MaxAttempts = 3;
 
-    private readonly KeyMoveHashClientParts<T> _p;
-    private readonly HashPromotion<T> _promotion;
-
-    public HashMover(KeyMoveHashClientParts<T> parts, HashPromotion<T> promotion)
-    {
-        _p = parts ?? throw new ArgumentNullException(nameof(parts));
-        _promotion = promotion ?? throw new ArgumentNullException(nameof(promotion));
-    }
+    private readonly KeyMoveHashClientParts<T> _p = parts ?? throw new ArgumentNullException(nameof(parts));
+    private readonly HashPromotion<T> _promotion = promotion ?? throw new ArgumentNullException(nameof(promotion));
 
     public string CacheId => _p.CacheId;
 

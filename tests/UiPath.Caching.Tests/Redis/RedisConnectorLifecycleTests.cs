@@ -13,7 +13,6 @@ namespace UiPath.Caching.Tests.Redis;
 
 public class RedisConnectorLifecycleTests
 {
-
     [Fact]
     public async Task Dispose_DisposesMultiplexer_WhenConnected()
     {
@@ -1027,10 +1026,10 @@ public class RedisConnectorLifecycleTests
         }
     }
 
-    private sealed class SequenceFactory : IConnectionMultiplexerFactory
+    private sealed class SequenceFactory(params IConnectionMultiplexer[] multiplexers) : IConnectionMultiplexerFactory
     {
-        private readonly Queue<IConnectionMultiplexer> _multiplexers;
-        public SequenceFactory(params IConnectionMultiplexer[] multiplexers) => _multiplexers = new Queue<IConnectionMultiplexer>(multiplexers);
+        private readonly Queue<IConnectionMultiplexer> _multiplexers = new Queue<IConnectionMultiplexer>(multiplexers);
+
         public int CreateCount { get; private set; }
         public ValueTask<IConnectionMultiplexer> CreateAsync(ConfigurationOptions configuration, CancellationToken cancellationToken = default)
         {

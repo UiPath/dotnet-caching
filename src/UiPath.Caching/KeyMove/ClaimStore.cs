@@ -1,7 +1,7 @@
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The app's claim record on one server: the five scripts, their fallback, the WAIT after OPEN, REOPEN and REL, and the admission read; give it a connection of its own.</summary>
-internal sealed class ClaimStore
+internal sealed class ClaimStore(IDatabase db, RedisKey key, bool useScripts, Version? serverVersion)
 {
     /// <summary>How many times a fallback transaction is tried before the outcome is unknown (-7).</summary>
     internal const int FallbackAttempts = 5;
@@ -15,23 +15,14 @@ internal sealed class ClaimStore
     // A bound write goes only to the master the client resolved: following a redirect could land it on a node its WAIT never asks.
     private const CommandFlags Pinned = CommandFlags.DemandMaster | CommandFlags.NoRedirect;
 
-    private readonly IDatabase _db;
-    private readonly Version? _serverVersion;
-    private readonly bool _provable;
-    private int _useScripts;
+    private readonly IDatabase _db = db ?? throw new ArgumentNullException(nameof(db));
+    private readonly Version? _serverVersion = serverVersion;
+    private readonly bool _provable = ConfigurationOptions.Parse(db.Multiplexer.Configuration).AllowAdmin;
+    private int _useScripts = useScripts ? 1 : 0;
     private int _sawReplicas;
     private int _proofDenied;
 
-    public ClaimStore(IDatabase db, RedisKey key, bool useScripts, Version? serverVersion)
-    {
-        _db = db ?? throw new ArgumentNullException(nameof(db));
-        Key = key;
-        _serverVersion = serverVersion;
-        _useScripts = useScripts ? 1 : 0;
-        _provable = ConfigurationOptions.Parse(db.Multiplexer.Configuration).AllowAdmin;
-    }
-
-    public RedisKey Key { get; }
+    public RedisKey Key { get; } = key;
 
     /// <summary>How many times an unconfirmed WAIT is retried by running the step again; 3 by default.</summary>
     public int BarrierRetries { get; init; } = 3;

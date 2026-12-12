@@ -3,44 +3,30 @@ using UiPath.Caching.KeyMove;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The router's Clear of one cache under key move: the gate protocol of the core around the cache's own two events and sweep.</summary>
-internal sealed class KeyMoveClear
+internal sealed class KeyMoveClear(
+    string group,
+    string cacheId,
+    Func<string, string, ClearHooks, CancellationToken, Task<ClearOutcome>> gated,
+    Func<string, string, Func<bool>, CancellationToken, Task<long>> sweepN,
+    Func<CancellationToken, ValueTask> sourceClear,
+    Action clearLocal,
+    Func<ValueTask> publishClear,
+    int attempts,
+    TimeProvider time,
+    TimeSpan? backoff = null)
 {
     private static readonly TimeSpan DefaultBackoff = TimeSpan.FromMilliseconds(200);
 
-    private readonly string _group;
-    private readonly string _cacheId;
-    private readonly Func<string, string, ClearHooks, CancellationToken, Task<ClearOutcome>> _gated;
-    private readonly Func<string, string, Func<bool>, CancellationToken, Task<long>> _sweepN;
-    private readonly Func<CancellationToken, ValueTask> _sourceClear;
-    private readonly Action _clearLocal;
-    private readonly Func<ValueTask> _publishClear;
-    private readonly int _attempts;
-    private readonly TimeSpan _backoff;
-    private readonly TimeProvider _time;
-
-    public KeyMoveClear(
-        string group,
-        string cacheId,
-        Func<string, string, ClearHooks, CancellationToken, Task<ClearOutcome>> gated,
-        Func<string, string, Func<bool>, CancellationToken, Task<long>> sweepN,
-        Func<CancellationToken, ValueTask> sourceClear,
-        Action clearLocal,
-        Func<ValueTask> publishClear,
-        int attempts,
-        TimeProvider time,
-        TimeSpan? backoff = null)
-    {
-        _group = group;
-        _cacheId = cacheId;
-        _gated = gated;
-        _sweepN = sweepN;
-        _sourceClear = sourceClear;
-        _clearLocal = clearLocal;
-        _publishClear = publishClear;
-        _attempts = Math.Max(1, attempts);
-        _backoff = backoff ?? DefaultBackoff;
-        _time = time;
-    }
+    private readonly string _group = group;
+    private readonly string _cacheId = cacheId;
+    private readonly Func<string, string, ClearHooks, CancellationToken, Task<ClearOutcome>> _gated = gated;
+    private readonly Func<string, string, Func<bool>, CancellationToken, Task<long>> _sweepN = sweepN;
+    private readonly Func<CancellationToken, ValueTask> _sourceClear = sourceClear;
+    private readonly Action _clearLocal = clearLocal;
+    private readonly Func<ValueTask> _publishClear = publishClear;
+    private readonly int _attempts = Math.Max(1, attempts);
+    private readonly TimeSpan _backoff = backoff ?? DefaultBackoff;
+    private readonly TimeProvider _time = time;
 
     public static KeyMoveClear Over(KeyMoveRuntime runtime, string group, string cacheId, Func<CancellationToken, ValueTask> sourceClear, Action clearLocal, Func<ValueTask> publishClear, KeyMoveStateOptions options, TimeProvider time) =>
         new(group, cacheId, runtime.Clear.ClearAsync, runtime.Sweep.SweepAsync, sourceClear, clearLocal, publishClear, options.ClearRetries, time);
