@@ -1,4 +1,3 @@
-using Microsoft.AspNetCore.Mvc;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Sample.Controllers;

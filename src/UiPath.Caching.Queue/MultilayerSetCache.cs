@@ -1,5 +1,3 @@
-using UiPath.Caching.Locking;
-
 namespace UiPath.Caching;
 
 internal sealed class MultilayerSetCache : ISetCache

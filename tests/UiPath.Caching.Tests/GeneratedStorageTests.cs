@@ -2,7 +2,6 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 using Microsoft.Extensions.Caching.Memory;
-using UiPath.Caching.Broadcast;
 using UiPath.Caching.Locking;
 using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Telemetry;

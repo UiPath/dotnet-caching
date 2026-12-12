@@ -1,5 +1,3 @@
-using UiPath.Caching.Logging;
-
 namespace UiPath.Caching.Config;
 
 /// <summary>Turns key masking on; without one of these the container resolves <see cref="NullKeyMaskingPolicy"/>.</summary>

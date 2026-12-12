@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The control-checked scripts of the drain switch for set caches and streams. Each takes its data key and the control record of that key's slot, so it runs on one slot of one server. There is no transaction fallback: a server that refuses scripts gets <see cref="DrainScriptsRequiredException"/>. Each refuses with <see cref="ExitFenced"/> on a control fenced for an exit.</summary>

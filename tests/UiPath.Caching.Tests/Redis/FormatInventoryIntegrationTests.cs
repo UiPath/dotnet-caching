@@ -1,13 +1,11 @@
 using System.Globalization;
 using System.Net;
-using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Config;
 using UiPath.Caching.Policies;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Serialization;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Fakes;

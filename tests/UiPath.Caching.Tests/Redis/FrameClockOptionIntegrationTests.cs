@@ -1,5 +1,4 @@
 using StackExchange.Redis;
-using UiPath.Caching.Redis;
 using static UiPath.Caching.Tests.Redis.EntryFrameReadIntegrationTests;
 
 namespace UiPath.Caching.Tests.Redis;

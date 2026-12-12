@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Text.Json;
-using MessagePack;
 using UiPath.Caching.Broadcast;
 
 namespace UiPath.Caching.MessagePack;

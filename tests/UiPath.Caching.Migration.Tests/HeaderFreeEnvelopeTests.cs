@@ -1,5 +1,4 @@
 using Microsoft.Extensions.DependencyInjection;
-using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests;
 

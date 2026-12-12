@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The size and member digest that the write scripts keep beside a witness set; unknown once a write the scripts did not see has changed the set.</summary>

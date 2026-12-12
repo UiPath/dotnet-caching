@@ -1,5 +1,3 @@
-using MessagePack;
-
 namespace UiPath.Caching.MessagePack;
 
 public sealed class MessagePackValueSerializerOptions

@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using UiPath.Caching.Broadcast;
 
 namespace UiPath.Caching.Tests.Broadcast;
 

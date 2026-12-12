@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 internal sealed class InstanceMoveClaim(ClaimStore src, ClaimStore dstMirror, IGenerationSource generations, TimeProvider time, KeyMoveStateOptions options, Func<string, bool> holdsLease, Action<string, string, string>? alert, IAcquisitionTokens? tokens = null) : IMoveClaim

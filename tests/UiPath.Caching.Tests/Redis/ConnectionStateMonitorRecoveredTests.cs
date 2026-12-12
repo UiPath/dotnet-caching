@@ -1,4 +1,3 @@
-using UiPath.Caching.Redis;
 using UiPath.Caching.Tests.Telemetry;
 
 namespace UiPath.Caching.Tests.Redis;

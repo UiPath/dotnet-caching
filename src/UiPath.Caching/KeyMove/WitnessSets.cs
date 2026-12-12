@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 internal readonly record struct WitnessSets(RedisValue[] Tokens, RedisValue[] PeerWitnesses)

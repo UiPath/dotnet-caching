@@ -3,7 +3,6 @@ using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.MessagePack;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Tests.Redis;
 using Doc = UiPath.Caching.Tests.KeyMove.ByteCodecConformanceTests.Doc;
 

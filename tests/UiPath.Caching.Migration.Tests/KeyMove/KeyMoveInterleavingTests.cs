@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.Tests.KeyMove.Harness;
-using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 

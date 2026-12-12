@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The reader a node's snapshot loop is built with before the connection exists; until it is attached every read fails, which the loop treats as no answer.</summary>

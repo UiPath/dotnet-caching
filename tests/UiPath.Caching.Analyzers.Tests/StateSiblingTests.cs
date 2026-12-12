@@ -1,7 +1,3 @@
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Xunit;
-
 namespace UiPath.Caching.Analyzers.Tests;
 
 /// <summary>Which state overload the analyzer pairs with a closure overload, read straight from <see cref="CacheMethods"/>.</summary>

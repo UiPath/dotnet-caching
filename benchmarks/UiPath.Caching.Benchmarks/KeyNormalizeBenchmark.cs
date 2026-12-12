@@ -1,5 +1,3 @@
-using BenchmarkDotNet.Attributes;
-
 namespace UiPath.Caching.Benchmarks;
 
 /// <summary>Building a <see cref="CacheKey"/> from random lowercase GUID-hex text, which normalizes it.</summary>

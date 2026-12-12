@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The inventory on the masters: owned keys of the source side per cache, those a mover would still move, and the canary.</summary>

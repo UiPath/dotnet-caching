@@ -1,6 +1,5 @@
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 

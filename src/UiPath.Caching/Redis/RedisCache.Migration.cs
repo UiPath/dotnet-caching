@@ -1,4 +1,3 @@
-using StackExchange.Redis;
 using UiPath.Caching.Serialization;
 
 namespace UiPath.Caching.Redis;

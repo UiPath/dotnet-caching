@@ -1,5 +1,3 @@
-using UiPath.Caching.Migration.Tests.Support;
-
 namespace UiPath.Caching.Migration.Tests;
 
 // The IHashCache<T> contract of a routed hash cache over a scripted source and library, in each mode.

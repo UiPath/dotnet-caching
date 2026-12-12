@@ -9,7 +9,6 @@ using StackExchange.Redis;
 using UiPath.Caching;
 using UiPath.Caching.Logging;
 using UiPath.Caching.Policies;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Serialization;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Fakes;

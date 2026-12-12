@@ -1,5 +1,3 @@
-using UiPath.Caching;
-
 namespace UiPath.Caching.Tests.Redis;
 
 /// <summary>The tiers a layered cache of a test sits over: Redis, a layered cache over Redis, or an application's own cache over Redis.</summary>

@@ -1,6 +1,5 @@
 using System.Globalization;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.KeyMove;

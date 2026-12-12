@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 // Compaction of a key's evidence: once a write's own effect on a side is proven, the proven tokens of earlier writes on that side detect no rollback

@@ -1,4 +1,3 @@
-using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.Negotiation;
 
 namespace UiPath.Caching.Tests.Broadcast;

@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 namespace UiPath.Caching;
 
 /// <summary>Versions live beside the entries rather than in them, since a custom entry factory builds the entries.</summary>

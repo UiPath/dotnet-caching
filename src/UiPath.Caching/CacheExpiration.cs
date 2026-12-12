@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 namespace UiPath.Caching;
 
 /// <summary>Argument validation for the per-call <c>expiration</c> on the write surface.</summary>

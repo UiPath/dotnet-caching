@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Text;
 using StackExchange.Redis;
-using UiPath.Caching.Broadcast.Redis;
 
 namespace UiPath.Caching.Tests.Broadcast;
 

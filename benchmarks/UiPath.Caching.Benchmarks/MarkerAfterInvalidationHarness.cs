@@ -2,8 +2,6 @@ using System.Collections;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
-using Microsoft.Extensions.DependencyInjection;
-using UiPath.Caching.Config;
 
 namespace UiPath.Caching.Benchmarks;
 

@@ -1,6 +1,3 @@
-using StackExchange.Redis;
-using UiPath.Caching.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The app's claim record on one server: the five scripts, their fallback, the WAIT after OPEN, REOPEN and REL, and the admission read; give it a connection of its own.</summary>

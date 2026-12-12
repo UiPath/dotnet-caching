@@ -1,11 +1,8 @@
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
-using UiPath.Caching.Config;
 using UiPath.Caching.Locking;
-using UiPath.Caching.Policies;
 using UiPath.Caching.Telemetry;
-using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Redis;
 

@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.Redis;
 
 internal static class ConnectionFailedEvent

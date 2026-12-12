@@ -1,5 +1,3 @@
-using UiPath.Caching.Telemetry;
-
 namespace UiPath.Caching;
 
 internal sealed partial class MultilayerCache

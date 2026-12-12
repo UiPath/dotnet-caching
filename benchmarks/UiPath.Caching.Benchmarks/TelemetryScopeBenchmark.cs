@@ -1,5 +1,4 @@
 using System.Diagnostics.Metrics;
-using BenchmarkDotNet.Attributes;
 using UiPath.Caching.OpenTelemetry;
 using UiPath.Caching.Telemetry;
 

@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The sweep of N for one cache: every standard key the cache owns, with its forward fence and its staging keys, unlinked in batches.</summary>

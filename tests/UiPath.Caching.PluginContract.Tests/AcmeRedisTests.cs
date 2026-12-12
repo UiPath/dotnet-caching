@@ -2,7 +2,6 @@ using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using StackExchange.Redis.Profiling;
 using UiPath.Caching.Broadcast;
-using UiPath.Caching.PluginContract.Tests.Acme;
 using UiPath.Caching.PluginContract.Tests.Support;
 using UiPath.Caching.Redis;
 

@@ -2,7 +2,6 @@ using System.Net;
 using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 using UiPath.Caching.Negotiation;
-using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Negotiation;
 

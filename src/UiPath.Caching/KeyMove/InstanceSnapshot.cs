@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>One atomic read of a copy: the value, its PTTL, its fence and marker, and its evidence.</summary>

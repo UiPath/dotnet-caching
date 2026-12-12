@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using UiPath.Caching.Config;
 
 namespace UiPath.Caching;

@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>What an instance promotion publishes, under which fence, and the replacement fence.</summary>

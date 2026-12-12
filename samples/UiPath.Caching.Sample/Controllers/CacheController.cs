@@ -1,6 +1,3 @@
-using Microsoft.AspNetCore.Mvc;
-using UiPath.Caching;
-
 namespace UiPath.Caching.Sample.Controllers;
 
 [ApiController]

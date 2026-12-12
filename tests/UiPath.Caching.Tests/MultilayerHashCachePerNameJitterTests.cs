@@ -1,4 +1,3 @@
-using UiPath.Caching.Config;
 using UiPath.Caching.Locking;
 using UiPath.Caching.Tests.Fakes;
 
