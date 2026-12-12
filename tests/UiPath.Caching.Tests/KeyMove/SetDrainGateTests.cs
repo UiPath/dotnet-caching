@@ -68,22 +68,29 @@ public class SetDrainGateTests(RedisContainerFixture fixture)
         (await gate.LatestResidueAsync(kit.Group, "id1", DrainSides.Old, ct))!.Members.Should().Be(3, "a count is fresh from its end, not its start");
     }
 
-    [Fact]
+    [Fact(Timeout = 60000)]
     public async Task A_held_receiving_count_outlives_its_window_and_starts_none_but_only_for_its_own_state()
     {
+        var ct = TestContext.Current.CancellationToken;
         await using var kit = await StateKit.StandaloneAsync(fixture, true);
-        var (gate, _, _) = GateFor(kit, fixture.ServerVersion);
-        _ = await gate.LatestResidueAsync(kit.Group, "id1", DrainSides.New, Ct);
+        var pace = new HeldScanPace(open: true);
+        var (gate, _, standard) = GateFor(kit, fixture.ServerVersion, pace: pace);
+        _ = await gate.LatestResidueAsync(kit.Group, "id1", DrainSides.New, ct);
         await gate.Flights(kit.Group);
-        (await gate.LatestResidueAsync(kit.Group, "id1", DrainSides.New, Ct))!.IsEmpty.Should().BeTrue();
+        (await gate.LatestResidueAsync(kit.Group, "id1", DrainSides.New, ct))!.IsEmpty.Should().BeTrue();
         gate.Span(kit.Group, "id1", DrainSides.New)!.Value.Ended.Should().NotBeNull();
         kit.Time.Advance(SetDrainGate.ReuseFor * 2);
 
-        (await gate.LatestResidueAsync(kit.Group, "id1", DrainSides.New, Ct, hold: true))!.IsEmpty.Should().BeTrue("the round carries the count on");
+        (await gate.LatestResidueAsync(kit.Group, "id1", DrainSides.New, ct, hold: true))!.IsEmpty.Should().BeTrue("the round carries the count on");
         gate.Unread(kit.Group).Should().BeFalse("a held count starts none");
         gate.Span(kit.Group, "id2", DrainSides.New).Should().BeNull();
-        (await gate.LatestResidueAsync(kit.Group, "id2", DrainSides.New, Ct, hold: true)).Should().BeNull("a count is held only for the state it began under");
-        await gate.Flights(kit.Group);
+        await kit.Db.SetAddAsync(standard + "a", "1");
+        await kit.Db.SetAddAsync(standard + "b", "1");
+        pace.Close();
+        (await gate.LatestResidueAsync(kit.Group, "id2", DrainSides.New, ct, hold: true)).Should().BeNull("a count is held only for the state it began under");
+        await pace.Asked.Task.WaitAsync(ct);
+        pace.Release();
+        await gate.Flights(kit.Group).WaitAsync(ct);
     }
 
     [Fact]
@@ -239,13 +246,23 @@ public class SetDrainGateTests(RedisContainerFixture fixture)
     private sealed class HeldScanPace : IScanPace
     {
         private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private volatile bool _open;
+
+        public HeldScanPace(bool open = false) => _open = open;
 
         public TaskCompletionSource Asked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Close() => _open = false;
 
         public void Release() => _release.TrySetResult();
 
         public ValueTask WaitAsync(CancellationToken cancellationToken)
         {
+            if (_open)
+            {
+                return ValueTask.CompletedTask;
+            }
+
             Asked.TrySetResult();
             return new ValueTask(_release.Task.WaitAsync(cancellationToken));
         }
