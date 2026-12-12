@@ -95,7 +95,7 @@ public sealed class MoverReverseTests(RedisFixture fixture)
             await stateRead.Task.WaitAsync(Ct);
             await kit.PollClock(host).NextTimerAsync(Ct);
 
-            host.RunningUnits.Should().BeEmpty();
+            host.GetRunningUnits().Should().BeEmpty();
             (await kit.PassedAsync("fwd")).Should().BeFalse();
             (await kit.PassedAsync("rev")).Should().BeFalse();
         }

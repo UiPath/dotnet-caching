@@ -50,7 +50,7 @@ public static class DistributedCacheCollectionExtensions
         builder.Services.AddKeyedSingleton<ICacheProvider>(DistributedCacheServiceKey,
             (sp, _) => CreateProvider(sp, providerName, options));
         builder.Services.AddKeyedSingleton<IHashCache>(DistributedCacheServiceKey,
-            (sp, key) => CreateHashCache(sp, key!, providerName));
+            (sp, key) => CreateHashCache(sp, key, providerName));
 
         RegisterAdapter(builder.Services, ServiceDescriptor.Singleton<IDistributedCache>(sp => new UiPathDistributedCache(
             sp.GetRequiredKeyedService<IHashCache>(DistributedCacheServiceKey),
@@ -74,7 +74,7 @@ public static class DistributedCacheCollectionExtensions
         services.Replace(adapter);
 
     /// <summary>Honors the tier's own <c>Enabled</c> switch as <see cref="CacheFactory"/> does, read before the provider is resolved, so a disabled tier yields a null cache without demanding the provider's infrastructure.</summary>
-    private static IHashCache CreateHashCache(IServiceProvider sp, object serviceKey, string providerName)
+    private static IHashCache CreateHashCache(IServiceProvider sp, object? serviceKey, string providerName)
     {
         if (!IsTierEnabled(sp, providerName))
         {

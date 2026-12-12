@@ -51,7 +51,7 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
 
     public bool KeepsStoredOnFill => true;
 
-    public IReadOnlyCollection<string> InFlightKeys => _retries.OutstandingKeys;
+    public IReadOnlyCollection<string> InFlightKeys => _retries.GetOutstandingKeys();
 
     public bool Moving
     {

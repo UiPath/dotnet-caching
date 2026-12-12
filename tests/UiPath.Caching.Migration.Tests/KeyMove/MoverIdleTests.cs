@@ -36,7 +36,7 @@ public sealed class MoverIdleTests(RedisFixture fixture)
 
         Volatile.Read(ref reads).Should().Be(0, "the node's rules already say no move acts on the group");
         units.Lists.Should().Be(0);
-        host.RunningUnits.Should().BeEmpty();
+        host.GetRunningUnits().Should().BeEmpty();
     }
 
     [Fact]

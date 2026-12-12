@@ -24,14 +24,11 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
     public int Count => _entries.Count;
 
     /// <summary>The keys with an attempt that has not returned or been dropped.</summary>
-    public IReadOnlyCollection<string> OutstandingKeys
+    public IReadOnlyCollection<string> GetOutstandingKeys()
     {
-        get
+        lock (_gate)
         {
-            lock (_gate)
-            {
-                return [.. _groups.Keys];
-            }
+            return [.. _groups.Keys];
         }
     }
 

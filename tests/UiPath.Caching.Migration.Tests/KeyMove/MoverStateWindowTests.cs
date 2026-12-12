@@ -30,7 +30,7 @@ public sealed class MoverStateWindowTests(RedisFixture fixture)
         {
             await kit.PollClock(host).AdvanceNextTimerAsync(Ct);
             await kit.PollClock(host).NextTimerAsync(Ct);
-            host.RunningUnits.Should().BeEmpty();
+            host.GetRunningUnits().Should().BeEmpty();
         }
         finally
         {

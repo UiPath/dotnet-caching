@@ -300,7 +300,7 @@ public sealed class MoverLeaseTests(RedisFixture fixture)
             await kit.PollClock(two).NextTimerAsync(Ct);
             await kit.Kit.Time.NextTimerAsync(delay => delay == Small.MoverPassInterval, Ct);
             (await kit.PassedAsync()).Should().BeTrue();
-            (one.RunningUnits.Count + two.RunningUnits.Count).Should().Be(2, "each host has a runner for the unit, one of which waits for the lease");
+            (one.GetRunningUnits().Count + two.GetRunningUnits().Count).Should().Be(2, "each host has a runner for the unit, one of which waits for the lease");
         }
         finally
         {

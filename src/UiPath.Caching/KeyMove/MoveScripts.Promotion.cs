@@ -495,9 +495,9 @@ internal sealed partial class MoveScripts
 
         // The fallback reads no server clock, so the deadline is not enforced here.
         var admission = await AdmitMarkerAsync(keys.Control, markerField, first).ConfigureAwait(false);
-        if (admission.Refusal != 0)
+        if (admission.RefusalCode != 0)
         {
-            return new MarkedBump(admission.Refusal);
+            return new MarkedBump(admission.RefusalCode);
         }
 
         var marker = $"{admission.Binding}|{nonce}";
