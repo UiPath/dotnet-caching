@@ -292,6 +292,70 @@ public class PeerRefreshTests
     }
 
     [Fact]
+    public async Task A_peer_batch_under_two_policies_is_read_once_per_policy()
+    {
+        using var peers = new CachePeers(Clock);
+        var a = peers.Add("a");
+        var b = peers.Add("b");
+        var underDefault = new[] { "k1", "k2" };
+        var underWindow = new[] { "k3", "k4" };
+        foreach (var (key, policy) in underDefault.Select(k => (k, (CachePolicy?)null)).Concat(underWindow.Select(k => (k, (CachePolicy?)Window))))
+        {
+            await a.Cache.SetAsync(key, "old", null, Ct);
+            (await b.Cache.GetAsync<string>(key, policy, Ct)).Should().Be("old");
+            (await b.Cache.GetAsync<string>(key, policy, Ct)).Should().Be("old");
+        }
+
+        var singleReads = b.Inner.SingleReads;
+        var gate = new TaskCompletionSource();
+        b.Cache.PeerRefreshHold = gate.Task;
+
+        string[] keys = [.. underDefault, .. underWindow];
+        await a.Cache.SetAsync([.. keys.Select(k => KeyValuePair.Create<CacheKey, string?>(k, "new-" + k))], null, Ct);
+        gate.SetResult();
+        await b.Settled();
+
+        b.Inner.BatchReads.Should().Be(2);
+        b.Inner.BatchSizes.Should().Equal(2, 2);
+        b.Inner.SingleReads.Should().Be(singleReads);
+        foreach (var key in keys)
+        {
+            b.Local.TryGetValue(key, out _).Should().BeTrue();
+            (await b.Cache.GetAsync<string>(key, null, Ct)).Should().Be("new-" + key);
+        }
+    }
+
+    [Fact]
+    public async Task Batches_drained_one_after_another_each_refresh_only_their_own_keys()
+    {
+        using var peers = new CachePeers(Clock);
+        var keys = new[] { "k1", "k2", "k3" };
+        var (a, b) = await HoldingOld(peers, keys);
+
+        for (var round = 1; round <= 3; round++)
+        {
+            var gate = new TaskCompletionSource();
+            b.Cache.PeerRefreshHold = gate.Task;
+            var batchReads = b.Inner.BatchReads;
+            var written = keys.Take(4 - round).ToArray();
+            await a.Cache.SetAsync([.. written.Select(k => KeyValuePair.Create<CacheKey, string?>(k, $"r{round}-{k}"))], null, Ct);
+            gate.SetResult();
+            await b.Settled();
+
+            b.Inner.BatchReads.Should().Be(written.Length > 1 ? batchReads + 1 : batchReads);
+            if (written.Length > 1)
+            {
+                b.Inner.BatchSizes[^1].Should().Be(written.Length);
+            }
+
+            foreach (var key in written)
+            {
+                (await b.Cache.GetAsync<string>(key, null, Ct)).Should().Be($"r{round}-{key}");
+            }
+        }
+    }
+
+    [Fact]
     public async Task Repeated_peer_sets_before_the_read_coalesce_into_one_read()
     {
         using var peers = new CachePeers(Clock);
