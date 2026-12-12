@@ -75,8 +75,8 @@ internal sealed partial class MultilayerCache
     private bool? SetInBackgroundAnchored<T>(CacheEntryOptions options, WriteAnchor anchor, T? value, CachePolicy policy)
     {
         var entry = NewEntry(options, value);
-        return _background.Run(options.CacheKey.Name, (Cache: this, Options: options, Anchor: anchor, Value: value, Policy: policy, Entry: entry), static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.DisconnectedLifetime(s.Policy), s.Entry, s.Policy), static (s, token) =>
-            s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.WriteDetachedAnchoredAsync(s.Options, s.Anchor, s.Value, s.Policy, token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry), static s => s.Cache.Layered<T>().PublishSetAsync(s.Options), token));
+        return _background.Run(options.CacheKey.Name, (Cache: this, Options: options, Anchor: anchor, Value: value, Policy: policy, Entry: entry, Commit: NewCommit()), static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.DisconnectedLifetime(s.Policy), s.Entry, s.Policy, commit: s.Commit), static (s, token) =>
+            s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.WriteDetachedAnchoredAsync(s.Options, s.Anchor, s.Value, s.Policy, token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry, s.Commit), static s => s.Cache.Layered<T>().PublishSetAsync(s.Options), token));
     }
 
     private async ValueTask<bool> WriteDetachedAnchoredAsync<T>(CacheEntryOptions options, WriteAnchor anchor, T? value, CachePolicy policy, CancellationToken token)

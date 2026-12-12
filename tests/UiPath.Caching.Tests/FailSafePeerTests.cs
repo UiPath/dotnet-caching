@@ -482,6 +482,24 @@ public class FailSafePeerTests
     }
 
     [Fact]
+    public async Task A_promoted_background_write_stays_local_past_the_cap_and_is_kept_once_it_expires()
+    {
+        using var peers = new CachePeers();
+        var a = peers.Add("a", clock: _clock, localClock: _clock);
+        var policy = new CachePolicy { FailSafeEnabled = true, LocalExpiration = TimeSpan.FromMinutes(10), LocalExpirationDisconnected = TimeSpan.FromSeconds(30), FailSafeCooldown = TimeSpan.Zero, BackgroundDistributedWrite = true };
+        (await a.Cache.SetAsync(Key, "v1", policy, Ct)).Should().BeTrue();
+        await a.Settled();
+
+        _clock.Advance(TimeSpan.FromSeconds(31));
+        a.Local.TryGetValue(Key.Name, out _).Should().BeTrue("the promotion moved the entry past the cap");
+        peers.Store.Values.Clear();
+        _clock.Advance(TimeSpan.FromMinutes(10));
+        a.Local.TryGetValue(Key.Name, out _).Should().BeFalse();
+
+        (await a.Cache.GetOrAddAsync(Key, Throwing, policy, Ct)).Should().Be("v1", "the promoted entry left as expired, which keeps its value");
+    }
+
+    [Fact]
     public async Task A_subscription_gap_drops_kept_values_even_when_the_local_tier_keeps_its_entries()
     {
         using var peers = new CachePeers();

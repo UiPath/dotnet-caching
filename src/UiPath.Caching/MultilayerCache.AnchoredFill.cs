@@ -95,9 +95,9 @@ internal sealed partial class MultilayerCache
 
         var queued = _background.RunWithoutEvent(
             name,
-            (Cache: this, Options: options, Anchor: anchor, Value: value, Policy: policy, Entry: entry, Fill: fill),
-            static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.DisconnectedLifetime(s.Policy), s.Entry, s.Policy),
-            static (s, token) => s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.FillDetachedCoreAsync(s.Options, s.Value, s.Policy, s.Entry, s.Fill, new AnchoredInnerWriter(s.Anchor), token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry), publish: null, token),
+            (Cache: this, Options: options, Anchor: anchor, Value: value, Policy: policy, Entry: entry, Fill: fill, Commit: NewCommit()),
+            static s => s.Cache.MemorySet(s.Options, s.Value, s.Cache.DisconnectedLifetime(s.Policy), s.Entry, s.Policy, commit: s.Commit),
+            static (s, token) => s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.FillDetachedCoreAsync(s.Options, s.Value, s.Policy, s.Entry, s.Fill, new AnchoredInnerWriter(s.Anchor), token), static s => s.Cache.PromoteDetached(s.Options, s.Value, s.Policy, s.Entry, s.Commit), publish: null, token),
             static s => s.Cache.EndFill(s.Options.CacheKey.Name, s.Fill)) is not null;
         if (!queued && watched)
         {

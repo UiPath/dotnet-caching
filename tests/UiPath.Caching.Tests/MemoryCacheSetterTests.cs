@@ -14,6 +14,9 @@ public class MemoryCacheSetterTests : IAsyncLifetime
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
     private readonly TimeProvider _clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
 
+    /// <summary>The clock of the tests that move an entry's deadline, which advance it.</summary>
+    private readonly ManualTimeProvider _moving = new();
+
     private IChangeTokenFactory _changeTokenFactory = default!;
     private ITopicFactory _topicFactory = default!;
     private ITopicProvider _topicProvider = default!;
@@ -281,6 +284,68 @@ public class MemoryCacheSetterTests : IAsyncLifetime
         _telemetryProvider.Events.Should().NotContain(e => e.Name == RefreshFailed);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_moved_entry_outlives_its_first_deadline_keeps_its_token_and_leaves_at_the_new_one(bool sizeLimited)
+    {
+        var (setter, token, item, commit) = StoredWithCommit(TimeSpan.FromSeconds(30), sizeLimited);
+
+        setter.TryExtend(Options(), item, commit, TimeSpan.FromMinutes(10), out var deadline, out var size).Should().BeTrue();
+
+        deadline.Should().Be(_moving.GetUtcNow().AddMinutes(10));
+        size.Should().Be(setter.SizeOf(item));
+        _moving.Advance(TimeSpan.FromSeconds(31));
+        _memoryCache.TryGetValue(_cacheKey.Name, out var held).Should().BeTrue("the move took the entry past its first deadline");
+        held.Should().BeSameAs(item);
+        token.Disposed.Should().BeFalse("the entry keeps the token its first store wired");
+        _changeTokenFactory.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(IChangeTokenFactory.Create)).Should().Be(1);
+        _moving.Advance(TimeSpan.FromMinutes(10));
+        _memoryCache.TryGetValue(_cacheKey.Name, out _).Should().BeFalse();
+        await token.AssertIsDisposed();
+    }
+
+    [Fact]
+    public void A_move_after_the_entry_left_stores_nothing()
+    {
+        var (setter, _, item, commit) = StoredWithCommit(TimeSpan.FromSeconds(30));
+        _memoryCache.Remove(_cacheKey.Name);
+
+        setter.TryExtend(Options(), item, commit, TimeSpan.FromMinutes(10), out _, out _).Should().BeFalse();
+
+        _memoryCache.TryGetValue(_cacheKey.Name, out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_move_after_another_write_took_the_key_leaves_that_write_as_it_is()
+    {
+        var (setter, _, item, commit) = StoredWithCommit(TimeSpan.FromSeconds(30));
+        var newer = new CacheEntryFactory().Create("w", Options().Expiration);
+        setter.Set(Options(), newer, typeof(string), TimeSpan.FromMinutes(1)).Should().BeTrue();
+
+        setter.TryExtend(Options(), item, commit, TimeSpan.FromMinutes(10), out _, out _).Should().BeFalse();
+
+        _moving.Advance(TimeSpan.FromSeconds(59));
+        _memoryCache.TryGetValue(_cacheKey.Name, out var held).Should().BeTrue();
+        held.Should().BeSameAs(newer);
+        _moving.Advance(TimeSpan.FromSeconds(2));
+        _memoryCache.TryGetValue(_cacheKey.Name, out _).Should().BeFalse("the newer write keeps its own deadline");
+    }
+
+    [Fact]
+    public void A_move_to_a_deadline_already_passed_leaves_the_entry_as_it_was_for_a_new_store()
+    {
+        var (setter, token, item, commit) = StoredWithCommit(TimeSpan.FromSeconds(30));
+
+        setter.TryExtend(Options(), item, commit, TimeSpan.Zero, out _, out _).Should().BeFalse();
+
+        _memoryCache.TryGetValue(_cacheKey.Name, out var held).Should().BeTrue("a store would expire on insert, and it is the caller's to make");
+        held.Should().BeSameAs(item);
+        token.Disposed.Should().BeFalse();
+        _moving.Advance(TimeSpan.FromSeconds(31));
+        _memoryCache.TryGetValue(_cacheKey.Name, out _).Should().BeFalse("the entry kept its first deadline");
+    }
+
     public ValueTask DisposeAsync()
     {
         GC.SuppressFinalize(this);
@@ -350,6 +415,28 @@ public class MemoryCacheSetterTests : IAsyncLifetime
         _memoryCache.TryGetValue(_cacheKey.Name, out _).Should().BeTrue();
         return (setter, token);
     }
+
+    /// <summary>A local tier that holds <c>v</c> for <paramref name="cap"/> under the returned token, its memory-cache entry told to the returned commit.</summary>
+    private (CountingSetter Setter, TestChangeToken Token, ICacheEntry Item, LocalCommit Commit) StoredWithCommit(TimeSpan cap, bool sizeLimited = false)
+    {
+        if (sizeLimited)
+        {
+            _options.SizeLimit = 1000;
+        }
+
+        _memoryCache = new MemoryCacheFactory(_moving, NullLoggerFactory.Instance).Get(_options);
+        var token = new TestChangeToken { ActiveChangeCallbacks = true };
+        _changeTokenFactory.Create(Arg.Any<string>(), Arg.Any<ITopic<ICacheEvent>>(), Arg.Any<string>(), Arg.Any<Type>())
+            .Returns(token, new TestChangeToken { ActiveChangeCallbacks = true });
+        var setter = new CountingSetter(_changeTokenFactory, _topicProvider, _memoryCache, _moving, _options, _telemetryProvider) { DropsOnRefreshEvent = true };
+        var item = new CacheEntryFactory().Create("v", Options().Expiration);
+        var commit = new LocalCommit();
+        setter.Set(Options(), item, typeof(string), cap, refresh: null, out _, out _, commit: commit).Should().BeTrue();
+        commit.Entry.Should().NotBeNull();
+        return (setter, token, item, commit);
+    }
+
+    private CacheEntryOptions Options() => new() { CacheKey = _cacheKey, CallerKey = _cacheKey, TopicKey = _topicKey, Expiration = DateTimeOffset.UnixEpoch.AddHours(1) };
 
     /// <summary>Changes the token as an event that carries an expiration, metadata or both changes it.</summary>
     private void Change(TestChangeToken token, bool expiration, bool metadata, DateTimeOffset? at = null)

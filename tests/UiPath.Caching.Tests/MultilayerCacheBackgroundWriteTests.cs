@@ -1006,6 +1006,133 @@ public class MultilayerCacheBackgroundWriteTests
         await Task.CompletedTask;
     }
 
+    [Fact]
+    public async Task A_promotion_keeps_the_entry_of_the_first_store_and_its_one_subscription()
+    {
+        var clock = new ManualTimeProvider();
+        using var peers = new CachePeers(clock);
+        var a = peers.Add("a");
+
+        (await a.Cache.SetAsync<string>("k", "v", Background, Ct)).Should().BeTrue();
+        a.Local.TryGetValue("k", out var first).Should().BeTrue();
+        await a.Settled();
+
+        EntryTokens(a.Subscribers).Should().ContainSingle("the promotion moves the first store's deadline rather than storing again");
+        EntryTokens(a.Unsubscribed).Should().BeEmpty();
+        clock.Advance(TimeSpan.FromSeconds(31));
+        a.Local.TryGetValue("k", out var held).Should().BeTrue("the landed write took the entry past the 30 s cap");
+        held.Should().BeSameAs(first);
+    }
+
+    [Fact]
+    public async Task A_promoted_entry_leaves_at_its_normal_lifetime_and_releases_its_subscription()
+    {
+        var clock = new ManualTimeProvider();
+        using var peers = new CachePeers(clock);
+        var a = peers.Add("a");
+        (await a.Cache.SetAsync<string>("k", "v", Background, Ct)).Should().BeTrue();
+        await a.Settled();
+        var token = EntryTokens(a.Subscribers).Should().ContainSingle().Subject;
+        var evicted = a.Evicted(1);
+
+        clock.Advance(TimeSpan.FromMinutes(10));
+
+        a.Local.TryGetValue("k", out _).Should().BeFalse();
+        await evicted;
+        EntryTokens(a.Unsubscribed).Should().Equal(token);
+    }
+
+    [Fact]
+    public async Task A_background_set_still_pending_at_the_disconnected_cap_is_not_promoted_after_it()
+    {
+        var clock = new ManualTimeProvider();
+        using var peers = new CachePeers(clock);
+        var a = peers.Add("a");
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        a.Inner.AfterWrite = gate.Task;
+        (await a.Cache.SetAsync<string>("k", "v", Background, Ct)).Should().BeTrue();
+        var evicted = a.Evicted(1);
+
+        clock.Advance(TimeSpan.FromSeconds(31));
+        a.Local.TryGetValue("k", out _).Should().BeFalse("the cap ended the entry while its write was pending");
+        await evicted;
+        gate.SetResult();
+        await a.Settled();
+
+        peers.Store.Values["k"].Should().Be("v");
+        a.Local.TryGetValue("k", out _).Should().BeFalse("the promotion finds the entry gone and brings nothing back");
+        EntryTokens(a.Subscribers).Should().ContainSingle();
+        EntryTokens(a.Unsubscribed).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task A_write_after_a_promotion_replaces_the_entry_and_releases_the_first_subscription()
+    {
+        var clock = new ManualTimeProvider();
+        using var peers = new CachePeers(clock);
+        var a = peers.Add("a");
+        (await a.Cache.SetAsync<string>("k", "v", Background, Ct)).Should().BeTrue();
+        await a.Settled();
+        var first = EntryTokens(a.Subscribers).Should().ContainSingle().Subject;
+        var evicted = a.Evicted(1);
+
+        (await a.Cache.SetAsync<string>("k", "w", Background, Ct)).Should().BeTrue();
+        await a.Settled();
+        await evicted;
+
+        EntryTokens(a.Subscribers).Should().HaveCount(2);
+        EntryTokens(a.Unsubscribed).Should().Equal(first);
+        clock.Advance(TimeSpan.FromSeconds(31));
+        (await a.Cache.GetAsync<string>("k", Background, Ct)).Should().Be("w");
+    }
+
+    [Fact]
+    public async Task A_peer_write_to_a_promoted_entry_takes_it_and_releases_its_subscription()
+    {
+        var clock = new ManualTimeProvider();
+        using var peers = new CachePeers(clock);
+        var a = peers.Add("a");
+        var b = peers.Add("b");
+        var unrefreshed = new CachePolicy { LocalExpiration = TimeSpan.FromMinutes(10), LocalExpirationDisconnected = TimeSpan.FromSeconds(30), BackgroundDistributedWrite = true, RefreshLocalOnPeerWrite = false };
+        (await a.Cache.SetAsync<string>("k", "v", unrefreshed, Ct)).Should().BeTrue();
+        await a.Settled();
+        var token = EntryTokens(a.Subscribers).Should().ContainSingle().Subject;
+        var evicted = a.Evicted(1);
+
+        (await b.Cache.SetAsync<string>("k", "peer", Awaited, Ct)).Should().BeTrue();
+        await evicted;
+
+        a.Local.TryGetValue("k", out _).Should().BeFalse();
+        EntryTokens(a.Unsubscribed).Should().Equal(token);
+        (await a.Cache.GetAsync<string>("k", Awaited, Ct)).Should().Be("peer");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_background_write_that_cannot_be_promoted_stores_its_entry_again_so_it_leaves_at_once(bool failSafe)
+    {
+        var clock = new ManualTimeProvider();
+        using var peers = new CachePeers(clock);
+        var a = peers.Add("a");
+        var policy = new CachePolicy { FailSafeEnabled = failSafe, LocalExpiration = TimeSpan.Zero, LocalExpirationDisconnected = TimeSpan.FromSeconds(30), BackgroundDistributedWrite = true };
+
+        (await a.Cache.SetAsync<string>("k", "v", policy, Ct)).Should().BeTrue();
+        await a.Settled();
+
+        peers.Store.Values["k"].Should().Be("v");
+        a.Local.TryGetValue("k", out _).Should().BeFalse("the landed write gave the entry no local lifetime, so it does not stay for the 30 s cap");
+    }
+
+    /// <summary>The observers that are tokens of local entries, in the order they subscribed.</summary>
+    private static IObserver<ICacheEvent>[] EntryTokens(List<IObserver<ICacheEvent>> observers)
+    {
+        lock (observers)
+        {
+            return [.. observers.Where(o => o is ICacheChangeToken)];
+        }
+    }
+
     private static (string B, string C, string D) InStripesOfTheirOwn()
     {
         var keys = Enumerable.Range(0, 10_000).Select(i => $"k{i}").DistinctBy(BackgroundWrites.Stripe).Take(3).ToArray();

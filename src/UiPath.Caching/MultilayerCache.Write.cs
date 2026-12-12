@@ -753,7 +753,8 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    private bool MemorySet<T>(CacheEntryOptions options, T value, TimeSpan? maxExpiration, ICacheEntry<T>? item = null, CachePolicy? policy = null, bool read = true, CachePolicy? failSafe = null, bool inTurn = false)
+    /// <summary>Stores the entry locally; with a <paramref name="commit"/> that holds the entry's first store, as a background write's promotion has, it moves that store's deadline instead of storing again.</summary>
+    private bool MemorySet<T>(CacheEntryOptions options, T value, TimeSpan? maxExpiration, ICacheEntry<T>? item = null, CachePolicy? policy = null, bool read = true, CachePolicy? failSafe = null, bool inTurn = false, LocalCommit? commit = null)
     {
         var keeps = (failSafe ?? policy)?.FailSafeEnabled == true;
         if (!inTurn && (keeps || StaleOrNull is not null))
@@ -761,8 +762,8 @@ internal sealed partial class MultilayerCache
             // Fail-safe is in use: the commit and the keep or drop of the key's kept value go together, from the first such write on.
             return InLocalTurn(
                 options.CacheKey.Name,
-                (Cache: this, Options: options, Value: value, Max: maxExpiration, Item: item, Policy: policy, Read: read, FailSafe: failSafe),
-                static s => s.Cache.MemorySet(s.Options, s.Value, s.Max, s.Item, s.Policy, s.Read, s.FailSafe, inTurn: true));
+                (Cache: this, Options: options, Value: value, Max: maxExpiration, Item: item, Policy: policy, Read: read, FailSafe: failSafe, Commit: commit),
+                static s => s.Cache.MemorySet(s.Options, s.Value, s.Max, s.Item, s.Policy, s.Read, s.FailSafe, inTurn: true, s.Commit));
         }
 
         // Before the write: kept values dropped all at once from here on are newer than this value.
@@ -782,7 +783,9 @@ internal sealed partial class MultilayerCache
         }
 
         // Under fail-safe the entry's leaving is always told: its expiry gives its kept value a size in a limited tier, and settles a late keep in any tier.
-        var kept = _localMemorySetter.Set(options, item, typeof(T), maxExpiration, target, out var localDeadline, out var size, keeps ? StaleOrNull : null);
+        // The second store it saves would build the entry's token, callbacks and eviction anew, and evict the first as replaced.
+        var kept = (commit?.Entry is not null && _localMemorySetter.TryExtend(options, item, commit, maxExpiration, out var localDeadline, out var size))
+            || _localMemorySetter.Set(options, item, typeof(T), maxExpiration, target, out localDeadline, out size, keeps ? StaleOrNull : null, commit);
         KeepStale(options.CacheKey.Name, options.TopicKey, item, localDeadline, size, epoch, change, kept ? failSafe ?? policy : null);
         return kept;
     }

@@ -282,7 +282,8 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             }
         }
 
-        private sealed class KeptMemoryCacheFactory(Node node, TimeProvider clock) : IMemoryCacheFactory
+        // Its entries hand a moved deadline to the memory cache's own, so a promotion moves it in place as with the library's factory.
+        private sealed class KeptMemoryCacheFactory(Node node, TimeProvider clock) : IMemoryCacheFactory, IExtendsInPlace
         {
             private readonly MemoryCacheFactory _inner = new(clock, NullLoggerFactory.Instance);
 

@@ -12,7 +12,8 @@ public class ForegroundWriteAllocationTests
     // Each is the least over 100 calls of what the caller's thread allocates until the call returns pending, measured with the limit at zero on the commit before notes were kept (fd81b695), on net10.0 and net11.0 alike. They include the fake tier and the layered store.
     private const long SetBytes = 1832;
     private const long AnchoredSetBytes = 1544;
-    private const long BackgroundSetBytes = 3072;
+    // A background set then took 40 more for the promotion that moves its first store in place: the holder of that store's entry, and the field the holder takes in the queued work and in the detached write's state.
+    private const long BackgroundSetBytes = 3112;
 
     private static readonly CachePolicy BackgroundPolicy = new() { LocalExpiration = TimeSpan.FromMinutes(10), LocalExpirationDisconnected = TimeSpan.FromSeconds(30), BackgroundDistributedWrite = true };
 

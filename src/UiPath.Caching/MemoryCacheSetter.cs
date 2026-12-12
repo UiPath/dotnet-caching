@@ -71,7 +71,8 @@ internal abstract partial class MemoryCacheSetter(
         where TOptions : ICacheEntryOptions =>
         Set(options, item, entryType, maxExpiration, refresh, out _, out _);
 
-    public bool Set<TOptions>(TOptions options, ICacheEntry item, Type entryType, TimeSpan? maxExpiration, PeerRefreshTarget? refresh, out DateTimeOffset deadline, out long size, StaleValues? kept = null)
+    /// <summary>Stores <paramref name="item"/> as the key's entry; <paramref name="commit"/>, when given, is told the memory cache's entry, for <see cref="TryExtend{TOptions}"/>.</summary>
+    public bool Set<TOptions>(TOptions options, ICacheEntry item, Type entryType, TimeSpan? maxExpiration, PeerRefreshTarget? refresh, out DateTimeOffset deadline, out long size, StaleValues? kept = null, LocalCommit? commit = null)
         where TOptions : ICacheEntryOptions
     {
         deadline = options.Expiration;
@@ -116,6 +117,7 @@ internal abstract partial class MemoryCacheSetter(
                 }
 
                 entry.Value = item;
+                commit?.Entry = entry;
             }
 
             // The cache detaches, and so disposes, the token of an entry it replaces or removes. An entry that lost the commit to a concurrent write, or expired on insert, is released only by its eviction callback on the thread pool, and a rewritten key piles those up while the pool is busy: released here instead.
@@ -142,6 +144,39 @@ internal abstract partial class MemoryCacheSetter(
 
     /// <summary>The deadline the tier gives an entry written now.</summary>
     internal DateTimeOffset DeadlineFor(DateTimeOffset expiration, TimeSpan? maxExpiration) => GetCacheExpiration(expiration, maxExpiration);
+
+    /// <summary>
+    /// Gives the entry that <paramref name="commit"/> stored the deadline a new store of <paramref name="item"/> would get, in place: the entry keeps its token, its callbacks and its size.
+    /// False, with nothing stored, when the deadline has passed or the entry is no longer the key's: the caller then stores the item again.
+    /// </summary>
+    internal bool TryExtend<TOptions>(TOptions options, ICacheEntry item, LocalCommit commit, TimeSpan? maxExpiration, out DateTimeOffset deadline, out long size)
+        where TOptions : ICacheEntryOptions
+    {
+        deadline = GetCacheExpiration(options.Expiration, maxExpiration);
+        size = 0;
+        // A store would expire on insert; it is left to do so, and to tell its eviction as it does.
+        if (commit.Entry is not { } held || deadline <= Clock.GetUtcNow())
+        {
+            return false;
+        }
+
+        held.AbsoluteExpiration = deadline;
+
+        // Checked after the move: an entry that left before it, on its old deadline or for any other reason, is stored again, as a second store would have done.
+        if (!(memoryCache.TryGetValue(options.CacheKey.Name, out var current) && ReferenceEquals(current, item)))
+        {
+            return false;
+        }
+
+        if (memoryCacheOptions.SizeLimit.HasValue)
+        {
+            size = held.Size ?? 0;
+        }
+
+        // Only a cache over a shared tier moves an entry, and it records no local deadline.
+        Interlocked.Increment(ref _writes);
+        return true;
+    }
 
     internal void RefreshMetadata(object? state)
     {
