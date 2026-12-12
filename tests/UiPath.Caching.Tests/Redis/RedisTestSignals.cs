@@ -1,7 +1,6 @@
 using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
-using UiPath.Caching.Broadcast;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Fakes;
 

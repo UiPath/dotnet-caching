@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using UiPath.Caching.PluginContract.Tests.Acme;
 
 namespace UiPath.Caching.PluginContract.Tests;
 

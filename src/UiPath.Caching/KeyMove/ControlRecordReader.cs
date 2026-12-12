@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 // A view that resolves its connection on each access is read through the delegate, so a replaced connection is never read after it is disposed.

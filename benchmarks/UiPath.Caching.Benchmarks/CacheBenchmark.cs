@@ -1,6 +1,3 @@
-using BenchmarkDotNet.Attributes;
-using UiPath.Caching.Benchmarks;
-
 namespace UiPath.Caching.Benchmarks;
 
 [GroupBenchmarksBy(BenchmarkDotNet.Configs.BenchmarkLogicalGroupRule.ByMethod)]

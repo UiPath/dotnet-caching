@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The destination state fields and absolute Redis deadline checked by a gated mutation.</summary>

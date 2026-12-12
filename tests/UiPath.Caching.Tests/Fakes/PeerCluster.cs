@@ -6,7 +6,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Config;
 using UiPath.Caching.Locking;
 using UiPath.Caching.Telemetry;
-using UiPath.Caching.Tests.Broadcast;
 
 namespace UiPath.Caching.Tests.Fakes;
 

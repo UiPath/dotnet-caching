@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using Microsoft.Extensions.DependencyInjection;
-using UiPath.Caching.Config;
 
 namespace UiPath.Caching.Benchmarks;
 

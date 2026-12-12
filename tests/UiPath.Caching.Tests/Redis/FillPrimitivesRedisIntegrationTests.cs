@@ -7,7 +7,6 @@ using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.MessagePack;
 using UiPath.Caching.Tests.Broadcast;
-using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Redis;
 

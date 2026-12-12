@@ -4,7 +4,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
-using UiPath.Caching.Negotiation;
 using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.Broadcast;

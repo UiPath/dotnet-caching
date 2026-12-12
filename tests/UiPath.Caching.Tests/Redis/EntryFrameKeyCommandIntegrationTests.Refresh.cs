@@ -2,7 +2,6 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using StackExchange.Redis;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Tests.Redis;
 

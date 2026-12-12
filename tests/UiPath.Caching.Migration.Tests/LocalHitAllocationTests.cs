@@ -1,5 +1,3 @@
-using UiPath.Caching.Migration.Tests.Support;
-
 namespace UiPath.Caching.Migration.Tests;
 
 // Alone in its collection: a meter listener another test holds makes every local hit allocate, and a hit's own cost is what this measures.

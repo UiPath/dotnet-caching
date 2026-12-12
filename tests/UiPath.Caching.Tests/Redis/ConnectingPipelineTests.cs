@@ -1,8 +1,5 @@
-using NSubstitute;
 using StackExchange.Redis;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Tests.Fakes;
-using Xunit;
 
 namespace UiPath.Caching.Tests.Redis;
 

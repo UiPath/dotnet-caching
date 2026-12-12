@@ -3,7 +3,6 @@ using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using UiPath.Caching.Locking;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Telemetry;
 

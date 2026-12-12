@@ -1,5 +1,3 @@
-using UiPath.Caching.Locking;
-
 namespace UiPath.Caching;
 
 /// <summary><see cref="IQueueCacheProvider"/> for the in-process backing: a <see cref="MultilayerSetCache"/> over <see cref="NullSetCache.Instance"/>, so the local tier is the storage and serves mutations as it does while disconnected.</summary>

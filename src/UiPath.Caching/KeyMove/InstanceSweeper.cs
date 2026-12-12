@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The final-stage delete of an instance move: the mover's passes sweep the in-place keys on the source, and a drained sweep stores <c>lswept</c> on the destination only after every effect on either instance, the sweep's deletes included, is witnessed on the other, none is rolled, and the move's records are retired on both. There is no override.</summary>

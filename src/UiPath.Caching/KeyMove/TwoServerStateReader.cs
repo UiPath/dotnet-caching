@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>State comes from the Dst. Control evidence can survive on the Src while the Dst is unavailable.</summary>

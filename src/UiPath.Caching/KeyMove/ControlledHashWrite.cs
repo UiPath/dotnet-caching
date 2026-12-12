@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>A controlled hash write: the fields, how they land, and the version count the hash cache keeps.</summary>

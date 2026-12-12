@@ -1,6 +1,4 @@
 using System.Text;
-using UiPath.Caching.Config;
-using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests;

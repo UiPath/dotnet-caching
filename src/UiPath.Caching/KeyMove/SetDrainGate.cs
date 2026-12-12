@@ -1,6 +1,4 @@
 using System.Collections.Concurrent;
-using System.Runtime.CompilerServices;
-using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 

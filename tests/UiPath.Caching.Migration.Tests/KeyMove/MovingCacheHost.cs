@@ -7,9 +7,7 @@ using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Config;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Negotiation;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 

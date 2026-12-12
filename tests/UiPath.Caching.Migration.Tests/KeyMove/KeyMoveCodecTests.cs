@@ -9,7 +9,6 @@ using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.MessagePack;
-using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;

@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Reads the group's in-place format move that the source holds once it is done, swept and its claim closed.</summary>

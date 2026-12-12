@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>One copy's identity, value and evidence: the member sets for a full sample, or the summary when a cheap sample is enough. The checkpoint sets are always in full.</summary>

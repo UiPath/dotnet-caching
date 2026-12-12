@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Both sets of one copy as sizes and digests, enough to prove that the copy covers a peer whose evidence equals its own.</summary>

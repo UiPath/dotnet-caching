@@ -1,5 +1,4 @@
 using Microsoft.Extensions.DependencyInjection;
-using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Broadcast;

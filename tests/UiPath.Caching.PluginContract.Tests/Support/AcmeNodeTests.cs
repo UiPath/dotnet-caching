@@ -5,7 +5,6 @@ using StackExchange.Redis.Profiling;
 using UiPath.Caching.Broadcast;
 using UiPath.Caching.Config;
 using UiPath.Caching.Migration.Tests.Support;
-using UiPath.Caching.PluginContract.Tests.Acme;
 using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
 

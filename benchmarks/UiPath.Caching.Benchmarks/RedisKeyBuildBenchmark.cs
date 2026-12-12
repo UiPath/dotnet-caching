@@ -1,4 +1,3 @@
-using BenchmarkDotNet.Attributes;
 using StackExchange.Redis;
 using UiPath.Caching.Redis;
 

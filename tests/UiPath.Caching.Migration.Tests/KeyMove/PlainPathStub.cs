@@ -1,5 +1,3 @@
-using UiPath.Caching.Migration.Tests.Support;
-
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
 internal sealed class PlainPathStub : IPathClient<Item>

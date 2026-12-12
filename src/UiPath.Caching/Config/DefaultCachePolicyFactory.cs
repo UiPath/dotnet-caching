@@ -1,4 +1,3 @@
-using UiPath.Caching.Redis;
 using UiPath.Caching.Serialization;
 
 namespace UiPath.Caching.Config;

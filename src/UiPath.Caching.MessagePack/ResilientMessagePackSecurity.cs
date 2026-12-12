@@ -1,5 +1,4 @@
 using System.Collections;
-using MessagePack;
 
 namespace UiPath.Caching.MessagePack;
 

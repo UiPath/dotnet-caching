@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Hosting;
-using UiPath.Caching;
 
 namespace UiPath.Caching.Benchmarks;
 

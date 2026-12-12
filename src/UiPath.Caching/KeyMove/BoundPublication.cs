@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>A DURABLE write checked against its committed Dst control and the Dst generation in the same operation.</summary>

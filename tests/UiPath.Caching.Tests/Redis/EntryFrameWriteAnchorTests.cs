@@ -1,5 +1,3 @@
-using UiPath.Caching.Redis;
-
 namespace UiPath.Caching.Tests.Redis;
 
 // The write anchor: the UTC clock and the timestamp move apart on the ManualTimeProvider, so a test sets UTC back or forward while monotonic time runs on.
