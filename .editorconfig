@@ -41,13 +41,13 @@ dotnet_style_parentheses_in_other_binary_operators = always_for_clarity:silent
 dotnet_style_parentheses_in_other_operators = never_if_unnecessary:silent
 # Modifier preferences
 dotnet_style_require_accessibility_modifiers = for_non_interface_members:warning
-dotnet_style_readonly_field = true:suggestion
+dotnet_style_readonly_field = true:warning
 # Expression-level preferences
 dotnet_style_object_initializer = true:suggestion
-dotnet_style_collection_initializer = true:suggestion
+dotnet_style_collection_initializer = true:warning
 dotnet_style_explicit_tuple_names = true:suggestion
-dotnet_style_null_propagation = true:suggestion
-dotnet_style_coalesce_expression = true:suggestion
+dotnet_style_null_propagation = true:warning
+dotnet_style_coalesce_expression = true:warning
 dotnet_style_prefer_is_null_check_over_reference_equality_method = true:silent
 dotnet_style_prefer_inferred_tuple_names = true:suggestion
 dotnet_style_prefer_inferred_anonymous_type_member_names = true:suggestion
@@ -57,30 +57,25 @@ dotnet_style_prefer_conditional_expression_over_return = true:silent
 ###############################
 # Naming Conventions          #
 ###############################
-# Style Definitions
-dotnet_naming_style.pascal_case_style.capitalization             = pascal_case
-# Use PascalCase for constant fields
-dotnet_naming_rule.constant_fields_should_be_pascal_case.severity = suggestion
-dotnet_naming_rule.constant_fields_should_be_pascal_case.symbols  = constant_fields
-dotnet_naming_rule.constant_fields_should_be_pascal_case.style = pascal_case_style
-dotnet_naming_symbols.constant_fields.applicable_kinds            = field
-dotnet_naming_symbols.constant_fields.applicable_accessibilities  = *
-dotnet_naming_symbols.constant_fields.required_modifiers          = const
-
-
-# Instance fields are camelCase and start with _
-dotnet_naming_rule.instance_fields_should_be_camel_case.severity = suggestion
-dotnet_naming_rule.instance_fields_should_be_camel_case.symbols = instance_fields
-dotnet_naming_rule.instance_fields_should_be_camel_case.style = instance_field_style
-
-dotnet_naming_symbols.instance_fields.applicable_kinds = field
-
-dotnet_naming_rule.private_static_fields_none.symbols = private_static_fields
-dotnet_naming_rule.private_static_fields_none.style = camel_case
-dotnet_naming_rule.private_static_fields_none.severity = none
-
+# Constants and static fields are PascalCase; private and protected instance fields are _camelCase.
+dotnet_naming_style.pascal_case_style.capitalization = pascal_case
 dotnet_naming_style.instance_field_style.capitalization = camel_case
 dotnet_naming_style.instance_field_style.required_prefix = _
+dotnet_naming_symbols.constant_fields.applicable_kinds = field
+dotnet_naming_symbols.constant_fields.required_modifiers = const
+dotnet_naming_symbols.static_fields.applicable_kinds = field
+dotnet_naming_symbols.static_fields.required_modifiers = static
+dotnet_naming_symbols.instance_fields.applicable_kinds = field
+dotnet_naming_symbols.instance_fields.applicable_accessibilities = private, protected, private_protected
+dotnet_naming_rule.constant_fields_should_be_pascal_case.symbols = constant_fields
+dotnet_naming_rule.constant_fields_should_be_pascal_case.style = pascal_case_style
+dotnet_naming_rule.constant_fields_should_be_pascal_case.severity = warning
+dotnet_naming_rule.static_fields_should_be_pascal_case.symbols = static_fields
+dotnet_naming_rule.static_fields_should_be_pascal_case.style = pascal_case_style
+dotnet_naming_rule.static_fields_should_be_pascal_case.severity = warning
+dotnet_naming_rule.instance_fields_should_be_camel_case.symbols = instance_fields
+dotnet_naming_rule.instance_fields_should_be_camel_case.style = instance_field_style
+dotnet_naming_rule.instance_fields_should_be_camel_case.severity = warning
 dotnet_style_operator_placement_when_wrapping = beginning_of_line
 tab_width = 4
 end_of_line = crlf
@@ -90,34 +85,44 @@ end_of_line = crlf
 # C# Coding Conventions       #
 ###############################
 [*.cs]
-# Treat all warnings as errors
-warnaserror = true
 
 # var preferences
 csharp_style_var_for_built_in_types = true:silent
 csharp_style_var_when_type_is_apparent = true:silent
 csharp_style_var_elsewhere = true:silent
 # Expression-bodied members
-csharp_style_expression_bodied_methods = false:silent
+csharp_style_expression_bodied_methods = when_on_single_line:suggestion
 csharp_style_expression_bodied_constructors = false:silent
 csharp_style_expression_bodied_operators = false:silent
 csharp_style_expression_bodied_properties = true:silent
 csharp_style_expression_bodied_indexers = true:silent
 csharp_style_expression_bodied_accessors = true:silent
 # Pattern matching preferences
-csharp_style_pattern_matching_over_is_with_cast_check = true:suggestion
-csharp_style_pattern_matching_over_as_with_null_check = true:suggestion
+csharp_style_pattern_matching_over_is_with_cast_check = true:warning
+csharp_style_pattern_matching_over_as_with_null_check = true:warning
 # Null-checking preferences
 csharp_style_throw_expression = true:suggestion
 csharp_style_conditional_delegate_call = true:suggestion
 # Modifier preferences
-csharp_preferred_modifier_order = public,private,protected,internal,static,extern,new,virtual,abstract,sealed,override,readonly,unsafe,volatile,async:suggestion
+csharp_preferred_modifier_order = public,private,protected,internal,static,extern,new,virtual,abstract,sealed,override,readonly,unsafe,volatile,async:warning
 # Expression-level preferences
 csharp_prefer_braces = true:warning
 csharp_style_deconstructed_variable_declaration = true:suggestion
 csharp_prefer_simple_default_expression = true:suggestion
 csharp_style_prefer_local_over_anonymous_function = true:suggestion
 csharp_style_inlined_variable_declaration = true:suggestion
+csharp_prefer_static_local_function = true:warning
+csharp_style_prefer_extended_property_pattern = true:warning
+csharp_style_unused_value_assignment_preference = discard_variable:warning
+dotnet_style_namespace_match_folder = true:warning
+# C# 12 to 15 features
+dotnet_style_prefer_collection_expression = when_types_loosely_match:warning
+csharp_style_prefer_primary_constructors = true:warning
+csharp_prefer_system_threading_lock = true:warning
+csharp_style_prefer_unbound_generic_type_in_nameof = true:warning
+csharp_style_prefer_implicitly_typed_lambda_expression = true:warning
+csharp_style_prefer_simple_property_accessors = true:warning
+csharp_style_prefer_labeled_jump_statements = true:warning
 ###############################
 # C# Formatting Rules         #
 ###############################
@@ -228,201 +233,16 @@ dotnet_diagnostic.CA2227.severity = none
 # exception serialization ctors
 dotnet_diagnostic.CA2229.severity = none
 
-# XML comment analysis disabled: docs are for losers!
-dotnet_diagnostic.SA0001.severity = none
-
-dotnet_diagnostic.SA1000.severity = none
-
-dotnet_diagnostic.SA1101.severity = none
-
-# The parameter spans multiple lines
-dotnet_diagnostic.SA1118.severity = none
-
 dotnet_diagnostic.SA1200.severity = none
-
-# Static members should appear before non-static members
-dotnet_diagnostic.SA1204.severity = none
-
-dotnet_diagnostic.SA1309.severity = none
-
-# Tuple element names should use correct casing
-dotnet_diagnostic.SA1316.severity = none
-
-# File may only contain a single class. Off by default and warning for src alone, at the bottom
-# of this file: tests, samples and benchmarks keep their small helper types next to what uses them.
-dotnet_diagnostic.SA1402.severity = none
 
 # Braces must not be omitted
 dotnet_diagnostic.SA1503.severity = warning
 
-# ElementsMustBeDocumented
-dotnet_diagnostic.SA1600.severity = none
-
-# PartialElementsMustBeDocumented
-dotnet_diagnostic.SA1601.severity = none
-
-# EnumerationItemsMustBeDocumented
-dotnet_diagnostic.SA1602.severity = none
-
-# DocumentationMustContainValidXml
-dotnet_diagnostic.SA1603.severity = none
-
-# ElementDocumentationMustHaveSummary
-dotnet_diagnostic.SA1604.severity = none
-
-# PartialElementDocumentationMustHaveSummary
-dotnet_diagnostic.SA1605.severity = none
-
-# ElementDocumentationMustHaveSummaryText
-dotnet_diagnostic.SA1606.severity = none
-
-# PartialElementDocumentationMustHaveSummaryText
-dotnet_diagnostic.SA1607.severity = none
-
-# ElementDocumentationMustNotHaveDefaultSummary
-dotnet_diagnostic.SA1608.severity = none
-
-# PropertyDocumentationMustHaveValue
-dotnet_diagnostic.SA1609.severity = none
-
-# PropertyDocumentationMustHaveValueText
-dotnet_diagnostic.SA1610.severity = none
-
-# ElementParametersMustBeDocumented
-dotnet_diagnostic.SA1611.severity = none
-
-# ElementParameterDocumentationMustMatchElementParameters
-dotnet_diagnostic.SA1612.severity = none
-
-# ElementParameterDocumentationMustDeclareParameterName
-dotnet_diagnostic.SA1613.severity = none
-
-# ElementParameterDocumentationMustHaveText
-dotnet_diagnostic.SA1614.severity = none
-
-# ElementReturnValueMustBeDocumented
-dotnet_diagnostic.SA1615.severity = none
-
-# ElementReturnValueDocumentationMustHaveValue
-dotnet_diagnostic.SA1616.severity = none
-
-# VoidReturnValueMustNotBeDocumented
-dotnet_diagnostic.SA1617.severity = none
-
-# GenericTypeParametersMustBeDocumented
-dotnet_diagnostic.SA1618.severity = none
-
-# GenericTypeParametersMustBeDocumentedPartialClass
-dotnet_diagnostic.SA1619.severity = none
-
-# GenericTypeParameterDocumentationMustMatchTypeParameters
-dotnet_diagnostic.SA1620.severity = none
-
-# GenericTypeParameterDocumentationMustDeclareParameterName
-dotnet_diagnostic.SA1621.severity = none
-
-# GenericTypeParameterDocumentationMustHaveText
-dotnet_diagnostic.SA1622.severity = none
-
-# PropertySummaryDocumentationMustMatchAccessors
-dotnet_diagnostic.SA1623.severity = none
-
-# PropertySummaryDocumentationMustOmitSetAccessorWithRestricedAccess
-dotnet_diagnostic.SA1624.severity = none
-
-# ElementDocumentationMustNotBeCopiedAndPasted
-dotnet_diagnostic.SA1625.severity = none
-
-# SingleLineCommentsMustNotUseDocumentationStyleSlashes
-dotnet_diagnostic.SA1626.severity = none
-
-# DocumentationTextMustNotBeEmpty
-dotnet_diagnostic.SA1627.severity = none
-
-# DocumentationTextMustBeginWithACapitalLetter
-dotnet_diagnostic.SA1628.severity = none
-
-# DocumentationTextMustEndWithAPeriod
-dotnet_diagnostic.SA1629.severity = none
-
-# DocumentationTextMustContainWhitespace
-dotnet_diagnostic.SA1630.severity = none
-
-# DocumentationTextMustMeetCharacterPercentage
-dotnet_diagnostic.SA1631.severity = none
-
-# DocumentationTextMustMeetMinimumCharacterLength
-dotnet_diagnostic.SA1632.severity = none
-
-# FileMustHaveHeader
-dotnet_diagnostic.SA1633.severity = none
-
-# FileHeaderMustShowCopyright
-dotnet_diagnostic.SA1634.severity = none
-
-# FileHeaderMustHaveCopyrightText
-dotnet_diagnostic.SA1635.severity = none
-
-# FileHeaderCopyrightTextMustMatch
-dotnet_diagnostic.SA1636.severity = none
-
-# FileHeaderMustContainFileName
-dotnet_diagnostic.SA1637.severity = none
-
-# FileHeaderFileNameDocumentationMustMatchFileName
-dotnet_diagnostic.SA1638.severity = none
-
-# FileHeaderMustHaveSummary
-dotnet_diagnostic.SA1639.severity = none
-
-# FileHeaderMustHaveValidCompanyText
-dotnet_diagnostic.SA1640.severity = none
-
-# FileHeaderCompanyNameTextMustMatch
-dotnet_diagnostic.SA1641.severity = none
-
-# ConstructorSummaryDocumentationMustBeginWithStandardText
-dotnet_diagnostic.SA1642.severity = none
-
-# DestructorSummaryDocumentationMustBeginWithStandardText
-dotnet_diagnostic.SA1643.severity = none
-
-# DocumentationHeadersMustNotContainBlankLines
-dotnet_diagnostic.SA1644.severity = none
-
-# IncludedDocumentationFileDoesNotExist
-dotnet_diagnostic.SA1645.severity = none
-
-# IncludedDocumentationXPathDoesNotExist
-dotnet_diagnostic.SA1646.severity = none
-
-# IncludeNodeDoesNotContainValidFileAndPath
-dotnet_diagnostic.SA1647.severity = none
-
-# InheritDocMustBeUsedWithInheritingClass
-dotnet_diagnostic.SA1648.severity = none
-
-# FileHeaderFileNameDocumentationMustMatchTypeName
-dotnet_diagnostic.SA1649.severity = none
-
-# ElementDocumentationMustBeSpelledCorrectly
-dotnet_diagnostic.SA1650.severity = none
-
-dotnet_diagnostic.SA1651.severity = none
-
-# Enable XML documentation output
-dotnet_diagnostic.SA1652.severity = none
-
+# SX1309: fields begin with an underscore, the repo convention the naming rules above also check.
 dotnet_diagnostic.SX1309.severity = warning
 
 # CA1416: Validate platform compatibility
 dotnet_diagnostic.CA1416.severity = none
-
-# SA1208: System using directives should be placed before other using directives
-dotnet_diagnostic.SA1208.severity = none
-
-# SA1135: Using directives should be qualified
-dotnet_diagnostic.SA1135.severity = none
 
 # SA1413: Use trailing comma in multi-line initializers
 dotnet_diagnostic.SA1413.severity = warning
@@ -457,7 +277,38 @@ csharp_prefer_simple_using_statement = true:suggestion
 csharp_style_prefer_method_group_conversion = true:silent
 csharp_style_prefer_top_level_statements = true:silent
 csharp_style_expression_bodied_lambdas = true:silent
-csharp_style_expression_bodied_local_functions = false:silent
+csharp_style_expression_bodied_local_functions = when_on_single_line:suggestion
+
+# Style rules that keep the tree clean; each had zero or a few findings when enabled.
+dotnet_diagnostic.IDE0005.severity = warning
+dotnet_diagnostic.IDE0035.severity = warning
+dotnet_diagnostic.IDE0043.severity = warning
+dotnet_diagnostic.IDE0051.severity = warning
+dotnet_diagnostic.IDE0052.severity = warning
+dotnet_diagnostic.IDE0060.severity = warning
+dotnet_diagnostic.IDE1006.severity = warning
+
+# Performance rules are warnings; CA1802, CA1805, CA1812, CA1822 opt-outs above still apply.
+dotnet_analyzer_diagnostic.category-Performance.severity = warning
+# CA1849 flags sync calls that are deliberate on the sync API surface.
+dotnet_diagnostic.CA1849.severity = suggestion
+# Reliability and usage rules the large .NET repositories enforce.
+dotnet_diagnostic.CA1510.severity = warning
+dotnet_diagnostic.CA1511.severity = warning
+dotnet_diagnostic.CA1512.severity = warning
+dotnet_diagnostic.CA1513.severity = warning
+dotnet_diagnostic.CA2008.severity = warning
+dotnet_diagnostic.CA2009.severity = warning
+dotnet_diagnostic.CA2011.severity = warning
+dotnet_diagnostic.CA2012.severity = warning
+dotnet_diagnostic.CA2013.severity = warning
+dotnet_diagnostic.CA2014.severity = warning
+dotnet_diagnostic.CA2015.severity = warning
+dotnet_diagnostic.CA2016.severity = warning
+dotnet_diagnostic.CA2200.severity = warning
+dotnet_diagnostic.CA2208.severity = warning
+dotnet_diagnostic.CA2245.severity = warning
+dotnet_diagnostic.CA2246.severity = warning
 
 ###############################
 # Public API surface tracking #
@@ -475,9 +326,8 @@ dotnet_diagnostic.RS0041.severity = none
 dotnet_diagnostic.RS0026.severity = none
 dotnet_diagnostic.RS0027.severity = none
 
-# StyleCop.Analyzers ships ~5000 warnings' worth of rules. Every category below is off except
-# OrderingRules. A rule id beats its category here, so anything an exact id further up had already
-# switched off has to be named again to apply: SA1204 and SA1208 are, SA1200 and SA1649 are not.
+# StyleCop.Analyzers: every category is off except OrderingRules. A rule id beats its category, so the ids set above
+# to warning still apply, and SA1200 stays off: using directives sit above the file-scoped namespace.
 dotnet_analyzer_diagnostic.category-StyleCop.CSharp.SpecialRules.severity = none
 dotnet_analyzer_diagnostic.category-StyleCop.CSharp.SpacingRules.severity = none
 dotnet_analyzer_diagnostic.category-StyleCop.CSharp.ReadabilityRules.severity = none
@@ -485,20 +335,6 @@ dotnet_analyzer_diagnostic.category-StyleCop.CSharp.NamingRules.severity = none
 dotnet_analyzer_diagnostic.category-StyleCop.CSharp.MaintainabilityRules.severity = none
 dotnet_analyzer_diagnostic.category-StyleCop.CSharp.LayoutRules.severity = none
 dotnet_analyzer_diagnostic.category-StyleCop.CSharp.DocumentationRules.severity = none
-
-# SA1649 (file name should match the first type) is already none further up, and stays that way:
-# it does not recognise the OfT suffix this repo uses for generic types, so it would ask to
-# rename CacheOfT.cs, ICacheOfT.cs and five more to Cache{T}.cs.
-#
-# SX1309, which asks every field to begin with an underscore, is already warning further up and
-# stays that way: it is this repo's field convention, and SA1309 is off above for the same reason.
-# Referencing the package is what makes it report, so the five fields that broke it are fixed.
-
-# SA1204 (static before instance) and SA1208 (System usings first) are none further up. A specific
-# id beats the category below, so each has to be named here to actually apply; the pass satisfies
-# both. SA1200 stays none: this repo puts using directives above the file-scoped namespace.
-dotnet_diagnostic.SA1204.severity = warning
-dotnet_diagnostic.SA1208.severity = warning
 
 # Ordering: the whole category, so SA1201 order by kind, SA1202 order by access, SA1204 static
 # first, SA1203 constants first, SA1214 readonly first and SA1210 (usings sorted) all apply

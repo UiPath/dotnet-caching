@@ -263,7 +263,8 @@ internal sealed class InstanceInventoryReader(
         var inspectors = primaries.Select(primary => connection.GetServer(primary.EndPoint)).ToArray();
         var initial = await ReadPrimaryGenerationsAsync(primaries, cancellationToken).ConfigureAwait(false);
         var inventory = await InspectServerAsync(inspectors, layout, connection.GetServers(), foreignSourceKeyListingMaxBytes, options.ClientName, initial, cancellationToken).ConfigureAwait(false);
-        if (!initial.SequenceEqual(await ReadPrimaryGenerationsAsync(primaries, cancellationToken).ConfigureAwait(false)))
+        var current = await ReadPrimaryGenerationsAsync(primaries, cancellationToken).ConfigureAwait(false);
+        if (!initial.SequenceEqual(current))
         {
             throw new InstanceEvidenceException("dependency_inventory_generation_changed");
         }

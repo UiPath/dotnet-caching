@@ -2,6 +2,7 @@
 
   <!-- Apart from the analyzer so the analyzer does not reference Workspaces (RS1038): a compiler without the IDE loads it alone. -->
   <PropertyGroup>
+    <RootNamespace>UiPath.Caching.Analyzers</RootNamespace>
     <TargetFrameworks>netstandard2.0</TargetFrameworks>
     <IsPackable>false</IsPackable>
     <IsRoslynComponent>true</IsRoslynComponent>
