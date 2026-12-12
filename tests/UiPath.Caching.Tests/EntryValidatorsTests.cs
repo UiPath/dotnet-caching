@@ -34,10 +34,7 @@ public class EntryValidatorsTests
     }
 
     [Fact]
-    public void From_returns_null_for_nothing()
-    {
-        EntryValidators.From(null, null).Should().BeNull();
-    }
+    public void From_returns_null_for_nothing() => EntryValidators.From(null, null).Should().BeNull();
 
     [Fact]
     public void Of_reads_the_two_keys_from_any_dictionary()

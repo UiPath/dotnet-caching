@@ -381,10 +381,7 @@ public class RedisStreamSubjectWriterIntegrationTests(RedisContainerFixture fixt
     private static async Task<RedisValue> LastDeliveredAsync(IDatabase db, RedisKey stream, RedisValue group) =>
         Array.Find(await db.StreamGroupInfoAsync(stream), g => g.Name == group).LastDeliveredId;
 
-    private static async Task<long> EvalCallsAsync(ConnectionMultiplexer admin)
-    {
-        return await RedisTestKeys.CommandCallsAsync(admin, "cmdstat_eval");
-    }
+    private static async Task<long> EvalCallsAsync(ConnectionMultiplexer admin) => await RedisTestKeys.CommandCallsAsync(admin, "cmdstat_eval");
 
     private RedisConnector NewConnector()
     {

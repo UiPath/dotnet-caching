@@ -146,10 +146,8 @@ public class StepPlannerStartTests
     }
 
     [Fact]
-    public async Task An_advert_of_a_foreign_scope_blocks_the_start()
-    {
+    public async Task An_advert_of_a_foreign_scope_blocks_the_start() =>
         Blocked(await DecideAsync(Input(ReadyOff(), [Advert("n1"), Advert("n2", scope: "other")])), "start.foreign_node");
-    }
 
     [Fact]
     public async Task A_node_with_a_stale_snapshot_blocks_the_start()
@@ -159,10 +157,8 @@ public class StepPlannerStartTests
     }
 
     [Fact]
-    public async Task A_node_that_does_not_list_the_group_blocks_the_start()
-    {
+    public async Task A_node_that_does_not_list_the_group_blocks_the_start() =>
         Blocked(await DecideAsync(Input(ReadyOff(), [Advert("n1"), Advert("n2", kmg: false)])), "start.group_listed");
-    }
 
     [Fact]
     public async Task A_server_that_fails_the_protocol_probe_blocks_the_start()

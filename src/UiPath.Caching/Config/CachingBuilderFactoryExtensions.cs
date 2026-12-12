@@ -5,10 +5,7 @@ public static class CachingBuilderFactoryExtensions
 {
     extension(ICachingBuilder builder)
     {
-        public ICachingBuilder UseCacheFactory<T>() where T : class, ICacheFactory
-        {
-            return ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton<ICacheFactory, T>());
-        }
+        public ICachingBuilder UseCacheFactory<T>() where T : class, ICacheFactory => ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton<ICacheFactory, T>());
 
         public ICachingBuilder UseCacheFactory(ICacheFactory instance)
         {
@@ -22,10 +19,8 @@ public static class CachingBuilderFactoryExtensions
             return ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton(factory));
         }
 
-        public ICachingBuilder UseCachePolicyFactory<T>() where T : class, ICachePolicyFactory
-        {
-            return ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton<ICachePolicyFactory, T>());
-        }
+        public ICachingBuilder UseCachePolicyFactory<T>() where T : class, ICachePolicyFactory =>
+            ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton<ICachePolicyFactory, T>());
 
         public ICachingBuilder UseCachePolicyFactory(ICachePolicyFactory instance)
         {

@@ -52,10 +52,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
     }
 
     [Fact]
-    public void An_inner_tier_that_tracks_nothing_is_told_nothing()
-    {
-        Sut.Invalidations.Should().BeNull();
-    }
+    public void An_inner_tier_that_tracks_nothing_is_told_nothing() => Sut.Invalidations.Should().BeNull();
 
     [Fact]
     public async Task Get_data_from_inner_cache()
@@ -1625,10 +1622,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
         return ValueTask.CompletedTask;
     }
 
-    protected virtual CacheKey ToInnerCacheKey<T>(CacheKey key)
-    {
-        return key;
-    }
+    protected virtual CacheKey ToInnerCacheKey<T>(CacheKey key) => key;
 
     private LogLevel[] WarningsOrWorse() =>
         [.. _logger.ReceivedCalls().Where(c => c.GetMethodInfo().Name == "Log").Select(c => (LogLevel)c.GetArguments()[0]!).Where(l => l >= LogLevel.Warning)];

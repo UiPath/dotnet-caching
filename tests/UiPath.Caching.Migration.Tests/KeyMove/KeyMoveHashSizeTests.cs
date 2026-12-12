@@ -27,8 +27,5 @@ public class KeyMoveHashSizeTests
         KeyMoveHashSize.ExceedsBytes(bytes, 100).Should().Be(exceeds);
 
     [Fact]
-    public void The_default_cap_is_4096_fields_and_the_options_carry_it()
-    {
-        new KeyMoveOptions().MaxHashFields.Should().Be(4096);
-    }
+    public void The_default_cap_is_4096_fields_and_the_options_carry_it() => new KeyMoveOptions().MaxHashFields.Should().Be(4096);
 }

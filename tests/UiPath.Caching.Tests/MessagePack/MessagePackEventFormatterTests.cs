@@ -567,10 +567,8 @@ public class MessagePackEventFormatterTests
 
     [Theory]
     [MemberData(nameof(SourceBodies))]
-    public void The_binary_matcher_names_the_source_only_for_a_body_that_has_it_once_and_is_whole(string name, byte[] body, bool own)
-    {
+    public void The_binary_matcher_names_the_source_only_for_a_body_that_has_it_once_and_is_whole(string name, byte[] body, bool own) =>
         _binary.CreateSourceMatcher(Source)!.IsFromSource(body).Should().Be(own, name);
-    }
 
     [Fact]
     public void The_binary_matcher_does_not_claim_a_json_empty_or_unknown_body()

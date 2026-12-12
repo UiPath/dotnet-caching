@@ -199,8 +199,5 @@ public class CacheExpirationGuardTests
             logger: NullLogger.Instance);
     }
 
-    private static async Task Rejects(Func<Task> write)
-    {
-        (await write.Should().ThrowAsync<ArgumentOutOfRangeException>()).And.ParamName.Should().Be("expiration");
-    }
+    private static async Task Rejects(Func<Task> write) => (await write.Should().ThrowAsync<ArgumentOutOfRangeException>()).And.ParamName.Should().Be("expiration");
 }

@@ -39,10 +39,7 @@ public sealed class SampleMergeTests
     }
 
     [Fact]
-    public void A_dst_record_above_the_src_has_no_src_home()
-    {
-        SampleMerge.Highest(Record(5), Record(6, "b"))!.SrcHome.Should().BeFalse();
-    }
+    public void A_dst_record_above_the_src_has_no_src_home() => SampleMerge.Highest(Record(5), Record(6, "b"))!.SrcHome.Should().BeFalse();
 
     private static ControlSample Record(long ep, string id = "a", string state = "S1", bool durable = true, int np = 0) =>
         new(ep, id, state, "fwd", durable, NPop: np);

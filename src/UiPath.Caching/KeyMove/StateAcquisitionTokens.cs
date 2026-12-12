@@ -50,10 +50,8 @@ internal sealed class StateAcquisitionTokens(MoveScripts scripts, IDatabase dst,
         }
     }
 
-    public async Task<bool> ClearReleasedAsync(string group, StateRecord state, LeaseFence? fence, CancellationToken cancellationToken)
-    {
-        return await scripts.FieldsAsync(stateKey(group), state.Id, [], [StateFields.Claim], fence).WaitAsync(cancellationToken).ConfigureAwait(false) == MoveScripts.Written;
-    }
+    public async Task<bool> ClearReleasedAsync(string group, StateRecord state, LeaseFence? fence, CancellationToken cancellationToken) =>
+        await scripts.FieldsAsync(stateKey(group), state.Id, [], [StateFields.Claim], fence).WaitAsync(cancellationToken).ConfigureAwait(false) == MoveScripts.Written;
 
     private async Task<bool> SetAsync(string group, IReadOnlyList<(string Field, string Value)> fields, LeaseFence? fence, CancellationToken cancellationToken)
     {

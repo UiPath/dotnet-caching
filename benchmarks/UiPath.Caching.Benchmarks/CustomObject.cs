@@ -49,13 +49,9 @@ public class CustomObject
         };
 
         return customObject;
-
     }
 
-    private static long GenerateRandomLong()
-    {
-        return BitConverter.ToInt64(GenerateRandomBytes(sizeof(long)), 0);
-    }
+    private static long GenerateRandomLong() => BitConverter.ToInt64(GenerateRandomBytes(sizeof(long)), 0);
 
     private static string GenerateRandomString(int length)
     {

@@ -22,7 +22,6 @@ public class TopicFactoryTests : IAsyncLifetime
         Sut.Get(providerName).Should().BeOfType<NullTopicProvider>();
     }
 
-
     [Fact]
     public void Works_as_expected()
     {
@@ -38,11 +37,7 @@ public class TopicFactoryTests : IAsyncLifetime
     }
 
     [Fact]
-    public void Default_works_as_expected()
-    {
-        Sut.Get(_defaultProvider.Name).Should().Be(_defaultProvider);
-    }
-
+    public void Default_works_as_expected() => Sut.Get(_defaultProvider.Name).Should().Be(_defaultProvider);
 
     [Fact]
     public void Disabled_provider_ignored()

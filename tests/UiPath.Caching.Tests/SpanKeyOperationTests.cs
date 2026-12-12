@@ -434,15 +434,11 @@ public class SpanKeyOperationTests
         return call(key);
     }
 
-    private static ValueTask<string?> GetOrAddBySpan(ICache cache, string key, TimeSpan expiration)
-    {
-        return cache.GetOrAddAsync($"{key}", static _ => Task.FromResult<string?>("v"), expiration, policy: null, Ct);
-    }
+    private static ValueTask<string?> GetOrAddBySpan(ICache cache, string key, TimeSpan expiration) =>
+        cache.GetOrAddAsync($"{key}", static _ => Task.FromResult<string?>("v"), expiration, policy: null, Ct);
 
-    private static ValueTask<string?> GetOrAddBySpan(ICache cache, string key, DateTimeOffset expiration)
-    {
-        return cache.GetOrAddAsync($"{key}", static _ => Task.FromResult<string?>("v"), expiration, policy: null, Ct);
-    }
+    private static ValueTask<string?> GetOrAddBySpan(ICache cache, string key, DateTimeOffset expiration) =>
+        cache.GetOrAddAsync($"{key}", static _ => Task.FromResult<string?>("v"), expiration, policy: null, Ct);
 
     /// <summary>Declines every span composition, so the typed cache must fall back to the key it builds.</summary>
     private sealed class DecliningStrategy : ICacheKeyStrategy, ISpanCacheKeyStrategy

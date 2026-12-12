@@ -45,10 +45,7 @@ public class QueueCacheFactoryTests
     }
 
     [Fact]
-    public void NullQueueCacheFactory_CreateSetCache_returns_NullSetCache()
-    {
-        NullQueueCacheFactory.Instance.CreateSetCache().Should().BeSameAs(NullSetCache.Instance);
-    }
+    public void NullQueueCacheFactory_CreateSetCache_returns_NullSetCache() => NullQueueCacheFactory.Instance.CreateSetCache().Should().BeSameAs(NullSetCache.Instance);
 
     [Fact]
     public void AddQueueRedis_when_caching_disabled_registers_NullQueueCacheFactory()

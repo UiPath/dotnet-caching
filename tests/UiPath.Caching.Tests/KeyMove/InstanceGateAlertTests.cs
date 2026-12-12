@@ -8,10 +8,8 @@ public sealed class InstanceGateAlertTests
     private static readonly GateFailure Capacity = new("instance.capacity", "capacity_unavailable");
 
     [Fact]
-    public void A_gate_that_only_waits_for_its_inventory_scans_is_pending()
-    {
+    public void A_gate_that_only_waits_for_its_inventory_scans_is_pending() =>
         StageDriver.GateAlert(new InstanceGateDecision([Pending, Pending with { Gate = "instance.destination" }])).Should().Be("stage_pending");
-    }
 
     [Fact]
     public void A_gate_with_a_real_refusal_beside_a_pending_scan_is_refused()

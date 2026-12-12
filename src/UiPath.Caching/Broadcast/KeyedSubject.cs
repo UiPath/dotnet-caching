@@ -352,9 +352,6 @@ internal sealed partial class KeyedSubject<T>(ILogger logger, TimeSpan? slowObse
     {
         private KeyedSubject<T>? _subject = subject;
 
-        public void Dispose()
-        {
-            Interlocked.Exchange(ref _subject, null)?.TryRemove(key, observer);
-        }
+        public void Dispose() => Interlocked.Exchange(ref _subject, null)?.TryRemove(key, observer);
     }
 }

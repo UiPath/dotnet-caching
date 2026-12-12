@@ -48,10 +48,7 @@ public class TombstoneValueTests
     [InlineData(new byte[] { 0x0F, (byte)'1', (byte)':' })]
     [InlineData(new byte[] { 0x0E, (byte)'1' })]
     [InlineData(new byte[] { 0x10, (byte)'1' })]
-    public void Bytes_that_are_not_the_reserved_byte_a_grace_and_a_nonce_are_no_tombstone(byte[] value)
-    {
-        TombstoneValue.Is(value).Should().BeFalse();
-    }
+    public void Bytes_that_are_not_the_reserved_byte_a_grace_and_a_nonce_are_no_tombstone(byte[] value) => TombstoneValue.Is(value).Should().BeFalse();
 
     [Theory]
     [InlineData("1000:0123456789abcdef", true)]
@@ -75,10 +72,7 @@ public class TombstoneValueTests
     [InlineData(new byte[] { 0x0F, (byte)':' }, false)]
     [InlineData(new byte[] { 0x10, (byte)'1' }, false)]
     [InlineData(new byte[] { }, false)]
-    public void The_start_of_a_tombstone_is_the_header_and_a_digit(byte[] head, bool tombstone)
-    {
-        TombstoneValue.IsHead(head).Should().Be(tombstone);
-    }
+    public void The_start_of_a_tombstone_is_the_header_and_a_digit(byte[] head, bool tombstone) => TombstoneValue.IsHead(head).Should().Be(tombstone);
 
     [Fact]
     public void Whatever_starts_like_a_tombstone_in_a_read_of_the_start_is_one_in_the_whole()
@@ -106,10 +100,8 @@ public class TombstoneValueTests
     [InlineData(1000L, 1000L, 1L, "Young")]
     [InlineData(1000L, 1L, 998L, "Replace")]
     [InlineData(1000L, 1L, 999L, "Young")]
-    public void A_generator_that_started_before_the_removal_leaves_it_and_one_that_started_after_replaces_it(long grace, long leftMs, long elapsedMs, string expected)
-    {
+    public void A_generator_that_started_before_the_removal_leaves_it_and_one_that_started_after_replaces_it(long grace, long leftMs, long elapsedMs, string expected) =>
         TombstoneValue.Judge(grace, TimeSpan.FromMilliseconds(leftMs), elapsedMs).ToString().Should().Be(expected);
-    }
 
     [Theory]
     [InlineData(1000L, 1001L)]
@@ -123,10 +115,7 @@ public class TombstoneValueTests
     [Theory]
     [InlineData(0L)]
     [InlineData(5_000L)]
-    public void A_tombstone_with_no_deadline_is_unknown_for_any_generator(long elapsedMs)
-    {
-        TombstoneValue.Judge(1000, null, elapsedMs).Should().Be(TombstoneVerdict.Unknown);
-    }
+    public void A_tombstone_with_no_deadline_is_unknown_for_any_generator(long elapsedMs) => TombstoneValue.Judge(1000, null, elapsedMs).Should().Be(TombstoneVerdict.Unknown);
 
     [Theory]
     [InlineData(1000L, 0L)]

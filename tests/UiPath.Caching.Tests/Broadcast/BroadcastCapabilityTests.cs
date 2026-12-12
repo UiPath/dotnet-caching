@@ -116,10 +116,8 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
     [InlineData("LOADING Redis is loading the dataset in memory")]
     [InlineData("READONLY You can't write against a read only replica.")]
     [InlineData("ERR syntax error")]
-    public void A_server_that_is_busy_or_a_replica_is_not_a_refusal(string message)
-    {
+    public void A_server_that_is_busy_or_a_replica_is_not_a_refusal(string message) =>
         RedisUtils.IsServerRefusal(new RedisServerException(RedisErrorKind.None, CommandFlags.None, message)).Should().BeFalse();
-    }
 
     [Fact]
     public void A_client_side_command_error_and_a_timeout_are_not_a_refusal()
