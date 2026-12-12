@@ -202,7 +202,7 @@ public class MultilayerSetOrderTests
 
     private sealed class Rig : IDisposable
     {
-        private readonly object _gate = new();
+        private readonly Lock _gate = new();
         private readonly TestSignal _changed = new();
 
         public Rig(bool failingMemory = false)

@@ -96,7 +96,7 @@ public sealed class InstanceMoveClientAdmissionTests(TwoServerFixture fixture)
     [MemberData(nameof(UnknownWrites))]
     public async Task A_plain_write_that_times_out_keeps_its_unit_counted_until_the_settle_window_has_passed(string stage, bool remove)
     {
-        IDatabase Lost(IDatabase database) => DatabaseHooks.Failing(database, () => new TimeoutException("The reply was lost."));
+        static IDatabase Lost(IDatabase database) => DatabaseHooks.Failing(database, () => new TimeoutException("The reply was lost."));
         var options = new InstanceMoveRig.RigOptions { EffectsOnSrc = Lost, EffectsOnDst = Lost };
         await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: options);
         var state = await rig.UseAsync(stage);

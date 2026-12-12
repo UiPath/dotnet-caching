@@ -202,7 +202,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
         var aged = new TestCacheEntry<string?> { Value = "cached", Expiration = _clock.GetUtcNow().Add(ttl) };
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(aged);
 
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("rehydrated");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("rehydrated");
 
         var acquiredLock = Substitute.For<IAsyncDisposable>();
         acquiredLock.DisposeAsync().Returns(_ => { _telemetry.Signal.Pulse(); return ValueTask.CompletedTask; });
@@ -444,7 +444,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
         var aged = new TestCacheEntry<string?> { Value = "cached", Expiration = _clock.GetUtcNow().Add(ttl) };
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(aged);
 
-        Task<string?> Generator(CancellationToken _) => throw new InvalidOperationException("boom");
+        static Task<string?> Generator(CancellationToken _) => throw new InvalidOperationException("boom");
 
         var acquiredLock = Substitute.For<IAsyncDisposable>();
         acquiredLock.DisposeAsync().Returns(_ => { _telemetry.Signal.Pulse(); return ValueTask.CompletedTask; });
@@ -509,7 +509,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
         var aged = new TestCacheEntry<string?> { Value = "cached", Expiration = _clock.GetUtcNow().Add(ttl) };
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(aged);
 
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("rehydrated");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("rehydrated");
 
         var acquiredLock = Substitute.For<IAsyncDisposable>();
         acquiredLock.DisposeAsync().Returns(_ => { _telemetry.Signal.Pulse(); return ValueTask.CompletedTask; });
@@ -564,7 +564,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
         var aged = new TestCacheEntry<string?> { Value = "cached", Expiration = _clock.GetUtcNow().Add(ttl) };
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(aged);
 
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("rehydrated");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("rehydrated");
 
         var acquiredLock = Substitute.For<IAsyncDisposable>();
         acquiredLock.DisposeAsync().Returns(_ => { _telemetry.Signal.Pulse(); return ValueTask.CompletedTask; });
@@ -575,7 +575,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
 
         await Sut.GetOrAddAsync(_cacheKey, (Func<CancellationToken, Task<string?>>)Generator, RehydratePolicy(), token);
 
-        await WaitForAsync(() => _topic.ReceivedCalls().Any(c => c.GetMethodInfo().Name == nameof(ITopic<ICacheEvent>.PublishAsync)), token);
+        await WaitForAsync(() => _topic.ReceivedCalls().Any(c => c.GetMethodInfo().Name == nameof(ITopic<>.PublishAsync)), token);
         await _topic.ReceivedWithAnyArgs(1).PublishAsync(default!, token);
     }
 
@@ -617,7 +617,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
         var aged = new TestCacheEntry<string?> { Value = "cached", Expiration = originalDeadline };
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(aged);
 
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>(null);
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>(null);
 
         var acquiredLock = Substitute.For<IAsyncDisposable>();
         acquiredLock.DisposeAsync().Returns(_ => { _telemetry.Signal.Pulse(); return ValueTask.CompletedTask; });

@@ -5,7 +5,7 @@ namespace UiPath.Caching.Tests.Broadcast;
 
 internal sealed class OperationSignals
 {
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly List<(Func<bool> Condition, TaskCompletionSource<bool> Done)> _waiting = [];
 
     internal static OperationSignals Shared { get; } = new();

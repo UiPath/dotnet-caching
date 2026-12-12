@@ -92,7 +92,7 @@ public class OpenTelemetryCachingTelemetryProviderTests
         using var listener = new ActivityListener
         {
             ShouldListenTo = src => src.Name == CachingTelemetryProvider.ActivitySourceName,
-            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            Sample = (ref _) => ActivitySamplingResult.AllData,
             ActivityStopped = activities.Add,
         };
         ActivitySource.AddActivityListener(listener);

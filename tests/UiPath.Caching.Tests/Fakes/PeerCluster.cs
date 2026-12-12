@@ -58,7 +58,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
 
     internal sealed class Store
     {
-        private readonly object _gate = new();
+        private readonly Lock _gate = new();
         private readonly Dictionary<string, Hash> _hashes = [];
 
         /// <summary>Whether a read comes with the hash's write count, as Redis returns the version field.</summary>

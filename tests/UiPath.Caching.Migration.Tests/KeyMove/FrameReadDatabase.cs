@@ -7,7 +7,7 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 // Logs the string reads of a key move as their commands, can answer the paired read with a substitute, and can hold or fail a transaction's reply.
 public class FrameReadDatabase : DispatchProxy
 {
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly List<string> _log = [];
     private IDatabase? _inner;
 

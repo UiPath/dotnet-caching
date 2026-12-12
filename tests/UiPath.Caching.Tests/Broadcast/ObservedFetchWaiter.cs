@@ -6,7 +6,7 @@ namespace UiPath.Caching.Tests.Broadcast;
 internal sealed class ObservedFetchWaiter(IFetchWaiter inner) : IFetchWaiter
 {
     private readonly IFetchWaiter _inner = inner;
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly List<(int Version, bool Read, TaskCompletionSource Done)> _nextIdle = [];
     private readonly Channel<bool> _idle = Channel.CreateUnbounded<bool>();
 

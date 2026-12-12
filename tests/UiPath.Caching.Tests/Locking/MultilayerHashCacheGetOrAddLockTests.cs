@@ -7,7 +7,7 @@ namespace UiPath.Caching.Tests.Locking;
 public class MultilayerHashCacheGetOrAddLockTests(ITestContextAccessor testContextAccessor) : IAsyncLifetime
 {
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
-    private readonly object _sutLock = new();
+    private readonly Lock _sutLock = new();
 
     private IHashCache _innerCache = default!;
     private IChangeTokenFactory _changeTokenFactory = default!;

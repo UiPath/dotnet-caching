@@ -5,7 +5,7 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
 {
     private const string ReadsSpent = "The clock was read more often than the test allows: a loop spins on it while time stands still.";
 
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly List<ManualTimer> _timers = [];
     private readonly global::System.Threading.Channels.Channel<TimeSpan> _scheduled = global::System.Threading.Channels.Channel.CreateUnbounded<TimeSpan>();
     private TimeSpan _elapsed;

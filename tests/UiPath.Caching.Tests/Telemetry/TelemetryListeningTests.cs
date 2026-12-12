@@ -221,7 +221,7 @@ public sealed class TelemetryListeningTests : IDisposable
         using var listener = new ActivityListener
         {
             ShouldListenTo = s => s.Name == source.Name,
-            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            Sample = (ref _) => ActivitySamplingResult.AllDataAndRecorded,
         };
         ActivitySource.AddActivityListener(listener);
         using var activity = source.StartActivity("request");
@@ -260,7 +260,7 @@ public sealed class TelemetryListeningTests : IDisposable
         var listener = new ActivityListener
         {
             ShouldListenTo = source => source.Name == CachingTelemetryProvider.ActivitySourceName,
-            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            Sample = (ref _) => ActivitySamplingResult.AllData,
             ActivityStopped = _activities.Enqueue,
         };
         ActivitySource.AddActivityListener(listener);

@@ -208,11 +208,8 @@ internal sealed partial class MultilayerCache
         if (current && !scope.IsAbandoned)
         {
             StaleOrNull?.Drop(name, run.Kept);
-            if (late is not null)
-            {
-                // The late confirmation can answer a joiner even though its deadline prevents a write.
-                late.AcceptedConfirmation = true;
-            }
+            // The late confirmation can answer a joiner even though its deadline prevents a write.
+            late?.AcceptedConfirmation = true;
         }
 
         return new(_cacheEntryFactory.Create<T?>(value, options.Expiration));

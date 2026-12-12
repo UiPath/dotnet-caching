@@ -28,7 +28,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         var token = TestContext.Current.CancellationToken;
         var policyTtl = TimeSpan.FromMinutes(7);
         var policy = new CachePolicy { DistributedExpiration = policyTtl };
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
 
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(new TestCacheEntry<string?> { Value = null });
@@ -49,7 +49,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         var token = TestContext.Current.CancellationToken;
         var callerTtl = TimeSpan.FromMinutes(2);
         var policy = new CachePolicy { DistributedExpiration = TimeSpan.FromMinutes(7) };
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
 
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(new TestCacheEntry<string?> { Value = null });
@@ -74,7 +74,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
         _sut = null;
 
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
 
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(new TestCacheEntry<string?> { Value = null });
@@ -97,7 +97,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
         _sut = null;
 
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
 
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(new TestCacheEntry<string?> { Value = null });
@@ -354,7 +354,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
         _sut = null;
 
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
 
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(new TestCacheEntry<string?> { Value = null });

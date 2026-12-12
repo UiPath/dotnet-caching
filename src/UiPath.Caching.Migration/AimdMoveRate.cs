@@ -13,7 +13,7 @@ internal sealed class AimdMoveRate : IMoveRate
     private readonly TimeProvider _time;
     private readonly long _origin;
     private readonly MoverLatency? _latency;
-    private readonly object _lock = new();
+    private readonly Lock _lock = new();
     private readonly SemaphoreSlim _refresh = new(1, 1);
     private readonly Flight<KeyMoveHealth> _healthFlight = new();
     private readonly Flight<string?> _memoryFlight = new();

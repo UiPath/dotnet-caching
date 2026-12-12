@@ -5,7 +5,7 @@ namespace UiPath.Caching.Tests.Fakes;
 /// <summary>A logger that keeps what it was told, at every level.</summary>
 internal sealed class RecordedLogger : ILogger
 {
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly List<(LogLevel Level, string Message)> _records = [];
 
     public IReadOnlyList<(LogLevel Level, string Message)> Records

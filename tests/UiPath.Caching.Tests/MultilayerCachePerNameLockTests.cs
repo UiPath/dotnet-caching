@@ -33,7 +33,7 @@ public class MultilayerCachePerNameLockTests(ITestContextAccessor testContextAcc
         // Callers of one process share a run per key, which takes no lock; only the distributed lock is one.
         _options.LocalSingleFlightEnabled = true;
         _options.DistributedLockEnabled = false;
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
 
         await Sut.GetOrAddAsync(_cacheKey, (Func<CancellationToken, Task<string?>>)Generator, policy: null, testContextAccessor.Current.CancellationToken);
 
@@ -58,7 +58,7 @@ public class MultilayerCachePerNameLockTests(ITestContextAccessor testContextAcc
     public async Task GetOrAdd_with_policy_LocalSingleFlightEnabled_false_takes_no_distributed_lock_either()
     {
         var policy = new CachePolicy { Lock = new LockProfile { LocalSingleFlightEnabled = false, DistributedLockEnabled = false } };
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
 
         await Sut.GetOrAddAsync(_cacheKey, (Func<CancellationToken, Task<string?>>)Generator, policy, testContextAccessor.Current.CancellationToken);
 
@@ -80,7 +80,7 @@ public class MultilayerCachePerNameLockTests(ITestContextAccessor testContextAcc
                 DistributedLockTimeout = timeout,
             },
         };
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
 
         await Sut.GetOrAddAsync(_cacheKey, (Func<CancellationToken, Task<string?>>)Generator, policy, testContextAccessor.Current.CancellationToken);
 
@@ -108,7 +108,7 @@ public class MultilayerCachePerNameLockTests(ITestContextAccessor testContextAcc
                 DistributedLockTimeout = TimeSpan.FromSeconds(-5),
             },
         };
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
 
         await Sut.GetOrAddAsync(_cacheKey, (Func<CancellationToken, Task<string?>>)Generator, policy, testContextAccessor.Current.CancellationToken);
 
@@ -121,7 +121,7 @@ public class MultilayerCachePerNameLockTests(ITestContextAccessor testContextAcc
         _options.LocalSingleFlightEnabled = false;
         _options.DistributedLockEnabled = false;
         var policy = new CachePolicy { LocalExpiration = TimeSpan.FromMinutes(1) };
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
 
         await Sut.GetOrAddAsync(_cacheKey, (Func<CancellationToken, Task<string?>>)Generator, policy, testContextAccessor.Current.CancellationToken);
 

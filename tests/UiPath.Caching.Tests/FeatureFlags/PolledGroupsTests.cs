@@ -138,5 +138,5 @@ public sealed class PolledGroupsTests
         idle.FirstRefresh.IsCompleted.Should().BeTrue("a loop that never ran does not hold a waiter");
     }
 
-    private PolledGroups<bool> New() => new(_values.Keys.ToArray(), (group, _) => _failing.Contains(group) ? throw new InvalidOperationException("source down") : ValueTask.FromResult(_values[group]), Interval, _clock);
+    private PolledGroups<bool> New() => new([.. _values.Keys], (group, _) => _failing.Contains(group) ? throw new InvalidOperationException("source down") : ValueTask.FromResult(_values[group]), Interval, _clock);
 }

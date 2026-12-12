@@ -1031,7 +1031,7 @@ public sealed class RedisPlannedMaintenanceRoutingTests : IDisposable
     {
         public static readonly InvalidOperationException Failure = new("telemetry boom");
 
-        private readonly object _gate = new();
+        private readonly Lock _gate = new();
         private readonly List<Exception> _exceptions = [];
         private readonly List<string> _events = [];
         private int _remaining = failures;

@@ -183,7 +183,7 @@ public class GroupRemovalTests(RedisContainerFixture fixture)
         var state = await Walk(kit, ("S1", "fwd", 0), ("S3", "fwd", 1), ("S4", "fwd", 1), ("S5", "fwd", 1));
         await kit.Scripts.FieldsAsync(kit.StateKey, state.Id, [(StateFields.Swept, state.Id)], []);
         var newKeys = SetCache(kit.Group, k => "n:q:" + k);
-        NodeAdvert Node(string name, params string[] tokens) => new(name, TimeSpan.Zero, tokens);
+        static NodeAdvert Node(string name, params string[] tokens) => new(name, TimeSpan.Zero, tokens);
         var moved = Node("n1", $"ca={kit.Group}:q", NodeAdvert.NewSideSets(kit.Group, ["q"]));
 
         (await Removal(kit, caches: [newKeys], fleet: [moved, Node("n2", $"ca={kit.Group}:q")]).RemoveGroupAsync(kit.Group, null, Ct)).Should().Be(RemoveOutcome.SetCachesOnOldKeys, "n2 keys the old side");
@@ -200,7 +200,7 @@ public class GroupRemovalTests(RedisContainerFixture fixture)
         await kit.Scripts.FieldsAsync(kit.StateKey, state.Id, [(StateFields.Swept, state.Id)], []);
         var newKeys = SetCache(kit.Group, k => "n:q:" + k);
         var alerts = new List<KeyMoveAlert>();
-        NodeAdvert Node(string name, TimeSpan age, params string[] tokens) => new(name, age, tokens);
+        static NodeAdvert Node(string name, TimeSpan age, params string[] tokens) => new(name, age, tokens);
         var moved = Node("n1", TimeSpan.Zero, $"ca={kit.Group}:q", NodeAdvert.NewSideSets(kit.Group, ["q"]));
         var stale = Node("n2", AdvertFresh + TimeSpan.FromSeconds(1), $"ca={kit.Group}:q", NodeAdvert.NewSideSets(kit.Group, ["q"]));
 

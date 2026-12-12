@@ -159,7 +159,7 @@ internal sealed partial class KeyMoveClient<T>
         { Kind: TryAddKind.Created } => AddOutcome.Added,
         { Kind: TryAddKind.Exists } => AddOutcome.Exists,
         { Failure: { Outcome: WriteOutcome.Unknown, SettleWithin: { } window } } => AddResult.UnknownWithin(window),
-        { Failure: { Outcome: WriteOutcome.Unknown } } => AddOutcome.Unknown,
+        { Failure.Outcome: WriteOutcome.Unknown } => AddOutcome.Unknown,
         _ => AddOutcome.NotSent,
     };
 
