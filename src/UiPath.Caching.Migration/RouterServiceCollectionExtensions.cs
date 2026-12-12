@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -17,7 +18,7 @@ using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
 
-public static class RouterServiceCollectionExtensions
+public static partial class RouterServiceCollectionExtensions
 {
     internal const string StackName = "UiPath.Caching.Migration";
     internal const string SourceStackName = "UiPath.Caching.Migration.Source";
@@ -27,7 +28,7 @@ public static class RouterServiceCollectionExtensions
     private const string FormatNegotiationSection = "Redis:FormatNegotiation";
 
     private const string ReplayLimitSetting = "Redis:DisconnectedWriteReplayLimit";
-    private const string StepIntervalNotBelowReuse = "{0}:StepInterval ({1}) must be below the inventory reuse window ({2}), or every step finds its inventory stale and scans again.";
+    private static readonly CompositeFormat StepIntervalNotBelowReuse = CompositeFormat.Parse("{0}:StepInterval ({1}) must be below the inventory reuse window ({2}), or every step finds its inventory stale and scans again.");
 
     /// <summary>How long a removal of a cut-over group's key leaves its stamped tombstone, and so the longest outage whose writes a replay may still send (less the command timeout).</summary>
     private static readonly TimeSpan LibraryReplayGrace = TimeSpan.FromMinutes(10);
@@ -547,7 +548,7 @@ public static class RouterServiceCollectionExtensions
         var stackRedis = new RedisCacheOptions();
         ConfigureStackRedis(stackRedis, ReadReplayLimit(section), builder.WriteFormatPredicate is not null);
         RegistrationValidator.ThrowIfInvalid(stackCache, stackRedis);
-        logger.LogInformation("Caching router library options: {Options}", RegistrationValidator.Describe(stackCache, stackRedis));
+        LogLibraryOptions(logger, RegistrationValidator.Describe(stackCache, stackRedis));
     }
 
     private static KeyMoveNode CreateKeyMoveNode(IServiceProvider root, RouterBuilder builder, KeyMoveSetup setup, IConfigurationSection section, TimeSpan? advertLifetime, KeyMoveOptions? timings, TimeProvider time)
@@ -637,7 +638,7 @@ public static class RouterServiceCollectionExtensions
 
         if (setup.Scope is null)
         {
-            logger.LogWarning("UseCutoverWhen is set but the application has no KeyNamespace, so the cutover gate cannot attribute nodes to this application and stays closed.");
+            LogCutoverWithoutNamespace(logger);
         }
     }
     private static RouterAdvertiser CreateAdvertiser(AdvertisementSetup setup, RouterCore core, KeyMoveNode? keyMove, InstanceEvidenceTokens? instance, ILogger logger)
@@ -930,6 +931,12 @@ public static class RouterServiceCollectionExtensions
             throw;
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Caching router library options: {Options}")]
+    private static partial void LogLibraryOptions(ILogger logger, string options);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "UseCutoverWhen is set but the application has no KeyNamespace, so the cutover gate cannot attribute nodes to this application and stays closed.")]
+    private static partial void LogCutoverWithoutNamespace(ILogger logger);
 
     /// <summary>The key move node the library starts with, and the listening of each instance move group.</summary>
     private sealed record LibraryMove(KeyMoveNode? Node, Dictionary<string, InstanceListening>? Listening, InstanceHostGates? Gates, InstanceStreamParts? Streams = null);

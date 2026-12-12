@@ -6,8 +6,8 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>The connector views of an instance move: a prefixed view and a raw view of each instance.</summary>
 internal sealed class MoveViews : IDisposable
 {
-    private const string UntaggedSourcePrefix =
-        "The source connector's key prefix must be one hash tag and a colon, such as '{{app}}:', so the move's records share the slot of the app's keys. Set the source connector's key prefix to that form; it is '{0}'.";
+    private static readonly CompositeFormat UntaggedSourcePrefix =
+        CompositeFormat.Parse("The source connector's key prefix must be one hash tag and a colon, such as '{{app}}:', so the move's records share the slot of the app's keys. Set the source connector's key prefix to that form; it is '{0}'.");
 
     private readonly Func<IDatabase> _source;
     private readonly Func<IDatabase> _destination;

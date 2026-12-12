@@ -3,7 +3,7 @@ using UiPath.Caching.Telemetry;
 namespace UiPath.Caching.Negotiation;
 
 /// <summary>Turns what the node list shows into which serializers, events and frames are written now. A format is written only while every advertisement lists it and no live node is unaccounted for, and only after that has held for <see cref="FormatNegotiationOptions.UpgradeHold"/> since the reading nodes last gained a member. The first node that cannot read it stops the writes at once; a node that leaves never does.</summary>
-internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryFrameWrites
+internal sealed partial class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryFrameWrites
 {
     public const string ReasonUnaccountedGroup = "unaccounted_group";
     public const string ReasonMissingFormat = "missing_format";
@@ -300,9 +300,7 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
         var reason = UnstampedReason(stamps, clockUsable);
         if (reason is not null && Interlocked.Exchange(ref _unstampedLogged, 1) == 0)
         {
-            _logger.LogWarning(
-                "WriteStamp is on, but this node writes no stamps: {Reason}. Writes go out as before, and a replay of a write that missed the shared tier cannot tell them from an older one.",
-                reason);
+            LogUnstampedWrites(reason);
         }
     }
 
@@ -489,11 +487,11 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
                 : [new("reason", _reasons[i] ?? ReasonNoView), new("kind", kind), new("policy", string.Join(',', slot.Policies))]);
         if (slot.IsFrame)
         {
-            _logger.LogWarning("Entry frame writes stopped: {Reason}.", _reasons[i]);
+            LogFrameWritesStopped(_reasons[i]);
         }
         else
         {
-            _logger.LogWarning("The {Kind} format {Format} falls back to JSON: {Reason}.", kind, string.Join('+', slot.Tokens), _reasons[i]);
+            LogFormatFallsBack(kind, string.Join('+', slot.Tokens), _reasons[i]);
         }
     }
 
@@ -513,7 +511,7 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
             }
             else if (!previous[i].Allowed && allowed[i])
             {
-                _logger.LogInformation("The {Kind} format {Format} is now written.", _slots[i].Kind, string.Join('+', _slots[i].Tokens));
+                LogFormatWritten(_slots[i].Kind, string.Join('+', _slots[i].Tokens));
             }
         }
     }
@@ -556,19 +554,19 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
         _blocking = key;
         if (blocking.Length > 0)
         {
-            _logger.LogWarning("Nodes live on a stream without an advertisement, so not sent a non-JSON format: {Nodes}.", blocking);
+            LogNodesWithoutAdvertisement(blocking);
             _telemetry.TrackMetric(Metrics.FormatBlockers, view.Blockers.Count, [new("nodes", blocking)]);
         }
 
         if (channels.Length > 0)
         {
-            _logger.LogWarning("Subscribers no advertisement accounts for on Pub/Sub channels or patterns, so not sent a non-JSON format: {Channels}. Pattern subscriptions are counted for the whole server, other apps' included; set FormatNegotiation:AssumeAllNodesCanRead to attest that every node reads the format.", channels);
+            LogUnaccountedSubscribers(channels);
             _telemetry.TrackMetric(Metrics.FormatBlockers, view.Subscribers!.Surplus, [new("channels", channels)]);
         }
 
         if (missing.Length > 0)
         {
-            _logger.LogWarning("Pub/Sub channels with fewer subscribers than the advertisements claim, so not sent a non-JSON format until the claims expire: {Channels}.", missing);
+            LogShortChannels(missing);
             _telemetry.TrackMetric(Metrics.FormatBlockers, view.Subscribers!.ShortChannels!.Count, [new("short_channels", missing)]);
         }
     }
@@ -584,11 +582,11 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
 
         if (why is not null)
         {
-            _logger.LogWarning("Pub/Sub subscribers cannot be counted ({Why}), so writes stay JSON. Set FormatNegotiation:AssumeAllNodesCanRead to attest that every node reads them.", why);
+            LogSubscribersUncountable(why);
         }
         else
         {
-            _logger.LogInformation("Pub/Sub subscribers can be counted again.");
+            LogSubscribersCountable();
         }
 
         _uncountable = why;
@@ -604,6 +602,33 @@ internal sealed class FormatNegotiator : IEffectiveFormat, IEventWrites, IEntryF
 
         return new(writers, stamp, ++_generation);
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "WriteStamp is on, but this node writes no stamps: {Reason}. Writes go out as before, and a replay of a write that missed the shared tier cannot tell them from an older one.")]
+    private partial void LogUnstampedWrites(string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Entry frame writes stopped: {Reason}.")]
+    private partial void LogFrameWritesStopped(string? reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The {Kind} format {Format} falls back to JSON: {Reason}.")]
+    private partial void LogFormatFallsBack(string kind, string format, string? reason);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "The {Kind} format {Format} is now written.")]
+    private partial void LogFormatWritten(string kind, string format);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Nodes live on a stream without an advertisement, so not sent a non-JSON format: {Nodes}.")]
+    private partial void LogNodesWithoutAdvertisement(string nodes);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Subscribers no advertisement accounts for on Pub/Sub channels or patterns, so not sent a non-JSON format: {Channels}. Pattern subscriptions are counted for the whole server, other apps' included; set FormatNegotiation:AssumeAllNodesCanRead to attest that every node reads the format.")]
+    private partial void LogUnaccountedSubscribers(string channels);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Pub/Sub channels with fewer subscribers than the advertisements claim, so not sent a non-JSON format until the claims expire: {Channels}.")]
+    private partial void LogShortChannels(string channels);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Pub/Sub subscribers cannot be counted ({Why}), so writes stay JSON. Set FormatNegotiation:AssumeAllNodesCanRead to attest that every node reads them.")]
+    private partial void LogSubscribersUncountable(string why);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Pub/Sub subscribers can be counted again.")]
+    private partial void LogSubscribersCountable();
 
     private sealed record Slot(
         ICacheValueSerializer? Writer,

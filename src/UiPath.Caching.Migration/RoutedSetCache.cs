@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using UiPath.Caching.Broadcast;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Redis;
@@ -8,8 +9,8 @@ namespace UiPath.Caching.Migration;
 /// <summary>A set cache of the router: the application's set cache, or the drain switch while its group moves. A cache the key move setup names refuses every call until the library is up.</summary>
 internal sealed class RoutedSetCache : IRouterParticipant, ISetCache
 {
-    private const string InstanceMoveNeedsRedis = "Set cache '{0}' is in a group with an instance move, so it must be the Redis-only set cache.";
     private const string NoClear = "A set cache has no clear through the router: remove its keys with RemoveAsync.";
+    private static readonly CompositeFormat InstanceMoveNeedsRedis = CompositeFormat.Parse("Set cache '{0}' is in a group with an instance move, so it must be the Redis-only set cache.");
 
     private readonly RouterCore _core;
     private readonly RouterSetCacheRegistration _registration;
