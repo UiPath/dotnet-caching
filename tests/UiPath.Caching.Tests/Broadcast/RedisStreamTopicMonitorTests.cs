@@ -6,7 +6,7 @@ using StackExchange.Redis;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Telemetry;
 
-namespace UiPath.Caching.Tests;
+namespace UiPath.Caching.Tests.Broadcast;
 public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAccessor) : IAsyncLifetime
 {
     private static readonly ManualTimeProvider Clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -776,7 +776,7 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
 
     private StreamGroupInfo GenerateGroupInfo(DateTimeOffset lastGenerated, int? consumerCount = null)
     {
-        /// string name, int consumerCount, int pendingMessageCount, string? lastDeliveredId, long? entriesRead, long? lag)
+        // string name, int consumerCount, int pendingMessageCount, string? lastDeliveredId, long? entriesRead, long? lag)
         object?[] args = [
                (object?)_fixture.Create<string>(),
            (object?) consumerCount ?? _fixture.Create<int>(),
@@ -790,7 +790,7 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
 
     private StreamConsumerInfo GenerateConsumerInfo()
     {
-        /// string name, int pendingMessageCount, long idleTimeInMilliseconds
+        // string name, int pendingMessageCount, long idleTimeInMilliseconds
         object?[] args = [
                (object?)_fixture.Create<string>(),
            (object?)_fixture.Create<int>(),

@@ -1,3 +1,5 @@
+using UiPath.Caching.Migration.Tests.Support.SurfaceRules;
+
 namespace UiPath.Caching.Migration.Tests;
 
 // The IHashCache<T> surface of a routed hash cache: every member has one rule in the table, and each span-key member is a forward to the member of the same name.

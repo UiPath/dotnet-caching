@@ -97,7 +97,7 @@ public sealed class RouterBuilder
     /// <summary>The names registered with <see cref="AddHash{T}"/>, which decide the kind of the key move caches.</summary>
     internal IReadOnlySet<string> HashNames => _hashNames;
 
-    /// <summary>The names registered with <see cref="AddSet"/>.</summary>
+    /// <summary>The names registered with <see cref="AddSet(RouterSetCacheRegistration)"/>.</summary>
     internal IReadOnlySet<string> SetNames => _setNames;
 
     public RouterBuilder Add<T>(RouterCacheRegistration<T> registration)

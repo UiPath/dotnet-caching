@@ -185,7 +185,7 @@ internal sealed partial class RouterCore(TimeProvider clock, PolledGroups<bool> 
 
     public void LogRetriesInFlight(string cache, string keys) => RetriesInFlightLog(cache, keys);
 
-    /// <summary>Only after <see cref="DrainAsync"/> has completed: no task is left to use them.</summary>
+    /// <summary>Only after <see cref="DrainAsync()"/> has completed: no task is left to use them.</summary>
     public void DisposeResources()
     {
         _stopping.Dispose();

@@ -673,7 +673,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
         return await real.ExecuteAsync(flags);
     }
 
-    /// <summary>The kinds are TRANSIT, CTLSYNC, CMT, CTLCOMMIT, DURABLE, DROP and claim; <paramref name="Times"/> of -1 cuts every one after the first <paramref name="skip"/> that pass.</summary>
+    /// <summary>The kinds are TRANSIT, CTLSYNC, CMT, CTLCOMMIT, DURABLE, DROP and claim; <paramref name="times"/> of -1 cuts every one after the first <paramref name="skip"/> that pass.</summary>
     internal sealed class Cut(RecordSide side, string kind, CutMode mode, int times = -1, int skip = 0)
     {
         private readonly Lock _gate = new();

@@ -186,7 +186,6 @@ public sealed class EntryFrameRollbackIntegrationTests(RedisContainerFixture fix
         return policy.FailSafeDistributedEnabled == true ? Life + Window : Life;
     }
 
-    /// <summary>Moves the clock of every node by <paramref name="by"/> and cuts the key's TTL by as much; a key whose life ran out is gone. Answers the life left, or null for a key with none.</summary>
 
     private async Task<(FrameWriteRig.Node A, FrameWriteRig.Node B, CacheKey Key, string Id)> TwoNodesAsync()
     {
@@ -196,6 +195,7 @@ public sealed class EntryFrameRollbackIntegrationTests(RedisContainerFixture fix
         return (a, b, id, id);
     }
 
+    /// <summary>Moves the clock of every node by <paramref name="by"/> and cuts the key's TTL by as much; a key whose life ran out is gone. Answers the life left, or null for a key with none.</summary>
     private async Task<TimeSpan?> PassAsync(string id, TimeSpan? life, TimeSpan by)
     {
         _rig.Manual.Advance(by);

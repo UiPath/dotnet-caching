@@ -19,7 +19,7 @@ internal sealed class RedisTopicSignals(string[] topicNames, bool streams = true
     {
     }
 
-    /// <summary>What <see cref="Add"/> sets, for a stack that takes its options from configuration, as a router's does.</summary>
+    /// <summary>What <see cref="Add(IServiceCollection, string, bool)"/> sets, for a stack that takes its options from configuration, as a router's does.</summary>
     public static IReadOnlyDictionary<string, string?> SubscribeAtOnce { get; } = new Dictionary<string, string?>
     {
         ["Caching:Broadcast:RedisStreams:NotifySubscriberDueTime"] = "00:00:00",

@@ -196,7 +196,7 @@ internal sealed class FrameHarness : IAsyncDisposable
         return node;
     }
 
-    /// <summary>What a read of <paramref name="key"/> returned, and whether it ran its generator.</summary>
+    /// <summary>What a read of a key returned, and whether it ran its generator.</summary>
     public readonly record struct Got(bool Found, string? Value, bool Generated, DateTimeOffset? Expiration = null);
 
     /// <summary>A layered cache built over a given inner tier, with its local tier open to the test.</summary>

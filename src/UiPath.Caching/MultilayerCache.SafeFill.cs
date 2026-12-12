@@ -5,7 +5,7 @@ internal sealed partial class MultilayerCache
     private static long BatchToken(Dictionary<string, long> watched, string name) =>
         watched.TryGetValue(name, out var token) ? token : BackgroundWrites.Untracked;
 
-    /// <summary>Listens for peers' writes of the key and watches it for changes until <see cref="EndFill"/>; none with no inner tier to fill.</summary>
+    /// <summary>Listens for peers' writes of the key and watches it for changes until <see cref="EndFill(string, in GenerationScope)"/>; none with no inner tier to fill.</summary>
     private GenerationScope BeginFill(CacheEntryOptions options, GenerationScope scope, bool localOnly, bool independentTiming = false)
     {
         if (localOnly || !_sharedInner)

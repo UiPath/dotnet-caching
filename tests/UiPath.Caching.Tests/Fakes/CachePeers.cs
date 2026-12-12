@@ -26,7 +26,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
     /// <summary>Whether the nodes' inner tier leaves remove tombstones, so a fill is told how long its generator ran.</summary>
     public bool Fenced { get; set; }
 
-    /// <summary>When off, events wait in <see cref="Node.Published"/> for <see cref="Deliver"/>.</summary>
+    /// <summary>When off, events wait in <see cref="Node.Published"/> for <see cref="Deliver(Node, ICacheEvent)"/>.</summary>
     public bool AutoDeliver { get; set; } = true;
 
     /// <summary>Whether each node's inner tier hands back expired copies with a miss, read when the node is built.</summary>
