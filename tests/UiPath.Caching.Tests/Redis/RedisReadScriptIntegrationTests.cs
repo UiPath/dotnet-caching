@@ -110,14 +110,14 @@ public class RedisReadScriptIntegrationTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task A_read_with_the_default_options_sends_a_get_and_a_pttl_and_no_script_or_transaction()
+    public async Task A_read_with_read_scripts_off_sends_a_get_and_a_pttl_and_no_script_or_transaction()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         using var admin = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString + ",allowAdmin=true");
         using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
         var session = new ProfilingSession();
         mux.RegisterProfiler(() => session);
-        using var provider = Build(fixture.ConnectionString, connector: new PrefixingConnector(mux, prefix: null), readScripts: new RedisCacheOptions().ReadScriptsEnabled);
+        using var provider = Build(fixture.ConnectionString, connector: new PrefixingConnector(mux, prefix: null), readScripts: false);
         var cache = provider.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
         var tag = Guid.NewGuid().ToString("N");
         CacheKey withTtl = $"{{{tag}}}ttl";
@@ -178,13 +178,84 @@ public class RedisReadScriptIntegrationTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task A_hash_read_with_the_default_options_sends_hgetall_or_hmget_and_a_pttl_and_no_transaction()
+    public async Task A_read_with_the_default_options_uses_the_script_on_redis_7_and_the_pair_before()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
         var session = new ProfilingSession();
         mux.RegisterProfiler(() => session);
-        using var provider = Build(fixture.ConnectionString, connector: new PrefixingConnector(mux, prefix: null), readScripts: new RedisCacheOptions().ReadScriptsEnabled);
+        using var provider = Build(fixture.ConnectionString, connector: new PrefixingConnector(mux, prefix: null), readScripts: null);
+        var cache = provider.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
+        CacheKey key = $"{{{Guid.NewGuid():N}}}default";
+        var expiration = _time.GetUtcNow().AddMinutes(5);
+        (await cache.SetAsync(key, "a", expiration, policy: null, Ct)).Should().BeTrue();
+        await cache.GetCacheEntryAsync<string>(key, policy: null, Ct);
+
+        session.FinishProfiling();
+        var entry = await cache.GetCacheEntryAsync<string>(key, policy: null, Ct);
+        var calls = CallsOf(session);
+
+        entry.Value.Should().Be("a");
+        Count(calls, "multi").Should().Be(0);
+        if (fixture.ServerVersion.Major >= 7 && fixture.SupportsEvalRo)
+        {
+            (Count(calls, "evalsha_ro") + Count(calls, "eval_ro")).Should().Be(1);
+            Count(calls, "get").Should().Be(0);
+            Count(calls, "pttl").Should().Be(0);
+        }
+        else
+        {
+            Count(calls, "get").Should().Be(1);
+            Count(calls, "pttl").Should().Be(1);
+            Count(calls, "evalsha_ro").Should().Be(0);
+            Count(calls, "eval_ro").Should().Be(0);
+        }
+    }
+
+    [Fact]
+    public async Task A_hash_read_with_the_default_options_uses_the_script_on_redis_7_and_the_pair_before()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        var session = new ProfilingSession();
+        mux.RegisterProfiler(() => session);
+        using var provider = Build(fixture.ConnectionString, connector: new PrefixingConnector(mux, prefix: null), readScripts: null);
+        var hashCache = provider.GetRequiredService<ICacheFactory>().CreateHashCache(KnownCacheProviderNames.Redis);
+        CacheKey key = $"{{{Guid.NewGuid():N}}}hdefault";
+        var expiration = _time.GetUtcNow().AddMinutes(5);
+        var fields = new Dictionary<string, string?> { ["f"] = "v", ["g"] = "w" };
+        (await hashCache.SetAsync(key, fields, expiration, policy: null, Ct)).Should().BeTrue();
+        await hashCache.GetCacheEntryAsync<string>(key, policy: null, Ct);
+
+        session.FinishProfiling();
+        var entry = await hashCache.GetCacheEntryAsync<string>(key, policy: null, Ct);
+        var calls = CallsOf(session);
+
+        entry.Value.Should().BeEquivalentTo(fields);
+        Count(calls, "multi").Should().Be(0);
+        if (fixture.ServerVersion.Major >= 7 && fixture.SupportsEvalRo)
+        {
+            (Count(calls, "evalsha_ro") + Count(calls, "eval_ro")).Should().Be(1);
+            Count(calls, "hgetall").Should().Be(0);
+            Count(calls, "pttl").Should().Be(0);
+        }
+        else
+        {
+            Count(calls, "hgetall").Should().Be(1);
+            Count(calls, "pttl").Should().Be(1);
+            Count(calls, "evalsha_ro").Should().Be(0);
+            Count(calls, "eval_ro").Should().Be(0);
+        }
+    }
+
+    [Fact]
+    public async Task A_hash_read_with_read_scripts_off_sends_hgetall_or_hmget_and_a_pttl_and_no_transaction()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        var session = new ProfilingSession();
+        mux.RegisterProfiler(() => session);
+        using var provider = Build(fixture.ConnectionString, connector: new PrefixingConnector(mux, prefix: null), readScripts: false);
         var hashCache = provider.GetRequiredService<ICacheFactory>().CreateHashCache(KnownCacheProviderNames.Redis);
         var tag = Guid.NewGuid().ToString("N");
         CacheKey key = $"{{{tag}}}h";
@@ -219,7 +290,7 @@ public class RedisReadScriptIntegrationTests(RedisContainerFixture fixture)
 
     private static int Count(Dictionary<string, int> calls, string command) => calls.GetValueOrDefault(command);
 
-    private ServiceProvider Build(string connectionString, string app = "readscript", IRedisConnector? connector = null, bool readScripts = true)
+    private ServiceProvider Build(string connectionString, string app = "readscript", IRedisConnector? connector = null, bool? readScripts = true)
     {
         var services = new ServiceCollection().AddSingleton<TimeProvider>(_time);
         if (connector is not null)
@@ -232,7 +303,13 @@ public class RedisReadScriptIntegrationTests(RedisContainerFixture fixture)
                 b =>
                 {
                     b.AddRedisConnection(o => o.ConnectionString = connectionString);
-                    b.AddRedis(o => o.ReadScriptsEnabled = readScripts);
+                    b.AddRedis(o =>
+                    {
+                        if (readScripts is { } enabled)
+                        {
+                            o.ReadScriptsEnabled = enabled;
+                        }
+                    });
                 },
                 o => o.KeyNamespace = app)
             .BuildServiceProvider();
