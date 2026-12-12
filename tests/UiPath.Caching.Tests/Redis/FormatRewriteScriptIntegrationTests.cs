@@ -278,7 +278,7 @@ public class FormatRewriteScriptIntegrationTests(RedisContainerFixture fixture)
         await RedisTestKeys.OnPrimariesAsync(admin, "ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-@scripting");
         try
         {
-            await using var restricted = await ConnectionMultiplexer.ConnectAsync($"{fixture.ConnectionString},user={user},password=pw");
+            await using var restricted = await SettledConnections.ConnectAsync($"{fixture.ConnectionString},user={user},password=pw");
             var db = restricted.GetDatabase();
             var refused = new List<Exception>();
             var (stringKey, hashKey) = (Unique(), Unique());
@@ -325,5 +325,5 @@ public class FormatRewriteScriptIntegrationTests(RedisContainerFixture fixture)
     }
 
     private async Task<ConnectionMultiplexer> ConnectAsync(bool allowAdmin = false) =>
-        await ConnectionMultiplexer.ConnectAsync(allowAdmin ? fixture.ConnectionString + ",allowAdmin=true" : fixture.ConnectionString);
+        await SettledConnections.ConnectAsync(allowAdmin ? fixture.ConnectionString + ",allowAdmin=true" : fixture.ConnectionString);
 }

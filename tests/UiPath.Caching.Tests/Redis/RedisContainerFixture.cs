@@ -245,7 +245,7 @@ public sealed class RedisContainerFixture : IAsyncLifetime
         var user = $"it-probe-{Guid.NewGuid():N}"[..20];
         try
         {
-            await admin.ExecuteAsync("ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-ping");
+            await admin.ExecuteAsync("ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-dbsize");
             var denied = (ConfigurationOptions)options.Clone();
             denied.User = user;
             denied.Password = "pw";
@@ -254,7 +254,7 @@ public sealed class RedisContainerFixture : IAsyncLifetime
             await using var connection = await ConnectionMultiplexer.ConnectAsync(denied);
             try
             {
-                await connection.GetDatabase().ExecuteAsync("PING");
+                await connection.GetDatabase().ExecuteAsync("DBSIZE");
             }
             catch (RedisServerException ex) when (Unsupported(ex))
             {
