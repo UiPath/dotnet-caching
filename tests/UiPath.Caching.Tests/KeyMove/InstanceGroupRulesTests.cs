@@ -220,6 +220,106 @@ public sealed class InstanceGroupRulesTests
         monitor.FollowedState(Group).Should().BeNull();
     }
 
+    [Fact]
+    public async Task A_node_that_never_read_a_state_follows_off_over_a_finished_format_moves_record_and_checks_it_once_per_identity()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.SampledRecord = Sample(3, "fmt", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+
+        await monitor.StepAsync(Group, ct);
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Reads == ReadRule.Follow && r.Writes == WriteRule.Follow && r.Acting == null && r.Alerts.Count == 0);
+        monitor.FollowedState(Group).Should().Match<StateRecord>(s => s.State == KeyMoveStates.Off && s.Durable);
+        _reader.FormatChecks.Should().Be(1);
+
+        _reader.SampledRecord = Sample(4, "fmt2", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Other;
+        await monitor.StepAsync(Group, ct);
+
+        _reader.FormatChecks.Should().Be(2);
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("state_missing"));
+        monitor.FollowedState(Group).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_failed_check_of_a_finished_format_moves_record_fails_closed_and_is_checked_again_at_the_next_poll()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.SampledRecord = Sample(3, "fmt", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+        _reader.FormatCheckFails = true;
+
+        await monitor.StepAsync(Group, ct);
+        monitor.FollowedState(Group).Should().BeNull();
+
+        _reader.FormatCheckFails = false;
+        await monitor.StepAsync(Group, ct);
+
+        monitor.FollowedState(Group).Should().Match<StateRecord>(s => s.State == KeyMoveStates.Off);
+        _reader.FormatChecks.Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData(KeyMoveStates.Done, true)]
+    [InlineData("S1", false)]
+    public async Task After_a_finished_format_moves_record_a_sample_of_another_identity_that_is_not_done_or_whose_check_fails_fails_closed(string state, bool checkFails)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.SampledRecord = Sample(3, "fmt", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+        await monitor.StepAsync(Group, ct);
+        monitor.FollowedState(Group).Should().NotBeNull();
+
+        _reader.SampledRecord = Sample(4, "n", state, durable: true, np: 0);
+        _reader.FormatCheckFails = checkFails;
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Writes.Should().Be(WriteRule.FailClosed);
+        monitor.FollowedState(Group).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task An_unfinished_format_move_is_checked_at_each_poll_and_followed_once_it_finishes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.SampledRecord = Sample(3, "fmt", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Unfinished;
+        await monitor.StepAsync(Group, ct);
+        await monitor.StepAsync(Group, ct);
+        monitor.FollowedState(Group).Should().BeNull();
+
+        _reader.FormatResult = FormatMoveCheck.Finished;
+        await monitor.StepAsync(Group, ct);
+        await monitor.StepAsync(Group, ct);
+
+        monitor.FollowedState(Group).Should().Match<StateRecord>(s => s.State == KeyMoveStates.Off);
+        _reader.FormatChecks.Should().Be(3);
+    }
+
+    [Fact]
+    public async Task No_format_check_runs_while_a_state_record_exists_or_once_the_node_has_a_last_known_state()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = State(KeyMoveStates.Done, 5, nPop: 1);
+        _reader.SampledRecord = Sample(5, "id", KeyMoveStates.Done, durable: true, np: 1);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+        await monitor.StepAsync(Group, ct);
+        _reader.FormatChecks.Should().Be(0);
+
+        _reader.StoredState = null;
+        await monitor.StepAsync(Group, ct);
+
+        _reader.FormatChecks.Should().Be(0);
+        monitor.FollowedState(Group).Should().Match<StateRecord>(s => s.State == KeyMoveStates.Done && s.Ep == 5);
+    }
+
     [Theory]
     [InlineData(KeyMoveStates.Off, "none", "")]
     [InlineData(KeyMoveStates.Done, "fwd", "")]
@@ -514,6 +614,12 @@ public sealed class InstanceGroupRulesTests
 
         public int SrcCalls { get; private set; }
 
+        public FormatMoveCheck FormatResult { get; set; }
+
+        public bool FormatCheckFails { get; set; }
+
+        public int FormatChecks { get; private set; }
+
         public Task<StateRecord?> ReadAsync(string group, CancellationToken cancellationToken) =>
             DstDown ? Task.FromException<StateRecord?>(new TimeoutException("the Dst is down")) : Task.FromResult(StoredState);
 
@@ -546,6 +652,12 @@ public sealed class InstanceGroupRulesTests
             }
 
             return DstSampleDown ? Task.FromException<ControlSample?>(new TimeoutException("the Dst control records cannot be sampled")) : Task.FromResult(SampledRecord);
+        }
+
+        public Task<FormatMoveCheck> CheckFormatMoveAsync(string group, string id, CancellationToken cancellationToken)
+        {
+            FormatChecks++;
+            return FormatCheckFails ? Task.FromException<FormatMoveCheck>(new TimeoutException("the Src is down")) : Task.FromResult(FormatResult);
         }
 
         private static RedisServerException Refusal() => new(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'hgetall' command");

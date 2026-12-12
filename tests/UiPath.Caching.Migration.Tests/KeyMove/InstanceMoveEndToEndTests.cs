@@ -72,6 +72,54 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task Both_nodes_read_and_write_the_source_before_the_enable_when_the_source_keeps_a_finished_format_moves_control_record()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { Enable = false });
+        await fleet.LeaveFinishedFormatMoveAsync(new InstanceMoveFleet.FinishedFormatMove());
+        await fleet.ApplyAsync();
+        var history = new InstanceMoveHistory();
+
+        await history.SetAsync(fleet.Cache(0), "items:a", new Item("v1"), NoState, Ct);
+        await history.ReadAsync(fleet.Cache(1), "items:a", NoState, Ct);
+        await history.ReadAsync(fleet.Cache(0), "items:a", NoState, Ct);
+
+        history.Violations.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(ClaimGrammar.Open, true)]
+    [InlineData(ClaimGrammar.Closed, false)]
+    public async Task A_node_that_polled_before_the_format_move_finished_reads_the_source_once_it_finishes(string claimStatus, bool swept)
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { Enable = false });
+        await fleet.LeaveFinishedFormatMoveAsync(new InstanceMoveFleet.FinishedFormatMove(claimStatus, Swept: swept));
+        await fleet.ApplyAsync();
+        await fleet.Invoking(async _ => await fleet.Cache(1).GetAsync("items:a", Ct)).Should().ThrowAsync<CacheUnavailableException>();
+
+        await fleet.LeaveFinishedFormatMoveAsync(new InstanceMoveFleet.FinishedFormatMove());
+        await fleet.ApplyAsync();
+        var history = new InstanceMoveHistory();
+        await history.SetAsync(fleet.Cache(0), "items:a", new Item("v1"), NoState, Ct);
+        await history.ReadAsync(fleet.Cache(1), "items:a", NoState, Ct);
+
+        history.Violations.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(ClaimGrammar.Open, null, true, KeyMoveStates.Done)]
+    [InlineData(ClaimGrammar.Closed, "other", true, KeyMoveStates.Done)]
+    [InlineData(ClaimGrammar.Closed, null, false, KeyMoveStates.Done)]
+    [InlineData(ClaimGrammar.Closed, null, true, KeyMoveStates.Copied)]
+    public async Task A_read_before_the_enable_fails_closed_when_the_source_record_is_not_a_finished_format_moves(string claimStatus, string? stateId, bool swept, string controlState)
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { Enable = false });
+        await fleet.LeaveFinishedFormatMoveAsync(new InstanceMoveFleet.FinishedFormatMove(claimStatus, stateId, swept, controlState));
+        await fleet.ApplyAsync();
+
+        await fleet.Invoking(async _ => await fleet.Cache(1).GetAsync("items:a", Ct)).Should().ThrowAsync<CacheUnavailableException>();
+    }
+
+    [Fact]
     public async Task Both_nodes_keep_reading_and_writing_the_destination_when_the_done_record_goes_absent()
     {
         await using var fleet = await InstanceMoveFleet.StartAsync(fixture);

@@ -127,6 +127,26 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await db.HashSetAsync(key, FormatMoveField + Group, $"{ClaimGrammar.Closed}|{Guid.NewGuid():N}|rt|1:{KeyMoveStates.Done}");
     }
 
+    /// <summary>Leaves the group's earlier format move on the source as it ends: its state under no prefix, its claim field and its control record.</summary>
+    public async Task LeaveFinishedFormatMoveAsync(FinishedFormatMove move)
+    {
+        var id = "fmt" + _id;
+        var token = Guid.NewGuid().ToString("N");
+        var stateId = move.StateId ?? id;
+        await using var src = await ConnectionMultiplexer.ConnectAsync(_sourceEndpoint);
+        await src.GetDatabase().HashSetAsync(
+            new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group),
+            [
+                new(StateFields.State, KeyMoveStates.Done), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.Ep, 3), new(StateFields.Id, stateId),
+                new(StateFields.Durable, "1"), new(StateFields.NPop, 0), new(StateFields.Swept, move.Swept ? stateId : string.Empty), new(StateFields.Claim, token),
+            ]);
+        var placement = LeaderNode.InstanceParts!.Placement;
+        var (db, claim) = placement.Claim(RecordSide.Src);
+        await db.HashSetAsync(claim, FormatMoveField + Group, $"{move.ClaimStatus}|{token}|rt|1:{KeyMoveStates.Done}");
+        var (_, control) = placement.Control(RecordSide.Src, Group)[0];
+        await db.HashSetAsync(control, [new(StateFields.Ep, 3), new(StateFields.Id, id), new(StateFields.State, move.ControlState), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.Durable, "1"), new(StateFields.RecordNPop, 0)]);
+    }
+
     public ICache<Item> Cache(int node) => _nodes[node].Get<Item>(CacheName);
 
     public Task<StateRecord?> TryStateAsync() => LeaderNode.Runtime!.Store.ReadAsync(Group, Ct);
@@ -550,6 +570,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await mux.GetServers()[0].ExecuteAsync(Acl, "SETUSER", User, "on", ">" + UserPassword, "~*", "&*", "+@all", "-@scripting", "-wait");
         return $"{endpoint},user={User},password={UserPassword}";
     }
+
+    /// <summary>How the earlier format move is left on the source; by default as a finished one leaves it.</summary>
+    internal sealed record FinishedFormatMove(string ClaimStatus = ClaimGrammar.Closed, string? StateId = null, bool Swept = true, string ControlState = KeyMoveStates.Done);
 
     /// <summary>How the fleet is built.</summary>
     internal sealed record FleetOptions

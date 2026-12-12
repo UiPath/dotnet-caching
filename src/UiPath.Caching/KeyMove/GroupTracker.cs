@@ -31,6 +31,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private bool _srcRetired;
     private StateRecord? _standing;
     private ActedState? _standingOf;
+    private (long Ep, string Id, bool Finished)? _formatCheck;
 
     public GroupRegistration Registration { get; } = registration;
 
@@ -95,7 +96,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
 
             if (_lastKnown is not { } last)
             {
-                return _sampled && _sample is null ? NoStateYet : null;
+                return _sampled && (_sample is null || IsFinishedFormatMove(_sample)) ? NoStateYet : null;
             }
 
             // A newer identity on the control records is a move this node missed, so the old state no longer stands.
@@ -186,6 +187,28 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         }
     }
 
+    /// <summary>True while a node with no state has not checked this sample identity for a finished format move.</summary>
+    public bool NeedsFormatCheck(ControlSample sample)
+    {
+        lock (_gate)
+        {
+            return _lastKnown is null && (_formatCheck is not { } check || check.Ep != sample.Ep || check.Id != sample.Id);
+        }
+    }
+
+    public void FormatChecked(ControlSample sample, FormatMoveCheck check)
+    {
+        if (check == FormatMoveCheck.Unfinished)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            _formatCheck = (sample.Ep, sample.Id, check == FormatMoveCheck.Finished);
+        }
+    }
+
     public void SourceProbeFailed(string alert)
     {
         lock (_gate)
@@ -242,7 +265,8 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
                 _sampleDurZeroSince is { } sampleSince ? time.GetElapsedTime(sampleSince, now) : null,
                 _dstSampleFailed,
                 _srcReadAlert,
-                _srcRetired);
+                _srcRetired,
+                _sample is { } held && IsFinishedFormatMove(held));
         }
     }
 
@@ -259,6 +283,9 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         _ when sample.Ep == state.Ep && sample.Durable && !state.Durable => "commit_mismatch",
         _ => null,
     };
+
+    // The source keeps a finished format move's control records until the instance move's first transition clears them.
+    private bool IsFinishedFormatMove(ControlSample sample) => _formatCheck is { Finished: true } check && check.Ep == sample.Ep && check.Id == sample.Id;
 
     private void TrackPendingIdentity(StateRecord? record, long now)
     {

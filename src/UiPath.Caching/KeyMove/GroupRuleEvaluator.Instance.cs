@@ -40,8 +40,8 @@ internal static partial class GroupRuleEvaluator
             return WhileDstUnreachable(view, staleAfter, options);
         }
 
-        // No state was ever read, the Dst has none, and the Src shows no move: the group is off.
-        return view is { Answer: StateAnswer.Absent, LastKnown: null, SampleKnown: true, Sample: null } ? NoStateYet : EvaluateRules(view, options);
+        // No state was ever read, the Dst has none, and the Src shows no move or only a finished format move: the group is off.
+        return view is { Answer: StateAnswer.Absent, LastKnown: null, SampleKnown: true } && (view.Sample is null || view.SampleIsFinishedFormatMove) ? NoStateYet : EvaluateRules(view, options);
     }
 
     private static GroupRules WhileDstUnreachable(GroupView view, TimeSpan staleAfter, KeyMoveStateOptions options)
