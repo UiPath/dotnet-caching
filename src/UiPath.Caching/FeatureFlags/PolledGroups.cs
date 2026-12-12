@@ -3,7 +3,7 @@ namespace UiPath.Caching.FeatureFlags;
 /// <summary>A setting per group, read in the background for every group and cached, so a call reads a field and never awaits.</summary>
 internal sealed class PolledGroups<T> : IPolledSource
 {
-    private readonly Dictionary<string, Slot> _slots = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Slot> _slots = [with(StringComparer.Ordinal)];
     private readonly GroupReading<T> _unread = new(default!, false, null);
     private readonly Func<string, CancellationToken, ValueTask<T>> _read;
     private readonly PollLoop _loop;

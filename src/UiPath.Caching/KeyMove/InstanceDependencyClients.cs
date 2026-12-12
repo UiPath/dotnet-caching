@@ -158,7 +158,7 @@ internal static class InstanceDependencyClients
 
     private sealed class ReplicaEndpointMatcher(CancellationToken cancellationToken)
     {
-        private readonly Dictionary<string, Task<IPAddress[]>> _addresses = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Task<IPAddress[]>> _addresses = [with(StringComparer.OrdinalIgnoreCase)];
 
         public async Task<IServer?> FindAsync(EndPoint endpoint, IServer[] candidates)
         {

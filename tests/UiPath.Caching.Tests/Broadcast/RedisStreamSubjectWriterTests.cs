@@ -121,7 +121,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
     [Fact]
     public async Task StreamReadGroupAsync_null_event()
     {
-        var entries = new[] { new StreamEntry(_fixture.Create<string>(), new[] { new NameValueEntry(_fieldName, _fixture.Create<string>()) }) };
+        var entries = new[] { new StreamEntry(_fixture.Create<string>(), [new NameValueEntry(_fieldName, _fixture.Create<string>())]) };
         var decodeCalled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _formatter.Decode(Arg.Any<ReadOnlyMemory<byte>>()).Returns(_ =>
         {
@@ -141,7 +141,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
     [Fact]
     public async Task StreamReadGroupAsync_invalid_event()
     {
-        var entries = new[] { new StreamEntry(_fixture.Create<string>(), new[] { new NameValueEntry(_fieldName, _fixture.Create<string>()) }) };
+        var entries = new[] { new StreamEntry(_fixture.Create<string>(), [new NameValueEntry(_fieldName, _fixture.Create<string>())]) };
         var decodeCalled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _formatter.Decode(Arg.Any<ReadOnlyMemory<byte>>()).Returns(_ =>
         {
@@ -161,7 +161,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
     [Fact]
     public async Task StreamReadGroupAsync_valid_event()
     {
-        var entries = new[] { new StreamEntry(_fixture.Create<string>(), new[] { new NameValueEntry(_fieldName, _fixture.Create<string>()) }) };
+        var entries = new[] { new StreamEntry(_fixture.Create<string>(), [new NameValueEntry(_fieldName, _fixture.Create<string>())]) };
         var decodeCalled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _formatter.Decode(Arg.Any<ReadOnlyMemory<byte>>()).Returns(_ =>
         {
@@ -181,7 +181,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
     [Fact]
     public async Task StreamReadGroupAsync_valid_event_subject_exception()
     {
-        var entries = new[] { new StreamEntry(_fixture.Create<string>(), new[] { new NameValueEntry(_fieldName, _fixture.Create<string>()) }) };
+        var entries = new[] { new StreamEntry(_fixture.Create<string>(), [new NameValueEntry(_fieldName, _fixture.Create<string>())]) };
         _formatter.Decode(Arg.Any<ReadOnlyMemory<byte>>()).Returns(new TestCacheEvent
         {
             Valid = true,
@@ -2594,7 +2594,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
                     RedisResult.Create((RedisValue)"last-generated-id"), RedisResult.Create((RedisValue)"5-0"),
                     RedisResult.Create((RedisValue)"first-entry"), RedisResult.Create([RedisResult.Create((RedisValue)"5-0")]),
                 ]),
-                RedisResult.Create([RedisResult.Create(new RedisValue[] { "name", _consumerGroup, "last-delivered-id", "0-0" })]),
+                RedisResult.Create([RedisResult.Create(["name", _consumerGroup, "last-delivered-id", "0-0"])]),
                 RedisResult.Create(RedisValue.Null),
             ]));
 
@@ -2682,7 +2682,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         RedisResult.Create(Array.Empty<RedisResult>()),
         entries.Length == 0
             ? RedisResult.Create(RedisValue.Null)
-            : RedisResult.Create([RedisResult.Create([RedisResult.Create((RedisValue)"stream"), RedisResult.Create([.. entries.Select(id => RedisResult.Create([RedisResult.Create((RedisValue)id), RedisResult.Create(new RedisValue[] { "f", "v" })]))])])]),
+            : RedisResult.Create([RedisResult.Create([RedisResult.Create((RedisValue)"stream"), RedisResult.Create([.. entries.Select(id => RedisResult.Create([RedisResult.Create((RedisValue)id), RedisResult.Create(["f", "v"])]))])])]),
     ]);
 
     private async Task<bool> WaitUntil(Func<bool> condition)
@@ -2801,8 +2801,8 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
     /// <summary>The group at the newest entry, 1-0, with every entry added read: nothing to report.</summary>
     private RedisResult UntrimmedReply() => RedisResult.Create(
     [
-        RedisResult.Create(new RedisValue[] { "length", 0, "last-generated-id", "1-0", "entries-added", 1 }),
-        RedisResult.Create([RedisResult.Create(new RedisValue[] { "name", _consumerGroup, "last-delivered-id", "1-0", "entries-read", 1 })]),
+        RedisResult.Create(["length", 0, "last-generated-id", "1-0", "entries-added", 1]),
+        RedisResult.Create([RedisResult.Create(["name", _consumerGroup, "last-delivered-id", "1-0", "entries-read", 1])]),
         RedisResult.Create(RedisValue.Null),
     ]);
 

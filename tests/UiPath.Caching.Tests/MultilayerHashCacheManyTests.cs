@@ -362,10 +362,10 @@ public class MultilayerHashCacheManyTests
         (await h.Cache.GetAsync<string>("a", Awaited, Ct)).Should().ContainKey("f", "the local hash stays");
     }
 
-    private static CacheKey[] Keys(int count) => Enumerable.Range(0, count).Select(i => (CacheKey)$"k{i}").ToArray();
+    private static CacheKey[] Keys(int count) => [.. Enumerable.Range(0, count).Select(i => (CacheKey)$"k{i}")];
 
     private static KeyValuePair<CacheKey, IDictionary<string, string?>>[] Pairs(int count, string value = "v") =>
-        Keys(count).Select(k => new KeyValuePair<CacheKey, IDictionary<string, string?>>(k, new Dictionary<string, string?> { ["f"] = $"{value}-{k.Name}" })).ToArray();
+        [.. Keys(count).Select(k => new KeyValuePair<CacheKey, IDictionary<string, string?>>(k, new Dictionary<string, string?> { ["f"] = $"{value}-{k.Name}" }))];
 
     private sealed class SharedKeyStrategy : ICacheKeyStrategy
     {
@@ -507,7 +507,7 @@ public class MultilayerHashCacheManyTests
                 }
                 else
                 {
-                    L2[key] = new Dictionary<string, string?>(values);
+                    L2[key] = [with(values)];
                 }
             }
         }

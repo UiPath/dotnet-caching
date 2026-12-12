@@ -116,7 +116,7 @@ csharp_style_prefer_extended_property_pattern = true:warning
 csharp_style_unused_value_assignment_preference = discard_variable:warning
 dotnet_style_namespace_match_folder = true:warning
 # C# 12 to 15 features
-dotnet_style_prefer_collection_expression = when_types_loosely_match:warning
+dotnet_style_prefer_collection_expression = when_types_exactly_match:warning
 csharp_style_prefer_primary_constructors = true:warning
 csharp_prefer_system_threading_lock = true:warning
 csharp_style_prefer_unbound_generic_type_in_nameof = true:warning

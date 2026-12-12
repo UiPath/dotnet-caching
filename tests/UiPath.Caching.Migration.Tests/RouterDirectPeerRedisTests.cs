@@ -148,10 +148,10 @@ public sealed class RouterDirectPeerRedisTests(RedisFixture fixture) : IAsyncLif
                     await direct.RemoveAsync(key, Ct);
                     break;
                 case BatchRemove:
-                    await direct.RemoveManyAsync(new CacheKey[] { key, NewKey() }, Ct);
+                    await direct.RemoveManyAsync([key, NewKey()], Ct);
                     break;
                 default:
-                    await direct.RemoveManyAsync(new CacheKey[] { key, NewKey(), NewKey() }, Ct);
+                    await direct.RemoveManyAsync([key, NewKey(), NewKey()], Ct);
                     break;
             }
         }

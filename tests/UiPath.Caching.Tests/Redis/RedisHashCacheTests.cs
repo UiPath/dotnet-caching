@@ -51,7 +51,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     private IEnumerable<DependencyRecord> ReadDeps => _telemetry.Dependencies.Where(d => d.Type == TelemetryScope.DependencyType);
 
     private Type[] LoggedExceptionTypes =>
-        _logger.ReceivedCalls().Where(c => c.GetMethodInfo().Name == "Log").Select(c => c.GetArguments()[3]?.GetType()).OfType<Type>().ToArray();
+        [.. _logger.ReceivedCalls().Where(c => c.GetMethodInfo().Name == "Log").Select(c => c.GetArguments()[3]?.GetType()).OfType<Type>()];
 
     [Fact]
     public async Task Every_command_waits_for_the_first_connect_asynchronously_and_never_reads_the_database_before_it()
@@ -526,7 +526,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _redisCacheOptions.KeyReadTelemetryEnabled = true;
         var expected = _fixture.CreateMany<string>().ToDictionary(k => k, k => _fixture.Create<string?>());
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
-            .Returns(c => expected.Select(kv => new HashEntry(kv.Key, JsonConvert.SerializeObject(kv.Value))).ToArray());
+            .Returns(c => [.. expected.Select(kv => new HashEntry(kv.Key, JsonConvert.SerializeObject(kv.Value)))]);
 
         await Sut.GetAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
 
@@ -593,7 +593,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
             .Returns(c =>
             {
-                return Array.Empty<HashEntry>();
+                return [];
             });
 
         await Sut.GetAsync<string>(_cacheKey, fields, token: testContextAccessor.Current.CancellationToken);
@@ -655,7 +655,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         var expireTime = Now.AddSeconds(1);
 
         var entries = expected.Select(kv => new HashEntry(kv.Key, JsonConvert.SerializeObject(kv.Value)))
-            .Union(new[] { new HashEntry("_metadata_", JsonConvert.SerializeObject(extendedProps)) })
+            .Union([new HashEntry("_metadata_", JsonConvert.SerializeObject(extendedProps))])
             .ToArray();
         _database.KeyExistsAsync(_redisKey, CommandFlags.PreferMaster)
             .Returns(ci => true);
@@ -1143,7 +1143,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _redisCacheOptions.HashFieldBatchSize = 3;
         _sut = null;
         _database.HashGetAsync(_redisKey, Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
-            .Returns(call => call.ArgAt<RedisValue[]>(1).Select(f => f == "_tags_" ? RedisValue.Null : (RedisValue)JsonConvert.SerializeObject($"v-{f}")).ToArray());
+            .Returns(call => [.. call.ArgAt<RedisValue[]>(1).Select(f => f == "_tags_" ? RedisValue.Null : (RedisValue)JsonConvert.SerializeObject($"v-{f}"))]);
         var fields = Enumerable.Range(0, 7).Select(i => $"f{i}").ToArray();
 
         var actual = await Sut.GetAsync<string>(_cacheKey, fields, policy: null, token: testContextAccessor.Current.CancellationToken);
@@ -1323,7 +1323,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
             .Returns(c =>
             {
-                return Array.Empty<HashEntry>();
+                return [];
             });
         var generatorCalled = false;
         Task<IDictionary<string, string?>> Generator(CancellationToken _)
@@ -1343,7 +1343,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     public async Task GetOrAdd_stateful_generator_receives_its_state_on_a_miss_and_is_stored()
     {
         var token = testContextAccessor.Current.CancellationToken;
-        _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster).Returns(Array.Empty<HashEntry>());
+        _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster).Returns([]);
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
 
         var actual = await ((IHashCache)Sut).GetOrAddAsync<string, string>(_cacheKey, "state", static (state, _) => Task.FromResult<IDictionary<string, string?>>(new Dictionary<string, string?> { ["f"] = state }), TimeSpan.FromMinutes(5), policy: null, token);
@@ -1356,7 +1356,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     public async Task GetOrAdd_stateful_span_key_generator_receives_its_state_and_does_not_run_on_a_hit()
     {
         var token = testContextAccessor.Current.CancellationToken;
-        _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster).Returns(Array.Empty<HashEntry>());
+        _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster).Returns([]);
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
 
         var miss = await SpanGetOrAdd("state", static (state, _) => Task.FromResult<IDictionary<string, string?>>(new Dictionary<string, string?> { ["f"] = state }));
@@ -1408,7 +1408,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     [Fact]
     public async Task GetOrAdd_stateful_policy_FactoryTimeout_cancels_slow_generator()
     {
-        _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster).Returns(Array.Empty<HashEntry>());
+        _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster).Returns([]);
         var policy = new CachePolicy { FactoryTimeout = TimeSpan.FromMilliseconds(50) };
 
         async Task<IDictionary<string, string?>> Act() => await ((IHashCache)Sut).GetOrAddAsync<string, int>(_cacheKey, 1, SlowGenerator, policy, testContextAccessor.Current.CancellationToken);
@@ -1435,7 +1435,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
             .Returns(c =>
             {
-                return Array.Empty<HashEntry>();
+                return [];
             });
         var generatorCalled = false;
         Task<IDictionary<string, string?>> Generator(CancellationToken _)
@@ -1458,7 +1458,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
             .Returns(c =>
             {
-                return Array.Empty<HashEntry>();
+                return [];
             });
         var generatorCalled = false;
         Task<IDictionary<string, string?>> Generator(CancellationToken _)
@@ -1480,7 +1480,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _redisCacheOptions.CacheNullValues = true;
         _sut = null;
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
-            .Returns(_ => new[] { new HashEntry(KnownFieldNames.MetadataKey, RedisValue.EmptyString) });
+            .Returns(_ => [new HashEntry(KnownFieldNames.MetadataKey, RedisValue.EmptyString)]);
         var generatorCalled = false;
         Task<IDictionary<string, string?>> Generator(CancellationToken _)
         {
@@ -1501,7 +1501,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _redisCacheOptions.KeyReadTelemetryEnabled = true;
         _sut = null;
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
-            .Returns(_ => new[] { new HashEntry(KnownFieldNames.MetadataKey, RedisValue.EmptyString) });
+            .Returns(_ => [new HashEntry(KnownFieldNames.MetadataKey, RedisValue.EmptyString)]);
 
         await Sut.GetAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
 
@@ -1515,7 +1515,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _redisCacheOptions.KeyReadTelemetryEnabled = true;
         _sut = null;
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
-            .Returns(_ => new[] { new HashEntry(KnownFieldNames.MetadataKey, RedisValue.EmptyString) });
+            .Returns(_ => [new HashEntry(KnownFieldNames.MetadataKey, RedisValue.EmptyString)]);
 
         await Sut.GetAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
 
@@ -1529,7 +1529,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _redisCacheOptions.KeyReadTelemetryEnabled = true;
         _sut = null;
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
-            .Returns(_ => new[] { new HashEntry("f1", RedisValue.EmptyString) });
+            .Returns(_ => [new HashEntry("f1", RedisValue.EmptyString)]);
 
         await Sut.GetAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
 
@@ -1543,7 +1543,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _redisCacheOptions.KeyReadTelemetryEnabled = true;
         _sut = null;
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
-            .Returns(_ => new[] { new HashEntry("f1", RedisValue.EmptyString) });
+            .Returns(_ => [new HashEntry("f1", RedisValue.EmptyString)]);
 
         await Sut.GetAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
 
@@ -1603,7 +1603,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _redisCacheOptions.CacheNullValues = true;
         IDictionary<string, string?> generated = new Dictionary<string, string?>();
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
-            .Returns(_ => Array.Empty<HashEntry>());
+            .Returns(_ => []);
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
         HashEntry[]? captured = null;
         _transaction.HashSetAsync(_redisKey, Arg.Do<HashEntry[]>(h => captured = h), Arg.Any<CommandFlags>())
@@ -1625,7 +1625,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _redisCacheOptions.CacheNullValues = false;
         IDictionary<string, string?> generated = new Dictionary<string, string?>();
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
-            .Returns(_ => Array.Empty<HashEntry>());
+            .Returns(_ => []);
 
         var actual = await Sut.GetOrAddAsync(_cacheKey, _ => Task.FromResult(generated), TimeSpan.FromMinutes(5), token: testContextAccessor.Current.CancellationToken);
 
@@ -1653,7 +1653,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _sut = null;
         _database.KeyExistsAsync(_redisKey, CommandFlags.PreferMaster).Returns(_ => true);
         _transaction.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
-            .Returns(new[] { new HashEntry(KnownFieldNames.MetadataKey, RedisValue.EmptyString) });
+            .Returns([new HashEntry(KnownFieldNames.MetadataKey, RedisValue.EmptyString)]);
         _transaction.KeyExpireTimeAsync(_redisKey, CommandFlags.PreferMaster).Returns((DateTime?)Now.AddMinutes(5).UtcDateTime);
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
 
@@ -1669,7 +1669,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _sut = null;
         _database.KeyExistsAsync(_redisKey, CommandFlags.PreferMaster).Returns(_ => true);
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
-            .Returns(new[] { new HashEntry(KnownFieldNames.MetadataKey, RedisValue.EmptyString) });
+            .Returns([new HashEntry(KnownFieldNames.MetadataKey, RedisValue.EmptyString)]);
         _database.KeyTimeToLiveAsync(_redisKey, CommandFlags.PreferMaster).Returns((TimeSpan?)TimeSpan.FromMinutes(5));
 
         var actual = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
@@ -1686,7 +1686,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         var legacyMetadata = _serializer.Serialize(new Dictionary<string, string?> { ["legacy"] = "v" });
         _database.KeyExistsAsync(_redisKey, CommandFlags.PreferMaster).Returns(_ => true);
         _transaction.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
-            .Returns(new[] { new HashEntry(KnownFieldNames.MetadataKey, legacyMetadata) });
+            .Returns([new HashEntry(KnownFieldNames.MetadataKey, legacyMetadata)]);
         _transaction.KeyExpireTimeAsync(_redisKey, CommandFlags.PreferMaster).Returns((DateTime?)Now.AddMinutes(5).UtcDateTime);
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
 
@@ -1702,7 +1702,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _sut = null;
         var legacyMetadata = _serializer.Serialize(new Dictionary<string, string?> { ["legacy"] = "v" });
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
-            .Returns(_ => new[] { new HashEntry(KnownFieldNames.MetadataKey, legacyMetadata) });
+            .Returns(_ => [new HashEntry(KnownFieldNames.MetadataKey, legacyMetadata)]);
         var generatorCalled = false;
         Task<IDictionary<string, string?>> Generator(CancellationToken _)
         {
@@ -1721,7 +1721,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _redisCacheOptions.CacheNullValues = false;
         _sut = null;
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
-            .Returns(_ => new[] { new HashEntry(KnownFieldNames.MetadataKey, RedisValue.EmptyString) });
+            .Returns(_ => [new HashEntry(KnownFieldNames.MetadataKey, RedisValue.EmptyString)]);
         var generated = new Dictionary<string, string?> { ["k"] = "v" };
         bool generatorCalled = false;
         Task<IDictionary<string, string?>> Generator(CancellationToken _)
@@ -1789,7 +1789,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _sut = null;
         IDictionary<string, string?> generated = new Dictionary<string, string?>();
         _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster)
-            .Returns(_ => Array.Empty<HashEntry>());
+            .Returns(_ => []);
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
 
         await Sut.GetOrAddAsync(
@@ -1837,7 +1837,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     public async Task GetCacheEntry_with_empty_hashEntries_returns_miss()
     {
         _database.KeyExistsAsync(_redisKey, CommandFlags.PreferMaster).Returns(_ => true);
-        _transaction.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster).Returns(Array.Empty<HashEntry>());
+        _transaction.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster).Returns([]);
         _transaction.KeyExpireTimeAsync(_redisKey, CommandFlags.PreferMaster).Returns((DateTime?)Now.AddMinutes(5).UtcDateTime);
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
 
@@ -1989,9 +1989,9 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
             {
                 var fields = call.ArgAt<RedisValue[]>(1);
                 var tagged = fields.Contains((RedisValue)"c");
-                return fields.Select(field => field == "_tags_"
+                return [.. fields.Select(field => field == "_tags_"
                     ? tagged ? RedisValue.EmptyString : RedisValue.Null
-                    : (RedisValue)JsonConvert.SerializeObject(field.ToString())).ToArray();
+                    : (RedisValue)JsonConvert.SerializeObject(field.ToString()))];
             });
 
         var values = await Sut.GetAsync<string>(_cacheKey, ["a", "b", "c"], policy: null, testContextAccessor.Current.CancellationToken);
@@ -2006,9 +2006,9 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     public async Task Named_hash_reads_preserve_legacy_reserved_looking_fields()
     {
         _database.HashGetAsync(_redisKey, Arg.Any<RedisValue[]>(), CommandFlags.PreferMaster)
-            .Returns(call => call.ArgAt<RedisValue[]>(1).Select(field => field == "_tags_"
+            .Returns(call => [.. call.ArgAt<RedisValue[]>(1).Select(field => field == "_tags_"
                 ? RedisValue.Null
-                : (RedisValue)JsonConvert.SerializeObject(field.ToString())).ToArray());
+                : (RedisValue)JsonConvert.SerializeObject(field.ToString()))]);
 
         var values = await Sut.GetAsync<string>(_cacheKey, ["a", "_x_", KnownFieldNames.ExpirationKey], policy: null, testContextAccessor.Current.CancellationToken);
 
@@ -2840,11 +2840,10 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     private int LargeValueWarnings() => LargeValueMessages().Length;
 
     private string[] LargeValueMessages() =>
-        _logger.ReceivedCalls()
+        [.. _logger.ReceivedCalls()
             .Where(c => c.GetMethodInfo().Name == nameof(ILogger.Log) && (LogLevel)c.GetArguments()[0]! == LogLevel.Warning)
             .Select(c => c.GetArguments()[2]?.ToString() ?? string.Empty)
-            .Where(m => m.Contains("large value", StringComparison.Ordinal))
-            .ToArray();
+            .Where(m => m.Contains("large value", StringComparison.Ordinal))];
 
     private void AuditLargeValues(bool enabled = true, int threshold = 1000) =>
         _fixture.Inject(new CacheOptions { KeyNamespace = "test", AuditEnabled = enabled, LargeValueThreshold = threshold });

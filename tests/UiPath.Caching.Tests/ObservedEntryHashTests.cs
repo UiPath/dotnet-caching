@@ -57,7 +57,7 @@ public class ObservedEntryHashTests
         var data = new TheoryData<HashCall, bool, int>();
         foreach (var call in Enum.GetValues<HashCall>())
         {
-            foreach (var span in call is HashCall.GetOrAddBeforeTheKey or HashCall.GetOrAddUnderTheKey ? new[] { false } : new[] { false, true })
+            foreach (var span in call is HashCall.GetOrAddBeforeTheKey or HashCall.GetOrAddUnderTheKey ? new[] { false } : [false, true])
             {
                 foreach (var moment in new[] { 59_000, 60_000, 65_000 })
                 {
@@ -74,7 +74,7 @@ public class ObservedEntryHashTests
         var data = new TheoryData<HashCall, bool>();
         foreach (var call in Enum.GetValues<HashCall>())
         {
-            foreach (var span in call is HashCall.GetOrAddBeforeTheKey or HashCall.GetOrAddUnderTheKey ? new[] { false } : new[] { false, true })
+            foreach (var span in call is HashCall.GetOrAddBeforeTheKey or HashCall.GetOrAddUnderTheKey ? new[] { false } : [false, true])
             {
                 data.Add(call, span);
             }

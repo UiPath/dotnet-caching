@@ -26,7 +26,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
     private readonly TelemetryTags<string> _refusedInFlight = [new(TagCache, cacheName), new(TagReason, "in_flight")];
     private readonly TelemetryTags<string> _refusedUntracked = [new(TagCache, cacheName), new(TagReason, "untracked")];
     private readonly TelemetryTags<string> _coalesced = [new(TagCache, cacheName)];
-    private readonly Dictionary<string, Tail> _tails = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Tail> _tails = [with(StringComparer.Ordinal)];
     private readonly CancellationTokenSource _lifetime = new();
     // Changes per stripe of keys, issued or applied locally or heard from a peer; a fill from a read started before one would put back the older value.
     // Allocated when counting starts, at the first background write or a peer's write being watched for; a cache that needs neither pays nothing.
@@ -211,7 +211,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
                 return default;
             }
 
-            var unordered = keys as string[] ?? keys.ToArray();
+            var unordered = keys as string[] ?? [.. keys];
             if (noting)
             {
                 NoteChanges(unordered);
@@ -220,7 +220,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
             return _counting ? EnterUnordered(null, unordered) : default;
         }
 
-        var all = keys as string[] ?? keys.ToArray();
+        var all = keys as string[] ?? [.. keys];
         if (!fill && _fills.Any)
         {
             NoteChanges(all);
@@ -459,7 +459,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         {
             foreach (var each in awaited)
             {
-                (each.Superseded ??= new(StringComparer.Ordinal)).Add(key);
+                (each.Superseded ??= [with(StringComparer.Ordinal)]).Add(key);
             }
 
             previous = Task.WhenAll(tail.Background is null ? awaited.Select(static t => t.Task) : awaited.Select(static t => t.Task).Append(tail.Background.Task));
@@ -749,7 +749,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         {
             _changes = new long[Stripes];
             _writing = new int[Stripes];
-            _stripes = Enumerable.Range(0, StripeLocks).Select(static _ => new Lock()).ToArray();
+            _stripes = [.. Enumerable.Range(0, StripeLocks).Select(static _ => new Lock())];
             _counting = true;
         }
     }

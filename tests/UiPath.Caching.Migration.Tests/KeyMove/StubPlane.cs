@@ -29,7 +29,7 @@ internal sealed class StubPlane(string registeredGroup, EpochGate gate) : IKeyMo
 
     public Action<KeyMoveAlert>? Raised { get; set; }
 
-    public Dictionary<string, string[]> Versions { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string[]> Versions { get; } = [with(StringComparer.Ordinal)];
 
     public int CatchUps { get; private set; }
 

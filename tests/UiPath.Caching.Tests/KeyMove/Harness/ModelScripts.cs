@@ -445,7 +445,7 @@ internal static partial class ModelScripts
             var previous = s.HGet(ctl, "cl");
             var old = previous is null
                 ? s.Get(ctl)?.Fields?.Keys.Where(k => k.StartsWith("c:", StringComparison.Ordinal)).ToList() ?? []
-                : previous.Split('+', StringSplitOptions.RemoveEmptyEntries).Select(c => "c:" + c).ToList();
+                : [.. previous.Split('+', StringSplitOptions.RemoveEmptyEntries).Select(c => "c:" + c)];
             var cl = string.Join('+', gates.Select(g => g.Cid).Order(StringComparer.Ordinal));
             foreach (var (field, value) in new[] { ("ep", ep.ToString(CultureInfo.InvariantCulture)), ("id", id), ("st", st), ("dir", dir), ("np", np), ("dur", "0"), ("pst", pst), ("pdir", pdir), ("pnp", pnp), ("pep", pep), ("pid", pid), ("cl", cl) })
             {

@@ -45,7 +45,7 @@ internal sealed class MarkerSweeper(IDatabase control, MoveScripts scripts, Move
         var stopped = false;
         for (var at = from; at < slots.Count && !stopped; at += Batch)
         {
-            total = Add(total, await SweepBatchAsync(group, state, slots.Skip(at).Take(Batch).ToArray(), mode, floor, live, cancellationToken).ConfigureAwait(false));
+            total = Add(total, await SweepBatchAsync(group, state, [.. slots.Skip(at).Take(Batch)], mode, floor, live, cancellationToken).ConfigureAwait(false));
 
             // The retire sweep runs inside a step of the leader, so it stops after the discovery budget and the next step goes on from the slot it stopped at.
             if (mode == SweepMode.Retire && at + Batch < slots.Count && time.GetElapsedTime(started) >= options.RetireDiscoveryBudget)

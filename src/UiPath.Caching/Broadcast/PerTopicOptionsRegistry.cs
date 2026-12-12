@@ -6,7 +6,7 @@ namespace UiPath.Caching.Broadcast;
 public sealed class PerTopicOptionsRegistry<TOptions> where TOptions : class
 {
     private readonly Dictionary<string, List<Action<TOptions>>> _configures
-        = new(StringComparer.OrdinalIgnoreCase);
+        = [with(StringComparer.OrdinalIgnoreCase)];
 
     public PerTopicOptionsRegistry(IConfigurationSection topicsSection)
     {

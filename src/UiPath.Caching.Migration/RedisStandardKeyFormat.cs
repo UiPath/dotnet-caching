@@ -70,7 +70,7 @@ public sealed class RedisStandardKeyFormat : IStandardKeyFormat
         }
 
         var rest = standardKey.AsSpan(_head.Length);
-        var values = Parts.Count == 0 ? Array.Empty<string?>() : new string?[Parts.Count];
+        var values = Parts.Count == 0 ? [] : new string?[Parts.Count];
         if (!ReadParts(ref rest, values) || !rest.StartsWith(_tail, StringComparison.Ordinal))
         {
             return false;

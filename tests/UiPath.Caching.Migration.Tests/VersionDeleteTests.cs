@@ -14,7 +14,7 @@ public sealed class VersionDeleteTests : RouterTestBase
         ["v3"] = [],
     };
 
-    private readonly Dictionary<string, FakeBackend> _clients = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, FakeBackend> _clients = [with(StringComparer.Ordinal)];
 
     private readonly RecordingSweep _sweep = new();
 

@@ -184,11 +184,11 @@ public class StateAndArgumentOverloadTests
         var mock = new Mock<ICache>(behavior);
         mock.Setup(c => c.GetOrAddAsync(It.IsAny<KeyValuePair<CacheKey, int>[]>(), It.IsAny<Loader>(), It.IsAny<Func<Loader, int[], CancellationToken, Task<KeyValuePair<int, string?>[]>>>(), null, It.IsAny<CancellationToken>()))
             .Returns((KeyValuePair<CacheKey, int>[] entries, Loader loader, Func<Loader, int[], CancellationToken, Task<KeyValuePair<int, string?>[]>> generator, CachePolicy? _, CancellationToken token) =>
-                new ValueTask<KeyValuePair<int, string?>[]>(generator(loader, entries.Select(e => e.Value).ToArray(), token)));
+                new ValueTask<KeyValuePair<int, string?>[]>(generator(loader, [.. entries.Select(e => e.Value)], token)));
         var typed = Substitute.For<ICache<string>>();
         ValueTaskStubs.Returns(
             typed.GetOrAddAsync(Arg.Any<KeyValuePair<CacheKey, int>[]>(), Arg.Any<Loader>(), Arg.Any<Func<Loader, int[], CancellationToken, Task<KeyValuePair<int, string?>[]>>>(), Arg.Any<CancellationToken>()),
-            call => new ValueTask<KeyValuePair<int, string?>[]>(call.Arg<Func<Loader, int[], CancellationToken, Task<KeyValuePair<int, string?>[]>>>()(call.Arg<Loader>(), call.Arg<KeyValuePair<CacheKey, int>[]>().Select(e => e.Value).ToArray(), Ct)));
+            call => new ValueTask<KeyValuePair<int, string?>[]>(call.Arg<Func<Loader, int[], CancellationToken, Task<KeyValuePair<int, string?>[]>>>()(call.Arg<Loader>(), [.. call.Arg<KeyValuePair<CacheKey, int>[]>().Select(e => e.Value)], Ct)));
         var loader = new Loader();
 
         (await mock.Object.GetOrAddAsync<string, int, Loader>(Entries(1), loader, static (l, states, ct) => l.LoadAsync(states, ct), policy: null, Ct)).Single().Value.Should().Be("v:1");

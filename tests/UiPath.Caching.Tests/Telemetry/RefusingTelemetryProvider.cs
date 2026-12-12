@@ -59,7 +59,7 @@ internal sealed class RefusingTelemetryProvider(string failingEvent, bool refuse
     {
         lock (_gate)
         {
-            return source.ToArray();
+            return [.. source];
         }
     }
 }

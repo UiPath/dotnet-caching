@@ -166,7 +166,7 @@ public sealed partial class InstancePromotionTests(TwoServerFixture fixture)
         await instant(RecordSide.Dst, "missing", Ct);
         await endless(RecordSide.Dst, "missing", Ct);
 
-        sent.Should().BeEquivalentTo(new[] { new object[] { 1, 1L }, [1, MoveScripts.MaxReplicaWaitMilliseconds] }, o => o.WithStrictOrdering());
+        sent.Should().BeEquivalentTo([new object[] { 1, 1L }, [1, MoveScripts.MaxReplicaWaitMilliseconds]], o => o.WithStrictOrdering());
         var scripts = kit.Placement.WitnessScripts(RecordSide.Dst);
         await FluentActions.Awaiting(() => scripts.ReplicaWaitAsync("missing", 0)).Should().ThrowAsync<ArgumentOutOfRangeException>();
         await FluentActions.Awaiting(() => scripts.ReplicaWaitAsync("missing", MoveScripts.MaxReplicaWaitMilliseconds + 1)).Should().ThrowAsync<ArgumentOutOfRangeException>();

@@ -484,7 +484,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
         if (properties.TryGetValue(KnownFieldNames.PeerMetadataKey, out object? m) && m is not null
             && (m is IDictionary<string, string?> metadata || _shared.Serializer.TryDeserialize(m, out metadata!)))
         {
-            return metadata is null ? null : new Dictionary<string, string?>(metadata);
+            return metadata is null ? null : [with(metadata)];
         }
 
         return null;

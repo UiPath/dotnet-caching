@@ -861,7 +861,7 @@ public sealed partial class InstanceWitnessTests
         (await witness.RepairCheckpointAsync(kit.Group, RecordSide.Dst, slots[0], state, sequence, options, Ct))
             .Outcome.Should().Be(TransitionOutcome.Completed);
         scanned.Should().BeEquivalentTo(slots);
-        (await kit.RawDst.KeyExistsAsync(logical.Select(key => (RedisKey)key).ToArray())).Should().Be(0);
+        (await kit.RawDst.KeyExistsAsync([.. logical.Select(key => (RedisKey)key)])).Should().Be(0);
 
         async Task<WitnessRepairInventory> InventoryAsync(RecordSide side, int slot, CancellationToken ct)
         {

@@ -58,7 +58,7 @@ public static class BatchGetOrAdd
             return [];
         }
 
-        var probe = await cache.GetCacheEntriesAsync<T>(probeKeys.ToArray(), policy, token).ConfigureAwait(false);
+        var probe = await cache.GetCacheEntriesAsync<T>([.. probeKeys], policy, token).ConfigureAwait(false);
         var valueByKey = IndexFoundValues<T>(probe);
 
         var missKeys = probeKeys.Where(k => !valueByKey.ContainsKey(k)).ToArray();
@@ -154,7 +154,7 @@ public static class BatchGetOrAdd
 
         if (toStore.Count > 0)
         {
-            await setAsync(toStore.ToArray(), token).ConfigureAwait(false);
+            await setAsync([.. toStore], token).ConfigureAwait(false);
         }
     }
 }

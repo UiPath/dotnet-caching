@@ -336,7 +336,7 @@ public class MultilayerCacheFailSafeSizeLimitTests
     /// <summary>Sizes an entry as one the first time, and answers zero or throws when it is asked about that entry again.</summary>
     private sealed class FirstSizes(bool throwsLater) : ICacheEntrySizeProvider
     {
-        private readonly HashSet<object> _sized = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<object> _sized = [with(ReferenceEqualityComparer.Instance)];
 
         public long GetSize(UiPath.Caching.ICacheEntry entry)
         {

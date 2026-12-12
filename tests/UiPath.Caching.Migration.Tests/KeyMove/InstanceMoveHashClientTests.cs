@@ -127,7 +127,7 @@ public sealed class InstanceMoveHashClientTests(TwoServerFixture fixture)
 
         (await rig.Raw(forking).HashLengthAsync(rig.Data(forking, Key))).Should().Be(outcome == WriteOutcome.NotSent ? length : 0);
         var landed = await rig.Raw(landing).HashGetAllAsync(rig.Data(landing, Key));
-        landed.Select(entry => entry.Name.ToString()).Where(name => name != KnownFieldNames.VersionKey).Should().BeEquivalentTo(copy == "none" ? ["c"] : Array.Empty<string>());
+        landed.Select(entry => entry.Name.ToString()).Where(name => name != KnownFieldNames.VersionKey).Should().BeEquivalentTo(copy == "none" ? ["c"] : []);
     }
 
     [Theory]

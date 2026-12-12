@@ -491,7 +491,7 @@ public sealed class CheckedMoveTests(RedisContainerFixture fixture)
             .Should().ThrowAsync<ObjectDisposedException>();
         (await store.ReadAsync("g", ct))!.HasContractHold.Should().BeTrue();
 
-        db.HashGetAllAsync(names.State("g"), CommandFlags.DemandMaster).Returns(Array.Empty<HashEntry>());
+        db.HashGetAllAsync(names.State("g"), CommandFlags.DemandMaster).Returns([]);
         clock.Advance(TimeSpan.FromMinutes(1));
         (await driver.StepAsync("g", ct)).Should().BeNull();
         clock.Advance(TimeSpan.FromMinutes(1));
@@ -604,7 +604,7 @@ public sealed class CheckedMoveTests(RedisContainerFixture fixture)
             clock.Advance(TimeSpan.FromSeconds(1));
             var result = await store.ResumeAsync(group, [HoldKind.Automatic], TestContext.Current.CancellationToken);
             result.Resumed.Should().BeFalse();
-            result.PendingKeys.Should().Equal(hasPendingKey ? ["affected"] : Array.Empty<string>());
+            result.PendingKeys.Should().Equal(hasPendingKey ? ["affected"] : []);
             result.Detail.Should().Contain("Restore both move connections");
             (await env.Db.HashGetAsync(state, StateFields.HoldAuto)).IsNull.Should().BeFalse();
         }

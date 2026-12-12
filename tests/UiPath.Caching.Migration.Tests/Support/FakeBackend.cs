@@ -47,7 +47,7 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
     public int Creates => Volatile.Read(ref _creates);
 
     /// <summary>Keys the source holds a cached null for.</summary>
-    public HashSet<string> NullKeys { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> NullKeys { get; } = [with(StringComparer.Ordinal)];
 
     /// <summary>Forces the answer of a conditional create; null answers from the store.</summary>
     public AddOutcome? CreateOverride { get; set; }

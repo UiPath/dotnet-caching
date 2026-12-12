@@ -98,7 +98,7 @@ public class MultilayerCacheBatchGetOrAddTests(ITestContextAccessor testContextA
         _generatorCalls.Should().HaveCount(1);
         _generatorCalls[0].Should().Equal(States1, "the two caller keys are one cache entry, so the generator is asked once");
         _innerSetCalls.Should().HaveCount(1);
-        _innerSetCalls[0].Should().Equal(new[] { (CacheKey)"shared" }, "the mapped key is written once, not once per caller key");
+        _innerSetCalls[0].Should().Equal([(CacheKey)"shared"], "the mapped key is written once, not once per caller key");
         result.Select(r => r.Key).Should().Equal(States1And2, "one result per distinct state");
         result.Select(r => r.Value).Should().Equal(Gen1Twice, "both states carry the one generated value");
     }
@@ -113,7 +113,7 @@ public class MultilayerCacheBatchGetOrAddTests(ITestContextAccessor testContextA
             testContextAccessor.Current.CancellationToken);
 
         _innerSetCalls.Should().HaveCount(1, "one batch write, not one per key");
-        _innerSetCalls[0].Should().BeEquivalentTo(new[] { (CacheKey)"a", (CacheKey)"b" });
+        _innerSetCalls[0].Should().BeEquivalentTo([(CacheKey)"a", (CacheKey)"b"]);
     }
 
     [Fact]
@@ -208,7 +208,7 @@ public class MultilayerCacheBatchGetOrAddTests(ITestContextAccessor testContextA
         _generatorCalls.Single().Should().Equal(States1, "one request per distinct key, carrying the first state seen for it");
         result.Select(r => r.Key).Should().Equal(States1And2, "one result per distinct state");
         result.Select(r => r.Value).Should().Equal(Gen1Twice, "the one generated value fans out onto both states");
-        _innerSetCalls.Single().Should().Equal(new[] { (CacheKey)"shared" }, "one write per distinct key");
+        _innerSetCalls.Single().Should().Equal([(CacheKey)"shared"], "one write per distinct key");
     }
 
     [Fact]
@@ -406,7 +406,7 @@ public class MultilayerCacheBatchGetOrAddTests(ITestContextAccessor testContextA
 
         _generatorCalls.Single().Should().Equal(States7, "the generator sees state, never a key");
         result.Single().Key.Should().Be(7L);
-        _innerSetCalls.Single().Should().Equal(new[] { (CacheKey)"p:a" }, "the inner cache is written with mapped keys");
+        _innerSetCalls.Single().Should().Equal([(CacheKey)"p:a"], "the inner cache is written with mapped keys");
     }
 
     [Fact]
@@ -479,13 +479,12 @@ public class MultilayerCacheBatchGetOrAddTests(ITestContextAccessor testContextA
             });
 
         _innerCache.GetCacheEntriesAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
-            .Returns(c => c.Arg<CacheKey[]>()!
+            .Returns(c => [.. c.Arg<CacheKey[]>()!
                 .Select(k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(
                     k,
                     _stored.TryGetValue(k, out var v)
                         ? new TestCacheEntry<string?> { Value = v, Expiration = _fixture.Create<TimeProvider>().GetUtcNow().AddMinutes(10), Found = true }
-                        : new TestCacheEntry<string?> { Value = null, Expiration = DateTimeOffset.MinValue }))
-                .ToArray());
+                        : new TestCacheEntry<string?> { Value = null, Expiration = DateTimeOffset.MinValue }))]);
 
         _many.Answer = (keys, values, _) =>
         {

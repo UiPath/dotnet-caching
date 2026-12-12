@@ -3,9 +3,9 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>The keys the passes of one mover runner found and did not move, per cache, for the keys-left gauge.</summary>
 internal sealed class KeyProgress(string group, string runner)
 {
-    private readonly Dictionary<string, long> _found = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, long> _moved = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _reported = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _found = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<string, long> _moved = [with(StringComparer.Ordinal)];
+    private readonly HashSet<string> _reported = [with(StringComparer.Ordinal)];
     private bool _full;
 
     /// <summary>Starts counting a pass; only a pass that scans from the start gives the gauge a value.</summary>

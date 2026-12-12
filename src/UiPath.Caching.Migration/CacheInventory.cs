@@ -6,7 +6,7 @@ internal sealed class CacheInventory
     /// <summary>The upper bounds of the size buckets, in bytes; a value at or above the last falls in a fifth bucket.</summary>
     public static readonly IReadOnlyList<long> BucketLimits = [1024, 16 * 1024, 256 * 1024, 1024 * 1024];
 
-    private readonly Dictionary<string, long> _counts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _counts = [with(StringComparer.Ordinal)];
     private readonly long[] _sizes = new long[BucketLimits.Count + 1];
     private long _movableSourceBytes;
 

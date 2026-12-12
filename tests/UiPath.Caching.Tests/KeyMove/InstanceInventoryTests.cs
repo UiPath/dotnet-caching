@@ -672,7 +672,7 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
 
             var types = new Dictionary<RedisKey, string> { [set] = "set", [stream] = "stream", [control] = "hash" };
             var simple = new InstanceInventoryReader(Scanner(environment, [all], types), side, db, registration, TestTime());
-            var duplicate = new InstanceInventoryReader(Scanner(environment, [[.. all, foreign], all.Reverse().ToArray()], types), side, db, registration, TestTime());
+            var duplicate = new InstanceInventoryReader(Scanner(environment, [[.. all, foreign], [.. all.Reverse()]], types), side, db, registration, TestTime());
             var foreignBytes = 128 + 4 * ((byte[]?)foreign)!.Length;
             var expected = await simple.ReadAsync(foreignBytes, Ct);
             var actual = await duplicate.ReadAsync(foreignBytes, Ct);

@@ -256,7 +256,7 @@ public sealed class InstanceInventoryReaderEvidenceTests
     public async Task No_raw_peer_state_reads_as_none()
     {
         var reader = Reader(new ScriptedPrimary(First), RecordSide.Src, out var raw);
-        raw.HashGetAllAsync(Arg.Any<RedisKey>(), CommandFlags.DemandMaster).Returns(Array.Empty<HashEntry>());
+        raw.HashGetAllAsync(Arg.Any<RedisKey>(), CommandFlags.DemandMaster).Returns([]);
 
         (await reader.ReadRawStateAsync("g", Ct)).Should().BeNull();
     }
@@ -266,7 +266,7 @@ public sealed class InstanceInventoryReaderEvidenceTests
     {
         var reader = Reader(new ScriptedPrimary(First), RecordSide.Src, out var raw);
         raw.HashGetAllAsync($"{Library}mg:{{g}}:state", CommandFlags.DemandMaster)
-            .Returns(new[] { new HashEntry("ep", "4"), new HashEntry("id", "mover"), new HashEntry("st", "S3") });
+            .Returns([new HashEntry("ep", "4"), new HashEntry("id", "mover"), new HashEntry("st", "S3")]);
 
         var state = await reader.ReadRawStateAsync("g", Ct);
 
@@ -279,7 +279,7 @@ public sealed class InstanceInventoryReaderEvidenceTests
     public async Task A_raw_peer_state_without_an_identity_is_unreadable_evidence_not_a_raw_exception()
     {
         var reader = Reader(new ScriptedPrimary(First), RecordSide.Src, out var raw);
-        raw.HashGetAllAsync(Arg.Any<RedisKey>(), CommandFlags.DemandMaster).Returns(new[] { new HashEntry("st", "S3") });
+        raw.HashGetAllAsync(Arg.Any<RedisKey>(), CommandFlags.DemandMaster).Returns([new HashEntry("st", "S3")]);
 
         var read = () => reader.ReadRawStateAsync("g", Ct);
 

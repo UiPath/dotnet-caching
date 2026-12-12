@@ -231,7 +231,7 @@ public class BatchJoinTests
         cache.GetOrAddAsync(key, generator, (CachePolicy?)null, token).AsTask();
 
     private static Task<KeyValuePair<string, string?>[]> Run(MultilayerCache cache, string[] keys, Func<string[], CancellationToken, Task<KeyValuePair<string, string?>[]>> generator, CancellationToken token) =>
-        cache.GetOrAddAsync<string, string>(keys.Select(k => new KeyValuePair<CacheKey, string>(k, k)).ToArray(), generator, (CachePolicy?)null, token).AsTask();
+        cache.GetOrAddAsync<string, string>([.. keys.Select(k => new KeyValuePair<CacheKey, string>(k, k))], generator, (CachePolicy?)null, token).AsTask();
 
     private sealed class SlowBatch
     {

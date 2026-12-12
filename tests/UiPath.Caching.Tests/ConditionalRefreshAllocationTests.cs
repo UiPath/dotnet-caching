@@ -211,7 +211,7 @@ public sealed class ConditionalRefreshRedisAllocationTests(RedisContainerFixture
 
         openBytes.Should().Be(stored);
         openTtl.Should().Be(life);
-        ((byte[])closedBytes!).Should().Equal(((IByteCodecCache)node.Redis).Encode("v", null).ToArray());
+        ((byte[])closedBytes!).Should().Equal([.. ((IByteCodecCache)node.Redis).Encode("v", null)]);
         closedTtl.Should().Be(life);
         allocated.Should().Be(0);
     }
@@ -271,7 +271,7 @@ public sealed class ConditionalRefreshRedisAllocationTests(RedisContainerFixture
             }
         }
 
-        (await rig.ReadRawAsync($"alloc-plain:{prefix}:00")).Bytes.Should().Equal(((IByteCodecCache)node.Redis).Encode("v", null).ToArray());
+        (await rig.ReadRawAsync($"alloc-plain:{prefix}:00")).Bytes.Should().Equal([.. ((IByteCodecCache)node.Redis).Encode("v", null)]);
         fewest.Should().BeLessThanOrEqualTo(UnvalidatedRedisMissBytes);
     }
 }

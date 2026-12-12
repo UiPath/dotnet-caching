@@ -197,7 +197,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
         await cache.SetAsync("one", value, Lifetime, Ct);
         await cache.SetAsync("two", value, Lifetime, Ct);
 
-        await cache.RemoveAsync(new CacheKey[] { "one", "two" }, Ct);
+        await cache.RemoveAsync(["one", "two"], Ct);
 
         TombstoneValue.Is(await Db.StringGetAsync(RedisKeyOf("one"))).Should().BeTrue("a removal in a batch is a removal, and leaves the same mark");
         TombstoneValue.Is(await Db.StringGetAsync(RedisKeyOf("two"))).Should().BeTrue();
@@ -230,7 +230,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
         await cache.SetAsync([new KeyValuePair<CacheKey, List<long>?>("a", value)], Lifetime, Ct);
         store.ReplayQueued.Should().Be(2, "a batch that writes a key may have landed, so the older note of that key must not be sent over it");
 
-        await cache.RemoveAsync(new CacheKey[] { "b" }, Ct);
+        await cache.RemoveAsync(["b"], Ct);
         store.ReplayQueued.Should().Be(1, "a batch that removes a key does the same");
         release.Set();
     }

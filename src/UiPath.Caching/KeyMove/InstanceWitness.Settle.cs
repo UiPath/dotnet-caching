@@ -226,7 +226,7 @@ internal sealed partial class InstanceWitness
     // Remembers up to a limit of keys so each is visited once; past it a key may be visited again, which is harmless because a visit is idempotent.
     private sealed class VisitedKeys(int limit)
     {
-        private readonly HashSet<string> _keys = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _keys = [with(StringComparer.Ordinal)];
         private readonly Lock _gate = new();
 
         public bool TryVisit(string key)

@@ -328,7 +328,7 @@ internal sealed partial class RedisHashCache
         if (trace is not null)
         {
             var capacity = setOption == HashCacheSetOption.HashReplace && dropMetadata ? 4 : 3;
-            commands = new List<Task>(capacity);
+            commands = [with(capacity)];
         }
 
         QueueHashWrite(transaction, redisKey, hashEntries, setOption, dropMetadata, commands);
