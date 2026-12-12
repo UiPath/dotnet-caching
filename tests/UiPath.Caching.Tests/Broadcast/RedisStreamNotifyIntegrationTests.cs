@@ -190,6 +190,23 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
     }
 
     [Fact]
+    public async Task A_node_that_finds_its_group_before_the_first_entry_was_read_is_not_told_of_a_loss()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
+        _ = Topic("urn:shared", FarPoll);
+        await ReadyAsync();
+        await _connector!.Database.StreamAddAsync(_stream, "event", new TestCacheEventFormatterProxy().Encode(Event("urn:peer", "1")), "1-0");
+
+        var (second, received) = Topic("urn:shared", FarPoll);
+        await SubscribeAsync(second);
+        await SubscribeAsync(second);
+        await _runs[second].Reader.ReadAsync();
+
+        received.Missed.Task.IsCompleted.Should().BeFalse("the group has not read the entry yet, so it will be delivered and nothing is lost");
+    }
+
+    [Fact]
     public async Task A_fresh_nodes_own_writes_before_its_group_exists_are_not_a_loss()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");

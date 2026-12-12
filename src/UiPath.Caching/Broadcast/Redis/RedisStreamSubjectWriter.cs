@@ -81,9 +81,6 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
     // A create at the head failed with the group perhaps made; the head read before it, for the group found later.
     private bool _createSent;
     private StreamHead? _sentHead;
-    // This node made the group at 0-0, on a stream that had never held an entry or one that replaced the stream it read, or a
-    // create of this node that failed may have made it on an empty stream: Redis 6 cannot tell the first entry from a trim.
-    private bool _createdOnEmpty;
     private bool _gapCheckDenied;
     // The last read returned fewer entries than asked: the group is at the head.
     private bool _caughtUp;
@@ -208,8 +205,6 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
         Interlocked.Increment(ref _losses);
         _onMessagesMissed();
     }
-
-    private static bool IsEmptyHead(StreamHead? head) => head is { } h && (!h.Exists || h.LastId == "0-0");
 
     private static bool IsKnownFormat(ReadOnlyMemory<byte> body) => ValueHeader.IsKnownFormat(body.Span);
 
@@ -543,12 +538,6 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
         }
         else if (outcome == Recreate.Found)
         {
-            if (_createSent)
-            {
-                // Also set when the create failed, but a group forgotten since then cleared it; the group found may still be ours.
-                _createdOnEmpty |= IsEmptyHead(_sentHead);
-            }
-
             _groupExists = true;
             lost |= await FoundGroupSkippedAsync().ConfigureAwait(false);
         }
@@ -570,8 +559,6 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
         }
         else
         {
-            _createdOnEmpty = IsEmptyHead(head);
-
             // The count the group was made with, for a server that takes ENTRIESREAD but reports no count (Dragonfly): without
             // it a check after a full trim sees the first new entry past the group's position and takes the trim for a loss.
             if (head?.Start is { } start)
@@ -593,7 +580,6 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
     /// <summary>For a group made at the start: nothing of this stream was read, so a check finds a trim in its counts.</summary>
     private void MadeAtStart()
     {
-        _createdOnEmpty = true;
         _position = StreamConstants.StreamStart;
         _readCount = new(StreamConstants.StreamStart, 0);
     }
@@ -688,10 +674,9 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
             if (atHead)
             {
                 // A timeout or a dropped connection may follow a create the server ran: the group found next, by a retry or
-                // by the read itself, may be it, so a check before that read must not take an empty stream's first entry for a trim.
+                // by the read itself, may be it, so the skip check of that read starts from this head.
                 _createSent = true;
                 _sentHead = head;
-                _createdOnEmpty |= IsEmptyHead(head);
             }
             else if (id == StreamConstants.StreamStart)
             {
@@ -733,7 +718,6 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
         _checkForGap = false;
         _reportedGap = null;
         _readCount = null;
-        _createdOnEmpty = false;
         _position = RedisValue.Null;
         // The recreated group's position comes from its first check.
         _checkedAt = null;
@@ -840,12 +824,12 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
             if (StreamIds.Group(parts[1], _context.ConsumerGroup) is { } group)
             {
                 _position = group.LastDelivered;
-                ReportGap(StreamIds.Gap(stream, group.LastDelivered, group.EntriesRead, ref _readCount, _createdOnEmpty, _context.MaxLength));
+                ReportGap(StreamIds.Gap(stream, group.LastDelivered, group.EntriesRead, ref _readCount, _context.MaxLength));
             }
         }
         else if (!_position.IsNull)
         {
-            ReportGap(StreamIds.Gap(stream, _position, null, ref _readCount, _createdOnEmpty, _context.MaxLength));
+            ReportGap(StreamIds.Gap(stream, _position, null, ref _readCount, _context.MaxLength));
         }
 
         var entries = StreamIds.Entries(parts[2]);
@@ -880,12 +864,12 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
                 if (group is { } found)
                 {
                     _position = found.LastDelivered;
-                    ReportGap(StreamIds.Gap(stream, found.LastDelivered, found.EntriesRead, ref _readCount, _createdOnEmpty, _context.MaxLength));
+                    ReportGap(StreamIds.Gap(stream, found.LastDelivered, found.EntriesRead, ref _readCount, _context.MaxLength));
                 }
             }
             else
             {
-                ReportGap(StreamIds.Gap(stream, _position, null, ref _readCount, _createdOnEmpty, _context.MaxLength));
+                ReportGap(StreamIds.Gap(stream, _position, null, ref _readCount, _context.MaxLength));
             }
         }
         else if (RedisUtils.IsUnsupportedCommand(failure) || RedisUtils.IsDenied(failure))
