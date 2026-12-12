@@ -1,5 +1,3 @@
-using UiPath.Caching.Redis;
-
 namespace UiPath.Caching;
 
 /// <summary>What the cache under a multilayer cache is and can do, decided once when that cache is built.</summary>

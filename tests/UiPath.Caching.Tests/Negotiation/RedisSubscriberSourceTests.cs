@@ -1,8 +1,6 @@
 using System.Net;
 using StackExchange.Redis;
-using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.Negotiation;
-using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Negotiation;
 

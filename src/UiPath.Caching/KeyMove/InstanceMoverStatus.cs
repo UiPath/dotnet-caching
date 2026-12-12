@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The drain of an instance group, as its mover's certificate shows it: no inventory scan, and no residue, since the mover fails a key it cannot move.</summary>

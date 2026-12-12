@@ -1,5 +1,3 @@
-using System.Net;
-
 namespace UiPath.Caching.Negotiation;
 
 /// <summary>Finds the subscribers of a Pub/Sub channel that no advertisement accounts for. A subscriber is local to its server, so the live count is the sum of <c>PUBSUB NUMSUB</c> over every server, plus <c>PUBSUB NUMPAT</c> for the pattern subscriptions NUMSUB leaves out; advertisements account for the sum of the subscriptions they list, patterns included. More is a node that advertises nothing; fewer is a node that went away, whose claim outlives it. A mismatch counts against a format only once two views running show it on the same channel, and a count counts for an upgrade only once two views running show every channel clean over the same number of servers.</summary>

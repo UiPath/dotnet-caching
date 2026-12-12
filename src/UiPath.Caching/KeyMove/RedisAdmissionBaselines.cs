@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 // Remove a baseline by its token so delayed cleanup cannot remove a newer acquisition’s baseline.

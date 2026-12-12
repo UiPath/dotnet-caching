@@ -1,8 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Config;
 using UiPath.Caching.Policies;
-using UiPath.Caching.Redis;
-using UiPath.Caching.Serialization;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Tests.Redis;

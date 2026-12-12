@@ -1,5 +1,4 @@
 using System.Buffers.Text;
-using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 

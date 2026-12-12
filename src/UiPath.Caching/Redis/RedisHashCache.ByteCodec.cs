@@ -1,6 +1,3 @@
-using StackExchange.Redis;
-using UiPath.Caching.Serialization;
-
 namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisHashCache : IByteHashCodecCache

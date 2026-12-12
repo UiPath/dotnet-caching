@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>One unit of the mover's scan: a primary, or the server on a standalone deployment.</summary>

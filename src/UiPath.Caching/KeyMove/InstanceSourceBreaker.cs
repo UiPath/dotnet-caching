@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The source breaker of an instance move. Closed, it admits every source command; it opens after <see cref="InstanceSourceBreakerOptions.SrcDownBreaker"/> source failures within the window and stays open for <see cref="InstanceSourceBreakerOptions.SrcDownOpenFor"/>, then runs one half-open probe: success closes it, failure opens it again. Open or half open, only the probe is admitted and origin loads are capped.</summary>

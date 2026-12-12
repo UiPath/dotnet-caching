@@ -1,10 +1,8 @@
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Policies;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Serialization;
 using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Telemetry;

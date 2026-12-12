@@ -1,6 +1,4 @@
 using StackExchange.Redis;
-using UiPath.Caching.Redis;
-using Xunit;
 
 namespace UiPath.Caching.Tests.Redis;
 

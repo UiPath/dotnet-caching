@@ -1,11 +1,8 @@
 using System.Diagnostics.Metrics;
-using BenchmarkDotNet.Attributes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using UiPath.Caching.Config;
 using UiPath.Caching.OpenTelemetry;
 using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;

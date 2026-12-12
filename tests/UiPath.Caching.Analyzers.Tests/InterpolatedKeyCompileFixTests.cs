@@ -1,9 +1,5 @@
 using System.Globalization;
 using System.Runtime.Loader;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.Testing;
-using Xunit;
 
 namespace UiPath.Caching.Analyzers.Tests;
 

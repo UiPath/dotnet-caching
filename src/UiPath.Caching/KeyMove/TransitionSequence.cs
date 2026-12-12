@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Net;
-using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 

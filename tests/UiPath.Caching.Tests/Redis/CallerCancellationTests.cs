@@ -5,10 +5,8 @@ using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
-using UiPath.Caching.Locking;
 using UiPath.Caching.Policies;
 using UiPath.Caching.Polly;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Telemetry;
 

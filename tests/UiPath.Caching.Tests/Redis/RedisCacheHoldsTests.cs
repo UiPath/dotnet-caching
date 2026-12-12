@@ -1,6 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.Config;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Redis;

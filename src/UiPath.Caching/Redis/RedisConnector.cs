@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Net;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using StackExchange.Redis.Availability;
 using StackExchange.Redis.Maintenance;
 using UiPath.Caching.Telemetry;

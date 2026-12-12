@@ -2,7 +2,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.Azure;
 using UiPath.Caching.Config;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Tests.Azure;
 

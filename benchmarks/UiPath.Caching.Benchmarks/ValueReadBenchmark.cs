@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Text.Json;
-using BenchmarkDotNet.Attributes;
 using StackExchange.Redis;
 using UiPath.Caching.Serialization;
 

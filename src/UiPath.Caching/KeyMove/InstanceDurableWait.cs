@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The replica wait of a durable write: WAIT 1 on the effect's connection, retried within the retries and the budget.</summary>

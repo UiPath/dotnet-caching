@@ -2,9 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Linq.Expressions;
 using System.Reflection;
-using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
-using UiPath.Caching.Config;
 
 namespace UiPath.Caching.Benchmarks;
 

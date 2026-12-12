@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Caching.Memory;
-using UiPath.Caching.Locking;
 using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests;

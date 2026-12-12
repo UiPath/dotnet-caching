@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 // TRANSIT clears the token and uncertainty fields together when it binds the claim.

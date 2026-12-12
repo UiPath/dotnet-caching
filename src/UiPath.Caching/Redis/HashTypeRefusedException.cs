@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.Redis;
 
 /// <summary>A chunk of a merge met a key that holds something other than a hash, and changed nothing.</summary>

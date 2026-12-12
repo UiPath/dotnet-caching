@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The drain switch of set caches and streams needs scripts, and this server refuses them; there is no transaction fallback.</summary>

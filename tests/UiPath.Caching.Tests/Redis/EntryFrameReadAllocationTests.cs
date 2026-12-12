@@ -1,7 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Serialization;
 using UiPath.Caching.Tests.Fakes;
 

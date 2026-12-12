@@ -1,6 +1,5 @@
 using StackExchange.Redis;
 using StackExchange.Redis.Profiling;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Tests.Redis;
 

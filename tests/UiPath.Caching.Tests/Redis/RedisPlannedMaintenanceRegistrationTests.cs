@@ -1,9 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Tests.Redis;

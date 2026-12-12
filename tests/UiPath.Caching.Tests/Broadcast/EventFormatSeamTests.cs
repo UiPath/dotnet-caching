@@ -6,7 +6,6 @@ using UiPath.Caching.CloudEvents;
 using UiPath.Caching.Config;
 using UiPath.Caching.MessagePack;
 using UiPath.Caching.Negotiation;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Broadcast;

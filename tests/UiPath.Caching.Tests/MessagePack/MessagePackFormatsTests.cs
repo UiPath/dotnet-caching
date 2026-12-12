@@ -1,7 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.Config;
 using UiPath.Caching.MessagePack;
-using UiPath.Caching.Negotiation;
 
 namespace UiPath.Caching.Tests.MessagePack;
 

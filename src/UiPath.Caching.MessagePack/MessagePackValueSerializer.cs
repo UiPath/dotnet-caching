@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Runtime.ExceptionServices;
-using MessagePack;
 using MessagePack.Resolvers;
 
 namespace UiPath.Caching.MessagePack;

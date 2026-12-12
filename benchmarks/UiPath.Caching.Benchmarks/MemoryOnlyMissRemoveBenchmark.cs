@@ -1,7 +1,4 @@
-using BenchmarkDotNet.Attributes;
-using BenchmarkDotNet.Jobs;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using UiPath.Caching.Config;
 using RunStrategy = BenchmarkDotNet.Engines.RunStrategy;

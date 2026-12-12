@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 // The condition plan and read-back predicate are used on servers that refuse scripts.

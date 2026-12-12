@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Locking;
 using UiPath.Caching.Telemetry;

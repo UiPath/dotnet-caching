@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 namespace UiPath.Caching;
 
 public abstract partial class MultilayerCacheBase

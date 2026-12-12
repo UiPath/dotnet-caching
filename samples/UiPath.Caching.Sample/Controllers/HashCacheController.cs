@@ -1,5 +1,3 @@
-using Microsoft.AspNetCore.Mvc;
-using UiPath.Caching;
 using UiPath.Caching.Sample.Models;
 
 namespace UiPath.Caching.Sample.Controllers;

@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Clear of one cache: the lock, the gate closed on every slot, the sweep, the check that no transition replaced the gates, and the reopen of its own close.</summary>

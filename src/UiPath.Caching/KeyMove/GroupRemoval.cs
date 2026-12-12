@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary><c>RemoveGroup</c>, the one command that deletes control records and the state, for a off group or a done group whose sweep completed.</summary>

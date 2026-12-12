@@ -1,6 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using UiPath.Caching.Broadcast;
 using UiPath.Caching.Config;
 using UiPath.Caching.MessagePack;
 using UiPath.Caching.Negotiation;

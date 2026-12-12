@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Retires each stream of an instance group on its drained side, before the close; the step waits while one is not marked.</summary>

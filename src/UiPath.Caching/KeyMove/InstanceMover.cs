@@ -1,6 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Moves one group's keys between the two instances of the copying state, one scan page per step: forward from the in-place keys on the source to the standard keys on the destination, in reverse back. A clean confirming pass that moved nothing is the drain certificate.</summary>

@@ -1,6 +1,5 @@
 using AutoFixture.Kernel;
 using UiPath.Caching.Config;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Tests;

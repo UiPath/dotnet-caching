@@ -1,5 +1,3 @@
-using UiPath.Caching.Redis;
-
 namespace UiPath.Caching;
 
 /// <summary>A shared (distributed) inner tier, Redis or any other cache, with the capabilities it implements.</summary>

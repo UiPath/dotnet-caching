@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Runs the gate's inventory scan off the gate, one at a time, and reuses scans and stable inventory refusals for the same generation and layout.</summary>

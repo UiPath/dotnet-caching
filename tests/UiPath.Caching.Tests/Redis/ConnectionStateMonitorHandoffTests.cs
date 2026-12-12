@@ -1,7 +1,6 @@
 using System.Net;
 using System.Reflection;
 using StackExchange.Redis;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Tests.Telemetry;
 
 namespace UiPath.Caching.Tests.Redis;

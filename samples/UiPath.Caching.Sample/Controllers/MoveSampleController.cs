@@ -1,5 +1,3 @@
-using Microsoft.AspNetCore.Mvc;
-using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration;
 using UiPath.Caching.Sample.MoveSample;
 

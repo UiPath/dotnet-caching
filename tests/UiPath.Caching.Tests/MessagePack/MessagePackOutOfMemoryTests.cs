@@ -9,7 +9,6 @@ using UiPath.Caching.MessagePack;
 using UiPath.Caching.Policies;
 using UiPath.Caching.Serialization;
 using UiPath.Caching.Telemetry;
-using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.MessagePack;
 

@@ -1,7 +1,5 @@
 using System.Net;
-using Microsoft.Extensions.Logging;
 using UiPath.Caching.Broadcast.Redis;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Negotiation;
 

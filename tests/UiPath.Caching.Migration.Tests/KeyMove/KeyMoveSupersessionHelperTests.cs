@@ -1,6 +1,3 @@
-using StackExchange.Redis;
-using UiPath.Caching.Migration.Tests.Support;
-
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
 // The seam the mover calls on a live marker: a guarded delete of L, then the removal of the exact marker.

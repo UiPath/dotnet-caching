@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Logging.Abstractions;
-using UiPath.Caching.Locking;
 
 namespace UiPath.Caching.Tests;
 

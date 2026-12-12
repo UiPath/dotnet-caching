@@ -1,6 +1,5 @@
 using System.Reflection;
 using System.Runtime.ExceptionServices;
-using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 

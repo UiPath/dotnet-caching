@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Source dependencies for the operator's stop decision. Class and type counts include SCAN repeats.</summary>

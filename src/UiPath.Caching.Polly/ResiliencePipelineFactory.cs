@@ -2,7 +2,6 @@ using Polly.CircuitBreaker;
 using Polly.Fallback;
 using Polly.Retry;
 using Polly.Telemetry;
-using Polly.Timeout;
 using UiPath.Caching.Policies;
 
 namespace UiPath.Caching.Polly;

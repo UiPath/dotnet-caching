@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using UiPath.Caching.Broadcast;
 using UiPath.Caching.Config;
-using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Negotiation;
 using UiPath.Caching.Redis;
 

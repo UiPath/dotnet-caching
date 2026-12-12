@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Text;
-using System.Text.Json;
 using System.Threading.Channels;
 using CloudNative.CloudEvents;
 using Microsoft.Extensions.Logging;

@@ -1,6 +1,4 @@
 using StackExchange.Redis;
-using UiPath.Caching.Config;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Tests.Fakes;
 using static UiPath.Caching.Tests.Redis.EntryFrameReadIntegrationTests;
 using Got = UiPath.Caching.Tests.Redis.FrameHarness.Got;

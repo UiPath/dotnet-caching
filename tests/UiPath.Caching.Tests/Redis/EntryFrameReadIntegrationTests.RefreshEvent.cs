@@ -1,8 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using NSubstitute;
-using UiPath.Caching.Broadcast;
-using UiPath.Caching.Config;
 
 namespace UiPath.Caching.Tests.Redis;
 

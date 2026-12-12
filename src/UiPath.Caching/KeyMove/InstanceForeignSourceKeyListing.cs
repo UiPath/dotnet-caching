@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Retains distinct foreign source keys within a budget for their encoded names and entries.</summary>

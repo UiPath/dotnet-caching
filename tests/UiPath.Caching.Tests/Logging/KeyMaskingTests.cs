@@ -1,6 +1,4 @@
-using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using UiPath.Caching.Config;
 using UiPath.Caching.Logging;
 

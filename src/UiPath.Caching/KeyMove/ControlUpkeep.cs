@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 internal sealed class ControlUpkeep(ControlRecordReader records, TransitionSequence sequence, StateStore store, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? report = null) : IControlUpkeep
