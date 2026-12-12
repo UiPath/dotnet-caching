@@ -49,7 +49,7 @@ public class CacheOptions
     public bool ConnectionMonitorEnabled { get; set; } = true;
 
 
-    /// <summary>Initial wait between distributed-lock acquire retries, doubled after each failed attempt up to <see cref="DistributedLockMaxPollInterval"/> with about ±20% jitter. Defaults to 50 ms; must be greater than zero and at most <see cref="IMultilayerCacheOptions.DistributedLockTimeout"/>, or backoff is neutralized.</summary>
+    /// <summary>Initial wait between distributed-lock acquire retries, doubled after each failed attempt up to <see cref="DistributedLockMaxPollInterval"/> with about ±20% jitter. Defaults to 50 ms; must be greater than zero and at most <c>IMultilayerCacheOptions.DistributedLockTimeout</c>, or backoff is neutralized.</summary>
     public TimeSpan DistributedLockPollInterval { get; set; } = TimeSpan.FromMilliseconds(50);
 
     /// <summary>Upper bound for the distributed lock's backoff interval. Defaults to 500 ms; must be at least <see cref="DistributedLockPollInterval"/>.</summary>

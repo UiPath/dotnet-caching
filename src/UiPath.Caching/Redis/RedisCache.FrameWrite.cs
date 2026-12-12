@@ -132,7 +132,7 @@ internal sealed partial class RedisCache
     /// <summary>The bytes a send takes and their life: as given while the gate is open or for bytes that are no frame; with it closed, the inner bytes and the life less the window.</summary>
     internal (RedisValue Bytes, TimeSpan Life) SendForm(RedisValue stored, TimeSpan life) => SendForm(stored, life, GateNow());
 
-    /// <summary>As <see cref="SendForm"/>, for a physical deadline.</summary>
+    /// <summary>As <see cref="SendForm(RedisValue, TimeSpan, SendGate)"/>, for a physical deadline.</summary>
     internal (RedisValue Bytes, DateTimeOffset Deadline) SendFormUntil(RedisValue stored, DateTimeOffset deadline)
     {
         var gate = GateNow();
@@ -149,7 +149,7 @@ internal sealed partial class RedisCache
         return (frame.Inner, frame.HasWindow && deadline != DateTimeOffset.MaxValue ? deadline - frame.Window : deadline);
     }
 
-    /// <summary>The send of a deadline site from one clock pair: the bytes of <see cref="SendForm"/> and the remainder of <paramref name="until"/> on both clocks, plus the window of a frame that keeps one. Null when the remainder is not positive.</summary>
+    /// <summary>The send of a deadline site from one clock pair: the bytes of <see cref="SendForm(RedisValue, TimeSpan, SendGate)"/> and the remainder of <paramref name="until"/> on both clocks, plus the window of a frame that keeps one. Null when the remainder is not positive.</summary>
     internal (RedisValue Bytes, TimeSpan Ttl)? SendFormLeft(RedisValue stored, DateTimeOffset until, in WriteAnchor anchor)
     {
         var left = anchor.Left(Clock, until);

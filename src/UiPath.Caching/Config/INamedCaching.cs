@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Config;
 
-/// <summary>A caching stack registered by <see cref="NamedCachingCollectionExtensions.AddNamedCaching"/>.</summary>
+/// <summary>A caching stack registered by <c>AddNamedCaching</c>.</summary>
 public interface INamedCaching
 {
     string Name { get; }

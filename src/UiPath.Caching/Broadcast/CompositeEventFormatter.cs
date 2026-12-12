@@ -2,7 +2,7 @@ using UiPath.Caching.Negotiation;
 
 namespace UiPath.Caching.Broadcast;
 
-/// <summary>Reads a body by its first byte, the id of a registered event format or else JSON; writes the one format that writes only while <paramref name="writes"/> says so, asked on every event.</summary>
+/// <summary>Reads a body by its first byte, the id of a registered event format or else JSON; writes the one format that writes only while <see cref="IEventWrites"/> says so, asked on every event.</summary>
 internal sealed class CompositeEventFormatter : IEventFormatterProxy<ICacheEvent>
 {
     private const int IdSlots = 0x1F;

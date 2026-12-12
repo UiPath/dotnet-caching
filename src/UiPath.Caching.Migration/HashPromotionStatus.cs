@@ -30,6 +30,6 @@ internal enum HashPromotionStatus
     /// <summary>A command could not be sent or answered.</summary>
     Unavailable,
 
-    /// <summary>The fence moved: the promotion starts again from the top. Never returned by <see cref="HashPromotion{T}.PromoteAsync"/>.</summary>
+    /// <summary>The fence moved: the promotion starts again from the top. Never returned by <see cref="HashPromotion{T}.PromoteAsync(string, HashPromotionFlavour, CancellationToken)"/>.</summary>
     Restart,
 }
