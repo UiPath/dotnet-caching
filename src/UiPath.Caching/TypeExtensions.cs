@@ -29,7 +29,7 @@ public static class TypeExtensions
             .GetFields(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
             .Where(fi => fi.IsLiteral && !fi.IsInitOnly && fi.FieldType == typeof(T))
             .Select(x => x.GetRawConstantValue())
-            .OfType<T>(),];
+            .OfType<T>()];
 
     internal static string GetCacheFriendlyTypeName(this Type type, char separator)
     {

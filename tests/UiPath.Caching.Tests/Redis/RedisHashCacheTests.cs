@@ -1991,7 +1991,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
                 var tagged = fields.Contains((RedisValue)"c");
                 return [.. fields.Select(field => field == "_tags_"
                     ? tagged ? RedisValue.EmptyString : RedisValue.Null
-                    : (RedisValue)JsonConvert.SerializeObject(field.ToString())),];
+                    : (RedisValue)JsonConvert.SerializeObject(field.ToString()))];
             });
 
         var values = await Sut.GetAsync<string>(_cacheKey, ["a", "b", "c"], policy: null, testContextAccessor.Current.CancellationToken);
@@ -2008,7 +2008,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _database.HashGetAsync(_redisKey, Arg.Any<RedisValue[]>(), CommandFlags.PreferMaster)
             .Returns(call => [.. call.ArgAt<RedisValue[]>(1).Select(field => field == "_tags_"
                 ? RedisValue.Null
-                : (RedisValue)JsonConvert.SerializeObject(field.ToString())),]);
+                : (RedisValue)JsonConvert.SerializeObject(field.ToString()))]);
 
         var values = await Sut.GetAsync<string>(_cacheKey, ["a", "_x_", KnownFieldNames.ExpirationKey], policy: null, testContextAccessor.Current.CancellationToken);
 
@@ -2843,7 +2843,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         [.. _logger.ReceivedCalls()
             .Where(c => c.GetMethodInfo().Name == nameof(ILogger.Log) && (LogLevel)c.GetArguments()[0]! == LogLevel.Warning)
             .Select(c => c.GetArguments()[2]?.ToString() ?? string.Empty)
-            .Where(m => m.Contains("large value", StringComparison.Ordinal)),];
+            .Where(m => m.Contains("large value", StringComparison.Ordinal))];
 
     private void AuditLargeValues(bool enabled = true, int threshold = 1000) =>
         _fixture.Inject(new CacheOptions { KeyNamespace = "test", AuditEnabled = enabled, LargeValueThreshold = threshold });
