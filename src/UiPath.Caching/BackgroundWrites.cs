@@ -4,7 +4,7 @@ using UiPath.Caching.Telemetry;
 namespace UiPath.Caching;
 
 /// <summary>Detached inner-tier writes, at most <c>limit</c> at once, in issue order per key with the awaited ones.</summary>
-internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string cacheName, ILogger logger, ICachingTelemetryProvider telemetry, TimeProvider clock, Action<string>? onIssued = null)
+internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout, string cacheName, ILogger logger, ICachingTelemetryProvider telemetry, TimeProvider clock, Action<string>? onIssued = null)
 {
     internal const long Untracked = -1;
 
@@ -781,7 +781,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
 
         if (timedOut)
         {
-            logger.LogWarning("{Cache} closed with {Count} background write(s) still running after {Timeout}; they are cancelled.", cacheName, InFlight, drainTimeout);
+            LogDrainTimedOut(cacheName, InFlight, drainTimeout);
             await _lifetime.CancelAsync().ConfigureAwait(false);
         }
 
@@ -835,7 +835,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "A background write in {Cache} failed.", cacheName);
+            LogWriteFailed(ex, cacheName);
             Failed("unexpected");
         }
         finally
@@ -863,7 +863,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         // A deliberate cancel at close, not a failure: logged without its stack.
         if (drainCancelled)
         {
-            logger.LogInformation("A background write in {Cache} was cancelled by the drain; its key stays local only.", cacheName);
+            LogWriteCancelledByDrain(cacheName);
             Failed("drain_cancelled");
         }
     }
@@ -1082,6 +1082,15 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
             _lifetime.Dispose();
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Cache} closed with {Count} background write(s) still running after {Timeout}; they are cancelled.")]
+    private partial void LogDrainTimedOut(string cache, int count, TimeSpan timeout);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A background write in {Cache} failed.")]
+    private partial void LogWriteFailed(Exception exception, string cache);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "A background write in {Cache} was cancelled by the drain; its key stays local only.")]
+    private partial void LogWriteCancelledByDrain(string cache);
 
     internal readonly struct Turn(BackgroundWrites? owner, string? key, string[]? keys, Awaited? mine, Task previous) : IDisposable
     {

@@ -35,7 +35,7 @@ internal sealed record AdvertisementSetup(
             section.GetSection("Redis:FormatNegotiation").Bind(negotiation);
             if (negotiation.AdvertiseInterval <= TimeSpan.Zero || negotiation.LivenessWindow <= TimeSpan.Zero)
             {
-                logger.LogWarning("The router runs without a node advertisement: Redis:FormatNegotiation AdvertiseInterval and LivenessWindow must be positive.");
+                AdvertisementSetupLog.NoAdvertisementIntervals(logger);
                 return null;
             }
 
@@ -67,7 +67,7 @@ internal sealed record AdvertisementSetup(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            logger.LogWarning(ex, "The router could not set up its node advertisement; it runs without one.");
+            AdvertisementSetupLog.SetupFailed(logger, ex);
             return null;
         }
     }

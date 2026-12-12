@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
@@ -7,9 +8,9 @@ namespace UiPath.Caching.Migration;
 /// <summary>Scans the two instances of a move for one cache's string keys, through each side's view, and keeps a key only when the group's key space names that cache as its one owner.</summary>
 internal sealed class InstanceKeyScan(InstanceMoverSides sides, IGroupKeySpace space, int count = 512) : IInstanceKeyScan
 {
-    private const string NoPattern = "The cache '{0}' has no standard key pattern in the group '{1}', so its keys cannot be cleared.";
-    private const string Changed = "The key scan of cache '{0}' in the group '{1}' is void: an instance failed over, restarted or reconnected during it, or its generation is unreadable.";
     private const string EndCursor = "0";
+    private static readonly CompositeFormat NoPattern = CompositeFormat.Parse("The cache '{0}' has no standard key pattern in the group '{1}', so its keys cannot be cleared.");
+    private static readonly CompositeFormat Changed = CompositeFormat.Parse("The key scan of cache '{0}' in the group '{1}' is void: an instance failed over, restarted or reconnected during it, or its generation is unreadable.");
 
     public async IAsyncEnumerable<string> KeysAsync(string group, string cacheId, RecordSide side, [EnumeratorCancellation] CancellationToken cancellationToken)
     {

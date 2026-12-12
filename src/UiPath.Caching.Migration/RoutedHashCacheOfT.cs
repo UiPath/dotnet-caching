@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Text;
 using UiPath.Caching.Broadcast;
 using UiPath.Caching.KeyMove;
 
@@ -8,7 +9,7 @@ namespace UiPath.Caching.Migration;
 internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCache<T>, ISpanKeyHashCache<T>, IDisposable
     where T : class
 {
-    private const string VersionedInInstanceMove = "Cache '{0}' is versioned, and a versioned cache cannot be part of an instance move.";
+    private static readonly CompositeFormat VersionedInInstanceMove = CompositeFormat.Parse("Cache '{0}' is versioned, and a versioned cache cannot be part of an instance move.");
 
     private static readonly CacheEntryFactory Entries = new();
 

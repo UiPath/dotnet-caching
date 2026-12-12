@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 
@@ -12,9 +13,9 @@ internal sealed partial class InstanceMoveClient<T>
     private const string DeleteFailed = "The Clear of cache '{0}' is unavailable while its group moves: a key delete was {1}.";
     private const string Refused = "refused";
     private const string NotProven = "not proven";
-    private const string ScanFailed = "The Clear of cache '{0}' is unavailable: a key scan or delete failed on an instance.";
     private const int ClearBatch = 64;
     private const string MoveChanged = "The Clear of cache '{0}' is unavailable: its group's move changed during the Clear.";
+    private static readonly CompositeFormat ScanFailed = CompositeFormat.Parse("The Clear of cache '{0}' is unavailable: a key scan or delete failed on an instance.");
 
     /// <summary>A unit of the epoch gate the caller holds for the whole Clear, so this node acknowledges no newer state and a move step that needs it waits; null when no state is known.</summary>
     internal InstanceAdmission? AdmitClear() => _runtime.Admit(_group);

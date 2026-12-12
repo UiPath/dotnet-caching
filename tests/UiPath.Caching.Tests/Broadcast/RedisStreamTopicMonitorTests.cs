@@ -681,6 +681,7 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
             KeyNamespace = "tst",
         };
         _logger = _fixture.Freeze<ILogger<RedisStreamHealthMaintainer>>();
+        _logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
         _lastGeneratedId = $"{Clock.GetUtcNow().ToUnixTimeMilliseconds()}-0";
 
         _database.StreamInfoAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
