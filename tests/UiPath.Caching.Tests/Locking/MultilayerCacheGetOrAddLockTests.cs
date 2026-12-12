@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Caching.Memory;
 using UiPath.Caching.Locking;
 using UiPath.Caching.Tests.Broadcast;
@@ -24,25 +25,27 @@ public class MultilayerCacheGetOrAddLockTests(ITestContextAccessor testContextAc
     private InMemoryRedisCacheOptions _options = default!;
     private TopicKey _topicKey = default!;
 
-    private MultilayerCache? _sut;
+    [AllowNull]
     private MultilayerCache Sut
     {
         get
         {
-            if (_sut is not null)
+            if (field is not null)
             {
-                return _sut;
+                return field;
             }
 
-            lock (_sutLock) { return _sut ??= RunTables.Track(_fixture.Create<MultilayerCache>()); }
+            lock (_sutLock) { return field ??= RunTables.Track(_fixture.Create<MultilayerCache>()); }
         }
+
+        set;
     }
 
     [Fact]
     public async Task GetOrAddAsync_serializes_concurrent_generator_invocations_for_the_same_key()
     {
         _options.LocalSingleFlightTimeout = TimeSpan.FromMinutes(1);
-        _sut = null;
+        Sut = null;
 
         var token = testContextAccessor.Current.CancellationToken;
         var cacheKey = _fixture.Create<string>();
@@ -145,7 +148,7 @@ public class MultilayerCacheGetOrAddLockTests(ITestContextAccessor testContextAc
         var distributedLock = Substitute.For<IDistributedLock>();
         _fixture.Inject(distributedLock);
         _options.DistributedLockEnabled = true;
-        _sut = null;
+        Sut = null;
 
         var token = testContextAccessor.Current.CancellationToken;
         var cacheKey = _fixture.Create<string>();
@@ -185,7 +188,7 @@ public class MultilayerCacheGetOrAddLockTests(ITestContextAccessor testContextAc
         _fixture.Inject<IDistributedLock>(new ContentionReportingDistributedLock(contended: false) { OnAcquire = () => stored = "peer" });
         _options.DistributedLockEnabled = true;
         _options.DistributedLockSkipReread = optionSkip;
-        _sut = null;
+        Sut = null;
 
         var token = testContextAccessor.Current.CancellationToken;
         var cacheKey = _fixture.Create<string>();
@@ -221,7 +224,7 @@ public class MultilayerCacheGetOrAddLockTests(ITestContextAccessor testContextAc
         _fixture.Inject<IDistributedLock>(new ContentionReportingDistributedLock(contended: true) { OnAcquire = () => stored = "peer" });
         _options.DistributedLockEnabled = true;
         _options.DistributedLockSkipReread = optionSkip;
-        _sut = null;
+        Sut = null;
 
         var token = testContextAccessor.Current.CancellationToken;
         var cacheKey = _fixture.Create<string>();
@@ -242,7 +245,7 @@ public class MultilayerCacheGetOrAddLockTests(ITestContextAccessor testContextAc
     public async Task GetOrAddAsync_without_a_distributed_lock_joins_the_generator_in_flight_at_once_and_reads_the_cache_once()
     {
         _options.LocalSingleFlightTimeout = TimeSpan.FromMilliseconds(200);
-        _sut = null;
+        Sut = null;
 
         var token = testContextAccessor.Current.CancellationToken;
         var cacheKey = _fixture.Create<string>();
@@ -285,7 +288,7 @@ public class MultilayerCacheGetOrAddLockTests(ITestContextAccessor testContextAc
     public async Task GetOrAddAsync_falls_through_to_generator_when_local_lock_is_disabled()
     {
         _options.LocalSingleFlightEnabled = false;
-        _sut = null;
+        Sut = null;
 
         var token = testContextAccessor.Current.CancellationToken;
         var cacheKey = _fixture.Create<string>();
@@ -332,7 +335,7 @@ public class MultilayerCacheGetOrAddLockTests(ITestContextAccessor testContextAc
     public void Ctor_throws_when_DistributedLockExpiry_is_zero_or_negative()
     {
         _options.DistributedLockExpiry = TimeSpan.Zero;
-        _sut = null;
+        Sut = null;
         var act = () => _ = Sut;
         act.Should().Throw<Exception>()
             .Which.GetBaseException()
@@ -344,7 +347,7 @@ public class MultilayerCacheGetOrAddLockTests(ITestContextAccessor testContextAc
     public void Ctor_throws_when_DistributedLockTimeout_is_negative()
     {
         _options.DistributedLockTimeout = TimeSpan.FromMilliseconds(-1);
-        _sut = null;
+        Sut = null;
         var act = () => _ = Sut;
         act.Should().Throw<Exception>()
             .Which.GetBaseException()
@@ -356,7 +359,7 @@ public class MultilayerCacheGetOrAddLockTests(ITestContextAccessor testContextAc
     public void Ctor_throws_when_LocalSingleFlightTimeout_is_zero_or_negative()
     {
         _options.LocalSingleFlightTimeout = TimeSpan.Zero;
-        _sut = null;
+        Sut = null;
         var act = () => _ = Sut;
         act.Should().Throw<Exception>()
             .Which.GetBaseException()
@@ -369,7 +372,7 @@ public class MultilayerCacheGetOrAddLockTests(ITestContextAccessor testContextAc
     {
         _options.LocalSingleFlightEnabled = false;
         _options.DistributedLockEnabled = true;
-        _sut = null;
+        Sut = null;
         var act = () => _ = Sut;
         act.Should().Throw<Exception>()
             .Which.GetBaseException()

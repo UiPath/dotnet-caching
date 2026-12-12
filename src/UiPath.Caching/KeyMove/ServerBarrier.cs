@@ -14,13 +14,11 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     private const CommandFlags Pinned = CommandFlags.DemandMaster | CommandFlags.NoRedirect;
     private static readonly TimeSpan FallbackAsyncTimeout = TimeSpan.FromSeconds(5);
 
-    private readonly bool _provable = AllowsAdmin(database.Multiplexer);
     private readonly Lock _proofLock = new();
     private long _failedAt = long.MinValue;
     private int _sawReplicas;
     private TimeSpan? _timeout;
     private Exception? _lastError;
-    private ConnectionProof? _lastProof;
 
     /// <summary>The WAIT timeout; by default 80% of the connection's async timeout, so WAIT returns before the client gives up on it.</summary>
     public TimeSpan Timeout
@@ -39,12 +37,14 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         {
             lock (_proofLock)
             {
-                return _lastProof;
+                return field;
             }
         }
+
+        private set;
     }
 
-    public bool CanProveWrites => _provable;
+    public bool CanProveWrites { get; } = AllowsAdmin(database.Multiplexer);
 
     public int Retries { get; init; } = 3;
 
@@ -133,7 +133,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         _ => false,
     };
 
-    internal Task<bool> CanGuardActivationAsync(CancellationToken cancellationToken) => _provable
+    internal Task<bool> CanGuardActivationAsync(CancellationToken cancellationToken) => CanProveWrites
         ? MoveScripts.CanGuardActivationAsync(database, owner, cancellationToken)
         : Task.FromResult(false);
 
@@ -303,12 +303,12 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
             return BarrierOutcome.SkippedAfterRecentFailure;
         }
 
-        if (!_provable && verifyOwner is not null)
+        if (!CanProveWrites && verifyOwner is not null)
         {
             return BarrierOutcome.OwnerChanged;
         }
 
-        if (!_provable)
+        if (!CanProveWrites)
         {
             await WriteOnceAsync(writes, tally).ConfigureAwait(false);
             Interlocked.Exchange(ref _failedAt, clock.GetTimestamp());
@@ -379,7 +379,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     {
         lock (_proofLock)
         {
-            _lastProof = proof;
+            LastProof = proof;
         }
     }
 

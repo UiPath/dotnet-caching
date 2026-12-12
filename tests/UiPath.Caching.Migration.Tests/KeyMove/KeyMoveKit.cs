@@ -7,10 +7,8 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 internal sealed class KeyMoveKit : IAsyncDisposable
 {
     private readonly List<string> _prepared = [];
-    private readonly EpochGate _gate = new();
     private readonly string? _standardPrefix;
     private long _events;
-    private long _ep;
     private long? _limit;
 
     private KeyMoveKit(ConnectionMultiplexer mux, bool useScripts, bool noOrigin, TimeProvider clock, KeyMoveOptions options, string unique, Version version, Func<KeyMoveKit, IMoveSide<Item>>? source, Func<IDatabase, IDatabase>? interceptDb, IKeyMoveCodec<Item>? inPlace, IKeyMoveCodec<Item>? standard, string? standardPrefix, Func<KeyMoveKit, IKeyMoveSource<Item>>? sourceLayout)
@@ -24,8 +22,8 @@ internal sealed class KeyMoveKit : IAsyncDisposable
         Names = new MoveKeyNames(string.Empty, $"lib{unique}:", cluster);
         Scripts = new MoveScripts(mux.GetDatabase(), useScripts, version);
         SideData = new KeyMoveData(mux.GetDatabase(), Scripts, Names, () => Interlocked.Read(ref _events), () => Connected);
-        SidePlane = new StubPlane(Group, _gate) { Data = SideData };
-        Plane = new StubPlane(Group, _gate) { Data = interceptDb is null ? SideData : Intercepted(SideData, interceptDb, useScripts, version) };
+        SidePlane = new StubPlane(Group, Gate) { Data = SideData };
+        Plane = new StubPlane(Group, Gate) { Data = interceptDb is null ? SideData : Intercepted(SideData, interceptDb, useScripts, version) };
         Plain = new PlainPathStub();
         Clock = clock;
         Client = new KeyMoveClient<Item>(new KeyMoveClientParts<Item>(Group, Cid, noOrigin, L, N, inPlace ?? ItemCodec.Instance, standard ?? ItemCodec.Instance, Plain, Plane, clock, () => TimeSpan.FromSeconds(30))
@@ -38,7 +36,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
         });
     }
 
-    public EpochGate Gate => _gate;
+    public EpochGate Gate { get; } = new();
 
     // The other caches of the group, whose gates the records of every key hold too.
     public List<string> Others { get; } = [];
@@ -84,7 +82,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
 
     public string Id { get; private set; } = string.Empty;
 
-    public long Ep => _ep;
+    public long Ep { get; private set; }
 
     private bool Colocate { get; init; }
 
@@ -150,9 +148,9 @@ internal sealed class KeyMoveKit : IAsyncDisposable
     // The identity moves in the gate and in the records, and the rules of the node do not know it yet.
     public async Task MoveGateAsync()
     {
-        _ep++;
-        Id = $"id{_ep}";
-        _gate.Switch(Group, _ep, Id);
+        Ep++;
+        Id = $"id{Ep}";
+        Gate.Switch(Group, Ep, Id);
         foreach (var key in _prepared)
         {
             await WriteRecordsAsync(key);
@@ -163,23 +161,23 @@ internal sealed class KeyMoveKit : IAsyncDisposable
     // The identity of a state a real transition wrote, records included: the gate and the rules of the node follow it.
     public void Adopt(StateRecord state, bool swept = false)
     {
-        _ep = state.Ep;
+        Ep = state.Ep;
         Id = state.Id;
-        _gate.Switch(Group, _ep, Id);
+        Gate.Switch(Group, Ep, Id);
         ApplyRules(state.State, state.NPop, swept, state.Direction);
     }
 
     // The node reads the identity the records already hold: the gate and the rules follow it.
     public void Learn(long ep, string id, string state)
     {
-        _ep = ep;
+        Ep = ep;
         Id = id;
-        _gate.Switch(Group, ep, id);
+        Gate.Switch(Group, ep, id);
         ApplyRules(state);
     }
 
     public void ApplyRules(string state, int nPop = 1, bool swept = false, string direction = "fwd") =>
-        Plane.Rules = new GroupRules(true, ReadRule.Follow, WriteRule.Follow, new ActedState(state, direction, _ep, Id, nPop, swept) { AllAcknowledged = true }, null, false, true, [], new HashSet<string> { Cid });
+        Plane.Rules = new GroupRules(true, ReadRule.Follow, WriteRule.Follow, new ActedState(state, direction, Ep, Id, nPop, swept) { AllAcknowledged = true }, null, false, true, [], new HashSet<string> { Cid });
 
     // The control records of a key's two sides, as a transition leaves them.
     public async Task PrepareAsync(params string[] keys)
@@ -187,7 +185,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
         foreach (var key in keys)
         {
             _prepared.Add(key);
-            if (_ep > 0)
+            if (Ep > 0)
             {
                 await WriteRecordsAsync(key);
             }
@@ -195,7 +193,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
     }
 
     /// <summary>The control record of the identity in force, as the kit writes it, for a side that lives on another server.</summary>
-    public ControlRecord CurrentRecord() => Record(_ep, Id);
+    public ControlRecord CurrentRecord() => Record(Ep, Id);
 
     // The rules of a state the records have not reached yet, or the other way round.
     public async Task AdvanceRecordsAsync(string key, long ep, string id)
@@ -270,5 +268,5 @@ internal sealed class KeyMoveKit : IAsyncDisposable
 
     private ControlRecord Record(long ep, string id) => new(ep, id, "S3", "fwd", "1", "S0", "none", "0", "0", "id0", [(Cid, MoveScripts.NewNonce()), .. Others.Select(o => (o, MoveScripts.NewNonce()))]) { Limit = _limit ?? ControlRecord.FixedFields + 1 + 1024, BindingField = Fg is null && Rg is null ? string.Empty : "fg", ForwardGeneration = Fg ?? string.Empty, RetiringGeneration = Rg ?? string.Empty };
 
-    private async Task WriteRecordsAsync(string key) => await AdvanceRecordsAsync(key, _ep, Id);
+    private async Task WriteRecordsAsync(string key) => await AdvanceRecordsAsync(key, Ep, Id);
 }

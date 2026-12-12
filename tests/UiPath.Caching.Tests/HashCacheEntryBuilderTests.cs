@@ -9,9 +9,7 @@ public class HashCacheEntryBuilderTests : IAsyncLifetime
     private CacheKey _cacheKey = default!;
     private TopicKey _topicKey = default!;
 
-    private HashCacheEntryBuilder? _sut = null;
-
-    private HashCacheEntryBuilder Sut => _sut ??= _fixture.Create<HashCacheEntryBuilder>();
+    private HashCacheEntryBuilder Sut { get => field ??= _fixture.Create<HashCacheEntryBuilder>(); set; } = null;
 
     [Fact]
     public void Entry_for_Null_CacheKey()

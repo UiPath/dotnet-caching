@@ -10,8 +10,7 @@ public class InMemoryRedisCacheProviderTests : IAsyncLifetime
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
     private InMemoryRedisCacheOptions _options = default!;
 
-    private InMemoryRedisCacheProvider? _sut = null;
-    private InMemoryRedisCacheProvider Sut => _sut ??= _fixture.Create<InMemoryRedisCacheProvider>();
+    private InMemoryRedisCacheProvider Sut { get => field ??= _fixture.Create<InMemoryRedisCacheProvider>(); set; } = null;
 
     [Fact]
     public void Works_as_expected()

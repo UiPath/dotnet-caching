@@ -8,9 +8,8 @@ internal sealed class InterleavingContext(KeyMoveKit kit, HistoryOracle oracle, 
 {
     private const string Key = "k";
     private readonly Lock _gate = new();
-    private int _created;
 
-    public int Created => _created;
+    public int Created { get; private set; }
 
     public Func<Task> Read() => async () =>
     {
@@ -63,7 +62,7 @@ internal sealed class InterleavingContext(KeyMoveKit kit, HistoryOracle oracle, 
         {
             if (result.Kind == TryAddKind.Created)
             {
-                _created++;
+                Created++;
                 oracle.EndMutation(0, mutation);
             }
             else

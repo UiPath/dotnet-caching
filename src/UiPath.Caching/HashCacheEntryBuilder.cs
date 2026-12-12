@@ -5,11 +5,10 @@ internal sealed class HashCacheEntryBuilder(
     ITopicKeyStrategy topicKeyStrategy,
     TimeProvider clock)
 {
-    private readonly ICacheKeyStrategy _cacheKeyStrategy = cacheKeyStrategy;
     private readonly ITopicKeyStrategy _topicKeyStrategy = topicKeyStrategy;
     private readonly TimeProvider _clock = clock;
 
-    internal ICacheKeyStrategy KeyStrategy => _cacheKeyStrategy;
+    internal ICacheKeyStrategy KeyStrategy { get; } = cacheKeyStrategy;
 
     internal InternalHashCacheEntryOptions BuildEntryOptions<T>(CacheKey cacheKey, CancellationToken token = default)
         => BuildEntryOptions<T>(cacheKey, default, token: token);
@@ -24,10 +23,10 @@ internal sealed class HashCacheEntryBuilder(
         {
             throw new ArgumentNullException(nameof(cacheKey));
         }
-        var entryCacheKey = _cacheKeyStrategy.GetCacheKey<T>(cacheKey);
+        var entryCacheKey = KeyStrategy.GetCacheKey<T>(cacheKey);
         if (entryCacheKey.IsNull)
         {
-            throw new InvalidOperationException($"The cache key strategy {_cacheKeyStrategy.GetType().FullName} returned an empty key.");
+            throw new InvalidOperationException($"The cache key strategy {KeyStrategy.GetType().FullName} returned an empty key.");
         }
 
         var topicKey = _topicKeyStrategy.GetTopicKey<T>();

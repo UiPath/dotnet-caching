@@ -755,13 +755,11 @@ public class KeyedSubjectTests
 
     private class OrderObserver(string name, List<string> order) : IObserver<ICacheEvent>, IMissedEventsObserver
     {
-        private int _completions;
-
-        public int Completions => _completions;
+        public int Completions { get; private set; }
 
         public void OnNext(ICacheEvent value) => order.Add(name);
         public void OnError(Exception error) { }
-        public void OnCompleted() => _completions++;
+        public void OnCompleted() => Completions++;
         public void OnEventsMissed(MissedEventsReason reason) => order.Add(name + "-missed");
     }
 

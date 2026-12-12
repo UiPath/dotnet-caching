@@ -19,11 +19,10 @@ internal sealed partial class KeyMoveSetClient(KeyMoveSetClientParts parts) : IS
 
     private readonly KeyMoveSetClientParts _p = parts ?? throw new ArgumentNullException(nameof(parts));
     private readonly SetCacheRuntime _r = parts.Runtime;
-    private readonly NegativeHints _hints = new NegativeHints(parts.Clock, parts.Options.HintTtl, parts.Options.MaxHints);
 
     public string Name => _p.Plain.Name;
 
-    internal NegativeHints Hints => _hints;
+    internal NegativeHints Hints { get; } = new NegativeHints(parts.Clock, parts.Options.HintTtl, parts.Options.MaxHints);
 
     public void Dispose()
     {
@@ -406,12 +405,12 @@ internal sealed partial class KeyMoveSetClient(KeyMoveSetClientParts parts) : IS
 
     // The hint carries the plan's identity, and only an add reads it: its scripts refuse a call under an identity the state left.
     // In an instance move no hint stands in for the other instance's control record before the first pop, until the records are sampled to agree.
-    private bool OtherAbsent(Sides sides) => !sides.NoHint && _hints.Has(sides.Key, sides.Identity, SideOf(sides.OtherSide));
+    private bool OtherAbsent(Sides sides) => !sides.NoHint && Hints.Has(sides.Key, sides.Identity, SideOf(sides.OtherSide));
 
     // The other side's instance did not answer, or its source is refused: that side stays unread and the target decides the call.
     private bool OtherUnread(Exception ex, CancellationToken token) => _p.Ends is not null && (ex is CacheUnavailableException || Absorbed(ex, token));
 
-    private void NoteAbsent(Sides sides) => _hints.Set(sides.Key, sides.Identity, SideOf(sides.OtherSide));
+    private void NoteAbsent(Sides sides) => Hints.Set(sides.Key, sides.Identity, SideOf(sides.OtherSide));
 
     // Times the call and reports it as the set cache does; a failure of Redis is logged and answers <paramref name="failed"/>, or what <paramref name="done"/> counts was already written.
     private async ValueTask<TResult> ObserveAsync<T, TResult>(string method, Func<ValueTask<TResult>> call, TResult failed, Func<TResult, bool> hit, CancellationToken token, Func<TResult>? done = null)

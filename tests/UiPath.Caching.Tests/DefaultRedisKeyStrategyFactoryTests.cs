@@ -4,9 +4,7 @@ public class DefaultRedisKeyStrategyFactoryTests
 {
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
 
-    private DefaultRedisKeyStrategyFactory? _sut = null;
-
-    private DefaultRedisKeyStrategyFactory Sut => _sut ??= new DefaultRedisKeyStrategyFactory();
+    private DefaultRedisKeyStrategyFactory Sut { get => field ??= new DefaultRedisKeyStrategyFactory(); set; } = null;
 
     [Theory]
     [InlineData(typeof(ICache))]

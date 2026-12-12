@@ -28,9 +28,7 @@ public class MemoryCacheSetterTests : IAsyncLifetime
     private CacheKey _cacheKey = default!;
     private RecordingTelemetryProvider _telemetryProvider = default!;
 
-    private HashLocalMemorySetter? _sut = null;
-
-    private HashLocalMemorySetter Sut => _sut ??= _fixture.Create<HashLocalMemorySetter>();
+    private HashLocalMemorySetter Sut { get => field ??= _fixture.Create<HashLocalMemorySetter>(); set; } = null;
 
     [Fact]
     public void Setter_inner_exception()

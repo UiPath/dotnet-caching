@@ -6,16 +6,14 @@ internal sealed record KeyMoveStateOptions
 
     internal static readonly TimeSpan DefaultClockSkewCheckInterval = TimeSpan.FromSeconds(30);
 
-    private readonly int _stateWaitReplicas = 1;
-
     /// <summary>1 to wait for a replica at every barrier, 0 for none; the server barrier waits for exactly one replica, so no other count is accepted.</summary>
     public int StateWaitReplicas
     {
-        get => _stateWaitReplicas;
-        init => _stateWaitReplicas = value is 0 or 1
+        get;
+        init => field = value is 0 or 1
             ? value
             : throw new ArgumentOutOfRangeException(nameof(StateWaitReplicas), value, "The state barrier waits for one replica (WAIT 1); StateWaitReplicas can only be 0 or 1.");
-    }
+    } = 1;
 
     /// <summary>How many times a barrier is tried in all, each on a replaced connection after the first.</summary>
     public int BarrierRetries { get; init; } = 3;

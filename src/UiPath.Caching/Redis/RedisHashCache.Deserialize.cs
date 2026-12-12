@@ -23,7 +23,7 @@ internal sealed partial class RedisHashCache
 
         OfferRewrites<T>(redisKey, rewrites);
 
-        if (parsed.Values.Count == 0 && (!_cacheNullValues || !parsed.HasEmptyMarker))
+        if (parsed.Values.Count == 0 && (!CachesNulls || !parsed.HasEmptyMarker))
         {
             return Default<T>();
         }
@@ -94,7 +94,7 @@ internal sealed partial class RedisHashCache
             return default;
         }
         var deserialized = ReadValue<T>(value, readable, ref unreadable);
-        if (!_cacheNullValues && IsDefault(deserialized))
+        if (!CachesNulls && IsDefault(deserialized))
         {
             return default;
         }
@@ -118,7 +118,7 @@ internal sealed partial class RedisHashCache
             TrackSerializer(Metrics.SerializerRead, _formats.Reader!.NameOf(sourceFormat), MetricCache);
         }
 
-        if (!_cacheNullValues && IsDefault(deserialized))
+        if (!CachesNulls && IsDefault(deserialized))
         {
             return default;
         }
@@ -183,5 +183,5 @@ internal sealed partial class RedisHashCache
     }
 
     private bool IsCacheHit(RedisValue value) =>
-        !value.IsNull && (value.Length() != 0 || _cacheNullValues);
+        !value.IsNull && (value.Length() != 0 || CachesNulls);
 }

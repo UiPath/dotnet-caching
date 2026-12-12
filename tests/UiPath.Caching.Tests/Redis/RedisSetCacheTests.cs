@@ -28,9 +28,8 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
     private IRedisConnector _connector = default!;
     private bool _isConnected = true;
     private ILogger<RedisSetCache> _logger = default!;
-    private RedisSetCache? _sut;
 
-    private RedisSetCache Sut => _sut ??= _fixture.Create<RedisSetCache>();
+    private RedisSetCache Sut { get => field ??= _fixture.Create<RedisSetCache>(); set; }
 
     [Fact]
     public void Name_is_Redis() => Sut.Name.Should().Be("Redis");

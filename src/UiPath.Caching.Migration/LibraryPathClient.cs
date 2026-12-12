@@ -14,7 +14,6 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
 
     // The cache that keeps a noted write: the Redis cache only when the router frames its groups' writes, since it then keeps none.
     private readonly IWriteNotes? _notes = NotesOf(store);
-    private ILibraryBatch<T>? _batch;
     private Func<WriteHold>? _hold;
 
     public LibraryPathClient(IMigrationCache store, IConnectionState connection, Func<string, string> redisKey, TimeSpan settleWithin)
@@ -33,7 +32,7 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
     /// <summary>The library cache itself, for the members the migration store has no form of: a conditional create and a refresh.</summary>
     public ICache? Cache { get; init; }
 
-    public ILibraryBatch<T>? PlainBatch => Cache is { } cache ? _batch ??= new LibraryBatch<T>(cache, redisKey, writePolicy, readPolicy) : null;
+    public ILibraryBatch<T>? PlainBatch { get => Cache is { } cache ? field ??= new LibraryBatch<T>(cache, redisKey, writePolicy, readPolicy) : null; private set; }
 
     public bool KeepsStoredOnFill => Cache is not null;
 

@@ -14,8 +14,8 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
     private string _statsMetricName = default!;
     private TimeSpan _statisticsFlushInterval = default!;
     private MemoryCache _memoryCache = default!;
-    private CacheMemoryMonitor? _sut;
-    private CacheMemoryMonitor Sut => _sut ??= new CacheMemoryMonitor(_statsMetricName, _statisticsFlushInterval, _memoryCache, _telemetryProvider, _clock);
+
+    private CacheMemoryMonitor Sut { get => field ??= new CacheMemoryMonitor(_statsMetricName, _statisticsFlushInterval, _memoryCache, _telemetryProvider, _clock); set; }
 
     [Fact]
     public async Task Works_as_expected()

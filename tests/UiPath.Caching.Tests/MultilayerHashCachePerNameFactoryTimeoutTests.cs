@@ -18,9 +18,8 @@ public class MultilayerHashCachePerNameFactoryTimeoutTests(ITestContextAccessor 
     private InMemoryRedisCacheOptions _options = default!;
     private CacheKey _cacheKey = default!;
     private TopicKey _topicKey = default!;
-    private MultilayerHashCache? _sut;
 
-    private MultilayerHashCache Sut => _sut ??= RunTables.Track(_fixture.Create<MultilayerHashCache>());
+    private MultilayerHashCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerHashCache>()); set; }
 
     [Fact]
     public async Task GetOrAdd_with_null_FactoryTimeout_runs_generator_to_completion()

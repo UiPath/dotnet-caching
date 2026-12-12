@@ -23,7 +23,6 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
     private string _lastGeneratedId = default!;
     private StreamGroupInfo[] _streamGroupInfos = [];
     private StreamConsumerInfo[] _streamConsumerInfos = [];
-    private RedisStreamHealthMaintainer? _sut;
     private bool _ownLock = true;
     private RedisValue _quarantineValue = RedisValue.Null;
 
@@ -32,14 +31,15 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
     private ITransaction _transaction = default!;
     private bool _transactionSuccess = true;
 
-    private RedisStreamHealthMaintainer Sut => _sut ??= new RedisStreamHealthMaintainer(
+    private RedisStreamHealthMaintainer Sut { get => field ??= new RedisStreamHealthMaintainer(
         _redisConnector,
         _telemetryProvider,
         Options.Create(_streamOptions),
         Options.Create(_redisCacheOptions),
         Options.Create(_cacheOptions),
         _logger,
-        Clock);
+        Clock); set;
+    }
 
     [Fact]
     public async Task Works_as_expected_when_locked()

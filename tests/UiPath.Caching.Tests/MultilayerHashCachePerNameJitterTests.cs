@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using UiPath.Caching.Locking;
 using UiPath.Caching.Tests.Fakes;
 
@@ -18,9 +19,9 @@ public class MultilayerHashCachePerNameJitterTests(ITestContextAccessor testCont
     private InMemoryRedisCacheOptions _options = default!;
     private CacheKey _cacheKey = default!;
     private TopicKey _topicKey = default!;
-    private MultilayerHashCache? _sut;
 
-    private MultilayerHashCache Sut => _sut ??= RunTables.Track(_fixture.Create<MultilayerHashCache>());
+    [AllowNull]
+    private MultilayerHashCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerHashCache>()); set; }
 
     [Fact]
     public async Task SetAsync_jitters_policy_derived_expiration_within_max()
@@ -31,7 +32,7 @@ public class MultilayerHashCachePerNameJitterTests(ITestContextAccessor testCont
         var defaultPolicy = new CachePolicy { DistributedExpiration = baseTtl, JitterMaxDuration = maxJitter };
         _options.DefaultExpiration = null;
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         _innerCache.SetAsync<string?>(_cacheKey, Arg.Any<IDictionary<string, string?>>(), Arg.Any<HashCacheEntryOptions>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
@@ -58,7 +59,7 @@ public class MultilayerHashCachePerNameJitterTests(ITestContextAccessor testCont
         var maxJitter = TimeSpan.FromMinutes(1);
         var defaultPolicy = new CachePolicy { JitterMaxDuration = maxJitter };
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         var callerTtl = TimeSpan.FromMinutes(2);
 
@@ -88,7 +89,7 @@ public class MultilayerHashCachePerNameJitterTests(ITestContextAccessor testCont
         var maxJitter = TimeSpan.FromSeconds(30);
         var defaultPolicy = new CachePolicy { JitterMaxDuration = maxJitter }; // no DistributedExpiration
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         _innerCache.SetAsync<string?>(_cacheKey, Arg.Any<IDictionary<string, string?>>(), Arg.Any<HashCacheEntryOptions>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
@@ -117,7 +118,7 @@ public class MultilayerHashCachePerNameJitterTests(ITestContextAccessor testCont
         var defaultPolicy = new CachePolicy { DistributedExpiration = baseTtl, JitterMaxDuration = maxJitter };
         _options.DefaultExpiration = null;
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         _innerCache.RefreshAsync<string>(_cacheKey, Arg.Any<HashCacheEntryOptions>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
@@ -142,7 +143,7 @@ public class MultilayerHashCachePerNameJitterTests(ITestContextAccessor testCont
         var maxJitter = TimeSpan.FromMinutes(1);
         var defaultPolicy = new CachePolicy { JitterMaxDuration = maxJitter };
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         var callerInstant = _fixture.Create<TimeProvider>().GetUtcNow().AddMinutes(2);
         var options = new HashCacheEntryOptions(ExpireTime: callerInstant);
@@ -175,7 +176,7 @@ public class MultilayerHashCachePerNameJitterTests(ITestContextAccessor testCont
             JitterMaxDuration = TimeSpan.FromDays(30),
         };
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         var options = new HashCacheEntryOptions(
             TimeToLive: callerTtl,
@@ -210,7 +211,7 @@ public class MultilayerHashCachePerNameJitterTests(ITestContextAccessor testCont
         var defaultPolicy = new CachePolicy { DistributedExpiration = baseTtl, JitterMaxDuration = maxJitter };
         _options.DefaultExpiration = null;
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         var metadata = new Dictionary<string, string?> { ["m"] = "1" };
         var options = new HashCacheEntryOptions(Metadata: metadata, SetOption: HashCacheSetOption.HashReplace);

@@ -215,6 +215,6 @@ internal sealed partial class RedisHashCache
             return (new Dictionary<string, T?>(), false, false);
         }
 
-        return (values, anyValue || (hasEmptyMarker && _cacheNullValues), false);
+        return (values, anyValue || (hasEmptyMarker && CachesNulls), false);
     }
 }

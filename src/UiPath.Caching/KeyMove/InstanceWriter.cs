@@ -20,7 +20,6 @@ internal sealed class InstanceWriter
     private readonly InstanceWitness _witness;
     private readonly InstanceSourceBreaker _breaker;
     private readonly long _fenceLife;
-    private readonly IReplicaWait? _replicaWait;
     private volatile bool _anyBroken;
 
     internal InstanceWriter(InstanceWitness witness, InstanceSourceBreaker breaker, TimeSpan fenceLife, IReplicaWait? replicaWait = null)
@@ -31,7 +30,7 @@ internal sealed class InstanceWriter
         _witness = witness;
         _breaker = breaker;
         _fenceLife = (long)fenceLife.TotalMilliseconds;
-        _replicaWait = replicaWait;
+        ReplicaWait = replicaWait;
     }
 
     // What a discarded source transaction is probed with: nothing when the step probed already, a write that a full memory does not refuse (from Redis 7.4) after deletes alone, one that it does after any store.
@@ -46,7 +45,7 @@ internal sealed class InstanceWriter
     internal static TimeSpan FenceLife { get; } = TimeSpan.FromHours(1);
 
     /// <summary>The replica wait after each effect of a durable cache; null when none is wired.</summary>
-    internal IReplicaWait? ReplicaWait => _replicaWait;
+    internal IReplicaWait? ReplicaWait { get; }
 
     /// <summary>The scripts of a side, on the connection the effects and their replica wait use.</summary>
     internal MoveScripts ScriptsOf(RecordSide side) => _witness.ScriptsOf(side);
@@ -177,7 +176,7 @@ internal sealed class InstanceWriter
             return new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.ReplicaUnavailable);
         }
 
-        var call = new WriteCall(group, logical, adopted.Id, value, lifetime, MoveScripts.NewNonce(), cache.Durable ? _replicaWait : null, onlyIfAbsent, hash);
+        var call = new WriteCall(group, logical, adopted.Id, value, lifetime, MoveScripts.NewNonce(), cache.Durable ? ReplicaWait : null, onlyIfAbsent, hash);
         return await RunAsync(program, call, cancellationToken).ConfigureAwait(false);
     }
 
@@ -185,7 +184,7 @@ internal sealed class InstanceWriter
     private bool WaitKnownToFail(InstanceWriteProgram program)
     {
         var (src, dst) = InstanceWritePrograms.WaitSides(program);
-        return _replicaWait is { } wait && ((src && wait.KnownFailing(RecordSide.Src)) || (dst && wait.KnownFailing(RecordSide.Dst)));
+        return ReplicaWait is { } wait && ((src && wait.KnownFailing(RecordSide.Src)) || (dst && wait.KnownFailing(RecordSide.Dst)));
     }
 
     // The move's cache rules and the source breaker, before any command: a closed state, a pending state, a cache the move refuses, a no-origin cache on hold, an unhealthy source.
@@ -218,7 +217,7 @@ internal sealed class InstanceWriter
         }
 
         // A cache that cannot take a miss needs the replica wait after each effect, or a failover loses its only copy.
-        if (moving && (cache.NoOrigin || cache.AtMostOnce) && _replicaWait is null)
+        if (moving && (cache.NoOrigin || cache.AtMostOnce) && ReplicaWait is null)
         {
             return new InstanceWriteResult(InstanceWriteOutcome.Closed, InstanceWriteResult.ReplicaWaitRequired);
         }

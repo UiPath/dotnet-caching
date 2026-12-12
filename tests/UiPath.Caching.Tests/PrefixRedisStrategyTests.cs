@@ -7,9 +7,7 @@ public class PrefixStrategyTests
     public string _prefix = default!;
     public CacheOptions _cacheOptions = default!;
 
-    private PrefixStrategy? _sut = null;
-
-    private PrefixStrategy Sut => _sut ??= new PrefixStrategy(_prefix, _cacheOptions);
+    private PrefixStrategy Sut { get => field ??= new PrefixStrategy(_prefix, _cacheOptions); set; } = null;
 
     [Theory]
     [InlineData("app", "abc", ' ')]

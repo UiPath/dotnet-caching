@@ -15,7 +15,6 @@ internal sealed class MessagePackValueSerializer : ICacheValueSerializer
     private static readonly MessagePackSerializerOptions Default =
         ContractlessStandardResolver.Options.WithSecurity(ResilientMessagePackSecurity.Instance);
 
-    private readonly MessagePackSerializerOptions _plain;
     private readonly MessagePackSerializerOptions _compressing;
     private readonly MessagePackSerializerOptions _compressRaw;
     private readonly int _threshold;
@@ -33,19 +32,19 @@ internal sealed class MessagePackValueSerializer : ICacheValueSerializer
             user = user.WithSecurity(ResilientMessagePackSecurity.Instance);
         }
 
-        _plain = user.WithCompression(MessagePackCompression.None);
+        Options = user.WithCompression(MessagePackCompression.None);
         _threshold = Math.Max(options.CompressionThresholdBytes, 1);
         _maxDecompressedBytes = options.MaxDecompressedBytes;
-        _compressing = _plain
+        _compressing = Options
             .WithCompression(MessagePackCompression.Lz4BlockArray)
             .WithCompressionMinLength(1)
-            .WithSecurity(_plain.Security.WithMaximumDecompressedSize(options.MaxDecompressedBytes));
+            .WithSecurity(Options.Security.WithMaximumDecompressedSize(options.MaxDecompressedBytes));
         _compressRaw = _compressing.WithResolver(RawMessagePackResolver.Instance);
     }
 
     public IReadOnlyList<int> FormatIds { get; } = MessagePackFormats.ValueIds;
 
-    internal MessagePackSerializerOptions Options => _plain;
+    internal MessagePackSerializerOptions Options { get; }
 
     public int Serialize<T>(T value, IBufferWriter<byte> target)
     {
@@ -53,7 +52,7 @@ internal sealed class MessagePackValueSerializer : ICacheValueSerializer
         {
             try
             {
-                MessagePackSerializer.Serialize(target, value, _plain);
+                MessagePackSerializer.Serialize(target, value, Options);
             }
             catch (MessagePackSerializationException e)
             {
@@ -67,7 +66,7 @@ internal sealed class MessagePackValueSerializer : ICacheValueSerializer
         using var plain = new PooledBufferWriter();
         try
         {
-            MessagePackSerializer.Serialize(plain, value, _plain);
+            MessagePackSerializer.Serialize(plain, value, Options);
         }
         catch (MessagePackSerializationException e)
         {
@@ -175,7 +174,7 @@ internal sealed class MessagePackValueSerializer : ICacheValueSerializer
         switch (formatId)
         {
             case MessagePackFormats.Value:
-                return MessagePackSerializer.Deserialize<T>(source, _plain);
+                return MessagePackSerializer.Deserialize<T>(source, Options);
             case MessagePackFormats.ValueLz4:
                 if (!TryReadCompressedHeader(source, out var plainLength))
                 {

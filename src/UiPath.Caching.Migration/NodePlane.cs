@@ -10,7 +10,6 @@ internal sealed class NodePlane(KeyMoveNode node, TimeProvider clock, Action<Key
     private readonly RulesMemo _memo = Watched(node.Monitor, new RulesMemo(clock, MemoLife));
     private readonly ConnectionEvents _events = new();
     private readonly Func<string, GroupRules> _read = node.Monitor.RulesFor;
-    private KeyMoveData? _data;
     private KeyMoveDataAccess? _access;
 
     public KeyMoveData? Data
@@ -22,7 +21,7 @@ internal sealed class NodePlane(KeyMoveNode node, TimeProvider clock, Action<Key
                 return null;
             }
 
-            var held = _data;
+            var held = field;
             if (held is not null && ReferenceEquals(_access, access))
             {
                 return held;
@@ -31,9 +30,11 @@ internal sealed class NodePlane(KeyMoveNode node, TimeProvider clock, Action<Key
             _events.Attach(access.Mux);
             var made = new KeyMoveData(access.Db, access.Scripts, access.Names, _events.Count, () => access.Mux.IsConnected);
             _access = access;
-            _data = made;
+            field = made;
             return made;
         }
+
+        private set;
     }
 
     public GroupRules RulesFor(string group) => _memo.Get(group, _read);

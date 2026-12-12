@@ -9,14 +9,13 @@ internal sealed class ValueReader(ISerializerProxy<byte[]> json, ValueSerializer
     public const string UnreadableMetric = "uipath.caching.serializer.unreadable";
 
     // The default proxy writes JSON, and a marked proxy promises the same first bytes; a subclass or another proxy may store bytes that start with a header byte.
-    private readonly bool _proxyIsHeaderFree = IsHeaderFree(json);
 
     // Only the exact default proxy reads a span: a subclass may override Deserialize.
     private readonly SystemJsonByteSerializerProxy? _defaultProxy = SystemJsonByteSerializerProxy.ExactOrNull(json);
 
     // Only a policy that writes a non-JSON format puts headers where a custom proxy could not tell them from its own bytes; Read lists never open the gate.
     /// <summary>False for an unmarked custom proxy or a subclass: its bytes may start with a header byte, so a write it makes cannot stand in for one with a header.</summary>
-    public bool ProxyIsHeaderFree => _proxyIsHeaderFree;
+    public bool ProxyIsHeaderFree { get; } = IsHeaderFree(json);
 
     /// <summary>The default JSON proxy, or one marked <see cref="IHeaderFreeSerializerProxy"/>; a subclass of the default is not, unless marked.</summary>
     public static bool IsHeaderFree(ISerializerProxy<byte[]> proxy) =>
@@ -26,7 +25,7 @@ internal sealed class ValueReader(ISerializerProxy<byte[]> json, ValueSerializer
     public string NameOf(int formatId) => registry.NameOf(formatId);
 
     public bool SniffsFor(CachePolicy? policy) =>
-        !registry.IsEmpty && (_proxyIsHeaderFree || WritesHeaders(policy));
+        !registry.IsEmpty && (ProxyIsHeaderFree || WritesHeaders(policy));
 
     public ReadOutcome<T> Read<T>(byte[] value, ReadableFormats? readable = null) => Read<T>(value.AsMemory(), readable);
 

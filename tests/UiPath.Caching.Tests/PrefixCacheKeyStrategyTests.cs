@@ -6,9 +6,7 @@ public class PrefixCacheKeyStrategyTests
     public string _prefix = default!;
     public char? _separator = default!;
 
-    private PrefixCacheKeyStrategy? _sut = null;
-
-    private PrefixCacheKeyStrategy Sut => _sut ??= new PrefixCacheKeyStrategy(_prefix, _separator);
+    private PrefixCacheKeyStrategy Sut { get => field ??= new PrefixCacheKeyStrategy(_prefix, _separator); set; } = null;
 
     [Theory]
     [InlineData("app", ' ')]

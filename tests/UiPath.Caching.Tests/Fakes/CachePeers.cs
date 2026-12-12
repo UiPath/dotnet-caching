@@ -433,7 +433,6 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         private volatile bool _connected = true;
         private int _connectedReads;
         private int _viewReads;
-        private TimeSpan _horizon = TimeSpan.FromSeconds(50);
         private Action? _viewed;
         private int _openScopes;
         private Task? _afterNextRead;
@@ -465,9 +464,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         /// <summary>The longest a note may wait; reading it throws while <see cref="HorizonThrows"/> is set, as it does for a tier that must connect to say.</summary>
         public TimeSpan Horizon
         {
-            get => HorizonThrows ? throw new InvalidOperationException("The horizon needs the connection.") : _horizon;
-            set => _horizon = value;
-        }
+            get => HorizonThrows ? throw new InvalidOperationException("The horizon needs the connection.") : field;
+            set;
+        } = TimeSpan.FromSeconds(50);
 
         public bool HorizonThrows { get; set; }
 

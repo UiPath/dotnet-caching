@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging;
@@ -31,12 +32,12 @@ public class MultilayerHashCacheTests(ITestContextAccessor testContextAccessor) 
     private CacheKey _cacheKey = default!;
     private CacheKey _innerCacheKey = default!;
 
-    private MultilayerHashCache? _sut = null;
-
     public interface ITopicProviderWithConnectionState : ITopicProvider, IConnectionState
     {
     }
-    private MultilayerHashCache Sut => _sut ??= RunTables.Track(_fixture.Create<MultilayerHashCache>());
+
+    [AllowNull]
+    private MultilayerHashCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerHashCache>()); set; } = null;
 
 
     [Fact]
@@ -378,7 +379,7 @@ public class MultilayerHashCacheTests(ITestContextAccessor testContextAccessor) 
     public async Task GetOrAdd_stores_empty_generator_result_when_CacheNullValues_true()
     {
         _options.CacheNullValues = true;
-        _sut = null; // rebuild SUT to pick up updated options
+        Sut = null; // rebuild SUT to pick up updated options
         var generatorWasCalled = false;
         Task<IDictionary<string, string?>> Generator(CancellationToken _)
         {
@@ -432,7 +433,7 @@ public class MultilayerHashCacheTests(ITestContextAccessor testContextAccessor) 
     public async Task Set_empty_with_CacheNullValues_persists_through_inner_cache()
     {
         _options.CacheNullValues = true;
-        _sut = null;
+        Sut = null;
         _innerCache.SetAsync(_innerCacheKey, Arg.Any<IDictionary<string, string?>>(), Arg.Any<HashCacheEntryOptions>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
         _topic.PublishAsync(Arg.Any<ICacheEvent>(), Arg.Any<CancellationToken>())
@@ -448,7 +449,7 @@ public class MultilayerHashCacheTests(ITestContextAccessor testContextAccessor) 
     public async Task Set_empty_with_options_and_CacheNullValues_persists_with_metadata()
     {
         _options.CacheNullValues = true;
-        _sut = null;
+        Sut = null;
         var metadata = new Dictionary<string, string?> { ["k"] = "v" };
         _innerCache.SetAsync(_innerCacheKey, Arg.Any<IDictionary<string, string?>>(), Arg.Any<HashCacheEntryOptions>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);

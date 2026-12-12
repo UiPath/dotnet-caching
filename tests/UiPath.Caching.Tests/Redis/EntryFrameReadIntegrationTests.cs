@@ -324,8 +324,6 @@ public sealed partial class EntryFrameReadIntegrationTests(RedisContainerFixture
     /// <summary>A connector over the test's own connection, so its commands can be profiled.</summary>
     internal sealed class TestConnector(IConnectionMultiplexer mux, CommandLog log) : IRedisConnector
     {
-        private readonly IDatabase _database = Recorder.Wrap<IDatabase>(mux.GetDatabase(), log);
-
         public event EventHandler? OnConnectionFailed
         {
             add { /* Expected: this connector never raises the event. */ }
@@ -348,7 +346,7 @@ public sealed partial class EntryFrameReadIntegrationTests(RedisContainerFixture
 
         public Version Version => mux.GetServer(mux.GetEndPoints()[0]).Version;
 
-        public IDatabase Database => _database;
+        public IDatabase Database { get; } = Recorder.Wrap<IDatabase>(mux.GetDatabase(), log);
 
         public ISubscriber Subscriber => mux.GetSubscriber();
 

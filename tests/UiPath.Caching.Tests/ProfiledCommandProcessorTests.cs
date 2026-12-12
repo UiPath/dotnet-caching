@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using StackExchange.Redis.Profiling;
 using UiPath.Caching.Telemetry;
@@ -8,13 +9,12 @@ namespace UiPath.Caching.Tests;
 public class ProfiledCommandProcessorTest : IAsyncLifetime
 {
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
-
-    private ProfiledCommandProcessor? _sut = null;
     private RecordingTelemetryProvider _telemetryProvider = default!;
     private IProfiledCommand _profiledCommand = default!;
     private Lazy<RedisProfileFetcher> _oldFetcherLazy = default!;
 
-    private ProfiledCommandProcessor Sut => _sut ??= _fixture.Create<ProfiledCommandProcessor>();
+    [AllowNull]
+    private ProfiledCommandProcessor Sut { get => field ??= _fixture.Create<ProfiledCommandProcessor>(); set; } = null;
 
     [Theory]
     [InlineData("PING", "PING")]
@@ -24,7 +24,7 @@ public class ProfiledCommandProcessorTest : IAsyncLifetime
         _profiledCommand.Command.Returns(commandName);
         _fixture.Inject<IOptions<RedisConnectionOptions>>(
             Options.Create(new RedisConnectionOptions { ProfilerCommandDenyList = [denyListEntry] }));
-        _sut = null;
+        Sut = null;
 
         Sut.Process(_profiledCommand, _fixture.Create<string>());
 
@@ -37,7 +37,7 @@ public class ProfiledCommandProcessorTest : IAsyncLifetime
         _profiledCommand.Command.Returns("GET");
         _fixture.Inject<IOptions<RedisConnectionOptions>>(
             Options.Create(new RedisConnectionOptions { ProfilerCommandDenyList = ["PING"] }));
-        _sut = null;
+        Sut = null;
 
         Sut.Process(_profiledCommand, _fixture.Create<string>());
 

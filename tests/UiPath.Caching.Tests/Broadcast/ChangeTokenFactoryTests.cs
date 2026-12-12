@@ -13,8 +13,7 @@ public class ChangeTokenFactoryTests
 
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
 
-    private ChangeTokenFactory<RedisValue>? _sut = null;
-    private ChangeTokenFactory<RedisValue> Sut => _sut ??= _fixture.Create<ChangeTokenFactory<RedisValue>>();
+    private ChangeTokenFactory<RedisValue> Sut { get => field ??= _fixture.Create<ChangeTokenFactory<RedisValue>>(); set; } = null;
 
     [Fact]
     public void NotNullable_change_token()
