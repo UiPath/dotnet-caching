@@ -34,8 +34,6 @@ internal sealed class LastGoodOptions : IOptionsMonitor<KeyMoveMoverOptions>
                 _gate.Exit();
             }
         }
-
-        private set;
     }
 
     /// <summary>Test seam: signals when a reader has to wait for the current read to finish.</summary>

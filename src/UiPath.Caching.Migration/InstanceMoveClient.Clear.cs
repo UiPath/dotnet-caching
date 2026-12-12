@@ -5,6 +5,12 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
+// Not in the generic type: each constructed type would parse its own copy (S2743).
+file static class ClearFormats
+{
+    internal static readonly CompositeFormat ScanFailed = CompositeFormat.Parse("The Clear of cache '{0}' is unavailable: a key scan or delete failed on an instance.");
+}
+
 internal sealed partial class InstanceMoveClient<T>
 {
     private const string NoKeyScan = "The Clear of cache '{0}' needs the key scan of its instance move, which the runtime does not offer.";
@@ -15,8 +21,6 @@ internal sealed partial class InstanceMoveClient<T>
     private const string NotProven = "not proven";
     private const int ClearBatch = 64;
     private const string MoveChanged = "The Clear of cache '{0}' is unavailable: its group's move changed during the Clear.";
-    private static readonly CompositeFormat ScanFailed = CompositeFormat.Parse("The Clear of cache '{0}' is unavailable: a key scan or delete failed on an instance.");
-
     /// <summary>A unit of the epoch gate the caller holds for the whole Clear, so this node acknowledges no newer state and a move step that needs it waits; null when no state is known.</summary>
     internal InstanceAdmission? AdmitClear() => _runtime.Admit(_group);
 
@@ -52,7 +56,7 @@ internal sealed partial class InstanceMoveClient<T>
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
-            throw new CacheUnavailableException(string.Format(CultureInfo.InvariantCulture, ScanFailed, _cache.Cache), ex);
+            throw new CacheUnavailableException(string.Format(CultureInfo.InvariantCulture, ClearFormats.ScanFailed, _cache.Cache), ex);
         }
 
         RequireSameMove(started);
