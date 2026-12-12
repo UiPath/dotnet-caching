@@ -5,7 +5,7 @@ namespace UiPath.Caching.Redis;
 internal sealed partial class RedisHashCache
 {
     [SuppressMessage("SonarLint.Rule", "S3776")]
-    private ICacheEntry<IDictionary<string, T?>> ParseCacheEntry<T>(CacheKey cacheKey, RedisKey redisKey, HashEntry[] hashEntries, DateTimeOffset? expireTime, ReadableFormats? readable, ref int unreadable, out bool tagged)
+    private ICacheEntry<IDictionary<string, T?>> ParseCacheEntry<T>(RedisKey redisKey, HashEntry[] hashEntries, DateTimeOffset? expireTime, ReadableFormats? readable, ref int unreadable, out bool tagged)
     {
         tagged = false;
         if (hashEntries.Length == 0)

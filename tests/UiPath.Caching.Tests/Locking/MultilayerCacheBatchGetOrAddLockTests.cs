@@ -186,7 +186,7 @@ public class MultilayerCacheBatchGetOrAddLockTests(ITestContextAccessor testCont
                         k,
                         round >= 2 && k == (CacheKey)"a"
                             ? new TestCacheEntry<string?> { Value = "refilled:a", Expiration = _clock.GetUtcNow().AddMinutes(10), Found = true }
-                            : new TestCacheEntry<string?> { Value = null, Expiration = DateTimeOffset.MinValue }))];
+                            : new TestCacheEntry<string?> { Value = null, Expiration = DateTimeOffset.MinValue })),];
             });
 
         var observed = new List<long[]>();

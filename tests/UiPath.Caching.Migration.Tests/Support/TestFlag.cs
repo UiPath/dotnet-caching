@@ -21,11 +21,11 @@ internal sealed class TestFlag(bool initial = false)
 
     public int Reads => Volatile.Read(ref _reads);
 
-    public static ValueTask<bool> On(CancellationToken cancellationToken) => ValueTask.FromResult(true);
+    public static ValueTask<bool> On(CancellationToken _) => ValueTask.FromResult(true);
 
-    public static ValueTask<bool> Off(CancellationToken cancellationToken) => ValueTask.FromResult(false);
+    public static ValueTask<bool> Off(CancellationToken _) => ValueTask.FromResult(false);
 
-    public ValueTask<bool> ReadAsync(CancellationToken cancellationToken)
+    public ValueTask<bool> ReadAsync(CancellationToken _)
     {
         Interlocked.Increment(ref _reads);
         return _fails ? throw new InvalidOperationException("setting down") : ValueTask.FromResult(_value);

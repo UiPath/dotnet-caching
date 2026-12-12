@@ -142,7 +142,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
             return [];
         }
 
-        IReadOnlyCollection<T?> ret = [];
+        List<T?> ret = [];
         var operation = StartOperation<T>();
         try
         {
@@ -180,7 +180,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
             return [];
         }
 
-        IReadOnlyCollection<T?> ret = [];
+        List<T?> ret = [];
         var operation = StartOperation<T>();
         try
         {

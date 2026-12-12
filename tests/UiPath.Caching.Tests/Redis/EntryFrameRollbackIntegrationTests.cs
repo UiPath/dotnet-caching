@@ -67,7 +67,7 @@ public sealed class EntryFrameRollbackIntegrationTests(RedisContainerFixture fix
 
         for (var minutes = 2; minutes <= 20; minutes += 2)
         {
-            life = await PassAsync(id, life, Step);
+            _ = await PassAsync(id, life, Step);
             life = await WriteAsync(b, key, WithOption);
             (await b.Cache.RefreshAsync<string>(key, _rig.Manual.GetUtcNow() + TimeSpan.FromHours(1), WithOption, Ct)).Should().BeFalse();
             if (minutes is 6 or 20)

@@ -6,10 +6,10 @@ internal readonly record struct InFlightKey
     // The ticks of a lifetime that is not set. The lowest lifetime there is has the same ticks, so it is held as one tick more and never reads as not set.
     private const long NotSet = long.MinValue;
 
-#pragma warning disable S4487 // Both fields are read by the equality the record generates, which is what tells two keys apart.
+#pragma warning disable S4487, IDE0052 // Both fields are read by the equality the record generates, which is what tells two keys apart.
     private readonly long _localExpiration;
     private readonly long _localExpirationDisconnected;
-#pragma warning restore S4487
+#pragma warning restore S4487, IDE0052
 
     public InFlightKey(string name, Type type, TimeSpan? localExpiration, TimeSpan? localExpirationDisconnected)
     {

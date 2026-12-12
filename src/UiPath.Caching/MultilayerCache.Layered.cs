@@ -162,10 +162,10 @@ internal sealed partial class MultilayerCache
 
         public long Version(bool write) => 0;
 
-        public ValueTask<bool> WriteInnerAsync(CacheEntryOptions options, T? value, CachePolicy policy, bool keepRefused, BackgroundWrites.Keeper keeper) => WriteInnerAsync<CacheEntryOptions>(options, value, policy, keepRefused, keeper);
+        public ValueTask<bool> WriteInnerAsync(CacheEntryOptions options, T? value, CachePolicy policy, bool keepRefused, BackgroundWrites.Keeper keeper) => WriteInnerAsync<CacheEntryOptions>(options, value, policy, keepRefused);
 
         [AsyncMethodBuilder(typeof(Pooled<>))]
-        public async ValueTask<bool> WriteInnerAsync<TOptions>(TOptions options, T? value, CachePolicy policy, bool keepRefused, BackgroundWrites.Keeper keeper)
+        public async ValueTask<bool> WriteInnerAsync<TOptions>(TOptions options, T? value, CachePolicy policy, bool keepRefused)
             where TOptions : struct, ILayeredEntryOptions<TOptions>
         {
             try
