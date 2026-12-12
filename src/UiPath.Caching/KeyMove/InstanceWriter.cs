@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Text;
 
 namespace UiPath.Caching.KeyMove;
 
@@ -9,7 +10,7 @@ internal sealed class InstanceWriter
     // The steps of one write, which name its tokens. Each call has a fresh nonce, so a retried call adds new tokens; their growth is bounded by compaction.
     private const string FirstStep = ":1";
     private const string SecondStep = ":2";
-    private const string UnknownProgram = "The write program {0} has no steps.";
+    private static readonly CompositeFormat UnknownProgram = CompositeFormat.Parse("The write program {0} has no steps.");
 
     // The value of a write whose effect is a hash: it only tells the write from a delete.
     private static readonly RedisValue HashWritten = "h";

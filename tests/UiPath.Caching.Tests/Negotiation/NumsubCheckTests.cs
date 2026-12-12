@@ -21,6 +21,7 @@ public class NumsubCheckTests
         _nodeList.Database.Multiplexer.Returns(_multiplexer);
         _connector.Database.Returns(_nodeList.Database);
         _multiplexer.GetSubscriber(Arg.Any<object>()).Returns(_subscriber);
+        _logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
     }
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;

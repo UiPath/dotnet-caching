@@ -1,11 +1,12 @@
 using System.Globalization;
+using System.Text;
 
 namespace UiPath.Caching.Migration;
 
 // The get-or-add forms of the routed hash cache: each fills the whole hash, never a field.
 internal sealed partial class RoutedHashCache<T>
 {
-    private const string TooManyOriginLoads = "Too many origin loads are running for cache '{0}'.";
+    private static readonly CompositeFormat TooManyOriginLoads = CompositeFormat.Parse("Too many origin loads are running for cache '{0}'.");
 
     private static readonly Func<Func<CancellationToken, Task<IDictionary<string, T?>>>, CancellationToken, Task<IDictionary<string, T?>>> Plain = static (generator, token) => generator(token);
 

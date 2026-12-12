@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 
@@ -8,7 +9,7 @@ namespace UiPath.Caching.Migration;
 internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
     where T : class
 {
-    private const string SharedConnection = "The instance move runtime sends the reads and the effects of the {0} instance on one connection, so a read would queue behind the replica wait of an effect: give each its own multiplexer.";
+    private static readonly CompositeFormat SharedConnection = CompositeFormat.Parse("The instance move runtime sends the reads and the effects of the {0} instance on one connection, so a read would queue behind the replica wait of an effect: give each its own multiplexer.");
 
     private static readonly RecordSide[] Sides = [RecordSide.Src, RecordSide.Dst];
 

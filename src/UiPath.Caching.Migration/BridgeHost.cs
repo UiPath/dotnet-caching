@@ -3,7 +3,7 @@ using Microsoft.Extensions.Logging;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The router's side of the bridge: no adapter failure reaches a caller or the host, at most <see cref="MaxPending"/> publishes are in flight, and a received message only evicts.</summary>
-internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCore core, ILogger logger)
+internal sealed partial class BridgeHost(IChannelBridge bridge, string origin, RouterCore core, ILogger logger)
 {
     public const int DefaultMaxPending = 16;
 
@@ -40,7 +40,7 @@ internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCor
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             RouterTelemetry.CountBridge("detach_failed", BridgeMessageKind.Clear);
-            logger.LogWarning(ex, "The bridge subscription could not be disposed.");
+            LogSubscriptionDisposeFailed(ex);
         }
     }
 
@@ -57,7 +57,11 @@ internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCor
     private ValueTask DropPublish(BridgeMessageKind kind)
     {
         RouterTelemetry.CountBridge("publish_dropped", kind);
-        LogOnce(null, "A bridge publish was dropped: the adapter already has the most calls in flight. Later failures are counted only.");
+        if (FirstPublishFailure())
+        {
+            LogPublishDropped();
+        }
+
         return ValueTask.CompletedTask;
     }
 
@@ -186,7 +190,11 @@ internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCor
             deadline?.Dispose();
             ReleaseSlot();
             RouterTelemetry.CountBridge("publish_failed", kind);
-            LogOnce(ex, "A bridge publish could not start.");
+            if (FirstPublishFailure())
+            {
+                LogPublishNotStarted(ex);
+            }
+
             return;
         }
 
@@ -217,7 +225,10 @@ internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCor
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             RouterTelemetry.CountBridge("publish_failed", kind);
-            LogOnce(ex, "A bridge publish failed; peers on the older client may serve their copy up to the local cap. Later failures are counted only.");
+            if (FirstPublishFailure())
+            {
+                LogPublishFailed(ex);
+            }
         }
         finally
         {
@@ -229,15 +240,7 @@ internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCor
         }
     }
 
-    private void LogOnce(Exception? ex, string message)
-    {
-        if (Interlocked.Exchange(ref _publishFailureLogged, 1) == 0)
-        {
-#pragma warning disable CA2254 // One of two fixed texts.
-            logger.LogWarning(ex, message);
-#pragma warning restore CA2254
-        }
-    }
+    private bool FirstPublishFailure() => Interlocked.Exchange(ref _publishFailureLogged, 1) == 0;
 
     private bool TrySubscribe(Action<BridgeMessage> onMessage)
     {
@@ -256,7 +259,7 @@ internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCor
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             RouterTelemetry.CountBridge("subscribe_failed", BridgeMessageKind.Clear);
-            logger.LogWarning(ex, "The bridge could not subscribe; retrying in the background.");
+            LogSubscribeFailed(ex);
             return false;
         }
     }
@@ -325,7 +328,25 @@ internal sealed class BridgeHost(IChannelBridge bridge, string origin, RouterCor
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             RouterTelemetry.CountBridge("receive_failed", message.Kind);
-            logger.LogDebug(ex, "A bridge message could not be applied.");
+            LogMessageNotApplied(ex);
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The bridge subscription could not be disposed.")]
+    private partial void LogSubscriptionDisposeFailed(Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A bridge publish was dropped: the adapter already has the most calls in flight. Later failures are counted only.")]
+    private partial void LogPublishDropped();
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A bridge publish could not start.")]
+    private partial void LogPublishNotStarted(Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A bridge publish failed; peers on the older client may serve their copy up to the local cap. Later failures are counted only.")]
+    private partial void LogPublishFailed(Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The bridge could not subscribe; retrying in the background.")]
+    private partial void LogSubscribeFailed(Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "A bridge message could not be applied.")]
+    private partial void LogMessageNotApplied(Exception exception);
 }

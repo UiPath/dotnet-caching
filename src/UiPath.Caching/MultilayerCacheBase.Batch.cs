@@ -155,7 +155,7 @@ public abstract partial class MultilayerCacheBase
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "The topic-wide invalidation of {Cache} could not be published.", Name);
+            LogTopicInvalidationFailed(ex, Name);
         }
 
         Telemetry.TryTrackEvent(TopicInvalidationEvent, [new("cache.name", Name), new("announced", announced ? "true" : "false")]);
@@ -168,6 +168,9 @@ public abstract partial class MultilayerCacheBase
 
         return items is ComposedKeys<TItem> composed ? composed.Originals() : [.. items.Select(keyOf)];
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The topic-wide invalidation of {Cache} could not be published.")]
+    private partial void LogTopicInvalidationFailed(Exception exception, string cache);
 
     /// <summary>The first <see cref="Count"/> items were issued, the rest not.</summary>
     private protected readonly record struct Issued(bool[] Results, int Count, bool Cancelled);

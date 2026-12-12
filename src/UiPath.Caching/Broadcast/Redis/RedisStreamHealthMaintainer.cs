@@ -298,7 +298,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         var exists = await Database.KeyExistsAsync(context.StreamKey, CommandFlags.DemandMaster).ConfigureAwait(false);
         if (!exists)
         {
-            _logger.LogInformation("Stream {StreamKey} no longer exists. Skipping.", context.StreamKey);
+            LogStreamGone(context.StreamKey);
             return;
         }
 
@@ -417,19 +417,13 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             lastDeliveredOffset.HasValue &&
             lastDeliveredOffset.Value < minOffset)
         {
-            _logger.LogWarning(
-                "Consumer group {Group} from stream {Stream} has stale last-delivered-id. LastDeliveredId: {LastDeliveredId}, LastDeliveredDate: {LastDeliveredDate}, MinOffset: {MinOffset}",
-                groupInfo.Name,
-                context.StreamKey,
-                groupInfo.LastDeliveredId,
-                lastDeliveredOffset.Value.ToString("O"),
-                minOffset.ToString("O"));
+            LogStaleLastDelivered(groupInfo.Name, context.StreamKey, groupInfo.LastDeliveredId, lastDeliveredOffset.Value.ToString("O"), minOffset.ToString("O"));
 
             var quarantinedAt = await GetQuarantinedAtAsync(context, groupInfo).ConfigureAwait(false);
             if (quarantinedAt is null)
             {
                 await Database.HashSetAsync(context.QuarantineKey, groupInfo.Name, _clock.GetUtcNow().ToString("O"), When.Always, CommandFlags.DemandMaster).ConfigureAwait(false);
-                _logger.LogWarning("Consumer group {Group} from stream {Stream} added to quarantine due to stale last-delivered-id", groupInfo.Name, context.StreamKey);
+                LogGroupQuarantined(groupInfo.Name, context.StreamKey);
                 return;
             }
 
@@ -442,7 +436,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             if (deleted)
             {
                 await Database.HashDeleteAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
-                _logger.LogWarning("Consumer group {Group} from stream {Stream} deleted due to stale last-delivered-id (quarantined since {QuarantinedAt:O})", groupInfo.Name, context.StreamKey, quarantinedAt.Value);
+                LogGroupDeleted(groupInfo.Name, context.StreamKey, quarantinedAt.Value);
             }
 
             return;
@@ -789,6 +783,18 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "XTRIM MINID was refused on stream {StreamKey}; trimming by minimum id is off for this maintainer")]
     private partial void LogXtrimMinIdUnavailable(Exception ex, RedisKey streamKey);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Stream {StreamKey} no longer exists. Skipping.")]
+    private partial void LogStreamGone(RedisKey streamKey);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Consumer group {Group} from stream {Stream} has stale last-delivered-id. LastDeliveredId: {LastDeliveredId}, LastDeliveredDate: {LastDeliveredDate}, MinOffset: {MinOffset}")]
+    private partial void LogStaleLastDelivered(string group, RedisKey stream, string? lastDeliveredId, string lastDeliveredDate, string minOffset);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Consumer group {Group} from stream {Stream} added to quarantine due to stale last-delivered-id")]
+    private partial void LogGroupQuarantined(string group, RedisKey stream);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Consumer group {Group} from stream {Stream} deleted due to stale last-delivered-id (quarantined since {QuarantinedAt:O})")]
+    private partial void LogGroupDeleted(string group, RedisKey stream, DateTimeOffset quarantinedAt);
 
     private sealed record StreamContext(RedisKey StreamKey, RedisKey QuarantineKey);
 }

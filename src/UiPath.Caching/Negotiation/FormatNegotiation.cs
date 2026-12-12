@@ -6,7 +6,7 @@ using UiPath.Caching.Telemetry;
 namespace UiPath.Caching.Negotiation;
 
 /// <summary>Everything one stack needs to advertise what it reads and, in <see cref="FormatNegotiationMode.Auto"/>, to decide what it writes.</summary>
-internal sealed class FormatNegotiation
+internal sealed partial class FormatNegotiation
 {
     public static FormatNegotiation Inactive { get; } = new();
 
@@ -56,8 +56,7 @@ internal sealed class FormatNegotiation
         var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger<FormatNegotiationService>();
         if (redisOptions.FramesInUse && (options.Mode == FormatNegotiationMode.Force || options.AssumeAllNodesCanRead))
         {
-            logger.LogWarning(
-                "EntryMetadataEnabled with Force or AssumeAllNodesCanRead relies on every reader supporting entry frames. A 3.1.x reader on the same key space misses every frame with the default JSON proxy and can return the frame bytes as the value with RawByteSerializerProxy or a custom serializer.");
+            LogEntryFramesNeedReaders(logger);
         }
 
         if (services.GetService<IRedisConnector>() is not { } connector)
@@ -197,9 +196,7 @@ internal sealed class FormatNegotiation
     {
         if (options.Mode == FormatNegotiationMode.Force && NegotiationPlan.ReadingNoJson(policies) is { Count: > 0 } readingNoJson)
         {
-            logger.LogWarning(
-                "Serializer.Read of {Policies} leaves out json, and FormatNegotiation.Mode is Force. A node still in Auto writes JSON until every node reads its format, and this node reads those values as misses. Keep every node on the shared keys in Force, or add json to Read.",
-                string.Join(", ", readingNoJson.Select(name => $"'{name}'")));
+            LogForcedPoliciesWithoutJson(logger, string.Join(", ", readingNoJson.Select(name => $"'{name}'")));
         }
     }
 
@@ -225,4 +222,10 @@ internal sealed class FormatNegotiation
             WriteGate = writeGate,
         };
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "EntryMetadataEnabled with Force or AssumeAllNodesCanRead relies on every reader supporting entry frames. A 3.1.x reader on the same key space misses every frame with the default JSON proxy and can return the frame bytes as the value with RawByteSerializerProxy or a custom serializer.")]
+    private static partial void LogEntryFramesNeedReaders(ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Serializer.Read of {Policies} leaves out json, and FormatNegotiation.Mode is Force. A node still in Auto writes JSON until every node reads its format, and this node reads those values as misses. Keep every node on the shared keys in Force, or add json to Read.")]
+    private static partial void LogForcedPoliciesWithoutJson(ILogger logger, string policies);
 }
