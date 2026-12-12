@@ -51,7 +51,7 @@ dotnet_style_coalesce_expression = true:warning
 dotnet_style_prefer_is_null_check_over_reference_equality_method = true:silent
 dotnet_style_prefer_inferred_tuple_names = true:suggestion
 dotnet_style_prefer_inferred_anonymous_type_member_names = true:suggestion
-dotnet_style_prefer_auto_properties = true:silent
+dotnet_style_prefer_auto_properties = true:suggestion
 dotnet_style_prefer_conditional_expression_over_assignment = true:silent
 dotnet_style_prefer_conditional_expression_over_return = true:silent
 ###############################
@@ -245,7 +245,7 @@ dotnet_diagnostic.SX1309.severity = warning
 dotnet_diagnostic.CA1416.severity = none
 
 # SA1413: Use trailing comma in multi-line initializers
-dotnet_diagnostic.SA1413.severity = warning
+dotnet_diagnostic.SA1413.severity = none
 
 # SA1300: Element should begin with upper-case letter
 dotnet_diagnostic.SA1300.severity = warning

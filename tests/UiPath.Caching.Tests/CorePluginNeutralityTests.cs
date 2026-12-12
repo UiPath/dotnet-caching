@@ -79,7 +79,7 @@ public partial class CorePluginNeutralityTests
         return [.. text.Skip(start)
             .Select(l => Row().Match(l))
             .Where(m => m.Success)
-            .Select(m => (m.Groups["kind"].Value, m.Groups["owner"].Value, m.Groups["name"].Value, Convert.ToInt32(m.Groups["id"].Value, 16))),];
+            .Select(m => (m.Groups["kind"].Value, m.Groups["owner"].Value, m.Groups["name"].Value, Convert.ToInt32(m.Groups["id"].Value, 16)))];
     }
 
     private static string RepositoryRoot()

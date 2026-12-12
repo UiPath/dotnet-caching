@@ -101,7 +101,7 @@ public class InterpolatedKeyBindingTests
                 [CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(version))],
                 Verify.RuntimeReferences,
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable))
-            .GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error),];
+            .GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error)];
 
     private static (List<Diagnostic> Errors, Dictionary<string, IMethodSymbol?> Bindings) Bind(LanguageVersion version)
     {
