@@ -137,8 +137,10 @@ public sealed partial class EntryFrameReadIntegrationTests
 
         await StoreFrameAsync(node, raw, "A", TimeSpan.FromHours(1), keyTtl: Window + TimeSpan.FromSeconds(10));
         var sent = _time.GetUtcNow();
+        node.AnswerTtlWith(static () => Window + TimeSpan.FromSeconds(10));
         OnceAfterReply(node, () => _time.Advance(Hold));
         var unchanged = await node.Cache.SetIfChangedAsync(key, "A", StringComparer.Ordinal, Long, null, Ct);
+        node.AnswerTtlWith(null);
 
         await StoreFrameAsync(node, raw, "A", TimeSpan.FromHours(1), keyTtl: Window + TimeSpan.FromSeconds(1));
         OnceAfterReply(node, () => _time.Advance(Hold));

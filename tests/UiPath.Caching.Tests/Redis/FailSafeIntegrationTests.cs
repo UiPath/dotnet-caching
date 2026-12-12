@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Tests.Broadcast;
 
@@ -26,12 +27,11 @@ public sealed class FailSafeIntegrationTests(RedisContainerFixture fixture) : ID
         var node = Node("a");
         var reader = Node("b");
         var key = Unique();
-        var shortLived = CachePolicyMerger.Merge(new CachePolicy { DistributedExpiration = TimeSpan.FromMilliseconds(500) }, FailSafe);
-        (await node.GetOrAddAsync<string>(key, static _ => Task.FromResult<string?>("v1"), shortLived, Ct)).Should().Be("v1");
-        await Task.Delay(TimeSpan.FromMilliseconds(800), Ct);
+        (await node.GetOrAddAsync<string>(key, static _ => Task.FromResult<string?>("v1"), FailSafe, Ct)).Should().Be("v1");
+        await ExpireOnServerAsync(key);
         _time.Advance(TimeSpan.FromMilliseconds(800));
 
-        (await node.GetOrAddAsync<string>(key, Throwing, shortLived, Ct)).Should().Be("v1");
+        (await node.GetOrAddAsync<string>(key, Throwing, FailSafe, Ct)).Should().Be("v1");
 
         (await reader.GetAsync<string>(key, Ct)).Should().BeNull("a fallback is not written to Redis");
     }
@@ -69,13 +69,12 @@ public sealed class FailSafeIntegrationTests(RedisContainerFixture fixture) : ID
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         var node = Node("a", KnownCacheProviderNames.Redis);
         var key = Unique();
-        var shortLived = CachePolicyMerger.Merge(new CachePolicy { DistributedExpiration = TimeSpan.FromMilliseconds(500) }, FailSafe);
-        (await node.GetOrAddAsync<string>(key, static _ => Task.FromResult<string?>("v1"), shortLived, Ct)).Should().Be("v1");
-        (await node.GetOrAddAsync<string>(key, Throwing, shortLived, Ct)).Should().Be("v1", "a hit never runs the generator");
-        await Task.Delay(TimeSpan.FromMilliseconds(800), Ct);
+        (await node.GetOrAddAsync<string>(key, static _ => Task.FromResult<string?>("v1"), FailSafe, Ct)).Should().Be("v1");
+        (await node.GetOrAddAsync<string>(key, Throwing, FailSafe, Ct)).Should().Be("v1", "a hit never runs the generator");
+        await ExpireOnServerAsync(key);
         _time.Advance(TimeSpan.FromMilliseconds(800));
 
-        var act = async () => await node.GetOrAddAsync<string>(key, Throwing, shortLived, Ct);
+        var act = async () => await node.GetOrAddAsync<string>(key, Throwing, FailSafe, Ct);
         await act.Should().ThrowAsync<InvalidOperationException>("the Redis-only provider keeps no fail-safe value");
     }
 
@@ -92,6 +91,16 @@ public sealed class FailSafeIntegrationTests(RedisContainerFixture fixture) : ID
     private static Task<string?> Throwing(CancellationToken token) => Task.FromException<string?>(new InvalidOperationException("down"));
 
     private static string Unique() => $"it-{Guid.NewGuid():N}";
+
+    private async Task ExpireOnServerAsync(string key)
+    {
+        using var admin = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        var db = admin.GetDatabase();
+        foreach (var stored in RedisTestKeys.Keys(admin, $"*{key}*").ToArray())
+        {
+            await db.KeyDeleteAsync(stored);
+        }
+    }
 
     // The peer's subscription starts with its first read; a write before its consumer group exists is reported as a gap.
     private async Task WarmAsync(ICache writer, ICache peer)
