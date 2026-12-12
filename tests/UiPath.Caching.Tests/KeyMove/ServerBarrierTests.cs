@@ -236,7 +236,7 @@ public sealed class ServerBarrierTests
     [InlineData(true)]
     public async Task A_role_that_is_denied_leaves_the_replicas_unknown_and_wait_with_the_proof_decides(bool replicaFree)
     {
-        Task<Role> Denied(int _) => Task.FromException<Role>(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM User u has no permissions to run the 'role' command"));
+        static Task<Role> Denied(int _) => Task.FromException<Role>(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM User u has no permissions to run the 'role' command"));
 
         var confirming = new Fake { Role = Denied };
         var empty = new Fake { Role = Denied, Wait = _ => Task.FromResult(0L) };
@@ -501,7 +501,7 @@ public sealed class ServerBarrierTests
     [Fact]
     public async Task A_denied_role_with_a_master_in_the_info_confirms_and_one_that_says_replica_after_the_wait_does_not()
     {
-        Task<Role> Denied(int _) => Task.FromException<Role>(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM User u has no permissions to run the 'role' command"));
+        static Task<Role> Denied(int _) => Task.FromException<Role>(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM User u has no permissions to run the 'role' command"));
 
         var master = new Fake { Role = Denied };
         (await master.Barrier().WriteAndWaitAsync(Fake.Write, wayBack: false)).Should().Be(BarrierOutcome.Confirmed);

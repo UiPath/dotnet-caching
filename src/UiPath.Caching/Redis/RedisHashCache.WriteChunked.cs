@@ -94,11 +94,8 @@ internal sealed partial class RedisHashCache
             }
 
             await ObserveAllAsync(pending).ConfigureAwait(false);
-            if (report is not null)
-            {
-                // Apart from the chunks, which are not atomic as a whole; the write reads as unversioned if the key is already gone.
-                report.Version = await CountWriteAsync(target).ConfigureAwait(false);
-            }
+            // Apart from the chunks, which are not atomic as a whole; the write reads as unversioned if the key is already gone.
+            report?.Version = await CountWriteAsync(target).ConfigureAwait(false);
 
             if (setOption == HashCacheSetOption.KeyReplace)
             {

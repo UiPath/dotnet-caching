@@ -29,7 +29,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private readonly ConcurrentQueue<KeyMoveAlert> _alerts = new();
     private readonly Channel<Task> _versionPolls = Channel.CreateUnbounded<Task>();
     private readonly ConcurrentDictionary<string, DateTime> _expirations = new();
-    private readonly object _utcSync = new();
+    private readonly Lock _utcSync = new();
     private readonly InPlaceSource _in_place;
     private readonly KeyMoveValueClasses _values = new();
     private readonly RegisteredGroupFacts _facts;
@@ -800,7 +800,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     private KeyInventory Inventory(ManualTimeProvider retryClock, IStateTopology? topology = null)
     {
-        var scanner = new MasterScanner(() => _redis.GetServers().Where(server => !server.IsReplica).ToArray(), topology ?? Topology, Db.Database, string.Empty, retryClock, Poll);
+        var scanner = new MasterScanner(() => [.. _redis.GetServers().Where(server => !server.IsReplica)], topology ?? Topology, Db.Database, string.Empty, retryClock, Poll);
         return new KeyInventory(scanner, _space, Runtime.Store, Db, string.Empty, Clock, values: _values);
     }
 

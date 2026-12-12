@@ -1060,10 +1060,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
                 {
                     if (guard is { } expected && FillGuardChanged(state, expected))
                     {
-                        if (fill is not null)
-                        {
-                            fill.GuardRejected = true;
-                        }
+                        fill?.GuardRejected = true;
 
                         return WriteOutcome.NotSent;
                     }

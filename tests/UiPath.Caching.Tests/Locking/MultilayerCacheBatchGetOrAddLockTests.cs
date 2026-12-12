@@ -16,7 +16,7 @@ public class MultilayerCacheBatchGetOrAddLockTests(ITestContextAccessor testCont
     private readonly ManualTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
 
-    private readonly object _sutLock = new();
+    private readonly Lock _sutLock = new();
 
     private readonly ConcurrentDictionary<CacheKey, string?> _stored = new();
 

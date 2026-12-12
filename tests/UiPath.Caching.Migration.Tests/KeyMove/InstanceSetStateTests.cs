@@ -213,7 +213,7 @@ public sealed class InstanceSetStateTests(TwoServerFixture fixture)
     public async Task A_write_the_pipeline_abandons_on_the_source_counts_toward_the_breaker()
     {
         var breaker = new InstanceSourceBreaker(new InstanceSourceBreakerOptions { SrcDownBreaker = 1 }, new ManualTimeProvider(DateTimeOffset.UnixEpoch), _ => Task.CompletedTask);
-        IDatabase Wrap(RecordSide side, IDatabase db) => side != RecordSide.Src ? db : Support.InterceptingProxy.Wrap(db, (_, _) => throw new AbandonedException());
+        static IDatabase Wrap(RecordSide side, IDatabase db) => side != RecordSide.Src ? db : Support.InterceptingProxy.Wrap(db, (_, _) => throw new AbandonedException());
 
         await using var kit = await InstanceSetKit.OpenAsync(fixture, reverse: true, Wrap, breaker);
         await Task.WhenAny(kit.Client.AddAsync<string>(Key, "x", null, Ct).AsTask());
@@ -227,7 +227,7 @@ public sealed class InstanceSetStateTests(TwoServerFixture fixture)
     public async Task A_failed_batch_counts_one_failure_of_the_source_and_not_one_per_member(bool reverse)
     {
         var breaker = new InstanceSourceBreaker(new InstanceSourceBreakerOptions { SrcDownBreaker = 2 }, new ManualTimeProvider(DateTimeOffset.UnixEpoch), _ => Task.CompletedTask);
-        IDatabase Wrap(RecordSide side, IDatabase db) => side != RecordSide.Src ? db : Support.InterceptingProxy.Wrap(db, (_, _) => throw DatabaseHooks.Down());
+        static IDatabase Wrap(RecordSide side, IDatabase db) => side != RecordSide.Src ? db : Support.InterceptingProxy.Wrap(db, (_, _) => throw DatabaseHooks.Down());
         string[] members = ["a", "b", "c", "d", "e"];
 
         await using var kit = await InstanceSetKit.OpenAsync(fixture, reverse, Wrap, breaker);
@@ -276,7 +276,7 @@ public sealed class InstanceSetStateTests(TwoServerFixture fixture)
     public async Task A_source_that_fails_a_read_fails_the_call_and_counts_toward_the_breaker()
     {
         var breaker = new InstanceSourceBreaker(new InstanceSourceBreakerOptions { SrcDownBreaker = 1 }, new ManualTimeProvider(DateTimeOffset.UnixEpoch), _ => Task.CompletedTask);
-        IDatabase Wrap(RecordSide side, IDatabase db) => side != RecordSide.Src ? db : Support.InterceptingProxy.Wrap(db, (method, _) =>
+        static IDatabase Wrap(RecordSide side, IDatabase db) => side != RecordSide.Src ? db : Support.InterceptingProxy.Wrap(db, (method, _) =>
             method.Name == nameof(IDatabase.SetLengthAsync) ? throw DatabaseHooks.Down() : Support.InterceptingProxy.Proceed);
 
         await using var kit = await InstanceSetKit.OpenAsync(fixture, reverse: false, Wrap, breaker);

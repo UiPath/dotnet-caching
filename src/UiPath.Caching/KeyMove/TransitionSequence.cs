@@ -797,10 +797,7 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
             return (BarrierResult.Uncertain, false);
         }
 
-        if (proof is not null)
-        {
-            proof.Proof = barrier.LastProof;
-        }
+        proof?.Proof = barrier.LastProof;
 
         var issued = await bound.ResultAsync().ConfigureAwait(false);
         if (issued is IssueResult.Refused or IssueResult.Misrouted)

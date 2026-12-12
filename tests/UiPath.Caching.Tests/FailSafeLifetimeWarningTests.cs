@@ -121,7 +121,7 @@ public class FailSafeLifetimeWarningTests
     {
         var factory = Substitute.For<ICachePolicyFactory>();
         factory.Default.Returns(defaultPolicy);
-        factory.Keys.Returns(named.Select(p => p.Name).ToArray());
+        factory.Keys.Returns([.. named.Select(p => p.Name)]);
         foreach (var (name, policy) in named)
         {
             factory.Resolve(name).Returns(policy);
@@ -134,7 +134,7 @@ public class FailSafeLifetimeWarningTests
     {
         var factory = Substitute.For<ICachePolicyFactory>();
         factory.Default.Returns(defaultPolicy);
-        factory.Keys.Returns(named.Select(p => p.Name).ToArray());
+        factory.Keys.Returns([.. named.Select(p => p.Name)]);
         foreach (var (name, policy) in named)
         {
             factory.Resolve(name).Returns(policy);

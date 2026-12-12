@@ -795,7 +795,6 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
     {
         var drainCancelled = false;
         var ran = false;
-        IJob? unrun = null;
         try
         {
             if (previous is not null)
@@ -843,6 +842,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         {
             // Before the tail goes, so a fill sees either the write in flight or its end.
             Touch(key);
+            IJob? unrun;
             lock (_gate)
             {
                 mine.Taken = true;

@@ -3,7 +3,7 @@ namespace UiPath.Caching.Tests.Fakes;
 /// <summary>A pulse that wakes waiters; it allocates only while someone waits, so allocation tests do not count it.</summary>
 internal sealed class TestSignal
 {
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private TaskCompletionSource? _next;
 
     public void Pulse()

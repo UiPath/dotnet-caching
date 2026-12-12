@@ -442,7 +442,7 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         }
 
         var other = side == MoveSide.InPlace ? MoveSide.Standard : MoveSide.InPlace;
-        var owned = false;
+        bool owned;
         try
         {
             var destination = cache.Format(other, caller, version);

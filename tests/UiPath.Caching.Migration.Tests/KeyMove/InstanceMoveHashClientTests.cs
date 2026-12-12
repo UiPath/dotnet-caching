@@ -618,7 +618,7 @@ public sealed class InstanceMoveHashClientTests(TwoServerFixture fixture)
     }
 
     private static IDatabase Recording(IDatabase database, List<string> calls) =>
-        Support.InterceptingProxy.Wrap(database, (MethodInfo method, object?[] _) =>
+        Support.InterceptingProxy.Wrap(database, (method, _) =>
         {
             lock (calls)
             {

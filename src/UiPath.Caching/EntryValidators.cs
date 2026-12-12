@@ -42,7 +42,9 @@ internal class EntryValidators : IDictionary<string, string?>
         _ => NoKeys,
     };
 
+#pragma warning disable IDE0028 // The fix copies into a List; Values is a live view.
     public ICollection<string?> Values => new ValueView(this);
+#pragma warning restore IDE0028
 
     public string? this[string key]
     {

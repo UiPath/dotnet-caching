@@ -265,7 +265,7 @@ public class MessagePackCompressionTests
     [Fact]
     public void A_compressed_value_with_fewer_than_one_block_is_rejected()
     {
-        var bytes = Build((ref MessagePackWriter w) =>
+        var bytes = Build((ref w) =>
         {
             w.WriteArrayHeader(1);
             w.WriteExtensionFormatHeader(new ExtensionHeader(98, 0));
@@ -280,7 +280,7 @@ public class MessagePackCompressionTests
     [Fact]
     public void A_compressed_value_whose_first_element_is_not_an_extension_is_rejected()
     {
-        var bytes = Build((ref MessagePackWriter w) =>
+        var bytes = Build((ref w) =>
         {
             w.WriteArrayHeader(2);
             w.Write(5);
@@ -295,7 +295,7 @@ public class MessagePackCompressionTests
     [Fact]
     public void A_compressed_value_with_another_extension_type_code_is_rejected()
     {
-        var bytes = Build((ref MessagePackWriter w) =>
+        var bytes = Build((ref w) =>
         {
             w.WriteArrayHeader(2);
             w.WriteExtensionFormatHeader(new ExtensionHeader(99, 1));
@@ -311,7 +311,7 @@ public class MessagePackCompressionTests
     [Fact]
     public void A_compressed_value_with_a_negative_block_length_is_rejected()
     {
-        var bytes = Build((ref MessagePackWriter w) =>
+        var bytes = Build((ref w) =>
         {
             w.WriteArrayHeader(2);
             w.WriteExtensionFormatHeader(new ExtensionHeader(98, 1));
@@ -327,12 +327,12 @@ public class MessagePackCompressionTests
     [Fact]
     public void A_compressed_value_whose_block_lengths_overflow_when_summed_is_rejected()
     {
-        var lengths = Build((ref MessagePackWriter w) =>
+        var lengths = Build((ref w) =>
         {
             w.Write(long.MaxValue);
             w.Write(long.MaxValue);
         });
-        var bytes = Build((ref MessagePackWriter w) =>
+        var bytes = Build((ref w) =>
         {
             w.WriteArrayHeader(3);
             w.WriteExtensionFormatHeader(new ExtensionHeader(98, (uint)lengths.Length));
@@ -351,14 +351,14 @@ public class MessagePackCompressionTests
     [InlineData(3)]
     public void A_compressed_value_whose_extension_does_not_match_its_block_count_is_rejected(int lengthCount)
     {
-        var lengths = Build((ref MessagePackWriter w) =>
+        var lengths = Build((ref w) =>
         {
             for (var i = 0; i < lengthCount; i++)
             {
                 w.Write(100);
             }
         });
-        var bytes = Build((ref MessagePackWriter w) =>
+        var bytes = Build((ref w) =>
         {
             w.WriteArrayHeader(3);
             w.WriteExtensionFormatHeader(new ExtensionHeader(98, (uint)lengths.Length));

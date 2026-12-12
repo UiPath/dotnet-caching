@@ -490,10 +490,7 @@ public abstract partial class MultilayerCacheBase
         {
             if (shape.InnerIsNull || cache.GetInnerCacheDisconnected())
             {
-                if (adoption is not null)
-                {
-                    adoption.Value = (true, null);
-                }
+                adoption?.Value = (true, null);
 
                 return false;
             }
@@ -527,10 +524,7 @@ public abstract partial class MultilayerCacheBase
             }
 
             ct.ThrowIfCancellationRequested();
-            if (adoption is not null)
-            {
-                adoption.Value = (false, fetched);
-            }
+            adoption?.Value = (false, fetched);
 
             if (!fetched.Found || !InnerCopyFreshEnough(fetched.Expiration, cache._clock.GetUtcNow(), rehydrate.Threshold, duration))
             {

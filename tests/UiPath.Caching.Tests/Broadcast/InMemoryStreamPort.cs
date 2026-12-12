@@ -7,7 +7,7 @@ namespace UiPath.Caching.Tests.Broadcast;
 /// <summary>A stream with one group, in memory; an operation can be held until the test releases or fails it and runs against the state as of its release, and a check sent with a read is one <see cref="Op.Read"/> answered from the state the read runs against.</summary>
 internal sealed class InMemoryStreamPort(RedisValue group, RedisValue field) : IStreamPort
 {
-    private readonly object _lock = new();
+    private readonly Lock _lock = new();
     private readonly List<(Func<bool> Condition, TaskCompletionSource Done)> _observers = [];
 
     // Values are byte-backed, as the client parses them off the wire.
