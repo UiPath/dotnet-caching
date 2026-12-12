@@ -99,7 +99,7 @@ public sealed class InterpolatedKeyCodeFixProvider : CodeFixProvider
         key.Contents.OfType<InterpolationSyntax>().Any(hole => model.GetTypeInfo(hole.Expression, token).Type is { IsRefLikeType: true });
 
     // Fully qualified, then simplified only as far as the names in scope allow, so a local or type named FormattableString cannot capture it.
-    private static ExpressionSyntax Invariant(InterpolatedStringExpressionSyntax key)
+    private static InvocationExpressionSyntax Invariant(InterpolatedStringExpressionSyntax key)
     {
         var invariant = SyntaxFactory.ParseExpression("global::System.FormattableString.Invariant").WithAdditionalAnnotations(Simplifier.Annotation);
         return SyntaxFactory.InvocationExpression(invariant, SyntaxFactory.ArgumentList(SyntaxFactory.SingletonSeparatedList(SyntaxFactory.Argument(key.WithoutTrivia()))))

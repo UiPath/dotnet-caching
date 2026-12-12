@@ -750,7 +750,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
         public int Calls => Volatile.Read(ref _calls);
 
 #pragma warning disable S1172 // Used as a method group for a generator delegate, so the signature is fixed.
-        public Task<string?> Run(CancellationToken token)
+        public Task<string?> Run(CancellationToken _)
         {
             Interlocked.Increment(ref _calls);
             return Task.FromResult<string?>("rehydrated");

@@ -53,7 +53,7 @@ public class GeneratorShapeBenchmark
     public ValueTask<string?> HitClosureCapturingLocal()
     {
         var id = _id;
-        return _cache.GetOrAddAsync(HitKey, ct => LoadAsync(id, ct));
+        return _cache.GetOrAddAsync(HitKey, ct => LoadAsync(id));
     }
 
     [Benchmark, BenchmarkCategory("Hit")]
@@ -63,10 +63,10 @@ public class GeneratorShapeBenchmark
     public ValueTask<string?> HitStateThis() => _cache.GetOrAddAsync(HitKey, this, static (self, ct) => self.LoadAsync(ct));
 
     [Benchmark, BenchmarkCategory("Hit")]
-    public ValueTask<string?> HitStateTuple() => _cache.GetOrAddAsync(HitKey, (Self: this, Id: _id), static (s, ct) => s.Self.LoadAsync(s.Id, ct));
+    public ValueTask<string?> HitStateTuple() => _cache.GetOrAddAsync(HitKey, (Self: this, Id: _id), static (s, ct) => s.Self.LoadAsync(s.Id));
 
     [Benchmark, BenchmarkCategory("Hit")]
-    public ValueTask<string?> HitOwnerArgument() => _cache.GetOrAddAsync(HitKey, this, _id, static (self, id, ct) => self.LoadAsync(id, ct));
+    public ValueTask<string?> HitOwnerArgument() => _cache.GetOrAddAsync(HitKey, this, _id, static (self, id, ct) => self.LoadAsync(id));
 
     [Benchmark(Baseline = true), BenchmarkCategory("Miss")]
     public ValueTask<string?> MissClosureCapturingThis() => _cache.GetOrAddAsync(MissKey, ct => LoadNothingAsync(ct));
@@ -80,7 +80,7 @@ public class GeneratorShapeBenchmark
 #pragma warning disable S2325, S1172 // the benchmark measures instance delegate shapes, and the delegate signature is fixed
     private Task<string?> LoadAsync(CancellationToken token) => Value;
 
-    private Task<string?> LoadAsync(int id, CancellationToken token) => id == _id ? Value : Nothing;
+    private Task<string?> LoadAsync(int id) => id == _id ? Value : Nothing;
 
     private Task<string?> LoadNothingAsync(CancellationToken token) => Nothing;
 #pragma warning restore S2325, S1172

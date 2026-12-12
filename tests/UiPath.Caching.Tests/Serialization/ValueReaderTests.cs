@@ -346,7 +346,7 @@ public class ValueReaderTests
     public void A_proxy_other_than_the_default_gets_an_empty_array_as_it_is()
     {
         var proxy = new RecordingProxy();
-        var empty = new byte[0];
+        var empty = Array.Empty<byte>();
 
         Reader(proxy).Read<string>(new ReadOnlyMemory<byte>(empty)).Value.Should().BeNull();
 

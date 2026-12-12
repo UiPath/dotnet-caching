@@ -49,7 +49,7 @@ internal sealed class Probe
         set => Volatile.Write(ref _onWrite, value);
     }
 
-    public (bool Handled, object? Result) Before(System.Reflection.MethodInfo method, object?[] args)
+    public (bool Handled, object? Result) Before(System.Reflection.MethodInfo method, object?[] _)
     {
         if (method.Name == "get_TakesAnchor")
         {

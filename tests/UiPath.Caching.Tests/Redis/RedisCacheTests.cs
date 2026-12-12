@@ -3330,7 +3330,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         [.. _logger.ReceivedCalls()
             .Where(c => c.GetMethodInfo().Name == nameof(ILogger.Log) && (LogLevel)c.GetArguments()[0]! == LogLevel.Warning)
             .Select(c => c.GetArguments()[2]?.ToString() ?? string.Empty)
-            .Where(m => m.Contains("large value", StringComparison.Ordinal))];
+            .Where(m => m.Contains("large value", StringComparison.Ordinal)),];
 
     private void AuditLargeValues(bool enabled = true)
     {

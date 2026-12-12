@@ -484,7 +484,7 @@ public class MultilayerCacheBatchGetOrAddTests(ITestContextAccessor testContextA
                     k,
                     _stored.TryGetValue(k, out var v)
                         ? new TestCacheEntry<string?> { Value = v, Expiration = _fixture.Create<TimeProvider>().GetUtcNow().AddMinutes(10), Found = true }
-                        : new TestCacheEntry<string?> { Value = null, Expiration = DateTimeOffset.MinValue }))]);
+                        : new TestCacheEntry<string?> { Value = null, Expiration = DateTimeOffset.MinValue })),]);
 
         _many.Answer = (keys, values, _) =>
         {

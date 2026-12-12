@@ -385,7 +385,7 @@ public class FormatMigratorTests
             sut.TryEnqueue(Owner, "k", "Redis", 1, running, static tcs => async token =>
             {
                 tcs.SetResult();
-                await new TaskCompletionSource().Task.WaitAsync(token).ContinueWith(_ => { }, CancellationToken.None);
+                await new TaskCompletionSource().Task.WaitAsync(token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                 throw new InvalidOperationException("late");
             }).Should().BeTrue();
             await running.Task.WaitAsync(Ct);
