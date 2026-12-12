@@ -51,7 +51,7 @@ internal sealed partial class MoveScripts
         var reply = await EvaluateAsync(WitnessRoomScript, [control, tokens, peerWitnesses, proven], [id, WitnessTokenLimit, CompactAt]).ConfigureAwait(false);
         if (reply is not null)
         {
-            var parts = (RedisResult[])reply!;
+            var parts = ((RedisResult[]?)reply)!;
             return (long)parts[0] switch
             {
                 Written => new WitnessRoom(true, (RedisValue[]?)parts[1] ?? []),

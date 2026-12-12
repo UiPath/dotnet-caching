@@ -366,7 +366,7 @@ internal sealed partial class InstanceTransitionSequence
             return new SideWrite(false, false, false);
         }
 
-        var (groups, unresolved) = await ResolveRecordOwnersAsync(side, keys).ConfigureAwait(false);
+        var (owners, unresolved) = await ResolveRecordOwnersAsync(side, keys).ConfigureAwait(false);
         if (await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is { } stopped)
         {
             return new SideWrite(false, false, false, stopped);
@@ -378,7 +378,7 @@ internal sealed partial class InstanceTransitionSequence
             return new SideWrite(false, false, false, episode.PastMarker ? new TransitionResult(TransitionOutcome.CommitIncomplete) : AdmissionChanged());
         }
 
-        var results = await Task.WhenAll(groups.Select(WriteGroupAsync)).ConfigureAwait(false);
+        var results = await Task.WhenAll(owners.Select(WriteGroupAsync)).ConfigureAwait(false);
         if (results.Any(static result => result.Code == MoveScripts.ControlGenerationChanged))
         {
             episode.RefreshAdmission = episode.PastMarker;

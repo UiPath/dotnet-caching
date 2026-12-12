@@ -91,7 +91,7 @@ public sealed class MoverSweepTests(RedisFixture fixture)
         try
         {
             (await poll.NextTimerAsync(ct)).Should().Be(options.MoverPollInterval);
-            host.RunningUnits.Should().ContainSingle().Which.Should().Be(unit.Id);
+            host.GetRunningUnits().Should().ContainSingle().Which.Should().Be(unit.Id);
             (await clock.NextTimerAsync(ct)).Should().Be(options.MoverPassInterval);
             (await kit.ExistsAsync(residue)).Should().BeFalse();
             (await db.KeyExistsAsync(firstPass)).Should().BeFalse("that pass found a key");
@@ -103,7 +103,7 @@ public sealed class MoverSweepTests(RedisFixture fixture)
 
             poll.Advance(options.MoverPollInterval);
             (await poll.NextTimerAsync(ct)).Should().Be(options.MoverPollInterval);
-            host.RunningUnits.Should().BeEmpty("the clean pass starts the replica lag window");
+            host.GetRunningUnits().Should().BeEmpty("the clean pass starts the replica lag window");
             (await sweep.CompleteAsync(group, state, fence, ct)).Should().BeFalse();
             (await ReadAsync(ct))!.Swept.Should().BeEmpty();
             await db.StringSetAsync(residue, "resurfaced");
@@ -112,14 +112,14 @@ public sealed class MoverSweepTests(RedisFixture fixture)
             clock.Advance(stateOptions.ReplicaLagMax - TimeSpan.FromTicks(1));
             poll.Advance(options.MoverPollInterval);
             (await poll.NextTimerAsync(ct)).Should().Be(options.MoverPollInterval);
-            host.RunningUnits.Should().BeEmpty();
+            host.GetRunningUnits().Should().BeEmpty();
             (await kit.ExistsAsync(residue)).Should().BeTrue();
             (await db.KeyExistsAsync(confirmPass)).Should().BeFalse();
 
             clock.Advance(TimeSpan.FromTicks(1));
             poll.Advance(options.MoverPollInterval);
             (await poll.NextTimerAsync(ct)).Should().Be(options.MoverPollInterval);
-            host.RunningUnits.Should().ContainSingle().Which.Should().Be(unit.Id);
+            host.GetRunningUnits().Should().ContainSingle().Which.Should().Be(unit.Id);
             (await clock.NextTimerAsync(ct)).Should().Be(options.MoverPassInterval);
             (await kit.ExistsAsync(residue)).Should().BeFalse();
             (await db.KeyExistsAsync(confirmPass)).Should().BeTrue();

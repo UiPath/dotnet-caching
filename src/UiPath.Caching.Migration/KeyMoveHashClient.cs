@@ -40,7 +40,7 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
 
     public bool KeepsStoredOnFill => true;
 
-    public IReadOnlyCollection<string> InFlightKeys => _retries.OutstandingKeys;
+    public IReadOnlyCollection<string> InFlightKeys => _retries.GetOutstandingKeys();
 
     public bool Moving => PlanFor(write: false).Mode != KeyMoveMode.Plain || PlanFor(write: true).Mode != KeyMoveMode.Plain;
 

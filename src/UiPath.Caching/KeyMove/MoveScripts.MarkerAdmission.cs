@@ -8,8 +8,8 @@ internal sealed partial class MoveScripts
         transaction.AddCondition(admission.BindingFieldValue.IsNull ? Condition.HashNotExists(control, MarkerBinding.BindingFieldName) : Condition.HashEqual(control, MarkerBinding.BindingFieldName, admission.BindingFieldValue));
         transaction.AddCondition(Condition.HashEqual(control, admission.BindingField, admission.Binding));
         transaction.AddCondition(admission.Limit.IsNull ? Condition.HashNotExists(control, "lim") : Condition.HashEqual(control, "lim", admission.Limit));
-        transaction.AddCondition(admission.Present ? Condition.HashExists(control, markerField) : Condition.HashNotExists(control, markerField));
-        if (first && !admission.Present)
+        transaction.AddCondition(admission.MarkerPresent ? Condition.HashExists(control, markerField) : Condition.HashNotExists(control, markerField));
+        if (first && !admission.MarkerPresent)
         {
             transaction.AddCondition(Condition.HashLengthLessThan(control, admission.Ceiling));
         }
@@ -39,5 +39,5 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>What a marked write rests on in the control record: the field that names the binding, its value, the limit, and whether the marker field already exists.</summary>
-    private readonly record struct MarkerAdmission(long Refusal, RedisValue BindingFieldValue, string BindingField, RedisValue Binding, RedisValue Limit, bool Present, long Ceiling);
+    private readonly record struct MarkerAdmission(long RefusalCode, RedisValue BindingFieldValue, string BindingField, RedisValue Binding, RedisValue Limit, bool MarkerPresent, long Ceiling);
 }

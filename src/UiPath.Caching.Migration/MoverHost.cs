@@ -43,22 +43,19 @@ internal sealed class MoverHost
         _alerts = new ThrottledAlerts(a => _plane.Alert(a.Group, a.Code, a.Detail), time, _options.AlertEvery);
     }
 
-    /// <summary>The scan units this host runs now.</summary>
-    public IReadOnlyCollection<string> RunningUnits
-    {
-        get
-        {
-            lock (_running)
-            {
-                return [.. _running.Keys];
-            }
-        }
-    }
-
     /// <summary>Test seam: overrides the clock for reconciliation polls.</summary>
     internal TimeProvider? PollClock { get; init; }
 
     internal Func<StateRecord, CancellationToken, Task<DoneSweep.Work?>>? SweepWork { get; init; }
+
+    /// <summary>The scan units this host runs now.</summary>
+    public IReadOnlyCollection<string> GetRunningUnits()
+    {
+        lock (_running)
+        {
+            return [.. _running.Keys];
+        }
+    }
 
     public void Start()
     {

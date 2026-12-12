@@ -162,14 +162,14 @@ public sealed class PendingHoldTests
 
         second.Should().BeSameAs(first, "one task serves the key while any attempt for it is outstanding");
         second.IsCompleted.Should().BeFalse("the first attempt is still running");
-        set.OutstandingKeys.Should().Equal("k");
+        set.GetOutstandingKeys().Should().Equal("k");
 
         running.SetResult();
         await pass;
         await stopping.WaitAsync(Ct);
 
         second.IsCompleted.Should().BeTrue();
-        set.OutstandingKeys.Should().BeEmpty();
+        set.GetOutstandingKeys().Should().BeEmpty();
     }
 
     private static (PendingMutations Pending, ObservedClock Clock) Pending()

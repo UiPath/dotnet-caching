@@ -330,9 +330,9 @@ internal sealed partial class MoveScripts
             }
 
             admission = await AdmitMarkerAsync(control, wanted.MarkerField, wanted.First).ConfigureAwait(false);
-            if (admission.Refusal != 0)
+            if (admission.RefusalCode != 0)
             {
-                return (Replied(admission.Refusal), null, default);
+                return (Replied(admission.RefusalCode), null, default);
             }
         }
 
