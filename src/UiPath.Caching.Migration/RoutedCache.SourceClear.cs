@@ -4,10 +4,14 @@ using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
+// Not in the generic type: each constructed type would parse its own copy (S2743).
+file static class SourceClearFormats
+{
+    internal static readonly CompositeFormat ClearNotAttested = CompositeFormat.Parse("Cache '{0}' can clear its in-place source during a key move only after KeyMoveBuilder.AttestSharedSourceFence: every writer of the source must take its shared clear fence.");
+}
+
 internal sealed partial class RoutedCache<T>
 {
-    private static readonly CompositeFormat ClearNotAttested = CompositeFormat.Parse("Cache '{0}' can clear its in-place source during a key move only after KeyMoveBuilder.AttestSharedSourceFence: every writer of the source must take its shared clear fence.");
-
     private static async Task ReleaseLateClearAsync(Task<ISourceClearLease?> acquisition)
     {
         if (await acquisition.ConfigureAwait(false) is { } lease)
@@ -41,7 +45,7 @@ internal sealed partial class RoutedCache<T>
 
             if (!_sourceClearAttested)
             {
-                throw new NotSupportedException(string.Format(CultureInfo.InvariantCulture, ClearNotAttested, _registration.Name));
+                throw new NotSupportedException(string.Format(CultureInfo.InvariantCulture, SourceClearFormats.ClearNotAttested, _registration.Name));
             }
 
             admission.Move = (_library as KeyMoveClient<T>)?.TryEnterIdleSourceOperation()

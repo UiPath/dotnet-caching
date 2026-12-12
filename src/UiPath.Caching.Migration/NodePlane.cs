@@ -33,8 +33,6 @@ internal sealed class NodePlane(KeyMoveNode node, TimeProvider clock, Action<Key
             field = made;
             return made;
         }
-
-        private set;
     }
 
     public GroupRules RulesFor(string group) => _memo.Get(group, _read);

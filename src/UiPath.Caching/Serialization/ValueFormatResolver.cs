@@ -23,13 +23,13 @@ internal sealed class ValueFormatResolver(ISerializerProxy<byte[]> proxy, ValueS
     /// <summary>A write the node node list does not yet allow is JSON. A call without a policy takes the default policy's, and a policy that sets no write serializer falls back to the default's. A write that names a serializer nobody registered throws. A write that does not also read takes no read list, so a bad one fails the read, not the write.</summary>
     public ValueFormat For(CachePolicy? policy, bool forWrite, bool alsoReads = false)
     {
-        var effective = WriteSource(policy);
-        if (Reader is null && effective.Serializer is null)
+        var writeSource = WriteSource(policy);
+        if (Reader is null && writeSource.Serializer is null)
         {
             return default;
         }
 
-        var writer = forWrite ? WriterOf(effective) : null;
+        var writer = forWrite ? WriterOf(writeSource) : null;
 
         // The policy still names the format, so a read still looks for headers; only the write is held to what every node reads.
         // An unmarked custom proxy has no JSON to fall back to: what it writes can read back as a header, so such a policy always writes its own format.
@@ -39,12 +39,12 @@ internal sealed class ValueFormatResolver(ISerializerProxy<byte[]> proxy, ValueS
         }
 
         // A reader over an empty registry exists only when the default JSON proxy was asked to classify headers, so it always sniffs.
-        if (Reader is not { } reader || (!_registry.IsEmpty && !reader.SniffsFor(effective)))
+        if (Reader is not { } reader || (!_registry.IsEmpty && !reader.SniffsFor(writeSource)))
         {
             return new(writer, null);
         }
 
-        return new(writer, (forWrite && !alsoReads) || _registry.IsEmpty ? ReadableFormats.Any : ReadableFor(policy, effective));
+        return new(writer, (forWrite && !alsoReads) || _registry.IsEmpty ? ReadableFormats.Any : ReadableFor(policy, writeSource));
     }
 
     // A policy that sets no read list takes the default policy's, as it takes its write. The default's own set is built once, so a call with no

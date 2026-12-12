@@ -60,7 +60,7 @@ internal sealed partial class MoveScripts
         {
             var reply = await _db.ScriptEvaluateAsync(
                 FenceExitScript, [keys.Control, keys.Tokens, keys.PeerWitnesses], [expectedId, expectedEp, fenceEp], Master).ConfigureAwait(false);
-            parts = (RedisResult[])reply!;
+            parts = ((RedisResult[]?)reply)!;
         }
         catch (Exception ex) when (RedisUtils.ScriptNeverRan(ex))
         {
@@ -69,7 +69,7 @@ internal sealed partial class MoveScripts
 
         return (long)parts[0] switch
         {
-            Written => (new ExitReceipt((long)parts[1], (string)parts[2]!, (string)parts[3]!, (string)parts[4]!, (RedisValue[])parts[5]!, (RedisValue[])parts[6]!), null),
+            Written => (new ExitReceipt((long)parts[1], ((string?)parts[2])!, ((string?)parts[3])!, ((string?)parts[4])!, ((RedisValue[]?)parts[5])!, ((RedisValue[]?)parts[6])!), null),
             ControlGenerationChanged => (null, ExitFenceRequiresPrimary),
             _ => (null, ExitFenceControlRefused),
         };

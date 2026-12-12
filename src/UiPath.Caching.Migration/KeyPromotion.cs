@@ -121,8 +121,8 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
         var target = _reverse ? _p.InPlaceKey(key) : _p.StandardKey(key);
         var fence = _reverse ? data.Names.ReverseFence(target) : data.Names.ForwardFence(target);
         var run = new PromotionRun(key, target, new FencedKeys(fence, target, data.Names.ControlFor(_p.Group, target)), mover, unit, data, attempt, ownership);
-        return _p.SourceLayout is IClearableKeyMoveSource<T> source
-            ? RunWithSourceFenceAsync(source, run, cancellationToken)
+        return _p.SourceLayout is IClearableKeyMoveSource<T> clearable
+            ? RunWithSourceFenceAsync(clearable, run, cancellationToken)
             : RunCoreAsync(run, cancellationToken);
     }
 
@@ -297,9 +297,9 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
 
     private async ValueTask<PromotionResult<T>> CompletePromotionAsync(PromotionRun run, KeyMoveSnap snap, PathRead<T> served, bool drained, int bytes, CancellationToken token)
     {
-        if (snap.SourceValue is SourceMoveValue<T> source)
+        if (snap.SourceValue is SourceMoveValue<T> moved)
         {
-            served = InterpretValidity(source.Value, source.Validity, _p.Clock.GetUtcNow());
+            served = InterpretValidity(moved.Value, moved.Validity, _p.Clock.GetUtcNow());
             if (served.Stale is not null && run.Mover is null)
             {
                 // Capture the standard row that a subsequent checked factory fill can replace.
@@ -454,9 +454,9 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
 
     private SourceValidity? ValidityOf(KeyMoveSnap snap, Decoded<T> decoded)
     {
-        if (snap.SourceValue is SourceMoveValue<T> source)
+        if (snap.SourceValue is SourceMoveValue<T> moved)
         {
-            return source.Validity;
+            return moved.Validity;
         }
 
         return _reverse && _p.SourceLayout is not null ? SourceMoveValue<T>.StandardValidity(snap, decoded) : null;
@@ -565,7 +565,7 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
         int bytes;
         try
         {
-            var (pending, encodedBytes, remaining) = snap.SourceValue is SourceMoveValue<T> source && SourceMoveValue<T>.Windowed(source.Validity)
+            var (pending, encodedBytes, remaining) = snap.SourceValue is SourceMoveValue<T> moved && SourceMoveValue<T>.Windowed(moved.Validity)
                 ? SubmitWindowedPublication(run, capture, payload, snap)
                 : SubmitPublication(run, capture, payload, snap, precise: false);
             if (pending is null)
@@ -618,8 +618,8 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
         }
 
         var now = _p.Clock.GetUtcNow();
-        var stale = snap.SourceValue is SourceMoveValue<T> source
-            ? WithMoveToken(InterpretValidity(source.Value, source.Validity, now), MoveSide.InPlace, snap.Bytes).Stale
+        var stale = snap.SourceValue is SourceMoveValue<T> moved
+            ? WithMoveToken(InterpretValidity(moved.Value, moved.Validity, now), MoveSide.InPlace, snap.Bytes).Stale
             : read.Stale;
         return PathRead<T>.Of(ReadOutcome.Absent) with { Stale = stale is { } candidate && now < candidate.PhysicalUntil ? candidate : null };
     }
@@ -639,12 +639,12 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
 
     private (byte[] Encoded, long TtlMs) PublicationBytes(KeyMoveSnap snap, byte[] inner, long ttlMs, bool precise)
     {
-        if (snap.SourceValue is not SourceMoveValue<T> source)
+        if (snap.SourceValue is not SourceMoveValue<T> moved)
         {
             return (inner, ttlMs);
         }
 
-        var validity = source.Validity;
+        var validity = moved.Validity;
         if (SourceMoveValue<T>.Remaining(validity, _p.Clock.GetUtcNow()) == 0)
         {
             return (inner, 0);

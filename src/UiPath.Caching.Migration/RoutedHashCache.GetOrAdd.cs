@@ -3,11 +3,15 @@ using System.Text;
 
 namespace UiPath.Caching.Migration;
 
+// Not in the generic type: each constructed type would parse its own copy (S2743).
+file static class HashGetOrAddFormats
+{
+    internal static readonly CompositeFormat TooManyOriginLoads = CompositeFormat.Parse("Too many origin loads are running for cache '{0}'.");
+}
+
 // The get-or-add forms of the routed hash cache: each fills the whole hash, never a field.
 internal sealed partial class RoutedHashCache<T>
 {
-    private static readonly CompositeFormat TooManyOriginLoads = CompositeFormat.Parse("Too many origin loads are running for cache '{0}'.");
-
     private static readonly Func<Func<CancellationToken, Task<IDictionary<string, T?>>>, CancellationToken, Task<IDictionary<string, T?>>> Plain = static (generator, token) => generator(token);
 
     ValueTask<IDictionary<string, T?>> IHashCache<T>.GetOrAddAsync(CacheKey cacheKey, Func<CancellationToken, Task<IDictionary<string, T?>>> generator, CancellationToken token) => GetOrAddAsync(KeyOf(cacheKey), generator, default, token);
@@ -134,7 +138,7 @@ internal sealed partial class RoutedHashCache<T>
 
         if (!cap.TryEnterOrigin(out var counted))
         {
-            throw new CacheUnavailableException(string.Format(CultureInfo.InvariantCulture, TooManyOriginLoads, _registration.Name));
+            throw new CacheUnavailableException(string.Format(CultureInfo.InvariantCulture, HashGetOrAddFormats.TooManyOriginLoads, _registration.Name));
         }
 
         return new OriginHold(counted ? cap : null);

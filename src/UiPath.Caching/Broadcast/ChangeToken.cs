@@ -16,9 +16,9 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
     // registers while it holds its entry's lock, and the refresh callback waits for that lock to replace the entry.
     // Its own object and not the token, which is public: outside code could lock on a token.
     // A Lock costs 16 bytes more per local entry than a plain object, so the plain object is kept.
-#pragma warning disable IDE0330 // One token per entry; Lock is 16 bytes larger than object.
+#pragma warning disable IDE0330, S9422 // One token per entry; Lock is 16 bytes larger than object.
     private readonly object _gate = new();
-#pragma warning restore IDE0330
+#pragma warning restore IDE0330, S9422
 
     // The topic when the token takes itself off it, which saves the subscription object of every local entry. The subscription for any other topic. Null once released.
     private object? _unsubscriber;

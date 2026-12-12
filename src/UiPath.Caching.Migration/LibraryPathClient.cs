@@ -32,7 +32,7 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
     /// <summary>The library cache itself, for the members the migration store has no form of: a conditional create and a refresh.</summary>
     public ICache? Cache { get; init; }
 
-    public ILibraryBatch<T>? PlainBatch { get => Cache is { } cache ? field ??= new LibraryBatch<T>(cache, redisKey, writePolicy, readPolicy) : null; private set; }
+    public ILibraryBatch<T>? PlainBatch { get => Cache is { } cache ? field ??= new LibraryBatch<T>(cache, redisKey, writePolicy, readPolicy) : null; }
 
     public bool KeepsStoredOnFill => Cache is not null;
 

@@ -119,8 +119,6 @@ internal sealed partial class KeyMoveNode
             field = new KeyMoveDataAccess(w.Control, w.ControlScripts, w.Names, w.Mux);
             return field;
         }
-
-        private set;
     }
 
     public async Task StartAsync(IRedisConnector connector, string connectorPrefix, IAdvertSource? adverts, string? ownScope, CancellationToken cancellationToken)

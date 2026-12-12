@@ -52,12 +52,9 @@ internal sealed partial class RedisSubscriberSource(IRedisConnector redis, TimeP
             if (verdict != NumsubCheck.Inconclusive)
             {
                 _verdict = verdict;
-                if (verdict == NumsubCheck.NotClientCounts)
+                if (verdict == NumsubCheck.NotClientCounts && logger is not null)
                 {
-                    if (logger is not null)
-                    {
-                        LogNumsubNotCounted(logger);
-                    }
+                    LogNumsubNotCounted(logger);
                 }
             }
 
