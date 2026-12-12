@@ -5,8 +5,8 @@ namespace UiPath.Caching.Broadcast.Redis;
 internal static class StreamIds
 {
     /// <summary>The entries past the group's last delivery that were removed, if any; <paramref name="known"/> keeps the last read count found, for the checks where Redis cannot tell it.</summary>
-    public static StreamGap? Gap(StreamState stream, RedisValue lastDelivered, long? entriesRead, ref ReadCount? known, bool createdOnEmpty = false, long? maxLength = null) =>
-        Gap(stream.Length, stream.Oldest, stream.LastGenerated, stream.MaxDeleted, stream.EntriesAdded, lastDelivered, entriesRead, ref known, createdOnEmpty, maxLength);
+    public static StreamGap? Gap(StreamState stream, RedisValue lastDelivered, long? entriesRead, ref ReadCount? known, long? maxLength = null) =>
+        Gap(stream.Length, stream.Oldest, stream.LastGenerated, stream.MaxDeleted, stream.EntriesAdded, lastDelivered, entriesRead, ref known, maxLength);
 
     /// <summary>What a check reads from an <c>XINFO STREAM</c> reply the client parsed.</summary>
     public static StreamState Parse(StreamInfo stream) =>
@@ -96,7 +96,6 @@ internal static class StreamIds
         RedisValue lastDelivered,
         long? entriesRead,
         ref ReadCount? known,
-        bool createdOnEmpty,
         long? maxLength)
     {
         if (!TryParse(lastDelivered, out var delivered))
@@ -110,7 +109,7 @@ internal static class StreamIds
         var pastOldest = TryParse(oldest, out var first) && first.CompareTo(delivered) > 0;
         if (!TryParse(maxDeleted, out var deleted))
         {
-            return PreRedis7Gap(length, oldest, lastDelivered, delivered, first, createdOnEmpty, maxLength);
+            return PreRedis7Gap(length, oldest, lastDelivered, delivered, first, maxLength);
         }
 
         // XDEL records the entry it removed; a trim shows only in the counts, so with none known one is assumed.
@@ -137,15 +136,13 @@ internal static class StreamIds
         RedisValue lastDelivered,
         (ulong Ms, ulong Seq) delivered,
         (ulong Ms, ulong Seq) first,
-        bool createdOnEmpty,
         long? maxLength)
     {
-        // Before Redis 7 a group made at 0-0 on a stream that was empty then sees its first entry as past its position; nothing
-        // was trimmed unless the stream has since grown to the length that trims it. The first entry written in a millisecond
-        // has sequence 0, so a first entry with a higher one means the entries before it were removed.
-        // Only before the group's first delivery. Redis 6 does not record an XDEL or MINID, so one that removed every entry
-        // of a millisecond ahead of the first read is not seen; the same state is the normal one for a first entry in a later millisecond.
-        if (createdOnEmpty && delivered == (0UL, 0UL) && first.Seq == 0 && (maxLength is not { } max || length < max))
+        // Before Redis 7 a group at 0-0 has never delivered, whichever node made it, so its first entry past its position is no
+        // trim unless the stream has since grown to the length that trims it. The first entry written in a millisecond has
+        // sequence 0, so a first entry with a higher one means the entries before it were removed.
+        // Accepted blind spot: Redis 6 records no XDEL or MINID, so one that removed whole milliseconds before the first read is not seen.
+        if (delivered == (0UL, 0UL) && first.Seq == 0 && (maxLength is not { } max || length < max))
         {
             return null;
         }
