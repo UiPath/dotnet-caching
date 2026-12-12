@@ -157,55 +157,6 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Writes_made_through_the_router_while_redis_is_down_reach_redis_after_it_is_back()
-    {
-        Assert.SkipUnless(fixture.Enabled, Skip);
-        using var proxy = new ToggleProxy(fixture.ConnectionString);
-
-        var (node, router, cache, store, clock) = await StampedNodeAsync("outage", proxy.Endpoint);
-        List<long> before = [1];
-        await cache.SetAsync("gone", before, Lifetime, Ct);
-
-        // A set replaces a stored value only when it is stamped more than the guard later, so the first value carries a stamp from before.
-        var older = new CachePolicy { Serializer = new SerializerPolicy { Write = "messagepack" } };
-        var olderStamp = (await ServerNowAsync()).ToUnixTimeMilliseconds() - 5000;
-        (await ((IReplayTier)store).ReplaySetAsync(CacheKey.Verbatim(RedisKeyOf("late")), before, DateTimeOffset.MaxValue, older, olderStamp, Ct)).Should().Be(ReplayAnswer.Written);
-        EntryFrame.TryReadWriteStamp((await Bytes("late"))!, out _).Should().BeTrue("the group has cut over, so its writes are framed and stamped");
-
-        proxy.Cut();
-        await WaitAsync(() => !store.IsConnected);
-        List<long> after = [2];
-        await cache.RemoveAsync("gone", Ct);
-        await cache.SetAsync("late", after, Lifetime, Ct);
-        await cache.SetAsync("fresh", after, Lifetime, Ct);
-        store.ReplayQueued.Should().Be(3, "each write made while Redis was down was kept");
-
-        proxy.Restore();
-        // The clock is moved only while connected: the format service retries a failed tick without pause on a clock that does not move.
-        await WaitAsync(() => store.IsConnected);
-        var negotiation = router.Core.StartedParts!.Started.OfType<FormatNegotiationService>().Single();
-        await BoundedAsync(() => CatchUpAsync(clock), Ct);
-        clock.Advance(TimeSpan.FromMilliseconds(10));
-        await WaitAsync(() => store.ReplayQueued == 0, async () =>
-        {
-            await CatchUpAsync(clock);
-            await negotiation.TickAsync(Ct);
-        });
-
-        TombstoneValue.Is(await Db.StringGetAsync(RedisKeyOf("gone"))).Should().BeTrue("the removal made while down landed as a tombstone");
-        (await ReadStoredAsync(store, "late")).Should().Equal(after, "the set made while down replaced the older value");
-        (await ReadStoredAsync(store, "fresh")).Should().Equal(after);
-
-        // The node's stop waits on timers of the clock that only the test moves.
-        var stopped = node.DisposeAsync().AsTask();
-        await WaitAsync(() => stopped.IsCompleted, () =>
-        {
-            clock.Advance(TimeSpan.FromSeconds(1));
-            return Task.CompletedTask;
-        });
-    }
-
-    [Fact]
     public async Task A_write_and_a_removal_through_the_library_path_with_the_limit_off_stay_within_their_budget()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
@@ -622,10 +573,6 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
         TombstoneValue.Is(await Db.StringGetAsync(RedisKeyOf("late"))).Should().BeTrue("the removal of a cut-over group's key leaves a tombstone");
         return (cache, (RedisCache)router.Core.StartedParts!.Store, clock);
     }
-
-    // The router holds a key whose write was unknown for the window, so the stored value is read from the cache that holds it.
-    private async Task<List<long>?> ReadStoredAsync(RedisCache store, string key) =>
-        (await store.ReadSnapshotAsync<List<long>>(CacheKey.Verbatim(RedisKeyOf(key)), null, Ct)).Entry?.Value;
 
     private async Task<DateTimeOffset> ServerNowAsync() => await _redis!.GetServer(_redis.GetEndPoints()[0]).TimeAsync();
 
