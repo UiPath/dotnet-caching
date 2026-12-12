@@ -250,7 +250,7 @@ public sealed class GetOrAddOverloadBindingTests
     private static string Describe(ISymbol? symbol)
     {
         var method = Assert.IsType<IMethodSymbol>(symbol, exactMatch: false);
-        var definition = (method.ReducedFrom ?? method).OriginalDefinition;
+        var definition = (method.ReducedFrom ?? CacheMethods.Implementation(method).Method).OriginalDefinition;
         return $"{definition.ContainingType.MetadataName}({string.Join(",", definition.Parameters.Select(parameter => TypeName(parameter.Type)))})";
     }
 

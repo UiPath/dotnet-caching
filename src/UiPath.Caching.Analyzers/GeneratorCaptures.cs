@@ -14,7 +14,7 @@ internal static class GeneratorCaptures
     {
         if (lambda.SemanticModel is not { } model || lambda.Syntax is not ExpressionSyntax syntax || model.AnalyzeDataFlow(syntax) is not { Succeeded: true } flow)
         {
-            return ImmutableArray<ISymbol>.Empty;
+            return [];
         }
 
         var found = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
@@ -27,7 +27,7 @@ internal static class GeneratorCaptures
     {
         if (group.SemanticModel is not { } model)
         {
-            return ImmutableArray<ISymbol>.Empty;
+            return [];
         }
 
         var found = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
@@ -74,7 +74,7 @@ internal static class GeneratorCaptures
     }
 
     private static ImmutableArray<ISymbol> Ordered(HashSet<ISymbol> found) =>
-        found.OrderBy(symbol => IsThis(symbol) ? -1 : symbol.Locations.FirstOrDefault()?.SourceSpan.Start ?? 0).ToImmutableArray();
+        [.. found.OrderBy(symbol => IsThis(symbol) ? -1 : symbol.Locations.FirstOrDefault()?.SourceSpan.Start ?? 0)];
 
     // The same tree as well as the span: a partial type's other file has offsets of its own.
     private static bool DeclaredWithin(ISymbol symbol, SyntaxNode scope) =>

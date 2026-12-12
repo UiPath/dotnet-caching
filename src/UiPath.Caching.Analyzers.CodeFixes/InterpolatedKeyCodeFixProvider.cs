@@ -24,7 +24,7 @@ public sealed class InterpolatedKeyCodeFixProvider : CodeFixProvider
     private static readonly SyntaxToken Plus = SyntaxFactory.Token(SyntaxKind.PlusToken).WithLeadingTrivia(SyntaxFactory.Space).WithTrailingTrivia(SyntaxFactory.Space);
 
     /// <inheritdoc/>
-    public override ImmutableArray<string> FixableDiagnosticIds { get; } = ImmutableArray.Create(Ambiguous, "CS8952");
+    public override ImmutableArray<string> FixableDiagnosticIds { get; } = [Ambiguous, "CS8952"];
 
     /// <inheritdoc/>
     public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
@@ -107,7 +107,7 @@ public sealed class InterpolatedKeyCodeFixProvider : CodeFixProvider
     }
 
     private static bool TakesHandler(SymbolInfo info, ArgumentSyntax argument, int position) =>
-        (info.Symbol is { } symbol ? ImmutableArray.Create(symbol) : info.CandidateSymbols).Any(method => method is IMethodSymbol m && IsHandler(Parameter(m, argument, position)));
+        (info.Symbol is { } symbol ? [symbol] : info.CandidateSymbols).Any(method => method is IMethodSymbol m && IsHandler(Parameter(m, argument, position)));
 
     /// <summary>The constant interpolated key of an ambiguous call, when a candidate takes it as a <c>CacheKeyHandler</c>.</summary>
     private static (InterpolatedStringExpressionSyntax Key, string Value)? ConstantKey(SemanticModel model, InvocationExpressionSyntax invocation, CancellationToken token)

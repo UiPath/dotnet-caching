@@ -160,8 +160,8 @@ internal static class StateRewrite
         }
 
         var text = StaticLambdaText(lambda, syntax, parameters, usedNames, replacements);
-        var types = ownerArgument || captured.Length == 1 ? captured.Select(TypeOf).ToImmutableArray() : ImmutableArray.Create(TupleOf(lambda.SemanticModel!, captured, ElementNames(captured)));
-        return new Shape(states, ownerArgument ? ImmutableArray.Create("owner", "argument") : ImmutableArray.Create(stateParameter), SyntaxFactory.ParseExpression(text), types, ownerArgument);
+        var types = ownerArgument || captured.Length == 1 ? captured.Select(TypeOf).ToImmutableArray() : [TupleOf(lambda.SemanticModel!, captured, ElementNames(captured))];
+        return new Shape(states, ownerArgument ? ["owner", "argument"] : [stateParameter], SyntaxFactory.ParseExpression(text), types, ownerArgument);
     }
 
     private static bool CanMove(IAnonymousFunctionOperation lambda, AnonymousFunctionExpressionSyntax syntax, ImmutableArray<ISymbol> captured) =>
@@ -266,7 +266,7 @@ internal static class StateRewrite
         var elements = ElementNames(captured);
         var state = SyntaxFactory.TupleExpression(SyntaxFactory.SeparatedList(captured.Select(symbol =>
             SyntaxFactory.Argument(SyntaxFactory.NameColon(elements[symbol]), default, GeneratorCaptures.IsThis(symbol) ? SyntaxFactory.ThisExpression() : Name(symbol.Name)))));
-        return (ImmutableArray.Create<ExpressionSyntax>(state), ImmutableArray.Create(tuple), symbol => SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression, Name(tuple), Name(elements[symbol])), captured);
+        return ([state], [tuple], symbol => SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression, Name(tuple), Name(elements[symbol])), captured);
     }
 
     // Each value is its own state.
@@ -283,10 +283,10 @@ internal static class StateRewrite
         }
 
         return (
-            captured.Select(symbol => GeneratorCaptures.IsThis(symbol) ? (ExpressionSyntax)SyntaxFactory.ThisExpression() : Name(symbol.Name)).ToImmutableArray(),
-            captured.Select(symbol => parameters[symbol]).ToImmutableArray(),
+            [.. captured.Select(symbol => GeneratorCaptures.IsThis(symbol) ? (ExpressionSyntax)SyntaxFactory.ThisExpression() : Name(symbol.Name))],
+            [.. captured.Select(symbol => parameters[symbol])],
             symbol => Name(parameters[symbol]),
-            captured.Where(symbol => !GeneratorCaptures.IsThis(symbol) && parameters[symbol] != symbol.Name).ToImmutableArray());
+            [.. captured.Where(symbol => !GeneratorCaptures.IsThis(symbol) && parameters[symbol] != symbol.Name)]);
     }
 
     // A local keeps its name, as a lambda parameter may shadow it (C# 8+), unless the body declares it again.
@@ -302,7 +302,7 @@ internal static class StateRewrite
 
     // The names the lambda declares inside itself: locals, pattern and out variables, parameters of nested functions, query variables.
     private static ImmutableHashSet<string> DeclaredNames(SyntaxNode lambda) =>
-        lambda.DescendantNodes().Select(node => node switch
+        [.. lambda.DescendantNodes().Select(node => node switch
         {
             VariableDeclaratorSyntax variable => variable.Identifier.ValueText,
             SingleVariableDesignationSyntax designation => designation.Identifier.ValueText,
@@ -316,7 +316,7 @@ internal static class StateRewrite
             JoinIntoClauseSyntax into => into.Identifier.ValueText,
             QueryContinuationSyntax continuation => continuation.Identifier.ValueText,
             _ => null,
-        }).Where(name => name is not null).Select(name => name!).ToImmutableHashSet();
+        }).Where(name => name is not null).Select(name => name!)];
 
     /// <summary>The body's references to the captured values, each mapped to its access through the state, or null when one cannot be rewritten.</summary>
     private static Dictionary<SyntaxNode, ExpressionSyntax>? Replacements(IAnonymousFunctionOperation lambda, ImmutableArray<ISymbol> captured, Func<ISymbol, ExpressionSyntax> access, ImmutableArray<ISymbol> rewritten)
@@ -414,7 +414,7 @@ internal static class StateRewrite
 
         var arguments = string.Join(", ", names.Select(Escape));
         var text = $"static ({string.Join(", ", names.Prepend(parameter).Select(Escape))}) => {Escape(parameter)}.{method.WithoutTrivia().ToFullString()}({arguments})";
-        return new Shape(ImmutableArray.Create(state), ImmutableArray.Create(stateParameter), SyntaxFactory.ParseExpression(text), ImmutableArray.Create<ITypeSymbol?>(instance.Type), false);
+        return new Shape([state], [stateParameter], SyntaxFactory.ParseExpression(text), [instance.Type], false);
     }
 
     /// <summary>The method group's target as the state, the method's name, and the lambda parameter for the target.</summary>
@@ -438,7 +438,7 @@ internal static class StateRewrite
     // Converting `repo.LoadAsync` throws there and then on a null `repo`; as state, a null would surface only on a miss. An extension method takes a null receiver either way.
     private static bool MayBeNull(IMethodReferenceOperation group, IOperation instance, ExpressionSyntax syntax)
     {
-        if (group.Method.IsExtensionMethod || group.Method.ReducedFrom is not null || instance is IInstanceReferenceOperation)
+        if (group.Method.IsExtensionMethod || group.Method.ReducedFrom is not null || group.Method.ContainingType is { IsExtension: true } || instance is IInstanceReferenceOperation)
         {
             return false;
         }
@@ -465,7 +465,7 @@ internal static class StateRewrite
         var types = captured.Select(TypeOf).ToList();
         return types.Any(type => type is null)
             ? null
-            : model.Compilation.CreateTupleTypeSymbol(types.Select(type => type!).ToImmutableArray(), captured.Select(symbol => (string?)names[symbol]).ToImmutableArray());
+            : model.Compilation.CreateTupleTypeSymbol([.. types.Select(type => type!)], [.. captured.Select(symbol => (string?)names[symbol])]);
     }
 
     // Whether the type, or any type in it (an element, a type argument, an outer type), matches.

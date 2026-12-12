@@ -29,7 +29,7 @@ public sealed class CapturingGeneratorAnalyzer : DiagnosticAnalyzer
         helpLinkUri: "https://github.com/UiPath/dotnet-caching/blob/main/docs/how-to/choosing-a-get-or-add-overload.md#the-uipcache001-suggestion");
 
     /// <inheritdoc/>
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = [Rule];
 
     /// <inheritdoc/>
     public override void Initialize(AnalysisContext context)
@@ -48,7 +48,13 @@ public sealed class CapturingGeneratorAnalyzer : DiagnosticAnalyzer
     private static void AnalyzeInvocation(OperationAnalysisContext context, CacheMethods methods)
     {
         var invocation = (IInvocationOperation)context.Operation;
-        if (!methods.IsCacheMethod(invocation.TargetMethod))
+        if (!methods.HasGeneratorName(invocation.TargetMethod))
+        {
+            return;
+        }
+
+        var (method, offset) = CacheMethods.Implementation(invocation.TargetMethod);
+        if (!methods.IsCacheMethod(method))
         {
             return;
         }
@@ -57,23 +63,22 @@ public sealed class CapturingGeneratorAnalyzer : DiagnosticAnalyzer
         {
             if (argument.Parameter is { } parameter && argument.Value is IDelegateCreationOperation { Target: var target } && methods.IsGenerator(parameter.Type))
             {
-                AnalyzeGenerator(context, invocation, methods, parameter, target, argument.Value.Syntax);
+                AnalyzeGenerator(context, invocation, methods, method.OriginalDefinition, parameter.Ordinal + offset, target, argument.Value.Syntax);
             }
         }
     }
 
-    private static void AnalyzeGenerator(OperationAnalysisContext context, IInvocationOperation invocation, CacheMethods methods, IParameterSymbol parameter, IOperation target, SyntaxNode syntax)
+    private static void AnalyzeGenerator(OperationAnalysisContext context, IInvocationOperation invocation, CacheMethods methods, IMethodSymbol definition, int ordinal, IOperation target, SyntaxNode syntax)
     {
-        var definition = invocation.TargetMethod.OriginalDefinition;
-        var stateful = CacheMethods.IsStateful(definition, parameter.Ordinal);
-        var sibling = stateful ? null : methods.StateSibling(definition, parameter.Ordinal);
+        var stateful = CacheMethods.IsStateful(definition, ordinal);
+        var sibling = stateful ? null : methods.StateSibling(definition, ordinal);
         if (!stateful && sibling is null)
         {
             return;
         }
 
         // The parameter the values go to: the state (or argument) of the overload the fix moves the call to, or of the call itself.
-        var into = sibling?.ParameterName ?? definition.Parameters[parameter.Ordinal - 1].Name;
+        var into = sibling?.ParameterName ?? definition.Parameters[ordinal - 1].Name;
         if (Describe(target, stateful, into) is var (allocation, advice))
         {
             context.ReportDiagnostic(Diagnostic.Create(Rule, syntax.GetLocation(), FixProperties(invocation, sibling), allocation, advice));
@@ -106,7 +111,7 @@ public sealed class CapturingGeneratorAnalyzer : DiagnosticAnalyzer
     // A local function converted to the generator brings its closure along; a static one, or one that captures nothing, does not.
     private static (string Allocation, string Advice)? DescribeLocalFunction(IMethodReferenceOperation localFunction, bool stateful, string into)
     {
-        var captured = localFunction.Method.IsStatic ? ImmutableArray<ISymbol>.Empty : GeneratorCaptures.OfLocalFunction(localFunction);
+        var captured = localFunction.Method.IsStatic ? [] : GeneratorCaptures.OfLocalFunction(localFunction);
         if (captured.IsEmpty)
         {
             return null;
@@ -138,14 +143,16 @@ public sealed class CapturingGeneratorAnalyzer : DiagnosticAnalyzer
 
     private static ITypeSymbol? ReceiverType(IInvocationOperation invocation)
     {
-        if (invocation.Instance is not null || !invocation.TargetMethod.IsExtensionMethod || invocation.Arguments.Length == 0)
+        // An extension block member takes its receiver as the instance, converted to the extended type.
+        if (invocation.Instance is { } instance)
         {
-            return invocation.Instance?.Type;
+            return invocation.TargetMethod.ContainingType is { IsExtension: true } ? Unconverted(instance).Type : instance.Type;
         }
 
-        var receiver = invocation.Arguments[0].Value;
-        return (receiver is IConversionOperation conversion ? conversion.Operand : receiver).Type;
+        return invocation.TargetMethod.IsExtensionMethod && invocation.Arguments.Length > 0 ? Unconverted(invocation.Arguments[0].Value).Type : null;
     }
+
+    private static IOperation Unconverted(IOperation operation) => operation is IConversionOperation conversion ? conversion.Operand : operation;
 
     private static string Join(ImmutableArray<ISymbol> captured)
     {
