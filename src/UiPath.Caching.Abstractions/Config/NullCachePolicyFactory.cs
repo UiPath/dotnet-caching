@@ -9,7 +9,7 @@ public sealed class NullCachePolicyFactory : ICachePolicyFactory
 
     public CachePolicy? Default => null;
 
-    public IEnumerable<string> Keys => Array.Empty<string>();
+    public IEnumerable<string> Keys => [];
 
     public CachePolicy? Resolve(string policyName) => default;
 }

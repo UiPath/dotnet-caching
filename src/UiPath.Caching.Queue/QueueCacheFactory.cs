@@ -2,7 +2,7 @@ namespace UiPath.Caching;
 
 public sealed class QueueCacheFactory : IQueueCacheFactory
 {
-    private readonly Dictionary<string, IQueueCacheProvider> _providers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, IQueueCacheProvider> _providers = [with(StringComparer.OrdinalIgnoreCase)];
     private readonly CacheOptions _options;
     private volatile bool _disposed;
 

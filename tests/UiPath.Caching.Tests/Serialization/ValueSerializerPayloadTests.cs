@@ -77,7 +77,7 @@ public class ValueSerializerPayloadTests
     [Fact]
     public void Growing_keeps_the_header_when_the_serializer_writes_in_pieces()
     {
-        var serializer = new Fake([0x1A5], 0x1A5, Enumerable.Range(0, 5000).Select(i => (byte)i).ToArray(), chunk: 7);
+        var serializer = new Fake([0x1A5], 0x1A5, [.. Enumerable.Range(0, 5000).Select(i => (byte)i)], chunk: 7);
 
         using var payload = Write(serializer, 1);
 

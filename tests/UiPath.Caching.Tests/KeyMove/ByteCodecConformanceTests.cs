@@ -160,7 +160,7 @@ public sealed class ByteCodecConformanceTests(RedisContainerFixture fixture) : I
     private static (int Exact, List<int> Reused) SweepPoolBuckets(IByteCodecCache cache)
     {
         var random = new Random(7);
-        var text = new string(Enumerable.Range(0, 70_000).Select(_ => (char)random.Next('a', 'z' + 1)).ToArray());
+        var text = new string([.. Enumerable.Range(0, 70_000).Select(_ => (char)random.Next('a', 'z' + 1))]);
         var exact = 0;
         var reused = new List<int>();
         for (var length = 8_000; length <= 66_000; length += 1)

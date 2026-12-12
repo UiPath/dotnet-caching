@@ -60,7 +60,7 @@ internal sealed class RecordingTelemetryProvider : ICachingTelemetryProvider
     {
         lock (_gate)
         {
-            return source.ToArray();
+            return [.. source];
         }
     }
 }

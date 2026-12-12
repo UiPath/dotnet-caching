@@ -14,7 +14,7 @@ internal sealed partial class MultilayerHashCache
         }
 
         policy ??= _defaultPolicy;
-        var cacheEntry = await GetCacheEntryAsync<T>(_entryBuilder.BuildEntryOptions<T>(cacheKey, new[] { field }, default, token: token), policy);
+        var cacheEntry = await GetCacheEntryAsync<T>(_entryBuilder.BuildEntryOptions<T>(cacheKey, [field], default, token: token), policy);
         if (cacheEntry.Value == null)
         {
             return default;

@@ -29,7 +29,7 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
     // Taken first: a notice adopts bounds and updates its window as one step.
     private readonly Lock _noticeLock = new();
     private readonly Queue<(string Raw, long At)> _seen = new();
-    private readonly HashSet<string> _seenIdentities = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _seenIdentities = [with(StringComparer.Ordinal)];
     private readonly Lock _windowLock = new();
 #pragma warning disable SER010 // Server-native maintenance notifications are for evaluation purposes only
     private readonly Dictionary<MaintenanceNotificationType, List<AnnouncedWindow>> _outstanding = [];
@@ -609,7 +609,7 @@ public sealed class RedisPlannedMaintenance : IRedisPlannedMaintenance, IHostedS
 
         if (!_familyIdentities.TryGetValue(starter, out var applied))
         {
-            applied = new HashSet<string>(StringComparer.Ordinal);
+            applied = [with(StringComparer.Ordinal)];
             _familyIdentities[starter] = applied;
         }
 

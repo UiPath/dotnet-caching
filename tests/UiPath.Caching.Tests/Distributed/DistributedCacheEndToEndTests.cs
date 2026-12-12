@@ -100,7 +100,7 @@ public class DistributedCacheEndToEndTests
             token);
 
         (await cache.GetAsync("AbC", token)).Should()
-            .Equal(new byte[] { 1, 2, 3 }, "the array half reads what the buffer half wrote");
+            .Equal([1, 2, 3], "the array half reads what the buffer half wrote");
 
         await cache.SetAsync("xYz",
             [4, 5],

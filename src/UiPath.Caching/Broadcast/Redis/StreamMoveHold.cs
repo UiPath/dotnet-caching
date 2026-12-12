@@ -5,9 +5,9 @@ namespace UiPath.Caching.Broadcast.Redis;
 /// <summary>Keeps every group and stream of the moves in progress, on either side, while each move lasts.</summary>
 internal sealed class StreamMoveHold : IStreamGroupHold
 {
-    private readonly Dictionary<string, HashSet<string>> _byGroup = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<string>> _byGroup = [with(StringComparer.Ordinal)];
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, string[]> _prefixesByGroup = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string[]> _prefixesByGroup = [with(StringComparer.Ordinal)];
     private volatile HashSet<string> _all = [];
     private volatile string[] _prefixes = [];
     private volatile HashSet<string>? _departed;

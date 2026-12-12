@@ -78,7 +78,7 @@ public class SharedGenerationTests
 
             batchGenerating.TrySetResult();
             await release.Task.WaitAsync(token);
-            return states.Select(s => new KeyValuePair<string, string?>(s, "batch")).ToArray();
+            return [.. states.Select(s => new KeyValuePair<string, string?>(s, "batch"))];
         }
 
         async Task<string?> GenerateSingle(CancellationToken token)
@@ -148,7 +148,7 @@ public class SharedGenerationTests
                 await release.Task.WaitAsync(token);
             }
 
-            return states.Select(s => new KeyValuePair<string, string?>(s, s)).ToArray();
+            return [.. states.Select(s => new KeyValuePair<string, string?>(s, s))];
         }
 
         var aRead = cache.GetOrAddAsync<string, string>([new("k", "k"), new("a", "a")], Generate, policy: null, Ct);
@@ -586,7 +586,7 @@ public class SharedGenerationTests
         {
             started.SetResult();
             await release.Task;
-            return states.Select(s => new KeyValuePair<string, string?>(s, "old")).ToArray();
+            return [.. states.Select(s => new KeyValuePair<string, string?>(s, "old"))];
         }
 
         Task<KeyValuePair<string, string?>[]> Second(string[] states, CancellationToken token)
@@ -699,7 +699,7 @@ public class SharedGenerationTests
     {
         var inner = Substitute.For<ICache>();
         ValueTaskStubs.Returns(inner.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()), new ValueTask<ICacheEntry<string?>>(new TestCacheEntry<string?> { Expiration = DateTimeOffset.MinValue }));
-        ValueTaskStubs.Returns(inner.GetCacheEntriesAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()), call => new ValueTask<KeyValuePair<CacheKey, ICacheEntry<string?>>[]>(call.Arg<CacheKey[]>().Select(k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, new TestCacheEntry<string?> { Expiration = DateTimeOffset.MinValue })).ToArray()));
+        ValueTaskStubs.Returns(inner.GetCacheEntriesAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()), call => new ValueTask<KeyValuePair<CacheKey, ICacheEntry<string?>>[]>([.. call.Arg<CacheKey[]>().Select(k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, new TestCacheEntry<string?> { Expiration = DateTimeOffset.MinValue }))]));
         inner.SetAsync<string>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(true);
         inner.SetAsync<string>(Arg.Any<KeyValuePair<CacheKey, string?>[]>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(true);
         return inner;

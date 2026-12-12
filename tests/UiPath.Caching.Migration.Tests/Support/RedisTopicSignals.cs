@@ -9,8 +9,8 @@ namespace UiPath.Caching.Migration.Tests.Support;
 internal sealed class RedisTopicSignals(string[] topicNames, bool streams = true)
 {
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly HashSet<string> _groupsMade = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _doorbellsSubscribed = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _groupsMade = [with(StringComparer.Ordinal)];
+    private readonly HashSet<string> _doorbellsSubscribed = [with(StringComparer.Ordinal)];
     private readonly Lock _gate = new();
     private Func<Task>? _ring;
 

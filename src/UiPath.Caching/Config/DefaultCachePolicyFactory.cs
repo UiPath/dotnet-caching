@@ -15,7 +15,7 @@ internal sealed class DefaultCachePolicyFactory : ICachePolicyFactory
     {
         var registry = valueSerializers ?? ValueSerializerRegistry.Empty;
         Default = WithResolvedSerializer("default", defaultPolicy, registry, negotiation);
-        _preMerged = new Dictionary<string, CachePolicy>(StringComparer.OrdinalIgnoreCase);
+        _preMerged = [with(StringComparer.OrdinalIgnoreCase)];
         var configured = new Dictionary<string, CachePolicy>(StringComparer.OrdinalIgnoreCase);
         if (policies is not null)
         {

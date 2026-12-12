@@ -101,7 +101,7 @@ internal sealed partial class MultilayerHashCache
         List<CacheKey>? failed = null;
         if (removals is not null)
         {
-            AddFailed(ref failed, await RemoveChunkAsync<T>(removals.ToArray(), removals.Count, announce, token).ConfigureAwait(false));
+            AddFailed(ref failed, await RemoveChunkAsync<T>([.. removals], removals.Count, announce, token).ConfigureAwait(false));
         }
 
         if (entryCount == 0)

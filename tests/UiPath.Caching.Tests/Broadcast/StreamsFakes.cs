@@ -41,11 +41,10 @@ internal static class StreamsFakes
         Arg.Is<RedisKey>(key => key.ToString().StartsWith(settings.ProbeKey.ToString(), StringComparison.Ordinal));
 
     /// <summary>The distinct keys the group was created on.</summary>
-    internal static List<string> ProbeKeysUsed(IDatabase database) => database.ReceivedCalls()
+    internal static List<string> ProbeKeysUsed(IDatabase database) => [.. database.ReceivedCalls()
         .Where(call => call.GetMethodInfo().Name == nameof(IDatabase.StreamCreateConsumerGroupAsync))
         .Select(call => call.GetArguments()[0]!.ToString()!)
-        .Distinct()
-        .ToList();
+        .Distinct()];
 
     internal static StreamsProbeSettings Settings(StreamsUnsupportedAction action = StreamsUnsupportedAction.PubSub, bool useOnQuirkServers = false, ILogger? logger = null, TimeProvider? clock = null) =>
         new(new RedisKey("app:streams:capability-probe"), action, useOnQuirkServers, logger ?? new RecordedLogger(), clock ?? new ManualTimeProvider());

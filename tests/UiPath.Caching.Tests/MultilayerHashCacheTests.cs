@@ -112,7 +112,7 @@ public class MultilayerHashCacheTests(ITestContextAccessor testContextAccessor) 
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(expectedCacheEntry);
 
-        var actual = await Sut.GetAsync<string>(_cacheKey, _fixture.CreateMany<string>().ToArray(), token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.GetAsync<string>(_cacheKey, [.. _fixture.CreateMany<string>()], token: testContextAccessor.Current.CancellationToken);
         actual.Should().BeEmpty();
     }
 

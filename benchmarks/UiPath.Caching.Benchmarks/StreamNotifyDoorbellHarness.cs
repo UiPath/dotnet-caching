@@ -197,7 +197,7 @@ internal static class StreamNotifyDoorbellHarness
             await readerTask;
 
             await Console.Error.WriteLineAsync($"[cell]   wrote={written} observed={samples.Count}");
-            return samples.ToList();
+            return [.. samples];
         }
         finally
         {

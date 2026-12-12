@@ -248,9 +248,9 @@ public sealed partial class InstanceMoveGateTests
         {
             "source_missing" => [],
             "stale" => new[] { InstanceMoveRegistrationEvidence.ReadsBoth(Group, state with { Id = "previous" }) },
-            "router_collision" => new[] { $"sw={Group}:1" },
-            "bypass" => new[] { sw, NodeAdvert.Bypass },
-            _ => new[] { sw },
+            "router_collision" => [$"sw={Group}:1"],
+            "bypass" => [sw, NodeAdvert.Bypass],
+            _ => [sw],
         };
         var destinationTokens = condition == "destination_missing" ? new[] { sw } : [sw, sg];
         var src = input.Source with { ReadView = (_, _) => View(sourceTokens) };

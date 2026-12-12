@@ -18,7 +18,7 @@ internal static class GeneratorCaptures
         }
 
         var found = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-        Collect(model, lambda.Body, syntax, flow.CapturedInside, found, new HashSet<ISymbol>(SymbolEqualityComparer.Default));
+        Collect(model, lambda.Body, syntax, flow.CapturedInside, found, [with(SymbolEqualityComparer.Default)]);
         return Ordered(found);
     }
 
@@ -31,7 +31,7 @@ internal static class GeneratorCaptures
         }
 
         var found = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-        Collect(model, group, group.Syntax, Enumerable.Empty<ISymbol>(), found, new HashSet<ISymbol>(SymbolEqualityComparer.Default));
+        Collect(model, group, group.Syntax, [], found, [with(SymbolEqualityComparer.Default)]);
         return Ordered(found);
     }
 

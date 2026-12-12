@@ -40,7 +40,7 @@ public class MessagePackEventFormatterTests
             { "a body that is not a map", Body((ref MessagePackWriter w) => w.WriteArrayHeader(0)), false },
             { "trailing bytes", Body((ref MessagePackWriter w) => { w.WriteMapHeader(1); w.Write(2); w.Write("urn:node-a"); w.WriteNil(); }), false },
             { "a truncated map", Body((ref MessagePackWriter w) => { w.WriteMapHeader(2); w.Write(2); w.Write("urn:node-a"); }), false },
-            { "a count beyond an int", Body((ref MessagePackWriter w) => w.WriteRaw(new byte[] { 0xDF, 0xFF, 0xFF, 0xFF, 0xFF })), false },
+            { "a count beyond an int", Body((ref MessagePackWriter w) => w.WriteRaw([0xDF, 0xFF, 0xFF, 0xFF, 0xFF])), false },
             { "a count the body cannot hold", Body((ref MessagePackWriter w) => w.WriteMapHeader(100_000_000)), false },
         };
     }

@@ -661,7 +661,7 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
         _primary.EndPoint.Returns(new DnsEndPoint("primary", 6379));
         _primary.ExecuteAsync(Arg.Any<int?>(), Arg.Is<string>(command => command == "SCAN"), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
             .Returns(_ => RedisResult.Create([RedisResult.Create((RedisValue)0), RedisResult.Create(_streams)]));
-        _redisConnector.GetPrimaries().Returns(_ => new[] { _primary });
+        _redisConnector.GetPrimaries().Returns(_ => [_primary]);
 
         _telemetryProvider = new RecordingTelemetryProvider();
         _fixture.Inject<ICachingTelemetryProvider>(_telemetryProvider);

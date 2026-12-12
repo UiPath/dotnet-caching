@@ -18,7 +18,7 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
 
     private static readonly char[] ForbiddenInGroup = ['+', '@', '=', '{', '}'];
 
-    private readonly Dictionary<string, GroupCutover> _byName = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, GroupCutover> _byName = [with(StringComparer.Ordinal)];
     private readonly HashSet<string> _failedPredicate = [];
     private readonly Lock _evaluating = new();
     private readonly SemaphoreSlim _refreshing = new(1, 1);

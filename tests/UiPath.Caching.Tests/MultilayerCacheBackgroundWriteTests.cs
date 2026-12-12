@@ -172,7 +172,7 @@ public class MultilayerCacheBackgroundWriteTests
             return Task.FromException<bool>(new OperationCanceledException(cancelled.Token));
         };
 
-        (await h.Cache.RemoveAsync<string>(new CacheKey[] { "a", "b" }, cancelled.Token)).Should().BeFalse();
+        (await h.Cache.RemoveAsync<string>(["a", "b"], cancelled.Token)).Should().BeFalse();
 
         h.Log.Should().Contain(["event:a", "event:b"]);
     }

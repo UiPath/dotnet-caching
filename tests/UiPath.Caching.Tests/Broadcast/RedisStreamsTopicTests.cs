@@ -715,7 +715,7 @@ public class RedisStreamsTopicTests(ITestContextAccessor testContextAccessor) : 
                 Interlocked.Increment(ref reads);
                 return Task.FromResult(RedisResult.Create(
                 [
-                    RedisResult.Create(new RedisValue[] { "length", 0, "last-generated-id", "0-0", "entries-added", 0 }),
+                    RedisResult.Create(["length", 0, "last-generated-id", "0-0", "entries-added", 0]),
                     RedisResult.Create(Array.Empty<RedisResult>()),
                     RedisResult.Create(RedisValue.Null),
                 ]));

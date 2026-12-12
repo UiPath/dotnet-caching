@@ -1092,7 +1092,7 @@ public sealed class RedisPlannedMaintenanceRoutingTests : IDisposable
         {
             lock (_gate)
             {
-                return source.ToArray();
+                return [.. source];
             }
         }
     }
@@ -1162,7 +1162,7 @@ internal sealed class AdvanceableClock(DateTimeOffset now) : TimeProvider
         lock (_timers)
         {
             _now = _now.Add(by);
-            due = _timers.Where(timer => timer.IsDue(_now.UtcTicks)).ToArray();
+            due = [.. _timers.Where(timer => timer.IsDue(_now.UtcTicks))];
         }
 
         foreach (var timer in due)

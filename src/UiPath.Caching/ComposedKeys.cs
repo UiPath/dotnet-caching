@@ -40,7 +40,7 @@ internal class ComposedKeys<TItem>(IEnumerable<TItem> source, Func<TItem, CacheK
         }
 
         // A stream cannot be read twice, so its keys are remembered as they pass.
-        return new ComposedKeys<TItem>(source, keyOf, compose, rekey) { _originals = new Dictionary<string, CacheKey>(StringComparer.Ordinal) };
+        return new ComposedKeys<TItem>(source, keyOf, compose, rekey) { _originals = [with(StringComparer.Ordinal)] };
     }
 
     internal IReadOnlyList<CacheKey> Restore(IReadOnlyList<CacheKey> failed)
@@ -60,7 +60,7 @@ internal class ComposedKeys<TItem>(IEnumerable<TItem> source, Func<TItem, CacheK
     }
 
     /// <summary>Every caller key of a counted input, in its order.</summary>
-    internal List<CacheKey> Originals() => source.Select(keyOf).ToList();
+    internal List<CacheKey> Originals() => [.. source.Select(keyOf)];
 
     /// <summary>The caller's keys behind one chunk's failed keys; a key the chunk folded gives back each caller key folded into it.</summary>
     internal List<CacheKey>? RestoreChunk(List<CacheKey>? failed, TItem[] chunk, CacheKey[] originals, int count)

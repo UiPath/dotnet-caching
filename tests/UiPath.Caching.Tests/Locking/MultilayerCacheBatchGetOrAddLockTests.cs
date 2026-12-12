@@ -71,7 +71,7 @@ public class MultilayerCacheBatchGetOrAddLockTests(ITestContextAccessor testCont
             await release.Task.WaitAsync(ct);
             Interlocked.Increment(ref generatorCalls);
             Interlocked.Decrement(ref concurrent);
-            return requested.Select(id => new KeyValuePair<long, string?>(id, "v:" + id)).ToArray();
+            return [.. requested.Select(id => new KeyValuePair<long, string?>(id, "v:" + id))];
         }
 
         var tasks = Enumerable.Range(0, 16)
@@ -100,9 +100,7 @@ public class MultilayerCacheBatchGetOrAddLockTests(ITestContextAccessor testCont
             {
                 var first = Interlocked.Increment(ref reads) == 1;
                 if (!first) { secondReading.TrySetResult(); }
-                return c.Arg<CacheKey[]>()!
-                    .Select(k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, first && k == (CacheKey)"b" ? gated : Entry(k)))
-                    .ToArray();
+                return [.. c.Arg<CacheKey[]>()!.Select(k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, first && k == (CacheKey)"b" ? gated : Entry(k)))];
             });
         var calls = new ConcurrentQueue<long[]>();
         var generatorEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -113,7 +111,7 @@ public class MultilayerCacheBatchGetOrAddLockTests(ITestContextAccessor testCont
             calls.Enqueue(requested);
             generatorEntered.TrySetResult();
             await release.Task.WaitAsync(ct);
-            return requested.Select(id => new KeyValuePair<long, string?>(id, "v:" + id)).ToArray();
+            return [.. requested.Select(id => new KeyValuePair<long, string?>(id, "v:" + id))];
         }
 
         KeyValuePair<CacheKey, long>[] entries = [new((CacheKey)"a", 1L), new((CacheKey)"b", 2L)];
@@ -147,7 +145,7 @@ public class MultilayerCacheBatchGetOrAddLockTests(ITestContextAccessor testCont
             lock (observed) { observed.Add(requested); }
             firstEntered.TrySetResult();
             await release.Task.WaitAsync(ct);
-            return requested.Select(id => new KeyValuePair<long, string?>(id, "v:" + id)).ToArray();
+            return [.. requested.Select(id => new KeyValuePair<long, string?>(id, "v:" + id))];
         }
 
         Task<KeyValuePair<long, string?>[]> Fast(long[] requested, CancellationToken _)
@@ -183,13 +181,12 @@ public class MultilayerCacheBatchGetOrAddLockTests(ITestContextAccessor testCont
             .Returns(c =>
             {
                 var round = Interlocked.Increment(ref probeRounds);
-                return c.Arg<CacheKey[]>()!
+                return [.. c.Arg<CacheKey[]>()!
                     .Select(k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(
                         k,
                         round >= 2 && k == (CacheKey)"a"
                             ? new TestCacheEntry<string?> { Value = "refilled:a", Expiration = _clock.GetUtcNow().AddMinutes(10), Found = true }
-                            : new TestCacheEntry<string?> { Value = null, Expiration = DateTimeOffset.MinValue }))
-                    .ToArray();
+                            : new TestCacheEntry<string?> { Value = null, Expiration = DateTimeOffset.MinValue }))];
             });
 
         var observed = new List<long[]>();
@@ -221,9 +218,7 @@ public class MultilayerCacheBatchGetOrAddLockTests(ITestContextAccessor testCont
             .Returns(c =>
             {
                 Interlocked.Increment(ref probeRounds);
-                return c.Arg<CacheKey[]>()!
-                    .Select(k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, new TestCacheEntry<string?> { Value = null, Expiration = DateTimeOffset.MinValue }))
-                    .ToArray();
+                return [.. c.Arg<CacheKey[]>()!.Select(k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, new TestCacheEntry<string?> { Value = null, Expiration = DateTimeOffset.MinValue }))];
             });
         var observed = new List<long[]>();
 
@@ -270,7 +265,7 @@ public class MultilayerCacheBatchGetOrAddLockTests(ITestContextAccessor testCont
 
         var batch = Sut.GetOrAddAsync<string, long>(
             [new((CacheKey)"a", 1L)],
-            async (ids, ct) => { await Track(ct); return ids.Select(id => new KeyValuePair<long, string?>(id, "v")).ToArray(); },
+            async (ids, ct) => { await Track(ct); return [.. ids.Select(id => new KeyValuePair<long, string?>(id, "v"))]; },
             (CachePolicy?)null,
             token).AsTask();
         await started.Task.WaitAsync(token);
@@ -331,9 +326,7 @@ public class MultilayerCacheBatchGetOrAddLockTests(ITestContextAccessor testCont
             });
 
         _innerCache.GetCacheEntriesAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
-            .Returns(c => c.Arg<CacheKey[]>()!
-                .Select(k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, Entry(k)))
-                .ToArray());
+            .Returns(c => [.. c.Arg<CacheKey[]>()!.Select(k => new KeyValuePair<CacheKey, ICacheEntry<string?>>(k, Entry(k)))]);
 
         _innerCache.GetCacheEntryAsync<string>(Arg.Any<CacheKey>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns<ICacheEntry<string?>>(c => Entry(c.Arg<CacheKey>()));

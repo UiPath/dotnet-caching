@@ -446,7 +446,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     {
         if (redisKeys.Length < 2)
         {
-            return [Enumerable.Range(0, redisKeys.Length).ToArray()];
+            return [[.. Enumerable.Range(0, redisKeys.Length)]];
         }
 
         var database = Database;

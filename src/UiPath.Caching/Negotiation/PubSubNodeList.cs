@@ -7,7 +7,7 @@ internal sealed class PubSubNodeList(ISubscriberSource source)
     public const string PatternKey = "(patterns)";
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, long> _confirmedShort = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _confirmedShort = [with(StringComparer.Ordinal)];
     private Dictionary<string, ChannelState>? _previous;
     private int _endpoints;
 

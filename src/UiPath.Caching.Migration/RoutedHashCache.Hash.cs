@@ -66,7 +66,7 @@ internal sealed partial class RoutedHashCache<T>
         return selected;
     }
 
-    private static Dictionary<string, T?> Empty() => new(StringComparer.Ordinal);
+    private static Dictionary<string, T?> Empty() => [with(StringComparer.Ordinal)];
 
     private static CacheExpiry Rel(TimeSpan expiration) => CacheExpiry.After(CacheExpiration.ThrowIfNotPositive(expiration));
 

@@ -9,7 +9,7 @@ internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCa
     // A hash that stays a write short for long, such as when a write of this node was never laid over it, must not hold every write since.
     private const int MaxOwnWritesAhead = 32;
 
-    private readonly Lock[] _mergeLocks = Enumerable.Range(0, 64).Select(static _ => new Lock()).ToArray();
+    private readonly Lock[] _mergeLocks = [.. Enumerable.Range(0, 64).Select(static _ => new Lock())];
     private readonly IHashCache _innerCache;
     private readonly InFlight<InFlightKey, object?> _generations = new();
     private readonly HashCacheEntryBuilder _entryBuilder;
@@ -90,7 +90,7 @@ internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCa
         value is null || value.Count == 0;
 
     private static ImmutableDictionary<string, T?> Empty<T>() =>
-        ImmutableDictionary<string, T?>.Empty;
+        [];
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Cache missed. generating new {CacheKey}")]
     private partial void LogCacheMissed(LoggedKey cacheKey);

@@ -87,14 +87,14 @@ public class CacheOfTBatchGetOrAddTests(ITestContextAccessor testContextAccessor
 
         var result = sut.GetOrAdd(
             [(CacheKey)"a", (CacheKey)"b"],
-            keys => keys.Select(k => new KeyValuePair<CacheKey, string?>(k, "v:" + k.Name)).ToArray(),
+            keys => [.. keys.Select(k => new KeyValuePair<CacheKey, string?>(k, "v:" + k.Name))],
             testContextAccessor.Current.CancellationToken);
 
         result.Select(r => r.Value).Should().Equal("v:a", "v:b");
     }
 
     private static KeyValuePair<CacheKey, long>[] Entries(params long[] ids) =>
-        ids.Select(id => new KeyValuePair<CacheKey, long>((CacheKey)$"user:{id}", id)).ToArray();
+        [.. ids.Select(id => new KeyValuePair<CacheKey, long>((CacheKey)$"user:{id}", id))];
     /// <summary>Prefixes every key.</summary>
     private sealed class PrefixStrategy : ICacheKeyStrategy, ISpanCacheKeyStrategy
     {

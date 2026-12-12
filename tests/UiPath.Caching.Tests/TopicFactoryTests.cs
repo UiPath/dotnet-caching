@@ -127,7 +127,7 @@ public class TopicFactoryTests : IAsyncLifetime
     public ValueTask InitializeAsync()
     {
         _topicKey = _fixture.Create<string>();
-        _providers = _fixture.CreateMany<ITopicProvider>().ToList();
+        _providers = [.. _fixture.CreateMany<ITopicProvider>()];
         _providers.ForEach(p => p.Enabled.Returns(true));
         _defaultProvider = _providers.Skip(1).First();
         _cacheOptions = new CacheOptions

@@ -17,11 +17,10 @@ internal static class Verify
         """;
 
     // The running runtime's assemblies (UiPath.Caching.Abstractions among them): no reference pack to download.
-    private static readonly ImmutableArray<MetadataReference> References = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+    private static readonly ImmutableArray<MetadataReference> References = [.. ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
         .Split(Path.PathSeparator)
         .Where(path => path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
-        .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))
-        .ToImmutableArray();
+        .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))];
 
     /// <summary>The running runtime's assemblies, for a test that builds its own compilation.</summary>
     internal static ImmutableArray<MetadataReference> RuntimeReferences => References;

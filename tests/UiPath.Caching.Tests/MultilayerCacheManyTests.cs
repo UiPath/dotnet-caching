@@ -648,7 +648,7 @@ public class MultilayerCacheManyTests
         return fewest / Calls;
     }
 
-    private static CacheKey[] Keys(int count) => Enumerable.Range(0, count).Select(i => (CacheKey)$"k{i}").ToArray();
+    private static CacheKey[] Keys(int count) => [.. Enumerable.Range(0, count).Select(i => (CacheKey)$"k{i}")];
 
     /// <summary>Keys whose <see cref="System.Collections.ICollection.Count"/>, the one the batch reads up front, is wrong.</summary>
     private sealed class Miscounted(CacheKey[] keys, int count) : IEnumerable<CacheKey>, System.Collections.ICollection

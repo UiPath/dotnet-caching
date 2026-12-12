@@ -15,7 +15,7 @@ internal sealed class DepartedOwners
     internal DepartedOwners(IReadOnlyList<StoredAdvertisement> entries, FormatNegotiationOptions negotiation, TimeSpan quarantine, bool sameClock = true)
     {
         _sameClock = sameClock;
-        _byNode = new Dictionary<string, StoredAdvertisement>(StringComparer.Ordinal);
+        _byNode = [with(StringComparer.Ordinal)];
         foreach (var entry in entries)
         {
             _byNode[entry.NodeId] = entry;

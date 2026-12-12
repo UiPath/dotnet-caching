@@ -206,7 +206,7 @@ public class MigrateOnReadHashIntegrationTests(RedisContainerFixture fixture)
 
         writes.Count.Should().Be(3, "25 fields in commands of 10");
         sizes.Where(size => size > 0).Order().Should().Equal(15, 30, 30);
-        (await StoredAsync(raw, redisKey, fields.Select(f => f.Item1).ToArray())).Should().AllSatisfy(v => v.Should().Equal(FastX));
+        (await StoredAsync(raw, redisKey, [.. fields.Select(f => f.Item1)])).Should().AllSatisfy(v => v.Should().Equal(FastX));
         harness.Outcomes("done").Should().Be(25);
     }
 
@@ -256,7 +256,7 @@ public class MigrateOnReadHashIntegrationTests(RedisContainerFixture fixture)
             (await harness.Hashes().GetAsync<string>(key, harness.Resolve(MigrateOnReadHarness.Migrating), Ct)).Should().HaveCount(25);
             await harness.Migrator.WhenIdleAsync(Ct);
 
-            var stored = await StoredAsync(raw, redisKey, fields.Select(f => f.Item1).ToArray());
+            var stored = await StoredAsync(raw, redisKey, [.. fields.Select(f => f.Item1)]);
             stored.Count(v => v![0] == 0x10).Should().Be(10, "the first batch went before the node list changed");
             stored.Count(v => v!.SequenceEqual(JsonX)).Should().Be(15);
             writes.Count.Should().Be(1);
@@ -654,7 +654,7 @@ public class MigrateOnReadHashIntegrationTests(RedisContainerFixture fixture)
         (await harness.Hashes().GetAsync<string>(key, harness.Resolve(MigrateOnReadHarness.Migrating), Ct)).Should().HaveCount(25);
         await harness.Migrator.WhenIdleAsync(Ct);
 
-        (await StoredAsync(raw, redisKey, fields.Select(f => f.Item1).ToArray())).Should().AllSatisfy(v => v.Should().Equal(FastX));
+        (await StoredAsync(raw, redisKey, [.. fields.Select(f => f.Item1)])).Should().AllSatisfy(v => v.Should().Equal(FastX));
         harness.Outcomes("done").Should().Be(25);
     }
 
@@ -671,7 +671,7 @@ public class MigrateOnReadHashIntegrationTests(RedisContainerFixture fixture)
         (await harness.Hashes().GetAsync<string>(key, harness.Resolve(MigrateOnReadHarness.Migrating), Ct)).Should().HaveCount(8);
         await harness.Migrator.WhenIdleAsync(Ct);
 
-        var stored = await StoredAsync(raw, redisKey, fields.Select(f => f.Item1).ToArray());
+        var stored = await StoredAsync(raw, redisKey, [.. fields.Select(f => f.Item1)]);
         stored.Count(v => v![0] == 0x10).Should().Be(5, "a megabyte of fields in one rewrite, then the rest on a later read");
         harness.Outcomes("done").Should().Be(5);
     }

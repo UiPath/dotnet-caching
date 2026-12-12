@@ -9,7 +9,7 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
     private static readonly TimeSpan MaxDelay = TimeSpan.FromDays(30);
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Entry> _entries = [with(StringComparer.Ordinal)];
     private TaskCompletionSource? _empty;
     private int _announcing;
 

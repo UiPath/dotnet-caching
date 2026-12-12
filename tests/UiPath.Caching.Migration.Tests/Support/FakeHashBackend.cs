@@ -308,7 +308,7 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
                 return;
             }
 
-            store[key] = new StoredHash { Fields = new Dictionary<string, Item?>(fields), Expiration = options.Deadline, Metadata = options.Metadata };
+            store[key] = new StoredHash { Fields = [with(fields)], Expiration = options.Deadline, Metadata = options.Metadata };
         }
     }
 

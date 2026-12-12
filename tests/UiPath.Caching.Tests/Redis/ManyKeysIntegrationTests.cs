@@ -150,7 +150,7 @@ public sealed class ManyKeysIntegrationTests(RedisContainerFixture fixture) : ID
     private static CacheKey[] Keys(int count)
     {
         var run = Guid.NewGuid().ToString("N");
-        return Enumerable.Range(0, count).Select(i => (CacheKey)$"it-{run}-{i}").ToArray();
+        return [.. Enumerable.Range(0, count).Select(i => (CacheKey)$"it-{run}-{i}")];
     }
 
     private Task<bool> EventuallyAsync(Func<Task<bool>> condition) => _signals.UntilAsync(condition, Ct);

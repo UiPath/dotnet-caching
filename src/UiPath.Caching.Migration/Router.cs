@@ -7,7 +7,7 @@ internal sealed class Router : IRouter, IAsyncDisposable
     private static readonly TimeSpan PhaseLimit = TimeSpan.FromSeconds(5);
 
     private readonly RouterCore _core;
-    private readonly Dictionary<string, (Type Type, object Cache)> _caches = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (Type Type, object Cache)> _caches = [with(StringComparer.Ordinal)];
     private readonly IReadOnlyDictionary<string, string> _excluded;
     private readonly Lock _stopGate = new();
     private long _stopBegan;

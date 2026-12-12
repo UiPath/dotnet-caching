@@ -68,7 +68,7 @@ internal sealed partial class KeyedSubject<T> : IEventSubject<T> where T : IEven
         KeyValuePair<string, object>[] keyed;
         lock (_keyedLock)
         {
-            keyed = _keyedObservers.ToArray();
+            keyed = [.. _keyedObservers];
             _keyedObservers.Clear();
         }
 

@@ -268,7 +268,7 @@ public class EntryFrameTests
             }
         }
 
-        written.Should().Equal(new byte[] { 1, 2, 3, 4, 5, 6, 7, 0x10, 0x12, 0x14, 0x16 }, "these are the flags a write produces");
+        written.Should().Equal([1, 2, 3, 4, 5, 6, 7, 0x10, 0x12, 0x14, 0x16], "these are the flags a write produces");
     }
 
     [Fact]

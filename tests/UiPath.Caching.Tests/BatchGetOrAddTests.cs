@@ -25,7 +25,7 @@ public class BatchGetOrAddTests(ITestContextAccessor testContextAccessor)
         observed.Single().Should().Equal(States2And3, "only the states of missing entries reach the generator");
         result.Select(r => r.Key).Should().Equal(States1To3, "results are keyed by state, in request order");
         result.Select(r => r.Value).Should().Equal("A", "gen:2", "gen:3");
-        fake.SetKeySets.Single().Should().BeEquivalentTo(new[] { (CacheKey)"user:2", (CacheKey)"user:3" },
+        fake.SetKeySets.Single().Should().BeEquivalentTo([(CacheKey)"user:2", (CacheKey)"user:3"],
             "the cache is still written by key");
     }
 
@@ -96,7 +96,7 @@ public class BatchGetOrAddTests(ITestContextAccessor testContextAccessor)
 
         result.Select(r => r.Key).Should().Equal(States7, "one result per distinct STATE");
         observed.Single().Should().Equal(States7, "the generator is asked once, about the one state");
-        fake.SetKeySets.Single().Should().Equal(new[] { (CacheKey)"user:7" }, "only the first key for the state is written");
+        fake.SetKeySets.Single().Should().Equal([(CacheKey)"user:7"], "only the first key for the state is written");
         fake.Contains("other:7").Should().BeFalse("the dropped entry's key never reaches the cache");
     }
 
@@ -126,7 +126,7 @@ public class BatchGetOrAddTests(ITestContextAccessor testContextAccessor)
             Entries(1), Generator(observed, produce: _ => null), null, testContextAccessor.Current.CancellationToken);
 
         result.Single().Value.Should().BeNull();
-        fake.SetKeySets.Single().Should().Equal(new[] { (CacheKey)"user:1" },
+        fake.SetKeySets.Single().Should().Equal([(CacheKey)"user:1"],
             "null policy belongs to the implementation, so the pair is still handed to SetAsync");
         fake.Contains("user:1").Should().BeFalse("this implementation drops nulls when CacheNullValues is off");
     }
@@ -143,7 +143,7 @@ public class BatchGetOrAddTests(ITestContextAccessor testContextAccessor)
             testContextAccessor.Current.CancellationToken);
 
         result.Should().HaveCount(1);
-        fake.SetKeySets.Single().Should().Equal(new[] { (CacheKey)"user:1" },
+        fake.SetKeySets.Single().Should().Equal([(CacheKey)"user:1"],
             "the rogue pair has no key of its own, so it must be excluded from the write");
     }
 
@@ -274,7 +274,7 @@ public class BatchGetOrAddTests(ITestContextAccessor testContextAccessor)
         };
 
     private static KeyValuePair<CacheKey, long>[] Entries(params long[] ids) =>
-        ids.Select(id => new KeyValuePair<CacheKey, long>((CacheKey)$"user:{id}", id)).ToArray();
+        [.. ids.Select(id => new KeyValuePair<CacheKey, long>((CacheKey)$"user:{id}", id))];
 
     private static Func<long[], CancellationToken, Task<KeyValuePair<long, string?>[]>> Generator(
         List<long[]> observed, Func<long, string?>? produce = null, params long[] omit)

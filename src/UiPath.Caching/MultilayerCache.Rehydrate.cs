@@ -227,7 +227,7 @@ internal sealed partial class MultilayerCache
             }
         }
 
-        return remaining.ToArray();
+        return [.. remaining];
     }
 
     private bool TryKeepAdopted<T>(CacheEntryOptions target, long mark, ICacheEntry<T?> entry, CachePolicy policy, CancellationToken token)

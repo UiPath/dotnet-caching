@@ -4,7 +4,7 @@ namespace UiPath.Caching.Migration;
 internal sealed class KeyGates
 {
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, KeyState> _states = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, KeyState> _states = [with(StringComparer.Ordinal)];
     private KeyState? _spare;
 
     public int Count

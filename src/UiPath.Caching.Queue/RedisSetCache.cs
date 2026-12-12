@@ -142,7 +142,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
             return [];
         }
 
-        IReadOnlyCollection<T?> ret = Array.Empty<T?>();
+        IReadOnlyCollection<T?> ret = [];
         var operation = StartOperation<T>();
         try
         {
@@ -152,7 +152,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
                 return s.Self.Database.SetPopAsync(s.Key, s.Count, CommandFlags.DemandMaster).AsValueTask();
             },
             (Self: this, Key: redisKey, Count: count),
-            Array.Empty<RedisValue>(),
+            [],
             token).ConfigureAwait(false);
             ret = Deserialize<T>(values);
             operation.Stop();
@@ -180,7 +180,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
             return [];
         }
 
-        IReadOnlyCollection<T?> ret = Array.Empty<T?>();
+        IReadOnlyCollection<T?> ret = [];
         var operation = StartOperation<T>();
         try
         {
@@ -190,7 +190,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
                 return s.Self.Database.SetMembersAsync(s.Key, s.Self.ReadFlagsFor(s.Key)).AsValueTask();
             },
             (Self: this, Key: redisKey),
-            Array.Empty<RedisValue>(),
+            [],
             token).ConfigureAwait(false);
             ret = Deserialize<T>(values);
             operation.Stop();

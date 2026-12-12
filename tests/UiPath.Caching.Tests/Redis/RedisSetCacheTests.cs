@@ -226,7 +226,7 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
     [Fact]
     public async Task Add_many_empty_returns_zero_without_transaction()
     {
-        var actual = await Sut.AddAsync<TestDto>(_cacheKey, Array.Empty<TestDto>(), policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.AddAsync<TestDto>(_cacheKey, [], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         actual.Should().Be(0);
         _database.DidNotReceive().CreateTransaction();

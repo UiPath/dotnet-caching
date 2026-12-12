@@ -58,7 +58,7 @@ public class GlobAgreementWithRedisTests(RedisContainerFixture fixture)
         }
         finally
         {
-            await db.KeyDeleteAsync(keys.Select(k => (RedisKey)(prefix + k)).ToArray());
+            await db.KeyDeleteAsync([.. keys.Select(k => (RedisKey)(prefix + k))]);
         }
     }
 

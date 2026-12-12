@@ -567,7 +567,7 @@ public class RedisCacheSerializerTests(ITestContextAccessor testContextAccessor)
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>()).Returns(_ =>
         {
             cts.Cancel();
-            return new RedisValue[] { new byte[] { 0x1E, 1 }, Header(0x10, "headered") };
+            return [new byte[] { 0x1E, 1 }, Header(0x10, "headered")];
         });
 
         var values = await sut.GetAsync<string>(["a", "b"], policy: null, cts.Token);
@@ -583,7 +583,7 @@ public class RedisCacheSerializerTests(ITestContextAccessor testContextAccessor)
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>()).Returns(_ =>
         {
             cts.Cancel();
-            return new RedisValue[] { new byte[] { 0x1E, 1 }, Header(0x10, "headered") };
+            return [new byte[] { 0x1E, 1 }, Header(0x10, "headered")];
         });
 
         var entries = await sut.GetCacheEntriesAsync<string>(["a", "b"], policy: null, cts.Token);

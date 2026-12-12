@@ -714,7 +714,7 @@ public sealed class FormatSweeperTests : IDisposable
             {
                 var index = i;
                 _primaries[i].ExecuteAsync(Arg.Any<int>(), "INFO", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>()).Returns(_ => Task.FromResult(Info(index)));
-                _primaries[i].ExecuteAsync(Arg.Any<int>(), "SCAN", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>()).Returns(ci => Task.FromResult(Page(index, ci.ArgAt<ICollection<object>>(2).ToArray())));
+                _primaries[i].ExecuteAsync(Arg.Any<int>(), "SCAN", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>()).Returns(ci => Task.FromResult(Page(index, [.. ci.ArgAt<ICollection<object>>(2)])));
             }
         }
 

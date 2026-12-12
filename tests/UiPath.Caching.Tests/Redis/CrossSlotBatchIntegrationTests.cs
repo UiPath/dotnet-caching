@@ -62,7 +62,7 @@ public sealed class CrossSlotBatchIntegrationTests(RedisContainerFixture fixture
 
         result.Should().Equal(entries.Select((e, i) => new KeyValuePair<string, string?>(e.Value, i == 0 ? "cached" : $"g-{e.Value}")));
         generated.Should().BeEquivalentTo(keys.Skip(1).Select(k => k.Name));
-        (await Cache(KnownCacheProviderNames.Redis).GetAsync<string>(keys.Skip(1).ToArray(), null, Ct))
+        (await Cache(KnownCacheProviderNames.Redis).GetAsync<string>([.. keys.Skip(1)], null, Ct))
             .Select(p => p.Value).Should().Equal(keys.Skip(1).Select(k => $"g-{k.Name}"));
     }
 

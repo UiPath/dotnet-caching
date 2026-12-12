@@ -127,7 +127,7 @@ internal sealed partial class KeyMoveClient<T>
         }
 
         var result = new Dictionary<string, PathRead<T>>(keys.Length, StringComparer.Ordinal);
-        var missing = await ProbePrimaryStandardAsync(data, keys.Distinct(StringComparer.Ordinal).ToList(), result, token).ConfigureAwait(false);
+        var missing = await ProbePrimaryStandardAsync(data, [.. keys.Distinct(StringComparer.Ordinal)], result, token).ConfigureAwait(false);
         await CompleteMovedSourceSliceAsync(data, missing, result, plan, confirm, token).ConfigureAwait(false);
         return confirm ? Array.ConvertAll(keys, key => result[key])
             : await Task.WhenAll(keys.Select(key => ObserveStaleForFillAsync(key, result[key], plan, token).AsTask())).ConfigureAwait(false);
@@ -201,7 +201,7 @@ internal sealed partial class KeyMoveClient<T>
 
         await At(SchedulePointStep.ReadDestinationOnMaster).ConfigureAwait(false);
         var groups = keys.GroupBy(key => data.Names.SlotOf(Standard(key)));
-        var slices = await Task.WhenAll(groups.Select(group => ReadPrimarySlotAsync(data, group.ToArray(), token))).ConfigureAwait(false);
+        var slices = await Task.WhenAll(groups.Select(group => ReadPrimarySlotAsync(data, [.. group], token))).ConfigureAwait(false);
         var missing = new List<string>();
         foreach (var (group, snapshots) in slices)
         {

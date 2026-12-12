@@ -75,7 +75,7 @@ internal sealed class ClearKit : IAsyncDisposable
             (await Store.InitAsync(Kit.Group, [Kit.Cid], CancellationToken.None)).Code.Should().Be(MoveScripts.StateCreated);
         }
 
-        foreach (var step in state == "S1" ? new[] { "S1" } : new[] { "S1", state })
+        foreach (var step in state == "S1" ? new[] { "S1" } : ["S1", state])
         {
             var from = await StateAsync();
             var target = TargetFrom(from, step, step == "S1" ? 0 : 1) with { MoveId = from.State == "S0" ? from.Ep + 1 : null };

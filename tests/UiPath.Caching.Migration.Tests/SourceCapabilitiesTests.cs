@@ -855,8 +855,8 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         var node = await OpenAsync(source);
         var cache = node.Router.Get<Item>(CacheName);
 
-        (await cache.SetAsync(Array.Empty<KeyValuePair<CacheKey, Item?>>(), Ct)).Should().BeTrue();
-        (await cache.RemoveAsync(Array.Empty<CacheKey>(), Ct)).Should().BeTrue();
+        (await cache.SetAsync([], Ct)).Should().BeTrue();
+        (await cache.RemoveAsync([], Ct)).Should().BeTrue();
 
         source.BatchWrites.Should().Be(0);
         source.PointWrites.Should().Be(0);
@@ -1046,7 +1046,7 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         var cache = node.Router.Get<Item>(CacheName);
         var result = remove
             ? await cache.RemoveAsync(keys, Ct)
-            : await cache.SetAsync(keys.Select(key => KeyValuePair.Create<CacheKey, Item?>(key, new Item("new"))).ToArray(), expiry, Ct);
+            : await cache.SetAsync([.. keys.Select(key => KeyValuePair.Create<CacheKey, Item?>(key, new Item("new")))], expiry, Ct);
 
         result.Should().BeFalse();
         source.BatchWrites.Should().Be(1);
@@ -1143,8 +1143,8 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
     private class InPlaceSource : IInPlaceSourceCache<Item>
     {
         public ConcurrentDictionary<string, SourceSnapshot<Item>> Rows { get; } = new(StringComparer.Ordinal);
-        public Dictionary<string, SourceRead<Item>> ReadFailures { get; } = new(StringComparer.Ordinal);
-        public Dictionary<string, WriteResult> WriteFailures { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, SourceRead<Item>> ReadFailures { get; } = [with(StringComparer.Ordinal)];
+        public Dictionary<string, WriteResult> WriteFailures { get; } = [with(StringComparer.Ordinal)];
         public List<(string, DateTimeOffset?)> Refreshes { get; } = [];
 
         public bool ReportBatchProgress { get; init; } = true;
@@ -1197,7 +1197,7 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
                 "throw" => throw new TimeoutException(),
                 "short" => [],
                 "null" => null!,
-                _ => keys.Select(Read).ToArray(),
+                _ => [.. keys.Select(Read)],
             };
         }
 

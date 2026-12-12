@@ -64,7 +64,7 @@ public sealed partial class InstancePromotionTests
 
         (await promoter.PromoteAsync(kit.Group, logical, state, Options(kit), Ct)).Should().Be(expected);
 
-        reported.Should().Equal(expected == InstancePromotionOutcome.Unknown ? [side] : Array.Empty<RecordSide>());
+        reported.Should().Equal(expected == InstancePromotionOutcome.Unknown ? [side] : []);
         (await writer.ReadAsync(kit.Group, logical, state, Ct)).Should().Be((RedisValue)"v1");
     }
 

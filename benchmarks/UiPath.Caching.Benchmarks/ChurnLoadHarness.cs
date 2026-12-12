@@ -242,7 +242,7 @@ internal static class ChurnLoadHarness
     }
 
     private static long[] Merge(Node[] nodes, Func<Node, Samples> pick) =>
-        nodes.SelectMany(n => pick(n).Sorted()).Order().ToArray();
+        [.. nodes.SelectMany(n => pick(n).Sorted()).Order()];
 
     private static long Pct(long[] sorted, double p) =>
         sorted.Length == 0 ? 0 : sorted[Math.Min(sorted.Length - 1, (int)(p * sorted.Length))];
@@ -542,7 +542,7 @@ internal static class ChurnLoadHarness
             var copy = _values.AsSpan(0, n).ToArray();
             if (Volatile.Read(ref _written) < n)
             {
-                copy = copy.Where(v => v != 0).ToArray();
+                copy = [.. copy.Where(v => v != 0)];
             }
 
             Array.Sort(copy);

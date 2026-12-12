@@ -326,7 +326,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
     }
 
     private static System.Net.DnsEndPoint[]? TestNodeList(int? count) => count is { } replicas
-        ? Enumerable.Range(6380, replicas).Select(port => new System.Net.DnsEndPoint("r", port)).ToArray()
+        ? [.. Enumerable.Range(6380, replicas).Select(port => new System.Net.DnsEndPoint("r", port))]
         : null;
 
     private static string KindOf(string script) => script switch

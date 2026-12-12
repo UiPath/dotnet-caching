@@ -133,8 +133,7 @@ public sealed class RouterOptionOffFrameTests(RedisFixture fixture) : IAsyncLife
         {
             if (line.Contains(marker, StringComparison.Ordinal))
             {
-                return commands.Where(command => command.MatchesKey || clients.Contains(command.Client))
-                    .Select(command => command.Command).ToArray();
+                return [.. commands.Where(command => command.MatchesKey || clients.Contains(command.Client)).Select(command => command.Command)];
             }
 
             var matches = line.Contains(quotedKey, StringComparison.Ordinal);
