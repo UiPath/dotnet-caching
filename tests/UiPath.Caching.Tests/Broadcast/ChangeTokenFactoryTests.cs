@@ -13,20 +13,15 @@ public class ChangeTokenFactoryTests
 
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
 
-    private ChangeTokenFactory<RedisValue>? _sut = null;
-    private ChangeTokenFactory<RedisValue> Sut => _sut ??= _fixture.Create<ChangeTokenFactory<RedisValue>>();
+    private ChangeTokenFactory<RedisValue> Sut { get => field ??= _fixture.Create<ChangeTokenFactory<RedisValue>>(); set; } = null;
 
     [Fact]
-    public void NotNullable_change_token()
-    {
+    public void NotNullable_change_token() =>
         Sut.Create(_fixture.Create<string>(), _fixture.Create<ITopic<ICacheEvent>>(), _fixture.Create<string>(), _fixture.Create<Type>()).Should().NotBeNull();
-    }
 
     [Fact]
-    public void NotNullable_change_InMemory()
-    {
+    public void NotNullable_change_InMemory() =>
         Sut.Create(_fixture.Create<string>(), _fixture.Create<ITopic<ICacheEvent>>(), "InMemory", _fixture.Create<Type>()).Should().NotBeNull();
-    }
 
     [Theory]
     [InlineData(false)]

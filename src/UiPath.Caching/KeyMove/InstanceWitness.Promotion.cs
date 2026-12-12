@@ -1,6 +1,3 @@
-using Microsoft.Extensions.Logging;
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 internal sealed partial class InstanceWitness

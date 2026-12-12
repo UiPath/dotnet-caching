@@ -3,7 +3,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests;
@@ -161,10 +160,7 @@ public class KeyMoveRegistrationTests
     }
 
     [Fact]
-    public static void Without_UseKeyMove_nothing_is_built()
-    {
-        Builder(Routed("a", "g1")).BuildKeyMove().Should().BeNull();
-    }
+    public static void Without_UseKeyMove_nothing_is_built() => Builder(Routed("a", "g1")).BuildKeyMove().Should().BeNull();
 
     [Theory]
     [MemberData(nameof(Refusals))]
@@ -297,10 +293,7 @@ public class KeyMoveRegistrationTests
     }
 
     [Fact]
-    public static void An_excluded_pattern_is_required_to_say_something()
-    {
-        ((Action)(() => new KeyMoveBuilder().ExcludeKeyspace(" "))).Should().Throw<ArgumentException>();
-    }
+    public static void An_excluded_pattern_is_required_to_say_something() => ((Action)(() => new KeyMoveBuilder().ExcludeKeyspace(" "))).Should().Throw<ArgumentException>();
 
     [Fact]
     public static void A_format_function_that_throws_on_a_probe_key_is_judged_at_use_time_not_refused()

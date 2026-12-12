@@ -1,6 +1,5 @@
 #pragma warning disable CA2012 // NSubstitute setups call the ValueTask-returning members without consuming the result.
 using Microsoft.Extensions.Logging.Abstractions;
-using UiPath.Caching.Broadcast;
 using UiPath.Caching.Config;
 using UiPath.Caching.Locking;
 using UiPath.Caching.Telemetry;
@@ -297,7 +296,7 @@ public class MultilayerHashCacheManyTests
             {
                 var seen = call.ArgAt<IEnumerable<CacheKey>>(0).ToList();
                 seen.Select(k => k.Name).Should().OnlyContain(n => n.StartsWith("p:", StringComparison.Ordinal));
-                return new ValueTask<IReadOnlyList<CacheKey>>(seen.Where(k => k.Name.EndsWith('2')).ToList());
+                return new ValueTask<IReadOnlyList<CacheKey>>([.. seen.Where(k => k.Name.EndsWith('2'))]);
             });
         var cache = new HashCache<string>(inner, new PrefixCacheKeyStrategy("p"));
 
@@ -363,10 +362,10 @@ public class MultilayerHashCacheManyTests
         (await h.Cache.GetAsync<string>("a", Awaited, Ct)).Should().ContainKey("f", "the local hash stays");
     }
 
-    private static CacheKey[] Keys(int count) => Enumerable.Range(0, count).Select(i => (CacheKey)$"k{i}").ToArray();
+    private static CacheKey[] Keys(int count) => [.. Enumerable.Range(0, count).Select(i => (CacheKey)$"k{i}")];
 
     private static KeyValuePair<CacheKey, IDictionary<string, string?>>[] Pairs(int count, string value = "v") =>
-        Keys(count).Select(k => new KeyValuePair<CacheKey, IDictionary<string, string?>>(k, new Dictionary<string, string?> { ["f"] = $"{value}-{k.Name}" })).ToArray();
+        [.. Keys(count).Select(k => new KeyValuePair<CacheKey, IDictionary<string, string?>>(k, new Dictionary<string, string?> { ["f"] = $"{value}-{k.Name}" }))];
 
     private sealed class SharedKeyStrategy : ICacheKeyStrategy
     {
@@ -375,7 +374,7 @@ public class MultilayerHashCacheManyTests
 
     private sealed class Harness : IDisposable
     {
-        private readonly object _gate = new();
+        private readonly Lock _gate = new();
         private readonly TestSignal _changed = new();
         private readonly bool _cacheNullValues;
 
@@ -508,7 +507,7 @@ public class MultilayerHashCacheManyTests
                 }
                 else
                 {
-                    L2[key] = new Dictionary<string, string?>(values);
+                    L2[key] = [with(values)];
                 }
             }
         }

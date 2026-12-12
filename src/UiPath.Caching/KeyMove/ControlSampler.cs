@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Reads control records on the masters: the one probe slot of a group, or a sample of four slots per master.</summary>

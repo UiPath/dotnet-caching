@@ -6,8 +6,8 @@ internal sealed class MemoryRules
     /// <summary>The pause reasons, strongest first.</summary>
     public static readonly string[] Reasons = ["noeviction", "memory_ceiling", "evicted", "memory_growth"];
 
-    private readonly Dictionary<string, long> _evicted = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<(TimeSpan At, long Used)>> _history = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _evicted = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<string, List<(TimeSpan At, long Used)>> _history = [with(StringComparer.Ordinal)];
 
     /// <summary>The reason of the strongest rule that holds over the primaries in <paramref name="nodes"/>, or null; <paramref name="now"/> is a monotonic offset. Call it once for each reading, in order.</summary>
     public string? Evaluate(IEnumerable<NodeInfo> nodes, TimeSpan now, KeyMoveMoverOptions options)

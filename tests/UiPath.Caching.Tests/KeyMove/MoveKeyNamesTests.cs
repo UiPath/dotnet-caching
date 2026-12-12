@@ -306,10 +306,7 @@ public class MoveKeyNamesTests
     [InlineData("plain", true, true)]
     [InlineData("a{b", false, true)]
     [InlineData("a}b{", false, true)]
-    public void Key_text_validity_depends_on_braces_and_the_cluster(string key, bool cluster, bool valid)
-    {
-        MoveKeyNames.IsValidKeyText(key, cluster).Should().Be(valid);
-    }
+    public void Key_text_validity_depends_on_braces_and_the_cluster(string key, bool cluster, bool valid) => MoveKeyNames.IsValidKeyText(key, cluster).Should().Be(valid);
 
     private static IEnumerable<string> InPlaceKeys() =>
         Enumerable.Range(0, 200).Select(i => $"n:cache{i % 7},c:key{i}");

@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 internal sealed partial class KeyMoveNode
@@ -23,7 +21,7 @@ internal sealed partial class KeyMoveNode
     {
         var (placement, views, connections, generations, srcCaps, dstCaps, rolls, srcTopology, dstTopology) = parts;
         var database = views.Destination;
-        var state = _setup.State;
+        var state = Setup.State;
         var app = placement.App;
         var srcNames = placement.Names(RecordSide.Src);
         var dstNames = placement.Names(RecordSide.Dst);
@@ -42,13 +40,13 @@ internal sealed partial class KeyMoveNode
             state,
             _time,
             report,
-            _setup.ContractJournal,
-            _setup.Groups,
+            Setup.ContractJournal,
+            Setup.Groups,
             FencedEpochFloorAsync,
             nodeLease: group => _leases.GetValueOrDefault(group),
-            groups: _groups);
+            groups: Groups);
         var stateScripts = dstCaps.MoveScriptsOn(database, SideCapabilities.Label(RecordSide.Dst));
-        var store = new StateStore(database, dstNames, stateScripts, sampler, _time, _setup.ContractJournal, sequence);
+        var store = new StateStore(database, dstNames, stateScripts, sampler, _time, Setup.ContractJournal, sequence);
         var srcClaim = connections.Claim(RecordSide.Src, placement, srcCaps);
         var dstClaim = connections.Claim(RecordSide.Dst, placement, dstCaps);
         _claims = new InstanceMirrorCommands(srcClaim.ReadAsync, dstClaim);
@@ -83,12 +81,12 @@ internal sealed partial class KeyMoveNode
             rolls,
             baselines,
             side => side == RecordSide.Src ? srcTopology : dstTopology,
-            group => _setup.Caches.Any(cache => cache.Group == group && cache.Durable),
+            group => Setup.Caches.Any(cache => cache.Group == group && cache.Durable),
             HoldsLease,
             PauseSettings,
             _time)
         {
-            Alert = _setup.Alert,
+            Alert = Setup.Alert,
         });
         return new ModeWiring(
             store,
@@ -110,22 +108,22 @@ internal sealed partial class KeyMoveNode
         var (prefix, topology, caps) = side == RecordSide.Src
             ? (parts.Views.SourcePrefix, parts.SourceTopology, parts.Source)
             : (parts.Views.DestinationPrefix, parts.DestinationTopology, parts.Destination);
-        var scanner = new MasterScanner(() => barrier.Multiplexer.GetServers(), topology, barrier.Database, prefix, _time, ScanRetryDelay, pace: _setup.ScanPace);
-        return new SetDrainGate(scanner, barrier, caps.MoveScriptsOn(barrier, SideCapabilities.Label(side)), parts.Placement.Names(side), _setup.Caches, _time, sidesOnInstances: true);
+        var scanner = new MasterScanner(() => barrier.Multiplexer.GetServers(), topology, barrier.Database, prefix, _time, ScanRetryDelay, pace: Setup.ScanPace);
+        return new SetDrainGate(scanner, barrier, caps.MoveScriptsOn(barrier, SideCapabilities.Label(side)), parts.Placement.Names(side), Setup.Caches, _time, sidesOnInstances: true);
     }
 
     private ModeWiring InPlace(IDatabase database, MoveKeyNames names, MoveScripts stateScripts, ControlSampler sampler, MultiplexerTopology topology, ControlRecordReader records, IMoveClaim? claim, Action<string, string> report)
     {
-        var store = new StateStore(database, names, stateScripts, sampler, _time, _setup.ContractJournal);
-        var sequence = new TransitionSequence(topology, names, _setup.State, _time, report);
+        var store = new StateStore(database, names, stateScripts, sampler, _time, Setup.ContractJournal);
+        var sequence = new TransitionSequence(topology, names, Setup.State, _time, report);
         _claims = claim is RouterMoveClaim router ? new RouterClaimCommands(new ClaimOperator(router.Store, new RouterClaimEvidence(records, store.ReadAsync)), router.Store) : null;
-        return new ModeWiring(store, stateScripts, sequence, new ControlUpkeep(records, sequence, store, _setup.State, _time, report), new StateRecovery(store, store, records, sequence, _time), claim, store, null);
+        return new ModeWiring(store, stateScripts, sequence, new ControlUpkeep(records, sequence, store, Setup.State, _time, report), new StateRecovery(store, store, records, sequence, _time), claim, store, null);
     }
 
     // Limit: one ExpectedReplicasPerMaster sets replicaFree for both writers, so a pair with replicas on one side only keeps the other side's barrier stuck, which fails closed.
     private ServerRecordWriter Writer(IDatabase database, RedisKey owner, SideCapabilities caps, RecordSide side, Func<LeaseFence, Task<bool>>? holdsFence)
     {
-        var state = _setup.State;
+        var state = Setup.State;
         var barrier = new ServerBarrier(database, owner, _time, replicaFree: state.ExpectedReplicasPerMaster == 0)
         {
             Retries = state.BarrierRetries,
@@ -146,15 +144,15 @@ internal sealed partial class KeyMoveNode
         var views = parts.Views;
         var srcNames = parts.Placement.Names(RecordSide.Src);
         IStateReader SrcState() => new StateStore(views.SourcePrefixed, srcNames, parts.Source.MoveScriptsOn(views.SourcePrefixed, SideCapabilities.Label(RecordSide.Src)), sampler, _time);
-        var readers = new InstanceGateReaders(srcClaim, dstClaim, SrcState, store, adverts, _setup.Caches, pause.ReadWaitProofAsync) { ReadCanary = CanaryAsync };
-        return new InstanceGateInputs(gates, parts, readers, _setup.Driver, _setup.State, _time, _setup.ScanPace);
+        var readers = new InstanceGateReaders(srcClaim, dstClaim, SrcState, store, adverts, Setup.Caches, pause.ReadWaitProofAsync) { ReadCanary = CanaryAsync };
+        return new InstanceGateInputs(gates, parts, readers, Setup.Driver, Setup.State, _time, Setup.ScanPace);
     }
 
     // The mover starts after the wiring, so the close canary is read at call time; a node without a mover has none, and the close gate refuses.
     private Task<InstanceCanaryEvidence?> CanaryAsync(string group, StateRecord bound, CancellationToken cancellationToken) =>
         ReadCanary is { } read ? read(group, bound, cancellationToken) : Task.FromResult<InstanceCanaryEvidence?>(null);
 
-    private InstanceMovePauseSettings PauseSettings(string group) => _setup.PauseSettings?.Invoke() ?? DefaultPause;
+    private InstanceMovePauseSettings PauseSettings(string group) => Setup.PauseSettings?.Invoke() ?? DefaultPause;
 
     // A force init's floor: the highest epoch this node acts on or any node of a stable, fresh node list acknowledges for the group; 0 when every node that lists the group has never known a state of it.
     // Null, with the reason in an alert, while the list is unreadable, empty, stale or changing, or a node that lists the group holds a snapshot, knew a state and acknowledges no identity.
@@ -178,13 +176,13 @@ internal sealed partial class KeyMoveNode
             return;
         }
 
-        var instance = _setup.Groups.Where(group => group.InstanceMove).Select(group => group.Name).ToArray();
-        foreach (var held in instance.Where(group => _monitor.CurrentState(group) is not null))
+        var instance = Setup.Groups.Where(group => group.InstanceMove).Select(group => group.Name).ToArray();
+        foreach (var held in instance.Where(group => Monitor.CurrentState(group) is not null))
         {
             _forceStability.Reset(held);
         }
 
-        var groups = instance.Where(group => _monitor.CurrentState(group) is null).ToArray();
+        var groups = instance.Where(group => Monitor.CurrentState(group) is null).ToArray();
         if (groups.Length == 0)
         {
             return;
@@ -195,7 +193,7 @@ internal sealed partial class KeyMoveNode
             var nodes = await adverts.ReadAsync(cancellationToken).ConfigureAwait(false);
             foreach (var group in groups)
             {
-                _forceStability.Observe(group, nodes, _setup.Driver.AdvertFresh);
+                _forceStability.Observe(group, nodes, Setup.Driver.AdvertFresh);
             }
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
@@ -206,7 +204,7 @@ internal sealed partial class KeyMoveNode
 
     private void ResetForceWindows()
     {
-        foreach (var group in _setup.Groups)
+        foreach (var group in Setup.Groups)
         {
             _forceStability.Reset(group.Name);
         }
@@ -230,8 +228,8 @@ internal sealed partial class KeyMoveNode
             return (null, "node_list_unreadable");
         }
 
-        var stable = _forceStability.Observe(group, nodes, _setup.Driver.AdvertFresh);
-        if (StartGates.NodeListReason(nodes, stable, _setup.Driver) is { } unstable)
+        var stable = _forceStability.Observe(group, nodes, Setup.Driver.AdvertFresh);
+        if (StartGates.NodeListReason(nodes, stable, Setup.Driver) is { } unstable)
         {
             return (null, unstable);
         }
@@ -243,14 +241,14 @@ internal sealed partial class KeyMoveNode
             return (null, $"no_identity:{silent}");
         }
 
-        var floor = Math.Max(nodes.Max(node => node.IdentityOf(group)?.Ep ?? 0), _monitor.RulesFor(group).Acting?.Ep ?? 0);
-        var fresh = listing.Length > 0 && listing.All(node => node.KnowsNoState(group)) && _monitor.KnowsNoState(group);
+        var floor = Math.Max(nodes.Max(node => node.IdentityOf(group)?.Ep ?? 0), Monitor.RulesFor(group).Acting?.Ep ?? 0);
+        var fresh = listing.Length > 0 && listing.All(node => node.KnowsNoState(group)) && Monitor.KnowsNoState(group);
         return floor > 0 || fresh ? (floor, null) : (null, "no_epoch");
     }
 
     private bool HoldsLease(string group) => _leases.TryGetValue(group, out var lease) && lease.HoldsLease;
 
-    private void Alert(string group, string code, string detail) => _setup.Alert?.Invoke(new KeyMoveAlert(group, code, detail));
+    private void Alert(string group, string code, string detail) => Setup.Alert?.Invoke(new KeyMoveAlert(group, code, detail));
 
     // The parts that differ between a key move on the router's connection and an instance move over two instances.
     private sealed record ModeWiring(StateStore Store, MoveScripts StateScripts, ITransitionSequence Sequence, IControlUpkeep Upkeep, StateRecovery Recovery, IMoveClaim? Claim, IStateReader Monitored, InstanceMovePass? Pause, ISetDrain? Sets = null, InstanceGateInputs? Gates = null);

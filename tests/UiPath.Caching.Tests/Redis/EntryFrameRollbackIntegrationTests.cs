@@ -1,6 +1,4 @@
 using System.Reflection;
-using StackExchange.Redis;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Tests.Redis;
 
@@ -69,7 +67,7 @@ public sealed class EntryFrameRollbackIntegrationTests(RedisContainerFixture fix
 
         for (var minutes = 2; minutes <= 20; minutes += 2)
         {
-            life = await PassAsync(id, life, Step);
+            _ = await PassAsync(id, life, Step);
             life = await WriteAsync(b, key, WithOption);
             (await b.Cache.RefreshAsync<string>(key, _rig.Manual.GetUtcNow() + TimeSpan.FromHours(1), WithOption, Ct)).Should().BeFalse();
             if (minutes is 6 or 20)
@@ -188,7 +186,6 @@ public sealed class EntryFrameRollbackIntegrationTests(RedisContainerFixture fix
         return policy.FailSafeDistributedEnabled == true ? Life + Window : Life;
     }
 
-    /// <summary>Moves the clock of every node by <paramref name="by"/> and cuts the key's TTL by as much; a key whose life ran out is gone. Answers the life left, or null for a key with none.</summary>
 
     private async Task<(FrameWriteRig.Node A, FrameWriteRig.Node B, CacheKey Key, string Id)> TwoNodesAsync()
     {
@@ -198,6 +195,7 @@ public sealed class EntryFrameRollbackIntegrationTests(RedisContainerFixture fix
         return (a, b, id, id);
     }
 
+    /// <summary>Moves the clock of every node by <paramref name="by"/> and cuts the key's TTL by as much; a key whose life ran out is gone. Answers the life left, or null for a key with none.</summary>
     private async Task<TimeSpan?> PassAsync(string id, TimeSpan? life, TimeSpan by)
     {
         _rig.Manual.Advance(by);

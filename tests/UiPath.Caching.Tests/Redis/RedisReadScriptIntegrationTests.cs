@@ -4,7 +4,6 @@ using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using StackExchange.Redis.Profiling;
 using UiPath.Caching.Config;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Tests.Redis;
 

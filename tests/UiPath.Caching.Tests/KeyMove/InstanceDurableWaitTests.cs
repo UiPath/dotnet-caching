@@ -13,10 +13,9 @@ public sealed class InstanceDurableWaitTests : IDisposable
     private readonly ConnectionChanges _changes = new(Array.Empty<IConnectionMultiplexer>());
     private Func<int, Task<bool>> _answer = _ => Task.FromResult(true);
     private InstanceDurableWaitOptions _options = new();
-    private InstanceDurableWait? _wait;
 
     // Built on first use, so a test sets its options first; only the source can wait.
-    private InstanceDurableWait Wait => _wait ??= new InstanceDurableWait(
+    private InstanceDurableWait Wait { get => field ??= new InstanceDurableWait(
         side => side == RecordSide.Src ? (_, timeout) =>
         {
             _timeouts.Add(timeout);
@@ -25,7 +24,8 @@ public sealed class InstanceDurableWaitTests : IDisposable
         : null,
         _changes,
         _options,
-        _time);
+        _time); set;
+    }
 
     public void Dispose() => _changes.Dispose();
 

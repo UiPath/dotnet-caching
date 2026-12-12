@@ -3,17 +3,17 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Broadcast;
 
-public sealed partial class ChangeTokenFactory<T> : IChangeTokenFactory, IMaskedChangeTokenFactory
+public sealed partial class ChangeTokenFactory<T>(IOptions<CacheOptions> optionsAccessor, ISerializerProxy<T> serializer, ILoggerFactory loggerFactory, ICachingTelemetryProvider telemetryProvider, IKeyMaskingPolicy? keyMaskingPolicy) : IChangeTokenFactory, IMaskedChangeTokenFactory
 {
 #pragma warning disable IDE1006, SX1309 // reads as a constant, so it keeps its PascalCase name
     private readonly ISet<string> MemoryAcceptedEvents = new HashSet<string>([KnownEventTypes.CacheRemoved, KnownEventTypes.CacheRefreshed], StringComparer.OrdinalIgnoreCase);
-    private readonly ISerializerProxy<T> _serializer;
+    private readonly ISerializerProxy<T> _serializer = serializer;
 #pragma warning restore IDE1006, SX1309
 
-    private readonly ILogger<ChangeTokenFactory<T>> _logger;
-    private readonly Uri? _sourceUri;
-    private readonly ICachingTelemetryProvider _telemetryProvider;
-    private readonly IKeyMaskingPolicy? _keyMaskingPolicy;
+    private readonly ILogger<ChangeTokenFactory<T>> _logger = loggerFactory.CreateLogger<ChangeTokenFactory<T>>();
+    private readonly Uri? _sourceUri = optionsAccessor.Value.SourceUri;
+    private readonly ICachingTelemetryProvider _telemetryProvider = telemetryProvider;
+    private readonly IKeyMaskingPolicy? _keyMaskingPolicy = keyMaskingPolicy;
     private readonly ConcurrentDictionary<string, ChangeToken<T>.Context> _contexts = new(StringComparer.Ordinal);
 
     public ChangeTokenFactory(IOptions<CacheOptions> optionsAccessor, ISerializerProxy<T> serializer, ILoggerFactory loggerFactory, ICachingTelemetryProvider telemetryProvider)
@@ -21,19 +21,9 @@ public sealed partial class ChangeTokenFactory<T> : IChangeTokenFactory, IMasked
     {
     }
 
-    public ChangeTokenFactory(IOptions<CacheOptions> optionsAccessor, ISerializerProxy<T> serializer, ILoggerFactory loggerFactory, ICachingTelemetryProvider telemetryProvider, IKeyMaskingPolicy? keyMaskingPolicy)
-    {
-        _keyMaskingPolicy = keyMaskingPolicy;
-        _sourceUri = optionsAccessor.Value.SourceUri;
-        _serializer = serializer;
-        _logger = loggerFactory.CreateLogger<ChangeTokenFactory<T>>();
-        TokenLogger = loggerFactory.CreateLogger<ChangeToken<T>>();
-        _telemetryProvider = telemetryProvider;
-    }
-
     // One logger for every token: resolving one builds its category name, per token otherwise. A property, since the log generator wants one logger field.
     [SuppressMessage("Minor Code Smell", "S6669:Logger field or property name should comply with a naming convention", Justification = "The factory's own logger is _logger; this one is handed to every token it creates.")]
-    private ILogger<ChangeToken<T>> TokenLogger { get; }
+    private ILogger<ChangeToken<T>> TokenLogger { get; } = loggerFactory.CreateLogger<ChangeToken<T>>();
 
     public ICacheChangeToken Create(string token, ITopic<ICacheEvent> topic, string cacheName, Type entryType) =>
         CreateCore(token, topic, entryType, callerKey: token, _contexts.GetOrAdd(cacheName, name => CreateContext(name, KeyMasker.For(_keyMaskingPolicy, name))));

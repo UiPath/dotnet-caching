@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using UiPath.Caching.Broadcast;
 using UiPath.Caching.FeatureFlags;
@@ -144,7 +143,7 @@ internal sealed partial class RouterCore
     public bool ReceivesOnDestination(string group) =>
         Snapshot().OfType<IInstanceReceiver>().Where(receiver => receiver.Group == group).All(receiver => receiver.ReceivesOnDestination);
 
-    /// <summary>Makes the library a stack that can fail to start; until <see cref="Start"/> succeeds the router is in bypass.</summary>
+    /// <summary>Makes the library a stack that can fail to start; until <see cref="Start()"/> succeeds the router is in bypass.</summary>
     public void UseLibrary(Func<CancellationToken, Task<LibraryParts>> factory)
     {
         _libraryFactory = factory;

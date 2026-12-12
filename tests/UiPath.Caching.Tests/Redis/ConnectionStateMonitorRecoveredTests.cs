@@ -1,4 +1,3 @@
-using UiPath.Caching.Redis;
 using UiPath.Caching.Tests.Telemetry;
 
 namespace UiPath.Caching.Tests.Redis;
@@ -319,14 +318,11 @@ public class ConnectionStateMonitorRecoveredTests
     }
 
     /// <summary>A state whose next read can be held mid-sample, reporting a set value, until released.</summary>
-    private sealed class HeldState : IConnectionState
+    private sealed class HeldState(bool up = true) : IConnectionState
     {
         private readonly ManualResetEventSlim _release = new();
         private ManualResetEventSlim? _sampling;
-        private bool _reading;
-        private volatile bool _up;
-
-        public HeldState(bool up = true) => _up = up;
+        private volatile bool _up = up;
 
         public event EventHandler? OnConnectionFailed;
 
@@ -357,13 +353,15 @@ public class ConnectionStateMonitorRecoveredTests
 
                 sampling.Set();
                 _release.Wait(TimeSpan.FromSeconds(10));
-                return _reading;
+                return field;
             }
+
+            private set;
         }
 
         public ManualResetEventSlim HoldNextRead(bool reading = false)
         {
-            _reading = reading;
+            IsConnected = reading;
             var sampling = new ManualResetEventSlim();
             _sampling = sampling;
             return sampling;

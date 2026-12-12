@@ -1,6 +1,5 @@
 #pragma warning disable CA2012 // NSubstitute setups call the ValueTask-returning members without consuming the result.
 using Microsoft.Extensions.Logging.Abstractions;
-using UiPath.Caching.Broadcast;
 using UiPath.Caching.Config;
 using UiPath.Caching.Locking;
 using UiPath.Caching.Telemetry;
@@ -406,7 +405,7 @@ public class MultilayerCacheManyTests
             {
                 var seen = call.ArgAt<IEnumerable<CacheKey>>(0).ToList();
                 seen.Select(k => k.Name).Should().OnlyContain(n => n.StartsWith("p:", StringComparison.Ordinal));
-                return new ValueTask<IReadOnlyList<CacheKey>>(seen.Where(k => k.Name.EndsWith('2')).ToList());
+                return new ValueTask<IReadOnlyList<CacheKey>>([.. seen.Where(k => k.Name.EndsWith('2'))]);
             });
         var cache = new Cache<string>(inner, new PrefixCacheKeyStrategy("p"));
 
@@ -649,7 +648,7 @@ public class MultilayerCacheManyTests
         return fewest / Calls;
     }
 
-    private static CacheKey[] Keys(int count) => Enumerable.Range(0, count).Select(i => (CacheKey)$"k{i}").ToArray();
+    private static CacheKey[] Keys(int count) => [.. Enumerable.Range(0, count).Select(i => (CacheKey)$"k{i}")];
 
     /// <summary>Keys whose <see cref="System.Collections.ICollection.Count"/>, the one the batch reads up front, is wrong.</summary>
     private sealed class Miscounted(CacheKey[] keys, int count) : IEnumerable<CacheKey>, System.Collections.ICollection
@@ -695,7 +694,7 @@ public class MultilayerCacheManyTests
 
     private sealed class Harness : IDisposable
     {
-        private readonly object _gate = new();
+        private readonly Lock _gate = new();
         private readonly TestSignal _changed = new();
 
         public Harness(int chunk = 500, int concurrent = 1, int? threshold = null)

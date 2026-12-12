@@ -1,5 +1,4 @@
 using StackExchange.Redis;
-using UiPath.Caching.Config;
 using UiPath.Caching.Tests.Fakes;
 using static UiPath.Caching.Tests.Redis.AdoptedFrameClockIntegrationTests;
 using static UiPath.Caching.Tests.Redis.EntryFrameReadIntegrationTests;

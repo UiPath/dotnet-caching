@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Migration;
+namespace UiPath.Caching.Migration.Tests.Support.SurfaceRules;
 
 /// <summary>The one rule of every member of <see cref="IHashCache{T}"/> that a routed hash cache implements; the span-key members and the sealed members forward to these.</summary>
 internal static class HashMemberRules

@@ -6,7 +6,7 @@ namespace UiPath.Caching.Tests.KeyMove;
 // It also tells when a count is parked on the clock, so a row moves the clock only while no count runs on real time.
 internal sealed class SlowScanStart(TimeProvider time, TimeSpan delay) : IScanPace
 {
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
     private readonly HashSet<CancellationToken> _seen = [];
     private int _parked;
     private TaskCompletionSource _changed = NewSignal();

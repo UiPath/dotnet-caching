@@ -9,13 +9,12 @@ namespace UiPath.Caching.KeyMove;
 public sealed class KeyMoveAlert
 {
     private readonly Func<string>? _makeDetail;
-    private string? _detail;
 
     internal KeyMoveAlert(string group, string code, string detail)
     {
         Group = group;
         Code = code;
-        _detail = detail;
+        Detail = detail;
     }
 
     internal KeyMoveAlert(string group, string code, string scope, Func<string> detail)
@@ -33,7 +32,7 @@ public sealed class KeyMoveAlert
     public string Code { get; }
 
     /// <summary>What the code names, such as a cache, a key or a node.</summary>
-    public string Detail => _detail ??= _makeDetail!();
+    public string Detail { get => field ??= _makeDetail!(); private set; }
 
     /// <summary>Set for alerts that repeat per key; they are throttled per group, code and scope, with the detail built only when one is sent.</summary>
     internal string? Scope { get; }

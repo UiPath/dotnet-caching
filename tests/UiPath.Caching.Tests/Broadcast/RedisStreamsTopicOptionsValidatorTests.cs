@@ -7,10 +7,7 @@ namespace UiPath.Caching.Tests.Broadcast;
 public class RedisStreamsTopicOptionsValidatorTests
 {
     [Fact]
-    public void The_defaults_are_valid()
-    {
-        Validate(new RedisStreamsTopicOptions()).Succeeded.Should().BeTrue();
-    }
+    public void The_defaults_are_valid() => Validate(new RedisStreamsTopicOptions()).Succeeded.Should().BeTrue();
 
     [Theory]
     [InlineData(0)]
@@ -97,10 +94,8 @@ public class RedisStreamsTopicOptionsValidatorTests
     }
 
     [Fact]
-    public void A_notified_interval_equal_to_the_poll_interval_is_valid()
-    {
+    public void A_notified_interval_equal_to_the_poll_interval_is_valid() =>
         Validate(new RedisStreamsTopicOptions { PollInterval = TimeSpan.FromSeconds(1), NotifiedPollInterval = TimeSpan.FromSeconds(1) }).Succeeded.Should().BeTrue();
-    }
 
     [Fact]
     public void Neither_set_waits_1_s_while_the_doorbell_is_live()
@@ -149,10 +144,7 @@ public class RedisStreamsTopicOptionsValidatorTests
     }
 
     [Fact]
-    public void A_clone_of_the_defaults_keeps_the_1_s_default()
-    {
-        new RedisStreamsTopicOptions().Clone().EffectiveNotifiedPollInterval.Should().Be(TimeSpan.FromSeconds(1));
-    }
+    public void A_clone_of_the_defaults_keeps_the_1_s_default() => new RedisStreamsTopicOptions().Clone().EffectiveNotifiedPollInterval.Should().Be(TimeSpan.FromSeconds(1));
 
     [Fact]
     public void A_clone_keeps_a_set_poll_interval_set()

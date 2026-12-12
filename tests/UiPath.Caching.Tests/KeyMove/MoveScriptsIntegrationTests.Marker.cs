@@ -421,7 +421,7 @@ public partial class MoveScriptsIntegrationTests
         length.Should().Be(await env.Db.HashLengthAsync(env.Ctl));
         (await env.Db.HashGetAsync(env.Ctl, "pk")).Should().Be(length.ToString(CultureInfo.InvariantCulture));
         (await env.Db.HashGetAllAsync(env.Ctl)).Where(e => e.Name != "pk").OrderBy(e => (string)e.Name!, StringComparer.Ordinal).Should().Equal(before);
-        await env.Db.HashSetAsync(env.Ctl, Enumerable.Range(0, 2100).Select(i => new HashEntry($"f{i}", "v")).ToArray());
+        await env.Db.HashSetAsync(env.Ctl, [.. Enumerable.Range(0, 2100).Select(i => new HashEntry($"f{i}", "v"))]);
         (await env.Scripts.CompactControlAsync(env.Ctl, MoveTestEnvironment.Id)).Should().Be(MoveScripts.CompactRefused);
     }
 

@@ -32,11 +32,8 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
     private readonly IRedisKeyStrategy _redisKeyStrategy;
     private readonly CacheOptions _cacheOptions;
     private readonly bool _auditLargeValues;
-    private readonly bool _cacheNullValues;
     private readonly int _fieldBatchSize;
-    private ValueSerializerRegistry _valueSerializers = ValueSerializerRegistry.Empty;
     private ValueFormatResolver _formats;
-    private IEffectiveFormat? _effectiveFormat;
 
     public RedisHashCache(
         IRedisConnector redis,
@@ -64,7 +61,7 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
         _cacheOptions = cacheOptions;
         _cacheEntryFactory = redisCacheOptions.EntryFactory ?? new CacheEntryFactory();
         _redisKeyStrategy = RedisKeyStrategies.Resolve(redisCacheOptions, _cacheOptions, GetType());
-        _cacheNullValues = redisCacheOptions.CacheNullValues;
+        CachesNulls = redisCacheOptions.CacheNullValues;
         _fieldBatchSize = Math.Max(1, redisCacheOptions.HashFieldBatchSize);
         _auditLargeValues = _cacheOptions.AuditEnabled && _cacheOptions.LargeValueThreshold > 0;
     }
@@ -78,25 +75,17 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
 
     public TimeProvider? ObservedClock => null;
 
-    internal ValueSerializerRegistry ValueSerializers
-    {
-        get => _valueSerializers;
-        init
+    internal ValueSerializerRegistry ValueSerializers { get; init
         {
-            _valueSerializers = value;
-            _formats = new ValueFormatResolver(_serializer, value, DefaultPolicy, _effectiveFormat);
-        }
-    }
+            field = value;
+            _formats = new ValueFormatResolver(_serializer, value, DefaultPolicy, EffectiveFormat);
+        } } = ValueSerializerRegistry.Empty;
 
-    internal IEffectiveFormat? EffectiveFormat
-    {
-        get => _effectiveFormat;
-        init
+    internal IEffectiveFormat? EffectiveFormat { get; init
         {
-            _effectiveFormat = value;
-            _formats = new ValueFormatResolver(_serializer, _valueSerializers, DefaultPolicy, value);
-        }
-    }
+            field = value;
+            _formats = new ValueFormatResolver(_serializer, ValueSerializers, DefaultPolicy, value);
+        } }
 
     internal ValueMigration? Migration { get; init; }
 
@@ -293,7 +282,7 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
     /// <summary>What an empty hash is stored as while nulls are cached: the metadata field, empty.</summary>
     private static HashEntry[] EmptyMarkerEntries() => [new HashEntry(KnownFieldNames.MetadataKey, RedisValue.EmptyString)];
 
-    private static ImmutableDictionary<string, T?> Empty<T>() => ImmutableDictionary<string, T?>.Empty;
+    private static ImmutableDictionary<string, T?> Empty<T>() => [];
 
     private async ValueTask<VersionedWrite> FillVersionedCoreAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, bool detectTaggedWinner, CancellationToken token)
     {

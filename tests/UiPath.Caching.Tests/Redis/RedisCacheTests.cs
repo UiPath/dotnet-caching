@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Configuration;
@@ -9,7 +10,6 @@ using StackExchange.Redis;
 using UiPath.Caching;
 using UiPath.Caching.Logging;
 using UiPath.Caching.Policies;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Serialization;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Fakes;
@@ -39,7 +39,6 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     private bool _isConnected = true;
     private Version _version = new(6, 0);
     private ILogger<RedisCache> _logger = default!;
-    private RedisCache? _sut = null;
 
     private DateTimeOffset Now
     {
@@ -47,7 +46,8 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         set => _time.Advance(value - _time.GetUtcNow());
     }
 
-    private RedisCache Sut => _sut ??= _fixture.Create<RedisCache>();
+    [AllowNull]
+    private RedisCache Sut { get => field ??= _fixture.Create<RedisCache>(); set; } = null;
 
     private int HitCount => _telemetry.Metrics.Count(m => m.Name.Contains(".Hits."));
     private int MissCount => _telemetry.Metrics.Count(m => m.Name.Contains(".Misses."));
@@ -100,12 +100,12 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
             call.Arg<RedisKey>().ToString().Contains(_redisMultiKey.ToString(), StringComparison.Ordinal) ? 1 : 0);
         var frame = EntryFrame.Write(_serializer.Serialize("winner"), Now.AddMinutes(1), TimeSpan.FromMinutes(1), null);
         var ttl = TimeSpan.FromMinutes(2);
-        _database.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster).Returns(new RedisValue[] { frame });
+        _database.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster).Returns([frame]);
         _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster).Returns(ttl);
         var failed = Substitute.For<ITransaction>();
         failed.ExecuteAsync(CommandFlags.DemandMaster).Returns(Task.FromException<bool>(new RedisException("injected")));
         _transaction.ExecuteAsync(CommandFlags.DemandMaster).Returns(true);
-        _transaction.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.DemandMaster).Returns(new RedisValue[] { frame });
+        _transaction.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.DemandMaster).Returns([frame]);
         _transaction.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.DemandMaster).Returns(ttl);
         _database.CreateTransaction().Returns(failed, _transaction);
 
@@ -132,7 +132,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         using (((ISharedTier)Sut).DemandMaster())
         {
             Sut.ReadFlagsFor(_redisKey).Should().Be(CommandFlags.DemandMaster);
-            Sut.ReadFlagsFor(new[] { _redisKey }).Should().Be(CommandFlags.DemandMaster);
+            Sut.ReadFlagsFor([_redisKey]).Should().Be(CommandFlags.DemandMaster);
         }
     }
 
@@ -203,10 +203,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     }
 
     [Fact]
-    public void MasterReadWindow_defaults_to_one_second()
-    {
-        new RedisCacheOptions().MasterReadWindow.Should().Be(TimeSpan.FromSeconds(1));
-    }
+    public void MasterReadWindow_defaults_to_one_second() => new RedisCacheOptions().MasterReadWindow.Should().Be(TimeSpan.FromSeconds(1));
 
     [Theory]
     [InlineData(0)]
@@ -444,7 +441,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     {
         _cacheOptions.ReadFrom = RedisReadFrom.Replica;
         var batchFlags = new List<CommandFlags>();
-        _database.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Do<CommandFlags>(batchFlags.Add)).Returns(_ => new RedisValue[] { _serializer.Serialize("a"), _serializer.Serialize("b") });
+        _database.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Do<CommandFlags>(batchFlags.Add)).Returns(_ => [_serializer.Serialize("a"), _serializer.Serialize("b")]);
         var keys = new CacheKey[] { _cacheKey, _multiKey };
 
         await Sut.GetAsync<string>(keys, policy: null, token: testContextAccessor.Current.CancellationToken);
@@ -518,9 +515,9 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k != null && k.Contains(_redisKey) && k.Contains(_redisMultiKey)), CommandFlags.PreferMaster)
             .Returns(ci =>
             {
-                return new RedisValue[] { _serializer.Serialize(expectedValue), _serializer.Serialize(expectedValue) };
+                return [_serializer.Serialize(expectedValue), _serializer.Serialize(expectedValue)];
             });
-        var actualValue = await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actualValue = await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
         actualValue.Should().BeEquivalentTo(new KeyValuePair<CacheKey, string>[] { new(_cacheKey, expectedValue), new(_multiKey, expectedValue) });
     }
 
@@ -530,11 +527,11 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         GiveKeysDifferentSlots();
         var (first, second) = (_fixture.Create<string>(), _fixture.Create<string>());
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k.SequenceEqual(new[] { _redisKey })), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(first) });
+            .Returns([_serializer.Serialize(first)]);
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k.SequenceEqual(new[] { _redisMultiKey })), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(second) });
+            .Returns([_serializer.Serialize(second)]);
 
-        var actual = await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         actual.Should().Equal(new KeyValuePair<CacheKey, string?>(_cacheKey, first), new KeyValuePair<CacheKey, string?>(_multiKey, second));
         await _database.Received(2).StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>());
@@ -548,11 +545,11 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         GiveKeysDifferentSlots();
         var first = _fixture.Create<string>();
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k.SequenceEqual(new[] { _redisKey })), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(first) });
+            .Returns([_serializer.Serialize(first)]);
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k.SequenceEqual(new[] { _redisMultiKey })), CommandFlags.PreferMaster)
-            .Returns(Array.Empty<RedisValue>());
+            .Returns([]);
 
-        var actual = await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         actual.Should().Equal(new KeyValuePair<CacheKey, string?>(_cacheKey, first), new KeyValuePair<CacheKey, string?>(_multiKey, null));
     }
@@ -568,9 +565,9 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _database.Multiplexer.GetHashSlot(_redisMultiKey.Prepend(_cacheOptions.KeyPrefix)).Returns(7);
         var expectedValue = _fixture.Create<string>();
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k != null && k.Contains(_redisKey) && k.Contains(_redisMultiKey)), CommandFlags.PreferMaster)
-            .Returns(_ => new RedisValue[] { _serializer.Serialize(expectedValue), _serializer.Serialize(expectedValue) });
+            .Returns(_ => [_serializer.Serialize(expectedValue), _serializer.Serialize(expectedValue)]);
 
-        var actualValue = await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actualValue = await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         actualValue.Should().BeEquivalentTo(new KeyValuePair<CacheKey, string>[] { new(_cacheKey, expectedValue), new(_multiKey, expectedValue) });
         await _database.Received(1).StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>());
@@ -588,7 +585,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster)
             .Returns(ci => new RedisValue[ci.Arg<RedisKey[]>().Length]);
 
-        await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         await _database.Received(1).StringGetAsync(Arg.Is<RedisKey[]>(k => k.Length == 2), CommandFlags.PreferMaster);
     }
@@ -604,9 +601,9 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _database.Multiplexer.GetHashSlot(_redisKey.Prepend("{tag}:")).Returns(7);
         _database.Multiplexer.GetHashSlot(_redisMultiKey.Prepend("{tag}:")).Returns(7);
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster)
-            .Returns(_ => new RedisValue[] { RedisValue.Null, RedisValue.Null });
+            .Returns(_ => [RedisValue.Null, RedisValue.Null]);
 
-        var running = Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken).AsTask();
+        var running = Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken).AsTask();
         running.IsCompleted.Should().BeTrue("the unresolved probe does not block the read");
         await ((Func<Task>)(() => running)).Should().NotThrowAsync();
     }
@@ -642,7 +639,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster)
             .Returns(ci => new RedisValue[ci.Arg<RedisKey[]>().Length]);
 
-        await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         await _database.Received(2).StringGetAsync(Arg.Is<RedisKey[]>(k => k.Length == 1), CommandFlags.PreferMaster);
     }
@@ -653,13 +650,13 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         GiveKeysDifferentSlots();
         var (first, second) = (_fixture.Create<string>(), _fixture.Create<string>());
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k.SequenceEqual(new[] { _redisKey })), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(first) });
+            .Returns([_serializer.Serialize(first)]);
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k.SequenceEqual(new[] { _redisMultiKey })), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(second) });
+            .Returns([_serializer.Serialize(second)]);
         _database.KeyTimeToLiveAsync(_redisKey, CommandFlags.PreferMaster).Returns(TimeSpan.FromMinutes(5));
         _database.KeyTimeToLiveAsync(_redisMultiKey, CommandFlags.PreferMaster).Returns(TimeSpan.FromMinutes(10));
 
-        var actual = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         actual.Select(e => (e.Key, e.Value.Value, e.Value.Expiration)).Should().Equal(
             (_cacheKey, first, Now.AddMinutes(5)),
@@ -672,7 +669,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         GiveKeysDifferentSlots();
         _database.KeyDeleteAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>()).Returns(1L);
 
-        var removed = await Sut.RemoveAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, testContextAccessor.Current.CancellationToken);
+        var removed = await Sut.RemoveAsync<string>([_cacheKey, _multiKey], testContextAccessor.Current.CancellationToken);
 
         removed.Should().BeTrue();
         await _database.Received(1).KeyDeleteAsync(Arg.Is<RedisKey[]>(k => k.SequenceEqual(new[] { _redisKey })), CommandFlags.DemandMaster);
@@ -687,7 +684,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _database.KeyDeleteAsync(Arg.Is<RedisKey[]>(k => k.SequenceEqual(new[] { _redisMultiKey })), Arg.Any<CommandFlags>())
             .ThrowsAsync(new RedisException("test"));
 
-        var removed = await Sut.RemoveAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, testContextAccessor.Current.CancellationToken);
+        var removed = await Sut.RemoveAsync<string>([_cacheKey, _multiKey], testContextAccessor.Current.CancellationToken);
 
         removed.Should().BeFalse();
         await _database.Received(1).KeyDeleteAsync(Arg.Is<RedisKey[]>(k => k.SequenceEqual(new[] { _redisKey })), CommandFlags.DemandMaster);
@@ -715,11 +712,11 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         GiveKeysDifferentSlots();
         var first = _fixture.Create<string>();
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k.SequenceEqual(new[] { _redisKey })), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(first) });
+            .Returns([_serializer.Serialize(first)]);
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k.SequenceEqual(new[] { _redisMultiKey })), CommandFlags.PreferMaster)
             .ThrowsAsync(new RedisException("test"));
 
-        var actual = await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         actual.Should().Equal(new KeyValuePair<CacheKey, string?>(_cacheKey, first), new KeyValuePair<CacheKey, string?>(_multiKey, null));
     }
@@ -762,7 +759,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         // The slot check reads the multiplexer, so a Redis that cannot be reached must not turn a
         // graceful miss into a thrown connection error.
         _connector.Database.Throws(new RedisException("test"));
-        var actual = await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
         actual.Should().BeEquivalentTo(new KeyValuePair<CacheKey, string?>[] { new(_cacheKey, null), new(_multiKey, null) });
     }
 
@@ -771,7 +768,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     {
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
             .ThrowsAsync(new RedisException("test"));
-        var actualValue = await Sut.GetAsync<int?>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actualValue = await Sut.GetAsync<int?>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
         actualValue.Should().BeEquivalentTo(new KeyValuePair<CacheKey, int?>[] { new(_cacheKey, default), new(_multiKey, default) });
     }
 
@@ -780,7 +777,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     {
         _isConnected = false;
 
-        var actual = await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         actual.Should().BeEquivalentTo(new KeyValuePair<CacheKey, string?>[] { new(_cacheKey, default), new(_multiKey, default) });
         await _database.DidNotReceive().StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>());
@@ -816,9 +813,9 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task Multi_get_emits_one_metric_per_operation_with_key_count()
     {
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k != null && k.Contains(_redisKey) && k.Contains(_redisMultiKey)), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(_fixture.Create<string>()), RedisValue.Null });
+            .Returns([_serializer.Serialize(_fixture.Create<string>()), RedisValue.Null]);
 
-        await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         HitCount.Should().Be(1);
         MissCount.Should().Be(0);
@@ -829,9 +826,9 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task Multi_get_emits_one_miss_metric_when_no_values_returned()
     {
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster)
-            .Returns(Array.Empty<RedisValue>());
+            .Returns([]);
 
-        await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         HitCount.Should().Be(0);
         MissCount.Should().Be(1);
@@ -842,9 +839,9 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task Multi_get_returns_defaults_when_value_array_is_partial()
     {
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k != null && k.Contains(_redisKey) && k.Contains(_redisMultiKey)), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(_fixture.Create<string>()) });
+            .Returns([_serializer.Serialize(_fixture.Create<string>())]);
 
-        var actual = await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         actual.Should().BeEquivalentTo(new KeyValuePair<CacheKey, string?>[] { new(_cacheKey, default), new(_multiKey, default) });
         HitCount.Should().Be(0);
@@ -941,7 +938,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
             .ThrowsAsync(new RedisException("test"));
 
-        await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         HitCount.Should().Be(0);
         MissCount.Should().Be(1);
@@ -951,11 +948,11 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task GetCacheEntries_emits_one_metric_per_operation_with_key_count()
     {
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k != null && k.Contains(_redisKey) && k.Contains(_redisMultiKey)), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(_fixture.Create<string>()), RedisValue.Null });
+            .Returns([_serializer.Serialize(_fixture.Create<string>()), RedisValue.Null]);
         _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster)
             .Returns(TimeSpan.FromMinutes(15));
 
-        await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         HitCount.Should().Be(1);
         MissCount.Should().Be(0);
@@ -968,7 +965,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
             .ThrowsAsync(new RedisException("test"));
 
-        await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         HitCount.Should().Be(0);
         MissCount.Should().Be(1);
@@ -978,9 +975,9 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task Multi_get_does_not_carry_keys_by_default()
     {
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k != null && k.Contains(_redisKey) && k.Contains(_redisMultiKey)), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(_fixture.Create<string>()), RedisValue.Null });
+            .Returns([_serializer.Serialize(_fixture.Create<string>()), RedisValue.Null]);
 
-        await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         ReadDeps.Should().BeEmpty();
     }
@@ -990,9 +987,9 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     {
         _cacheOptions.KeyReadTelemetryEnabled = true;
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k != null && k.Contains(_redisKey) && k.Contains(_redisMultiKey)), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(_fixture.Create<string>()), RedisValue.Null });
+            .Returns([_serializer.Serialize(_fixture.Create<string>()), RedisValue.Null]);
 
-        await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         ReadDeps.Should().Contain(d => d.Data == _redisKey.ToString() && d.Success && d.ResultCode == "Hit");
         ReadDeps.Should().Contain(d => d.Data == _redisMultiKey.ToString() && d.Success && d.ResultCode == "Miss");
@@ -1003,11 +1000,11 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     {
         _cacheOptions.KeyReadTelemetryEnabled = true;
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k != null && k.Contains(_redisKey) && k.Contains(_redisMultiKey)), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(_fixture.Create<string>()), RedisValue.Null });
+            .Returns([_serializer.Serialize(_fixture.Create<string>()), RedisValue.Null]);
         _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster)
             .Returns(TimeSpan.FromMinutes(15));
 
-        await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         ReadDeps.Should().Contain(d => d.Data == _redisKey.ToString() && d.Success && d.ResultCode == "Hit");
         ReadDeps.Should().Contain(d => d.Data == _redisMultiKey.ToString() && d.Success && d.ResultCode == "Miss");
@@ -1149,7 +1146,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
             .ThrowsAsync(new RedisTimeoutException(CommandFlags.None, "timed out", CommandStatus.Sent));
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Select(e => e.Key).Should().Equal(_cacheKey, _multiKey);
         entries.Should().AllSatisfy(e =>
@@ -1211,13 +1208,13 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task GetCacheEntries_whose_anchored_re_read_of_windowed_frames_fails_are_misses_the_server_did_not_confirm()
     {
         var frame = EntryFrame.Write(_serializer.Serialize("winner"), Now.AddMinutes(1), TimeSpan.FromMinutes(1), null);
-        _database.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster).Returns(new RedisValue[] { frame, frame });
+        _database.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster).Returns([frame, frame]);
         _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster).Returns(TimeSpan.FromMinutes(2));
         var failed = Substitute.For<ITransaction>();
         failed.ExecuteAsync(CommandFlags.DemandMaster).Returns(Task.FromException<bool>(new RedisException("injected")));
         _database.CreateTransaction().Returns(failed);
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Select(e => e.Key).Should().Equal(_cacheKey, _multiKey);
         entries.Should().AllSatisfy(e =>
@@ -1233,14 +1230,14 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         var frame = EntryFrame.Write(_serializer.Serialize("winner"), Now.AddMinutes(1), TimeSpan.FromMinutes(1), null);
         var broken = EntryFrame.Write("{\"broken"u8, Now.AddMinutes(1), TimeSpan.FromMinutes(1), null);
         var ttl = TimeSpan.FromMinutes(2);
-        _database.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster).Returns(new RedisValue[] { frame, frame });
+        _database.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster).Returns([frame, frame]);
         _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster).Returns(ttl);
         _transaction.ExecuteAsync(CommandFlags.DemandMaster).Returns(true);
-        _transaction.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.DemandMaster).Returns(new RedisValue[] { RedisValue.Null, broken });
+        _transaction.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.DemandMaster).Returns([RedisValue.Null, broken]);
         _transaction.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.DemandMaster).Returns(ttl);
         _database.CreateTransaction().Returns(_transaction);
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Select(e => e.Key).Should().Equal(_cacheKey, _multiKey);
         entries.Should().AllSatisfy(e =>
@@ -1257,10 +1254,10 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k.SequenceEqual(new[] { _redisKey })), CommandFlags.PreferMaster)
             .ThrowsAsync(new RedisTimeoutException(CommandFlags.None, "timed out", CommandStatus.Sent));
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k.SequenceEqual(new[] { _redisMultiKey })), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { RedisValue.Null });
+            .Returns([RedisValue.Null]);
         _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster).Returns((TimeSpan?)null);
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Select(e => e.Key).Should().Equal(_cacheKey, _multiKey);
         entries.Select(e => e.Value.Found).Should().AllBeEquivalentTo(false);
@@ -1272,10 +1269,10 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task GetCacheEntries_of_missing_keys_are_misses_the_server_confirmed()
     {
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
-            .Returns(new RedisValue[] { RedisValue.Null, RedisValue.Null });
+            .Returns([RedisValue.Null, RedisValue.Null]);
         _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns((TimeSpan?)null);
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Should().AllSatisfy(e =>
         {
@@ -1386,7 +1383,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _resiliencePipelineProvider.Get(ResiliencePipelineNames.Read).Returns(pipeline);
 
         await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
-        await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         pipeline.ResultTypes.Should().OnlyContain(t => t == typeof(bool)).And.HaveCount(2);
     }
@@ -1430,7 +1427,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster).Returns(Task.FromException<RedisValue[]>(new RedisException("lost")), Task.FromResult(new RedisValue[] { _serializer.Serialize(expected), RedisValue.Null }));
         _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster).Returns(Task.FromException<TimeSpan?>(new RedisException("lost")), Task.FromResult<TimeSpan?>(TimeSpan.FromMinutes(15)));
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries[0].Value.Value.Should().Be(expected);
     }
@@ -1623,7 +1620,6 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _database.StringGetAsync(_redisKey, CommandFlags.PreferMaster).Returns(RedisValue.Null);
 
         (await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken)).Found.Should().BeFalse();
-
     }
 
     [Fact]
@@ -1641,11 +1637,11 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         var expected = _fixture.Create<string>();
         var expectedTtl = TimeSpan.FromMinutes(15);
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k != null && k.Contains(_redisKey) && k.Contains(_redisMultiKey)), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(expected), _serializer.Serialize(expected) });
+            .Returns([_serializer.Serialize(expected), _serializer.Serialize(expected)]);
         _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster)
             .Returns(expectedTtl);
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Should().HaveCount(2);
         entries[0].Value.Value.Should().Be(expected);
@@ -1660,7 +1656,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task GetCacheEntries_returns_defaults_when_disconnected()
     {
         _isConnected = false;
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
         entries.Should().HaveCount(2);
         entries.Should().AllSatisfy(kv => kv.Value.Value.Should().BeNull());
     }
@@ -1677,7 +1673,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task GetCacheEntries_validates_null_key_when_disconnected()
     {
         _isConnected = false;
-        Func<Task> act = async () => await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { (string?)null! }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        Func<Task> act = async () => await Sut.GetCacheEntriesAsync<string>([(string?)null!], policy: null, token: testContextAccessor.Current.CancellationToken);
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
 
@@ -1715,7 +1711,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     {
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
             .ThrowsAsync(new RedisException("test"));
-        var entries = await Sut.GetCacheEntriesAsync<int?>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<int?>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
         entries.Should().HaveCount(2);
         entries.Should().AllSatisfy(kv => kv.Value.Value.Should().BeNull());
     }
@@ -1724,11 +1720,11 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task GetCacheEntries_returns_defaults_and_records_miss_when_a_per_key_subtask_throws()
     {
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k != null && k.Contains(_redisKey) && k.Contains(_redisMultiKey)), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(_fixture.Create<string>()), _serializer.Serialize(_fixture.Create<string>()) });
+            .Returns([_serializer.Serialize(_fixture.Create<string>()), _serializer.Serialize(_fixture.Create<string>())]);
         _database.KeyTimeToLiveAsync(_redisKey, CommandFlags.PreferMaster).Returns(TimeSpan.FromMinutes(5));
         _database.KeyTimeToLiveAsync(_redisMultiKey, CommandFlags.PreferMaster).ThrowsAsync(new RedisException("ttl boom"));
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Should().HaveCount(2);
         entries.Should().AllSatisfy(kv => kv.Value.Value.Should().BeNull());
@@ -1765,11 +1761,11 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task GetCacheEntries_reads_from_master_by_default()
     {
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { RedisValue.Null, RedisValue.Null });
+            .Returns([RedisValue.Null, RedisValue.Null]);
         _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster)
             .Returns(TimeSpan.FromMinutes(15));
 
-        await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         await _database.Received(1).StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster);
         await _database.Received(2).KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster);
@@ -1790,7 +1786,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
                 RedisResult.Create((RedisValue)(-2)),
             ]));
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Should().HaveCount(2);
         entries[0].Value.Value.Should().Be(expected);
@@ -1808,11 +1804,11 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>())
             .ThrowsAsync(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'eval_ro' command"));
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k != null && k.Contains(_redisKey) && k.Contains(_redisMultiKey)), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(expected), _serializer.Serialize(expected) });
+            .Returns([_serializer.Serialize(expected), _serializer.Serialize(expected)]);
         _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster)
             .Returns(TimeSpan.FromMinutes(15));
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Should().AllSatisfy(kv => kv.Value.Value.Should().Be(expected));
         entries[0].Value.Expiration.Should().Be(expectedExpiration);
@@ -1847,12 +1843,12 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task GetCacheEntries_returns_defaults_when_transaction_fails()
     {
         _transaction.StringGetAsync(Arg.Any<RedisKey[]>(), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { _serializer.Serialize(_fixture.Create<string>()), _serializer.Serialize(_fixture.Create<string>()) });
+            .Returns([_serializer.Serialize(_fixture.Create<string>()), _serializer.Serialize(_fixture.Create<string>())]);
         _transaction.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster)
             .Returns(TimeSpan.FromMinutes(15));
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(false);
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Should().HaveCount(2);
         entries.Should().AllSatisfy(kv => kv.Value.Value.Should().BeNull());
@@ -2167,7 +2163,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         var token = testContextAccessor.Current.CancellationToken;
         _database.StringGetAsync(_redisKey, Arg.Any<CommandFlags>()).Returns(_serializer.Serialize("cached"));
 
-        Task<string?> Generate(CancellationToken _) => throw new InvalidOperationException("the generator ran on a hit");
+        static Task<string?> Generate(CancellationToken _) => throw new InvalidOperationException("the generator ran on a hit");
 
         for (var i = 0; i < 3; i++)
         {
@@ -2603,7 +2599,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
             ConnectionMonitorEnabled = true,
             DefaultCachePolicy = new CachePolicy { DistributedExpiration = defaultTtl },
         });
-        _sut = null;
+        Sut = null;
         _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>())
             .Returns(_fixture.Create<bool>());
 
@@ -2796,7 +2792,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
                 {
                     return new RedisException("test");
                 });
-        var actualResponse = await Sut.RemoveAsync<string>(new CacheKey[] { _cacheKey }, testContextAccessor.Current.CancellationToken);
+        var actualResponse = await Sut.RemoveAsync<string>([_cacheKey], testContextAccessor.Current.CancellationToken);
         actualResponse.Should().BeFalse();
     }
 
@@ -3092,10 +3088,10 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         var expectedValue = _fixture.Create<string>();
         var expectedTtl = TimeSpan.FromMinutes(15);
         _database.StringGetAsync(Arg.Is<RedisKey[]>(k => k != null && k.Contains(_redisKey) && k.Contains(_redisMultiKey)), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { RedisValue.EmptyString, _serializer.Serialize(expectedValue) });
+            .Returns([RedisValue.EmptyString, _serializer.Serialize(expectedValue)]);
         _database.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster).Returns(expectedTtl);
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Should().HaveCount(2);
         entries[0].Value.Found.Should().BeTrue("Length==0 with CacheNullValues=true is the explicit cached-null sentinel in the batched path");
@@ -3110,11 +3106,11 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     {
         _cacheOptions.CacheNullValues = false;
         _transaction.StringGetAsync(Arg.Is<RedisKey[]>(k => k != null && k.Contains(_redisKey) && k.Contains(_redisMultiKey)), CommandFlags.PreferMaster)
-            .Returns(new RedisValue[] { RedisValue.EmptyString, RedisValue.EmptyString });
+            .Returns([RedisValue.EmptyString, RedisValue.EmptyString]);
         _transaction.KeyTimeToLiveAsync(Arg.Any<RedisKey>(), CommandFlags.PreferMaster).Returns(TimeSpan.FromMinutes(15));
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Should().HaveCount(2);
         entries.Should().AllSatisfy(kv => kv.Value.Found.Should().BeFalse("the empty-value sentinel must be ignored when the opt-in is off"));
@@ -3328,11 +3324,10 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     private int LargeValueWarnings() => LargeValueMessages().Length;
 
     private string[] LargeValueMessages() =>
-        _logger.ReceivedCalls()
+        [.. _logger.ReceivedCalls()
             .Where(c => c.GetMethodInfo().Name == nameof(ILogger.Log) && (LogLevel)c.GetArguments()[0]! == LogLevel.Warning)
             .Select(c => c.GetArguments()[2]?.ToString() ?? string.Empty)
-            .Where(m => m.Contains("large value", StringComparison.Ordinal))
-            .ToArray();
+            .Where(m => m.Contains("large value", StringComparison.Ordinal))];
 
     private void AuditLargeValues(bool enabled = true)
     {

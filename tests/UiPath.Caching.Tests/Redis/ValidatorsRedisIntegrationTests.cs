@@ -3,7 +3,6 @@ using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using UiPath.Caching.Locking;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Telemetry;
 
@@ -212,7 +211,7 @@ public sealed class ValidatorsRedisIntegrationTests(RedisContainerFixture fixtur
 
         var frame = ReadFrame((await _rig.ReadRawAsync(_key.Name)).Bytes);
         frame.ETag.Should().Be("new-tag");
-        frame.Inner.ToArray().Should().Equal(((IByteCodecCache)node.Redis).Encode("fresh", null).ToArray());
+        frame.Inner.ToArray().Should().Equal([.. ((IByteCodecCache)node.Redis).Encode("fresh", null)]);
         sentTtls.Should().Equal(late ? Life - timeout : Life);
     }
 
@@ -266,7 +265,7 @@ public sealed class ValidatorsRedisIntegrationTests(RedisContainerFixture fixtur
 
         var plainKey = new CacheKey($"validators:{Guid.NewGuid():N}");
         await SeedAsync(node.Layered, Policy, tag, key: plainKey);
-        (await _rig.ReadRawAsync(plainKey.Name)).Bytes.Should().Equal(((IByteCodecCache)node.Redis).Encode("value", null).ToArray());
+        (await _rig.ReadRawAsync(plainKey.Name)).Bytes.Should().Equal([.. ((IByteCodecCache)node.Redis).Encode("value", null)]);
         logs.ETagLevels.Should().Equal(LogLevel.Warning, LogLevel.Debug);
     }
 
@@ -363,7 +362,7 @@ public sealed class ValidatorsRedisIntegrationTests(RedisContainerFixture fixtur
     private async Task AssertPlainAsync(FrameWriteRig.Node node)
     {
         var (bytes, ttl) = await _rig.ReadRawAsync(_key.Name);
-        bytes.Should().Equal(((IByteCodecCache)node.Redis).Encode("value", null).ToArray());
+        bytes.Should().Equal([.. ((IByteCodecCache)node.Redis).Encode("value", null)]);
         ttl.Should().BeGreaterThan(TimeSpan.Zero).And.BeLessThanOrEqualTo(Life);
     }
 

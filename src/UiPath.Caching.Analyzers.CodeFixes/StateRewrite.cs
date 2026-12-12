@@ -103,7 +103,7 @@ internal static class StateRewrite
             return null;
         }
 
-        var widened = generic.WithTypeArgumentList(generic.TypeArgumentList.AddArguments(stateTypes.Select(stateType => SyntaxFactory.ParseTypeName(stateType.ToMinimalDisplayString(model, position))).ToArray()));
+        var widened = generic.WithTypeArgumentList(generic.TypeArgumentList.AddArguments([.. stateTypes.Select(stateType => SyntaxFactory.ParseTypeName(stateType.ToMinimalDisplayString(model, position)))]));
         return callee switch
         {
             MemberAccessExpressionSyntax access => access.WithName(widened),

@@ -298,7 +298,7 @@ public class RehydrationCoordinatorTests
             "cache",
             (keys, _, _) => { rehydrated = keys; return ValueTask.CompletedTask; }).Should().BeTrue();
         await sut.Completion;
-        rehydrated.Should().BeEquivalentTo(new[] { failing, partner });
+        rehydrated.Should().BeEquivalentTo([failing, partner]);
         foreach (var key in rehydrated!)
         {
             var lockKey = "rehydrate:" + lockKeyStrategy.GetLockKey(key);

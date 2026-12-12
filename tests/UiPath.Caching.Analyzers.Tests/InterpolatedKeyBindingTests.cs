@@ -1,8 +1,5 @@
 using System.Globalization;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Xunit;
 
 namespace UiPath.Caching.Analyzers.Tests;
 
@@ -99,12 +96,12 @@ public class InterpolatedKeyBindingTests
     }
 
     private static List<Diagnostic> Compile(string source, LanguageVersion version) =>
-        CSharpCompilation.Create(
+        [.. CSharpCompilation.Create(
                 "ExpressionTree",
                 [CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(version))],
                 Verify.RuntimeReferences,
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable))
-            .GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+            .GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error)];
 
     private static (List<Diagnostic> Errors, Dictionary<string, IMethodSymbol?> Bindings) Bind(LanguageVersion version)
     {

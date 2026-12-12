@@ -687,7 +687,7 @@ public sealed class InstanceRecoveryTests(TwoServerFixture fixture)
                 return Task.FromResult(dst);
             }
 
-            return Task.FromResult(key == highestSlot ? highest : Array.Empty<HashEntry>());
+            return Task.FromResult(key == highestSlot ? highest : []);
         });
         var srcView = InterceptingProxy.Wrap(kit.RawSrc, (_, _) => Task.FromResult(src));
         var records = new InstanceRecordReader(new ControlRecordReader(srcView, kit.Placement.Names(RecordSide.Src)), new ControlRecordReader(dstView, dstNames));

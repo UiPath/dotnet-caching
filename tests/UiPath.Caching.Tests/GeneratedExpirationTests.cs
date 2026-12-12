@@ -173,10 +173,8 @@ public class GeneratedExpirationTests
     }
 
     [Fact]
-    public async Task The_null_cache_returns_the_generated_value()
-    {
+    public async Task The_null_cache_returns_the_generated_value() =>
         (await NullCache.Instance.GetOrAddWithExpirationAsync<string>("token", _ => Task.FromResult(new GeneratedValue<string>("jwt", Clock.GetUtcNow().AddMinutes(1))), Ct)).Should().Be("jwt");
-    }
 
     [Fact]
     public async Task The_null_cache_hands_the_state_to_the_generator()

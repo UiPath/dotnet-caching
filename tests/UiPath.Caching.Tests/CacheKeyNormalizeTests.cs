@@ -46,17 +46,12 @@ public class CacheKeyNormalizeTests
 
     [Theory]
     [MemberData(nameof(Names))]
-    public void Insensitive_normalization_is_the_trimmed_invariant_lowercase(string name)
-    {
+    public void Insensitive_normalization_is_the_trimmed_invariant_lowercase(string name) =>
         new CacheKey(name, CacheKeyCasing.Insensitive).Name.Should().Be(name.Trim().ToLowerInvariant());
-    }
 
     [Theory]
     [MemberData(nameof(Names))]
-    public void Sensitive_normalization_only_trims(string name)
-    {
-        new CacheKey(name, CacheKeyCasing.Sensitive).Name.Should().Be(name.Trim());
-    }
+    public void Sensitive_normalization_only_trims(string name) => new CacheKey(name, CacheKeyCasing.Sensitive).Name.Should().Be(name.Trim());
 
     [Theory]
     [MemberData(nameof(Names))]

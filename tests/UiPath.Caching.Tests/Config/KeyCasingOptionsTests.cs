@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using UiPath.Caching.Config;
 
 namespace UiPath.Caching.Tests.Config;
@@ -126,10 +125,7 @@ public class KeyCasingOptionsTests
     }
 
     [Fact]
-    public void KeyCasing_defaults_to_insensitive()
-    {
-        new CacheOptions().KeyCasing.Should().Be(CacheKeyCasing.Insensitive);
-    }
+    public void KeyCasing_defaults_to_insensitive() => new CacheOptions().KeyCasing.Should().Be(CacheKeyCasing.Insensitive);
 
     [Fact]
     public void Resolving_options_seeds_the_ambient_default()

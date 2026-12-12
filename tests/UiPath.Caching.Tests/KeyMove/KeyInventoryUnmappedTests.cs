@@ -1,6 +1,5 @@
 using System.Diagnostics.Metrics;
 using System.Globalization;
-using NSubstitute;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Tests.Redis;
@@ -151,7 +150,7 @@ public class KeyInventoryUnmappedTests(RedisContainerFixture fixture)
             _listener.RecordObservableInstruments();
             lock (_values)
             {
-                return new Dictionary<string, long>(_values);
+                return [with(_values)];
             }
         }
 

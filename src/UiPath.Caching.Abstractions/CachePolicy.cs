@@ -7,10 +7,10 @@ public sealed class CachePolicy
     /// <remarks>Omission never means "forever"; ask for unbounded with <see cref="TimeSpan.MaxValue"/>. Applied on the write paths and not merged into the resolved policy, so "nothing configured" stays observable as <see langword="null"/>.</remarks>
     public static readonly TimeSpan DefaultDistributedExpiration = TimeSpan.FromHours(1);
 
-    /// <summary>Per-policy L1 (in-memory tier) cap, applied at write time while the L2 is connected; falls back to <see cref="IMultilayerCacheOptions.LocalMaxExpiration"/> when null. The L1 TTL is <c>min(entry.Expiration, LocalExpiration)</c>.</summary>
+    /// <summary>Per-policy L1 (in-memory tier) cap, applied at write time while the L2 is connected; falls back to <c>IMultilayerCacheOptions.LocalMaxExpiration</c> when null. The L1 TTL is <c>min(entry.Expiration, LocalExpiration)</c>.</summary>
     public TimeSpan? LocalExpiration { get; init; }
 
-    /// <summary>Per-policy L1 cap used while the L2 is disconnected; falls back to <see cref="IMultilayerCacheOptions.LocalMaxExpirationDisconnected"/> when null.</summary>
+    /// <summary>Per-policy L1 cap used while the L2 is disconnected; falls back to <c>IMultilayerCacheOptions.LocalMaxExpirationDisconnected</c> when null.</summary>
     public TimeSpan? LocalExpirationDisconnected { get; init; }
 
     /// <summary>The L1 cap for a copy kept from a read of the L2 (a cold read, a get-or-add found in the L2, a reread after a peer's write): the copy lives for the entry's remaining L2 life, capped by this, whatever the write-time <see cref="LocalExpiration"/>. <see cref="TimeSpan.MaxValue"/> leaves only the remaining life. While the L2 is disconnected the smaller of <see cref="LocalExpirationDisconnected"/> and this applies. <c>null</c> uses <see cref="LocalExpiration"/> (default).</summary>
@@ -19,7 +19,7 @@ public sealed class CachePolicy
     /// <summary>Upper bound on a random duration, uniform in <c>[0, LocalJitterMaxDuration)</c>, added to the L1 cap (<see cref="LocalExpiration"/>, <see cref="LocalExpirationOnRead"/> or <c>LocalMaxExpiration</c>) each time a copy is kept while the L2 is connected, so copies kept together do not all expire together. A copy never outlives its entry's own expiration, a zero cap stays zero, and the disconnected cap is not jittered. <see cref="JitterMaxDuration"/> jitters the L2 only. <c>null</c> or zero disables it (default).</summary>
     public TimeSpan? LocalJitterMaxDuration { get; init; }
 
-    /// <summary>Per-policy L2 lifetime, used when the caller passes no <c>expiration</c>, falling back to <see cref="ICacheOptions.DefaultExpiration"/>. Also the duration for the rehydrate trigger's soft-TTL math.</summary>
+    /// <summary>Per-policy L2 lifetime, used when the caller passes no <c>expiration</c>, falling back to <c>ICacheOptions.DefaultExpiration</c>. Also the duration for the rehydrate trigger's soft-TTL math.</summary>
     public TimeSpan? DistributedExpiration { get; init; }
 
     public TimeSpan? FactoryTimeout { get; init; }

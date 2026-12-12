@@ -1,33 +1,22 @@
 using System.Net;
-using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
 // Dedicated connections keep WAIT from blocking ordinary operations.
-internal sealed class SideConnections : IAsyncDisposable
+internal sealed class SideConnections(
+    IDatabase src,
+    IDatabase dst,
+    KeyMoveStateOptions options,
+    IAsyncDisposable? owned = null,
+    Func<RecordSide, EndPoint, CancellationToken, Task<RecoveryWatchConnection>>? openRecoveryWatch = null) : IAsyncDisposable
 {
-    private readonly IDatabase _src;
-    private readonly IDatabase _dst;
-    private readonly KeyMoveStateOptions _options;
-    private readonly IAsyncDisposable? _owned;
-    private readonly Func<RecordSide, EndPoint, CancellationToken, Task<RecoveryWatchConnection>>? _openRecoveryWatch;
+    private readonly IDatabase _src = src;
+    private readonly IDatabase _dst = dst;
+    private readonly KeyMoveStateOptions _options = options;
+    private readonly IAsyncDisposable? _owned = owned;
+    private readonly Func<RecordSide, EndPoint, CancellationToken, Task<RecoveryWatchConnection>>? _openRecoveryWatch = openRecoveryWatch;
     private ConnectionChanges? _changes;
-
-    internal SideConnections(
-        IDatabase src,
-        IDatabase dst,
-        KeyMoveStateOptions options,
-        IAsyncDisposable? owned = null,
-        Func<RecordSide, EndPoint, CancellationToken, Task<RecoveryWatchConnection>>? openRecoveryWatch = null)
-    {
-        _src = src;
-        _dst = dst;
-        _options = options;
-        _owned = owned;
-        _openRecoveryWatch = openRecoveryWatch;
-    }
 
     public static async Task<SideConnections> OpenAsync(IRedisConnector src, IRedisConnector dst, KeyMoveStateOptions options, string sourcePrefix, string destinationPrefix, CancellationToken cancellationToken)
     {

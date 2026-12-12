@@ -3,12 +3,12 @@ namespace UiPath.Caching.Serialization;
 /// <summary>Disposes the serializers it holds except the <c>borrowed</c> ones, which another registry owns.</summary>
 internal sealed class ValueSerializerRegistry : IDisposable, IAsyncDisposable
 {
-    private readonly Dictionary<string, ICacheValueSerializer> _byName = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ICacheValueSerializer> _byName = [with(StringComparer.OrdinalIgnoreCase)];
     private readonly Dictionary<int, ICacheValueSerializer> _byFormat = [];
-    private readonly Dictionary<ICacheValueSerializer, int[]> _idsOf = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<ICacheValueSerializer, int[]> _idsOf = [with(ReferenceEqualityComparer.Instance)];
     private readonly Dictionary<int, string> _nameOf = [];
     private readonly List<(string Name, ICacheValueSerializer Serializer, IReadOnlyList<int> Ids)> _entries = [];
-    private readonly HashSet<ICacheValueSerializer> _borrowed = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<ICacheValueSerializer> _borrowed = [with(ReferenceEqualityComparer.Instance)];
 
     public ValueSerializerRegistry(
         IEnumerable<(string Name, ICacheValueSerializer Serializer, IReadOnlyList<int> Ids)> entries,

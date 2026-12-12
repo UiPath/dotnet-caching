@@ -1,6 +1,3 @@
-using UiPath.Caching.Policies;
-using UiPath.Caching.Redis;
-
 namespace UiPath.Caching.Tests.Redis;
 
 // The layered cache hands its write anchor to the Redis tier: the UTC clock is set back after the layered origin made its deadline.

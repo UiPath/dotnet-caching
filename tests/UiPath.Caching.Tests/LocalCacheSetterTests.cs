@@ -24,9 +24,7 @@ public class LocalCacheSetterTests : IAsyncLifetime
     private TopicKey _topicKey = default!;
     private CacheKey _cacheKey = default!;
 
-    private LocalMemorySetter? _sut = null;
-
-    private LocalMemorySetter Sut => _sut ??= _fixture.Create<LocalMemorySetter>();
+    private LocalMemorySetter Sut { get => field ??= _fixture.Create<LocalMemorySetter>(); set; } = null;
 
     [Fact]
     public void Setter_inner_exception()

@@ -584,7 +584,7 @@ public class MultilayerHashCacheBackgroundWriteTests
 
     private sealed class Rig : IDisposable
     {
-        private readonly object _gate = new();
+        private readonly Lock _gate = new();
         private readonly TestSignal _changed = new();
         private readonly TimeSpan _drainTimeout;
         private readonly List<TaskCompletionSource<bool>> _gates = [];

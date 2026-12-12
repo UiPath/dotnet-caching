@@ -27,7 +27,7 @@ internal sealed class BroadcastNodeSignals : IObserver<ICacheEvent>, IMissedEven
         var pubSub = node.GetRequiredService<RedisPubSubTopicProvider>();
         var topics = pubSub.Enabled
             ? pubSub.CreatedTopics().ToArray()
-            : node.GetRequiredService<RedisStreamsTopicProvider>().CreatedTopics().ToArray();
+            : [.. node.GetRequiredService<RedisStreamsTopicProvider>().CreatedTopics()];
         foreach (var topic in topics)
         {
             signals._topics.Add(topic);

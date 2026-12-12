@@ -1,5 +1,4 @@
 using UiPath.Caching.Serialization;
-using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Redis;
 

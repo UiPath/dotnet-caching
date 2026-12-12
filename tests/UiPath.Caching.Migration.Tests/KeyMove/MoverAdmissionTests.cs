@@ -1,6 +1,4 @@
-using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -234,7 +232,7 @@ public sealed class MoverAdmissionTests(RedisFixture fixture)
     public async Task A_unit_waits_at_least_the_minimum_between_two_scan_calls()
     {
         await using var kit = await MoverKit.CreateAsync(fixture);
-        await kit.SeedAsync(Enumerable.Range(0, 30).Select(i => $"k{i}").ToArray());
+        await kit.SeedAsync([.. Enumerable.Range(0, 30).Select(i => $"k{i}")]);
         ScanRecordingServer? scans = null;
         var host = kit.Host(Small with { MinScanInterval = TimeSpan.FromMilliseconds(60) }, units: new ProxyUnits(kit.Units, u => u with { Primary = ScanRecordingServer.Over(u.Primary, out scans) }));
         var started = kit.Kit.Clock.GetTimestamp();

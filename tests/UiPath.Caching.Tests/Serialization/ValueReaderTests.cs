@@ -162,10 +162,7 @@ public class ValueReaderTests
     }
 
     [Fact]
-    public void An_unknown_id_has_no_failure()
-    {
-        Reader().Read<string>([0x1E, 1]).Failure.Should().BeNull();
-    }
+    public void An_unknown_id_has_no_failure() => Reader().Read<string>([0x1E, 1]).Failure.Should().BeNull();
 
     [Fact]
     public void An_unregistered_extended_id_is_unreadable()
@@ -346,7 +343,7 @@ public class ValueReaderTests
     public void A_proxy_other_than_the_default_gets_an_empty_array_as_it_is()
     {
         var proxy = new RecordingProxy();
-        var empty = new byte[0];
+        var empty = Array.Empty<byte>();
 
         Reader(proxy).Read<string>(new ReadOnlyMemory<byte>(empty)).Value.Should().BeNull();
 

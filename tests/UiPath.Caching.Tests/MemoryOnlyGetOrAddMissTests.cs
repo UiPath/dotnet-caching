@@ -259,7 +259,7 @@ public class MemoryOnlyGetOrAddMissTests
         var clock = new ManualTimeProvider();
         using var cache = InMemoryMultilayer.Cache(clock: clock);
         var policy = new CachePolicy { FactoryTimeout = TimeSpan.FromMilliseconds(50) };
-        async Task<string?> Generate(CancellationToken token)
+        static async Task<string?> Generate(CancellationToken token)
         {
             await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(token);
             return "generated";

@@ -5,48 +5,55 @@ namespace UiPath.Caching;
 
 internal static class MetricExtensions
 {
-    internal static void TrackTopicWriteMetric(this ICachingTelemetryProvider cachingTelemetryProvider, RedisKey topic, RedisValue streamId, string? transport = null)
+    extension(ICachingTelemetryProvider cachingTelemetryProvider)
     {
-        if (cachingTelemetryProvider.IsListening())
+        internal void TrackTopicWriteMetric(RedisKey topic, RedisValue streamId, string? transport = null)
         {
-            var topicName = topic.ToString();
-            TrackTopicMetric(cachingTelemetryProvider, topicName, Metrics.GetWriteTopicMetricName(topicName), streamId, transport);
+            if (cachingTelemetryProvider.IsListening())
+            {
+                var topicName = topic.ToString();
+                TrackTopicMetric(cachingTelemetryProvider, topicName, Metrics.GetWriteTopicMetricName(topicName), streamId, transport);
+            }
+        }
+
+        internal void TrackTopicReadMetric(string topicName, RedisValue streamId, string? transport = null)
+        {
+            if (cachingTelemetryProvider.IsListening())
+            {
+                TrackTopicMetric(cachingTelemetryProvider, topicName, Metrics.GetReadTopicMetricName(topicName), streamId, transport);
+            }
         }
     }
 
-    internal static void TrackTopicReadMetric(this ICachingTelemetryProvider cachingTelemetryProvider, string topicName, RedisValue streamId, string? transport = null)
+    extension(RedisValue redisValue)
     {
-        if (cachingTelemetryProvider.IsListening())
+        internal StreamId GetStreamIdFromRedisValue()
         {
-            TrackTopicMetric(cachingTelemetryProvider, topicName, Metrics.GetReadTopicMetricName(topicName), streamId, transport);
+            string? value = (string?)redisValue;
+            if (value == null)
+            {
+                return StreamId.Invalid;
+            }
+
+            ReadOnlySpan<char> span = value.AsSpan();
+            int separatorIndex = span.IndexOf('-');
+            if (separatorIndex < 0 || separatorIndex == span.Length - 1)
+            {
+                return StreamId.Invalid;
+            }
+
+            if (!long.TryParse(span[..separatorIndex], out long timestamp))
+            {
+                return StreamId.Invalid;
+            }
+            if (!long.TryParse(span[(separatorIndex + 1)..], out long sequence))
+            {
+                return StreamId.Invalid;
+            }
+            return new StreamId(timestamp, sequence);
         }
     }
 
-    internal static StreamId GetStreamIdFromRedisValue(this RedisValue redisValue)
-    {
-        string? value = (string?)redisValue;
-        if (value == null)
-        {
-            return StreamId.Invalid;
-        }
-
-        ReadOnlySpan<char> span = value.AsSpan();
-        int separatorIndex = span.IndexOf('-');
-        if (separatorIndex < 0 || separatorIndex == span.Length - 1)
-        {
-            return StreamId.Invalid;
-        }
-
-        if (!long.TryParse(span[..separatorIndex], out long timestamp))
-        {
-            return StreamId.Invalid;
-        }
-        if (!long.TryParse(span[(separatorIndex + 1)..], out long sequence))
-        {
-            return StreamId.Invalid;
-        }
-        return new StreamId(timestamp, sequence);
-    }
     private static void TrackTopicMetric(
         ICachingTelemetryProvider cachingTelemetryProvider,
         string topicName,

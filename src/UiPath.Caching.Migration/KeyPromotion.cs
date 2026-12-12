@@ -5,29 +5,18 @@ using UiPath.Caching.Redis;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The per-key promotion (CAP, the snapshot of the source side, decode, encode, PUB, EXISTS, CMPDEL, and the capture-to-snapshot bound), shared by the read-through and the mover.</summary>
-internal sealed class KeyPromotion<T>
+internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> source, ISupersessionHandler? readThrough = null, bool reverse = false, IMoveSide<T>? reverseTarget = null)
     where T : class
 {
     private const CommandFlags Master = CommandFlags.DemandMaster;
 
-    private readonly KeyMoveClientParts<T> _p;
-    private readonly IMoveSide<T> _source;
-    private readonly KeyMoveOptions _options;
-    private readonly ISupersessionHandler? _readThrough;
-    private readonly bool _reverse;
-    private readonly IKeyMoveCodec<T> _target;
-    private readonly IMoveSide<T>? _reverseTarget;
-
-    public KeyPromotion(KeyMoveClientParts<T> parts, IMoveSide<T> source, ISupersessionHandler? readThrough = null, bool reverse = false, IMoveSide<T>? reverseTarget = null)
-    {
-        _p = parts ?? throw new ArgumentNullException(nameof(parts));
-        _source = source ?? throw new ArgumentNullException(nameof(source));
-        _options = parts.Options;
-        _readThrough = readThrough;
-        _reverse = reverse;
-        _target = reverse ? reverseTarget?.Codec ?? parts.InPlace : parts.Standard;
-        _reverseTarget = reverseTarget;
-    }
+    private readonly KeyMoveClientParts<T> _p = parts ?? throw new ArgumentNullException(nameof(parts));
+    private readonly IMoveSide<T> _source = source ?? throw new ArgumentNullException(nameof(source));
+    private readonly KeyMoveOptions _options = parts.Options;
+    private readonly ISupersessionHandler? _readThrough = readThrough;
+    private readonly bool _reverse = reverse;
+    private readonly IKeyMoveCodec<T> _target = reverse ? reverseTarget?.Codec ?? parts.InPlace : parts.Standard;
+    private readonly IMoveSide<T>? _reverseTarget = reverseTarget;
 
     private long FenceTtlMs => (long)_options.FenceTtl.TotalMilliseconds;
 
@@ -284,7 +273,7 @@ internal sealed class KeyPromotion<T>
         }
 
         byte[] encoded;
-        WriteLease lease = default;
+        WriteLease lease;
         try
         {
             encoded = Encode(snap, served, out lease);

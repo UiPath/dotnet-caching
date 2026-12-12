@@ -1,5 +1,3 @@
-using Xunit;
-
 namespace UiPath.Caching.Analyzers.Tests;
 
 /// <summary>What the rule declares about itself.</summary>

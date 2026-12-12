@@ -3,7 +3,7 @@ using Microsoft.Extensions.Logging;
 namespace UiPath.Caching.Migration;
 
 /// <summary>Keeps the router's entry in the node hash: every interval, at once on a mode change, retried with backoff, never throwing to a caller.</summary>
-internal sealed class RouterAdvertiser(
+internal sealed partial class RouterAdvertiser(
     RouterAdvertisementStore store,
     string nodeId,
     string build,
@@ -14,7 +14,6 @@ internal sealed class RouterAdvertiser(
     ILogger logger) : IDisposable
 {
     private const int PruneEvery = 10;
-    private const string MirrorWriteFailed = "The router's node advertisement could not be written on the mirror; the next write retries.";
     private static readonly TimeSpan FirstRetry = TimeSpan.FromMilliseconds(500);
 
     private readonly Lock _lifetimeGate = new();
@@ -81,7 +80,7 @@ internal sealed class RouterAdvertiser(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && !Stopped)
         {
-            logger.LogWarning(ex, "The router's node advertisement could not be written; retrying.");
+            LogWriteFailed(ex);
             return false;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -124,7 +123,7 @@ internal sealed class RouterAdvertiser(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            logger.LogDebug(ex, "The router's departing advertisement could not be written; its entry expires on its own.");
+            LogDepartingWriteFailed(ex);
         }
     }
 
@@ -176,7 +175,7 @@ internal sealed class RouterAdvertiser(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && !_stop.IsCancellationRequested)
         {
-            logger.LogError(ex, "The router's node advertisement loop stopped; its entry expires on its own.");
+            LogLoopStopped(ex);
         }
     }
 
@@ -250,7 +249,7 @@ internal sealed class RouterAdvertiser(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
         {
-            logger.LogWarning(ex, MirrorWriteFailed);
+            LogMirrorWriteFailed(ex);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -277,7 +276,22 @@ internal sealed class RouterAdvertiser(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            logger.LogDebug(ex, "Stale router advertisements could not be pruned; the next pass retries.");
+            LogPruneFailed(ex);
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The router's node advertisement could not be written; retrying.")]
+    private partial void LogWriteFailed(Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "The router's departing advertisement could not be written; its entry expires on its own.")]
+    private partial void LogDepartingWriteFailed(Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "The router's node advertisement loop stopped; its entry expires on its own.")]
+    private partial void LogLoopStopped(Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The router's node advertisement could not be written on the mirror; the next write retries.")]
+    private partial void LogMirrorWriteFailed(Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Stale router advertisements could not be pruned; the next pass retries.")]
+    private partial void LogPruneFailed(Exception exception);
 }

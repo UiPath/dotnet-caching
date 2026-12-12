@@ -1,5 +1,4 @@
 using OpenTelemetry.Instrumentation.StackExchangeRedis;
-using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
 using UiPath.Caching.CloudEvents;
 using UiPath.Caching.Config;

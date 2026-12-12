@@ -222,7 +222,7 @@ internal sealed partial class MultilayerCache
         var keys = cacheEntriesToFetch.Select(c => c.CacheKey).ToArray();
         if (keys.Length == 0)
         {
-            return results.ToArray();
+            return [.. results];
         }
 
         var marks = MarkInnerReads(keys, cacheEntriesToFetch[0].TopicKey);
@@ -243,7 +243,7 @@ internal sealed partial class MultilayerCache
             KeepInnerRead(cacheEntriesToFetch[i], marks?[i] ?? 0, entry, policy);
         }
 
-        return results.ToArray();
+        return [.. results];
     }
 
     private async ValueTask<T?> GetInnerAsync<T>(CacheEntryOptions options, CachePolicy policy)

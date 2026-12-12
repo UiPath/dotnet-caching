@@ -1,6 +1,5 @@
 using System.Text.Json;
 using StackExchange.Redis;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests;

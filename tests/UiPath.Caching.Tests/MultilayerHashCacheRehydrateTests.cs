@@ -29,9 +29,8 @@ public class MultilayerHashCacheRehydrateTests(ITestContextAccessor testContextA
     private CacheKey _cacheKey = default!;
     private TopicKey _topicKey = default!;
     private RecordingTelemetryProvider _telemetry = default!;
-    private MultilayerHashCache? _sut;
 
-    private MultilayerHashCache Sut => _sut ??= RunTables.Track(_fixture.Create<MultilayerHashCache>());
+    private MultilayerHashCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerHashCache>()); set; }
 
     [Fact]
     public async Task Hit_before_threshold_does_not_trigger_rehydrate()
@@ -87,7 +86,7 @@ public class MultilayerHashCacheRehydrateTests(ITestContextAccessor testContextA
         var aged = new TestCacheEntry<IDictionary<string, string?>> { Value = CachedDict, Expiration = _clock.GetUtcNow().Add(ttl) };
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(aged);
 
-        Task<IDictionary<string, string?>> Generator(CancellationToken _) => Task.FromResult(RefreshedDict);
+        static Task<IDictionary<string, string?>> Generator(CancellationToken _) => Task.FromResult(RefreshedDict);
 
         var acquiredLock = Substitute.For<IAsyncDisposable>();
         acquiredLock.DisposeAsync().Returns(_ => { _telemetry.Signal.Pulse(); return ValueTask.CompletedTask; });
@@ -204,7 +203,7 @@ public class MultilayerHashCacheRehydrateTests(ITestContextAccessor testContextA
         var aged = new TestCacheEntry<IDictionary<string, string?>> { Value = CachedDict, Expiration = _clock.GetUtcNow().Add(ttl) };
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(aged);
 
-        Task<IDictionary<string, string?>> Generator(CancellationToken _) => throw new InvalidOperationException("boom");
+        static Task<IDictionary<string, string?>> Generator(CancellationToken _) => throw new InvalidOperationException("boom");
 
         var acquiredLock = Substitute.For<IAsyncDisposable>();
         acquiredLock.DisposeAsync().Returns(_ => { _telemetry.Signal.Pulse(); return ValueTask.CompletedTask; });
@@ -285,7 +284,7 @@ public class MultilayerHashCacheRehydrateTests(ITestContextAccessor testContextA
         var aged = new TestCacheEntry<IDictionary<string, string?>> { Value = CachedDict, Expiration = _clock.GetUtcNow().Add(ttl) };
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(aged);
 
-        Task<IDictionary<string, string?>> Generator(CancellationToken _) => Task.FromResult(RefreshedDict);
+        static Task<IDictionary<string, string?>> Generator(CancellationToken _) => Task.FromResult(RefreshedDict);
 
         var acquiredLock = Substitute.For<IAsyncDisposable>();
         acquiredLock.DisposeAsync().Returns(_ => { _telemetry.Signal.Pulse(); return ValueTask.CompletedTask; });
@@ -296,7 +295,7 @@ public class MultilayerHashCacheRehydrateTests(ITestContextAccessor testContextA
 
         await Sut.GetOrAddAsync(_cacheKey, (Func<CancellationToken, Task<IDictionary<string, string?>>>)Generator, RehydratePolicy(), token);
 
-        await WaitForAsync(() => _topic.ReceivedCalls().Any(c => c.GetMethodInfo().Name == nameof(ITopic<ICacheEvent>.PublishAsync)), token);
+        await WaitForAsync(() => _topic.ReceivedCalls().Any(c => c.GetMethodInfo().Name == nameof(ITopic<>.PublishAsync)), token);
         await _topic.ReceivedWithAnyArgs(1).PublishAsync(default!, token);
     }
 
@@ -339,7 +338,7 @@ public class MultilayerHashCacheRehydrateTests(ITestContextAccessor testContextA
         var aged = new TestCacheEntry<IDictionary<string, string?>> { Value = CachedDict, Expiration = originalDeadline };
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(aged);
 
-        Task<IDictionary<string, string?>> Generator(CancellationToken _) => Task.FromResult<IDictionary<string, string?>>(new Dictionary<string, string?>());
+        static Task<IDictionary<string, string?>> Generator(CancellationToken _) => Task.FromResult<IDictionary<string, string?>>(new Dictionary<string, string?>());
 
         var acquiredLock = Substitute.For<IAsyncDisposable>();
         acquiredLock.DisposeAsync().Returns(_ => { _telemetry.Signal.Pulse(); return ValueTask.CompletedTask; });

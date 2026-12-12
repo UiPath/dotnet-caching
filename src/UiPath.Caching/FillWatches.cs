@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace UiPath.Caching;
@@ -188,7 +187,7 @@ internal sealed class FillWatches
     private sealed class Shard
     {
         public readonly Lock Gate = new();
-        public readonly Dictionary<string, Watch> Watches = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, Watch> Watches = [with(StringComparer.Ordinal)];
 
         // Under Gate: the last version a watch began at, and the changes of every key at once.
         public long Sequence;

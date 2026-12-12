@@ -4,28 +4,21 @@ using UiPath.Caching.KeyMove;
 namespace UiPath.Caching.Migration;
 
 /// <summary>Promotes hash keys found by the mover using the cache's supersession handler.</summary>
-internal sealed class HashMover<T> : IMoveTarget
+internal sealed class HashMover<T>(KeyMoveHashClientParts<T> parts, HashPromotion<T> promotion) : IMoveTarget
     where T : class
 {
     private const int MaxAttempts = 3;
 
-    private readonly KeyMoveHashClientParts<T> _p;
-    private readonly HashPromotion<T> _promotion;
+    private readonly HashPromotion<T> _promotion = promotion ?? throw new ArgumentNullException(nameof(promotion));
 
-    public HashMover(KeyMoveHashClientParts<T> parts, HashPromotion<T> promotion)
-    {
-        _p = parts ?? throw new ArgumentNullException(nameof(parts));
-        _promotion = promotion ?? throw new ArgumentNullException(nameof(promotion));
-    }
+    public string CacheId => Parts.CacheId;
 
-    public string CacheId => _p.CacheId;
-
-    public bool NoOrigin => _p.NoOrigin;
+    public bool NoOrigin => Parts.NoOrigin;
 
     /// <summary>The target of each other live version; null when the cache's keys carry no version.</summary>
     public Func<string, IMoveTarget>? Versions { get; init; }
 
-    internal KeyMoveHashClientParts<T> Parts => _p;
+    internal KeyMoveHashClientParts<T> Parts { get; } = parts ?? throw new ArgumentNullException(nameof(parts));
 
     public IMoveTarget? ForVersion(string version) => Versions?.Invoke(version);
 
@@ -63,7 +56,7 @@ internal sealed class HashMover<T> : IMoveTarget
                     return MoveResult.Skip(MoveResult.OwnershipLost);
                 }
 
-                if (_p.Plane.Data is not { } data || !data.IsConnected())
+                if (Parts.Plane.Data is not { } data || !data.IsConnected())
                 {
                     return MoveResult.Skip("unavailable");
                 }

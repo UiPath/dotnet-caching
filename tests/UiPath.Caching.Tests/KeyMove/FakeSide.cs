@@ -45,7 +45,7 @@ internal sealed class FakeSide
 
     public Func<Task<RedisResult>>? AtomicProbe { get; init; }
 
-    public Dictionary<string, Exception> KeyCommandFaults { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, Exception> KeyCommandFaults { get; } = [with(StringComparer.Ordinal)];
 
     public List<string> KeyCommands { get; } = [];
 

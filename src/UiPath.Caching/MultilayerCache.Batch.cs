@@ -139,13 +139,13 @@ internal sealed partial class MultilayerCache
         {
             if (probe[index].Value is IUnconfirmedMiss)
             {
-                (unconfirmed ??= new HashSet<string>(StringComparer.Ordinal)).Add(missOptions[index].CacheKey.Name);
+                (unconfirmed ??= [with(StringComparer.Ordinal)]).Add(missOptions[index].CacheKey.Name);
             }
         }
 
         if (unconfirmed is null)
         {
-            return (toStore.ToArray(), []);
+            return ([.. toStore], []);
         }
 
         var fill = new List<CacheEntryValue<T>>(toStore.Count);
@@ -363,11 +363,11 @@ internal sealed partial class MultilayerCache
 
         // Every key is ours, none joined, so the arrays already are the owned set and need no copy.
         var all = owned.Count == missOptions.Length;
-        var ownedOptions = all ? missOptions : owned.Select(o => missOptions[o.Index]).ToArray();
-        var ownedStates = all ? missStates : owned.Select(o => missStates[o.Index]).ToArray();
+        var ownedOptions = all ? missOptions : [.. owned.Select(o => missOptions[o.Index])];
+        var ownedStates = all ? missStates : [.. owned.Select(o => missStates[o.Index])];
         var current = all && !rewritten
             ? probe
-            : owned.Select(o => rewritten && TryGetLocalEntry<T>(missOptions[o.Index], out var local) ? new KeyValuePair<CacheKey, ICacheEntry<T?>>(missOptions[o.Index].CacheKey, local) : probe[o.Index]).ToArray();
+            : [.. owned.Select(o => rewritten && TryGetLocalEntry<T>(missOptions[o.Index], out var local) ? new KeyValuePair<CacheKey, ICacheEntry<T?>>(missOptions[o.Index].CacheKey, local) : probe[o.Index])];
         var produced = await RunBatchGuardedAsync(ownedOptions, ownedStates, current, generator, policy, store, token).ConfigureAwait(false);
         for (var i = 0; i < owned.Count; i++)
         {
@@ -391,7 +391,7 @@ internal sealed partial class MultilayerCache
         var retryOptions = abandoned.Select(i => missOptions[i]).ToArray();
         var freshSeen = _localMemorySetter.Writes;
         var fresh = await GetCacheEntriesInnerAsync<T>(retryOptions, policy, token).ConfigureAwait(false);
-        var again = await RunBatchSharedAsync(retryOptions, abandoned.Select(i => missStates[i]).ToArray(), fresh, generator, policy, freshSeen, store, token).ConfigureAwait(false);
+        var again = await RunBatchSharedAsync(retryOptions, [.. abandoned.Select(i => missStates[i])], fresh, generator, policy, freshSeen, store, token).ConfigureAwait(false);
         for (var i = 0; i < abandoned.Count; i++)
         {
             result[abandoned[i]] = again[i];
@@ -454,7 +454,7 @@ internal sealed partial class MultilayerCache
                 var innerCacheDisconnected = GetInnerCacheDisconnected();
                 if (innerCacheDisconnected)
                 {
-                    await InternalSetAsync<T>(toStore.ToArray(), innerCacheDisconnected, policy, keepRefused: true, token).ConfigureAwait(false);
+                    await InternalSetAsync<T>([.. toStore], innerCacheDisconnected, policy, keepRefused: true, token).ConfigureAwait(false);
                 }
                 else
                 {
@@ -495,10 +495,7 @@ internal sealed partial class MultilayerCache
         {
             requestStates[i] = missStates[stillMissing[i]];
             mappedKeys[i] = missOptions[stillMissing[i]].CacheKey;
-            if (missedOptions is not null)
-            {
-                missedOptions[i] = missOptions[stillMissing[i]];
-            }
+            missedOptions?[i] = missOptions[stillMissing[i]];
         }
 
         if (missedOptions is not null)
@@ -530,7 +527,7 @@ internal sealed partial class MultilayerCache
             }
         }
 
-        return intact.Count == keep.Length ? keep : intact.ToArray();
+        return intact.Count == keep.Length ? keep : [.. intact];
     }
 
     /// <summary>The write set: the answered still-missing slots, minus the nulls this cache does not store.</summary>

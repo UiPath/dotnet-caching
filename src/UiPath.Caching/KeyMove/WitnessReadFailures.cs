@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Whether the source failed to answer one read of the witness; the sampling tasks set it, the caller reads it after the read ends.</summary>

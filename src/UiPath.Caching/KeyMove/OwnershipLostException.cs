@@ -1,5 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Raised before an attempt of a fenced operation when its caller no longer owns the work, so the attempt is not sent.</summary>

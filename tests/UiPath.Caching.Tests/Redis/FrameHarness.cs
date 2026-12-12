@@ -3,15 +3,10 @@ using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
-using NSubstitute;
 using StackExchange.Redis;
-using UiPath.Caching.Broadcast;
 using UiPath.Caching.Config;
 using UiPath.Caching.Locking;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
-using UiPath.Caching.Tests.Broadcast;
 using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Telemetry;
 using static UiPath.Caching.Tests.Redis.EntryFrameReadIntegrationTests;
@@ -201,7 +196,7 @@ internal sealed class FrameHarness : IAsyncDisposable
         return node;
     }
 
-    /// <summary>What a read of <paramref name="key"/> returned, and whether it ran its generator.</summary>
+    /// <summary>What a read of a key returned, and whether it ran its generator.</summary>
     public readonly record struct Got(bool Found, string? Value, bool Generated, DateTimeOffset? Expiration = null);
 
     /// <summary>A layered cache built over a given inner tier, with its local tier open to the test.</summary>

@@ -5,7 +5,6 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using UiPath.Caching.Broadcast;
 using UiPath.Caching.Config;
-using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests;
 
@@ -130,10 +129,8 @@ public sealed class RouterHostTests
     [Theory]
     [InlineData("urn:host", "a", "urn:host-pa")]
     [InlineData("urn:host?stack=s", "a", "urn:host-pa?stack=s")]
-    public void The_process_part_goes_into_the_host_part_of_the_source(string source, string id, string expected)
-    {
+    public void The_process_part_goes_into_the_host_part_of_the_source(string source, string id, string expected) =>
         RouterServiceCollectionExtensions.WithProcess(new Uri(source), id).AbsoluteUri.Should().Be(expected);
-    }
 
     [Theory]
     [InlineData("")]
@@ -278,10 +275,8 @@ public sealed class RouterHostTests
 
             public bool IsEnabled(LogLevel logLevel) => true;
 
-            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-            {
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
                 owner.Add(logLevel, formatter(state, exception));
-            }
         }
     }
 }

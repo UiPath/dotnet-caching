@@ -250,7 +250,7 @@ internal sealed record ReadActor(string Name, int Node, int Key, bool Mover = fa
             case 41:
                 return Fin(w, V(w.N.Get(spec.N)));
             case 5:
-                return Snapshot(w, spec, route, swapped, 3, 6, reverse: false);
+                return Snapshot(w, route, swapped, 3, 6, reverse: false);
             case 51:
                 return Stage(w, route, spec, 6);
             case 6:
@@ -269,7 +269,7 @@ internal sealed record ReadActor(string Name, int Node, int Key, bool Mover = fa
             case 7:
                 return route.Dst.Exists(route.DstKey) ? To(8) : Fin(w, SnapVersion);
             default:
-                CompareDelete(w, spec, route);
+                CompareDelete(w, route);
                 return Fin(w, SnapVersion);
         }
     }
@@ -314,7 +314,7 @@ internal sealed record ReadActor(string Name, int Node, int Key, bool Mover = fa
             case 10:
                 return (this with { RecvAt = w.Now }).To(2);
             case 2:
-                return Snapshot(w, spec, route, false, -1, 3, reverse: true);
+                return Snapshot(w, route, false, -1, 3, reverse: true);
             case 21:
                 return Stage(w, route, spec, 3);
             case 3:
@@ -322,7 +322,7 @@ internal sealed record ReadActor(string Name, int Node, int Key, bool Mover = fa
             case 4:
                 return route.Dst.Exists(route.DstKey) ? To(41) : Fin(w, Held);
             case 41:
-                CompareDelete(w, spec, route);
+                CompareDelete(w, route);
                 return Fin(w, Held);
             case 5:
                 return V(w.N.Get(spec.N)) is { } confirmed ? Fin(w, confirmed) : To(6);
@@ -335,7 +335,7 @@ internal sealed record ReadActor(string Name, int Node, int Key, bool Mover = fa
         destinationExists ? To(41) : swapped && Snap is not null ? To(6) : To(5);
 
     // ReadSnapshot of Src: absent goes to missPc (or ends a reverse read), present checks the capture bound and moves on.
-    private ReadActor Snapshot(World w, KeySpec spec, Route route, bool swapped, int missPc, int publishPc, bool reverse)
+    private ReadActor Snapshot(World w, Route route, bool swapped, int missPc, int publishPc, bool reverse)
     {
         var entry = route.Src.Get(route.SrcKey);
         Note(w, $"reads the source: {entry?.Version() ?? "absent"}");
@@ -421,7 +421,7 @@ internal sealed record ReadActor(string Name, int Node, int Key, bool Mover = fa
         };
     }
 
-    private void CompareDelete(World w, KeySpec spec, Route route)
+    private void CompareDelete(World w, Route route)
     {
         var code = Snap is { } snap && SnapHash
             ? ModelScripts.CmpDelHash(route.Src, route.SrcKey, ShardStore.ControlKey, Unit!.Id, [.. ParseFields(snap)], w.Config.Faults)

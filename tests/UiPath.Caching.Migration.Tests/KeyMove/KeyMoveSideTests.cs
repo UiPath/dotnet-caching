@@ -1,6 +1,3 @@
-using UiPath.Caching.KeyMove;
-using UiPath.Caching.Migration.Tests.Support;
-
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
 [Collection("RedisIntegration")]
@@ -68,9 +65,7 @@ public sealed class KeyMoveSideTests(RedisFixture fixture)
     {
         // The two sides share a control record outside a cluster.
         var standardControls = keys.Select(key => kit.Names.ControlFor(kit.Group, kit.N(key)).ToString()).ToHashSet();
-        return keys.SelectMany(key => new[] { kit.L(key), kit.Names.ControlFor(kit.Group, kit.L(key)).ToString() })
-            .Where(key => !standardControls.Contains(key))
-            .ToHashSet();
+        return [.. keys.SelectMany(key => new[] { kit.L(key), kit.Names.ControlFor(kit.Group, kit.L(key)).ToString() }).Where(key => !standardControls.Contains(key))];
     }
 
     private static Task SetStateAsync(KeyMoveKit kit, string form)

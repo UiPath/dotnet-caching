@@ -1,9 +1,6 @@
-using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Diagnosers;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
-using UiPath.Caching.Config;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Benchmarks;
@@ -16,7 +13,7 @@ public class RedisOnlyHitBenchmark
     private const int Burst = 256;
     private static readonly List<string> Value = ["Folders.View", "Folders.Edit", "Jobs.View", "Jobs.Create", "Queues.View"];
     private static readonly TimeSpan Expiration = TimeSpan.FromMinutes(30);
-    private static long _hitRuns;
+    private static long HitRuns;
 
     private readonly FakeRedisConnector _redis = new();
     private readonly CancellationTokenSource _cts = new();
@@ -55,7 +52,7 @@ public class RedisOnlyHitBenchmark
             throw new InvalidOperationException("The fake connector did not serve the read");
         }
 
-        if (await _cache.GetOrAddAsync(_keys[0], 1, HitGenerator, Expiration, policy: null) is null || Volatile.Read(ref _hitRuns) != 0)
+        if (await _cache.GetOrAddAsync(_keys[0], 1, HitGenerator, Expiration, policy: null) is null || Volatile.Read(ref HitRuns) != 0)
         {
             throw new InvalidOperationException("A hit ran its generator");
         }
@@ -71,7 +68,7 @@ public class RedisOnlyHitBenchmark
         _host.Dispose();
         _redis.Dispose();
         _cts.Dispose();
-        if (Volatile.Read(ref _hitRuns) != 0)
+        if (Volatile.Read(ref HitRuns) != 0)
         {
             throw new InvalidOperationException("A hit ran its generator");
         }
@@ -123,7 +120,7 @@ public class RedisOnlyHitBenchmark
 
     private static Task<List<string>?> HitGenerator(int state, CancellationToken token)
     {
-        Interlocked.Increment(ref _hitRuns);
+        Interlocked.Increment(ref HitRuns);
         return Task.FromResult<List<string>?>(Value);
     }
 

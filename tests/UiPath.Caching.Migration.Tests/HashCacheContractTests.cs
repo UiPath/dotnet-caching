@@ -1,5 +1,3 @@
-using UiPath.Caching.Migration.Tests.Support;
-
 namespace UiPath.Caching.Migration.Tests;
 
 // The IHashCache<T> contract of a routed hash cache over a scripted source and library, in each mode.
@@ -553,7 +551,7 @@ public sealed class HashCacheContractTests : RouterTestBase
         var (node, target, _) = Node(mode);
         Seed("k", ("a", "1"), ("b", "2"));
 
-        (await node.Surface.GetAsync("k", Array.Empty<string>(), Ct)).Keys.Should().BeEquivalentTo("a", "b");
+        (await node.Surface.GetAsync("k", [], Ct)).Keys.Should().BeEquivalentTo("a", "b");
         target.LastFields.Should().BeNull("an empty selector is a read of the whole hash");
 
         var none = await node.Surface.GetAsync("nothing", ["x", "y"], Ct);

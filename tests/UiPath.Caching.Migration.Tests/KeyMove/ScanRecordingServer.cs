@@ -104,6 +104,6 @@ public class ScanRecordingServer : DispatchProxy
             throw ScanFailure ?? new RedisException("The scan failed.");
         }
 
-        return Reply?.Invoke(scan.ToArray()) ?? ScanReply?.Invoke(cursor);
+        return Reply?.Invoke([.. scan]) ?? ScanReply?.Invoke(cursor);
     }
 }

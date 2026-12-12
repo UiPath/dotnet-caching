@@ -1,14 +1,13 @@
 using System.Globalization;
 using System.Text;
 using StackExchange.Redis;
-using UiPath.Caching.Broadcast.Redis;
 
 namespace UiPath.Caching.Tests.Broadcast;
 
 /// <summary>A stream with one group, in memory; an operation can be held until the test releases or fails it and runs against the state as of its release, and a check sent with a read is one <see cref="Op.Read"/> answered from the state the read runs against.</summary>
 internal sealed class InMemoryStreamPort(RedisValue group, RedisValue field) : IStreamPort
 {
-    private readonly object _lock = new();
+    private readonly Lock _lock = new();
     private readonly List<(Func<bool> Condition, TaskCompletionSource Done)> _observers = [];
 
     // Values are byte-backed, as the client parses them off the wire.
@@ -357,7 +356,7 @@ internal sealed class InMemoryStreamPort(RedisValue group, RedisValue field) : I
 
         RedisValue entriesRead = _read is { } r ? r : RedisValue.Null;
         var groups = full && _hasGroup
-            ? new[] { RedisResult.Create(new RedisValue[] { "name", group, "last-delivered-id", Id(_delivered), "entries-read", entriesRead }) }
+            ? new[] { RedisResult.Create(["name", group, "last-delivered-id", Id(_delivered), "entries-read", entriesRead]) }
             : [];
         var entries = ReadCore(StreamConstants.UndeliveredMessages, noAck: false);
         return RedisResult.Create(

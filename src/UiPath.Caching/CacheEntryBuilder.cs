@@ -1,22 +1,14 @@
 namespace UiPath.Caching;
 
-internal sealed class CacheEntryBuilder
+internal sealed class CacheEntryBuilder(
+    ICacheKeyStrategy cacheKeyStrategy,
+    ITopicKeyStrategy topicKeyStrategy,
+    TimeProvider clock)
 {
-    private readonly ICacheKeyStrategy _cacheKeyStrategy;
-    private readonly ITopicKeyStrategy _topicKeyStrategy;
-    private readonly TimeProvider _clock;
+    private readonly ITopicKeyStrategy _topicKeyStrategy = topicKeyStrategy;
+    private readonly TimeProvider _clock = clock;
 
-    public CacheEntryBuilder(
-        ICacheKeyStrategy cacheKeyStrategy,
-        ITopicKeyStrategy topicKeyStrategy,
-        TimeProvider clock)
-    {
-        _cacheKeyStrategy = cacheKeyStrategy;
-        _topicKeyStrategy = topicKeyStrategy;
-        _clock = clock;
-    }
-
-    public ICacheKeyStrategy KeyStrategy => _cacheKeyStrategy;
+    public ICacheKeyStrategy KeyStrategy { get; } = cacheKeyStrategy;
 
     public CacheEntryOptions BuildEntryOptions<T>(CacheKey cacheKey, DateTimeOffset? expiration = null, CancellationToken token = default)
     {
@@ -25,10 +17,10 @@ internal sealed class CacheEntryBuilder
             throw new ArgumentNullException(nameof(cacheKey));
         }
         token.ThrowIfCancellationRequested();
-        var entryCacheKey = _cacheKeyStrategy.GetCacheKey<T>(cacheKey);
+        var entryCacheKey = KeyStrategy.GetCacheKey<T>(cacheKey);
         if (entryCacheKey.IsNull)
         {
-            throw new InvalidOperationException($"The cache key strategy {_cacheKeyStrategy.GetType().FullName} returned an empty key.");
+            throw new InvalidOperationException($"The cache key strategy {KeyStrategy.GetType().FullName} returned an empty key.");
         }
 
         var topicKey = _topicKeyStrategy.GetTopicKey<T>();

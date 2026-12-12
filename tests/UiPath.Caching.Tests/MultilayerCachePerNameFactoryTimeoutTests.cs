@@ -18,9 +18,8 @@ public class MultilayerCachePerNameFactoryTimeoutTests(ITestContextAccessor test
     private InMemoryRedisCacheOptions _options = default!;
     private CacheKey _cacheKey = default!;
     private TopicKey _topicKey = default!;
-    private MultilayerCache? _sut;
 
-    private MultilayerCache Sut => _sut ??= RunTables.Track(_fixture.Create<MultilayerCache>());
+    private MultilayerCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerCache>()); set; }
 
     [Fact]
     public async Task GetOrAdd_with_null_FactoryTimeout_runs_generator_to_completion()
@@ -46,7 +45,7 @@ public class MultilayerCachePerNameFactoryTimeoutTests(ITestContextAccessor test
     {
         using var caller = new CancellationTokenSource();
         var policy = new CachePolicy { FactoryTimeout = TimeSpan.FromMilliseconds(50) };
-        async Task<string?> Generator(CancellationToken ct)
+        static async Task<string?> Generator(CancellationToken ct)
         {
             await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(ct);
             return "v";
@@ -63,7 +62,7 @@ public class MultilayerCachePerNameFactoryTimeoutTests(ITestContextAccessor test
     public async Task GetOrAdd_with_FactoryTimeout_completes_when_generator_finishes_within_budget()
     {
         var policy = new CachePolicy { FactoryTimeout = TimeSpan.FromSeconds(5) };
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
 
         var result = await Sut.GetOrAddAsync(_cacheKey, (Func<CancellationToken, Task<string?>>)Generator, policy, testContextAccessor.Current.CancellationToken);
 
@@ -94,7 +93,7 @@ public class MultilayerCachePerNameFactoryTimeoutTests(ITestContextAccessor test
         // A misconfigured FactoryTimeout (e.g. TimeSpan.MaxValue) must clamp internally rather
         // than surface as ArgumentOutOfRangeException at first cache miss.
         var policy = new CachePolicy { FactoryTimeout = TimeSpan.FromDays(365 * 100) };
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
 
         var result = await Sut.GetOrAddAsync(_cacheKey, (Func<CancellationToken, Task<string?>>)Generator, policy, testContextAccessor.Current.CancellationToken);
 

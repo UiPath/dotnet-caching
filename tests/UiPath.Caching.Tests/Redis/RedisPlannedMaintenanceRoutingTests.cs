@@ -2,10 +2,8 @@ using System.Globalization;
 using System.Net;
 using System.Reflection;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using StackExchange.Redis.Maintenance;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Telemetry;
 
@@ -1033,7 +1031,7 @@ public sealed class RedisPlannedMaintenanceRoutingTests : IDisposable
     {
         public static readonly InvalidOperationException Failure = new("telemetry boom");
 
-        private readonly object _gate = new();
+        private readonly Lock _gate = new();
         private readonly List<Exception> _exceptions = [];
         private readonly List<string> _events = [];
         private int _remaining = failures;
@@ -1094,7 +1092,7 @@ public sealed class RedisPlannedMaintenanceRoutingTests : IDisposable
         {
             lock (_gate)
             {
-                return source.ToArray();
+                return [.. source];
             }
         }
     }
@@ -1164,7 +1162,7 @@ internal sealed class AdvanceableClock(DateTimeOffset now) : TimeProvider
         lock (_timers)
         {
             _now = _now.Add(by);
-            due = _timers.Where(timer => timer.IsDue(_now.UtcTicks)).ToArray();
+            due = [.. _timers.Where(timer => timer.IsDue(_now.UtcTicks))];
         }
 
         foreach (var timer in due)

@@ -1,8 +1,6 @@
-using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Fakes;
 
@@ -127,10 +125,7 @@ public class RedisConnectorIntegrationTests(RedisContainerFixture fixture)
     }
 
     /// <summary>Server-side count of CLUSTER commands, which the client only ever sends from its handshake.</summary>
-    private static async Task<long> ClusterCommandCallsAsync(ConnectionMultiplexer observer)
-    {
-        return await RedisTestKeys.CommandCallsAsync(observer, "cmdstat_cluster");
-    }
+    private static async Task<long> ClusterCommandCallsAsync(ConnectionMultiplexer observer) => await RedisTestKeys.CommandCallsAsync(observer, "cmdstat_cluster");
     private RedisConnector NewConnector()
     {
         var options = Options.Create(new RedisConnectionOptions { ConnectionString = fixture.ConnectionString, EnableHangDetection = false });

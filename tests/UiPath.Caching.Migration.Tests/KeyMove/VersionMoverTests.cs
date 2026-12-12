@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
@@ -408,7 +407,6 @@ public sealed class VersionMoverTests(RedisFixture fixture)
 
         public static readonly TimeSpan Life = TimeSpan.FromHours(1);
 
-        private readonly ManualTimeProvider _clock;
         private readonly SegmentVersionFormat _inPlace;
         private readonly RedisStandardKeyFormat _format;
         private readonly string _direction;
@@ -417,7 +415,7 @@ public sealed class VersionMoverTests(RedisFixture fixture)
         private VersionRun(KeyMoveKit kit, ManualTimeProvider clock, string direction, string own)
         {
             Kit = kit;
-            _clock = clock;
+            Clock = clock;
             _direction = direction;
             _inPlace = new SegmentVersionFormat(kit.L(string.Empty), ":");
             _format = new RedisStandardKeyFormat(RedisKeyFormat.Colon, kit.Names.LibraryPrefix[..^1], "values", "version");
@@ -436,7 +434,7 @@ public sealed class VersionMoverTests(RedisFixture fixture)
 
         public KeyMoveKit Kit { get; }
 
-        public ManualTimeProvider Clock => _clock;
+        public ManualTimeProvider Clock { get; }
 
         public KeyMoveSetup Setup { get; }
 
@@ -508,7 +506,7 @@ public sealed class VersionMoverTests(RedisFixture fixture)
         {
             direction.Should().Be(_direction == "rev" ? MoverPasses.Reverse : MoverPasses.Forward);
             var unit = (await new MultiplexerScanUnits(() => Kit.Mux).ListAsync(Ct)).Single();
-            var alerts = new ThrottledAlerts(_ => { }, _clock, TimeSpan.FromMinutes(1));
+            var alerts = new ThrottledAlerts(_ => { }, Clock, TimeSpan.FromMinutes(1));
             var runner = new MoverUnitRunner(Kit.Group, unit, MoveId, Kit.Id, _ => Task.FromResult(true), Kit.Plane, Setup.KeySpace, Targets, string.Empty, MoverKit.Quick, NoLimit.Instance, Kit.Clock, alerts, direction);
             Assert.NotNull(await runner.RunOnceAsync(Kit.Plane.Data!, Ct));
             return unit.Id;
@@ -551,6 +549,6 @@ public sealed class VersionMoverTests(RedisFixture fixture)
                     })).BuildKeyMove()!;
 
         private KeyMoveClientParts<Item> PartsOf(string? version) =>
-            new(Kit.Group, Kit.Cid, false, version is null ? Cache.FormatInPlace : key => Cache.InPlaceKeyOf!(key, version), version is null ? Cache.FormatStandard : key => Cache.FormatStandardOf!(key, version), ItemCodec.Instance, ItemCodec.Instance, Kit.Plain, Kit.Plane, _clock, () => TimeSpan.FromSeconds(30));
+            new(Kit.Group, Kit.Cid, false, version is null ? Cache.FormatInPlace : key => Cache.InPlaceKeyOf!(key, version), version is null ? Cache.FormatStandard : key => Cache.FormatStandardOf!(key, version), ItemCodec.Instance, ItemCodec.Instance, Kit.Plain, Kit.Plane, Clock, () => TimeSpan.FromSeconds(30));
     }
 }

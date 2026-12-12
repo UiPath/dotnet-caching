@@ -17,7 +17,6 @@ public class RedisProfilerTests : IAsyncLifetime
 
     private RedisProfiler Sut => _sut ??= _fixture.Create<RedisProfiler>();
 
-
     [Fact]
     public void Profiler_with_default_session()
     {
@@ -288,10 +287,7 @@ public class RedisProfilerTests : IAsyncLifetime
             {
             }
 
-            public ValueTask DisposeAsync()
-            {
-                return ValueTask.CompletedTask;
-            }
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
     }
 }

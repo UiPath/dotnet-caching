@@ -2,7 +2,6 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 using Microsoft.Extensions.Caching.Memory;
-using UiPath.Caching.Broadcast;
 using UiPath.Caching.Locking;
 using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Telemetry;
@@ -500,7 +499,7 @@ public sealed class GeneratedStorageTests : IDisposable
         _inner.ReceivedCalls().Count(c => InnerWriteNames.Contains(c.GetMethodInfo().Name));
 
     private int Publishes() =>
-        _topic.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(ITopic<ICacheEvent>.PublishAsync));
+        _topic.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(ITopic<>.PublishAsync));
 
     private MultilayerCache Build(InMemoryCacheOptions options, IDistributedLock? distributedLock = null)
     {

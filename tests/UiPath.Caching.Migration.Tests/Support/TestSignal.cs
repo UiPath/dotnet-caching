@@ -2,7 +2,7 @@ namespace UiPath.Caching.Migration.Tests.Support;
 
 internal sealed class TestSignal
 {
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private TaskCompletionSource? _next;
 
     public void Pulse()

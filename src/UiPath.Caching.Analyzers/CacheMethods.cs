@@ -7,6 +7,8 @@ namespace UiPath.Caching.Analyzers;
 /// <summary>Recognizes the generator parameters of the UiPath.Caching cache members, and the state overloads beside them.</summary>
 internal sealed class CacheMethods
 {
+    private static readonly string[] CacheTypeNames = ["UiPath.Caching.ICache`1", "UiPath.Caching.IHashCache", "UiPath.Caching.IHashCache`1", "UiPath.Caching.ISpanKeyCache", "UiPath.Caching.ISpanKeyCache`1", "UiPath.Caching.ISpanKeyHashCache", "UiPath.Caching.ISpanKeyHashCache`1", "UiPath.Caching.IConditionalRefreshCache", "UiPath.Caching.IConditionalRefreshCache`1"];
+
     private readonly INamespaceSymbol _namespace;
     private readonly ImmutableArray<INamedTypeSymbol> _cacheTypes;
     private readonly ImmutableHashSet<string> _generatorMethodNames;
@@ -40,8 +42,7 @@ internal sealed class CacheMethods
             return null;
         }
 
-        var cacheTypes = new[] { "UiPath.Caching.ICache`1", "UiPath.Caching.IHashCache", "UiPath.Caching.IHashCache`1", "UiPath.Caching.ISpanKeyCache", "UiPath.Caching.ISpanKeyCache`1", "UiPath.Caching.ISpanKeyHashCache", "UiPath.Caching.ISpanKeyHashCache`1", "UiPath.Caching.IConditionalRefreshCache", "UiPath.Caching.IConditionalRefreshCache`1" }
-            .Select(compilation.GetTypeByMetadataName)
+        var cacheTypes = CacheTypeNames.Select(compilation.GetTypeByMetadataName)
             .Where(type => type is not null)
             .Select(type => type!)
             .Prepend(cache)
@@ -99,7 +100,7 @@ internal sealed class CacheMethods
 
     private static string? Match(IMethodSymbol closure, IMethodSymbol candidate, int generator, out Dictionary<ITypeParameterSymbol, ITypeSymbol> map)
     {
-        map = new Dictionary<ITypeParameterSymbol, ITypeSymbol>(SymbolEqualityComparer.Default);
+        map = [with(SymbolEqualityComparer.Default)];
         var parameters = OwnParameters(closure);
         var others = OwnParameters(candidate);
         if (others.Length != parameters.Length + (generator >= 0 ? 1 : 0))

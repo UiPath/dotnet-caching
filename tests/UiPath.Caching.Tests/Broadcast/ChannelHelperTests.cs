@@ -23,18 +23,14 @@ public class ChannelHelperTests
     [InlineData(100, 10, 100)]
     [InlineData(50, 50, 50)]
     [InlineData(1, 1, 1)]
-    public void CalculateBoundedCapacity_returns_max_when_consumerCapacity_is_positive(int consumerCapacity, int pollBatchSize, int expected)
-    {
+    public void CalculateBoundedCapacity_returns_max_when_consumerCapacity_is_positive(int consumerCapacity, int pollBatchSize, int expected) =>
         ChannelHelper.CalculateBoundedCapacity(consumerCapacity, pollBatchSize).Should().Be(expected);
-    }
 
     [Theory]
     [InlineData(0, 50, 50)]
     [InlineData(0, 4096, 4096)]
-    public void CalculateBoundedCapacity_falls_back_to_pollBatchSize_when_consumerCapacity_is_zero(int consumerCapacity, int pollBatchSize, int expected)
-    {
+    public void CalculateBoundedCapacity_falls_back_to_pollBatchSize_when_consumerCapacity_is_zero(int consumerCapacity, int pollBatchSize, int expected) =>
         ChannelHelper.CalculateBoundedCapacity(consumerCapacity, pollBatchSize).Should().Be(expected);
-    }
 
     [Theory]
     [InlineData(-1, 4096)]

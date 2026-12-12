@@ -11,8 +11,8 @@ internal sealed class LocalTier : IDisposable
     private readonly TimeProvider _clock;
     private readonly MemoryCache _memory;
     private readonly long[] _marks = new long[Stripes];
-    private readonly object[] _locks = Enumerable.Range(0, Stripes).Select(_ => new object()).ToArray();
-    private readonly HashSet<LocalKey>[] _pending = Enumerable.Range(0, Stripes).Select(_ => new HashSet<LocalKey>()).ToArray();
+    private readonly object[] _locks = [.. Enumerable.Range(0, Stripes).Select(_ => new object())];
+    private readonly HashSet<LocalKey>[] _pending = [.. Enumerable.Range(0, Stripes).Select(_ => new HashSet<LocalKey>())];
 
     private readonly ConcurrentDictionary<string, Action<string?>> _observers = new(StringComparer.Ordinal);
 

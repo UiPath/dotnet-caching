@@ -6,7 +6,7 @@ namespace UiPath.Caching.Migration.Tests.Support;
 /// <summary>The switch state, acknowledgement records and node hash in memory, shared by the nodes of a test, with Redis that can be taken down; a <see cref="Nodes"/> entry with <c>cut=g</c> and no record of its own counts as acknowledged.</summary>
 internal sealed class FakeCutoverStore : ICutoverStore
 {
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly Dictionary<string, SwitchRead> _state = [];
     private readonly Dictionary<(string Group, string Field), string> _acks = [];
     private readonly List<string> _log = [];

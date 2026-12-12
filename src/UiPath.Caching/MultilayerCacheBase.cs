@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Locking;
 using UiPath.Caching.Telemetry;
@@ -562,7 +560,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "A background write in {Cache} failed.", Name);
+            LogBackgroundWriteFailed(ex, Name);
         }
 
         if (!written)
@@ -580,7 +578,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "A background write in {Cache} could not extend the local entry.", Name);
+            LogBackgroundWriteNotExtended(ex, Name);
         }
 
         if (publish is not null && !await publish(state).ConfigureAwait(false))
@@ -791,4 +789,10 @@ public abstract partial class MultilayerCacheBase : IDisposable
     /// <summary>The clock read of <see cref="Live"/>, out of line so a hit on a plain entry inlines only the class test.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool FreshNow(ObservedEntry observed) => observed.Observed.Fresh(_clock.GetTimestamp());
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A background write in {Cache} failed.")]
+    private partial void LogBackgroundWriteFailed(Exception exception, string cache);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A background write in {Cache} could not extend the local entry.")]
+    private partial void LogBackgroundWriteNotExtended(Exception exception, string cache);
 }

@@ -1,4 +1,3 @@
-using BenchmarkDotNet.Attributes;
 using StackExchange.Redis;
 using UiPath.Caching.Redis;
 
@@ -19,7 +18,7 @@ public class RedisKeyBuildBenchmark
     [GlobalSetup]
     public void Setup()
     {
-        _keys = Enumerable.Range(0, Pool).Select(_ => new CacheKey($"tenant:{Guid.NewGuid():N}", CacheKeyCasing.Sensitive)).ToArray();
+        _keys = [.. Enumerable.Range(0, Pool).Select(_ => new CacheKey($"tenant:{Guid.NewGuid():N}", CacheKeyCasing.Sensitive))];
         _plain = Resolve(new CacheOptions { KeyNamespace = "app" });
 #pragma warning disable CS0618
         _sharded = Resolve(new CacheOptions { KeyNamespace = "app", ShardKeyEnabled = true });

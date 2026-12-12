@@ -1,4 +1,4 @@
-using UiPath.Caching.Migration.Tests.Support;
+using UiPath.Caching.Migration.Tests.Support.SurfaceRules;
 
 namespace UiPath.Caching.Migration.Tests;
 

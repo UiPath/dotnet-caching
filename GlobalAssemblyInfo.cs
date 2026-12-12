@@ -1,3 +1,1 @@
-using System.Runtime.CompilerServices;
-
-[assembly: InternalsVisibleTo("UiPath.Caching.Tests")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("UiPath.Caching.Tests")]

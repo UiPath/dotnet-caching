@@ -7,7 +7,7 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
 {
     private readonly Lock _gate = new();
     private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, KeyGroup> _groups = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, KeyGroup> _groups = [with(StringComparer.Ordinal)];
     private readonly CancellationTokenSource _stop = new();
     private TaskCompletionSource? _idle;
     private Task? _loop;

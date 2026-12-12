@@ -42,12 +42,11 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
     private InMemoryRedisCacheOptions _options = default!;
     private TopicKey _topicKey = default!;
     private RecordingTelemetryProvider _telemetry = default!;
-    private MultilayerCache? _sut;
     private TimeSpan _agedRemaining = TimeSpan.FromMinutes(2);
     private int _lockAcquired;
     private Func<CancellationToken, Task>? _duringRehydrateRead;
 
-    private MultilayerCache Sut => _sut ??= RunTables.Track(_fixture.Create<MultilayerCache>());
+    private MultilayerCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerCache>()); set; }
 
     [Fact]
     public async Task Batch_rehydration_writes_L2_before_publishing_its_invalidation()
@@ -508,7 +507,7 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
         calls[0].Should().BeEquivalentTo(States1And2);
         await WaitForAsync(() => _stored.TryGetValue((CacheKey)"b", out var v) && v == "fresh:2", token);
         _innerSetCalls.ToArray().Single().Should().BeEquivalentTo(
-            new[] { (CacheKey)"a", (CacheKey)"b" },
+            [(CacheKey)"a", (CacheKey)"b"],
             "both refreshed keys share one expiration, so they must land in a single L2 write");
     }
 
@@ -610,7 +609,7 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
             lock (rehydrateCalls) { rehydrateCalls.Add(ids); }
             entered.TrySetResult();
             await release.Task.WaitAsync(ct);
-            return ids.Select(id => new KeyValuePair<long, string?>(id, "fresh")).ToArray();
+            return [.. ids.Select(id => new KeyValuePair<long, string?>(id, "fresh"))];
         }
 
         await Sut.GetOrAddAsync<string, long>([new((CacheKey)"a", 1L)], Generator, RehydratePolicy(), token);
@@ -645,7 +644,7 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
 
         await done.Task.WaitAsync(token);
         await WaitForAsync(() => _stored.TryGetValue((CacheKey)"a", out var v) && v == "fresh", token);
-        _innerSetCalls.ToArray().Single().Should().Equal(new[] { (CacheKey)"a" }, "the only inner write in this test comes from the rehydrate");
+        _innerSetCalls.ToArray().Single().Should().Equal([(CacheKey)"a"], "the only inner write in this test comes from the rehydrate");
         var expirations = _innerSetExpirations.ToArray();
         expirations.Should().HaveCount(1);
         expirations[0].Should().NotBeNull();
@@ -688,7 +687,7 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
         await done.Task.WaitAsync(token);
         await WaitForAsync(() => !lockKeys.IsEmpty, token);
         lockKeys.ToArray().Should().Equal(
-            new[] { "rehydrate:" + lockKeyStrategy.GetLockKey((CacheKey)"a") },
+            ["rehydrate:" + lockKeyStrategy.GetLockKey((CacheKey)"a")],
             "a single-candidate batch rehydrate must dedupe against single-key rehydration of that key, which locks on the caller key");
     }
 
@@ -725,7 +724,7 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
         await done.Task.WaitAsync(token);
         await WaitForAsync(() => !lockKeys.IsEmpty, token);
         lockKeys.ToArray().Should().Equal(
-            new[] { "rehydrate:" + lockKeyStrategy.GetLockKey((CacheKey)"a") },
+            ["rehydrate:" + lockKeyStrategy.GetLockKey((CacheKey)"a")],
             "the group key must be derived from the RESERVED set, so a batch that refreshes only `a` takes the same lock single-key rehydration of `a` takes");
     }
 
@@ -820,7 +819,7 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
             .Returns(c =>
             {
                 var pairs = c.Arg<KeyValuePair<CacheKey, string?>[]>()!;
-                _innerSetCalls.Enqueue(pairs.Select(p => p.Key).ToArray());
+                _innerSetCalls.Enqueue([.. pairs.Select(p => p.Key)]);
                 _innerSetExpirations.Enqueue(c.ArgAt<DateTimeOffset?>(1));
                 foreach (var pair in pairs) { _stored[pair.Key] = pair.Value; }
                 return true;

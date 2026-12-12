@@ -1,6 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The leader's cleanup of the markers no writer will clear in the two-copy states of an instance move, one scan page of the marking side per step (the destination forward, the source in reverse). A marker that stood unchanged for the orphan time gets the writer's own cleanup.</summary>
@@ -20,8 +17,8 @@ internal sealed class InstanceMarkerSweeper
     private readonly Action<Task>? _scheduled;
     private readonly int _count;
     private readonly Func<string, int>? _hashFields;
-    private readonly Dictionary<string, long> _firstSeen = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _firstSeen = [with(StringComparer.Ordinal)];
+    private readonly HashSet<string> _seen = [with(StringComparer.Ordinal)];
     private Pass? _pass;
     private string? _stateId;
     private bool _failing;

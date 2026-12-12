@@ -9,23 +9,43 @@ namespace UiPath.Caching.Redis;
 [ExcludeFromCodeCoverage]
 public static class ProfiledCommandExtensions
 {
-    internal static Lazy<RedisProfileFetcher> FetcherLazy { get; set; } = new(FetcherFactory);
-    public static string GetCommandName(this IProfiledCommand profiledCommand)
+    extension(IProfiledCommand profiledCommand)
     {
-        var name = GetCommand(profiledCommand);
-        if (profiledCommand.RetransmissionOf == null)
+        public string GetCommandName()
         {
-            return name;
+            var name = GetCommand(profiledCommand);
+            if (profiledCommand.RetransmissionOf == null)
+            {
+                return name;
+            }
+
+            var retransmissionName = GetCommand(profiledCommand.RetransmissionOf);
+            return $"{name} (Retransmission of {retransmissionName}: {profiledCommand.RetransmissionReason})";
         }
 
-        var retransmissionName = GetCommand(profiledCommand.RetransmissionOf);
-        return $"{name} (Retransmission of {retransmissionName}: {profiledCommand.RetransmissionReason})";
+        public string GetStatement() =>
+            profiledCommand.GetCommandAndKey() ?? profiledCommand.GetCommandName();
+
+        public string? GetTarget() => Format(profiledCommand.EndPoint);
+
+        private string GetCommand() =>
+        !string.IsNullOrEmpty(profiledCommand.Command)
+            ? profiledCommand.Command
+            : ProfiledCommandProcessor.UnknownCommand;
+
+        private string? GetCommandAndKey()
+        {
+            var fetcher = FetcherLazy.Value;
+            if (profiledCommand.GetType() != fetcher.ProfiledCommandType || fetcher.Message == null)
+            {
+                return null;
+            }
+
+            var message = fetcher.Message.Invoke(profiledCommand);
+            return fetcher.CommandAndKey?.Invoke(message) as string;
+        }
     }
-
-    public static string GetStatement(this IProfiledCommand profiledCommand) =>
-        profiledCommand.GetCommandAndKey() ?? profiledCommand.GetCommandName();
-
-    public static string? GetTarget(this IProfiledCommand profiledCommand) => Format(profiledCommand.EndPoint);
+    internal static Lazy<RedisProfileFetcher> FetcherLazy { get; set; } = new(FetcherFactory);
 
     internal static string? Format(EndPoint? endPoint) =>
         endPoint switch
@@ -67,23 +87,6 @@ public static class ProfiledCommandExtensions
         var memberExpression = Expression.MakeMemberAccess(parameterCastExpression, member);
         var returnCastExpression = Expression.Convert(memberExpression, typeof(object));
         return Expression.Lambda<Func<object, object>>(returnCastExpression, parameterExpression).Compile();
-    }
-
-    private static string GetCommand(this IProfiledCommand profiledCommand) =>
-    !string.IsNullOrEmpty(profiledCommand.Command)
-        ? profiledCommand.Command
-        : ProfiledCommandProcessor.UnknownCommand;
-
-    private static string? GetCommandAndKey(this IProfiledCommand profiledCommand)
-    {
-        var fetcher = FetcherLazy.Value;
-        if (profiledCommand.GetType() != fetcher.ProfiledCommandType || fetcher.Message == null)
-        {
-            return null;
-        }
-
-        var message = fetcher.Message.Invoke(profiledCommand);
-        return fetcher.CommandAndKey?.Invoke(message) as string;
     }
 
     internal struct RedisProfileFetcher

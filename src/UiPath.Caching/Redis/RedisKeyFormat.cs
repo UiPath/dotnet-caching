@@ -106,12 +106,10 @@ public sealed class RedisKeyFormat
         };
     }
 
-    internal static RedisKeyFormat Derive(CacheOptions options)
-    {
 #pragma warning disable CS0618 // Still honored; see CacheOptions.ShardKeyEnabled.
-        return Derive(options.Separator, options.ShardKeyEnabled);
+    internal static RedisKeyFormat Derive(CacheOptions options) =>
+        Derive(options.Separator, options.ShardKeyEnabled);
 #pragma warning restore CS0618
-    }
 
     internal RedisKey Prefix(string app, string keyspace) => PrefixBytes(app, keyspace);
 

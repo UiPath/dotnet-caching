@@ -36,10 +36,7 @@ public class SlotTagsTests
     }
 
     [Fact]
-    public void For_returns_the_same_tag_on_a_repeat()
-    {
-        SlotTags.For(4242).Should().Be(SlotTags.For(4242));
-    }
+    public void For_returns_the_same_tag_on_a_repeat() => SlotTags.For(4242).Should().Be(SlotTags.For(4242));
 
     [Theory]
     [InlineData(-1)]

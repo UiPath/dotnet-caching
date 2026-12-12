@@ -129,7 +129,7 @@ public sealed class ServerRecordWriterTests(TwoServerFixture fixture)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: false));
         var reads = 0;
-        var writer = Plain(kit, key => Disturb(kit, key, () => reads++ == 0 ? new HashEntry[] { new("ep", 1), new("id", "old") } : null));
+        var writer = Plain(kit, key => Disturb(kit, key, () => reads++ == 0 ? [new("ep", 1), new("id", "old")] : null));
 
         // The first read sees ep 1, then the record moves to ep 2: the conditions of that plan fail, and the next plan is made from what is there.
         var write = await writer.RunAsync(MoveScripts.ControlSyncOp(kit.DstRecord, Record(5, "id5")), false);
@@ -145,7 +145,7 @@ public sealed class ServerRecordWriterTests(TwoServerFixture fixture)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: false));
         var reads = 0;
-        var writer = Plain(kit, key => Disturb(kit, key, () => new HashEntry[] { new("ep", 1 + Interlocked.Increment(ref reads)), new("id", "old") }));
+        var writer = Plain(kit, key => Disturb(kit, key, () => [new("ep", 1 + Interlocked.Increment(ref reads)), new("id", "old")]));
 
         var write = await writer.RunAsync(MoveScripts.ControlSyncOp(kit.DstRecord, Record(500, "id500")), false);
 

@@ -1048,10 +1048,7 @@ internal sealed partial class RedisCache
                 snapshot = InterpretSnapshot<T, TFormat>(redisKey, value, life, DateTimeOffset.MaxValue, format, out _);
             }
 
-            if (raw is not null)
-            {
-                raw.Value = value;
-            }
+            raw?.Value = value;
 
             found = snapshot.Outcome == SnapshotOutcome.Found;
             operation.Stop();

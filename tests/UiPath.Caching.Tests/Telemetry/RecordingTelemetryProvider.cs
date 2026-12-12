@@ -6,7 +6,7 @@ namespace UiPath.Caching.Tests.Telemetry;
 /// <summary>Records telemetry for assertions; access is serialized and readers get an immutable snapshot.</summary>
 internal sealed class RecordingTelemetryProvider : ICachingTelemetryProvider
 {
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly List<EventRecord> _events = [];
     private readonly List<MetricRecord> _metrics = [];
     private readonly List<DependencyRecord> _dependencies = [];
@@ -60,7 +60,7 @@ internal sealed class RecordingTelemetryProvider : ICachingTelemetryProvider
     {
         lock (_gate)
         {
-            return source.ToArray();
+            return [.. source];
         }
     }
 }

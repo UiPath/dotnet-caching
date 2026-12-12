@@ -1,11 +1,10 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching;
 
 /// <summary>Detached inner-tier writes, at most <c>limit</c> at once, in issue order per key with the awaited ones.</summary>
-internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string cacheName, ILogger logger, ICachingTelemetryProvider telemetry, TimeProvider clock, Action<string>? onIssued = null)
+internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout, string cacheName, ILogger logger, ICachingTelemetryProvider telemetry, TimeProvider clock, Action<string>? onIssued = null)
 {
     internal const long Untracked = -1;
 
@@ -27,7 +26,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
     private readonly TelemetryTags<string> _refusedInFlight = [new(TagCache, cacheName), new(TagReason, "in_flight")];
     private readonly TelemetryTags<string> _refusedUntracked = [new(TagCache, cacheName), new(TagReason, "untracked")];
     private readonly TelemetryTags<string> _coalesced = [new(TagCache, cacheName)];
-    private readonly Dictionary<string, Tail> _tails = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Tail> _tails = [with(StringComparer.Ordinal)];
     private readonly CancellationTokenSource _lifetime = new();
     // Changes per stripe of keys, issued or applied locally or heard from a peer; a fill from a read started before one would put back the older value.
     // Allocated when counting starts, at the first background write or a peer's write being watched for; a cache that needs neither pays nothing.
@@ -212,7 +211,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
                 return default;
             }
 
-            var unordered = keys as string[] ?? keys.ToArray();
+            var unordered = keys as string[] ?? [.. keys];
             if (noting)
             {
                 NoteChanges(unordered);
@@ -221,7 +220,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
             return _counting ? EnterUnordered(null, unordered) : default;
         }
 
-        var all = keys as string[] ?? keys.ToArray();
+        var all = keys as string[] ?? [.. keys];
         if (!fill && _fills.Any)
         {
             NoteChanges(all);
@@ -275,7 +274,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
 
     public void Drain() => DrainAsync().GetAwaiter().GetResult();
 
-    /// <summary>Taken before an inner read whose value <see cref="Fill"/> may keep locally.</summary>
+    /// <summary>Taken before an inner read whose value <see cref="Fill{TState}(string, long, TState, Func{TState, bool})"/> may keep locally.</summary>
     public long Mark(string key) => _counting ? Volatile.Read(ref _changes[Stripe(key)]) : Untracked;
 
     /// <summary>Null, and nothing kept, when the key or one sharing its stripe changed since <paramref name="mark"/>, or a write of the key is in flight; otherwise what <paramref name="set"/> returned.</summary>
@@ -460,7 +459,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         {
             foreach (var each in awaited)
             {
-                (each.Superseded ??= new(StringComparer.Ordinal)).Add(key);
+                (each.Superseded ??= [with(StringComparer.Ordinal)]).Add(key);
             }
 
             previous = Task.WhenAll(tail.Background is null ? awaited.Select(static t => t.Task) : awaited.Select(static t => t.Task).Append(tail.Background.Task));
@@ -750,7 +749,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         {
             _changes = new long[Stripes];
             _writing = new int[Stripes];
-            _stripes = Enumerable.Range(0, StripeLocks).Select(static _ => new Lock()).ToArray();
+            _stripes = [.. Enumerable.Range(0, StripeLocks).Select(static _ => new Lock())];
             _counting = true;
         }
     }
@@ -782,7 +781,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
 
         if (timedOut)
         {
-            logger.LogWarning("{Cache} closed with {Count} background write(s) still running after {Timeout}; they are cancelled.", cacheName, InFlight, drainTimeout);
+            LogDrainTimedOut(cacheName, InFlight, drainTimeout);
             await _lifetime.CancelAsync().ConfigureAwait(false);
         }
 
@@ -796,7 +795,6 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
     {
         var drainCancelled = false;
         var ran = false;
-        IJob? unrun = null;
         try
         {
             if (previous is not null)
@@ -837,13 +835,14 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "A background write in {Cache} failed.", cacheName);
+            LogWriteFailed(ex, cacheName);
             Failed("unexpected");
         }
         finally
         {
             // Before the tail goes, so a fill sees either the write in flight or its end.
             Touch(key);
+            IJob? unrun;
             lock (_gate)
             {
                 mine.Taken = true;
@@ -864,7 +863,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         // A deliberate cancel at close, not a failure: logged without its stack.
         if (drainCancelled)
         {
-            logger.LogInformation("A background write in {Cache} was cancelled by the drain; its key stays local only.", cacheName);
+            LogWriteCancelledByDrain(cacheName);
             Failed("drain_cancelled");
         }
     }
@@ -1083,6 +1082,15 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
             _lifetime.Dispose();
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "{Cache} closed with {Count} background write(s) still running after {Timeout}; they are cancelled.")]
+    private partial void LogDrainTimedOut(string cache, int count, TimeSpan timeout);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A background write in {Cache} failed.")]
+    private partial void LogWriteFailed(Exception exception, string cache);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "A background write in {Cache} was cancelled by the drain; its key stays local only.")]
+    private partial void LogWriteCancelledByDrain(string cache);
 
     internal readonly struct Turn(BackgroundWrites? owner, string? key, string[]? keys, Awaited? mine, Task previous) : IDisposable
     {

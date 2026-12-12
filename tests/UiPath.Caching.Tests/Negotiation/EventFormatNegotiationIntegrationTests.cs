@@ -4,14 +4,11 @@ using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using StackExchange.Redis;
-using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.MessagePack;
 using UiPath.Caching.Negotiation;
-using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Broadcast;
 using UiPath.Caching.Tests.Redis;
-using UiPath.Caching.Tests.Telemetry;
 
 namespace UiPath.Caching.Tests.Negotiation;
 
@@ -46,7 +43,7 @@ public class EventFormatNegotiationIntegrationTests(RedisContainerFixture fixtur
         reading.Unaccounted.Should().BeTrue();
         var other = RedisChannel.Literal($"fe-{Guid.NewGuid():N}");
         await first.GetSubscriber().SubscribeAsync(other, (_, _) => { });
-        (await SumAsync(source, [channel.ToString(), other.ToString(), $"fe-nobody-{Guid.NewGuid():N}"])).Should().Equal(new long[] { 2, 1, 0 }, "one command, every channel, in the order asked");
+        (await SumAsync(source, [channel.ToString(), other.ToString(), $"fe-nobody-{Guid.NewGuid():N}"])).Should().Equal([2, 1, 0], "one command, every channel, in the order asked");
     }
 
     [Fact]
@@ -66,7 +63,7 @@ public class EventFormatNegotiationIntegrationTests(RedisContainerFixture fixtur
         var counted = await SumAsync(source, [channel]);
 
         // The server knows the channel only with the prefix in front. Asked as the bare name, there is nobody on it.
-        counted.Should().Equal(new long[] { 2 }, "two connections subscribed under the prefix, and the count is of those");
+        counted.Should().Equal([2], "two connections subscribed under the prefix, and the count is of those");
         await using var bare = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
         (await new RedisSubscriberSource(new Connector(bare), new ManualTimeProvider()).CountAsync(source.Endpoints()[0], [channel], Ct))!.Channels.Should().Equal(0L);
     }

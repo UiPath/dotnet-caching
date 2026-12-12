@@ -1,5 +1,4 @@
 #pragma warning disable CA2012 // NSubstitute setups call the ValueTask-returning members without consuming the result.
-using System.Net;
 using Microsoft.Extensions.Logging;
 using NSubstitute.Extensions;
 using StackExchange.Redis;

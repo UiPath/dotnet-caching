@@ -4,7 +4,7 @@ using UiPath.Caching.Broadcast.Redis;
 namespace UiPath.Caching.Negotiation;
 
 /// <summary>Advertises this node and, where it decides what it writes, reads the node list, on timers off the read and write paths. It advertises first when it starts and writes a departing advertisement when it stops, so the nodes that outlive it count it as gone. Over Pub/Sub a node says it is subscribed only once the server has confirmed it, and says so at once. Advertisements are written one at a time, and none after the departing one.</summary>
-internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : IHostedService
+internal sealed partial class FormatNegotiationService(FormatNegotiation negotiation) : IHostedService
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(2);
 
@@ -69,7 +69,7 @@ internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : 
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            negotiation.Logger.LogDebug(ex, "A format negotiation loop ended with an error while stopping.");
+            LogLoopStopFailed(negotiation.Logger, ex);
         }
 
         _stop.Dispose();
@@ -92,7 +92,7 @@ internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : 
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                negotiation.Logger.LogDebug(ex, "This node's departing advertisement could not be written; its advertisement expires on its own.");
+                LogDepartingAdvertisementFailed(negotiation.Logger, ex);
             }
             finally
             {
@@ -139,7 +139,7 @@ internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : 
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && !Stopping())
         {
-            negotiation.Logger.LogWarning(ex, "This node's format advertisement could not be written.");
+            LogAdvertisementWriteFailed(negotiation.Logger, ex);
         }
     }
 
@@ -162,11 +162,11 @@ internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : 
                 : await negotiation.NodeList.BlockersAsync(streams, AgesByNode(current), cancellationToken).ConfigureAwait(false);
             var subscribers = await ReadSubscribersAsync(channels, uncountable, readers, current.Where(a => a.Advertisement.Left), cancellationToken).ConfigureAwait(false);
             negotiator.Observe(new NodeListView(readers, blockers, Complete: streams.Count > 0 || channels.Count > 0 || uncountable.Count > 0, subscribers));
-            await Prune(all.Where(a => a.Age > gone).ToList(), cancellationToken).ConfigureAwait(false);
+            await Prune([.. all.Where(a => a.Age > gone)], cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && !Stopping())
         {
-            negotiation.Logger.LogWarning(ex, "The format node list could not be read; the last decision stands until it is too old.");
+            LogNodeListReadFailed(negotiation.Logger, ex);
 
             // Whatever part of the view failed, the views on either side of it are not consecutive.
             negotiation.Subscribers?.Reset();
@@ -194,6 +194,33 @@ internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : 
 
         return accounted;
     }
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "A format negotiation loop ended with an error while stopping.")]
+    private static partial void LogLoopStopFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "This node's departing advertisement could not be written; its advertisement expires on its own.")]
+    private static partial void LogDepartingAdvertisementFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "This node's format advertisement could not be written.")]
+    private static partial void LogAdvertisementWriteFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The format node list could not be read; the last decision stands until it is too old.")]
+    private static partial void LogNodeListReadFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "The advertisement of a confirmed subscription was not written; the next one carries it.")]
+    private static partial void LogConfirmedAdvertisementNotWritten(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Value and event formats stay JSON: the app has no Streams or Pub/Sub transport, so the nodes cannot be listed. Set FormatNegotiation:AssumeAllNodesCanRead to attest that they all read the desired formats.")]
+    private static partial void LogFormatsStayJson(ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Advertisements of departed nodes could not be removed.")]
+    private static partial void LogDepartedAdvertisementsNotRemoved(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A format negotiation step failed; it runs again when it is next due.")]
+    private static partial void LogStepFailedUntilDue(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A format negotiation step failed; it runs again at the next tick.")]
+    private static partial void LogStepFailedUntilTick(ILogger logger, Exception exception);
 
     private async Task TickCoreAsync(CancellationToken cancellationToken)
     {
@@ -257,7 +284,7 @@ internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : 
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            negotiation.Logger.LogDebug(ex, "The advertisement of a confirmed subscription was not written; the next one carries it.");
+            LogConfirmedAdvertisementNotWritten(negotiation.Logger, ex);
         }
     }
 
@@ -271,7 +298,7 @@ internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : 
 
         if (!negotiation.Options.AssumeAllNodesCanRead)
         {
-            negotiation.Logger.LogInformation("Value and event formats stay JSON: the app has no Streams or Pub/Sub transport, so the nodes cannot be listed. Set FormatNegotiation:AssumeAllNodesCanRead to attest that they all read the desired formats.");
+            LogFormatsStayJson(negotiation.Logger);
             return;
         }
 
@@ -291,7 +318,7 @@ internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : 
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && !Stopping())
         {
-            negotiation.Logger.LogDebug(ex, "Advertisements of departed nodes could not be removed.");
+            LogDepartedAdvertisementsNotRemoved(negotiation.Logger, ex);
         }
     }
 
@@ -322,7 +349,7 @@ internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : 
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                negotiation.Logger.LogWarning(ex, "A format negotiation step failed; it runs again when it is next due.");
+                LogStepFailedUntilDue(negotiation.Logger, ex);
             }
         }
     }
@@ -342,7 +369,7 @@ internal sealed class FormatNegotiationService(FormatNegotiation negotiation) : 
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                negotiation.Logger.LogWarning(ex, "A format negotiation step failed; it runs again at the next tick.");
+                LogStepFailedUntilTick(negotiation.Logger, ex);
             }
         }
     }

@@ -18,9 +18,8 @@ public class MultilayerHashCachePerNameFactoryTimeoutTests(ITestContextAccessor 
     private InMemoryRedisCacheOptions _options = default!;
     private CacheKey _cacheKey = default!;
     private TopicKey _topicKey = default!;
-    private MultilayerHashCache? _sut;
 
-    private MultilayerHashCache Sut => _sut ??= RunTables.Track(_fixture.Create<MultilayerHashCache>());
+    private MultilayerHashCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerHashCache>()); set; }
 
     [Fact]
     public async Task GetOrAdd_with_null_FactoryTimeout_runs_generator_to_completion()
@@ -46,7 +45,7 @@ public class MultilayerHashCachePerNameFactoryTimeoutTests(ITestContextAccessor 
     {
         using var caller = new CancellationTokenSource();
         var policy = new CachePolicy { FactoryTimeout = TimeSpan.FromMilliseconds(50) };
-        async Task<IDictionary<string, string?>> Generator(CancellationToken ct)
+        static async Task<IDictionary<string, string?>> Generator(CancellationToken ct)
         {
             await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(ct);
             return new Dictionary<string, string?> { ["f"] = "v" };
@@ -63,7 +62,7 @@ public class MultilayerHashCachePerNameFactoryTimeoutTests(ITestContextAccessor 
     public async Task GetOrAdd_with_FactoryTimeout_completes_when_generator_finishes_within_budget()
     {
         var policy = new CachePolicy { FactoryTimeout = TimeSpan.FromSeconds(5) };
-        Task<IDictionary<string, string?>> Generator(CancellationToken _) =>
+        static Task<IDictionary<string, string?>> Generator(CancellationToken _) =>
             Task.FromResult<IDictionary<string, string?>>(new Dictionary<string, string?> { ["f"] = "v" });
 
         var result = await Sut.GetOrAddAsync(_cacheKey, (Func<CancellationToken, Task<IDictionary<string, string?>>>)Generator, policy, testContextAccessor.Current.CancellationToken);

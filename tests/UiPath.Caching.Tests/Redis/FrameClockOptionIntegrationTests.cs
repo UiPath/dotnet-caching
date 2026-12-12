@@ -1,5 +1,4 @@
 using StackExchange.Redis;
-using UiPath.Caching.Redis;
 using static UiPath.Caching.Tests.Redis.EntryFrameReadIntegrationTests;
 
 namespace UiPath.Caching.Tests.Redis;
@@ -172,7 +171,7 @@ public sealed class FrameClockOptionIntegrationTests(RedisContainerFixture fixtu
         hit.Should().Be(Stored);
         miss.Should().Be(Missed(probe));
         AnchoredLog(hitLog, scripts, windowedPolicy);
-        AnchoredLog(missLog.Take(hitLog.Count).ToList(), scripts, windowedPolicy);
+        AnchoredLog([.. missLog.Take(hitLog.Count)], scripts, windowedPolicy);
     }
 
     [Theory]

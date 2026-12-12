@@ -6,7 +6,6 @@ namespace UiPath.Caching.Broadcast.Redis;
 internal sealed class DepartedOwners
 {
     private readonly Dictionary<string, StoredAdvertisement> _byNode;
-    private readonly bool _anyFresh;
     private readonly bool _sameClock;
     private readonly TimeSpan _fresh;
     private readonly TimeSpan _gone;
@@ -15,7 +14,7 @@ internal sealed class DepartedOwners
     internal DepartedOwners(IReadOnlyList<StoredAdvertisement> entries, FormatNegotiationOptions negotiation, TimeSpan quarantine, bool sameClock = true)
     {
         _sameClock = sameClock;
-        _byNode = new Dictionary<string, StoredAdvertisement>(StringComparer.Ordinal);
+        _byNode = [with(StringComparer.Ordinal)];
         foreach (var entry in entries)
         {
             _byNode[entry.NodeId] = entry;
@@ -23,7 +22,7 @@ internal sealed class DepartedOwners
 
         (_fresh, _gone) = Windows(negotiation);
         _idle = IdleHorizon(negotiation, quarantine);
-        _anyFresh = entries.Any(e => !e.Advertisement.Left && e.Age <= _fresh);
+        AnyFresh = entries.Any(e => !e.Advertisement.Left && e.Age <= _fresh);
     }
 
     internal enum Verdict
@@ -42,7 +41,7 @@ internal sealed class DepartedOwners
     }
 
     /// <summary>Some node advertises.</summary>
-    public bool AnyFresh => _anyFresh;
+    public bool AnyFresh { get; }
 
     /// <summary>Null when the node list could not be read: then nothing is judged departed.</summary>
     public static async Task<DepartedOwners?> ReadAsync(NodeListStore store, FormatNegotiationOptions negotiation, TimeSpan quarantine, CancellationToken cancellationToken)
@@ -96,13 +95,13 @@ internal sealed class DepartedOwners
 
     /// <summary>The nodes whose entry left or went stale, or null when no node advertises and so nothing can be judged departed.</summary>
     public IReadOnlyCollection<string>? DepartedNodes() =>
-        _anyFresh ? [.. _byNode.Keys.Where(node => Judge(node) is Verdict.Left or Verdict.Stale)] : null;
+        AnyFresh ? [.. _byNode.Keys.Where(node => Judge(node) is Verdict.Left or Verdict.Stale)] : null;
 
     public bool IsAbsent(string group) => !_byNode.ContainsKey(group);
 
     /// <summary>The verdict for an owner with no entry.</summary>
     public Verdict JudgeAbsent(IReadOnlyCollection<StreamConsumerInfo> consumers, bool idleCountsAttempts) =>
-        _anyFresh && idleCountsAttempts && consumers.Count > 0 && consumers.All(c => c.IdleTimeInMilliseconds > _idle.TotalMilliseconds)
+        AnyFresh && idleCountsAttempts && consumers.Count > 0 && consumers.All(c => c.IdleTimeInMilliseconds > _idle.TotalMilliseconds)
             ? Verdict.AbsentIdle
             : Verdict.Unknown;
 }

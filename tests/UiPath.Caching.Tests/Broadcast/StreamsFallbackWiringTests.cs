@@ -3,8 +3,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using NSubstitute.ExceptionExtensions;
-using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Negotiation;
 using UiPath.Caching.Policies;

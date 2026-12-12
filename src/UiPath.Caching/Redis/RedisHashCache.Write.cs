@@ -65,7 +65,7 @@ internal sealed partial class RedisHashCache
         var requested = metadataMerge ? options.Metadata : MetadataRequested(values.Count, options.Metadata);
         var metadata = MetadataToWrite(requested, writer);
         var expiration = GetExpiration(options, policy);
-        var setOption = values.Count == 0 && _cacheNullValues && !metadataMerge ? HashCacheSetOption.KeyReplace : options.SetOption;
+        var setOption = values.Count == 0 && CachesNulls && !metadataMerge ? HashCacheSetOption.KeyReplace : options.SetOption;
 
         // Everything that can throw runs before the fields and the metadata rent buffers, which SetInnerAsync then owns.
         var (entries, payloads) = SerializeFields(values, metadata, writer);
@@ -98,7 +98,7 @@ internal sealed partial class RedisHashCache
         var i = 0;
         try
         {
-            var format = SerializerMetricsOn && !_valueSerializers.IsEmpty ? _valueSerializers.NameOf(writer) : null;
+            var format = SerializerMetricsOn && !ValueSerializers.IsEmpty ? ValueSerializers.NameOf(writer) : null;
             foreach (var kv in values)
             {
                 (var value, payloads[i]) = SerializeFieldValue(kv.Value, writer);
@@ -125,13 +125,13 @@ internal sealed partial class RedisHashCache
     /// <summary>Borrowed memory is safe here because every write awaits its command and the connection copies the value while writing it; pooled memory goes back only then.</summary>
     private (RedisValue Value, SerializedPayload Payload) SerializeFieldValue<T>(T? value, ICacheValueSerializer? writer)
     {
-        if (_cacheNullValues && IsDefault(value))
+        if (CachesNulls && IsDefault(value))
         {
             return (RedisValue.EmptyString, default);
         }
         if (writer is not null)
         {
-            var headered = SerializedPayload.Serialize(writer, _valueSerializers.FormatIdsOf(writer).Span, value!);
+            var headered = SerializedPayload.Serialize(writer, ValueSerializers.FormatIdsOf(writer).Span, value!);
             return (headered.Memory, headered);
         }
         if (_memorySerializer is { } memory)
@@ -161,7 +161,7 @@ internal sealed partial class RedisHashCache
                 AuditKeySize(Logged(cacheKey, redisKey, typeof(T)), hashEntries);
             }
 
-            if (hashEntries.Length == 0 && expiration >= now && _cacheNullValues)
+            if (hashEntries.Length == 0 && expiration >= now && CachesNulls)
             {
                 hashEntries = EmptyMarkerEntries();
                 setOption = HashCacheSetOption.KeyReplace;
@@ -328,7 +328,7 @@ internal sealed partial class RedisHashCache
         if (trace is not null)
         {
             var capacity = setOption == HashCacheSetOption.HashReplace && dropMetadata ? 4 : 3;
-            commands = new List<Task>(capacity);
+            commands = [with(capacity)];
         }
 
         QueueHashWrite(transaction, redisKey, hashEntries, setOption, dropMetadata, commands);

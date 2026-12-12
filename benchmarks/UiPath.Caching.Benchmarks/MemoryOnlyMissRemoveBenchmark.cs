@@ -1,7 +1,4 @@
-using BenchmarkDotNet.Attributes;
-using BenchmarkDotNet.Jobs;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using UiPath.Caching.Config;
 using RunStrategy = BenchmarkDotNet.Engines.RunStrategy;
@@ -78,7 +75,7 @@ public class MemoryOnlyMissRemoveBenchmark
 
         foreach (var batch in _batches)
         {
-            _cache.RemoveManyAsync(batch.Select(e => e.Key).ToArray()).AsTask().GetAwaiter().GetResult();
+            _cache.RemoveManyAsync([.. batch.Select(e => e.Key)]).AsTask().GetAwaiter().GetResult();
         }
     }
 

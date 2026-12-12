@@ -1,8 +1,5 @@
 using System.Collections.Concurrent;
 using System.Text;
-using StackExchange.Redis;
-using StackExchange.Redis.KeyspaceIsolation;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
@@ -14,18 +11,12 @@ internal sealed partial class KeyMoveNode
     private static readonly TimeSpan ScanRetryDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan RewireCheckInterval = TimeSpan.FromMilliseconds(500);
 
-    private readonly KeyMoveSetup _setup;
     private readonly TimeProvider _time;
     private readonly DeferredStateReader _reader = new();
-    private readonly EpochGate _gate = new();
-    private readonly GroupStateMonitor _monitor;
-    private readonly StageFlagPoller _poller;
     private readonly BarrierLedger _ledger;
     private readonly ThrottledAlerts _ambiguity;
     private readonly ClockSkewCheck? _skew;
-    private readonly VersionRegistry _versions;
     private readonly ConcurrentDictionary<string, long> _recycled = new(StringComparer.Ordinal);
-    private readonly GroupGate _groups = new();
     private readonly ViewStability _forceStability;
     private Action _recycle = () => { };
     private CancellationTokenSource? _stop;
@@ -39,11 +30,10 @@ internal sealed partial class KeyMoveNode
     private string? _ownScope;
     private Dictionary<string, LeaderLease> _leases = [];
     private volatile Wiring? _wiring;
-    private KeyMoveDataAccess? _access;
 
     public KeyMoveNode(KeyMoveSetup setup, TimeProvider time)
     {
-        _setup = setup ?? throw new ArgumentNullException(nameof(setup));
+        Setup = setup ?? throw new ArgumentNullException(nameof(setup));
         _time = time ?? throw new ArgumentNullException(nameof(time));
         _ledger = new BarrierLedger(setup.State, time);
         _forceStability = new ViewStability(time);
@@ -51,40 +41,40 @@ internal sealed partial class KeyMoveNode
             ? new ClockSkewCheck(setup.State.ClockSkewBound, setup.State.ClockSkewReadTimeout, time, (code, detail) => setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, code, detail)))
             : null;
         _ambiguity = new ThrottledAlerts(setup.Alert, time, setup.State.PollInterval);
-        _monitor = new GroupStateMonitor(_reader, setup.State, time, (group, code) => setup.Alert?.Invoke(new KeyMoveAlert(group, code, string.Empty)))
+        Monitor = new GroupStateMonitor(_reader, setup.State, time, (group, code) => setup.Alert?.Invoke(new KeyMoveAlert(group, code, string.Empty)))
         {
             PollScheduled = setup.SnapshotPollScheduled,
         };
-        _poller = new StageFlagPoller(setup.Stages, IsActive, setup.State, time) { PollScheduled = setup.StagePollScheduled };
-        _versions = new VersionRegistry(setup.Caches, time, _ambiguity.Raise);
-        (setup.KeySpace as RegisteredKeySpace)?.UseVersions(_versions.Of, _versions.LiveMemberOf, _versions.HasAnchor, ReadVersionEvidenceAsync);
+        Stages = new StageFlagPoller(setup.Stages, IsActive, setup.State, time) { PollScheduled = setup.StagePollScheduled };
+        Versions = new VersionRegistry(setup.Caches, time, _ambiguity.Raise);
+        (setup.KeySpace as RegisteredKeySpace)?.UseVersions(Versions.Of, Versions.LiveMemberOf, Versions.HasAnchor, ReadVersionEvidenceAsync);
         Tokens = new KeyMoveAdvertTokens(
             setup.Groups,
             group => setup.Groups.FirstOrDefault(g => g.Name == group)?.CacheIds ?? [],
-            _poller,
-            _monitor,
-            _gate,
-            _monitor,
+            Stages,
+            Monitor,
+            Gate,
+            Monitor,
             group => _recycled.TryGetValue(group, out var ep) ? ep : null,
-            _versions.Own,
+            Versions.Own,
             setup.Facts.SourcelessCaches,
             NewSideSets(setup.Caches, setup.Groups));
     }
 
     public KeyMoveAdvertTokens Tokens { get; }
 
-    public GroupStateMonitor Monitor => _monitor;
+    public GroupStateMonitor Monitor { get; }
 
-    public EpochGate Gate => _gate;
+    public EpochGate Gate { get; } = new();
 
     /// <summary>The durable version sets as this node last read them.</summary>
-    public VersionRegistry Versions => _versions;
+    public VersionRegistry Versions { get; }
 
     /// <summary>Set once the node is started.</summary>
     public KeyMoveRuntime? Runtime { get; private set; }
 
     /// <summary>True when the setup names a group, so the node has anything to run.</summary>
-    public bool HasGroups => _setup.Groups.Count > 0;
+    public bool HasGroups => Setup.Groups.Count > 0;
 
     internal IConnectionMultiplexer? ClaimConnection => _wiring?.ClaimConnection;
 
@@ -98,17 +88,17 @@ internal sealed partial class KeyMoveNode
     /// <summary>Counts a key the instance mover moved, by cache and group, on the same counter as the in-place mover.</summary>
     internal Action<string, string>? CountMoved { get; set; }
 
-    internal KeyMoveSetup Setup => _setup;
+    internal KeyMoveSetup Setup { get; }
 
-    internal GroupGate Groups => _groups;
+    internal GroupGate Groups { get; } = new();
 
-    internal StageFlagPoller Stages => _poller;
+    internal StageFlagPoller Stages { get; }
 
     /// <summary>The scan units of the current connection, for the mover; null before the node is started.</summary>
     internal IScanUnits? ScanUnits => _wiring?.Units;
 
     /// <summary>The codec's verdict on stored values, as the inventory is told it.</summary>
-    internal IValueClassifier? Values => _setup.Values;
+    internal IValueClassifier? Values => Setup.Values;
 
     /// <summary>The data view, scripts and key names of the current connection, for the router's data path; null before the node is started.</summary>
     internal KeyMoveDataAccess? DataAccess
@@ -120,15 +110,17 @@ internal sealed partial class KeyMoveNode
                 return null;
             }
 
-            var held = _access;
+            var held = field;
             if (held is not null && ReferenceEquals(held.Scripts, w.ControlScripts))
             {
                 return held;
             }
 
-            _access = new KeyMoveDataAccess(w.Control, w.ControlScripts, w.Names, w.Mux);
-            return _access;
+            field = new KeyMoveDataAccess(w.Control, w.ControlScripts, w.Names, w.Mux);
+            return field;
         }
+
+        private set;
     }
 
     public async Task StartAsync(IRedisConnector connector, string connectorPrefix, IAdvertSource? adverts, string? ownScope, CancellationToken cancellationToken)
@@ -147,7 +139,7 @@ internal sealed partial class KeyMoveNode
         _connectorPrefix = connectorPrefix;
         _adverts = adverts;
         _ownScope = ownScope;
-        _recycle = _setup.RecycleConnections ?? connector.ForceReconnect;
+        _recycle = Setup.RecycleConnections ?? connector.ForceReconnect;
         await connector.ConnectAsync(cancellationToken).ConfigureAwait(false);
         if (InstanceParts is null && ConnectorKeyPrefix.TryRead(connector.Database, out var applied) && Encoding.UTF8.GetString(applied) != connectorPrefix)
         {
@@ -156,17 +148,17 @@ internal sealed partial class KeyMoveNode
 
         var wiring = await StartWiringAsync(cancellationToken).ConfigureAwait(false);
         _instanceRun = InstanceRunOf();
-        if (_versions.Any && adverts is null)
+        if (Versions.Any && adverts is null)
         {
-            _setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, "version_adverts_unavailable", "Version evidence uses the durable sets and anchors because no advert source is configured."));
+            Setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, "version_adverts_unavailable", "Version evidence uses the durable sets and anchors because no advert source is configured."));
         }
 
         _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var token = _stop.Token;
-        var names = _setup.Groups.Select(g => g.Name).ToArray();
-        _monitor.Start(_setup.Groups, token);
-        _poller.Start(names, token);
-        var acks = new AckCoordinator(_monitor, _gate, _setup.Driver, _time, BeforeAck);
+        var names = Setup.Groups.Select(g => g.Name).ToArray();
+        Monitor.Start(Setup.Groups, token);
+        Stages.Start(names, token);
+        var acks = new AckCoordinator(Monitor, Gate, Setup.Driver, _time, BeforeAck);
         _leaseStop = CancellationTokenSource.CreateLinkedTokenSource(token);
         var leaseToken = _leaseStop.Token;
         _leaseLoop = Task.Run(() => RunLeasesAsync(leaseToken), CancellationToken.None);
@@ -181,7 +173,7 @@ internal sealed partial class KeyMoveNode
             loops.Add(Task.Run(() => RunClockSkewAsync(_skew, token), CancellationToken.None));
         }
 
-        if (_versions.Any)
+        if (Versions.Any)
         {
             loops.Add(Task.Run(() => RunVersionsAsync(names, token), CancellationToken.None));
         }
@@ -215,8 +207,8 @@ internal sealed partial class KeyMoveNode
             // Whatever the loops threw, every part is stopped and the node can be started again.
             try
             {
-                await _monitor.StopAsync().ConfigureAwait(false);
-                await _poller.StopAsync().ConfigureAwait(false);
+                await Monitor.StopAsync().ConfigureAwait(false);
+                await Stages.StopAsync().ConfigureAwait(false);
             }
             finally
             {
@@ -287,7 +279,7 @@ internal sealed partial class KeyMoveNode
     internal Task ReleaseLeaseAsync(string group) => _leases[group].ReleaseAsync();
 
     /// <summary>Rebuilds the services over the connector's current connection, as a replaced connection does.</summary>
-    internal Task RewireNowAsync() => RewireAsync([.. _setup.Groups.Select(g => g.Name)], _stop!.Token);
+    internal Task RewireNowAsync() => RewireAsync([.. Setup.Groups.Select(g => g.Name)], _stop!.Token);
 
     internal Task StepUpkeepAsync(string group, CancellationToken cancellationToken) => CheckUpkeepAsync(group, cancellationToken);
 
@@ -304,12 +296,12 @@ internal sealed partial class KeyMoveNode
     internal bool InventoryWaited(string group) => _driver?.InventoryWaited(group) == true;
 
     /// <summary>One tick of the node's own acknowledgement, with the checks it runs before acknowledging.</summary>
-    internal bool StepAcknowledgement(string group) => new AckCoordinator(_monitor, _gate, _setup.Driver, _time, BeforeAck).Tick(group);
+    internal bool StepAcknowledgement(string group) => new AckCoordinator(Monitor, Gate, Setup.Driver, _time, BeforeAck).Tick(group);
 
     /// <summary>One step of the version sets of <paramref name="group"/>: the leader records and prunes versions, then the node reads the sets and anchors.</summary>
     internal async Task StepVersionsAsync(string group, CancellationToken cancellationToken)
     {
-        if (!_versions.Covers(group))
+        if (!Versions.Covers(group))
         {
             return;
         }
@@ -319,8 +311,8 @@ internal sealed partial class KeyMoveNode
         {
             try
             {
-                var fresh = (await adverts.ReadAsync(cancellationToken).ConfigureAwait(false)).Where(a => a.Age <= _setup.Driver.AdvertFresh).ToArray();
-                await _versions.RecordAsync(wiring.Database, wiring.Names, group, _ownScope, fresh, (pattern, token) => HasKeysAsync(wiring.Scanner, pattern, token), cancellationToken).ConfigureAwait(false);
+                var fresh = (await adverts.ReadAsync(cancellationToken).ConfigureAwait(false)).Where(a => a.Age <= Setup.Driver.AdvertFresh).ToArray();
+                await Versions.RecordAsync(wiring.Database, wiring.Names, group, _ownScope, fresh, (pattern, token) => HasKeysAsync(wiring.Scanner, pattern, token), cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
             {
@@ -330,20 +322,20 @@ internal sealed partial class KeyMoveNode
         }
         else
         {
-            await _versions.RetryStampAsync(wiring.Database, wiring.Names, group, cancellationToken).ConfigureAwait(false);
+            await Versions.RetryStampAsync(wiring.Database, wiring.Names, group, cancellationToken).ConfigureAwait(false);
         }
 
-        await _versions.ReadAsync(wiring.Database, wiring.Names, group, cancellationToken).ConfigureAwait(false);
+        await Versions.ReadAsync(wiring.Database, wiring.Names, group, cancellationToken).ConfigureAwait(false);
     }
 
     internal RouterMoveClaim? WireClaim(IDatabase database, MoveKeyNames names, MoveScripts scripts, Version? version, IConnectionMultiplexer? connection, string prefix)
     {
-        if (_setup.RouterClaimKey is not { } key || connection is null)
+        if (Setup.RouterClaimKey is not { } key || connection is null)
         {
             return null;
         }
 
-        var state = _setup.State;
+        var state = Setup.State;
         var store = new ClaimStore(connection.GetDatabase(database.Database), prefix + key, true, version)
         {
             BarrierRetries = state.BarrierRetries,
@@ -387,7 +379,7 @@ internal sealed partial class KeyMoveNode
         }
 
         Func<CancellationToken, Task<IReadOnlyList<NodeAdvert>>>? readAdverts = _adverts is { } adverts ? adverts.ReadAsync : null;
-        return await _versions.ReadEvidenceAsync(wiring.Database, wiring.Names, group, readAdverts, _ownScope, _setup.Driver.AdvertFresh, cancellationToken).ConfigureAwait(false);
+        return await Versions.ReadEvidenceAsync(wiring.Database, wiring.Names, group, readAdverts, _ownScope, Setup.Driver.AdvertFresh, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<Wiring> StartWiringAsync(CancellationToken cancellationToken)
@@ -395,7 +387,7 @@ internal sealed partial class KeyMoveNode
         var wiring = await WireAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            _leases = _setup.Groups.ToDictionary(g => g.Name, g => new LeaderLease(wiring.StateScripts, wiring.Names.Lead(g.Name), _setup.State, _time), StringComparer.Ordinal);
+            _leases = Setup.Groups.ToDictionary(g => g.Name, g => new LeaderLease(wiring.StateScripts, wiring.Names.Lead(g.Name), Setup.State, _time), StringComparer.Ordinal);
             _wiring = wiring;
             _reader.Attach(wiring.Monitored);
             await StampVersionsAsync(wiring, cancellationToken).ConfigureAwait(false);
@@ -413,7 +405,7 @@ internal sealed partial class KeyMoveNode
     {
         var connector = _connector!;
         var database = connector.Database;
-        var connection = _setup.RouterClaimKey is null || InstanceParts is not null ? null : await SideConnections.ConnectAsync(connector, _setup.State, cancellationToken).ConfigureAwait(false);
+        var connection = Setup.RouterClaimKey is null || InstanceParts is not null ? null : await SideConnections.ConnectAsync(connector, Setup.State, cancellationToken).ConfigureAwait(false);
         try
         {
             return Wire(database, connector.Version, connection);
@@ -435,8 +427,8 @@ internal sealed partial class KeyMoveNode
         database = SideConnections.Raw(database);
         var control = SideConnections.Prefixed(database, prefix);
         var cluster = database.Multiplexer.GetServers().Any(s => s.ServerType == ServerType.Cluster);
-        var state = _setup.State;
-        var names = instance?.Placement.Names(RecordSide.Dst) ?? new MoveKeyNames(prefix, _setup.LibraryPrefix, cluster);
+        var state = Setup.State;
+        var names = instance?.Placement.Names(RecordSide.Dst) ?? new MoveKeyNames(prefix, Setup.LibraryPrefix, cluster);
         var stateScripts = new MoveScripts(database, true, version);
         var controlScripts = new MoveScripts(control, true, version);
         MultiplexerTopology TopologyFor(IConnectionMultiplexer mux) => new(
@@ -450,7 +442,7 @@ internal sealed partial class KeyMoveNode
             configurationFactory: connector is RedisConnector redis ? redis.CreateConfigurationAsync : null);
         var topology = TopologyFor(database.Multiplexer);
         var sampler = new ControlSampler(control, names, topology);
-        void Report(string kind, string detail) => _setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, kind, detail));
+        void Report(string kind, string detail) => Setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, kind, detail));
         var records = new ControlRecordReader(control, names);
         var claim = instance is null ? WireClaim(database, names, stateScripts, version, claimConnection, prefix) : null;
         var mode = instance is null ? InPlace(database, names, stateScripts, sampler, topology, records, claim, Report) : WireInstance(instance, sampler, Report);
@@ -460,9 +452,9 @@ internal sealed partial class KeyMoveNode
         // The claim connection permits INFO and CLIENT ID for generation checks even when the application connection does not.
         var sweepUnits = claimConnection is null ? units : new MultiplexerScanUnits(() => claimConnection);
         var sweepTopology = claimConnection is null ? topology : TopologyFor(claimConnection);
-        var scanner = new MasterScanner(connector.GetPrimaries, topology, database.Database, prefix, _time, ScanRetryDelay, pace: _setup.ScanPace);
-        var inventoryScanner = _setup.InventoryScanOverride is { } scanOverride
-            ? new MasterScanner(connector.GetPrimaries, scanOverride.WrapTopology?.Invoke(topology) ?? topology, database.Database, prefix, scanOverride.RetryClock, ScanRetryDelay, pace: _setup.ScanPace)
+        var scanner = new MasterScanner(connector.GetPrimaries, topology, database.Database, prefix, _time, ScanRetryDelay, pace: Setup.ScanPace);
+        var inventoryScanner = Setup.InventoryScanOverride is { } scanOverride
+            ? new MasterScanner(connector.GetPrimaries, scanOverride.WrapTopology?.Invoke(topology) ?? topology, database.Database, prefix, scanOverride.RetryClock, ScanRetryDelay, pace: Setup.ScanPace)
             : scanner;
         return new Wiring(
             database.Multiplexer,
@@ -474,24 +466,24 @@ internal sealed partial class KeyMoveNode
             mode.Sequence,
             records,
             mode.Upkeep,
-            new GroupDataOps(scanner, _setup.KeySpace, store, stateScripts, controlScripts, names, alert: _ambiguity.Raise),
-            new KeyInventory(inventoryScanner, _setup.KeySpace, store, database, prefix, _time, _ambiguity.Raise, _setup.Values),
+            new GroupDataOps(scanner, Setup.KeySpace, store, stateScripts, controlScripts, names, alert: _ambiguity.Raise),
+            new KeyInventory(inventoryScanner, Setup.KeySpace, store, database, prefix, _time, _ambiguity.Raise, Setup.Values),
             new StuckGateReopener(records, controlScripts, database, names, state, _time),
             new MarkerSweeper(control, controlScripts, names, state, _time),
             new RetireGate(control, names, state, _time),
             mode.Recovery,
             new ClearCoordinator(store, stateScripts, controlScripts, records, names, state, _time),
-            new KeyMoveSweep(scanner, _setup.KeySpace, control, names),
-            new GroupRemoval(store, stateScripts, controlScripts, names, claim is null ? _setup.DropClaim : claim.DropAsync, new SetCacheCheck(_setup.Caches, AdvertsAsync, _setup.Driver.AdvertFresh, _setup.Alert, OnInstances)),
+            new KeyMoveSweep(scanner, Setup.KeySpace, control, names),
+            new GroupRemoval(store, stateScripts, controlScripts, names, claim is null ? Setup.DropClaim : claim.DropAsync, new SetCacheCheck(Setup.Caches, AdvertsAsync, Setup.Driver.AdvertFresh, Setup.Alert, OnInstances)),
             control,
             units,
-            new MoverPasses(units, control, names, _setup.KeySpace, store.ReadStoredAsync),
+            new MoverPasses(units, control, names, Setup.KeySpace, store.ReadStoredAsync),
             instance?.Views.Destination ?? database,
             scanner,
-            mode.Claim ?? _setup.Claim,
+            mode.Claim ?? Setup.Claim,
             claimConnection,
-            new DoneSweep(sweepUnits, sweepTopology, control, names, _setup.KeySpace, state, _time),
-            mode.Sets ?? new SetDrainGate(scanner, control, controlScripts, names, _setup.Caches, _time),
+            new DoneSweep(sweepUnits, sweepTopology, control, names, Setup.KeySpace, state, _time),
+            mode.Sets ?? new SetDrainGate(scanner, control, controlScripts, names, Setup.Caches, _time),
             mode.Monitored,
             mode.Pause,
             mode.Gates);
@@ -499,9 +491,9 @@ internal sealed partial class KeyMoveNode
 
     private (InstanceClaimEvidence Evidence, RecordSide Side)? BindRouterTopology(IConnectionMultiplexer local, int database, ClaimStore store, string key)
     {
-        if (_setup.RouterClaimTopology is not { } topology)
+        if (Setup.RouterClaimTopology is not { } topology)
         {
-            if (_setup.Groups.Any(group => group.InstanceMove))
+            if (Setup.Groups.Any(group => group.InstanceMove))
             {
                 throw new InvalidOperationException("The router in an instance move requires a claim topology.");
             }
@@ -536,37 +528,37 @@ internal sealed partial class KeyMoveNode
                 wiring.StateScripts,
                 wiring.Names,
                 wiring.Sequence,
-                new PreflightChecker(wiring.Topology, _setup.State, _time),
+                new PreflightChecker(wiring.Topology, Setup.State, _time),
                 _ledger,
                 _adverts!,
-                _setup.Facts,
+                Setup.Facts,
                 wiring.Claim ?? throw new InvalidOperationException("The key move claim has no connection."),
                 wiring.Data,
-                MoverDrain ?? new InventoryMoverStatus(wiring.Inventory, _time, _setup.MoverFinishedPass ?? wiring.Passes.FinishedAfterAckAsync, _setup.State.ReplicaLagMax, _setup.MoverFinishedPass is null ? wiring.Passes.EvidenceAsync : null),
+                MoverDrain ?? new InventoryMoverStatus(wiring.Inventory, _time, Setup.MoverFinishedPass ?? wiring.Passes.FinishedAfterAckAsync, Setup.State.ReplicaLagMax, Setup.MoverFinishedPass is null ? wiring.Passes.EvidenceAsync : null),
                 g => _leases[g].HoldsLease,
-                _monitor,
+                Monitor,
                 _ownScope,
-                _setup.Alert,
+                Setup.Alert,
                 g => _leases[g].Fence,
                 wiring.Upkeep,
                 wiring.Retire,
                 wiring.Instance ? null : wiring.Sweeper,
                 LeaderDryRun,
                 wiring.DoneSweep.CompleteAsync,
-                group => [.. _setup.Caches.Where(cache => cache.Group == group).Select(cache => cache.SourceLayoutValidation).OfType<string>()],
-                group => _setup.Caches.Any(cache => cache.Group == group && cache.Kind == KeyMoveKind.Set),
+                group => [.. Setup.Caches.Where(cache => cache.Group == group).Select(cache => cache.SourceLayoutValidation).OfType<string>()],
+                group => Setup.Caches.Any(cache => cache.Group == group && cache.Kind == KeyMoveKind.Set),
                 wiring.Sets,
                 wiring.Pause,
                 _instanceRun?.Streams,
                 wiring.Gates,
-                _groups),
-            _setup.Driver,
-            _setup.State,
-            new FlagViews(_setup.Driver, _time),
+                Groups),
+            Setup.Driver,
+            Setup.State,
+            new FlagViews(Setup.Driver, _time),
             new ViewStability(_time),
             _time)
         {
-            Stepped = _setup.DriverStepped,
+            Stepped = Setup.DriverStepped,
         };
         _driver.Start(names, token);
     }
@@ -593,7 +585,7 @@ internal sealed partial class KeyMoveNode
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     // The connection is not up yet, or the services could not start over it; the next check looks again.
-                    _setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, "rewire_failed", ex.Message));
+                    Setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, "rewire_failed", ex.Message));
                 }
             }
         }
@@ -654,13 +646,13 @@ internal sealed partial class KeyMoveNode
         try
         {
             // A fixed cadence: a round that runs long does not push the next one back.
-            using var timer = new PeriodicTimer(_setup.State.ClockSkewInterval, _time);
+            using var timer = new PeriodicTimer(Setup.State.ClockSkewInterval, _time);
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
                 try
                 {
                     var wiring = _wiring!;
-                    await skew.RunAsync(ClockSkewCheck.Connected(wiring.Mux.GetServers()), _setup.ClockRead ?? wiring.Topology.ClockAsync, cancellationToken).ConfigureAwait(false);
+                    await skew.RunAsync(ClockSkewCheck.Connected(wiring.Mux.GetServers()), Setup.ClockRead ?? wiring.Topology.ClockAsync, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -677,17 +669,17 @@ internal sealed partial class KeyMoveNode
     // Read the flag every 2 s from preparing through copied, and for listed groups waiting in off or unknown. Read done or unlisted groups every minute.
     private bool IsActive(string group)
     {
-        var rules = _monitor.RulesFor(group);
+        var rules = Monitor.RulesFor(group);
         if (!rules.Relevant)
         {
             return false;
         }
 
         var stage = rules.Acting?.State;
-        return stage is KeyMoveStates.Preparing or KeyMoveStates.Switching or KeyMoveStates.Copying or KeyMoveStates.Copied || (stage is null or KeyMoveStates.Off && _setup.Groups.Any(g => g.Name == group && g.Listed));
+        return stage is KeyMoveStates.Preparing or KeyMoveStates.Switching or KeyMoveStates.Copying or KeyMoveStates.Copied || (stage is null or KeyMoveStates.Off && Setup.Groups.Any(g => g.Name == group && g.Listed));
     }
 
-    private bool OnInstances(string group) => _setup.Groups.Any(g => g.InstanceMove && g.Name == group);
+    private bool OnInstances(string group) => Setup.Groups.Any(g => g.InstanceMove && g.Name == group);
 
     private async Task<IReadOnlyList<NodeAdvert>?> AdvertsAsync(CancellationToken cancellationToken) =>
         _adverts is { } adverts ? await adverts.ReadAsync(cancellationToken).ConfigureAwait(false) : null;
@@ -695,12 +687,12 @@ internal sealed partial class KeyMoveNode
     // Before acknowledging off after the abandon from done to off, a node recycles its data connections once for that identity and advertises rc.
     private bool BeforeAck(string group, ActedState acting)
     {
-        if (_setup.BeforeAck is { } hook && !hook(group, acting))
+        if (Setup.BeforeAck is { } hook && !hook(group, acting))
         {
             return false;
         }
 
-        var current = _monitor.CurrentState(group);
+        var current = Monitor.CurrentState(group);
 
         if (current is not { State: KeyMoveStates.Off, Durable: true } state || state.Field(StateFields.ColdStart).Length == 0)
         {
@@ -737,7 +729,7 @@ internal sealed partial class KeyMoveNode
                     try
                     {
                         // A group the node has no reason to lead holds no lease, so a group that is not key move writes nothing.
-                        if (_monitor.RulesFor(group).Relevant)
+                        if (Monitor.RulesFor(group).Relevant)
                         {
                             await lease.TryHoldAsync().ConfigureAwait(false);
                         }
@@ -748,7 +740,7 @@ internal sealed partial class KeyMoveNode
                     }
                 }
 
-                await Task.Delay(_setup.State.LeaseRenewInterval, _time, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(Setup.State.LeaseRenewInterval, _time, cancellationToken).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -774,7 +766,7 @@ internal sealed partial class KeyMoveNode
         {
             while (true)
             {
-                await Task.Delay(_setup.State.UpkeepInterval, _time, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(Setup.State.UpkeepInterval, _time, cancellationToken).ConfigureAwait(false);
                 foreach (var group in groups.Where(g => _leases[g].HoldsLease))
                 {
                     try
@@ -783,7 +775,7 @@ internal sealed partial class KeyMoveNode
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        _setup.Alert?.Invoke(new KeyMoveAlert(group, "upkeep_failed", ex.Message));
+                        Setup.Alert?.Invoke(new KeyMoveAlert(group, "upkeep_failed", ex.Message));
                     }
                 }
             }
@@ -797,12 +789,12 @@ internal sealed partial class KeyMoveNode
     // The node stamps and reads the versions and anchors before serving through the library. The version loop retries after a failure.
     private async Task StampVersionsAsync(Wiring wiring, CancellationToken cancellationToken)
     {
-        foreach (var group in _setup.Groups.Select(g => g.Name).Where(_versions.Covers))
+        foreach (var group in Setup.Groups.Select(g => g.Name).Where(Versions.Covers))
         {
             try
             {
-                await _versions.StampAsync(wiring.Database, wiring.Names, group, cancellationToken).ConfigureAwait(false);
-                await _versions.ReadAsync(wiring.Database, wiring.Names, group, cancellationToken).ConfigureAwait(false);
+                await Versions.StampAsync(wiring.Database, wiring.Names, group, cancellationToken).ConfigureAwait(false);
+                await Versions.ReadAsync(wiring.Database, wiring.Names, group, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -818,8 +810,8 @@ internal sealed partial class KeyMoveNode
         {
             while (true)
             {
-                var nextPoll = Task.Delay(_setup.State.PollInterval, _time, cancellationToken);
-                _setup.VersionPollScheduled?.Invoke(nextPoll);
+                var nextPoll = Task.Delay(Setup.State.PollInterval, _time, cancellationToken);
+                Setup.VersionPollScheduled?.Invoke(nextPoll);
                 await nextPoll.ConfigureAwait(false);
                 foreach (var group in groups)
                 {
@@ -851,18 +843,18 @@ internal sealed partial class KeyMoveNode
             var (reopened, stillClosed) = await wiring.Stuck.CheckAsync(group, state, cancellationToken).ConfigureAwait(false);
             foreach (var cache in stillClosed)
             {
-                _setup.Alert?.Invoke(new KeyMoveAlert(group, "gate_stuck", cache));
+                Setup.Alert?.Invoke(new KeyMoveAlert(group, "gate_stuck", cache));
             }
 
             foreach (var cache in reopened)
             {
-                _setup.Alert?.Invoke(new KeyMoveAlert(group, "gate_reopened", cache));
+                Setup.Alert?.Invoke(new KeyMoveAlert(group, "gate_reopened", cache));
             }
 
             var swept = await wiring.Sweeper.SweepAsync(group, state, SweepMode.Orphans, cancellationToken).ConfigureAwait(false);
             if (swept.DidWork)
             {
-                _setup.Alert?.Invoke(new KeyMoveAlert(group, "marker_sweep", $"obsolete={swept.Obsolete};helped={swept.Helped};orphans={swept.Orphans}"));
+                Setup.Alert?.Invoke(new KeyMoveAlert(group, "marker_sweep", $"obsolete={swept.Obsolete};helped={swept.Helped};orphans={swept.Orphans}"));
             }
         }
     }

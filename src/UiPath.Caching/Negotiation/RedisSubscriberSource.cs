@@ -1,11 +1,9 @@
 using System.Net;
-using Microsoft.Extensions.Logging;
 using UiPath.Caching.Broadcast.Redis;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Negotiation;
 
-internal sealed class RedisSubscriberSource(IRedisConnector redis, TimeProvider clock, ILogger? logger = null, IRedisChannelStrategy? probeChannels = null) : ISubscriberSource
+internal sealed partial class RedisSubscriberSource(IRedisConnector redis, TimeProvider clock, ILogger? logger = null, IRedisChannelStrategy? probeChannels = null) : ISubscriberSource
 {
     private static readonly TimeSpan PollEvery = TimeSpan.FromMilliseconds(50);
 
@@ -56,7 +54,10 @@ internal sealed class RedisSubscriberSource(IRedisConnector redis, TimeProvider 
                 _verdict = verdict;
                 if (verdict == NumsubCheck.NotClientCounts)
                 {
-                    logger?.LogWarning("The server's PUBSUB NUMSUB does not count clients (a proxy such as Azure Managed Redis), so Pub/Sub subscribers cannot be counted and writes stay on the current format.");
+                    if (logger is not null)
+                    {
+                        LogNumsubNotCounted(logger);
+                    }
                 }
             }
 
@@ -108,6 +109,9 @@ internal sealed class RedisSubscriberSource(IRedisConnector redis, TimeProvider 
     {
         // The probe subscribes only to be counted; what arrives on its channel is of no use.
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The server's PUBSUB NUMSUB does not count clients (a proxy such as Azure Managed Redis), so Pub/Sub subscribers cannot be counted and writes stay on the current format.")]
+    private static partial void LogNumsubNotCounted(ILogger logger);
 
     private async Task<NumsubCheck> ProbeAsync(CancellationToken cancellationToken)
     {

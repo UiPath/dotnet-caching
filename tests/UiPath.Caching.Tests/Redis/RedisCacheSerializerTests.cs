@@ -1,10 +1,8 @@
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Policies;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Serialization;
 using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Telemetry;
@@ -377,7 +375,7 @@ public class RedisCacheSerializerTests(ITestContextAccessor testContextAccessor)
         (await sut.GetAsync<string>(["a", "b"], policy: null, Token)).Select(v => v.Value).Should().Equal(null, null);
         (await sut.GetCacheEntryAsync<string>("k", policy: null, Token)).Found.Should().BeFalse();
         (await sut.GetCacheEntriesAsync<string>(["a", "b"], policy: null, Token)).Select(v => v.Value.Found).Should().Equal(false, false);
-        Task<string?> Generate(CancellationToken token) => Task.FromResult<string?>("fresh");
+        static Task<string?> Generate(CancellationToken token) => Task.FromResult<string?>("fresh");
         (await sut.GetOrAddAsync<string>("k", Generate, TimeSpan.FromMinutes(1), policy: null, Token)).Should().Be("fresh");
 
         AssertNothingDeleted();
@@ -569,7 +567,7 @@ public class RedisCacheSerializerTests(ITestContextAccessor testContextAccessor)
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>()).Returns(_ =>
         {
             cts.Cancel();
-            return new RedisValue[] { new byte[] { 0x1E, 1 }, Header(0x10, "headered") };
+            return [new byte[] { 0x1E, 1 }, Header(0x10, "headered")];
         });
 
         var values = await sut.GetAsync<string>(["a", "b"], policy: null, cts.Token);
@@ -585,7 +583,7 @@ public class RedisCacheSerializerTests(ITestContextAccessor testContextAccessor)
         _database.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>()).Returns(_ =>
         {
             cts.Cancel();
-            return new RedisValue[] { new byte[] { 0x1E, 1 }, Header(0x10, "headered") };
+            return [new byte[] { 0x1E, 1 }, Header(0x10, "headered")];
         });
 
         var entries = await sut.GetCacheEntriesAsync<string>(["a", "b"], policy: null, cts.Token);

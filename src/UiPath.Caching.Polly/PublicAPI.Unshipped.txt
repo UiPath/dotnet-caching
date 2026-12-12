@@ -1,3 +1,9 @@
 #nullable enable
 *REMOVED*UiPath.Caching.Polly.IResiliencePipelineFactory
 *REMOVED*UiPath.Caching.Polly.IResiliencePipelineFactory.Create<TResult>(string? scope, TResult defaultValue) -> Polly.ResiliencePipeline<TResult>!
+UiPath.Caching.Polly.CachingBuilderExtensions.extension(System.IServiceProvider!)
+UiPath.Caching.Polly.CachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!)
+UiPath.Caching.Polly.CachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddResiliencePipeline(string! name, System.Action<UiPath.Caching.Polly.ResiliencePoliciesOptions!>! configureOptions) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Polly.CachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddResilienceStrategies() -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Polly.CachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddResilienceStrategies(System.Action<UiPath.Caching.Polly.ResiliencePoliciesOptions!>! configureOptions, System.Action<Polly.Telemetry.TelemetryOptions!>? configureTelemetryOptions = null) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Polly.CachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddResilienceStrategies(string! sectionName) -> UiPath.Caching.Config.ICachingBuilder!

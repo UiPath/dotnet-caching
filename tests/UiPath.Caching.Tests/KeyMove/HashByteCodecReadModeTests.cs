@@ -1,5 +1,4 @@
 using StackExchange.Redis;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Serialization;
 using UiPath.Caching.Tests.Redis;
 

@@ -69,7 +69,7 @@ internal static class NegotiationPlan
             strict[DefaultPolicyName] = [NodeAdvertisement.Json, NodeAdvertisement.NoSniff];
         }
 
-        return new(library, Guid.NewGuid().ToString("N"), reads.Distinct().ToList(), strict, EventReads: [NodeAdvertisement.Json, .. eventTokens ?? []]);
+        return new(library, Guid.NewGuid().ToString("N"), [.. reads.Distinct()], strict, EventReads: [NodeAdvertisement.Json, .. eventTokens ?? []]);
     }
 
     /// <summary>The policies whose read list leaves JSON out, which a node still in Auto writes while it holds a format back.</summary>

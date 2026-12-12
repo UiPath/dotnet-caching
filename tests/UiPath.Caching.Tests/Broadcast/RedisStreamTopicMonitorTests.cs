@@ -6,7 +6,7 @@ using StackExchange.Redis;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Telemetry;
 
-namespace UiPath.Caching.Tests;
+namespace UiPath.Caching.Tests.Broadcast;
 public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAccessor) : IAsyncLifetime
 {
     private static readonly ManualTimeProvider Clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -23,7 +23,6 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
     private string _lastGeneratedId = default!;
     private StreamGroupInfo[] _streamGroupInfos = [];
     private StreamConsumerInfo[] _streamConsumerInfos = [];
-    private RedisStreamHealthMaintainer? _sut;
     private bool _ownLock = true;
     private RedisValue _quarantineValue = RedisValue.Null;
 
@@ -32,14 +31,15 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
     private ITransaction _transaction = default!;
     private bool _transactionSuccess = true;
 
-    private RedisStreamHealthMaintainer Sut => _sut ??= new RedisStreamHealthMaintainer(
+    private RedisStreamHealthMaintainer Sut { get => field ??= new RedisStreamHealthMaintainer(
         _redisConnector,
         _telemetryProvider,
         Options.Create(_streamOptions),
         Options.Create(_redisCacheOptions),
         Options.Create(_cacheOptions),
         _logger,
-        Clock);
+        Clock); set;
+    }
 
     [Fact]
     public async Task Works_as_expected_when_locked()
@@ -661,7 +661,7 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
         _primary.EndPoint.Returns(new DnsEndPoint("primary", 6379));
         _primary.ExecuteAsync(Arg.Any<int?>(), Arg.Is<string>(command => command == "SCAN"), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
             .Returns(_ => RedisResult.Create([RedisResult.Create((RedisValue)0), RedisResult.Create(_streams)]));
-        _redisConnector.GetPrimaries().Returns(_ => new[] { _primary });
+        _redisConnector.GetPrimaries().Returns(_ => [_primary]);
 
         _telemetryProvider = new RecordingTelemetryProvider();
         _fixture.Inject<ICachingTelemetryProvider>(_telemetryProvider);
@@ -776,7 +776,7 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
 
     private StreamGroupInfo GenerateGroupInfo(DateTimeOffset lastGenerated, int? consumerCount = null)
     {
-        /// string name, int consumerCount, int pendingMessageCount, string? lastDeliveredId, long? entriesRead, long? lag)
+        // string name, int consumerCount, int pendingMessageCount, string? lastDeliveredId, long? entriesRead, long? lag)
         object?[] args = [
                (object?)_fixture.Create<string>(),
            (object?) consumerCount ?? _fixture.Create<int>(),
@@ -790,7 +790,7 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
 
     private StreamConsumerInfo GenerateConsumerInfo()
     {
-        /// string name, int pendingMessageCount, long idleTimeInMilliseconds
+        // string name, int pendingMessageCount, long idleTimeInMilliseconds
         object?[] args = [
                (object?)_fixture.Create<string>(),
            (object?)_fixture.Create<int>(),

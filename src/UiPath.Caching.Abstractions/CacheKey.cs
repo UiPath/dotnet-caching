@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Globalization;
-using System.Text;
 
 namespace UiPath.Caching;
 
@@ -9,8 +8,6 @@ public readonly struct CacheKey : IEquatable<CacheKey>
     /// <summary>Longest name normalized on the stack; a longer one rents a buffer.</summary>
     private const int StackBufferLength = 256;
     private static readonly SearchValues<char> UpperAscii = SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
-
-    private static CacheKeyCasing _defaultCasing = CacheKeyCasing.Insensitive;
 
     public CacheKey()
     : this(string.Empty)
@@ -54,11 +51,11 @@ public readonly struct CacheKey : IEquatable<CacheKey>
     /// <summary>Process-global casing for keys built without an explicit mode, seeded from <c>CacheOptions.KeyCasing</c>. Set only at startup; a value outside the enum is rejected on assignment, not at the next key built.</summary>
     public static CacheKeyCasing DefaultCasing
     {
-        get => _defaultCasing;
-        set => _defaultCasing = value is CacheKeyCasing.Insensitive or CacheKeyCasing.Sensitive
+        get;
+        set => field = value is CacheKeyCasing.Insensitive or CacheKeyCasing.Sensitive
             ? value
             : throw new ArgumentOutOfRangeException(nameof(value), value, $"Unsupported {nameof(CacheKeyCasing)} value.");
-    }
+    } = CacheKeyCasing.Insensitive;
 
     public static CacheKey Null { get; } = new CacheKey(null);
 

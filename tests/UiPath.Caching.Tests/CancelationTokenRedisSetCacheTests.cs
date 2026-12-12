@@ -17,7 +17,7 @@ public class CancelationTokenRedisSetCacheTests
     public Task Add_many() =>
         ValidateCancellationToken(async (sut, token) =>
         {
-            await sut.AddAsync<string>((CacheKey)_fixture.Create<string>(), _fixture.CreateMany<string>().ToArray(), policy: null, token: token);
+            await sut.AddAsync<string>((CacheKey)_fixture.Create<string>(), [.. _fixture.CreateMany<string>()], policy: null, token: token);
         });
 
     [Fact]

@@ -1364,10 +1364,7 @@ public class RedisStreamNotifyChannelTests
             Multiplexer.GetServer(endPoint, Arg.Any<object?>()).Returns(server);
         }
 
-        public void Subscribe()
-        {
-            Clock.Advance(DueTime);
-        }
+        public void Subscribe() => Clock.Advance(DueTime);
 
         public void SubscriptionFinished() =>
             ((ManualResetEventSlim)typeof(RedisStreamNotifyChannel).GetField("_subscribingDone", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(Bell)!).Wait(TestContext.Current.CancellationToken);
@@ -1408,7 +1405,6 @@ public class RedisStreamNotifyChannelTests
             Waiter.Dispose();
         }
     }
-
 
     private sealed class RecordingLogger : ILogger
     {

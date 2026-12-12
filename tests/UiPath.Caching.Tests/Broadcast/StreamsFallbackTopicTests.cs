@@ -692,16 +692,10 @@ public class StreamsFallbackTopicTests : IDisposable
         }
     }
 
-    private class Observer : IObserver<ICacheEvent>, IMissedEventsObserver
+    private class Observer(List<string>? order = null, string name = "") : IObserver<ICacheEvent>, IMissedEventsObserver
     {
-        private readonly List<string>? _order;
-        private readonly string _name;
-
-        public Observer(List<string>? order = null, string name = "")
-        {
-            _order = order;
-            _name = name;
-        }
+        private readonly List<string>? _order = order;
+        private readonly string _name = name;
 
         public List<ICacheEvent> Events { get; } = [];
 

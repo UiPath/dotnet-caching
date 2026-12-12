@@ -1,4 +1,5 @@
 #pragma warning disable CA2012 // NSubstitute setups call the ValueTask-returning members without consuming the result.
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging;
@@ -33,13 +34,12 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
     private CacheKey _innerMultiKey = default!;
     private ILogger _logger = default!;
 
-    private MultilayerCache? _sut = null;
-
     public interface ITopicProviderWithConnectionState : ITopicProvider, IConnectionState
     {
     }
 
-    private MultilayerCache Sut => _sut ??= RunTables.Track(_fixture.Create<MultilayerCache>());
+    [AllowNull]
+    private MultilayerCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerCache>()); set; } = null;
 
     [Fact]
     public void An_inner_tier_that_tracks_invalidations_is_told_of_them()
@@ -52,10 +52,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
     }
 
     [Fact]
-    public void An_inner_tier_that_tracks_nothing_is_told_nothing()
-    {
-        Sut.Invalidations.Should().BeNull();
-    }
+    public void An_inner_tier_that_tracks_nothing_is_told_nothing() => Sut.Invalidations.Should().BeNull();
 
     [Fact]
     public async Task Get_data_from_inner_cache()
@@ -102,13 +99,13 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
     {
         var expected = _fixture.Create<string>();
         _innerCache.GetCacheEntriesAsync<string>(Arg.Is<CacheKey[]>(k => k != null && k.Contains(_innerCacheKey) && k.Contains(_innerMultiKey)), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
-            .Returns(new KeyValuePair<CacheKey, ICacheEntry<string?>>[]
-            {
+            .Returns(
+            [
                 new(_innerCacheKey, new TestCacheEntry<string?> { Value = expected, Expiration = _fixture.Create<DateTimeOffset>() }),
                 new(_innerMultiKey, new TestCacheEntry<string?> { Value = expected, Expiration = _fixture.Create<DateTimeOffset>() }),
-            });
+            ]);
 
-        await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         await _innerCache.DidNotReceive().ExpireTimeAsync<string>(_innerCacheKey, Arg.Any<CancellationToken>());
         await _innerCache.DidNotReceive().ExpireTimeAsync<string>(_innerMultiKey, Arg.Any<CancellationToken>());
@@ -145,13 +142,13 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
     {
         var expected = _fixture.Create<string>();
         _innerCache.GetCacheEntriesAsync<string>(Arg.Is<CacheKey[]>(k => k != null && k.Contains(_innerCacheKey) && k.Contains(_innerMultiKey)), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
-            .Returns(new KeyValuePair<CacheKey, ICacheEntry<string?>>[]
-            {
+            .Returns(
+            [
                 new(_innerCacheKey, new TestCacheEntry<string?> { Value = expected }),
                 new(_innerMultiKey, new TestCacheEntry<string?> { Value = expected }),
-            });
+            ]);
 
-        var actual = await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
         _changeTokenFactory.Received(1).Create(_innerCacheKey, Arg.Any<ITopic<ICacheEvent>>(), Arg.Any<string>(), Arg.Any<Type>());
         _memoryCache.Received(1).CreateEntry(_innerCacheKey.Name);
         _changeTokenFactory.Received(1).Create(_innerMultiKey, Arg.Any<ITopic<ICacheEvent>>(), Arg.Any<string>(), Arg.Any<Type>());
@@ -175,7 +172,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
                 x[1] = new TestCacheEntry<string> { Value = expected };
                 return true;
             });
-        var actual = await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
         actual.Should().BeEquivalentTo(new KeyValuePair<CacheKey, string?>[] { new(_cacheKey, expected), new(_multiKey, expected) });
         await _innerCache.DidNotReceive().GetAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
     }
@@ -184,7 +181,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
     public async Task Multi_get_null_key()
     {
         string? ns = null;
-        Func<Task> act = async () => await Sut.GetAsync<object>(new CacheKey[] { ns! }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        Func<Task> act = async () => await Sut.GetAsync<object>([ns!], policy: null, token: testContextAccessor.Current.CancellationToken);
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
 
@@ -201,12 +198,12 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
                 return true;
             });
         _innerCache.GetCacheEntriesAsync<string>(Arg.Is<CacheKey[]>(k => k != null && k.Length == 1 && k.Contains(_innerMultiKey)), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
-            .Returns(new KeyValuePair<CacheKey, ICacheEntry<string?>>[]
-            {
+            .Returns(
+            [
                 new(_innerMultiKey, new TestCacheEntry<string?> { Value = remoteValue }),
-            });
+            ]);
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Should().HaveCount(2);
         entries[0].Key.Should().Be(_innerCacheKey);
@@ -230,12 +227,12 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
                 return true;
             });
         _innerCache.GetCacheEntriesAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
-            .Returns(new KeyValuePair<CacheKey, ICacheEntry<string?>>[]
-            {
+            .Returns(
+            [
                 new(_innerMultiKey, new TestCacheEntry<string?> { Value = default }),
-            });
+            ]);
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Should().HaveCount(2);
         entries[0].Key.Should().Be(_innerCacheKey);
@@ -334,7 +331,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
                 return true;
             });
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Should().HaveCount(2);
         entries[0].Value.Value.Should().Be(expected);
@@ -359,7 +356,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
                 return true;
             });
 
-        var entries = await Sut.GetCacheEntriesAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var entries = await Sut.GetCacheEntriesAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         entries.Should().HaveCount(2);
         entries[0].Value.Value.Should().Be(expected);
@@ -481,7 +478,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
     public async Task GetOrAdd_stores_generator_null_when_CacheNullValues_true()
     {
         _options.CacheNullValues = true;
-        _sut = null; // rebuild with updated options
+        Sut = null; // rebuild with updated options
         var generatorWasCalled = false;
         Task<string?> Generator(CancellationToken _)
         {
@@ -534,7 +531,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
     public async Task Set_null_with_CacheNullValues_persists_through_inner_cache()
     {
         _options.CacheNullValues = true;
-        _sut = null;
+        Sut = null;
         _innerCache.SetAsync<string?>(_innerCacheKey, default, Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
         _topic.PublishAsync(Arg.Any<ICacheEvent>(), Arg.Any<CancellationToken>())
@@ -569,7 +566,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
     public async Task Multi_set_keeps_null_entries_in_set_path_when_CacheNullValues_true()
     {
         _options.CacheNullValues = true;
-        _sut = null;
+        Sut = null;
         _innerCache.SetAsync<string?>(Arg.Any<KeyValuePair<CacheKey, string?>[]>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
 
@@ -592,7 +589,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
     public async Task Multi_set_forwards_caller_expiration_to_inner_cache()
     {
         _options.CacheNullValues = true;
-        _sut = null;
+        Sut = null;
         _innerCache.SetAsync<string?>(Arg.Any<KeyValuePair<CacheKey, string?>[]>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
         var ttl = TimeSpan.FromMinutes(7);
@@ -855,7 +852,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
             .Returns(_ => removed);
         _topic.PublishAsync(Arg.Any<ICacheEvent>(), Arg.Any<CancellationToken>())
             .Returns(_ => eventPublished);
-        var actual = await Sut.RemoveAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.RemoveAsync<string>([_cacheKey, _multiKey], token: testContextAccessor.Current.CancellationToken);
         await _innerCache.Received(1).RemoveAsync<string>(Arg.Is<CacheKey[]>(c => c != null && c.Contains(_innerMultiKey) && c.Contains(_innerCacheKey)), Arg.Any<CancellationToken>());
 
         // Like two single-key removes: every local entry goes and every invalidation is sent, whatever failed.
@@ -871,7 +868,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
         _innerCache.RemoveAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new Exception());
 
-        var actual = await Sut.RemoveAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.RemoveAsync<string>([_cacheKey, _multiKey], token: testContextAccessor.Current.CancellationToken);
 
         actual.Should().BeFalse();
         _memoryCache.Received(1).Remove(_innerCacheKey.Name);
@@ -892,7 +889,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
                 return key == _innerCacheKey.Name ? throw new Exception() : true;
             });
 
-        var actual = await Sut.RemoveAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.RemoveAsync<string>([_cacheKey, _multiKey], token: testContextAccessor.Current.CancellationToken);
 
         actual.Should().BeFalse();
         published.Should().Equal(_innerCacheKey.Name, _innerMultiKey.Name);
@@ -910,10 +907,10 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
 
         var expected = _fixture.Create<string>();
         _innerCache.GetCacheEntriesAsync<string>(Arg.Is<CacheKey[]>(k => k != null && k.Contains(_innerCacheKey)), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
-            .Returns(new KeyValuePair<CacheKey, ICacheEntry<string?>>[]
-            {
+            .Returns(
+            [
                 new(_innerCacheKey, new TestCacheEntry<string?> { Value = expected }),
-            });
+            ]);
         _innerCache.RemoveAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CancellationToken>())
             .Returns(true);
         var token = new TestChangeToken
@@ -923,8 +920,8 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
         };
         _changeTokenFactory.Create(_innerCacheKey, Arg.Any<ITopic<ICacheEvent>>(), Arg.Any<string>(), Arg.Any<Type>())
             .Returns(c => token);
-        await Sut.GetAsync<string>(new CacheKey[] { _cacheKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
-        await Sut.RemoveAsync<string>(new CacheKey[] { _cacheKey }, testContextAccessor.Current.CancellationToken);
+        await Sut.GetAsync<string>([_cacheKey], policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.RemoveAsync<string>([_cacheKey], testContextAccessor.Current.CancellationToken);
         await token.AssertIsDisposed();
     }
 
@@ -939,10 +936,10 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
         var expected = _fixture.Create<string>();
 
         _innerCache.GetCacheEntriesAsync<string>(Arg.Is<CacheKey[]>(k => k != null && k.Contains(_innerCacheKey)), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
-            .Returns(new KeyValuePair<CacheKey, ICacheEntry<string?>>[]
-            {
+            .Returns(
+            [
                 new(_innerCacheKey, new TestCacheEntry<string?> { Value = expected, Expiration = _clock.UtcNow.AddDays(1) }),
-            });
+            ]);
         var token = new TestChangeToken
         {
             ActiveChangeCallbacks = true,
@@ -950,7 +947,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
         };
         _changeTokenFactory.Create(_innerCacheKey, Arg.Any<ITopic<ICacheEvent>>(), Arg.Any<string>(), Arg.Any<Type>())
             .Returns(c => token);
-        await Sut.GetAsync<string>(new CacheKey[] { _cacheKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.GetAsync<string>([_cacheKey], policy: null, token: testContextAccessor.Current.CancellationToken);
         token.HasChanged = true;
         token.InvokeCallbacks();
         _memoryCache.TryGetValue(_innerCacheKey.Name, out _).Should().BeFalse();
@@ -970,10 +967,10 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
 
         var expected = _fixture.Create<string>();
         _innerCache.GetCacheEntriesAsync<string>(Arg.Is<CacheKey[]>(k => k != null && k.Contains(_innerCacheKey)), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
-            .Returns(new KeyValuePair<CacheKey, ICacheEntry<string?>>[]
-            {
+            .Returns(
+            [
                 new(_innerCacheKey, new TestCacheEntry<string?> { Value = expected, Expiration = now.AddDays(1) }),
-            });
+            ]);
         var token = new TestChangeToken
         {
             ActiveChangeCallbacks = false,
@@ -982,7 +979,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
 
         _changeTokenFactory.Create(_innerCacheKey, Arg.Any<ITopic<ICacheEvent>>(), Arg.Any<string>(), Arg.Any<Type>())
             .Returns(c => token);
-        await Sut.GetAsync<string>(new CacheKey[] { _cacheKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        await Sut.GetAsync<string>([_cacheKey], policy: null, token: testContextAccessor.Current.CancellationToken);
         _memoryCache.TryGetValue(_innerCacheKey.Name, out _).Should().BeTrue();
         token.HasChanged = true;
         _memoryCache.TryGetValue(_innerCacheKey.Name, out _).Should().BeFalse();
@@ -1314,7 +1311,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
                 return true;
             });
 
-        var actual = await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
         actual.Should().BeEquivalentTo(new KeyValuePair<CacheKey, string?>[] { new(_cacheKey, expected), new(_multiKey, expected) });
         await _innerCache.DidNotReceive().GetAsync<string>(Arg.Any<CacheKey[]>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>());
     }
@@ -1339,7 +1336,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
                 return true;
             });
 
-        var actual = await Sut.GetAsync<string>(new CacheKey[] { _cacheKey, _multiKey }, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.GetAsync<string>([_cacheKey, _multiKey], policy: null, token: testContextAccessor.Current.CancellationToken);
         actual.Should().BeEmpty();
         _memoryCache.Received(1).Remove(_innerCacheKey.Name);
         _memoryCache.Received(1).Remove(_innerMultiKey.Name);
@@ -1625,10 +1622,7 @@ public class MultilayerCacheTests(ITestContextAccessor testContextAccessor) : IA
         return ValueTask.CompletedTask;
     }
 
-    protected virtual CacheKey ToInnerCacheKey<T>(CacheKey key)
-    {
-        return key;
-    }
+    protected virtual CacheKey ToInnerCacheKey<T>(CacheKey key) => key;
 
     private LogLevel[] WarningsOrWorse() =>
         [.. _logger.ReceivedCalls().Where(c => c.GetMethodInfo().Name == "Log").Select(c => (LogLevel)c.GetArguments()[0]!).Where(l => l >= LogLevel.Warning)];

@@ -3,38 +3,36 @@ namespace UiPath.Caching.Config;
 [ExcludeFromCodeCoverage]
 public static class CachingBuilderFactoryExtensions
 {
-    public static ICachingBuilder UseCacheFactory<T>(this ICachingBuilder builder) where T : class, ICacheFactory
+    extension(ICachingBuilder builder)
     {
-        return ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton<ICacheFactory, T>());
-    }
+        public ICachingBuilder UseCacheFactory<T>() where T : class, ICacheFactory => ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton<ICacheFactory, T>());
 
-    public static ICachingBuilder UseCacheFactory(this ICachingBuilder builder, ICacheFactory instance)
-    {
-        ArgumentNullException.ThrowIfNull(instance);
-        return ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton(instance));
-    }
+        public ICachingBuilder UseCacheFactory(ICacheFactory instance)
+        {
+            ArgumentNullException.ThrowIfNull(instance);
+            return ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton(instance));
+        }
 
-    public static ICachingBuilder UseCacheFactory(this ICachingBuilder builder, Func<IServiceProvider, ICacheFactory> factory)
-    {
-        ArgumentNullException.ThrowIfNull(factory);
-        return ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton(factory));
-    }
+        public ICachingBuilder UseCacheFactory(Func<IServiceProvider, ICacheFactory> factory)
+        {
+            ArgumentNullException.ThrowIfNull(factory);
+            return ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton(factory));
+        }
 
-    public static ICachingBuilder UseCachePolicyFactory<T>(this ICachingBuilder builder) where T : class, ICachePolicyFactory
-    {
-        return ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton<ICachePolicyFactory, T>());
-    }
+        public ICachingBuilder UseCachePolicyFactory<T>() where T : class, ICachePolicyFactory =>
+            ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton<ICachePolicyFactory, T>());
 
-    public static ICachingBuilder UseCachePolicyFactory(this ICachingBuilder builder, ICachePolicyFactory instance)
-    {
-        ArgumentNullException.ThrowIfNull(instance);
-        return ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton(instance));
-    }
+        public ICachingBuilder UseCachePolicyFactory(ICachePolicyFactory instance)
+        {
+            ArgumentNullException.ThrowIfNull(instance);
+            return ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton(instance));
+        }
 
-    public static ICachingBuilder UseCachePolicyFactory(this ICachingBuilder builder, Func<IServiceProvider, ICachePolicyFactory> factory)
-    {
-        ArgumentNullException.ThrowIfNull(factory);
-        return ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton(factory));
+        public ICachingBuilder UseCachePolicyFactory(Func<IServiceProvider, ICachePolicyFactory> factory)
+        {
+            ArgumentNullException.ThrowIfNull(factory);
+            return ReplaceWhenEnabled(builder, ServiceDescriptor.Singleton(factory));
+        }
     }
 
     private static ICachingBuilder ReplaceWhenEnabled(ICachingBuilder builder, ServiceDescriptor descriptor)

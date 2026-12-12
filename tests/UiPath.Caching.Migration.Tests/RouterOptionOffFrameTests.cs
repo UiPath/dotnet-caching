@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using UiPath.Caching.Broadcast;
 using UiPath.Caching.Config;
-using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Negotiation;
 using UiPath.Caching.Redis;
 
@@ -90,38 +89,26 @@ public sealed class RouterOptionOffFrameTests(RedisFixture fixture) : IAsyncLife
     }
 
     [Fact]
-    public async Task A_tierless_source_envelope_read_uses_one_get()
-    {
-        await AssertPointReadAsync(frameCapable: false, framed: false, expired: false, ["GET"]);
-    }
+    public async Task A_tierless_source_envelope_read_uses_one_get() => await AssertPointReadAsync(frameCapable: false, framed: false, expired: false, ["GET"]);
 
     [Fact]
-    public async Task A_source_envelope_read_with_a_local_tier_uses_the_snapshot()
-    {
+    public async Task A_source_envelope_read_with_a_local_tier_uses_the_snapshot() =>
         await AssertPointReadAsync(frameCapable: false, framed: false, expired: false, ["MULTI", "GET", "PTTL", "EXEC"], localTier: true);
-    }
 
     [Fact]
-    public async Task A_tierless_source_envelope_read_checks_the_key_bound_of_a_leftover_windowed_frame()
-    {
+    public async Task A_tierless_source_envelope_read_checks_the_key_bound_of_a_leftover_windowed_frame() =>
         await AssertPointReadAsync(frameCapable: false, framed: true, expired: false, ["GET", "MULTI", "GET", "PTTL", "EXEC"], keyShorterThanWindow: true);
-    }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_tierless_framed_read_checks_the_deadline_with_one_get(bool expired)
-    {
-        await AssertPointReadAsync(frameCapable: true, framed: true, expired, ["GET"]);
-    }
+    public async Task A_tierless_framed_read_checks_the_deadline_with_one_get(bool expired) => await AssertPointReadAsync(frameCapable: true, framed: true, expired, ["GET"]);
 
     [Theory]
     [InlineData(FormatNegotiationMode.Auto)]
     [InlineData(FormatNegotiationMode.Force)]
-    public async Task A_tierless_frame_configured_cache_reads_unframed_bytes_with_one_get(FormatNegotiationMode frameMode)
-    {
+    public async Task A_tierless_frame_configured_cache_reads_unframed_bytes_with_one_get(FormatNegotiationMode frameMode) =>
         await AssertPointReadAsync(frameCapable: true, framed: false, expired: false, ["GET"], frameMode: frameMode);
-    }
 
     private static async Task<string[]> ReadCommandsAsync(StreamReader reader, IDatabase db, RedisKey key)
     {
@@ -134,8 +121,7 @@ public sealed class RouterOptionOffFrameTests(RedisFixture fixture) : IAsyncLife
         {
             if (line.Contains(marker, StringComparison.Ordinal))
             {
-                return commands.Where(command => command.MatchesKey || clients.Contains(command.Client))
-                    .Select(command => command.Command).ToArray();
+                return [.. commands.Where(command => command.MatchesKey || clients.Contains(command.Client)).Select(command => command.Command)];
             }
 
             var matches = line.Contains(quotedKey, StringComparison.Ordinal);

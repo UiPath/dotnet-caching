@@ -2,9 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
-using UiPath.Caching.Benchmarks;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Benchmarks;
@@ -199,7 +197,7 @@ internal static class StreamNotifyDoorbellHarness
             await readerTask;
 
             await Console.Error.WriteLineAsync($"[cell]   wrote={written} observed={samples.Count}");
-            return samples.ToList();
+            return [.. samples];
         }
         finally
         {

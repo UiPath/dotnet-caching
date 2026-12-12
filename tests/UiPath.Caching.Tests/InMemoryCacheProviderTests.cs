@@ -8,10 +8,7 @@ public class InMemoryCacheProviderTests(ITestContextAccessor testContextAccessor
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
     private InMemoryCacheOptions _options = default!;
 
-    private InMemoryCacheProvider? _sut = null;
-
-
-    private InMemoryCacheProvider Sut => _sut ??= _fixture.Create<InMemoryCacheProvider>();
+    private InMemoryCacheProvider Sut { get => field ??= _fixture.Create<InMemoryCacheProvider>(); set; } = null;
 
     [Fact]
     public void Works_as_expected()

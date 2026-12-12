@@ -9,10 +9,7 @@ public class ObservedPrimaryTests
     private static readonly EndPoint Endpoint = new IPEndPoint(IPAddress.Parse("10.0.0.1"), 7000);
 
     [Fact]
-    public void The_epoch_is_the_seventh_field_of_a_node_line()
-    {
-        ObservedPrimary.ReadEpoch(Line(epoch: "12")).Should().Be(12);
-    }
+    public void The_epoch_is_the_seventh_field_of_a_node_line() => ObservedPrimary.ReadEpoch(Line(epoch: "12")).Should().Be(12);
 
     [Theory]
     [InlineData(null)]

@@ -14,7 +14,7 @@ public sealed class KeyMoveBuilder
     private readonly List<(string Name, bool Listed)> _groups = [];
     private readonly List<KeyMoveCacheRegistration> _caches = [];
     private readonly List<string> _excluded = [];
-    private readonly Dictionary<string, TimeSpan> _moveMinTtl = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TimeSpan> _moveMinTtl = [with(StringComparer.Ordinal)];
     private string? _libraryPrefix;
     private Action<KeyMoveAlert>? _alert;
 
@@ -638,7 +638,7 @@ public sealed class KeyMoveBuilder
             _format = format;
             _parts = parts;
             _own = own;
-            _names = format.Parts.ToArray();
+            _names = [.. format.Parts];
             _index = Array.IndexOf(_names, VersionPart);
             _makeDefault = version => Make(nameOf(version));
             _ownParts = own is null ? parts : _makeDefault(own);
@@ -683,6 +683,6 @@ public sealed class KeyMoveBuilder
         private StandardKeyParts PartsOf(string version) => version == _own ? OwnParts : Volatile.Read(ref _learned).GetOrAdd(version, _makeDefault);
 
         private StandardKeyParts Make(string anchor) =>
-            new(_names, _names.Select((_, i) => i == _index ? anchor : _parts[i]).ToArray());
+            new(_names, [.. _names.Select((_, i) => i == _index ? anchor : _parts[i])]);
     }
 }

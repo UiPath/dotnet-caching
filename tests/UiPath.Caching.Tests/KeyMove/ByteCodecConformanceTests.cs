@@ -18,11 +18,10 @@ public sealed class ByteCodecConformanceTests(RedisContainerFixture fixture) : I
     private readonly string _app = $"bc{Guid.NewGuid():N}"[..10];
     private readonly List<ServiceProvider> _providers = [];
     private ConnectionMultiplexer? _raw;
-    private ManualTimeProvider? _time;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private ManualTimeProvider Time => _time ??= new(new DateTimeOffset(DateTime.SpecifyKind(Db.Multiplexer.GetServer(Db.Multiplexer.GetEndPoints()[0]).Time(), DateTimeKind.Utc)));
+    private ManualTimeProvider Time { get => field ??= new(new DateTimeOffset(DateTime.SpecifyKind(Db.Multiplexer.GetServer(Db.Multiplexer.GetEndPoints()[0]).Time(), DateTimeKind.Utc))); set; }
 
     private IDatabase Db => (_raw ??= ConnectionMultiplexer.Connect(fixture.ConnectionString)).GetDatabase();
 
@@ -160,7 +159,7 @@ public sealed class ByteCodecConformanceTests(RedisContainerFixture fixture) : I
     private static (int Exact, List<int> Reused) SweepPoolBuckets(IByteCodecCache cache)
     {
         var random = new Random(7);
-        var text = new string(Enumerable.Range(0, 70_000).Select(_ => (char)random.Next('a', 'z' + 1)).ToArray());
+        var text = new string([.. Enumerable.Range(0, 70_000).Select(_ => (char)random.Next('a', 'z' + 1))]);
         var exact = 0;
         var reused = new List<int>();
         for (var length = 8_000; length <= 66_000; length += 1)

@@ -1,5 +1,4 @@
 using System.Net;
-using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
@@ -18,7 +17,7 @@ internal sealed partial class ServerBarrier
         var confirmed = Refused(RecordWrite.NoCode);
         foreach (var primary in ops.GroupBy(static op => op.AdmittedControl?.RecoveryGeneration))
         {
-            confirmed = await WriteAdmittedMasterAsync(primary.ToArray(), prefix, openWatch, cancellationToken).ConfigureAwait(false);
+            confirmed = await WriteAdmittedMasterAsync([.. primary], prefix, openWatch, cancellationToken).ConfigureAwait(false);
             if (!confirmed.Confirmed)
             {
                 return confirmed;

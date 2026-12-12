@@ -165,10 +165,7 @@ public class CachePolicyMergerTests
     }
 
     [Fact]
-    public void Merge_returns_null_when_both_inputs_are_null()
-    {
-        CachePolicyMerger.Merge(null, null).Should().BeNull();
-    }
+    public void Merge_returns_null_when_both_inputs_are_null() => CachePolicyMerger.Merge(null, null).Should().BeNull();
 
     [Fact]
     public void Merge_returns_primary_when_fallback_is_null()

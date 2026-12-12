@@ -1,5 +1,4 @@
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests;
@@ -88,10 +87,8 @@ public sealed class StandardKeyFormatTests
     [InlineData("users~orders", "version")]
     [InlineData("users", "part:name")]
     [InlineData("users", "part~name")]
-    public void Keyspace_and_part_names_cannot_contain_layout_delimiters(string keyspace, string name)
-    {
+    public void Keyspace_and_part_names_cannot_contain_layout_delimiters(string keyspace, string name) =>
         Assert.Throws<ArgumentException>(() => new RedisStandardKeyFormat(RedisKeyFormat.Colon, "app", keyspace, name));
-    }
 
     [Fact]
     public void Formatting_and_patterns_check_the_part_schema()

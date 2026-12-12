@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests;
 
@@ -86,16 +85,11 @@ public class KeyMoveOperationsTests
     [InlineData("NoEvidence", KeyMoveClaimResult.NoEvidence)]
     [InlineData("Refused", KeyMoveClaimResult.Refused)]
     [InlineData("Unknown", KeyMoveClaimResult.Unknown)]
-    public void Each_claim_command_outcome_maps_to_its_public_result(string outcome, KeyMoveClaimResult result)
-    {
+    public void Each_claim_command_outcome_maps_to_its_public_result(string outcome, KeyMoveClaimResult result) =>
         KeyMoveOperations.ResultOf(Enum.Parse<ClaimCommandOutcome>(outcome)).Should().Be(result);
-    }
 
     [Fact]
-    public void The_default_claim_result_is_not_a_success()
-    {
-        default(KeyMoveClaimResult).Should().Be(KeyMoveClaimResult.Unknown);
-    }
+    public void The_default_claim_result_is_not_a_success() => default(KeyMoveClaimResult).Should().Be(KeyMoveClaimResult.Unknown);
 
     [Fact]
     public void Without_UseKeyMove_the_operations_are_not_registered()

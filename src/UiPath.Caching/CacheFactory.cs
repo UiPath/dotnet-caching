@@ -4,7 +4,7 @@ public sealed class CacheFactory : ICacheFactory, IPolicyDefaults
 {
     private const string NotAProvider = "which is neither a registered cache provider nor a known provider name";
 
-    private readonly Dictionary<string, ICacheProvider> _providers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ICacheProvider> _providers = [with(StringComparer.OrdinalIgnoreCase)];
     private readonly CacheOptions _options;
     private readonly string? _disabledProviderFallback;
     private volatile bool _disposed;

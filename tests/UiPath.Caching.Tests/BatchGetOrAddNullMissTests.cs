@@ -38,13 +38,13 @@ public class BatchGetOrAddNullMissTests(ITestContextAccessor testContextAccessor
         var result = await RunAsync(fake, storeNulls: true, id => null, 1, 2);
 
         result.Select(r => r.Value).Should().Equal(TwoNulls);
-        fake.SetKeySets.Single().Should().BeEquivalentTo(new[] { (CacheKey)"user:1", (CacheKey)"user:2" });
+        fake.SetKeySets.Single().Should().BeEquivalentTo([(CacheKey)"user:1", (CacheKey)"user:2"]);
     }
 
     private ValueTask<KeyValuePair<long, string?>[]> RunAsync(DictionaryCache cache, bool storeNulls, Func<long, string?> produce, params long[] ids) =>
         BatchGetOrAdd.RunAsync<string, long, Func<long, string?>>(
             cache,
-            ids.Select(id => new KeyValuePair<CacheKey, long>((CacheKey)$"user:{id}", id)).ToArray(),
+            [.. ids.Select(id => new KeyValuePair<CacheKey, long>((CacheKey)$"user:{id}", id))],
             produce,
             (answer, states, _) => Task.FromResult(states.Select(s => new KeyValuePair<long, string?>(s, answer(s))).ToArray()),
             (pairs, ct) => cache.SetAsync(pairs, null, ct),

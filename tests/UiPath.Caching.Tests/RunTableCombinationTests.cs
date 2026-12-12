@@ -53,7 +53,7 @@ public class RunTableCombinationTests
         {
             gate.Entered();
             await gate.Released;
-            return states.Select(x => new KeyValuePair<string, string?>(x, "generated")).ToArray();
+            return [.. states.Select(x => new KeyValuePair<string, string?>(x, "generated"))];
         }
 
         var calls = Enumerable.Range(0, Callers).Select(_ => cache.GetOrAddAsync<string, string>(entries, Generate, Policy(sharedRun, distributedLock), Ct).AsTask()).ToArray();

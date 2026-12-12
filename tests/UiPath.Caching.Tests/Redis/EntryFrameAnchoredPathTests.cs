@@ -1,5 +1,3 @@
-using UiPath.Caching.Redis;
-
 namespace UiPath.Caching.Tests.Redis;
 
 // Every anchored path of the layered cache over Redis. The UTC clock steps back 10 seconds right before the Redis send: a deadline

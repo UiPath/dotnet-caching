@@ -3,10 +3,10 @@ using UiPath.Caching.Config;
 namespace UiPath.Caching.Broadcast;
 
 /// <summary>Internal implementation detail of per-topic options resolution for the Redis broadcast providers; public only for their DI constructors. Use <c>ICachingBuilder.ConfigureRedisStreamsTopic</c> and <c>ICachingBuilder.ConfigureRedisPubSubTopic</c> instead.</summary>
-public sealed class PerTopicOptionsRegistry<TOptions> where TOptions : class
+public sealed partial class PerTopicOptionsRegistry<TOptions> where TOptions : class
 {
     private readonly Dictionary<string, List<Action<TOptions>>> _configures
-        = new(StringComparer.OrdinalIgnoreCase);
+        = [with(StringComparer.OrdinalIgnoreCase)];
 
     public PerTopicOptionsRegistry(IConfigurationSection topicsSection)
     {
@@ -63,7 +63,7 @@ public sealed class PerTopicOptionsRegistry<TOptions> where TOptions : class
             {
                 if (logger?.IsEnabled(LogLevel.Debug) == true)
                 {
-                    logger.LogDebug("Per-topic entry at '{Path}' has a missing or blank 'Name'; skipping.", child.Path);
+                    LogMissingName(logger, child.Path);
                 }
                 continue;
             }
@@ -91,4 +91,7 @@ public sealed class PerTopicOptionsRegistry<TOptions> where TOptions : class
         }
         return resolved;
     }
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Per-topic entry at '{Path}' has a missing or blank 'Name'; skipping.")]
+    private static partial void LogMissingName(ILogger logger, string path);
 }

@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text;
 using UiPath.Caching.Config;
 using UiPath.Caching.Policies;
@@ -10,7 +9,7 @@ namespace UiPath.Caching.Redis;
 public abstract class RedisCacheBase : IConnectionState, IDisposable
 {
     private static readonly AsyncLocal<bool> MasterDemanded = new();
-    private static int _demands;
+    private static int Demands;
 
     private readonly IRedisConnector _redis;
     private readonly IConnectionState _connectionState;
@@ -18,8 +17,6 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     private readonly string _keyPrefix;
     private readonly RedisKey _keyPrefixKey;
     private readonly ConnectorKeyPrefix _connectorPrefix;
-    private readonly RecentTouches? _recentTouches;
-    private readonly bool _serializerMetrics;
     private bool? _supportsExpireTime;
     // Set once the server refuses EXPIRETIME whatever version it reports; expirations then come from the TTL.
     private volatile bool _noExpireTime;
@@ -60,13 +57,13 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
         _noReadScript = !redisCacheOptions.ReadScriptsEnabled;
         _noRewriteScript = !redisCacheOptions.ReadScriptsEnabled;
         _noReplayScript = !(redisCacheOptions.ReadScriptsEnabled || redisCacheOptions.DisconnectedWriteReplayLimit > 0);
-        _serializerMetrics = Telemetry is not NullTelemetryProvider;
+        SerializerMetricsOn = Telemetry is not NullTelemetryProvider;
         if (redisCacheOptions.MasterReadWindow <= TimeSpan.Zero)
         {
             throw new InvalidOperationException($"RedisCacheOptions.{nameof(RedisCacheOptions.MasterReadWindow)} must be positive; it is {redisCacheOptions.MasterReadWindow}.");
         }
 
-        _recentTouches = redisCacheOptions.ReadFrom switch
+        RecentTouches = redisCacheOptions.ReadFrom switch
         {
             RedisReadFrom.Master => null,
             RedisReadFrom.Replica => new RecentTouches(clock, redisCacheOptions.MasterReadWindow),
@@ -100,7 +97,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     /// <summary>Flags for a standalone TTL write, shared by both caches so the option cannot be honored in one and not the other.</summary>
     internal CommandFlags RefreshFlags { get; }
 
-    internal RecentTouches? RecentTouches => _recentTouches;
+    internal RecentTouches? RecentTouches { get; }
 
     internal bool RewriteScriptsOn => !Volatile.Read(ref _noRewriteScript);
 
@@ -108,7 +105,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     internal bool ReplayScriptsOn => !Volatile.Read(ref _noReplayScript);
 
     /// <summary>Whether a serializer metric goes anywhere; a call site asks first, so it looks up no format name for a provider that discards them.</summary>
-    internal bool SerializerMetricsOn => _serializerMetrics;
+    internal bool SerializerMetricsOn { get; }
 
     protected ICachingTelemetryProvider Telemetry { get; }
 
@@ -141,16 +138,16 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     {
         var scope = new MasterScope();
         MasterDemanded.Value = true;
-        Interlocked.Increment(ref _demands);
+        Interlocked.Increment(ref Demands);
         return scope;
     }
 
-    internal void NoteWritten(RedisKey[] keys) => _recentTouches?.Touch(keys);
+    internal void NoteWritten(RedisKey[] keys) => RecentTouches?.Touch(keys);
 
     /// <summary>Records that another node invalidated <paramref name="key"/>; the key is composed only when replicas are on.</summary>
-    internal void NoteInvalidated(IRedisKeyStrategy keyStrategy, CacheKey key) => _recentTouches?.Touch(keyStrategy.GetRedisKey(key));
+    internal void NoteInvalidated(IRedisKeyStrategy keyStrategy, CacheKey key) => RecentTouches?.Touch(keyStrategy.GetRedisKey(key));
 
-    internal void NoteAllInvalidated() => _recentTouches?.TouchAll();
+    internal void NoteAllInvalidated() => RecentTouches?.TouchAll();
 
     internal void RewriteScriptRefused()
     {
@@ -163,7 +160,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     /// <summary>Values read or written, by the format they were in.</summary>
     internal void TrackSerializer(string metric, string format, string cacheName, int count = 1)
     {
-        if (!_serializerMetrics)
+        if (!SerializerMetricsOn)
         {
             return;
         }
@@ -200,7 +197,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
             return CommandFlags.DemandMaster;
         }
 
-        return _recentTouches is { } touches && !touches.IsGuarded(keys) ? CommandFlags.PreferReplica : CommandFlags.PreferMaster;
+        return RecentTouches is { } touches && !touches.IsGuarded(keys) ? CommandFlags.PreferReplica : CommandFlags.PreferMaster;
     }
 
     /// <summary>The flag a read of <paramref name="key"/> carries: the master unless replicas are on and this node has not just written or seen the key invalidated.</summary>
@@ -211,15 +208,15 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
             return CommandFlags.DemandMaster;
         }
 
-        return _recentTouches is { } touches && !touches.IsGuarded(key) ? CommandFlags.PreferReplica : CommandFlags.PreferMaster;
+        return RecentTouches is { } touches && !touches.IsGuarded(key) ? CommandFlags.PreferReplica : CommandFlags.PreferMaster;
     }
 
     /// <summary>Records that this node wrote or removed <paramref name="key"/>, so reads of it stay on the master for a moment.</summary>
-    protected internal void NoteWritten(RedisKey key) => _recentTouches?.Touch(key);
+    protected internal void NoteWritten(RedisKey key) => RecentTouches?.Touch(key);
 
     /// <summary>Awaits <paramref name="write"/>, then records <paramref name="key"/> again: a write slower than the window lands after the first touch has lapsed.</summary>
     protected internal ValueTask<TResult> NoteWrittenAfterAsync<TResult>(RedisKey key, ValueTask<TResult> write) =>
-        _recentTouches is null ? write : NoteAfterAsync(key, write);
+        RecentTouches is null ? write : NoteAfterAsync(key, write);
 
     /// <summary>Validates a caller-supplied duration.</summary>
     protected static TimeSpan CallerDuration(TimeSpan expiration, [CallerArgumentExpression(nameof(expiration))] string? paramName = null) =>
@@ -447,7 +444,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     {
         if (redisKeys.Length < 2)
         {
-            return [Enumerable.Range(0, redisKeys.Length).ToArray()];
+            return [[.. Enumerable.Range(0, redisKeys.Length)]];
         }
 
         var database = Database;
@@ -535,7 +532,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     }
 
     // The counter keeps the AsyncLocal off the hot path while no scope is open anywhere.
-    private static bool MasterIsDemanded() => Volatile.Read(ref _demands) != 0 && MasterDemanded.Value;
+    private static bool MasterIsDemanded() => Volatile.Read(ref Demands) != 0 && MasterDemanded.Value;
 
     private async ValueTask<TResult> NoteAfterAsync<TResult>(RedisKey key, ValueTask<TResult> write)
     {
@@ -559,7 +556,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
             {
                 MasterDemanded.Value = _outer;
-                Interlocked.Decrement(ref _demands);
+                Interlocked.Decrement(ref Demands);
             }
         }
     }

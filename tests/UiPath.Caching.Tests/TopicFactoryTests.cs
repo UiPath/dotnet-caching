@@ -10,8 +10,7 @@ public class TopicFactoryTests : IAsyncLifetime
     private ITopicProvider _defaultProvider = default!;
     private TopicKey _topicKey = default!;
 
-    private TopicFactory? _sut = null;
-    private TopicFactory Sut => _sut ??= new TopicFactory(Options.Create(_cacheOptions), _providers);
+    private TopicFactory Sut { get => field ??= new TopicFactory(Options.Create(_cacheOptions), _providers); set; } = null;
 
     [Theory]
     [InlineData("")]
@@ -23,7 +22,6 @@ public class TopicFactoryTests : IAsyncLifetime
         Sut.Get(providerName).Should().BeOfType<NullTopicProvider>();
     }
 
-
     [Fact]
     public void Works_as_expected()
     {
@@ -34,16 +32,12 @@ public class TopicFactoryTests : IAsyncLifetime
     [Fact]
     public void Empty_factory()
     {
-        _sut = new TopicFactory(Options.Create(_cacheOptions));
+        Sut = new TopicFactory(Options.Create(_cacheOptions));
         Sut.Get(_fixture.Create<string>()).Should().BeOfType<NullTopicProvider>();
     }
 
     [Fact]
-    public void Default_works_as_expected()
-    {
-        Sut.Get(_defaultProvider.Name).Should().Be(_defaultProvider);
-    }
-
+    public void Default_works_as_expected() => Sut.Get(_defaultProvider.Name).Should().Be(_defaultProvider);
 
     [Fact]
     public void Disabled_provider_ignored()
@@ -127,7 +121,7 @@ public class TopicFactoryTests : IAsyncLifetime
     public ValueTask InitializeAsync()
     {
         _topicKey = _fixture.Create<string>();
-        _providers = _fixture.CreateMany<ITopicProvider>().ToList();
+        _providers = [.. _fixture.CreateMany<ITopicProvider>()];
         _providers.ForEach(p => p.Enabled.Returns(true));
         _defaultProvider = _providers.Skip(1).First();
         _cacheOptions = new CacheOptions

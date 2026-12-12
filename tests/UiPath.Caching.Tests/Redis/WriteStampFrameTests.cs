@@ -1,10 +1,8 @@
 using Microsoft.Extensions.Logging.Abstractions;
-using NSubstitute;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Negotiation;
 using UiPath.Caching.Policies;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Serialization;
 using UiPath.Caching.Telemetry;
 
@@ -75,10 +73,8 @@ public class WriteStampFrameTests
     }
 
     [Fact]
-    public void A_frame_a_read_holds_carries_no_stamp_field_so_a_read_and_the_boxes_that_hold_it_stay_their_size()
-    {
+    public void A_frame_a_read_holds_carries_no_stamp_field_so_a_read_and_the_boxes_that_hold_it_stay_their_size() =>
         System.Runtime.CompilerServices.Unsafe.SizeOf<EntryFrame>().Should().Be(EntryFrameSize);
-    }
 
     [Fact]
     public void A_frame_written_without_a_stamp_reads_with_no_stamp()
@@ -517,7 +513,7 @@ public class WriteStampFrameTests
         var off = Cache(new RedisCacheOptions { EntryMetadataEnabled = true, RemoveTombstone = TimeSpan.FromSeconds(30), ReadScriptsEnabled = false }, Capturing(sent), clock: counting);
         var on = Cache(new RedisCacheOptions { EntryMetadataEnabled = true, RemoveTombstone = TimeSpan.FromSeconds(30), WriteStamp = true, ReadScriptsEnabled = false }, Capturing(sent), clock: counting);
         var windowed = new CachePolicy { FailSafeEnabled = true, FailSafeDistributedEnabled = true, FailSafeDistributedMaxStaleAge = TimeSpan.FromHours(1) };
-        Task<string?> Generate(CancellationToken token) => Task.FromResult<string?>("generated");
+        static Task<string?> Generate(CancellationToken token) => Task.FromResult<string?>("generated");
         _ = await off.GetOrAddAsync<string>("warm", Generate, TimeSpan.FromMinutes(1), windowed, TestContext.Current.CancellationToken);
         _ = await on.GetOrAddAsync<string>("warm", Generate, TimeSpan.FromMinutes(1), windowed, TestContext.Current.CancellationToken);
 

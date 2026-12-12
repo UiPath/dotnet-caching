@@ -1,7 +1,5 @@
-using System.Collections.Immutable;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.Tests.KeyMove.Harness;
-using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -137,7 +135,7 @@ public sealed class KeyMoveInterleavingTests(RedisFixture fixture) : IClassFixtu
         await kit.PrepareAsync("k");
         var scenario = Scenarios[0];
         await ResetAsync(sides, scenario);
-        var oracle = new HistoryOracle(ImmutableArray.Create(new OracleKey("k", scenario.NoOrigin, scenario.InitialL, scenario.InitialN)));
+        var oracle = new HistoryOracle([new OracleKey("k", scenario.NoOrigin, scenario.InitialL, scenario.InitialN)]);
         var violations = new List<string>();
         var context = new InterleavingContext(kit, oracle, violations);
 
@@ -178,7 +176,7 @@ public sealed class KeyMoveInterleavingTests(RedisFixture fixture) : IClassFixtu
         var kit = sides.Kit;
         await ResetAsync(sides, scenario);
 
-        var oracle = new HistoryOracle(ImmutableArray.Create(new OracleKey("k", scenario.NoOrigin, scenario.InitialL, scenario.InitialN)));
+        var oracle = new HistoryOracle([new OracleKey("k", scenario.NoOrigin, scenario.InitialL, scenario.InitialN)]);
         var violations = new List<string>();
         var context = new InterleavingContext(kit, oracle, violations);
         var trace = await scheduler.RunAsync(scenario.Actors(context), choose);

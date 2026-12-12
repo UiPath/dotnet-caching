@@ -5,58 +5,64 @@ namespace UiPath.Caching.Tests.Broadcast;
 /// <summary>Brings a node's broadcast up on a stopped <see cref="ManualTimeProvider"/>, where its subscribe timers never fall due on their own.</summary>
 internal static class FakeTimeBroadcast
 {
-    /// <summary>Makes the broadcast's subscribe timers due at once, so <see cref="ListenAsync"/> runs them without moving the clock.</summary>
-    public static IServiceCollection SubscribeBroadcastAtOnce(this IServiceCollection services) => services
-        .PostConfigure<RedisStreamsTopicOptions>(o => o.NotifySubscriberDueTime = TimeSpan.Zero)
-        .PostConfigure<RedisPubSubTopicOptions>(o => o.SubscriberDueTime = TimeSpan.Zero);
-
-    /// <inheritdoc cref="ListenAsync"/>
-    public static void Listen(this ServiceProvider node, params Type[] types) =>
-        Task.Run(() => node.ListenAsync(types)).GetAwaiter().GetResult();
-
-    /// <summary>Creates the node's topic for each value type (<see cref="string"/> when none is given) and waits until it hears its peers (the Pub/Sub subscription is in place, or the stream's group exists and its doorbell is live); the clock does not move.</summary>
-    public static async Task ListenAsync(this ServiceProvider node, params Type[] types)
+    extension(IServiceCollection services)
     {
-        var clock = (ManualTimeProvider)node.GetRequiredService<TimeProvider>();
-
-        // The provider itself: the one the factory hands out may be wrapped by the test, and its topics with it.
-        RedisTopicProviderBase provider = node.GetRequiredService<ITopicFactory>().Get().Name == KnownTopicNames.RedisPubSub
-            ? node.GetRequiredService<RedisPubSubTopicProvider>()
-            : node.GetRequiredService<RedisStreamsTopicProvider>();
-        var keys = new DefaultTopicKeyStrategy();
-        await node.SubscriptionConnectedAsync();
-        foreach (var type in types.Length == 0 ? [typeof(string)] : types)
-        {
-            var topic = provider.Create(keys.GetTopicKey(type));
-            if (BroadcastNodeSignals.Inner(topic) is RedisPubSubTopic<ICacheEvent> channel)
-            {
-                await SubscribedAsync(channel, clock);
-                continue;
-            }
-
-            await ListeningAsync(topic, clock);
-        }
+        /// <summary>Makes the broadcast's subscribe timers due at once, so <see cref="ListenAsync"/> runs them without moving the clock.</summary>
+        public IServiceCollection SubscribeBroadcastAtOnce() => services
+            .PostConfigure<RedisStreamsTopicOptions>(o => o.NotifySubscriberDueTime = TimeSpan.Zero)
+            .PostConfigure<RedisPubSubTopicOptions>(o => o.SubscriberDueTime = TimeSpan.Zero);
     }
 
-    /// <summary>Waits until the node's subscription connection is up; a subscribe that finds it down is retried a timer period later, which a stopped clock never reaches.</summary>
-    public static async Task SubscriptionConnectedAsync(this ServiceProvider node)
+    extension(ServiceProvider node)
     {
-        var token = TestContext.Current.CancellationToken;
-        var redis = node.GetRequiredService<IRedisConnector>();
-        await redis.ConnectAsync(token);
-        using var restored = new SemaphoreSlim(0);
-        void Restored(object? sender, EventArgs e) => restored.Release();
-        redis.OnConnectionRestored += Restored;
-        try
+        /// <inheritdoc cref="ListenAsync"/>
+        public void Listen(params Type[] types) =>
+            Task.Run(() => node.ListenAsync(types)).GetAwaiter().GetResult();
+
+        /// <summary>Creates the node's topic for each value type (<see cref="string"/> when none is given) and waits until it hears its peers (the Pub/Sub subscription is in place, or the stream's group exists and its doorbell is live); the clock does not move.</summary>
+        public async Task ListenAsync(params Type[] types)
         {
-            while (!redis.Subscriber.IsConnected())
+            var clock = (ManualTimeProvider)node.GetRequiredService<TimeProvider>();
+
+            // The provider itself: the one the factory hands out may be wrapped by the test, and its topics with it.
+            RedisTopicProviderBase provider = node.GetRequiredService<ITopicFactory>().Get().Name == KnownTopicNames.RedisPubSub
+                ? node.GetRequiredService<RedisPubSubTopicProvider>()
+                : node.GetRequiredService<RedisStreamsTopicProvider>();
+            var keys = new DefaultTopicKeyStrategy();
+            await node.SubscriptionConnectedAsync();
+            foreach (var type in types.Length == 0 ? [typeof(string)] : types)
             {
-                await restored.WaitAsync(token);
+                var topic = provider.Create(keys.GetTopicKey(type));
+                if (BroadcastNodeSignals.Inner(topic) is RedisPubSubTopic<ICacheEvent> channel)
+                {
+                    await SubscribedAsync(channel, clock);
+                    continue;
+                }
+
+                await ListeningAsync(topic, clock);
             }
         }
-        finally
+
+        /// <summary>Waits until the node's subscription connection is up; a subscribe that finds it down is retried a timer period later, which a stopped clock never reaches.</summary>
+        public async Task SubscriptionConnectedAsync()
         {
-            redis.OnConnectionRestored -= Restored;
+            var token = TestContext.Current.CancellationToken;
+            var redis = node.GetRequiredService<IRedisConnector>();
+            await redis.ConnectAsync(token);
+            using var restored = new SemaphoreSlim(0);
+            void Restored(object? sender, EventArgs e) => restored.Release();
+            redis.OnConnectionRestored += Restored;
+            try
+            {
+                while (!redis.Subscriber.IsConnected())
+                {
+                    await restored.WaitAsync(token);
+                }
+            }
+            finally
+            {
+                redis.OnConnectionRestored -= Restored;
+            }
         }
     }
 
@@ -69,10 +75,7 @@ internal static class FakeTimeBroadcast
         var live = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void Lit() => live.TrySetResult();
         var streams = BroadcastNodeSignals.Inner(topic) as RedisStreamsTopic<ICacheEvent>;
-        if (streams is not null)
-        {
-            streams.NotifyLiveSet += Lit;
-        }
+        streams?.NotifyLiveSet += Lit;
 
         try
         {
@@ -91,10 +94,7 @@ internal static class FakeTimeBroadcast
         }
         finally
         {
-            if (streams is not null)
-            {
-                streams.NotifyLiveSet -= Lit;
-            }
+            streams?.NotifyLiveSet -= Lit;
         }
     }
 

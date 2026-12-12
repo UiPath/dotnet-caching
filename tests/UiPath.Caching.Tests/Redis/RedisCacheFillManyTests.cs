@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Internal;
-using NSubstitute.ExceptionExtensions;
 using StackExchange.Redis;
 using UiPath.Caching;
 using UiPath.Caching.Policies;

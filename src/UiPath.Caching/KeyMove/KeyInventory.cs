@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The inventory on the masters: owned keys of the source side per cache, those a mover would still move, and the canary.</summary>
@@ -16,7 +14,7 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
     /// <summary>The patterns the drain scans on the source side.</summary>
     public static IReadOnlyList<string> SourcePatterns(IGroupKeySpace space, string group, MoveSide side, IReadOnlyList<string> cacheIds) =>
         IncludesUnversioned(side)
-            ? space.Patterns(group, side).Concat(space.AdditionalBlockerPatterns(group, side, cacheIds, side)).Distinct(StringComparer.Ordinal).ToArray()
+            ? [.. space.Patterns(group, side).Concat(space.AdditionalBlockerPatterns(group, side, cacheIds, side)).Distinct(StringComparer.Ordinal)]
             : space.Patterns(group, side);
 
     /// <summary>The patterns the drain scans on the destination side, for blockers only.</summary>

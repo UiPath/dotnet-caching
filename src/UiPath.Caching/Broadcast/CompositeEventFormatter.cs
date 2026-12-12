@@ -2,8 +2,8 @@ using UiPath.Caching.Negotiation;
 
 namespace UiPath.Caching.Broadcast;
 
-/// <summary>Reads a body by its first byte, the id of a registered event format or else JSON; writes the one format that writes only while <paramref name="writes"/> says so, asked on every event.</summary>
-internal sealed class CompositeEventFormatter : IEventFormatterProxy<ICacheEvent>
+/// <summary>Reads a body by its first byte, the id of a registered event format or else JSON; writes the one format that writes only while <see cref="IEventWrites"/> says so, asked on every event.</summary>
+internal sealed partial class CompositeEventFormatter : IEventFormatterProxy<ICacheEvent>
 {
     private const int IdSlots = 0x1F;
 
@@ -72,7 +72,7 @@ internal sealed class CompositeEventFormatter : IEventFormatterProxy<ICacheEvent
         {
             if (Interlocked.Exchange(ref _mismatchLogged, 1) == 0)
             {
-                _logger.LogError(ex, "The event format '{Name}' (id 0x{Id:X2}) threw while encoding; its events are written as JSON.", _writerName, _writerId);
+                LogEncodeThrew(ex, _writerName, _writerId);
             }
 
             return _json.Encode(@event);
@@ -86,11 +86,7 @@ internal sealed class CompositeEventFormatter : IEventFormatterProxy<ICacheEvent
         // A format that does not start its body with its declared id would be dropped as JSON garbage by every reader; the event goes out as JSON instead.
         if (Interlocked.Exchange(ref _mismatchLogged, 1) == 0)
         {
-            _logger.LogError(
-                "The event format '{Name}' (id 0x{Id:X2}) wrote a body that starts with {Actual}; its events are written as JSON. Make Encode start every body with the declared id.",
-                _writerName,
-                _writerId,
-                body.IsEmpty ? "nothing" : $"0x{body.Span[0]:X2}");
+            LogBodyIdMismatch(_writerName, _writerId, body.IsEmpty ? "nothing" : $"0x{body.Span[0]:X2}");
         }
 
         return _json.Encode(@event);
@@ -119,6 +115,12 @@ internal sealed class CompositeEventFormatter : IEventFormatterProxy<ICacheEvent
 
     private IEventFormatterProxy<ICacheEvent>? DecoderFor(ReadOnlyMemory<byte> body) =>
         body.IsEmpty || body.Span[0] >= IdSlots ? null : _decoders[body.Span[0]];
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "The event format '{Name}' (id 0x{Id:X2}) threw while encoding; its events are written as JSON.")]
+    private partial void LogEncodeThrew(Exception exception, string name, int id);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "The event format '{Name}' (id 0x{Id:X2}) wrote a body that starts with {Actual}; its events are written as JSON. Make Encode start every body with the declared id.")]
+    private partial void LogBodyIdMismatch(string name, int id, string actual);
 
     private sealed class MatcherByFormat(IEventSourceMatcher? json, IEventSourceMatcher?[] byId) : IEventSourceMatcher
     {

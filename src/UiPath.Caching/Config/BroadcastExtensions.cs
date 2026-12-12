@@ -11,98 +11,101 @@ public static class BroadcastExtensions
     private const string RedisPubSubSectionName = "Broadcast:RedisPubSub";
     private const string RedisStreamsSectionName = "Broadcast:RedisStreams";
 
-    public static ICachingBuilder AddBroadcast(this ICachingBuilder builder) =>
+    extension(ICachingBuilder builder)
+    {
+        public ICachingBuilder AddBroadcast() =>
         builder.AddBroadcast(BroadcastEnabledKey);
 
-    public static ICachingBuilder AddBroadcast(this ICachingBuilder builder, string fieldName) =>
-        builder.AddBroadcast(builder.Configuration.GetValue<bool?>(fieldName).GetValueOrDefault(true));
+        public ICachingBuilder AddBroadcast(string fieldName) =>
+            builder.AddBroadcast(builder.Configuration.GetValue<bool?>(fieldName).GetValueOrDefault(true));
 
-    public static ICachingBuilder AddBroadcast(this ICachingBuilder builder, bool enabled)
-    {
-        if (builder.Enabled && enabled)
+        public ICachingBuilder AddBroadcast(bool enabled)
         {
-            builder.Services.TryAddSingleton<ITopicFactory, TopicFactory>();
-            builder.Services.AddHostedService<TopicSelectionValidator>();
-            builder.AddRedisPubSub().AddRedisStreams();
-        }
-
-        return builder;
-    }
-
-    public static ICachingBuilder AddRedisPubSub(this ICachingBuilder builder, string sectionName = RedisPubSubSectionName) =>
-        builder.AddRedisPubSub(opt => builder.Configuration.GetSection(sectionName).Bind(opt), sectionName);
-
-    public static ICachingBuilder AddRedisPubSub(this ICachingBuilder builder, Action<RedisPubSubTopicOptions> configureOptions) =>
-        builder.AddRedisPubSub(configureOptions, RedisPubSubSectionName);
-
-    public static ICachingBuilder AddRedisPubSub(this ICachingBuilder builder, Action<RedisPubSubTopicOptions> configureOptions, string sectionName)
-    {
-        RedisPubSubTopicOptions options = new();
-        configureOptions.Invoke(options);
-        builder.Services.TryConfigure(configureOptions);
-        EnsureRegistry<RedisPubSubTopicOptions>(builder, sectionName);
-        if (builder.Enabled && options.Enabled)
-        {
-            AddRedisPubSubProvider(builder.Services);
-            builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ITopicProvider, RedisPubSubTopicProvider>(static services => services.GetRequiredService<RedisPubSubTopicProvider>()));
-        }
-
-        return builder;
-    }
-
-    public static ICachingBuilder AddRedisStreams(this ICachingBuilder builder, string sectionName = RedisStreamsSectionName) =>
-        builder.AddRedisStreams(opt => ConfigurationBinding.Bind(builder.Configuration.GetSection(sectionName), opt), sectionName);
-
-    public static ICachingBuilder AddRedisStreams(this ICachingBuilder builder, Action<RedisStreamsTopicOptions> configureOptions) =>
-        builder.AddRedisStreams(configureOptions, RedisStreamsSectionName);
-
-    public static ICachingBuilder AddRedisStreams(this ICachingBuilder builder, Action<RedisStreamsTopicOptions> configureOptions, string sectionName)
-    {
-        RedisStreamsTopicOptions options = new();
-        configureOptions.Invoke(options);
-        builder.Services.TryConfigure(configureOptions);
-        EnsureRegistry<RedisStreamsTopicOptions>(builder, sectionName);
-        if (builder.Enabled && options.Enabled)
-        {
-            RedisStreamsTopicOptionsValidator.ThrowIfInvalid(options);
-            builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<RedisStreamsTopicOptions>, RedisStreamsTopicOptionsValidator>());
-            if (options.StreamsUnsupported == StreamsUnsupportedAction.PubSub)
+            if (builder.Enabled && enabled)
             {
-                AddRedisPubSubStandby(builder);
+                builder.Services.TryAddSingleton<ITopicFactory, TopicFactory>();
+                builder.Services.AddHostedService<TopicSelectionValidator>();
+                builder.AddRedisPubSub().AddRedisStreams();
             }
 
-            // One instance behind both registrations, made through the internal constructor that takes the fallback.
-            builder.Services.TryAddSingleton(static services => new RedisStreamsTopicProvider(
-                services.GetRequiredService<IOptions<RedisStreamsTopicOptions>>(),
-                services.GetRequiredService<IOptions<CacheOptions>>(),
-                services.GetRequiredService<PerTopicOptionsRegistry<RedisStreamsTopicOptions>>(),
-                services.GetRequiredService<IRedisConnector>(),
-                services.GetRequiredService<IEventFormatterProxy<ICacheEvent>>(),
-                services.GetRequiredService<IResiliencePipelineProvider>(),
-                services.GetRequiredService<ILoggerFactory>(),
-                services.GetRequiredService<ICachingTelemetryProvider>(),
-                services.GetRequiredService<IRedisProfiler>(),
-                services.GetService<RedisPubSubTopicProvider>(),
-                services.GetRequiredService<TimeProvider>()));
-            builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ITopicProvider, RedisStreamsTopicProvider>(static services => services.GetRequiredService<RedisStreamsTopicProvider>()));
-            if (options.StreamsUnsupported == StreamsUnsupportedAction.Fail)
-            {
-                builder.Services.AddHostedService<StreamsSupportGate>();
-            }
-
-            if (options.MaintainerEnabled)
-            {
-                builder.Services.AddHostedService<RedisStreamHealthMaintainer>();
-            }
+            return builder;
         }
-        return builder;
+
+        public ICachingBuilder AddRedisPubSub(string sectionName = RedisPubSubSectionName) =>
+            builder.AddRedisPubSub(opt => builder.Configuration.GetSection(sectionName).Bind(opt), sectionName);
+
+        public ICachingBuilder AddRedisPubSub(Action<RedisPubSubTopicOptions> configureOptions) =>
+            builder.AddRedisPubSub(configureOptions, RedisPubSubSectionName);
+
+        public ICachingBuilder AddRedisPubSub(Action<RedisPubSubTopicOptions> configureOptions, string sectionName)
+        {
+            RedisPubSubTopicOptions options = new();
+            configureOptions.Invoke(options);
+            builder.Services.TryConfigure(configureOptions);
+            EnsureRegistry<RedisPubSubTopicOptions>(builder, sectionName);
+            if (builder.Enabled && options.Enabled)
+            {
+                AddRedisPubSubProvider(builder.Services);
+                builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ITopicProvider, RedisPubSubTopicProvider>(static services => services.GetRequiredService<RedisPubSubTopicProvider>()));
+            }
+
+            return builder;
+        }
+
+        public ICachingBuilder AddRedisStreams(string sectionName = RedisStreamsSectionName) =>
+            builder.AddRedisStreams(opt => ConfigurationBinding.Bind(builder.Configuration.GetSection(sectionName), opt), sectionName);
+
+        public ICachingBuilder AddRedisStreams(Action<RedisStreamsTopicOptions> configureOptions) =>
+            builder.AddRedisStreams(configureOptions, RedisStreamsSectionName);
+
+        public ICachingBuilder AddRedisStreams(Action<RedisStreamsTopicOptions> configureOptions, string sectionName)
+        {
+            RedisStreamsTopicOptions options = new();
+            configureOptions.Invoke(options);
+            builder.Services.TryConfigure(configureOptions);
+            EnsureRegistry<RedisStreamsTopicOptions>(builder, sectionName);
+            if (builder.Enabled && options.Enabled)
+            {
+                RedisStreamsTopicOptionsValidator.ThrowIfInvalid(options);
+                builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<RedisStreamsTopicOptions>, RedisStreamsTopicOptionsValidator>());
+                if (options.StreamsUnsupported == StreamsUnsupportedAction.PubSub)
+                {
+                    AddRedisPubSubStandby(builder);
+                }
+
+                // One instance behind both registrations, made through the internal constructor that takes the fallback.
+                builder.Services.TryAddSingleton(static services => new RedisStreamsTopicProvider(
+                    services.GetRequiredService<IOptions<RedisStreamsTopicOptions>>(),
+                    services.GetRequiredService<IOptions<CacheOptions>>(),
+                    services.GetRequiredService<PerTopicOptionsRegistry<RedisStreamsTopicOptions>>(),
+                    services.GetRequiredService<IRedisConnector>(),
+                    services.GetRequiredService<IEventFormatterProxy<ICacheEvent>>(),
+                    services.GetRequiredService<IResiliencePipelineProvider>(),
+                    services.GetRequiredService<ILoggerFactory>(),
+                    services.GetRequiredService<ICachingTelemetryProvider>(),
+                    services.GetRequiredService<IRedisProfiler>(),
+                    services.GetService<RedisPubSubTopicProvider>(),
+                    services.GetRequiredService<TimeProvider>()));
+                builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ITopicProvider, RedisStreamsTopicProvider>(static services => services.GetRequiredService<RedisStreamsTopicProvider>()));
+                if (options.StreamsUnsupported == StreamsUnsupportedAction.Fail)
+                {
+                    builder.Services.AddHostedService<StreamsSupportGate>();
+                }
+
+                if (options.MaintainerEnabled)
+                {
+                    builder.Services.AddHostedService<RedisStreamHealthMaintainer>();
+                }
+            }
+            return builder;
+        }
+
+        public ICachingBuilder ConfigureRedisStreamsTopic(string topicName, Action<RedisStreamsTopicOptions> configure) =>
+            ConfigureTopic(builder, topicName, configure, nameof(AddRedisStreams), nameof(ConfigureRedisStreamsTopic));
+
+        public ICachingBuilder ConfigureRedisPubSubTopic(string topicName, Action<RedisPubSubTopicOptions> configure) =>
+            ConfigureTopic(builder, topicName, configure, nameof(AddRedisPubSub), nameof(ConfigureRedisPubSubTopic));
     }
-
-    public static ICachingBuilder ConfigureRedisStreamsTopic(this ICachingBuilder builder, string topicName, Action<RedisStreamsTopicOptions> configure) =>
-        ConfigureTopic(builder, topicName, configure, nameof(AddRedisStreams), nameof(ConfigureRedisStreamsTopic));
-
-    public static ICachingBuilder ConfigureRedisPubSubTopic(this ICachingBuilder builder, string topicName, Action<RedisPubSubTopicOptions> configure) =>
-        ConfigureTopic(builder, topicName, configure, nameof(AddRedisPubSub), nameof(ConfigureRedisPubSubTopic));
 
     private static ICachingBuilder ConfigureTopic<TOptions>(ICachingBuilder builder, string topicName, Action<TOptions> configure, string addName, string configureName)
         where TOptions : class
@@ -149,7 +152,7 @@ public static class BroadcastExtensions
             if (!string.Equals(existing.TopicsSection.Path, topicsSection.Path, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
-                    $"A {nameof(PerTopicOptionsRegistry<TOptions>)} for {typeof(TOptions).Name} is already registered against section '{existing.TopicsSection.Path}'; a different section '{topicsSection.Path}' was requested. Call AddRedis* once per provider with a consistent sectionName.");
+                    $"A {nameof(PerTopicOptionsRegistry<>)} for {typeof(TOptions).Name} is already registered against section '{existing.TopicsSection.Path}'; a different section '{topicsSection.Path}' was requested. Call AddRedis* once per provider with a consistent sectionName.");
             }
             return;
         }

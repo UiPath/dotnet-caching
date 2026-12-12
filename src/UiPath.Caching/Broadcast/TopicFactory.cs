@@ -2,7 +2,7 @@ namespace UiPath.Caching.Broadcast;
 
 public sealed class TopicFactory : ITopicFactory, IDisposable
 {
-    private readonly Dictionary<string, ITopicProvider> _providers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ITopicProvider> _providers = [with(StringComparer.OrdinalIgnoreCase)];
     private readonly CacheOptions _options;
     private volatile bool _disposed;
 

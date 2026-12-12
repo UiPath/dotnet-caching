@@ -1,11 +1,8 @@
-using StackExchange.Redis;
-using UiPath.Caching.Serialization;
-
 namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisHashCache : IByteHashCodecCache
 {
-    public bool CachesNulls => _cacheNullValues;
+    public bool CachesNulls { get; }
 
     public IReadOnlyList<KeyValuePair<string, byte[]>> EncodeFields<T>(IDictionary<string, T?> values, IDictionary<string, string?>? metadata, CachePolicy? policy)
     {
@@ -17,7 +14,7 @@ internal sealed partial class RedisHashCache : IByteHashCodecCache
         var (entries, payloads) = SerializeFields(values, MetadataToWrite(MetadataRequested(values.Count, metadata), writer), writer);
         try
         {
-            return Stored(entries.Length == 0 && _cacheNullValues ? EmptyMarkerEntries() : entries);
+            return Stored(entries.Length == 0 && CachesNulls ? EmptyMarkerEntries() : entries);
         }
         finally
         {
@@ -73,7 +70,7 @@ internal sealed partial class RedisHashCache : IByteHashCodecCache
             }
 
             // A hit as the read counts one: a field, or the empty marker while nulls are cached.
-            var found = parsed.Values.Count > 0 || (_cacheNullValues && parsed.HasEmptyMarker);
+            var found = parsed.Values.Count > 0 || (CachesNulls && parsed.HasEmptyMarker);
             return new HashDecode<T>(found ? SnapshotOutcome.Found : SnapshotOutcome.Absent, parsed.Values, parsed.Metadata, parsed.HasEmptyMarker, parsed.Version, entries.Length);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

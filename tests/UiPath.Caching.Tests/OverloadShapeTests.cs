@@ -265,7 +265,7 @@ public class OverloadShapeTests
         var owner = new object();
 
         // No type arguments, as callers write it: inference runs over the state members and the owner + argument extensions alike.
-        await cache.GetOrAddAsync("k", owner, (object o, CancellationToken _) => Task.FromResult<string?>("v"), null, Ct);
+        await cache.GetOrAddAsync("k", owner, (o, _) => Task.FromResult<string?>("v"), null, Ct);
         await cache.GetOrAddAsync("k", owner, static (_, _) => Task.FromResult<string?>("v"), TimeSpan.FromMinutes(1), null, Ct);
         await cache.GetOrAddAsync("k", owner, static (_, _) => Task.FromResult<string?>("v"), (CachePolicy?)null, Ct);
 

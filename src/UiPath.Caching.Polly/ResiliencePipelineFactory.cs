@@ -2,12 +2,11 @@ using Polly.CircuitBreaker;
 using Polly.Fallback;
 using Polly.Retry;
 using Polly.Telemetry;
-using Polly.Timeout;
 using UiPath.Caching.Policies;
 
 namespace UiPath.Caching.Polly;
 
-public class ResiliencePipelineFactory(
+public partial class ResiliencePipelineFactory(
     ILoggerFactory loggerFactory,
     TelemetryOptions? telemetryOptions,
     IOptionsMonitor<ResiliencePoliciesOptions> optionsAccessor,
@@ -52,7 +51,7 @@ public class ResiliencePipelineFactory(
                 },
                 OnFallback = args =>
                 {
-                    logger.LogWarning("OnFallback. Operation key {OperationKey}", args.Context.OperationKey);
+                    LogFallback(logger, args.Context.OperationKey);
                     return default;
                 },
             });
@@ -67,17 +66,17 @@ public class ResiliencePipelineFactory(
                 MinimumThroughput = resilienceOptions.ExceptionsAllowedBeforeBreaking,
                 OnHalfOpened = args =>
                 {
-                    logger.LogWarning("CircuitBreaker OnHalfOpened. Operation key {OperationKey}", args.Context.OperationKey);
+                    LogCircuitHalfOpened(logger, args.Context.OperationKey);
                     return default;
                 },
                 OnClosed = args =>
                 {
-                    logger.LogWarning("CircuitBreaker OnClosed. Operation key {OperationKey}", args.Context.OperationKey);
+                    LogCircuitClosed(logger, args.Context.OperationKey);
                     return default;
                 },
                 OnOpened = args =>
                 {
-                    logger.LogWarning("CircuitBreaker OnOpened. Operation key {OperationKey}. Breaking the circuit for {DurationOfBreak}!", args.Context.OperationKey, resilienceOptions.DurationOfBreak);
+                    LogCircuitOpened(logger, args.Context.OperationKey, resilienceOptions.DurationOfBreak);
                     return default;
                 },
             });
@@ -94,7 +93,7 @@ public class ResiliencePipelineFactory(
                 DelayGenerator = args => ValueTask.FromResult<TimeSpan?>(TimeSpan.FromMilliseconds(args.AttemptNumber * 100)),
                 OnRetry = args =>
                 {
-                    logger.LogWarning("OnRetry, Attempt: {AttemptNumber}. Operation key {OperationKey}", args.AttemptNumber, args.Context.OperationKey);
+                    LogRetry(logger, args.AttemptNumber, args.Context.OperationKey);
                     return default;
                 },
             });
@@ -113,7 +112,7 @@ public class ResiliencePipelineFactory(
                     : _ => ValueTask.FromResult(ResolveTimeout(disruptionState, resilienceOptions, requestTimeout)),
                 OnTimeout = args =>
                 {
-                    logger.LogWarning("Execution timed out after {TotalMilliseconds} ms. Operation key {OperationKey}", args.Timeout.TotalMilliseconds, args.Context.OperationKey);
+                    LogTimedOut(logger, args.Timeout.TotalMilliseconds, args.Context.OperationKey);
                     return default;
                 },
             });
@@ -142,4 +141,22 @@ public class ResiliencePipelineFactory(
         var widened = resilienceOptions.DisruptionRequestTimeout ?? suggested;
         return widened > requestTimeout ? widened : requestTimeout;
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "OnFallback. Operation key {OperationKey}")]
+    private static partial void LogFallback(ILogger logger, string? operationKey);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "CircuitBreaker OnHalfOpened. Operation key {OperationKey}")]
+    private static partial void LogCircuitHalfOpened(ILogger logger, string? operationKey);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "CircuitBreaker OnClosed. Operation key {OperationKey}")]
+    private static partial void LogCircuitClosed(ILogger logger, string? operationKey);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "CircuitBreaker OnOpened. Operation key {OperationKey}. Breaking the circuit for {DurationOfBreak}!")]
+    private static partial void LogCircuitOpened(ILogger logger, string? operationKey, TimeSpan durationOfBreak);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "OnRetry, Attempt: {AttemptNumber}. Operation key {OperationKey}")]
+    private static partial void LogRetry(ILogger logger, int attemptNumber, string? operationKey);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Execution timed out after {TotalMilliseconds} ms. Operation key {OperationKey}")]
+    private static partial void LogTimedOut(ILogger logger, double totalMilliseconds, string? operationKey);
 }

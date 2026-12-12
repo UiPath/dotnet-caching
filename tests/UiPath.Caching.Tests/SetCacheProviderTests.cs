@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Logging.Abstractions;
-using UiPath.Caching.Locking;
 
 namespace UiPath.Caching.Tests;
 
@@ -22,10 +21,7 @@ public class InMemoryQueueCacheProviderTests
     }
 
     [Fact]
-    public void Enabled_reflects_options()
-    {
-        CreateSut(new InMemoryQueueCacheOptions { Enabled = false }).Enabled.Should().BeFalse();
-    }
+    public void Enabled_reflects_options() => CreateSut(new InMemoryQueueCacheOptions { Enabled = false }).Enabled.Should().BeFalse();
 
     [Fact]
     public async Task Provider_cache_stores_and_reads()
@@ -101,7 +97,7 @@ public class QueueCacheFactoryProviderSelectionTests
         var redis = Substitute.For<ISetCache>();
         var factory = new QueueCacheFactory(
             Options.Create(new CacheOptions { DefaultCache = KnownCacheProviderNames.Redis }),
-            new[] { Provider(KnownCacheProviderNames.InMemory, inMem), Provider(KnownCacheProviderNames.Redis, redis) });
+            [Provider(KnownCacheProviderNames.InMemory, inMem), Provider(KnownCacheProviderNames.Redis, redis)]);
 
         factory.CreateSetCache().Should().BeSameAs(redis);
         factory.CreateSetCache(KnownCacheProviderNames.InMemory).Should().BeSameAs(inMem);
@@ -115,7 +111,7 @@ public class QueueCacheFactoryProviderSelectionTests
         var redis = Substitute.For<ISetCache>();
         var factory = new QueueCacheFactory(
             Options.Create(new CacheOptions { DefaultCache = KnownCacheProviderNames.Redis }),
-            new[] { Provider(KnownCacheProviderNames.InMemory, inMem), Provider(KnownCacheProviderNames.Redis, redis) });
+            [Provider(KnownCacheProviderNames.InMemory, inMem), Provider(KnownCacheProviderNames.Redis, redis)]);
 
         factory.CreateSetCache("does-not-exist").Should().BeSameAs(redis);
     }
@@ -126,7 +122,7 @@ public class QueueCacheFactoryProviderSelectionTests
         var inMem = Substitute.For<ISetCache>();
         var factory = new QueueCacheFactory(
             Options.Create(new CacheOptions { DefaultCache = KnownCacheProviderNames.InMemoryRedis }),
-            new[] { Provider(KnownCacheProviderNames.InMemory, inMem) });
+            [Provider(KnownCacheProviderNames.InMemory, inMem)]);
 
         // Mirrors CacheFactory: no fallback to the sole registered provider — the default must be
         // registered (or requested by name).
@@ -139,11 +135,10 @@ public class QueueCacheFactoryProviderSelectionTests
     {
         var factory = new QueueCacheFactory(
             Options.Create(new CacheOptions { DefaultCache = "does-not-exist" }),
-            new[]
-            {
+            [
                 Provider(KnownCacheProviderNames.InMemory, Substitute.For<ISetCache>()),
                 Provider(KnownCacheProviderNames.Redis, Substitute.For<ISetCache>()),
-            });
+            ]);
 
         factory.CreateSetCache().Should().BeSameAs(NullSetCache.Instance);
         factory.CreateSetCache("also-missing").Should().BeSameAs(NullSetCache.Instance);
@@ -164,7 +159,7 @@ public class QueueCacheFactoryProviderSelectionTests
     {
         var factory = new QueueCacheFactory(
             Options.Create(new CacheOptions { DefaultCache = KnownCacheProviderNames.InMemory }),
-            new[] { Provider(KnownCacheProviderNames.InMemory, Substitute.For<ISetCache>(), enabled: false) });
+            [Provider(KnownCacheProviderNames.InMemory, Substitute.For<ISetCache>(), enabled: false)]);
 
         factory.CreateSetCache().Should().BeSameAs(NullSetCache.Instance);
         factory.ProviderNames.Should().BeEmpty();
@@ -198,7 +193,7 @@ public class QueueCacheFactoryProviderSelectionTests
     {
         var provider = Provider(KnownCacheProviderNames.Redis, Substitute.For<ISetCache>());
         provider.When(p => p.Dispose()).Throw(new Exception("test"));
-        var factory = new QueueCacheFactory(Options.Create(new CacheOptions()), new[] { provider });
+        var factory = new QueueCacheFactory(Options.Create(new CacheOptions()), [provider]);
 
         var act = () => factory.Dispose();
 

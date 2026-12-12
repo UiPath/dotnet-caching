@@ -199,7 +199,7 @@ public sealed partial class InstanceWitnessTests
         var field = admission.Apply(recovering).Set!.Single(pair => pair.Field == StateFields.RecoveryDestinationAdmission).Value;
         var proofs = RecoveryAdmission.ReadDestinationProofs(field);
 
-        proofs.Should().BeEquivalentTo(admission.Dst.Keys.Select(slot => RecoveryAdmission.DestinationProof(slot, predecessor)).ToArray());
+        proofs.Should().BeEquivalentTo([.. admission.Dst.Keys.Select(slot => RecoveryAdmission.DestinationProof(slot, predecessor))]);
         proofs.Should().NotContain(RecoveryAdmission.DestinationProof(41, predecessor));
         field.Length.Should().BeLessThan(3 * 64);
         RecoveryAdmission.ReadDestinationProofs("b:" + new string('A', 700_000)).Should().BeEmpty();

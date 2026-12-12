@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The sweep of N for one cache: every standard key the cache owns, with its forward fence and its staging keys, unlinked in batches.</summary>
@@ -88,7 +86,7 @@ internal sealed class KeyMoveSweep(MasterScanner scanner, IGroupKeySpace space, 
 
 
         // A cluster takes one slot per command; elsewhere one command carries the whole batch.
-        var groups = names.Cluster ? batch.GroupBy(names.SlotOf).Select(g => g.ToArray()).ToArray() : [batch.ToArray()];
+        var groups = names.Cluster ? batch.GroupBy(names.SlotOf).Select(g => g.ToArray()).ToArray() : [[.. batch]];
         var results = await Task.WhenAll(groups.Select(keys => database.ExecuteAsync("UNLINK", [.. keys.Select(k => (object)(RedisKey)k)], CommandFlags.DemandMaster))).ConfigureAwait(false);
         return results.Sum(r => (long)r);
     }

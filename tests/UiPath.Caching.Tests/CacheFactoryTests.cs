@@ -9,8 +9,7 @@ public class CacheFactoryTests : IAsyncLifetime
     private List<ICacheProvider> _providers = default!;
     private ICacheProvider _defaultProvider = default!;
 
-    private CacheFactory? _sut = null;
-    private CacheFactory Sut => _sut ??= new CacheFactory(Options.Create(_cacheOptions), _providers);
+    private CacheFactory Sut { get => field ??= new CacheFactory(Options.Create(_cacheOptions), _providers); set; } = null;
 
     [Theory]
     [InlineData("")]
@@ -39,7 +38,7 @@ public class CacheFactoryTests : IAsyncLifetime
     [Fact]
     public void Empty_factory()
     {
-        _sut = new CacheFactory(Options.Create(_cacheOptions));
+        Sut = new CacheFactory(Options.Create(_cacheOptions));
         Sut.CreateCache(_fixture.Create<string>()).Should().Be(NullCache.Instance);
         Sut.CreateHashCache(_fixture.Create<string>()).Should().Be(NullHashCache.Instance);
     }
@@ -126,7 +125,7 @@ public class CacheFactoryTests : IAsyncLifetime
 
     public ValueTask InitializeAsync()
     {
-        _providers = _fixture.CreateMany<ICacheProvider>().ToList();
+        _providers = [.. _fixture.CreateMany<ICacheProvider>()];
         _providers.ForEach(p => p.Enabled.Returns(true));
         _defaultProvider = _providers.Skip(1).First();
         _cacheOptions = new CacheOptions

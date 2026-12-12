@@ -86,7 +86,7 @@ internal sealed partial class InstanceWitness
     private static string ReleaseScope(RecordSide side) => side == RecordSide.Src ? SourceReleaseScope : DestinationReleaseScope;
 
     private static int[] ReleaseSlots(RecordSide side, (RecordSide Side, int Slot)[] positions) =>
-        positions.Where(item => item.Side == side).Select(item => item.Slot).Distinct().Order().ToArray();
+        [.. positions.Where(item => item.Side == side).Select(item => item.Slot).Distinct().Order()];
 
     private static void RecordLoss(ConcurrentBag<(RecordSide Side, int Slot)> loss, bool sourceCovers, bool destinationCovers, int sourceSlot, int destinationSlot)
     {

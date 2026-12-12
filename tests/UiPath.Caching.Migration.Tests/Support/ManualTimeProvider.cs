@@ -5,7 +5,7 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
 {
     private const string ReadsSpent = "The clock was read more often than the test allows: a loop spins on it while time stands still.";
 
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly List<ManualTimer> _timers = [];
     private readonly global::System.Threading.Channels.Channel<TimeSpan> _scheduled = global::System.Threading.Channels.Channel.CreateUnbounded<TimeSpan>();
     private TimeSpan _elapsed;
@@ -141,18 +141,16 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
 
     private sealed class ManualTimer(ManualTimeProvider owner, TimerCallback callback, object? state) : ITimer
     {
-        private TimeSpan _period;
-
         public TimeSpan Due { get; private set; } = TimeSpan.MaxValue;
 
-        public TimeSpan Period => _period;
+        public TimeSpan Period { get; private set; }
 
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
             lock (owner._gate)
             {
                 owner._timers.Remove(this);
-                _period = period;
+                Period = period;
                 if (dueTime == Timeout.InfiniteTimeSpan)
                 {
                     Due = TimeSpan.MaxValue;
@@ -172,9 +170,9 @@ internal sealed class ManualTimeProvider(DateTimeOffset start, Action<TimeSpan>?
         public void Fired(TimeSpan now)
         {
             owner._timers.Remove(this);
-            if (_period > TimeSpan.Zero)
+            if (Period > TimeSpan.Zero)
             {
-                Due = now + _period;
+                Due = now + Period;
                 owner._timers.Add(this);
             }
             else

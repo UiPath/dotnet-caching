@@ -8,10 +8,7 @@ public class EpochGateTests
     private const string Group = "g1";
 
     [Fact]
-    public void A_node_with_no_identity_admits_nothing()
-    {
-        new EpochGate().Enter(Group).Should().BeNull();
-    }
+    public void A_node_with_no_identity_admits_nothing() => new EpochGate().Enter(Group).Should().BeNull();
 
     [Fact]
     public void A_unit_counts_under_the_identity_it_was_admitted_under_until_it_completes()

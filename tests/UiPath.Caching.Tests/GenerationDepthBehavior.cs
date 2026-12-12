@@ -247,10 +247,7 @@ public class GenerationDepthGuard : ISpecimenBuilderNode
         yield return Builder;
     }
 
-    IEnumerator IEnumerable.GetEnumerator()
-    {
-        return GetEnumerator();
-    }
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
     internal static ISpecimenBuilder ComposeIfMultiple(IEnumerable<ISpecimenBuilder> builders)
     {
@@ -299,8 +296,5 @@ public class GenerationDepthHandler : IGenerationDepthHandler
     public object HandleGenerationDepthLimitRequest(
         object request,
         IEnumerable<object> recordedRequests,
-        int depth)
-    {
-        return new OmitSpecimen();
-    }
+        int depth) => new OmitSpecimen();
 }

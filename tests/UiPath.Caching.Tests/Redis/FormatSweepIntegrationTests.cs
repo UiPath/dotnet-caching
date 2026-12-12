@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Net;
 using System.Reflection;
-using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -576,17 +575,11 @@ public class FormatSweepIntegrationTests(RedisContainerFixture fixture)
         }
     }
 
-    private sealed class RaceStep : IDisposable
+    private sealed class RaceStep(FormatSweepIntegrationTests.Rig rig, Func<RedisKey, Task> step) : IDisposable
     {
-        private readonly Rig _rig;
-        private readonly Func<RedisKey, Task> _step;
+        private readonly Rig _rig = rig;
+        private readonly Func<RedisKey, Task> _step = step;
         private int _done;
-
-        public RaceStep(Rig rig, Func<RedisKey, Task> step)
-        {
-            _rig = rig;
-            _step = step;
-        }
 
         public Task<FormatSweepReport> SweepAsync(CancellationToken token)
         {

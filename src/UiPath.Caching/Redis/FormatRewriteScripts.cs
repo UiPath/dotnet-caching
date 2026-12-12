@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.Redis;
 
 /// <summary>Rewrites a stored value only while it still holds the bytes that were read, so a write that raced the rewrite is never overwritten. The caller decides what to send (the format the nodes can read now, not the one a policy wants) and whether a value is too large to compare, and keeps scripts off once <c>scriptRefused</c> is told, since a refused call costs a failed round trip.</summary>

@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Logging.Abstractions;
-using UiPath.Caching.Locking;
 
 namespace UiPath.Caching.Tests;
 
@@ -261,7 +260,7 @@ public class MultilayerSetCacheTests
 
     private static void SetupMembers(ISetCache l2, params string?[] members)
     {
-        IReadOnlyCollection<string?> snapshot = members.ToList();
+        IReadOnlyCollection<string?> snapshot = [.. members];
         l2.MembersAsync<string>(default, default, Ct)
             .ReturnsForAnyArgs<IReadOnlyCollection<string?>>(_ => snapshot);
     }

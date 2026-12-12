@@ -5,7 +5,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching;
 
-internal sealed class RehydrationCoordinator(
+internal sealed partial class RehydrationCoordinator(
     string cacheName,
     TimeProvider clock,
     IDistributedLock distributedLock,
@@ -241,13 +241,13 @@ internal sealed class RehydrationCoordinator(
             catch (Exception ex)
             {
                 await SettleFailedRunAsync(keys, handles!, run, groupKey, entryType).ConfigureAwait(false);
-                telemetry.TryTrackEvent(EventFailed, Tags(AdoptedTag(run).Append(KeyValuePair.Create(TagExceptionType, ex.GetType().Name)).ToArray()));
+                telemetry.TryTrackEvent(EventFailed, Tags([.. AdoptedTag(run), KeyValuePair.Create(TagExceptionType, ex.GetType().Name)]));
                 handles = null;
             }
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Rehydrate spawn failed for cache key {CacheKey}", LoggedKey.For(_masker, groupKey, entryType));
+            LogSpawnFailed(ex, LoggedKey.For(_masker, groupKey, entryType));
         }
         finally
         {
@@ -273,7 +273,7 @@ internal sealed class RehydrationCoordinator(
                 tags.Add(new(TagBatchSize, size.ToString(CultureInfo.InvariantCulture)));
             }
             tags.AddRange(extra);
-            return tags.ToArray();
+            return [.. tags];
         }
     }
 
@@ -296,7 +296,7 @@ internal sealed class RehydrationCoordinator(
             }
         }
 
-        IncrementFailureCounts(generated.ToArray());
+        IncrementFailureCounts([.. generated]);
         await ReleaseLocksAsync(released, groupKey, entryType).ConfigureAwait(false);
     }
 
@@ -348,7 +348,7 @@ internal sealed class RehydrationCoordinator(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Rehydrate lock acquire failed for cache key {CacheKey}", LoggedKey.For(_masker, key, entryType));
+            LogLockAcquireFailed(ex, LoggedKey.For(_masker, key, entryType));
             return null;
         }
     }
@@ -393,7 +393,7 @@ internal sealed class RehydrationCoordinator(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Rehydrate cleanup dispose failed for cache key {CacheKey}", LoggedKey.For(_masker, groupKey, entryType));
+            LogCleanupDisposeFailed(ex, LoggedKey.For(_masker, groupKey, entryType));
         }
     }
 
@@ -420,4 +420,13 @@ internal sealed class RehydrationCoordinator(
             static (_, current, ts) => (current.Count + 1, ts),
             now);
     }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Rehydrate spawn failed for cache key {CacheKey}")]
+    private partial void LogSpawnFailed(Exception exception, LoggedKey cacheKey);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Rehydrate lock acquire failed for cache key {CacheKey}")]
+    private partial void LogLockAcquireFailed(Exception exception, LoggedKey cacheKey);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Rehydrate cleanup dispose failed for cache key {CacheKey}")]
+    private partial void LogCleanupDisposeFailed(Exception exception, LoggedKey cacheKey);
 }

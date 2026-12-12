@@ -2,7 +2,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching;
 
-internal abstract class MemoryCacheSetter(
+internal abstract partial class MemoryCacheSetter(
     string cacheName,
     IChangeTokenFactory changeTokenFactory,
     ITopicProvider topicProvider,
@@ -132,7 +132,7 @@ internal abstract class MemoryCacheSetter(
         {
             Release(token);
             memoryCache.Remove(options.CacheKey.Name);
-            logger.LogWarning(ex, "Unable to set local memory for {CacheKey}", LoggedKey.For(_masker, options.CallerKey, options.CacheKey.Name, entryType));
+            LogSetLocalFailed(ex, LoggedKey.For(_masker, options.CallerKey, options.CacheKey.Name, entryType));
             return false;
         }
     }
@@ -300,7 +300,7 @@ internal abstract class MemoryCacheSetter(
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Unable to refresh cache cacheKey {CacheKey}", LoggedKey.For(_masker, metadataState.CallerKey, metadataState.CacheKey.Name, metadataState.EntryType));
+            LogRefreshFailed(ex, LoggedKey.For(_masker, metadataState.CallerKey, metadataState.CacheKey.Name, metadataState.EntryType));
         }
         finally
         {
@@ -330,4 +330,10 @@ internal abstract class MemoryCacheSetter(
 
         return expiration;
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Unable to set local memory for {CacheKey}")]
+    private partial void LogSetLocalFailed(Exception exception, LoggedKey cacheKey);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Unable to refresh cache cacheKey {CacheKey}")]
+    private partial void LogRefreshFailed(Exception exception, LoggedKey cacheKey);
 }

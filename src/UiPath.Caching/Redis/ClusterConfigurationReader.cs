@@ -10,8 +10,7 @@ internal sealed class ClusterConfigurationReader : IClusterTopologyReader
     public object? GetConfiguration(IServer server) => server.ClusterConfiguration;
 
     public HashSet<EndPoint> GetMembers(object configuration) =>
-        ((ClusterConfiguration)configuration).Nodes
+        [.. ((ClusterConfiguration)configuration).Nodes
             .Where(node => node.EndPoint is not null && !node.IsHandshake) // the client does not dial nodes still joining, so a rebuilt connection would not retry them
-            .Select(node => node.EndPoint!)
-            .ToHashSet();
+            .Select(node => node.EndPoint!)];
 }

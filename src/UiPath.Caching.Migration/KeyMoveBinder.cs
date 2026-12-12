@@ -5,9 +5,7 @@ namespace UiPath.Caching.Migration;
 /// <summary>Binds each registered key move cache to a codec per side.</summary>
 internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache standard, IReadOnlyList<KeyMoveCache> caches, KeyMoveOptions? options = null, KeyMoveValueClasses? classes = null, IByteHashCodecCache? inPlaceHash = null, IByteHashCodecCache? standardHash = null, bool inPlaceKeepsSystemFields = false, Func<string, WriteLease>? inPlacePolicy = null)
 {
-    private readonly KeyMoveOptions _options = options ?? new();
-
-    public KeyMoveOptions Options => _options;
+    public KeyMoveOptions Options { get; } = options ?? new();
 
     public Func<string, string>? StandardKeyWithParts(string name) =>
         caches.FirstOrDefault(c => c.Name == name && c.HasStandardParts)?.FormatStandard;
@@ -25,7 +23,7 @@ internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache sta
             return null;
         }
 
-        var binding = new KeyMoveBinding<T>(new LibraryKeyMoveCodec<T>(inPlace, _options.MaxValueBytes, InPlacePolicyOf(cache.Group)), new LibraryKeyMoveCodec<T>(standard, _options.MaxValueBytes), cache.FormatInPlace, cache.FormatStandard, cache.NoOrigin) { Options = _options, AtMostOnce = cache.AtMostOnce, Durable = cache.Durable, HardExpiry = cache.HardExpiry };
+        var binding = new KeyMoveBinding<T>(new LibraryKeyMoveCodec<T>(inPlace, Options.MaxValueBytes, InPlacePolicyOf(cache.Group)), new LibraryKeyMoveCodec<T>(standard, Options.MaxValueBytes), cache.FormatInPlace, cache.FormatStandard, cache.NoOrigin) { Options = Options, AtMostOnce = cache.AtMostOnce, Durable = cache.Durable, HardExpiry = cache.HardExpiry };
         Register(name, binding);
         return binding;
     }
@@ -45,7 +43,7 @@ internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache sta
             throw new InvalidOperationException($"The key move cache '{name}' holds hashes: it needs the router's own Redis hash cache for the in-place format and the application's Redis hash cache for the standard format, so enable the Redis cache provider for both.");
         }
 
-        var fields = maxHashFields ?? cache.MaxHashFields ?? _options.MaxHashFields;
+        var fields = maxHashFields ?? cache.MaxHashFields ?? Options.MaxHashFields;
         if (fields < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(maxHashFields), fields, "A hash that may be promoted has at least one field.");
@@ -53,12 +51,12 @@ internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache sta
 
         var binding = new KeyMoveHashBinding<T>(
             // The in-place side is the older client's format when the router was given an envelope: its readers know no system fields, so none is written to L. Only a move between library formats carries them.
-            new LibraryKeyMoveHashCodec<T>(inPlaceHash, _options.MaxValueBytes, fields, systemFields: inPlaceKeepsSystemFields, policy: InPlacePolicyOf(cache.Group)),
-            new LibraryKeyMoveHashCodec<T>(standardHash, _options.MaxValueBytes, fields, systemFields: true),
+            new LibraryKeyMoveHashCodec<T>(inPlaceHash, Options.MaxValueBytes, fields, systemFields: inPlaceKeepsSystemFields, policy: InPlacePolicyOf(cache.Group)),
+            new LibraryKeyMoveHashCodec<T>(standardHash, Options.MaxValueBytes, fields, systemFields: true),
             cache.FormatInPlace,
             cache.FormatStandard,
             cache.NoOrigin,
-            fields) { Options = _options };
+            fields) { Options = Options };
         RegisterHash(name, binding);
         return binding;
     }

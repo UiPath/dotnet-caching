@@ -14,15 +14,15 @@ public sealed class RouterBuilder
     private static readonly TimeSpan DefaultCutoverPollInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan DefaultGroupPollInterval = TimeSpan.FromSeconds(30);
     private readonly List<Func<RouterCore, (string Name, Type Type, object Cache)>> _registrations = [];
-    private readonly Dictionary<string, RoutedEntry> _routed = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _sourcelessGroups = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _names = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> _excluded = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _hashNames = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, int> _hashMaxFields = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _setNames = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, ISetCache> _setCaches = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Func<IServiceProvider, ISetCache>> _setFactories = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, RoutedEntry> _routed = [with(StringComparer.Ordinal)];
+    private readonly HashSet<string> _sourcelessGroups = [with(StringComparer.Ordinal)];
+    private readonly HashSet<string> _names = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<string, string> _excluded = [with(StringComparer.Ordinal)];
+    private readonly HashSet<string> _hashNames = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<string, int> _hashMaxFields = [with(StringComparer.Ordinal)];
+    private readonly HashSet<string> _setNames = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<string, ISetCache> _setCaches = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<string, Func<IServiceProvider, ISetCache>> _setFactories = [with(StringComparer.Ordinal)];
     private readonly Dictionary<Func<string>, string?> _versions = [];
     private (IMigrationStageSource Stages, KeyMoveBuilder Builder)? _keyMove;
 
@@ -87,7 +87,7 @@ public sealed class RouterBuilder
     internal InstanceMoveSpec? InstanceMove { get; private set; }
 
     /// <summary>The groups that have an instance move; a set cache of one starts closed, as a cache the key move setup names does.</summary>
-    internal HashSet<string> InstanceMoveGroups { get; } = new(StringComparer.Ordinal);
+    internal HashSet<string> InstanceMoveGroups { get; } = [with(StringComparer.Ordinal)];
 
     internal IReadOnlyDictionary<string, RoutedEntry> Routed => _routed;
 
@@ -97,7 +97,7 @@ public sealed class RouterBuilder
     /// <summary>The names registered with <see cref="AddHash{T}"/>, which decide the kind of the key move caches.</summary>
     internal IReadOnlySet<string> HashNames => _hashNames;
 
-    /// <summary>The names registered with <see cref="AddSet"/>.</summary>
+    /// <summary>The names registered with <see cref="AddSet(RouterSetCacheRegistration)"/>.</summary>
     internal IReadOnlySet<string> SetNames => _setNames;
 
     public RouterBuilder Add<T>(RouterCacheRegistration<T> registration)

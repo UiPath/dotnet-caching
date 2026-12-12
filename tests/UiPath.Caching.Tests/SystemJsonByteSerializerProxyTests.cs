@@ -78,7 +78,7 @@ public class SystemJsonByteSerializerProxyTests
     public void DeserializeSpan_of_empty_bytes_is_default()
     {
         _proxy.DeserializeSpan<Poco>([]).Should().BeNull();
-        _proxy.DeserializeSpan<int>(ReadOnlySpan<byte>.Empty).Should().Be(0);
+        _proxy.DeserializeSpan<int>([]).Should().Be(0);
     }
 
     [Fact]

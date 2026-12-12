@@ -7,7 +7,7 @@ namespace UiPath.Caching.Migration;
 internal sealed class RulesMemo(TimeProvider clock, TimeSpan life)
 {
     private readonly ConcurrentDictionary<string, Held> _held = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, long> _generations = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _generations = [with(StringComparer.Ordinal)];
     private readonly Lock _gate = new();
     private readonly long _lifeTicks = (long)(life.TotalSeconds * clock.TimestampFrequency);
 

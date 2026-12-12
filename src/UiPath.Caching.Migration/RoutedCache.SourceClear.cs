@@ -1,11 +1,12 @@
 using System.Globalization;
+using System.Text;
 using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
 internal sealed partial class RoutedCache<T>
 {
-    private const string ClearNotAttested = "Cache '{0}' can clear its in-place source during a key move only after KeyMoveBuilder.AttestSharedSourceFence: every writer of the source must take its shared clear fence.";
+    private static readonly CompositeFormat ClearNotAttested = CompositeFormat.Parse("Cache '{0}' can clear its in-place source during a key move only after KeyMoveBuilder.AttestSharedSourceFence: every writer of the source must take its shared clear fence.");
 
     private static async Task ReleaseLateClearAsync(Task<ISourceClearLease?> acquisition)
     {

@@ -28,9 +28,8 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
     private IRedisConnector _connector = default!;
     private bool _isConnected = true;
     private ILogger<RedisSetCache> _logger = default!;
-    private RedisSetCache? _sut;
 
-    private RedisSetCache Sut => _sut ??= _fixture.Create<RedisSetCache>();
+    private RedisSetCache Sut { get => field ??= _fixture.Create<RedisSetCache>(); set; }
 
     [Fact]
     public void Name_is_Redis() => Sut.Name.Should().Be("Redis");
@@ -226,7 +225,7 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
     [Fact]
     public async Task Add_many_empty_returns_zero_without_transaction()
     {
-        var actual = await Sut.AddAsync<TestDto>(_cacheKey, Array.Empty<TestDto>(), policy: null, token: testContextAccessor.Current.CancellationToken);
+        var actual = await Sut.AddAsync<TestDto>(_cacheKey, [], policy: null, token: testContextAccessor.Current.CancellationToken);
 
         actual.Should().Be(0);
         _database.DidNotReceive().CreateTransaction();

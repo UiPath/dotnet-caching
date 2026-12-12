@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Options;
 using StackExchange.Redis.Profiling;
 using UiPath.Caching.Telemetry;
 

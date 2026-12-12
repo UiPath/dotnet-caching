@@ -1,5 +1,4 @@
 using UiPath.Caching.Migration.Tests.KeyMove.Harness;
-using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -175,7 +174,7 @@ public sealed class KeyMoveHashInterleavingTests(RedisFixture fixture)
     private static List<Dictionary<string, string>?> Reachable(Scenario scenario)
     {
         var states = new List<Dictionary<string, string>?>();
-        foreach (var order in Orders(Enumerable.Range(0, scenario.Operations.Length).ToList(), subsets: true))
+        foreach (var order in Orders([.. Enumerable.Range(0, scenario.Operations.Length)], subsets: true))
         {
             states.Add(Apply(order.Select(i => scenario.Operations[i]), Original));
             states.Add(Apply(order.Select(i => scenario.Operations[i]), null));

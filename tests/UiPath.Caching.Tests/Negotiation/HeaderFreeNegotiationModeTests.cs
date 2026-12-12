@@ -1,5 +1,4 @@
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using UiPath.Caching.Config;
 using UiPath.Caching.Tests.Fakes;
 

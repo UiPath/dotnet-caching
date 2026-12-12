@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The promotion's optional replica wait: its answer and its failures never stop the unit, since the witness still proves the effect.</summary>

@@ -108,7 +108,7 @@ internal sealed partial class InstanceWitness
             var firstSlot = placement.Names(affected).SlotSet()[0];
             var rolled = await FindRolledCheckpointSlotsAsync(group, affected, firstSlot, state.Id, cancellationToken).ConfigureAwait(false);
             return rolled is not null &&
-                (rolled.Length == 0 || await FinishCheckpointRepairAsync(group, affected, state, rolled.ToHashSet(), options, holdsLease, cancellationToken).ConfigureAwait(false)) &&
+                (rolled.Length == 0 || await FinishCheckpointRepairAsync(group, affected, state, [.. rolled], options, holdsLease, cancellationToken).ConfigureAwait(false)) &&
                 await RepairIndexedRollsAsync(group, state, affected, holdsLease, cancellationToken).ConfigureAwait(false);
         }
     }

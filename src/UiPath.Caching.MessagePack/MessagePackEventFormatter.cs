@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Text.Json;
-using MessagePack;
 using UiPath.Caching.Broadcast;
 
 namespace UiPath.Caching.MessagePack;
@@ -37,12 +36,12 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
 
     private static readonly MessagePackSecurity Security = MessagePackSecurity.UntrustedData;
 
-    [ThreadStatic] private static ArrayBufferWriter<byte>? _buffer;
+    [ThreadStatic] private static ArrayBufferWriter<byte>? ThreadBuffer;
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S2696:Instance members should not write to \"static\" fields", Justification = "The static field is a per-thread ([ThreadStatic]) reusable buffer by design.")]
     public ReadOnlyMemory<byte> Encode(ICacheEvent @event)
     {
-        var buffer = _buffer ??= new ArrayBufferWriter<byte>(InitialBufferBytes);
+        var buffer = ThreadBuffer ??= new ArrayBufferWriter<byte>(InitialBufferBytes);
         buffer.ResetWrittenCount();
         try
         {
@@ -54,7 +53,7 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
         {
             if (buffer.Capacity > MaxRetainedBufferBytes)
             {
-                _buffer = null;
+                ThreadBuffer = null;
             }
         }
     }

@@ -38,10 +38,7 @@ public class LegacySerializerWireCompatTests
     [InlineData(42)]
     [InlineData(true)]
     [InlineData(1.5)]
-    public void Scalars_are_byte_identical_across_both_serializers(object value)
-    {
-        _proxy.Serialize(value).Should().Equal(WrittenByLegacyProxy(value));
-    }
+    public void Scalars_are_byte_identical_across_both_serializers(object value) => _proxy.Serialize(value).Should().Equal(WrittenByLegacyProxy(value));
 
     [Fact]
     public void Null_is_byte_identical_to_the_legacy_proxy_and_reads_back_as_default()

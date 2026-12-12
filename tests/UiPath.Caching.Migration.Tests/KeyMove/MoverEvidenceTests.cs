@@ -1,5 +1,4 @@
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -72,7 +71,7 @@ public sealed class MoverEvidenceTests(RedisFixture fixture)
         var key = kit.Kit.Names.UnitPass(group, unit, "fwd", MoverKit.MoveId);
         var current = (await kit.Db.StringGetAsync(key)).ToString();
         var source = PassRecord.SourceOf(current);
-        var scalarPlan = MoveScan.HashOf(MoveScan.For(kit.Space, group).Where(scan => scan.Kind == KeyMoveKind.String).ToArray());
+        var scalarPlan = MoveScan.HashOf([.. MoveScan.For(kit.Space, group).Where(scan => scan.Kind == KeyMoveKind.String)]);
         var passes = new MoverPasses(kit.Units, kit.Db, kit.Kit.Names, kit.Space, (_, _) => Task.FromResult<StateRecord?>(kit.State()));
 
         await kit.Db.StringSetAsync(key, $"{kit.Kit.Id}|{MoverKit.MoveId}|1|0|{source}");

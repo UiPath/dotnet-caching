@@ -1,5 +1,4 @@
-using System.Reflection;
-using UiPath.Caching.Migration.Tests.Support;
+using UiPath.Caching.Migration.Tests.Support.SurfaceRules;
 
 namespace UiPath.Caching.Migration.Tests;
 
@@ -11,10 +10,7 @@ public sealed class CacheSurfaceRulesTests : RouterTestBase
     public static TheoryData<string> Modes => ["library", "source", "bypass"];
 
     [Fact]
-    public void A_member_without_a_cache_signature_keeps_its_reflection_name()
-    {
-        MemberSignature.Of(typeof(Item)).Should().Be(nameof(Item));
-    }
+    public void A_member_without_a_cache_signature_keeps_its_reflection_name() => MemberSignature.Of(typeof(Item)).Should().Be(nameof(Item));
 
     [Fact]
     public void Every_member_of_ICache_has_a_rule_and_the_table_names_no_member_that_is_not_there()

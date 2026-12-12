@@ -2,7 +2,6 @@ using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Negotiation;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Serialization;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Fakes;
@@ -22,7 +21,7 @@ internal sealed class MigrateOnReadHarness : IDisposable
 
     private readonly ServiceProvider _provider;
 
-    private MigrateOnReadHarness(ServiceProvider provider, RecordingTelemetryProvider telemetry, FormatNegotiator? negotiator, ICacheValueSerializer fast)
+    private MigrateOnReadHarness(ServiceProvider provider, RecordingTelemetryProvider telemetry, FormatNegotiator? negotiator)
     {
         _provider = provider;
         Telemetry = telemetry;
@@ -98,7 +97,7 @@ internal sealed class MigrateOnReadHarness : IDisposable
                 o.Policies[ToJson] = Policy("json", ["json", "fast", "other"], migrate: true);
                 o.Policies[Unset] = Policy("fast", ["json", "fast", "other"], migrate: null);
             });
-        var harness = new MigrateOnReadHarness(services.BuildServiceProvider(), telemetry, negotiator, fast);
+        var harness = new MigrateOnReadHarness(services.BuildServiceProvider(), telemetry, negotiator);
         StreamsReady.Await(harness.Services);
         return harness;
     }

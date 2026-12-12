@@ -1,5 +1,3 @@
-using UiPath.Caching;
-
 namespace UiPath.Caching.Tests;
 
 public class NullCacheConditionalAddTests
@@ -28,10 +26,7 @@ public class NullCacheConditionalAddTests
     }
 
     [Fact]
-    public async Task SetAsync_still_reports_success()
-    {
-        (await NullCache.Instance.SetAsync("k", "v", policy: null, token: Ct)).Should().BeTrue();
-    }
+    public async Task SetAsync_still_reports_success() => (await NullCache.Instance.SetAsync("k", "v", policy: null, token: Ct)).Should().BeTrue();
 
     [Fact]
     public void An_uncacheable_type_still_throws()

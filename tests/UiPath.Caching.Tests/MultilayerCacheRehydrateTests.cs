@@ -28,9 +28,8 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
     private CacheKey _cacheKey = default!;
     private TopicKey _topicKey = default!;
     private RecordingTelemetryProvider _telemetry = default!;
-    private MultilayerCache? _sut;
 
-    private MultilayerCache Sut => _sut ??= RunTables.Track(_fixture.Create<MultilayerCache>());
+    private MultilayerCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerCache>()); set; }
 
     [Fact]
     public async Task Hit_before_threshold_does_not_trigger_rehydrate()
@@ -202,7 +201,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
         var aged = new TestCacheEntry<string?> { Value = "cached", Expiration = _clock.GetUtcNow().Add(ttl) };
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(aged);
 
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("rehydrated");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("rehydrated");
 
         var acquiredLock = Substitute.For<IAsyncDisposable>();
         acquiredLock.DisposeAsync().Returns(_ => { _telemetry.Signal.Pulse(); return ValueTask.CompletedTask; });
@@ -406,10 +405,8 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
     }
 
     [Fact]
-    public void An_inner_copy_without_a_deadline_is_never_fresh()
-    {
+    public void An_inner_copy_without_a_deadline_is_never_fresh() =>
         MultilayerCacheBase.InnerCopyFreshEnough(DateTimeOffset.MaxValue, _clock.GetUtcNow(), 0.75, Duration).Should().BeFalse();
-    }
 
     [Fact]
     public async Task Rehydrate_skipped_when_distributed_lock_unavailable()
@@ -444,7 +441,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
         var aged = new TestCacheEntry<string?> { Value = "cached", Expiration = _clock.GetUtcNow().Add(ttl) };
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(aged);
 
-        Task<string?> Generator(CancellationToken _) => throw new InvalidOperationException("boom");
+        static Task<string?> Generator(CancellationToken _) => throw new InvalidOperationException("boom");
 
         var acquiredLock = Substitute.For<IAsyncDisposable>();
         acquiredLock.DisposeAsync().Returns(_ => { _telemetry.Signal.Pulse(); return ValueTask.CompletedTask; });
@@ -509,7 +506,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
         var aged = new TestCacheEntry<string?> { Value = "cached", Expiration = _clock.GetUtcNow().Add(ttl) };
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(aged);
 
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("rehydrated");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("rehydrated");
 
         var acquiredLock = Substitute.For<IAsyncDisposable>();
         acquiredLock.DisposeAsync().Returns(_ => { _telemetry.Signal.Pulse(); return ValueTask.CompletedTask; });
@@ -564,7 +561,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
         var aged = new TestCacheEntry<string?> { Value = "cached", Expiration = _clock.GetUtcNow().Add(ttl) };
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(aged);
 
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("rehydrated");
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("rehydrated");
 
         var acquiredLock = Substitute.For<IAsyncDisposable>();
         acquiredLock.DisposeAsync().Returns(_ => { _telemetry.Signal.Pulse(); return ValueTask.CompletedTask; });
@@ -575,7 +572,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
 
         await Sut.GetOrAddAsync(_cacheKey, (Func<CancellationToken, Task<string?>>)Generator, RehydratePolicy(), token);
 
-        await WaitForAsync(() => _topic.ReceivedCalls().Any(c => c.GetMethodInfo().Name == nameof(ITopic<ICacheEvent>.PublishAsync)), token);
+        await WaitForAsync(() => _topic.ReceivedCalls().Any(c => c.GetMethodInfo().Name == nameof(ITopic<>.PublishAsync)), token);
         await _topic.ReceivedWithAnyArgs(1).PublishAsync(default!, token);
     }
 
@@ -617,7 +614,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
         var aged = new TestCacheEntry<string?> { Value = "cached", Expiration = originalDeadline };
         _innerCache.GetCacheEntryAsync<string>(_cacheKey, Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(aged);
 
-        Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>(null);
+        static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>(null);
 
         var acquiredLock = Substitute.For<IAsyncDisposable>();
         acquiredLock.DisposeAsync().Returns(_ => { _telemetry.Signal.Pulse(); return ValueTask.CompletedTask; });
@@ -750,7 +747,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
         public int Calls => Volatile.Read(ref _calls);
 
 #pragma warning disable S1172 // Used as a method group for a generator delegate, so the signature is fixed.
-        public Task<string?> Run(CancellationToken token)
+        public Task<string?> Run(CancellationToken _)
         {
             Interlocked.Increment(ref _calls);
             return Task.FromResult<string?>("rehydrated");

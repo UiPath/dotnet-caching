@@ -53,8 +53,6 @@ internal class Forwarding<T> : DispatchProxy
 /// <summary>A connector over a real one whose database can be watched or answered for.</summary>
 internal sealed class InterceptingConnector(IRedisConnector inner, Func<MethodInfo, object?[], (bool Handled, object? Result)>? before = null, Func<MethodInfo, object?[], object?, object?>? after = null) : IRedisConnector
 {
-    private readonly IDatabase _database = Forwarding<IDatabase>.Wrap(inner.Database, before, after);
-
     public event EventHandler? OnConnectionFailed
     {
         add => inner.OnConnectionFailed += value;
@@ -83,7 +81,7 @@ internal sealed class InterceptingConnector(IRedisConnector inner, Func<MethodIn
 
     public Version Version => inner.Version;
 
-    public IDatabase Database => _database;
+    public IDatabase Database { get; } = Forwarding<IDatabase>.Wrap(inner.Database, before, after);
 
     public ISubscriber Subscriber => inner.Subscriber;
 

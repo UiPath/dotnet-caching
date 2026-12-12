@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Samples the control records of a group on both instances, and says whether they agree on one move.</summary>

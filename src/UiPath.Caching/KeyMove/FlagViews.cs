@@ -99,7 +99,7 @@ internal sealed class FlagViews(StageDriverOptions options, TimeProvider time)
 
     private sealed class GroupSamples
     {
-        public Dictionary<string, NodeSample> Nodes { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, NodeSample> Nodes { get; } = [with(StringComparer.Ordinal)];
 
         public int StageFlag { get; set; } = -1;
     }

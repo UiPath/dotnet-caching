@@ -1,5 +1,3 @@
-using UiPath.Caching;
-
 namespace UiPath.Caching.Tests.Redis;
 
 /// <summary>The tiers a layered cache of a test sits over: Redis, a layered cache over Redis, or an application's own cache over Redis.</summary>
@@ -51,7 +49,7 @@ internal sealed class Probe
         set => Volatile.Write(ref _onWrite, value);
     }
 
-    public (bool Handled, object? Result) Before(System.Reflection.MethodInfo method, object?[] args)
+    public (bool Handled, object? Result) Before(System.Reflection.MethodInfo method, object?[] _)
     {
         if (method.Name == "get_TakesAnchor")
         {

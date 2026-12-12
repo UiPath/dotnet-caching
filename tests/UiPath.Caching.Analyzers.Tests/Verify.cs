@@ -1,9 +1,6 @@
 using System.Collections.Immutable;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Testing;
 using Microsoft.CodeAnalysis.Testing;
-using Xunit;
 
 namespace UiPath.Caching.Analyzers.Tests;
 
@@ -20,14 +17,12 @@ internal static class Verify
         """;
 
     // The running runtime's assemblies (UiPath.Caching.Abstractions among them): no reference pack to download.
-    private static readonly ImmutableArray<MetadataReference> References = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
-        .Split(Path.PathSeparator)
-        .Where(path => path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
-        .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))
-        .ToImmutableArray();
 
     /// <summary>The running runtime's assemblies, for a test that builds its own compilation.</summary>
-    internal static ImmutableArray<MetadataReference> RuntimeReferences => References;
+    internal static ImmutableArray<MetadataReference> RuntimeReferences { get; } = [.. ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+        .Split(Path.PathSeparator)
+        .Where(path => path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+        .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))];
 
     public static DiagnosticResult Diagnostic(int location, string allocation, string advice) =>
         new DiagnosticResult(CapturingGeneratorAnalyzer.Rule).WithLocation(location).WithArguments(allocation, advice);
@@ -68,7 +63,7 @@ internal static class Verify
             test.FixedState.Sources.Add(($"/0/Test{i}.cs", usings + fixedSources[i]));
         }
 
-        test.TestState.AdditionalReferences.AddRange(References);
+        test.TestState.AdditionalReferences.AddRange(RuntimeReferences);
         test.SolutionTransforms.Add((solution, project) =>
             solution.WithProjectParseOptions(project, ((CSharpParseOptions)solution.GetProject(project)!.ParseOptions!).WithLanguageVersion(version)));
         test.ExpectedDiagnostics.AddRange(expected);
@@ -91,7 +86,7 @@ internal static class Verify
             test.FixedState.Sources.Add(($"/0/Test{i}.cs", fixedSources[i]));
         }
 
-        test.TestState.AdditionalReferences.AddRange(References);
+        test.TestState.AdditionalReferences.AddRange(RuntimeReferences);
         test.SolutionTransforms.Add((solution, project) =>
             solution.WithProjectCompilationOptions(project, ((CSharpCompilationOptions)solution.GetProject(project)!.CompilationOptions!).WithAllowUnsafe(true)));
         test.ExpectedDiagnostics.AddRange(expected);

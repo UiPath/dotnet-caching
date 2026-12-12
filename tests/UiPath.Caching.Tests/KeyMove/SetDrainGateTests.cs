@@ -1,4 +1,3 @@
-using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
@@ -243,12 +242,10 @@ public class SetDrainGateTests(RedisContainerFixture fixture)
     }
 
     // Holds every continuing page until released.
-    private sealed class HeldScanPace : IScanPace
+    private sealed class HeldScanPace(bool open = false) : IScanPace
     {
         private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private volatile bool _open;
-
-        public HeldScanPace(bool open = false) => _open = open;
+        private volatile bool _open = open;
 
         public TaskCompletionSource Asked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

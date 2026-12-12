@@ -45,10 +45,7 @@ public class QueueCacheFactoryTests
     }
 
     [Fact]
-    public void NullQueueCacheFactory_CreateSetCache_returns_NullSetCache()
-    {
-        NullQueueCacheFactory.Instance.CreateSetCache().Should().BeSameAs(NullSetCache.Instance);
-    }
+    public void NullQueueCacheFactory_CreateSetCache_returns_NullSetCache() => NullQueueCacheFactory.Instance.CreateSetCache().Should().BeSameAs(NullSetCache.Instance);
 
     [Fact]
     public void AddQueueRedis_when_caching_disabled_registers_NullQueueCacheFactory()
@@ -83,12 +80,11 @@ public class QueueCacheFactoryTests
     public class MyService { }
 #pragma warning restore S2094
 
-    private sealed class DependsOnQueueCacheFactory
+    private sealed class DependsOnQueueCacheFactory(IQueueCacheFactory factory)
     {
 #pragma warning disable S1144 // Constructed by the service provider.
-        public DependsOnQueueCacheFactory(IQueueCacheFactory factory) => SetCache = factory.CreateSetCache();
 #pragma warning restore S1144
 
-        public ISetCache SetCache { get; }
+        public ISetCache SetCache { get; } = factory.CreateSetCache();
     }
 }

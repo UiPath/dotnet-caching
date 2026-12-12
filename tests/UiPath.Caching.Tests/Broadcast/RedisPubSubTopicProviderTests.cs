@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Configuration;
 
 namespace UiPath.Caching.Tests.Broadcast;
@@ -9,8 +10,8 @@ public class RedisPubSubTopicProviderTests : IAsyncLifetime
     private RedisCacheOptions _redisCacheOptions = default!;
     private CacheOptions _cacheOptions = default!;
 
-    private RedisPubSubTopicProvider? _sut;
-    private RedisPubSubTopicProvider Sut => _sut ??= _fixture.Create<RedisPubSubTopicProvider>();
+    [AllowNull]
+    private RedisPubSubTopicProvider Sut { get => field ??= _fixture.Create<RedisPubSubTopicProvider>(); set; }
 
     [Fact]
     public void Works_as_expected()
@@ -189,6 +190,6 @@ public class RedisPubSubTopicProviderTests : IAsyncLifetime
         var registry = new PerTopicOptionsRegistry<RedisPubSubTopicOptions>(configuration.GetSection("Broadcast:RedisPubSub:Topics"));
         configureRegistry?.Invoke(registry);
         _fixture.Inject(registry);
-        _sut = null;
+        Sut = null;
     }
 }

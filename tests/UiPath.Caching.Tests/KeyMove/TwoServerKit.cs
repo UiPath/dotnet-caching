@@ -10,8 +10,6 @@ internal sealed class TwoServerKit : IAsyncDisposable
 {
     public const string App = "app";
 
-    private readonly ConnectionMultiplexer _srcMux;
-    private readonly ConnectionMultiplexer _dstMux;
     private readonly Lock _traceLock = new();
     private readonly string _id = Guid.NewGuid().ToString("N")[..10];
     private int _verifyReads;
@@ -19,8 +17,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
     private TwoServerKit(ConnectionMultiplexer srcMux, ConnectionMultiplexer dstMux, KitOptions kit, DateTimeOffset start)
     {
         Time = new ManualTimeProvider(start);
-        _srcMux = srcMux;
-        _dstMux = dstMux;
+        SrcMux = srcMux;
+        DstMux = dstMux;
         Kit = kit;
         LibraryPrefix = $"t{_id}:";
         SrcPrefix = $"s{_id}:";
@@ -72,9 +70,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     public KitOptions Kit { get; }
 
-    public ConnectionMultiplexer SrcMux => _srcMux;
+    public ConnectionMultiplexer SrcMux { get; }
 
-    public ConnectionMultiplexer DstMux => _dstMux;
+    public ConnectionMultiplexer DstMux { get; }
 
     public string LibraryPrefix { get; }
 
@@ -257,7 +255,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        foreach (var mux in new[] { _srcMux, _dstMux })
+        foreach (var mux in new[] { SrcMux, DstMux })
         {
             foreach (var endpoint in mux.GetEndPoints())
             {
@@ -274,8 +272,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
             }
         }
 
-        await _srcMux.DisposeAsync();
-        await _dstMux.DisposeAsync();
+        await SrcMux.DisposeAsync();
+        await DstMux.DisposeAsync();
     }
 
     private static DeferredControlScript? DeferredScript(string method, object?[] args)
@@ -326,7 +324,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
     }
 
     private static System.Net.DnsEndPoint[]? TestNodeList(int? count) => count is { } replicas
-        ? Enumerable.Range(6380, replicas).Select(port => new System.Net.DnsEndPoint("r", port)).ToArray()
+        ? [.. Enumerable.Range(6380, replicas).Select(port => new System.Net.DnsEndPoint("r", port))]
         : null;
 
     private static string KindOf(string script) => script switch
@@ -673,7 +671,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
         return await real.ExecuteAsync(flags);
     }
 
-    /// <summary>The kinds are TRANSIT, CTLSYNC, CMT, CTLCOMMIT, DURABLE, DROP and claim; <paramref name="Times"/> of -1 cuts every one after the first <paramref name="skip"/> that pass.</summary>
+    /// <summary>The kinds are TRANSIT, CTLSYNC, CMT, CTLCOMMIT, DURABLE, DROP and claim; <paramref name="times"/> of -1 cuts every one after the first <paramref name="skip"/> that pass.</summary>
     internal sealed class Cut(RecordSide side, string kind, CutMode mode, int times = -1, int skip = 0)
     {
         private readonly Lock _gate = new();

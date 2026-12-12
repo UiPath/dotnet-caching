@@ -32,10 +32,7 @@ public class ValueHeaderTests
     }
 
     [Theory, MemberData(nameof(JsonFirstBytes))]
-    public void Json_first_bytes_are_headerless(byte first)
-    {
-        ValueHeader.TryRead([first, 0x41, 0x42], out _, out _).Should().BeFalse();
-    }
+    public void Json_first_bytes_are_headerless(byte first) => ValueHeader.TryRead([first, 0x41, 0x42], out _, out _).Should().BeFalse();
 
     [Theory, MemberData(nameof(DefaultProxyOutputs))]
     public void Default_proxy_output_is_headerless(byte[] payload)

@@ -76,11 +76,10 @@ public partial class CorePluginNeutralityTests
         var text = File.ReadAllLines(Path.Combine(RepositoryRoot(), "docs", "reference", "format-ids.md"));
         var start = Array.FindIndex(text, l => l.StartsWith("## Allocation", StringComparison.Ordinal));
         start.Should().BeGreaterThanOrEqualTo(0, "the table sits under an Allocation heading");
-        return text.Skip(start)
+        return [.. text.Skip(start)
             .Select(l => Row().Match(l))
             .Where(m => m.Success)
-            .Select(m => (m.Groups["kind"].Value, m.Groups["owner"].Value, m.Groups["name"].Value, Convert.ToInt32(m.Groups["id"].Value, 16)))
-            .ToList();
+            .Select(m => (m.Groups["kind"].Value, m.Groups["owner"].Value, m.Groups["name"].Value, Convert.ToInt32(m.Groups["id"].Value, 16)))];
     }
 
     private static string RepositoryRoot()

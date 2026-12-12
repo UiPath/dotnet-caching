@@ -1,8 +1,5 @@
-using BenchmarkDotNet.Attributes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
-using UiPath.Caching.Config;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Benchmarks;

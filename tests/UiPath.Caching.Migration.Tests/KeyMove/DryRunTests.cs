@@ -1,7 +1,6 @@
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Tests.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
@@ -197,7 +196,7 @@ public sealed class DryRunTests(RedisFixture fixture)
     public async Task Past_the_decode_cap_one_key_in_every_few_is_decoded_and_the_counts_stay_exact()
     {
         await using var kit = await MoverKit.CreateAsync(fixture);
-        await kit.SeedAsync(Enumerable.Range(1, 8).Select(i => "k" + i).ToArray());
+        await kit.SeedAsync([.. Enumerable.Range(1, 8).Select(i => "k" + i)]);
 
         var report = await Runner(kit, options: new DryRunOptions { DecodeCap = 2, SampleEvery = 3 }).RunAsync(Ct);
 

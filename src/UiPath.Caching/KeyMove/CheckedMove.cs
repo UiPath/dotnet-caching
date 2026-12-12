@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Executes a checked string effect on one side and records a broken contract on the group's state side.</summary>

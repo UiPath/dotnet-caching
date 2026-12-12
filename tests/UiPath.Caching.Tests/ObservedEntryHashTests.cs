@@ -1,13 +1,10 @@
 using System.Reflection;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using Moq;
-using NSubstitute;
 using UiPath.Caching.Config;
 using UiPath.Caching.Locking;
 using UiPath.Caching.Telemetry;
-using UiPath.Caching.Tests.Broadcast;
 using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Telemetry;
 
@@ -60,7 +57,7 @@ public class ObservedEntryHashTests
         var data = new TheoryData<HashCall, bool, int>();
         foreach (var call in Enum.GetValues<HashCall>())
         {
-            foreach (var span in call is HashCall.GetOrAddBeforeTheKey or HashCall.GetOrAddUnderTheKey ? new[] { false } : new[] { false, true })
+            foreach (var span in call is HashCall.GetOrAddBeforeTheKey or HashCall.GetOrAddUnderTheKey ? new[] { false } : [false, true])
             {
                 foreach (var moment in new[] { 59_000, 60_000, 65_000 })
                 {
@@ -77,7 +74,7 @@ public class ObservedEntryHashTests
         var data = new TheoryData<HashCall, bool>();
         foreach (var call in Enum.GetValues<HashCall>())
         {
-            foreach (var span in call is HashCall.GetOrAddBeforeTheKey or HashCall.GetOrAddUnderTheKey ? new[] { false } : new[] { false, true })
+            foreach (var span in call is HashCall.GetOrAddBeforeTheKey or HashCall.GetOrAddUnderTheKey ? new[] { false } : [false, true])
             {
                 data.Add(call, span);
             }

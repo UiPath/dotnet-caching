@@ -1,5 +1,3 @@
-using UiPath.Caching.Migration.Tests.Support;
-
 namespace UiPath.Caching.Migration.Tests;
 
 public sealed class LibraryBatchTests
@@ -85,7 +83,7 @@ public sealed class LibraryBatchTests
 
             return token.IsCancellationRequested
                 ? Task.FromCanceled<KeyValuePair<string, Item?>[]>(token)
-                : factory(entries.Select(entry => entry.Value).ToArray(), token);
+                : factory([.. entries.Select(entry => entry.Value)], token);
         };
 
         (await batch.GetOrAddAsync<string>([], Generate, default, Ct)).Should().BeEmpty();

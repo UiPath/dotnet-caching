@@ -2,7 +2,6 @@ using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
@@ -523,10 +522,7 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
         await kit.Kit.SetStateAsync(state, nPop: 0);
         var replace = new HashWriteOptions(HashCacheSetOption.KeyReplace, _clock.ToDateTimeOffset(Life));
         var merge = new HashWriteOptions(HashCacheSetOption.HashReplace, _clock.ToDateTimeOffset(Life));
-        async Task NoSystemFieldAsync(string key, string step)
-        {
-            (await kit.AllFieldsAsync(kit.L(key))).Keys.Where(f => f.StartsWith('_')).Should().BeEmpty(step);
-        }
+        async Task NoSystemFieldAsync(string key, string step) => (await kit.AllFieldsAsync(kit.L(key))).Keys.Where(f => f.StartsWith('_')).Should().BeEmpty(step);
 
         (await kit.Client.SetAsync("k", new Dictionary<string, Item?> { ["a"] = new("1") }, replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
         await NoSystemFieldAsync("k", "after a replace");

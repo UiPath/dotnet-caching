@@ -1,6 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.Locking;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Tests.Redis;
 

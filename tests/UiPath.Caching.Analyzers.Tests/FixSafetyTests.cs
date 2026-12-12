@@ -1,5 +1,3 @@
-using Xunit;
-
 namespace UiPath.Caching.Analyzers.Tests;
 
 /// <summary>Shapes where moving the captures into state would not compile or would change what the call does: the fix stays away, or adapts.</summary>

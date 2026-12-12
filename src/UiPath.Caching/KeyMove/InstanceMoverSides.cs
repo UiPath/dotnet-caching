@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>The two instances as the mover sees them: their data views, their primaries, and the signals that show either one changed.</summary>

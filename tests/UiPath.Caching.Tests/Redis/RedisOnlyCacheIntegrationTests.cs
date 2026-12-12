@@ -1,7 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis.Profiling;
 using UiPath.Caching.Config;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Tests.Redis;
 

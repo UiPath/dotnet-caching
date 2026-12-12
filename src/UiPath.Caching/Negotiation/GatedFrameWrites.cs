@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Negotiation;
 
-internal sealed class GatedFrameWrites(bool configured, IFormatWriteGate? gate, ILogger logger) : IEntryFrameWrites
+internal sealed partial class GatedFrameWrites(bool configured, IFormatWriteGate? gate, ILogger logger) : IEntryFrameWrites
 {
     public static GatedFrameWrites Never { get; } = new(false, null, NullLogger.Instance);
 
@@ -16,8 +16,11 @@ internal sealed class GatedFrameWrites(bool configured, IFormatWriteGate? gate, 
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            logger.LogWarning(ex, "The format write gate threw; treated as closed.");
+            LogGateThrew(logger, ex);
             return "gate_error";
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The format write gate threw; treated as closed.")]
+    private static partial void LogGateThrew(ILogger logger, Exception exception);
 }

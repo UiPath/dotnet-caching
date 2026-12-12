@@ -4,7 +4,6 @@ using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Negotiation;
 using UiPath.Caching.Policies;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Serialization;
 using UiPath.Caching.Telemetry;
 

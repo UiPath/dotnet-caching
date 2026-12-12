@@ -265,7 +265,7 @@ internal sealed partial class RedisHashCache
         }
 
         var unreadable = 0;
-        ParseCacheEntry<T>(cacheKey, redisKey, entries, null, format.Readable, ref unreadable, out var tagged);
+        ParseCacheEntry<T>(redisKey, entries, null, format.Readable, ref unreadable, out var tagged);
         if (unreadable == 0 && !tagged)
         {
             return false;
@@ -304,7 +304,7 @@ internal sealed partial class RedisHashCache
         var operation = StartOperation<T>(nameof(GetInnerCacheEntryAsync));
         try
         {
-            ret = await GetCacheEntryForKeyAsync<T?, TFormat>(cacheKey, redisKey, format, token, atomic).ConfigureAwait(false);
+            ret = await GetCacheEntryForKeyAsync<T?, TFormat>(redisKey, format, token, atomic).ConfigureAwait(false);
             operation.Stop();
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -325,7 +325,7 @@ internal sealed partial class RedisHashCache
         return ret;
     }
 
-    private async ValueTask<ICacheEntry<IDictionary<string, T?>>> GetCacheEntryForKeyAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, TFormat format, CancellationToken token, bool atomic = false)
+    private async ValueTask<ICacheEntry<IDictionary<string, T?>>> GetCacheEntryForKeyAsync<T, TFormat>(RedisKey redisKey, TFormat format, CancellationToken token, bool atomic = false)
         where TFormat : struct, IValueFormat
     {
         token.ThrowIfCancellationRequested();
@@ -382,7 +382,7 @@ internal sealed partial class RedisHashCache
         }
 
         var unreadable = 0;
-        var entry = ParseCacheEntry<T>(cacheKey, redisKey, result.Value.Entries, result.Value.Expiration, format.Readable, ref unreadable, out var tagged);
+        var entry = ParseCacheEntry<T>(redisKey, result.Value.Entries, result.Value.Expiration, format.Readable, ref unreadable, out var tagged);
         if (!tagged)
         {
             TrackUnreadableRead(unreadable);

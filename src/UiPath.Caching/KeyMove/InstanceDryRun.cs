@@ -1,5 +1,4 @@
 using System.Globalization;
-using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
@@ -173,7 +172,7 @@ internal sealed class InstanceDryRun(
 
         public Func<string, string>? CacheOf { get; init; }
 
-        public Dictionary<string, long> MovableByCache { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, long> MovableByCache { get; } = [with(StringComparer.Ordinal)];
 
         public bool LeaseLost { get; set; }
 

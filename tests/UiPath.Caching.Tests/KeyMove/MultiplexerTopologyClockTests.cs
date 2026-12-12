@@ -1,5 +1,4 @@
 using System.Net;
-using NSubstitute;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 

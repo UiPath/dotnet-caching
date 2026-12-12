@@ -55,10 +55,7 @@ public class StaleReadEntryTests
 
     [Theory]
     [MemberData(nameof(OtherEntries), DisableDiscoveryEnumeration = true)]
-    public void An_entry_from_any_other_source_is_not_stale(ICacheEntry entry)
-    {
-        entry.IsStale.Should().BeFalse();
-    }
+    public void An_entry_from_any_other_source_is_not_stale(ICacheEntry entry) => entry.IsStale.Should().BeFalse();
 
     [Fact]
     public void Serves_refuses_a_copy_past_the_writers_bound()

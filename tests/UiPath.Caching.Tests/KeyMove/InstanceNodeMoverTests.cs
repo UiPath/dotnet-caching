@@ -1,7 +1,6 @@
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Tests.KeyMove;
 

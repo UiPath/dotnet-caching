@@ -1,6 +1,3 @@
-using BenchmarkDotNet.Attributes;
-using UiPath.Caching.Benchmarks;
-
 namespace UiPath.Caching.Benchmarks;
 
 [GroupBenchmarksBy(BenchmarkDotNet.Configs.BenchmarkLogicalGroupRule.ByMethod)]
@@ -10,7 +7,7 @@ namespace UiPath.Caching.Benchmarks;
 public class CacheBenchmark
 {
 
-    private const int _batchSize = 50;
+    private const int BatchSize = 50;
     private Entry<CustomObject>[] _entries = default!;
 
     [Params(500, 2_500)]
@@ -50,7 +47,7 @@ public class CacheBenchmark
     [Benchmark]
     public async Task ReadKnownKeys()
     {
-        var tasks = Enumerable.Range(0, _batchSize).Select(async i =>
+        var tasks = Enumerable.Range(0, BatchSize).Select(async i =>
         {
             var key = $"key_{Random.Shared.Next(0, NumKeys)}";
             var tasks = Enumerable.Range(0, 4).Select(async i => await RandomCache.GetAsync(key, CancellationToken.None)).ToArray();
@@ -62,7 +59,7 @@ public class CacheBenchmark
     [Benchmark]
     public async Task ReadUnknownKeys()
     {
-        var tasks = Enumerable.Range(0, _batchSize).Select(async i =>
+        var tasks = Enumerable.Range(0, BatchSize).Select(async i =>
         {
             var key = $"key_{Guid.NewGuid()}";
             return await RandomCache.GetAsync(key, CancellationToken.None);
@@ -73,7 +70,7 @@ public class CacheBenchmark
     [Benchmark]
     public async Task UpdateKnownKeys()
     {
-        var tasks = Enumerable.Range(0, _batchSize).Select(async i =>
+        var tasks = Enumerable.Range(0, BatchSize).Select(async i =>
         {
             var key = $"key_{Random.Shared.Next(0, NumKeys)}";
             await RandomCache.SetAsync(key, CreateRandomObject(), CancellationToken.None);

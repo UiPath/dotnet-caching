@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Migration.Tests.Support;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -144,7 +143,7 @@ public sealed class MoverWrittenAfterS3Tests(RedisFixture fixture)
         {
             var first = await time.NextTimerAsync(Ct);
             var second = await time.NextTimerAsync(Ct);
-            new[] { first, second }.Should().BeEquivalentTo(new[] { MoverKit.Quick.MoverPollInterval, MoverKit.Quick.MoverPassInterval });
+            new[] { first, second }.Should().BeEquivalentTo([MoverKit.Quick.MoverPollInterval, MoverKit.Quick.MoverPassInterval]);
         }
         finally
         {

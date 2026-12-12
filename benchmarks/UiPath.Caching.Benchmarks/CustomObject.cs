@@ -49,19 +49,14 @@ public class CustomObject
         };
 
         return customObject;
-
     }
 
-    private static long GenerateRandomLong()
-    {
-        return BitConverter.ToInt64(GenerateRandomBytes(sizeof(long)), 0);
-    }
+    private static long GenerateRandomLong() => BitConverter.ToInt64(GenerateRandomBytes(sizeof(long)), 0);
 
     private static string GenerateRandomString(int length)
     {
         const string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-        return new string(Enumerable.Repeat(chars, length)
-          .Select(s => s[Random.Shared.Next(s.Length)]).ToArray());
+        return new string([.. Enumerable.Repeat(chars, length).Select(s => s[Random.Shared.Next(s.Length)])]);
     }
 
     private static byte[] GenerateRandomBytes(int length)

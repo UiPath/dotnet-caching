@@ -1,7 +1,4 @@
-using BenchmarkDotNet.Attributes;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using UiPath.Caching.Config;
 
 namespace UiPath.Caching.Benchmarks;
 
@@ -22,7 +19,7 @@ public class BatchRemoveBenchmark
         _host = HostHelper.GetHost(0, cache: KnownCacheProviderNames.InMemory);
         await _host.StartAsync();
         _cache = _host.Services.GetRequiredService<ICache<string>>();
-        _keys = Enumerable.Range(0, Count).Select(i => (CacheKey)$"bench:remove:{i}").ToArray();
+        _keys = [.. Enumerable.Range(0, Count).Select(i => (CacheKey)$"bench:remove:{i}")];
     }
 
     [GlobalCleanup]

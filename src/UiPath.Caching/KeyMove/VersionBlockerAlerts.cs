@@ -15,7 +15,7 @@ internal sealed class VersionBlockerAlerts
 
         if (blocker.Code == RegisteredKeySpace.UnconfirmedVersion)
         {
-            var deferred = _deferred ??= new Dictionary<string, KeyMoveAlert>(StringComparer.Ordinal);
+            var deferred = _deferred ??= [with(StringComparer.Ordinal)];
             if (!deferred.ContainsKey(blocker.Cache))
             {
                 deferred.Add(blocker.Cache, blocker.ToAlert(group, key));
@@ -31,7 +31,7 @@ internal sealed class VersionBlockerAlerts
     {
         if (other._deferred is { } alerts)
         {
-            _deferred ??= new(StringComparer.Ordinal);
+            _deferred ??= [with(StringComparer.Ordinal)];
             foreach (var (cache, alert) in alerts)
             {
                 _deferred.TryAdd(cache, alert);

@@ -1,5 +1,3 @@
-using UiPath.Caching.Locking;
-
 namespace UiPath.Caching;
 
 /// <summary><see cref="IQueueCacheProvider"/> for the multilayer backing: a local snapshot (L1) in front of the Redis set cache (L2), taken from <see cref="IQueueCacheFactory"/> through a <see cref="Func{TResult}"/> resolved lazily, since the factory is built from the providers and a direct dependency would be a construction-time cycle.</summary>

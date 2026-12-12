@@ -59,25 +59,13 @@ public class SpanKeyRemoveTests
         await cache.Received(1).RemoveAsync<string>(new CacheKey("user:42"), Ct);
     }
 
-    private static bool Remove<T>(ICache cache, string key)
-    {
-        return Complete(cache.RemoveAsync<T>($"{key}", Ct));
-    }
+    private static bool Remove<T>(ICache cache, string key) => Complete(cache.RemoveAsync<T>($"{key}", Ct));
 
-    private static bool Remove<T>(ICache<T> cache, string key)
-    {
-        return Complete(cache.RemoveAsync($"{key}", Ct));
-    }
+    private static bool Remove<T>(ICache<T> cache, string key) => Complete(cache.RemoveAsync($"{key}", Ct));
 
-    private static bool Remove<T>(IHashCache cache, string key)
-    {
-        return Complete(cache.RemoveAsync<T>($"{key}", Ct));
-    }
+    private static bool Remove<T>(IHashCache cache, string key) => Complete(cache.RemoveAsync<T>($"{key}", Ct));
 
-    private static bool Remove<T>(IHashCache<T> cache, string key)
-    {
-        return Complete(cache.RemoveAsync($"{key}", Ct));
-    }
+    private static bool Remove<T>(IHashCache<T> cache, string key) => Complete(cache.RemoveAsync($"{key}", Ct));
 
     private static bool Complete(ValueTask<bool> remove) =>
         remove.AsTask().GetAwaiter().GetResult();

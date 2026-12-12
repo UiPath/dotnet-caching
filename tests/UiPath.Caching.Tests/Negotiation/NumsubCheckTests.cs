@@ -2,7 +2,6 @@ using System.Net;
 using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 using UiPath.Caching.Negotiation;
-using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Negotiation;
 
@@ -22,6 +21,7 @@ public class NumsubCheckTests
         _nodeList.Database.Multiplexer.Returns(_multiplexer);
         _connector.Database.Returns(_nodeList.Database);
         _multiplexer.GetSubscriber(Arg.Any<object>()).Returns(_subscriber);
+        _logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
     }
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;

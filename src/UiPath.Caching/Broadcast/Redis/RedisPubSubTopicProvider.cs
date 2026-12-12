@@ -12,7 +12,6 @@ public class RedisPubSubTopicProvider : RedisTopicProviderBase, IPubSubSubscript
     private readonly PerTopicOptionsRegistry<RedisPubSubTopicOptions> _registry;
     private readonly Uri _sourceUri;
     private readonly TimeProvider _clock;
-    private readonly IRedisChannelStrategy _defaultChannelStrategy;
     private readonly CancellationTokenSource _stopTokenSource = new();
     private readonly ILogger<RedisPubSubTopicProvider> _logger;
     private bool _disposed;
@@ -52,7 +51,7 @@ public class RedisPubSubTopicProvider : RedisTopicProviderBase, IPubSubSubscript
         _resiliencePipelineProvider = resiliencePipelineProvider;
         _logger = loggerFactory.Create<RedisPubSubTopicProvider>();
         _sourceUri = cacheOptions.SourceUri ?? CacheOptions.MachineUri;
-        _defaultChannelStrategy = _options.RedisChannelStrategy ?? new PrefixStrategy(RedisKeyspaces.PubSub, cacheOptions);
+        DefaultChannelStrategy = _options.RedisChannelStrategy ?? new PrefixStrategy(RedisKeyspaces.PubSub, cacheOptions);
         Enabled = _options.Enabled;
     }
 
@@ -62,7 +61,7 @@ public class RedisPubSubTopicProvider : RedisTopicProviderBase, IPubSubSubscript
 
     public override bool Enabled { get; }
 
-    internal IRedisChannelStrategy DefaultChannelStrategy => _defaultChannelStrategy;
+    internal IRedisChannelStrategy DefaultChannelStrategy { get; }
 
     IReadOnlyList<string> IPubSubSubscriptions.Channels() =>
         [.. Topics().Where(topic => topic.Countable).Select(topic => topic.ChannelName).Distinct(StringComparer.Ordinal)];
@@ -82,7 +81,7 @@ public class RedisPubSubTopicProvider : RedisTopicProviderBase, IPubSubSubscript
     protected override ITopic<ICacheEvent> CreateInternalTopic(TopicKey topicKey)
     {
         var resolved = ResolveOptions(topicKey) ?? _options;
-        var strategy = resolved.RedisChannelStrategy ?? _defaultChannelStrategy;
+        var strategy = resolved.RedisChannelStrategy ?? DefaultChannelStrategy;
         var topic = new RedisPubSubTopic<ICacheEvent>(
             topicKey,
             _sourceUri,

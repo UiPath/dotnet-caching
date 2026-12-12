@@ -1,5 +1,4 @@
 using System.Globalization;
-using StackExchange.Redis;
 
 namespace UiPath.Caching.KeyMove;
 
@@ -656,10 +655,8 @@ internal static partial class InstanceMoveGates
         StartRound.Pair(input.Source.InventorySpan?.Invoke(), input.Destination.InventorySpan?.Invoke(), input.Time);
 
     private static async Task<(InstanceInventory? Inventory, bool Reused)> ReadInventoryAsync(
-        InstanceMoveGateSide side, long? listingBudget, string gate, List<GateFailure> failures, GateInventoryRead request, CancellationToken cancellationToken)
-    {
-        return await ReadAsync(gate, () => side.Inventory(listingBudget, request, cancellationToken), failures).ConfigureAwait(false);
-    }
+        InstanceMoveGateSide side, long? listingBudget, string gate, List<GateFailure> failures, GateInventoryRead request, CancellationToken cancellationToken) =>
+        await ReadAsync(gate, () => side.Inventory(listingBudget, request, cancellationToken), failures).ConfigureAwait(false);
 
     private static Task<bool> ReadAsync(string gate, Func<Task> read, List<GateFailure> failures, string? side = null) =>
         ReadAsync(

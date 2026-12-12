@@ -17,7 +17,6 @@ internal sealed class GroupCutover(string group)
     private int _unconfirmed;
     private long _withdrawals;
     private long _ackGeneration;
-    private long _publishedGeneration;
 
     public string Group { get; } = group;
 
@@ -45,8 +44,8 @@ internal sealed class GroupCutover(string group)
     /// <summary>The generation the store last took from this node, or an earlier one; never ahead of <see cref="AckGeneration"/>.</summary>
     public long PublishedGeneration
     {
-        get => Volatile.Read(ref _publishedGeneration);
-        set => Volatile.Write(ref _publishedGeneration, value);
+        get => Volatile.Read(ref field);
+        set => Volatile.Write(ref field, value);
     }
 
     internal int SourceCalls => Volatile.Read(ref _sourceCalls);

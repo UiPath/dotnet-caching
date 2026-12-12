@@ -346,7 +346,7 @@ internal sealed class DryRunner
 
     private sealed class Run(IGroupKeySpace space)
     {
-        private readonly Dictionary<string, CacheInventory> _caches = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, CacheInventory> _caches = [with(StringComparer.Ordinal)];
 
         public IReadOnlyDictionary<string, CacheInventory> Caches => _caches;
 

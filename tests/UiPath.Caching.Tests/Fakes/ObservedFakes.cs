@@ -76,7 +76,7 @@ internal sealed class OpenMemoryCacheFactory(TimeProvider clock) : IMemoryCacheF
 /// <summary>A real <see cref="MemoryCache"/> that tells the test every eviction: the value, and why it left.</summary>
 internal sealed class LoggedMemoryCacheFactory(TimeProvider clock) : IMemoryCacheFactory, IHeldStore
 {
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly List<(object? Value, EvictionReason Reason)> _evictions = [];
 
     public AsyncTestSignal Changes { get; } = new();

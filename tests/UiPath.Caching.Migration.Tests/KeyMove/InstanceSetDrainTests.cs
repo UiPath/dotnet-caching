@@ -1,4 +1,3 @@
-using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Tests.KeyMove;
 

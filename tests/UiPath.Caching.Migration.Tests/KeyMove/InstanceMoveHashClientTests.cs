@@ -1,7 +1,6 @@
 using System.Reflection;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Tests.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
@@ -128,7 +127,7 @@ public sealed class InstanceMoveHashClientTests(TwoServerFixture fixture)
 
         (await rig.Raw(forking).HashLengthAsync(rig.Data(forking, Key))).Should().Be(outcome == WriteOutcome.NotSent ? length : 0);
         var landed = await rig.Raw(landing).HashGetAllAsync(rig.Data(landing, Key));
-        landed.Select(entry => entry.Name.ToString()).Where(name => name != KnownFieldNames.VersionKey).Should().BeEquivalentTo(copy == "none" ? ["c"] : Array.Empty<string>());
+        landed.Select(entry => entry.Name.ToString()).Where(name => name != KnownFieldNames.VersionKey).Should().BeEquivalentTo(copy == "none" ? ["c"] : []);
     }
 
     [Theory]
@@ -619,7 +618,7 @@ public sealed class InstanceMoveHashClientTests(TwoServerFixture fixture)
     }
 
     private static IDatabase Recording(IDatabase database, List<string> calls) =>
-        Support.InterceptingProxy.Wrap(database, (MethodInfo method, object?[] _) =>
+        Support.InterceptingProxy.Wrap(database, (method, _) =>
         {
             lock (calls)
             {

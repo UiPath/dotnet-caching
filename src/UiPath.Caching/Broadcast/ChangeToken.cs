@@ -16,7 +16,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
     // registers while it holds its entry's lock, and the refresh callback waits for that lock to replace the entry.
     // Its own object and not the token, which is public: outside code could lock on a token.
     // A Lock costs 16 bytes more per local entry than a plain object, so the plain object is kept.
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
 
     // The topic when the token takes itself off it, which saves the subscription object of every local entry. The subscription for any other topic. Null once released.
     private object? _unsubscriber;
@@ -484,7 +484,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
         if (properties.TryGetValue(KnownFieldNames.PeerMetadataKey, out object? m) && m is not null
             && (m is IDictionary<string, string?> metadata || _shared.Serializer.TryDeserialize(m, out metadata!)))
         {
-            return metadata is null ? null : new Dictionary<string, string?>(metadata);
+            return metadata is null ? null : [with(metadata)];
         }
 
         return null;

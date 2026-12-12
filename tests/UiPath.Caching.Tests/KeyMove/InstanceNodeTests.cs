@@ -1,7 +1,6 @@
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
@@ -1116,7 +1115,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
     private static IAdvertSource NoAdverts()
     {
         var adverts = Substitute.For<IAdvertSource>();
-        adverts.ReadAsync(default).ReturnsForAnyArgs(Array.Empty<NodeAdvert>());
+        adverts.ReadAsync(default).ReturnsForAnyArgs([]);
         return adverts;
     }
 

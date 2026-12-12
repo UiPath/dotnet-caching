@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Tests;
 

@@ -93,10 +93,7 @@ public abstract partial class MultilayerCacheBase
         var known = items.TryGetNonEnumeratedCount(out var total);
         var topicWide = known && BatchTopicInvalidationThreshold is { } threshold && total > threshold;
         var composed = items as ComposedKeys<TItem>;
-        if (composed is not null)
-        {
-            composed.RestoredPerChunk = true;
-        }
+        composed?.RestoredPerChunk = true;
 
         var run = new BatchRun<TItem, TState>(state, process, !topicWide, BatchChunkSize, known ? total : 0, BatchConcurrentChunks, token) { Composed = composed };
         CacheKey? first = null;
@@ -158,7 +155,7 @@ public abstract partial class MultilayerCacheBase
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "The topic-wide invalidation of {Cache} could not be published.", Name);
+            LogTopicInvalidationFailed(ex, Name);
         }
 
         Telemetry.TryTrackEvent(TopicInvalidationEvent, [new("cache.name", Name), new("announced", announced ? "true" : "false")]);
@@ -169,8 +166,11 @@ public abstract partial class MultilayerCacheBase
             return failed;
         }
 
-        return items is ComposedKeys<TItem> composed ? composed.Originals() : items.Select(keyOf).ToList();
+        return items is ComposedKeys<TItem> composed ? composed.Originals() : [.. items.Select(keyOf)];
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The topic-wide invalidation of {Cache} could not be published.")]
+    private partial void LogTopicInvalidationFailed(Exception exception, string cache);
 
     /// <summary>The first <see cref="Count"/> items were issued, the rest not.</summary>
     private protected readonly record struct Issued(bool[] Results, int Count, bool Cancelled);

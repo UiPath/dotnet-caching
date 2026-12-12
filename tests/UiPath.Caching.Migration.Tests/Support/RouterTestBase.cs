@@ -58,10 +58,7 @@ public abstract class RouterTestBase : IAsyncDisposable
 
         var core = (router as Router)?.Core;
         router.ModeChanged += Changed;
-        if (core is not null)
-        {
-            core.StartFailed += Failed;
-        }
+        core?.StartFailed += Failed;
 
         try
         {
@@ -76,10 +73,7 @@ public abstract class RouterTestBase : IAsyncDisposable
         finally
         {
             router.ModeChanged -= Changed;
-            if (core is not null)
-            {
-                core.StartFailed -= Failed;
-            }
+            core?.StartFailed -= Failed;
         }
     }
 

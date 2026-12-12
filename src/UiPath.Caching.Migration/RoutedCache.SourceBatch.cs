@@ -752,11 +752,11 @@ internal sealed partial class RoutedCache<T>
         private readonly string _cache;
         private readonly CacheEpoch _epoch;
         private readonly SourceBatchRead[] _reads;
-        private readonly Dictionary<string, List<int>> _indices = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<int>> _indices = [with(StringComparer.Ordinal)];
         private readonly PriorityQueue<int, DateTimeOffset> _deadlines = new();
         private readonly Lock _invalidationGate = new();
         private long _observedEpoch;
-        private HashSet<string> _invalidated = new(StringComparer.Ordinal);
+        private HashSet<string> _invalidated = [with(StringComparer.Ordinal)];
         private bool _tierCleared;
 
         public SourceBatchLocalHits(LocalTier tier, string cache, CacheEpoch epoch, string[] keys, SourceBatchRead[] reads)
@@ -846,7 +846,7 @@ internal sealed partial class RoutedCache<T>
                 }
 
                 var pending = _invalidated;
-                _invalidated = new HashSet<string>(StringComparer.Ordinal);
+                _invalidated = [with(StringComparer.Ordinal)];
                 return (tierCleared, pending);
             }
         }

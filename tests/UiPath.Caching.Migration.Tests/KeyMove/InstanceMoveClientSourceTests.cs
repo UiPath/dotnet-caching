@@ -1,6 +1,5 @@
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Tests.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
@@ -26,7 +25,7 @@ public sealed class InstanceMoveClientSourceTests(TwoServerFixture fixture)
     public async Task A_failed_sample_in_a_two_copy_state_reads_unavailable_and_only_the_source_counts_for_the_breaker(bool sourceFails, bool noOrigin)
     {
         var breaker = Breaker();
-        IDatabase Down(IDatabase database) => DatabaseHooks.Failing(database, DatabaseHooks.Down);
+        static IDatabase Down(IDatabase database) => DatabaseHooks.Failing(database, DatabaseHooks.Down);
         var options = new InstanceMoveRig.RigOptions
         {
             NoOrigin = noOrigin,

@@ -58,13 +58,10 @@ public class GlobAgreementWithRedisTests(RedisContainerFixture fixture)
         }
         finally
         {
-            await db.KeyDeleteAsync(keys.Select(k => (RedisKey)(prefix + k)).ToArray());
+            await db.KeyDeleteAsync([.. keys.Select(k => (RedisKey)(prefix + k))]);
         }
     }
 
     [Fact]
-    public void The_pattern_and_key_tables_cover_the_branches()
-    {
-        (Patterns.Distinct().Count() * Keys.Distinct().Count()).Should().BeGreaterThan(5000);
-    }
+    public void The_pattern_and_key_tables_cover_the_branches() => (Patterns.Distinct().Count() * Keys.Distinct().Count()).Should().BeGreaterThan(5000);
 }

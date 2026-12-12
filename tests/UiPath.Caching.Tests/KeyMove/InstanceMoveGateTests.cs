@@ -52,10 +52,7 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Fact]
-    public async Task Healthy_start_uses_no_receiving_stream_readiness_or_wait_proof()
-    {
-        (await CheckAsync(Ready())).Should().BeEmpty();
-    }
+    public async Task Healthy_start_uses_no_receiving_stream_readiness_or_wait_proof() => (await CheckAsync(Ready())).Should().BeEmpty();
 
     [Theory]
     [InlineData("claim")]
@@ -532,7 +529,7 @@ public sealed partial class InstanceMoveGateTests
                 {
                     var refresh = request.Refresh;
                     reads.Add(refresh);
-                    return Task.FromResult((Inventory(foreignSourceKeys: Enumerable.Range(1, 100).Select(number => $"{number:X2}").ToArray()), true));
+                    return Task.FromResult((Inventory(foreignSourceKeys: [.. Enumerable.Range(1, 100).Select(number => $"{number:X2}")]), true));
                 },
             },
         };
@@ -876,5 +873,5 @@ public sealed partial class InstanceMoveGateTests
     }
 
     private static Task<ClaimRecord> Claim(params (string Field, string Value)[] entries) =>
-        Task.FromResult(ClaimRecord.From(entries.Select(e => KeyValuePair.Create(e.Field, e.Value)).ToArray()));
+        Task.FromResult(ClaimRecord.From([.. entries.Select(e => KeyValuePair.Create(e.Field, e.Value))]));
 }
