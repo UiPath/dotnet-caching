@@ -32,10 +32,8 @@ public class IntentGatesTests
     }
 
     [Fact]
-    public async Task Start_refuses_a_primary_view_without_memory_readings()
-    {
+    public async Task Start_refuses_a_primary_view_without_memory_readings() =>
         Waits(await DecideAsync(Input(ReadyOff(), preflight: new PreflightResult([]))), "start_blocked", "start.memory_headroom");
-    }
 
     [Fact]
     public async Task Start_waits_for_each_advertised_node_to_report_the_group_format_settled()

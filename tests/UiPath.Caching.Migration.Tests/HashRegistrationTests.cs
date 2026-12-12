@@ -11,10 +11,7 @@ public sealed class HashRegistrationTests : RouterTestBase
     private const int Cap = 9;
 
     [Fact]
-    public void GetHash_requires_an_implementation()
-    {
-        typeof(IRouter).GetMethod(nameof(IRouter.GetHash))!.IsAbstract.Should().BeTrue();
-    }
+    public void GetHash_requires_an_implementation() => typeof(IRouter).GetMethod(nameof(IRouter.GetHash))!.IsAbstract.Should().BeTrue();
 
     [Fact]
     public void A_hash_cannot_use_an_excluded_name()

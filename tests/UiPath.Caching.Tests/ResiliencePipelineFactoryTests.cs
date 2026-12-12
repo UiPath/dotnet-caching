@@ -19,10 +19,7 @@ public class ResiliencePipelineFactoryTest(ITestContextAccessor testContextAcces
     private ILogger<ResiliencePipeline<bool>> _boolLogger = default!;
 
     [Fact]
-    public void DefaultPipelineConfiguration()
-    {
-        AssertStrategies(4);
-    }
+    public void DefaultPipelineConfiguration() => AssertStrategies(4);
 
     [Fact]
     public void RethrowCircuitBreakerExceptions()
@@ -61,8 +58,6 @@ public class ResiliencePipelineFactoryTest(ITestContextAccessor testContextAcces
         _resiliencePoliciesOptions.RetryCount = count;
         AssertStrategies(3);
     }
-
-
 
     [Fact]
     public void AllDisabled()

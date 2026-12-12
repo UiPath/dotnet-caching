@@ -29,10 +29,7 @@ public class SerializerPolicyLayeredConfigurationTests
     }
 
     [Fact]
-    public void A_single_layer_binds_the_list_as_written()
-    {
-        Bind(Layer("""["json", "fast"]""")).Read.Should().Equal("json", "fast");
-    }
+    public void A_single_layer_binds_the_list_as_written() => Bind(Layer("""["json", "fast"]""")).Read.Should().Equal("json", "fast");
 
     private static string Layer(string read) => $$"""{ "Serializer": { "Read": {{read}} } }""";
 

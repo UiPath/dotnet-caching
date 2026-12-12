@@ -52,10 +52,7 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Fact]
-    public async Task Healthy_start_uses_no_receiving_stream_readiness_or_wait_proof()
-    {
-        (await CheckAsync(Ready())).Should().BeEmpty();
-    }
+    public async Task Healthy_start_uses_no_receiving_stream_readiness_or_wait_proof() => (await CheckAsync(Ready())).Should().BeEmpty();
 
     [Theory]
     [InlineData("claim")]

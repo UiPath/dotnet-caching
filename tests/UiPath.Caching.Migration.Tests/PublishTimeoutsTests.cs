@@ -71,10 +71,7 @@ public sealed class PublishTimeoutsTests
 
         public override long TimestampFrequency => Inner.TimestampFrequency;
 
-        public void Watch(Task watched)
-        {
-            _watched = watched;
-        }
+        public void Watch(Task watched) => _watched = watched;
 
         public override long GetTimestamp() => Inner.GetTimestamp();
 

@@ -405,10 +405,8 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
     }
 
     [Fact]
-    public void An_inner_copy_without_a_deadline_is_never_fresh()
-    {
+    public void An_inner_copy_without_a_deadline_is_never_fresh() =>
         MultilayerCacheBase.InnerCopyFreshEnough(DateTimeOffset.MaxValue, _clock.GetUtcNow(), 0.75, Duration).Should().BeFalse();
-    }
 
     [Fact]
     public async Task Rehydrate_skipped_when_distributed_lock_unavailable()

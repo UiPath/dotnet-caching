@@ -203,10 +203,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     }
 
     [Fact]
-    public void MasterReadWindow_defaults_to_one_second()
-    {
-        new RedisCacheOptions().MasterReadWindow.Should().Be(TimeSpan.FromSeconds(1));
-    }
+    public void MasterReadWindow_defaults_to_one_second() => new RedisCacheOptions().MasterReadWindow.Should().Be(TimeSpan.FromSeconds(1));
 
     [Theory]
     [InlineData(0)]
@@ -1623,7 +1620,6 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _database.StringGetAsync(_redisKey, CommandFlags.PreferMaster).Returns(RedisValue.Null);
 
         (await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken)).Found.Should().BeFalse();
-
     }
 
     [Fact]

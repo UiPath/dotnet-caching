@@ -1367,10 +1367,8 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         var hit = await SpanGetOrAdd("other", static (_, _) => throw new InvalidOperationException("the generator ran on a hit"));
         hit["f"].Should().Be("cached");
 
-        ValueTask<IDictionary<string, string?>> SpanGetOrAdd(string state, Func<string, CancellationToken, Task<IDictionary<string, string?>>> generator)
-        {
-            return ((IHashCache)Sut).GetOrAddAsync<string, string>($"{_cacheKey}", state, generator, (CachePolicy?)null, token);
-        }
+        ValueTask<IDictionary<string, string?>> SpanGetOrAdd(string state, Func<string, CancellationToken, Task<IDictionary<string, string?>>> generator) =>
+        ((IHashCache)Sut).GetOrAddAsync<string, string>($"{_cacheKey}", state, generator, (CachePolicy?)null, token);
     }
 
     [Fact]

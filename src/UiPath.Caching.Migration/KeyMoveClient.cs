@@ -91,10 +91,7 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
 
     public void Gap() => _hints.Clear();
 
-    public void Dispose()
-    {
-        _retries.Dispose();
-    }
+    public void Dispose() => _retries.Dispose();
 
     /// <summary>A client of another version of the cache: the steps of the same state over that version's L and N, with its own in-place side.</summary>
     internal static KeyMoveClient<T> ForVersion(KeyMoveClientParts<T> parts, string version, Func<string, string, string> versionedKey, Func<string, string, string>? standardOf, IPathClient<T> plain) =>
@@ -172,5 +169,4 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
         unit.Dispose();
         return Task.FromResult<(AdmittedUnit?, bool)>((null, true));
     }
-
 }

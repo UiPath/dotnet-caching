@@ -11,10 +11,7 @@ public static class RedisCollectionExtensions
 
     extension(ICachingBuilder builder)
     {
-        public ICachingBuilder AddRedis(string sectionName = KnownCacheProviderNames.Redis)
-        {
-            return builder.AddRedis(opt => builder.Configuration.GetSection(sectionName).Bind(opt));
-        }
+        public ICachingBuilder AddRedis(string sectionName = KnownCacheProviderNames.Redis) => builder.AddRedis(opt => builder.Configuration.GetSection(sectionName).Bind(opt));
 
         public ICachingBuilder AddRedis(Action<RedisCacheOptions> configure)
         {

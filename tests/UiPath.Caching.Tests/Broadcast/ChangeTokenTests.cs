@@ -64,10 +64,7 @@ public sealed class ChangeTokenTests : IAsyncLifetime
     ];
 
     [Fact]
-    public void Verify_ActiveChangeCallbacks()
-    {
-        Sut.ActiveChangeCallbacks.Should().BeTrue();
-    }
+    public void Verify_ActiveChangeCallbacks() => Sut.ActiveChangeCallbacks.Should().BeTrue();
 
     [Theory]
     [MemberData(nameof(InvalidEvents), DisableDiscoveryEnumeration = true)]
@@ -119,7 +116,6 @@ public sealed class ChangeTokenTests : IAsyncLifetime
         Sut.HasChanged.Should().Be(hasChanged);
         callbackCalled.Should().Be(hasChanged);
     }
-
 
     [Theory]
     [InlineData("Key", "key", false)]
@@ -731,7 +727,6 @@ public sealed class ChangeTokenTests : IAsyncLifetime
                 },
             }),
             Type = _fixture.Create<string>(),
-            
         });
         Sut.HasChanged.Should().BeTrue();
         Sut.MetadataHasChanged.Should().BeTrue();
@@ -756,7 +751,6 @@ public sealed class ChangeTokenTests : IAsyncLifetime
                 },
             }),
             Type = _fixture.Create<string>(),
-
         });
         _telemetryProvider.Metrics.Should().ContainSingle(m =>
             m.Name == Metrics.GetReadTopicMetricName(_topicKey) && Math.Abs(m.Value - 123456789013) < 0.5);
@@ -783,12 +777,10 @@ public sealed class ChangeTokenTests : IAsyncLifetime
                 },
             }),
             Type = _fixture.Create<string>(),
-
         });
         _telemetryProvider.Metrics.Should().ContainSingle(m =>
             m.Name == Metrics.GetReadTopicMetricName(_topicKey) && Math.Abs(m.Value - 123456789013) < 0.5);
     }
-
 
     [Fact]
     public void Dispose_token()

@@ -170,10 +170,8 @@ public sealed class RedisPubSubOwnMessageTests
     }
 
     [Fact]
-    public void A_cloud_events_formatter_that_is_not_json_offers_no_matcher()
-    {
+    public void A_cloud_events_formatter_that_is_not_json_offers_no_matcher() =>
         new CacheEventFormatterProxy(Substitute.For<CloudEventFormatter>()).CreateSourceMatcher(Self).Should().BeNull();
-    }
 
     private static void AssertMatchesSameSource(Func<Uri, IEventSourceMatcher?> create, Func<string, ReadOnlyMemory<byte>> encode, Func<ReadOnlyMemory<byte>, ICacheEvent?> decode)
     {

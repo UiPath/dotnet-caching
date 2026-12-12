@@ -73,10 +73,8 @@ public class WriteStampFrameTests
     }
 
     [Fact]
-    public void A_frame_a_read_holds_carries_no_stamp_field_so_a_read_and_the_boxes_that_hold_it_stay_their_size()
-    {
+    public void A_frame_a_read_holds_carries_no_stamp_field_so_a_read_and_the_boxes_that_hold_it_stay_their_size() =>
         System.Runtime.CompilerServices.Unsafe.SizeOf<EntryFrame>().Should().Be(EntryFrameSize);
-    }
 
     [Fact]
     public void A_frame_written_without_a_stamp_reads_with_no_stamp()

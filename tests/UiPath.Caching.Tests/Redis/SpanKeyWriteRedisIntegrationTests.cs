@@ -27,15 +27,10 @@ public class SpanKeyWriteRedisIntegrationTests(RedisContainerFixture fixture)
         (await cold.CreateHashCache(KnownCacheProviderNames.InMemoryRedis).GetItemAsync<string>(key + ":h", "f", Ct)).Should().Be("x");
     }
 
-    private static ValueTask<bool> SetBySpan(ICache cache, string key, string value)
-    {
-        return cache.SetAsync<string>($"{key}", value, TimeSpan.FromMinutes(5), policy: null, Ct);
-    }
+    private static ValueTask<bool> SetBySpan(ICache cache, string key, string value) => cache.SetAsync<string>($"{key}", value, TimeSpan.FromMinutes(5), policy: null, Ct);
 
-    private static ValueTask<bool> SetBySpan(IHashCache cache, string key, IDictionary<string, string?> values)
-    {
-        return cache.SetAsync<string>($"{key}", values, TimeSpan.FromMinutes(5), policy: null, Ct);
-    }
+    private static ValueTask<bool> SetBySpan(IHashCache cache, string key, IDictionary<string, string?> values) =>
+        cache.SetAsync<string>($"{key}", values, TimeSpan.FromMinutes(5), policy: null, Ct);
 
     private ServiceProvider Build() =>
         new ServiceCollection()

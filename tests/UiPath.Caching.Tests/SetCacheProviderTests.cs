@@ -21,10 +21,7 @@ public class InMemoryQueueCacheProviderTests
     }
 
     [Fact]
-    public void Enabled_reflects_options()
-    {
-        CreateSut(new InMemoryQueueCacheOptions { Enabled = false }).Enabled.Should().BeFalse();
-    }
+    public void Enabled_reflects_options() => CreateSut(new InMemoryQueueCacheOptions { Enabled = false }).Enabled.Should().BeFalse();
 
     [Fact]
     public async Task Provider_cache_stores_and_reads()

@@ -162,10 +162,7 @@ public class ValueReaderTests
     }
 
     [Fact]
-    public void An_unknown_id_has_no_failure()
-    {
-        Reader().Read<string>([0x1E, 1]).Failure.Should().BeNull();
-    }
+    public void An_unknown_id_has_no_failure() => Reader().Read<string>([0x1E, 1]).Failure.Should().BeNull();
 
     [Fact]
     public void An_unregistered_extended_id_is_unreadable()

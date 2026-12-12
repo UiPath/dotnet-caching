@@ -39,7 +39,6 @@ public class MultilayerHashCacheTests(ITestContextAccessor testContextAccessor) 
     [AllowNull]
     private MultilayerHashCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerHashCache>()); set; } = null;
 
-
     [Fact]
     public void An_inner_tier_that_tracks_invalidations_is_told_of_them()
     {
@@ -51,10 +50,7 @@ public class MultilayerHashCacheTests(ITestContextAccessor testContextAccessor) 
     }
 
     [Fact]
-    public void An_inner_tier_that_tracks_nothing_is_told_nothing()
-    {
-        Sut.Invalidations.Should().BeNull();
-    }
+    public void An_inner_tier_that_tracks_nothing_is_told_nothing() => Sut.Invalidations.Should().BeNull();
 
     [Fact]
     public async Task Get_data_from_inner_cache()
@@ -1489,8 +1485,5 @@ public class MultilayerHashCacheTests(ITestContextAccessor testContextAccessor) 
 
         return ValueTask.CompletedTask;
     }
-    protected virtual CacheKey ToInnerCacheKey<T>(CacheKey key)
-    {
-        return key;
-    }
+    protected virtual CacheKey ToInnerCacheKey<T>(CacheKey key) => key;
 }

@@ -139,10 +139,7 @@ public class NodeAdvertTests
     }
 
     [Fact]
-    public void A_view_above_5_reads_as_5()
-    {
-        new NodeAdvert("n", TimeSpan.Zero, ["fl=g1:9"]).FlagOf(Group).Should().Be(5);
-    }
+    public void A_view_above_5_reads_as_5() => new NodeAdvert("n", TimeSpan.Zero, ["fl=g1:9"]).FlagOf(Group).Should().Be(5);
 
     private sealed class Flags(int? value) : IMigrationStageSource
     {

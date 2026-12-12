@@ -3,10 +3,7 @@ namespace UiPath.Caching.Tests;
 public class CompositeCacheKeyTests
 {
     [Fact]
-    public void Single_key_is_returned_as_is_so_batches_serialize_with_single_key_callers()
-    {
-        CompositeCacheKey.For([(CacheKey)"a"]).Should().Be((CacheKey)"a");
-    }
+    public void Single_key_is_returned_as_is_so_batches_serialize_with_single_key_callers() => CompositeCacheKey.For([(CacheKey)"a"]).Should().Be((CacheKey)"a");
 
     [Fact]
     public void Order_does_not_change_the_composite()
@@ -40,8 +37,5 @@ public class CompositeCacheKeyTests
     }
 
     [Fact]
-    public void Empty_set_is_rejected()
-    {
-        Assert.Throws<ArgumentException>(() => CompositeCacheKey.For([]));
-    }
+    public void Empty_set_is_rejected() => Assert.Throws<ArgumentException>(() => CompositeCacheKey.For([]));
 }

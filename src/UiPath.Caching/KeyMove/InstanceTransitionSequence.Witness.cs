@@ -5,10 +5,8 @@ internal sealed partial class InstanceTransitionSequence
     internal const string ExitOutsideSettle = "a two-copy exit commits only through its published settle";
     private const string RecoveryExitProven = "wr:exit-known";
 
-    public TransitionResult? CheckPreparation(StateRecord state, string target, string direction)
-    {
-        return InstanceWitness.IsCheckpointEntry(target, direction, state.State, state.Direction) ? CheckpointTopologyFailure() : null;
-    }
+    public TransitionResult? CheckPreparation(StateRecord state, string target, string direction) =>
+        InstanceWitness.IsCheckpointEntry(target, direction, state.State, state.Direction) ? CheckpointTopologyFailure() : null;
 
     private static bool IsWitnessExit(string target, string direction, string prior, string priorDirection) =>
         InstanceWitness.IsTwoCopyStage(prior, priorDirection) && !InstanceWitness.IsTwoCopyStage(target, direction);

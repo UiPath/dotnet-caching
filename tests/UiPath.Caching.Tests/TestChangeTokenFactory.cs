@@ -4,8 +4,5 @@ public class TestChangeTokenFactory(Func<string, ITopic<ICacheEvent>, ICacheChan
 {
     private readonly Func<string, ITopic<ICacheEvent>, ICacheChangeToken> _func = func;
 
-    public ICacheChangeToken Create(string token, ITopic<ICacheEvent> topic, string cacheName, Type entryType)
-    {
-        return _func(token, topic);
-    }
+    public ICacheChangeToken Create(string token, ITopic<ICacheEvent> topic, string cacheName, Type entryType) => _func(token, topic);
 }

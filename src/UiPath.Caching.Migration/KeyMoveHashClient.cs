@@ -70,10 +70,7 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
 
     public void Gap() => _hints.Clear();
 
-    public void Dispose()
-    {
-        _retries.Dispose();
-    }
+    public void Dispose() => _retries.Dispose();
 
     internal KeyMovePlan PlanFor(bool write) => KeyMovePlanning.PlanFor(_p.Plane, _p.Group, _p.CacheId, write);
 

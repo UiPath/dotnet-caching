@@ -72,7 +72,6 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
         {
             await kit.Db.KeyDeleteAsync([.. others.Select(k => (RedisKey)(k == bare ? k : connectorPrefix + k))]);
         }
-
     }
 
     [Fact]
@@ -357,10 +356,7 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
         return options;
     }
 
-    private string Standard(string differentiator, bool shardKeys, string name)
-    {
-        return Format(Strategies.Create(Options(shardKeys), differentiator), name);
-    }
+    private string Standard(string differentiator, bool shardKeys, string name) => Format(Strategies.Create(Options(shardKeys), differentiator), name);
 
     // The cache's N keys are the ones the library's key strategy makes under its differentiator; the pattern is that prefix, escaped, then a wildcard.
     private KeyMoveCache Cache(string name, string differentiator, bool shardKeys, string library, Func<string, bool>? owns = null)

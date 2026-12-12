@@ -24,10 +24,7 @@ public class ValueSerializerRegistrationTests
     }
 
     [Fact]
-    public void The_frame_id_is_still_an_event_id()
-    {
-        FormatIdRules.IsEventId(0x0E).Should().BeTrue();
-    }
+    public void The_frame_id_is_still_an_event_id() => FormatIdRules.IsEventId(0x0E).Should().BeTrue();
 
     [Theory]
     [InlineData(0x00), InlineData(0x09), InlineData(0x0A), InlineData(0x0D), InlineData(0x1F), InlineData(0x20), InlineData(0x200), InlineData(-1)]

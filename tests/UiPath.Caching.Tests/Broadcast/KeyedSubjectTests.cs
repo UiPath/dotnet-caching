@@ -816,10 +816,7 @@ public class KeyedSubjectTests
             Microsoft.Extensions.Logging.EventId eventId,
             TState state,
             Exception? exception,
-            Func<TState, Exception?, string> formatter)
-        {
-            Records.Add(formatter(state, exception));
-        }
+            Func<TState, Exception?, string> formatter) => Records.Add(formatter(state, exception));
 
         private sealed class NullScope : IDisposable
         {
