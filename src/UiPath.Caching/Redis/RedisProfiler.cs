@@ -7,8 +7,8 @@ namespace UiPath.Caching.Redis;
 internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
 {
     private const string NoSessionId = "(null)";
-    private static readonly AsyncLocal<string?> _currentSessionId = new();
-    private static readonly ProfileInfo _emptyProfileInfo = new(0, null, []);
+    private static readonly AsyncLocal<string?> CurrentSessionId = new();
+    private static readonly ProfileInfo EmptyProfileInfo = new(0, null, []);
 
     private readonly RedisConnectionOptions _options;
     private readonly ConcurrentDictionary<string, RedisProfileEntry> _sessions = new();
@@ -75,7 +75,7 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
             return null;
         }
 
-        var sessionId = _currentSessionId.Value;
+        var sessionId = CurrentSessionId.Value;
         if (sessionId == NoSessionId)
         {
             return null;
@@ -97,14 +97,14 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
             return Disposable.Empty;
         }
 
-        var outerSessionId = _currentSessionId.Value;
+        var outerSessionId = CurrentSessionId.Value;
         sessionId = sessionId?.Trim() ?? NoSessionId;
         if (string.IsNullOrEmpty(sessionId) || sessionId == NoSessionId)
         {
-            _currentSessionId.Value = sessionId;
+            CurrentSessionId.Value = sessionId;
             return Disposable.Create(outerSessionId, static sId =>
             {
-                _currentSessionId.Value = sId;
+                CurrentSessionId.Value = sId;
             });
         }
         else
@@ -121,10 +121,10 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
                 follower.Open(sessionId);
             }
 
-            _currentSessionId.Value = sessionId;
+            CurrentSessionId.Value = sessionId;
             return Disposable.Create((outerSessionId, sessionId, followers), args =>
             {
-                _currentSessionId.Value = args.outerSessionId;
+                CurrentSessionId.Value = args.outerSessionId;
                 Close(args.sessionId);
                 foreach (var follower in args.followers)
                 {
@@ -176,7 +176,7 @@ internal sealed partial class RedisProfiler : IRedisProfiler, IDisposable
     {
         if (session is null)
         {
-            return _emptyProfileInfo;
+            return EmptyProfileInfo;
         }
 
         var commands = session.FinishProfiling();

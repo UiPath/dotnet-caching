@@ -21,7 +21,7 @@ internal sealed class ClusterKit : IAsyncDisposable
     private static readonly Lock MastersLock = new();
 
     private static readonly string LostWritePassword = "lost-" + Guid.NewGuid().ToString("N");
-    private static HashSet<string>? _masters;
+    private static HashSet<string>? Masters;
     private SlotMigration? _migration;
 
     private ClusterKit(ConnectionMultiplexer mux) => Mux = mux;
@@ -328,12 +328,12 @@ internal sealed class ClusterKit : IAsyncDisposable
         var now = TimeProvider.System.GetTimestamp();
         lock (MastersLock)
         {
-            foreach (var master in masters.Where(m => _masters?.Contains(m.NodeId) == false))
+            foreach (var master in masters.Where(m => Masters?.Contains(m.NodeId) == false))
             {
                 Promoted[master.NodeId] = now;
             }
 
-            _masters = [.. masters.Select(m => m.NodeId)];
+            Masters = [.. masters.Select(m => m.NodeId)];
         }
     }
 

@@ -45,14 +45,14 @@ public static class Metrics
     public const string TransportTo = "To";
     public const string TransportReason = "Reason";
 
-    private static readonly ConcurrentDictionary<string, string> _topicWriteMetricNames = new();
-    private static readonly ConcurrentDictionary<string, string> _topicReadMetricNames = new();
+    private static readonly ConcurrentDictionary<string, string> TopicWriteMetricNames = new();
+    private static readonly ConcurrentDictionary<string, string> TopicReadMetricNames = new();
 
     public static string GetWriteTopicMetricName(string topicName)
-        => GetMetricName(topicName, _topicWriteMetricNames, Write);
+        => GetMetricName(topicName, TopicWriteMetricNames, Write);
 
     public static string GetReadTopicMetricName(string topicName) =>
-        GetMetricName(topicName, _topicReadMetricNames, Read);
+        GetMetricName(topicName, TopicReadMetricNames, Read);
 
     private static string GetMetricName(string topicName, ConcurrentDictionary<string, string> metricDictionary, string operationType)
         => metricDictionary.GetOrAdd(topicName, static (tn, operation) => $"{Topic}{tn}{operation}", operationType);

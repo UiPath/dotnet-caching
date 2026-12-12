@@ -24,7 +24,7 @@ public sealed partial class RedisConnector : IRedisConnector
 
     private const string SelectProbeKeyPrefix = "uipath-caching-select-probe:";
 
-    private static PropertyInfo? _memberConnection;
+    private static PropertyInfo? MemberConnection;
 
     private readonly RedisConnectionOptions _redisOptions;
     private readonly ICachingTelemetryProvider _telemetryProvider;
@@ -414,7 +414,7 @@ public sealed partial class RedisConnector : IRedisConnector
         }
 
         // ConnectionGroupMember.Multiplexer is internal upstream; raised with StackExchange.Redis.
-        var accessor = _memberConnection ??= member.GetType().GetProperty(
+        var accessor = MemberConnection ??= member.GetType().GetProperty(
             "Multiplexer",
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
         return accessor?.GetValue(member);

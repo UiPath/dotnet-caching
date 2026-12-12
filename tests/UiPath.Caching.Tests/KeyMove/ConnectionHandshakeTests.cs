@@ -84,12 +84,12 @@ public class ConnectionHandshakeTests
 
     private sealed class Node
     {
-        private static int _ports;
+        private static int Ports;
         private int _pings;
 
         public Node(bool connected)
         {
-            EndPoint = new DnsEndPoint("primary", Interlocked.Increment(ref _ports));
+            EndPoint = new DnsEndPoint("primary", Interlocked.Increment(ref Ports));
             Server = InterceptingProxy.Wrap<IServer>(null!, (method, _) => method.Name switch
             {
                 "get_IsConnected" => connected,
