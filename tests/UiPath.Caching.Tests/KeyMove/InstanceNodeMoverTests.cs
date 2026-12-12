@@ -231,8 +231,9 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var state = await CopiedAsync(kit);
         using var stepped = new SemaphoreSlim(0);
+        using var changes = new ConnectionChanges(Array.Empty<IConnectionMultiplexer>());
         var gates = InstanceNodeTests.Gates(kit, InstanceNodeTests.Adverts(() => []), await InstanceNodeTests.SnapshotAsync(kit, Ct), TimeSpan.Zero);
-        var node = Node(kit, stepped: stepped, gates: gates, movers: mover);
+        var node = Node(kit, stepped: stepped, gates: gates, movers: mover, changes: changes);
         using var connector = Connector(kit);
         await node.StartAsync(connector, string.Empty, InstanceNodeTests.Adverts(() => []), "s1", Ct);
         try
@@ -594,17 +595,18 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         var fence = new LeaseFence(names.Lead(kit.Group), "leader");
         await kit.RawDst.StringSetAsync(fence.Key, fence.Token);
         var space = Space(kit);
+        using var changes = new ConnectionChanges(Array.Empty<IConnectionMultiplexer>());
         var owned = new[] { kit.LibraryPrefix + "c1:a", kit.LibraryPrefix + "c1:b" };
         foreach (var key in owned)
         {
             await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, key), "v");
         }
 
-        (await DryRun(kit, space, byCache: true).RunBeforeStartAsync(store, kit.Group, state.Id, fence, Ct)).Should().BeTrue();
+        (await DryRun(kit, space, MoverParts(kit, changes: changes).Sides, byCache: true).RunBeforeStartAsync(store, kit.Group, state.Id, fence, Ct)).Should().BeTrue();
         var first = Totals(reader.Observe());
         var stored = await kit.RawDst.HashGetAsync(names.DryRun(kit.Group), "c1:movable");
         await kit.RawSrc.KeyDeleteAsync([.. owned.Select(key => Data(kit, RecordSide.Src, key))]);
-        (await DryRun(kit, space, byCache: true).RunBeforeStartAsync(store, kit.Group, state.Id, fence, Ct)).Should().BeTrue();
+        (await DryRun(kit, space, MoverParts(kit, changes: changes).Sides, byCache: true).RunBeforeStartAsync(store, kit.Group, state.Id, fence, Ct)).Should().BeTrue();
 
         first.Should().BeEquivalentTo(new Dictionary<string, double> { ["c1"] = 2 });
         stored.Should().Be((RedisValue)2);
@@ -885,10 +887,11 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         Action<KeyMoveAlert>? alert = null,
         Action<Task>? markerScheduled = null,
         Func<KeyMoveStateOptions, KeyMoveStateOptions>? options = null,
-        IDatabase? src = null)
+        IDatabase? src = null,
+        ConnectionChanges? changes = null)
     {
         var rolls = new InstanceRollWatch();
-        var (witness, sides) = MoverParts(kit, rolls, primaries, src);
+        var (witness, sides) = MoverParts(kit, rolls, primaries, src, changes);
         space ??= new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix);
         space.CachesByGroup.TryAdd(kit.Group, ["c1"]);
         return new(
@@ -932,7 +935,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
                 Topology(kit, RecordSide.Src),
                 Topology(kit, RecordSide.Dst))
             {
-                Movers = movers ? new InstanceMoverParts(witness, sides, kit.Views.Changes) : null,
+                Movers = movers ? new InstanceMoverParts(witness, sides, changes ?? kit.Views.Changes) : null,
                 Gates = gates,
             },
         };
