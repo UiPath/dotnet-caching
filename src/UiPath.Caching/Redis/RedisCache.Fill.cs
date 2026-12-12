@@ -11,6 +11,9 @@ internal sealed partial class RedisCache
 
     private const string ExpirationPassed = "the requested expiration passed before the write, so the entry would retain nothing";
 
+    // Set by the first fill script that succeeds; until then any failure of the script counts as a refusal.
+    private volatile bool _fillScriptWorked;
+
     private enum ChangeStep
     {
         Settled,
@@ -189,6 +192,7 @@ internal sealed partial class RedisCache
             {
                 var milliseconds = send.Ttl == TimeSpan.MaxValue ? 0 : Math.Max(1, (long)Math.Ceiling(send.Ttl.TotalMilliseconds));
                 var reply = await self.Database.ScriptEvaluateAsync(FillScript, [key], [send.Bytes, milliseconds], CommandFlags.DemandMaster).ConfigureAwait(false);
+                self._fillScriptWorked = true;
                 if (reply.IsNull)
                 {
                     return new FillRaw(true, RedisValue.Null, DateTimeOffset.MaxValue);
@@ -202,7 +206,7 @@ internal sealed partial class RedisCache
                     ? JudgeTombstone(self, stored, grace, left, fence)
                     : Winner(self, stored, self.Clock.ToDateTimeOffset(left));
             }
-            catch (Exception ex) when (RedisUtils.RefusesScript(ex))
+            catch (Exception ex) when (self.FillScriptFailedForGood(ex))
             {
                 self._rewriteScriptRefused(ex);
             }
@@ -222,6 +226,9 @@ internal sealed partial class RedisCache
 
         return await ReadWinnerAsync(self, key, fence).ConfigureAwait(false);
     }
+
+    /// <summary>Until one fill script has succeeded any failure counts as a refusal, like a read script's; after that only a refusal does.</summary>
+    private bool FillScriptFailedForGood(Exception ex) => ex is not OperationCanceledException && (!_fillScriptWorked || RedisUtils.RefusesScript(ex));
 
     private FillFence NewFence(TimeSpan generatorElapsed) => !_readsTombstones ? default : new FillFence(generatorElapsed, Clock.GetTimestamp(), true);
 

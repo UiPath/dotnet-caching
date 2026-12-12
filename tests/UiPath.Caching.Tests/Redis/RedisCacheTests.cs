@@ -1520,7 +1520,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     }
 
     [Fact]
-    public void Read_scripts_are_off_by_default() => new RedisCacheOptions().ReadScriptsEnabled.Should().BeFalse();
+    public void Read_scripts_are_on_by_default() => new RedisCacheOptions().ReadScriptsEnabled.Should().BeTrue();
 
     /// <summary>The default never sends a script to a server without EVAL_RO, so it is safe before Redis 7.</summary>
     [Fact]
@@ -1556,10 +1556,24 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     }
 
     [Fact]
-    public async Task GetCacheEntry_sends_no_script_on_v7_with_the_default_options()
+    public async Task GetCacheEntry_sends_the_script_on_v7_with_the_default_options()
     {
         _version = new(7, 0);
         _cacheOptions.ReadScriptsEnabled = new RedisCacheOptions().ReadScriptsEnabled;
+        _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create(RedisValue.Null));
+
+        (await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken)).Found.Should().BeFalse();
+
+        await _database.Received().ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>());
+        await _database.DidNotReceive().StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
+    }
+
+    [Fact]
+    public async Task GetCacheEntry_sends_no_script_on_v7_when_read_scripts_are_off()
+    {
+        _version = new(7, 0);
+        _cacheOptions.ReadScriptsEnabled = false;
         _database.StringGetAsync(_redisKey, CommandFlags.PreferMaster).Returns(RedisValue.Null);
 
         (await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken)).Found.Should().BeFalse();

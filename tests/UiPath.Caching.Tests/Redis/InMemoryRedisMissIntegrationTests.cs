@@ -24,7 +24,7 @@ public class InMemoryRedisMissIntegrationTests(RedisContainerFixture fixture)
         (await cache.GetOrAddAsync<string>(key, static _ => Task.FromResult<string?>("generated"), TimeSpan.FromMinutes(5), Ct)).Should().Be("generated");
 
         var commands = profiler.Session.FinishProfiling().Select(c => c.Command).ToList();
-        commands.Count(IsRead).Should().Be(1, "one read of the inner tier: a GET with a PTTL, since read scripts are off by default");
+        commands.Count(IsRead).Should().Be(1, "one read of the inner tier: a GET with a PTTL, since read scripts are off here");
         commands.Count(c => c == "PTTL").Should().Be(1);
         commands.Should().NotContain("EXEC", "a read is not a transaction");
         commands.Count(c => c.Contains("SET", StringComparison.Ordinal)).Should().Be(1);
@@ -76,7 +76,7 @@ public class InMemoryRedisMissIntegrationTests(RedisContainerFixture fixture)
                         o.ProfilerEnabled = true;
                         o.ProfilingSessionFactory = () => profiler.Session;
                     });
-                    b.AddRedis();
+                    b.AddRedis(o => o.ReadScriptsEnabled = false);
                     b.AddInMemoryRedis(_ => { });
                 },
                 o => o.KeyNamespace = "inmemoryredis")

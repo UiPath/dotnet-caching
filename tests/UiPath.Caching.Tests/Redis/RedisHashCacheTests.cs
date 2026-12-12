@@ -1230,10 +1230,10 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     }
 
     [Fact]
-    public async Task Get_cache_entry_with_the_default_options_sends_an_hgetall_and_a_pttl_and_no_transaction_v7()
+    public async Task Get_cache_entry_with_read_scripts_off_sends_an_hgetall_and_a_pttl_and_no_transaction_v7()
     {
         _version = new(7, 0);
-        _redisCacheOptions.ReadScriptsEnabled = new RedisCacheOptions().ReadScriptsEnabled;
+        _redisCacheOptions.ReadScriptsEnabled = false;
         var expected = _fixture.Create<IDictionary<string, string?>>();
         var entries = expected.Select(kv => new HashEntry(kv.Key, JsonConvert.SerializeObject(kv.Value))).ToArray();
         _database.KeyExistsAsync(_redisKey, CommandFlags.PreferMaster).Returns(true);

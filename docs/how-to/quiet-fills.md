@@ -44,7 +44,7 @@ A value these calls read or write, a replacement included, is kept locally only 
 
 ## Redis
 
-With `ReadScriptsEnabled` off (the default) a fill is one `SET NX`, plus one atomic read (a transaction on the primary) only when it lost. With it on, one script does both in one call. A replacement uses the rewrite script, or a transaction where scripts are refused. Redis 6.0 is enough. An absolute expiration stays absolute: the time left is worked out again right before each write.
+With `ReadScriptsEnabled` on (the default) one script does the write and the read of a loss in one call. With it off, a fill is one `SET NX`, plus one atomic read (a transaction on the primary) only when it lost. A replacement uses the rewrite script, or a transaction where scripts are refused. Redis 6.0 is enough. An absolute expiration stays absolute: the time left is worked out again right before each write.
 
 ## Implementations outside the library
 

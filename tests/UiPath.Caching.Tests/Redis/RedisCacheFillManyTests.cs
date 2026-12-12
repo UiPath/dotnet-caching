@@ -10,11 +10,14 @@ namespace UiPath.Caching.Tests.Redis;
 /// <summary>A batch fill answers for each key on its own: a command that failed fails only its key.</summary>
 public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) : IAsyncLifetime
 {
+    private static readonly RedisResult NoReply = RedisResult.Create(RedisValue.Null);
+
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
     private readonly DateTimeOffset _now = DateTimeOffset.UnixEpoch;
     private readonly RecordingTelemetryProvider _telemetry = new();
     private readonly IBatch _batch = Substitute.For<IBatch>();
     private readonly ITransaction _transaction = Substitute.For<ITransaction>();
+    private readonly RedisCacheOptions _options = new();
     private RedisKey _redisFirst;
     private RedisKey _redisSecond;
     private IDatabase _database = default!;
@@ -61,6 +64,52 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
         results[1].Existing.Should().Be("stored");
     }
 
+    [Fact]
+    public async Task A_fill_with_default_options_is_one_script_per_key_and_sends_no_set_nx_or_transaction()
+    {
+        _options.ReadScriptsEnabled = new RedisCacheOptions().ReadScriptsEnabled;
+        _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(Task.FromResult(NoReply));
+
+        var results = await FillAsync();
+
+        results.Should().OnlyContain(r => r.Outcome == FillOutcome.Added);
+        await _database.Received(2).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), CommandFlags.DemandMaster);
+        await _database.DidNotReceiveWithAnyArgs().StringSetAsync(default, default, (TimeSpan?)null, default, default);
+        _ = _batch.DidNotReceiveWithAnyArgs().StringSetAsync(default, default, (TimeSpan?)null, default, default);
+        _database.DidNotReceiveWithAnyArgs().CreateTransaction(default);
+    }
+
+    [Fact]
+    public async Task A_first_fill_script_that_fails_for_any_reason_falls_back_to_set_nx_for_good()
+    {
+        _options.ReadScriptsEnabled = true;
+        ScriptThrows(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "proxy cannot run scripts"));
+        _database.StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), When.NotExists, CommandFlags.DemandMaster).Returns(true);
+
+        var first = await Sut.TryFillAsync<string>("first", "a", _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
+        var second = await Sut.TryFillAsync<string>("second", "b", _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
+
+        first.Outcome.Should().Be(FillOutcome.Added);
+        second.Outcome.Should().Be(FillOutcome.Added);
+        await _database.Received(1).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
+        await _database.Received(2).StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), When.NotExists, CommandFlags.DemandMaster);
+    }
+
+    [Fact]
+    public async Task A_fill_script_that_fails_after_one_succeeded_does_not_fall_back_to_set_nx()
+    {
+        _options.ReadScriptsEnabled = true;
+        _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(Task.FromResult(NoReply), Task.FromException<RedisResult>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "down")));
+
+        var first = await Sut.TryFillAsync<string>("first", "a", _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
+        var second = await Sut.TryFillAsync<string>("second", "b", _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
+
+        first.Outcome.Should().Be(FillOutcome.Added);
+        second.Outcome.Should().Be(FillOutcome.Failed);
+        await _database.DidNotReceiveWithAnyArgs().StringSetAsync(default, default, (TimeSpan?)null, default, default);
+    }
+
     public ValueTask InitializeAsync()
     {
         const string prefix = "test";
@@ -83,12 +132,10 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
         redisKeyStrategy.GetRedisKey(first).Returns(_redisFirst);
         redisKeyStrategy.GetRedisKey(second).Returns(_redisSecond);
         redisKeyStrategyFactory.Create(Arg.Any<CacheOptions>(), Arg.Any<Type>()).Returns(redisKeyStrategy);
-        var options = new RedisCacheOptions
-        {
-            CacheKeyStrategy = cacheKeyStrategy,
-            RedisKeyStrategyFactory = redisKeyStrategyFactory,
-            ReadScriptsEnabled = false,
-        };
+        var options = _options;
+        options.CacheKeyStrategy = cacheKeyStrategy;
+        options.RedisKeyStrategyFactory = redisKeyStrategyFactory;
+        options.ReadScriptsEnabled = false;
 
         _database = _fixture.Freeze<IDatabase>();
         _database.CreateBatch(Arg.Any<object>()).Returns(_batch);
@@ -114,6 +161,9 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
         GC.SuppressFinalize(this);
         return ValueTask.CompletedTask;
     }
+
+    private void ScriptThrows(Exception error) =>
+        _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(Task.FromException<RedisResult>(error));
 
     private void Sets(RedisKey key, Task<bool> answer) =>
         _batch.StringSetAsync(key, Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), When.NotExists, CommandFlags.DemandMaster).Returns(answer);
