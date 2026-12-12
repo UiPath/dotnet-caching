@@ -351,6 +351,7 @@ public sealed class InstanceMoveClearTests : RouterTestBase
     }
 
     // A writer's database whose every call waits on one gate, then answers the default; it counts the calls and those still waiting.
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1852", Justification = "DispatchProxy.Create rejects a sealed proxy type.")]
     internal class Holding : InstanceMoveRuntimeStub.Inert
     {
         private static readonly MethodInfo HeldOf = typeof(Holding).GetMethod(nameof(HeldAsync), BindingFlags.NonPublic | BindingFlags.Instance)!;
