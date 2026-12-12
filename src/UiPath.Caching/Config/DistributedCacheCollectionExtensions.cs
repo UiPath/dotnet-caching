@@ -389,16 +389,10 @@ public static class DistributedCacheCollectionExtensions
     }
 
     /// <summary>Forces the differentiator whatever the caller asks for, so every cache built from these options lands in the distributed keyspace. The application's own factory serves everything else.</summary>
-    private sealed class DistributedRedisKeyStrategyFactory : IRedisKeyStrategyFactory
+    private sealed class DistributedRedisKeyStrategyFactory(IRedisKeyStrategyFactory inner, string differentiator) : IRedisKeyStrategyFactory
     {
-        private readonly IRedisKeyStrategyFactory _inner;
-        private readonly string _differentiator;
-
-        public DistributedRedisKeyStrategyFactory(IRedisKeyStrategyFactory inner, string differentiator)
-        {
-            _inner = inner;
-            _differentiator = differentiator;
-        }
+        private readonly IRedisKeyStrategyFactory _inner = inner;
+        private readonly string _differentiator = differentiator;
 
         public IRedisKeyStrategy Create(CacheOptions options, Type cacheType) =>
             _inner.Create(options, _differentiator);

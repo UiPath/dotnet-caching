@@ -4,12 +4,10 @@ using System.Runtime.ExceptionServices;
 namespace UiPath.Caching;
 
 /// <summary>One run of the work per key at a time: concurrent callers for the same key join the run in progress and share its result or its failure.</summary>
-internal sealed class InFlight<TKey, TResult>
+internal sealed class InFlight<TKey, TResult>(IEqualityComparer<TKey>? comparer = null)
     where TKey : notnull
 {
-    private readonly ConcurrentDictionary<TKey, Flight> _flights;
-
-    public InFlight(IEqualityComparer<TKey>? comparer = null) => _flights = new ConcurrentDictionary<TKey, Flight>(comparer);
+    private readonly ConcurrentDictionary<TKey, Flight> _flights = new ConcurrentDictionary<TKey, Flight>(comparer);
 
     /// <summary>Runs in the table, for tests.</summary>
     internal int Count => _flights.Count;

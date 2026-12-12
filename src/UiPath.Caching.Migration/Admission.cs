@@ -1,19 +1,12 @@
 namespace UiPath.Caching.Migration;
 
 /// <summary>One admitted operation, counted for the stop and for the drain of its mode, and for the drain of its group's cutover when it may reach the source.</summary>
-internal readonly struct Admission : IDisposable
+internal readonly struct Admission(RouterCore core, int mode, GroupCutover? cutover = null) : IDisposable
 {
-    private readonly RouterCore _core;
-    private readonly GroupCutover? _cutover;
+    private readonly RouterCore _core = core;
+    private readonly GroupCutover? _cutover = cutover;
 
-    public Admission(RouterCore core, int mode, GroupCutover? cutover = null)
-    {
-        _core = core;
-        Mode = mode;
-        _cutover = cutover;
-    }
-
-    public int Mode { get; }
+    public int Mode { get; } = mode;
 
     public Admission WithCutover(GroupCutover cutover) => new(_core, Mode, cutover);
 

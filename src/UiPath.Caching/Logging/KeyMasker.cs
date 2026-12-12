@@ -3,9 +3,8 @@
 namespace UiPath.Caching;
 
 /// <summary>One cache's view of the policy; rendering lives here so a custom policy cannot emit the raw key.</summary>
-internal sealed class KeyMasker
+internal sealed class KeyMasker(IKeyMaskingPolicy policy, string cacheName)
 {
-
     public static readonly KeyMasker Off = new(NullKeyMaskingPolicy.Instance, string.Empty);
 
     /// <summary>For keys known to be the consumer's, whatever the application registered.</summary>
@@ -13,14 +12,8 @@ internal sealed class KeyMasker
     private const int Revealed = 3;
     private const string MaskText = "****";
 
-    private readonly IKeyMaskingPolicy _policy;
-    private readonly string _cacheName;
-
-    public KeyMasker(IKeyMaskingPolicy policy, string cacheName)
-    {
-        _policy = policy ?? NullKeyMaskingPolicy.Instance;
-        _cacheName = cacheName ?? string.Empty;
-    }
+    private readonly IKeyMaskingPolicy _policy = policy ?? NullKeyMaskingPolicy.Instance;
+    private readonly string _cacheName = cacheName ?? string.Empty;
 
     /// <summary>Whether a policy is installed at all; what a composed key with no caller key falls back to.</summary>
     public bool IsMasking => !ReferenceEquals(_policy, NullKeyMaskingPolicy.Instance);
