@@ -245,7 +245,7 @@ dotnet_diagnostic.SX1309.severity = warning
 dotnet_diagnostic.CA1416.severity = none
 
 # SA1413: Use trailing comma in multi-line initializers
-dotnet_diagnostic.SA1413.severity = warning
+dotnet_diagnostic.SA1413.severity = none
 
 # SA1300: Element should begin with upper-case letter
 dotnet_diagnostic.SA1300.severity = warning
