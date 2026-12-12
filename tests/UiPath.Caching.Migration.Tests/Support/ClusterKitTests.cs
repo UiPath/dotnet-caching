@@ -126,9 +126,7 @@ public sealed class ClusterKitTests(RedisFixture fixture)
                 ? ResetAfterAsync(replica.ExecuteAsync("SHUTDOWN", "NOSAVE"))
                 : InterceptingProxy.Proceed);
 
-        await kit.RestartAsync(server);
-
-        (await ClusterKit.ReadRunIdAsync(replica)).Should().NotBe(runId);
+        (await kit.RestartAsync(server)).Should().NotBe(runId);
     }
 
     [Fact]

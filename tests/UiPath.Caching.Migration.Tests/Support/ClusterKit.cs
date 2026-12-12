@@ -95,8 +95,8 @@ internal sealed class ClusterKit : IAsyncDisposable
         return best.Key;
     }
 
-    /// <summary>Stops <paramref name="server"/> with SHUTDOWN NOSAVE and waits for a new Redis process and a settled cluster.</summary>
-    public async Task RestartAsync(IServer server)
+    /// <summary>Stops <paramref name="server"/> with SHUTDOWN NOSAVE and waits for a new Redis process and a settled cluster; the result is the run id of the new process.</summary>
+    public async Task<string> RestartAsync(IServer server)
     {
         var runId = await ReadRunIdAsync(server);
         try
@@ -108,8 +108,14 @@ internal sealed class ClusterKit : IAsyncDisposable
             // The server closes the connection as it stops.
         }
 
-        await UntilAsync(async () => await ReadRunIdAsync(server) != runId);
+        var restarted = runId;
+        await UntilAsync(async () =>
+        {
+            restarted = await ReadRunIdAsync(server);
+            return restarted != runId;
+        });
         await WaitSettledAsync();
+        return restarted;
     }
 
     /// <summary>Runs <paramref name="writes"/> on the master of <paramref name="key"/> while its replica cannot follow, then lets the replica take over, so those writes are acknowledged and then lost, as in a failover that drops what it had not replicated.</summary>
