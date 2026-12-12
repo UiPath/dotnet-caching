@@ -186,7 +186,7 @@ jobs:
         timeout-minutes: 20
         env:
           RUN_REDIS_INTEGRATION_TESTS: '1'
-        run: ./tests/UiPath.Caching.Migration.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Migration.Tests -trait "Category=Chaos"
+        run: ./tests/UiPath.Caching.Migration.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Migration.Tests -trait "Category=Chaos" -longRunning 60
 
       - name: Stop Redis cluster and replica kit
         if: always()
