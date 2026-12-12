@@ -1,23 +1,16 @@
 namespace UiPath.Caching;
 
 /// <summary>Runs a removal a fixed delay after each request, in request order. One timer serves the cache: it is armed when the queue gains its first item, re-armed for the next item's remaining delay, and idle while the queue is empty.</summary>
-internal sealed class RepeatInvalidations : IDisposable
+internal sealed class RepeatInvalidations(TimeProvider clock, TimeSpan delay, Action<string> remove) : IDisposable
 {
     private readonly Lock _gate = new();
     private readonly Queue<(long Requested, string Key)> _queue = new();
-    private readonly TimeProvider _clock;
-    private readonly TimeSpan _delay;
-    private readonly Action<string> _remove;
+    private readonly TimeProvider _clock = clock;
+    private readonly TimeSpan _delay = delay;
+    private readonly Action<string> _remove = remove;
     private ITimer? _timer;
     private bool _armed;
     private bool _disposed;
-
-    public RepeatInvalidations(TimeProvider clock, TimeSpan delay, Action<string> remove)
-    {
-        _clock = clock;
-        _delay = delay;
-        _remove = remove;
-    }
 
     /// <summary>Removes <paramref name="key"/> again once the delay has passed. A key requested twice is removed twice.</summary>
     public void Schedule(string key)

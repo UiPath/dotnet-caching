@@ -4,27 +4,18 @@ using UiPath.Caching.Negotiation;
 namespace UiPath.Caching.Serialization;
 
 /// <summary>Decides per call which serializer a write uses and whether a read looks for a format header.</summary>
-internal sealed class ValueFormatResolver
+internal sealed class ValueFormatResolver(ISerializerProxy<byte[]> proxy, ValueSerializerRegistry registry, CachePolicy defaultPolicy, IEffectiveFormat? effective = null, bool classifyHeadersWithNoRegistry = false)
 {
-    private readonly ValueSerializerRegistry _registry;
-    private readonly CachePolicy _defaultPolicy;
-    private readonly IEffectiveFormat? _effective;
+    private readonly ValueSerializerRegistry _registry = registry;
+    private readonly CachePolicy _defaultPolicy = defaultPolicy;
+    private readonly IEffectiveFormat? _effective = effective;
     private readonly ConcurrentDictionary<ReadKey, ReadableFormats> _readable = new(ReadKeyComparer.Instance);
     private readonly ConcurrentDictionary<ICacheValueSerializer, ReadableFormats> _anyMigrating = new(ReferenceEqualityComparer.Instance);
     private ReadableFormats? _defaultReadable;
     private ReadableFormats? _defaultMigrating;
 
-    public ValueFormatResolver(ISerializerProxy<byte[]> proxy, ValueSerializerRegistry registry, CachePolicy defaultPolicy, IEffectiveFormat? effective = null, bool classifyHeadersWithNoRegistry = false)
-    {
-        _registry = registry;
-        _defaultPolicy = defaultPolicy;
-        _effective = effective;
-        // A header is told from the proxy's bytes only when the proxy is header-free; another custom proxy keeps its own bytes.
-        Reader = !registry.IsEmpty || (classifyHeadersWithNoRegistry && ValueReader.IsHeaderFree(proxy)) ? new ValueReader(proxy, registry) : null;
-    }
-
     /// <summary>Null while no serializer is registered, unless the default JSON proxy was asked to classify headers anyway.</summary>
-    public ValueReader? Reader { get; }
+    public ValueReader? Reader { get; } = !registry.IsEmpty || (classifyHeadersWithNoRegistry && ValueReader.IsHeaderFree(proxy)) ? new ValueReader(proxy, registry) : null;
 
     // An unmarked custom proxy is held back only when an outside gate asked for it: what the proxy writes then stands in for the held format.
     private bool HoldsBack => _effective is not null && (_effective.Gated || Reader is { ProxyIsHeaderFree: true });

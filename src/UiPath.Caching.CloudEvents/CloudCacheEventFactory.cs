@@ -3,16 +3,10 @@ using System.Net.Mime;
 
 namespace UiPath.Caching.CloudEvents;
 
-public class CloudCacheEventFactory : ICacheEventFactory
+public class CloudCacheEventFactory(IOptions<CacheOptions> optionsAccessor) : ICacheEventFactory
 {
-    private readonly Uri? _sourceUri;
-    private readonly ImmutableHashSet<string> _knownEventTypes;
-
-    public CloudCacheEventFactory(IOptions<CacheOptions> optionsAccessor)
-    {
-        _sourceUri = optionsAccessor.Value.SourceUri ?? CacheOptions.MachineUri;
-        _knownEventTypes = typeof(KnownEventTypes).GetAllPublicConstantValues<string>().ToImmutableHashSet(StringComparer.OrdinalIgnoreCase);
-    }
+    private readonly Uri? _sourceUri = optionsAccessor.Value.SourceUri ?? CacheOptions.MachineUri;
+    private readonly ImmutableHashSet<string> _knownEventTypes = typeof(KnownEventTypes).GetAllPublicConstantValues<string>().ToImmutableHashSet(StringComparer.OrdinalIgnoreCase);
 
     public ICacheEvent Create(string cacheName, string eventType, CacheEventData eventData, string? id = null)
     {

@@ -1,20 +1,13 @@
 namespace UiPath.Caching.Redis;
 
-internal sealed class ReservedRedisKeyspace : IReservedRedisKeyspace
+internal sealed class ReservedRedisKeyspace(string keyspace, string owner, bool isDistributedCache = false) : IReservedRedisKeyspace
 {
-    public ReservedRedisKeyspace(string keyspace, string owner, bool isDistributedCache = false)
-    {
-        Keyspace = SingleSegment(Guard.NotNullOrWhiteSpace(keyspace, nameof(keyspace)));
-        Owner = Guard.NotNullOrWhiteSpace(owner, nameof(owner));
-        IsDistributedCache = isDistributedCache;
-    }
+    public string Keyspace { get; } = SingleSegment(Guard.NotNullOrWhiteSpace(keyspace, nameof(keyspace)));
 
-    public string Keyspace { get; }
-
-    public string Owner { get; }
+    public string Owner { get; } = Guard.NotNullOrWhiteSpace(owner, nameof(owner));
 
     /// <summary>Set only by <c>AddDistributedCache</c>: <see cref="Owner"/> is display text a caller could imitate.</summary>
-    public bool IsDistributedCache { get; }
+    public bool IsDistributedCache { get; } = isDistributedCache;
 
     /// <summary>A keyspace fills one segment between <c>KeyNamespace</c> and the rest of the key: letters and digits only, so it cannot span segments under any punctuation separator (<c>"x"</c> and <c>"x:y"</c> would otherwise both be reservable while a key of <c>"y:k"</c> under the first renders what <c>"k"</c> renders under the second). <c>CacheOptions.Separator</c> may itself be alphanumeric, so the pair is checked against the configured separator when the cache resolves.</summary>
     private static string SingleSegment(string keyspace) =>

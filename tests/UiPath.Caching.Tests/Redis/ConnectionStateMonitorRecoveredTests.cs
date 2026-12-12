@@ -318,14 +318,12 @@ public class ConnectionStateMonitorRecoveredTests
     }
 
     /// <summary>A state whose next read can be held mid-sample, reporting a set value, until released.</summary>
-    private sealed class HeldState : IConnectionState
+    private sealed class HeldState(bool up = true) : IConnectionState
     {
         private readonly ManualResetEventSlim _release = new();
         private ManualResetEventSlim? _sampling;
         private bool _reading;
-        private volatile bool _up;
-
-        public HeldState(bool up = true) => _up = up;
+        private volatile bool _up = up;
 
         public event EventHandler? OnConnectionFailed;
 

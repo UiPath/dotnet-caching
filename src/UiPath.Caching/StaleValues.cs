@@ -3,7 +3,7 @@ using System.Collections.Concurrent;
 namespace UiPath.Caching;
 
 /// <summary>What fail-safe falls back to: per key, the entry last kept locally under a fail-safe policy, until its local expiry plus the policy's maximum stale age. Never read as a hit. Any removal or invalidation of the key drops it, a peer's one included, which is heard before the key's own token is told. The values live in the local tier's own cache, under keys no cache key can equal: at no size while the local entry holds the same payload, and from that entry's expiry at its size and at low priority, so the tier's one size limit covers both and its compaction takes kept values before live entries.</summary>
-internal sealed partial class StaleValues : IDisposable, ITopicWatcherOwner
+internal sealed partial class StaleValues(ITopicProvider topics, Uri? source, TimeProvider clock, IMemoryCacheOptions memoryOptions, IMemoryCache local, ILogger logger) : IDisposable, ITopicWatcherOwner
 {
     internal const int CommitLocks = 1024;
 
@@ -16,11 +16,11 @@ internal sealed partial class StaleValues : IDisposable, ITopicWatcherOwner
     /// <summary>Told when a local entry leaves a tier with a size limit, for the entries written under fail-safe there; its state is the store.</summary>
     internal static readonly PostEvictionDelegate EntryLeft = static (key, value, reason, state) => ((StaleValues)state!).Left((string)key, (ICacheEntry)value!, reason);
 
-    private readonly IMemoryCache _local;
-    private readonly ITopicProvider _topics;
-    private readonly string? _source;
-    private readonly TimeProvider _clock;
-    private readonly ILogger _logger;
+    private readonly IMemoryCache _local = local;
+    private readonly ITopicProvider _topics = topics;
+    private readonly string? _source = Text(source);
+    private readonly TimeProvider _clock = clock;
+    private readonly ILogger _logger = logger;
     private readonly ConcurrentDictionary<TopicKey, TopicWatcher> _watched = new();
     private readonly Lock _gate = new();
 
@@ -37,18 +37,8 @@ internal sealed partial class StaleValues : IDisposable, ITopicWatcherOwner
     private long _epoch;
     private bool _disposed;
 
-    public StaleValues(ITopicProvider topics, Uri? source, TimeProvider clock, IMemoryCacheOptions memoryOptions, IMemoryCache local, ILogger logger)
-    {
-        _topics = topics;
-        _source = Text(source);
-        _clock = clock;
-        _local = local;
-        _logger = logger;
-        Limited = memoryOptions.SizeLimit > 0;
-    }
-
     /// <summary>Whether the local tier has a size limit: a kept value then takes its entry's size once that entry has expired.</summary>
-    public bool Limited { get; }
+    public bool Limited { get; } = memoryOptions.SizeLimit > 0;
 
     /// <summary>Moves each time everything kept is dropped at once: lost events, a topic that ended or was invalidated. A value kept under an earlier one is not served.</summary>
     private long Epoch => Volatile.Read(ref _epoch);
