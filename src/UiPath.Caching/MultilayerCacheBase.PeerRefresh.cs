@@ -127,6 +127,8 @@ public abstract partial class MultilayerCacheBase
         private readonly Lock _flushGate = new();
         private readonly long[] _dropped = new long[Reasons.Length];
         private readonly SemaphoreSlim _signal = new(0);
+        // The one loop drains one batch at a time, so each drain reuses this list and the array it grew to.
+        private readonly List<Taken> _batch = [];
         private readonly CancellationTokenSource _stop = new();
         private Task? _loop;
         private bool _disposed;
@@ -372,7 +374,7 @@ public abstract partial class MultilayerCacheBase
         /// <summary>Refreshes one batch. A failure past the per-key handling drops the batch's keys and leaves the loop running: a stopped loop would leave every later refresh queued for good.</summary>
         private async Task DrainAsync(CancellationToken stop)
         {
-            var batch = new List<Taken>();
+            var batch = _batch;
             try
             {
                 Take(batch);
@@ -390,6 +392,8 @@ public abstract partial class MultilayerCacheBase
             }
             finally
             {
+                // Lets go of the batch's items and states; the array stays for the next drain.
+                batch.Clear();
                 Flush();
             }
         }
@@ -437,6 +441,28 @@ public abstract partial class MultilayerCacheBase
             // Timed by the cache's clock, so a test moves the deadline instead of waiting for it.
             using var deadline = limit == Timeout.InfiniteTimeSpan ? new CancellationTokenSource() : new CancellationTokenSource(limit, cache._clock);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop, deadline.Token);
+            // Every key under one target, as when the cache's keys share one policy: one read, with no grouping and no copy of the batch.
+            var target = batch[0].Held.Refresh!.Value;
+            if (OneTarget(batch, target))
+            {
+                var keys = new CacheKey[batch.Count];
+                for (var i = 0; i < keys.Length; i++)
+                {
+                    keys[i] = batch[i].Held.CacheKey;
+                }
+
+                var (found, failure, error) = await ReadAsync(target, keys, timeout, stop).ConfigureAwait(false);
+                if (!stop.IsCancellationRequested)
+                {
+                    for (var i = 0; i < batch.Count; i++)
+                    {
+                        Settle(batch[i], found?[i], failure, error);
+                    }
+                }
+
+                return;
+            }
+
             var reads = batch
                 .GroupBy(static t => t.Held.Refresh!.Value)
                 .Select(g => g.ToArray())
@@ -454,6 +480,19 @@ public abstract partial class MultilayerCacheBase
                 {
                     Settle(taken[i], found?[i], failure, error);
                 }
+            }
+
+            static bool OneTarget(List<Taken> batch, PeerRefreshTarget target)
+            {
+                for (var i = 1; i < batch.Count; i++)
+                {
+                    if (!EqualityComparer<PeerRefreshTarget>.Default.Equals(batch[i].Held.Refresh!.Value, target))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
             }
         }
 
