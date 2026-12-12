@@ -29,10 +29,7 @@ public class ClusterLayoutTests
     }
 
     [Fact]
-    public void A_gap_between_masters_is_incomplete()
-    {
-        Layout((A, new SlotRange(0, 100)), (B, new SlotRange(102, HashSlot.Count - 1))).IsSettledAndComplete().Should().BeFalse();
-    }
+    public void A_gap_between_masters_is_incomplete() => Layout((A, new SlotRange(0, 100)), (B, new SlotRange(102, HashSlot.Count - 1))).IsSettledAndComplete().Should().BeFalse();
 
     [Fact]
     public void Slots_missing_at_either_end_are_incomplete()

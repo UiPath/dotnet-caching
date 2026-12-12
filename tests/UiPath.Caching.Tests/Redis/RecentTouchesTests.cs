@@ -10,10 +10,7 @@ public class RecentTouchesTests
     private readonly TestClock _clock = new();
 
     [Fact]
-    public void An_untouched_key_is_not_guarded()
-    {
-        new RecentTouches(_clock, RecentTouches.DefaultWindow).IsGuarded(Key).Should().BeFalse();
-    }
+    public void An_untouched_key_is_not_guarded() => new RecentTouches(_clock, RecentTouches.DefaultWindow).IsGuarded(Key).Should().BeFalse();
 
     [Fact]
     public void A_touched_key_is_guarded_for_the_window_only()

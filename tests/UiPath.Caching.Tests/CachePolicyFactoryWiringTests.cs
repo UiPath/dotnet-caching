@@ -60,14 +60,8 @@ public class CachePolicyFactoryWiringTests
     }
 
     [Fact]
-    public void CacheOptions_Policies_defaults_to_empty_dictionary()
-    {
-        new CacheOptions().Policies.Should().BeEmpty();
-    }
+    public void CacheOptions_Policies_defaults_to_empty_dictionary() => new CacheOptions().Policies.Should().BeEmpty();
 
     [Fact]
-    public void CacheOptions_DefaultCachePolicy_defaults_to_null()
-    {
-        new CacheOptions().DefaultCachePolicy.Should().BeNull();
-    }
+    public void CacheOptions_DefaultCachePolicy_defaults_to_null() => new CacheOptions().DefaultCachePolicy.Should().BeNull();
 }

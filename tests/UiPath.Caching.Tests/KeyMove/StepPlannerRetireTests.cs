@@ -9,10 +9,7 @@ public class StepPlannerRetireTests
     private static readonly StateRecord Reverse = State("S1", "rev", ep: 15, nPop: 1, prev: "S4:fwd:1:14:id14").With((StateFields.Rg, "gen-a"));
 
     [Fact]
-    public async Task The_retire_step_goes_ahead_when_the_gate_is_clear()
-    {
-        Takes(await DecideAsync(Input(Reverse, retire: RetireVerdict.Done)), "X8", "S3", "rev", 1);
-    }
+    public async Task The_retire_step_goes_ahead_when_the_gate_is_clear() => Takes(await DecideAsync(Input(Reverse, retire: RetireVerdict.Done)), "X8", "S3", "rev", 1);
 
     [Fact]
     public async Task An_unfinished_pass_never_says_reverse_blocked_however_long_it_has_been()

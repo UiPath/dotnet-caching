@@ -38,10 +38,7 @@ public sealed class InstanceMovePauseTests
     }
 
     [Fact]
-    public void A_rolled_side_holds_on_that_side()
-    {
-        Pass(rolled: [RecordSide.Dst]).Set.Should().Be("failure:dst:rolled");
-    }
+    public void A_rolled_side_holds_on_that_side() => Pass(rolled: [RecordSide.Dst]).Set.Should().Be("failure:dst:rolled");
 
     [Fact]
     public void A_failure_hold_stays_while_a_repair_is_pending_and_through_the_soak_then_clears()
@@ -141,16 +138,10 @@ public sealed class InstanceMovePauseTests
     }
 
     [Fact]
-    public void A_replica_that_stopped_confirming_holds_on_that_side()
-    {
-        Pass(src: Reading(RecordSide.Src, waitConfirmed: false)).Set.Should().Be("durable:src:wait");
-    }
+    public void A_replica_that_stopped_confirming_holds_on_that_side() => Pass(src: Reading(RecordSide.Src, waitConfirmed: false)).Set.Should().Be("durable:src:wait");
 
     [Fact]
-    public void An_append_only_file_that_stopped_confirming_holds_on_that_side()
-    {
-        Pass(dst: Reading(RecordSide.Dst, appendOnly: false)).Set.Should().Be("durable:dst:aof");
-    }
+    public void An_append_only_file_that_stopped_confirming_holds_on_that_side() => Pass(dst: Reading(RecordSide.Dst, appendOnly: false)).Set.Should().Be("durable:dst:aof");
 
     [Fact]
     public void A_durable_hold_never_clears_while_the_reading_still_fails()

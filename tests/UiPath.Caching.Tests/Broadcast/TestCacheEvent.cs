@@ -16,10 +16,7 @@ public class TestCacheEvent : ICacheEvent
 
     public string? Key => Data?.Key;
 
-    public void AttachTransportId(string? transportId)
-    {
-        TransportId = transportId;
-    }
+    public void AttachTransportId(string? transportId) => TransportId = transportId;
 
     public bool IsValid() => Valid;
 }

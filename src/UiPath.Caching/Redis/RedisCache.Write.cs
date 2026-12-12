@@ -19,10 +19,8 @@ internal sealed partial class RedisCache
         return RemoveAsync<T>(ToRedisKey(cacheKey, token), token);
     }
 
-    public ValueTask<bool> RemoveAsync<T>(CacheKey[] cacheKey, CancellationToken token = default)
-    {
-        return RemoveAsync<T>(Array.ConvertAll(cacheKey, k => ToRedisKey(k, token)), _tombstoneGrace, token);
-    }
+    public ValueTask<bool> RemoveAsync<T>(CacheKey[] cacheKey, CancellationToken token = default) =>
+        RemoveAsync<T>(Array.ConvertAll(cacheKey, k => ToRedisKey(k, token)), _tombstoneGrace, token);
 
     public ValueTask<bool> SetAsync<T>(CacheKey cacheKey, T? value, CachePolicy? policy, CancellationToken token = default) =>
         SetCoreAsync(cacheKey, value, PolicyDuration(policy), policy, token);

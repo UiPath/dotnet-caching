@@ -13,10 +13,8 @@ public sealed class InstanceGroupMoverTests
     [InlineData("drained", false)]
     [InlineData("waiting", false)]
     [InlineData("not leading", false)]
-    public void Only_a_page_or_a_pass_that_moved_keys_clean_and_counted_goes_on_without_a_poll(string step, bool goesOn)
-    {
+    public void Only_a_page_or_a_pass_that_moved_keys_clean_and_counted_goes_on_without_a_poll(string step, bool goesOn) =>
         InstanceGroupMover.GoesOnAtOnce(Step(step)).Should().Be(goesOn, step);
-    }
 
     private static InstanceMoverStep? Step(string step) => step switch
     {

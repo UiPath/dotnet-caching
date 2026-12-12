@@ -62,10 +62,7 @@ public class FormatNegotiatorTests
     }
 
     [Fact]
-    public void The_upgrade_hold_defaults_to_an_hour()
-    {
-        new FormatNegotiationOptions().UpgradeHold.Should().Be(TimeSpan.FromHours(1));
-    }
+    public void The_upgrade_hold_defaults_to_an_hour() => new FormatNegotiationOptions().UpgradeHold.Should().Be(TimeSpan.FromHours(1));
 
     [Fact]
     public void A_configured_hold_is_bound_from_configuration()

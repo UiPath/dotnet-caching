@@ -106,10 +106,7 @@ public sealed class RedisCacheProvider : ICacheProvider
     }
 
     /// <summary>As <see cref="CountFormatsAsync(string, CancellationToken)"/>, for a pattern taken exactly as <see cref="CacheKey"/> holds it, such as a <see cref="CacheKey.Verbatim(string)"/> one.</summary>
-    public Task<IReadOnlyDictionary<string, long>> CountFormatsByKeyAsync(CacheKey keyPattern, CancellationToken token = default)
-    {
-        return NewInventory().CountAsync(keyPattern, token);
-    }
+    public Task<IReadOnlyDictionary<string, long>> CountFormatsByKeyAsync(CacheKey keyPattern, CancellationToken token = default) => NewInventory().CountAsync(keyPattern, token);
 
     /// <summary>As <see cref="CountFormatsByKeyAsync(CacheKey, CancellationToken)"/>, with the reason each value is where it is as well as its format: see <see cref="FormatInventoryReport"/>. Each string costs a <c>PTTL</c> and a headerless one a <c>STRLEN</c> besides the three-byte read, so run it off the request path, as the sweep is.</summary>
     public Task<FormatInventoryReport> CountFormatsByReasonAsync(CacheKey keyPattern, CancellationToken token = default) =>

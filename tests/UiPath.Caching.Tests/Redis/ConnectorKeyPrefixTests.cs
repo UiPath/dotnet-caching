@@ -16,22 +16,15 @@ public sealed class ConnectorKeyPrefixTests : IDisposable
     private int LoggedErrors => Logged(LogLevel.Error);
 
     [Fact]
-    public void A_WithKeyPrefix_database_resolves_to_its_prefix_when_none_is_configured()
-    {
+    public void A_WithKeyPrefix_database_resolves_to_its_prefix_when_none_is_configured() =>
         NewPrefix().Get(_multiplexer.GetDatabase().WithKeyPrefix("{app}:"), configured: string.Empty, _logger).Should().Be("{app}:");
-    }
 
     [Fact]
-    public void Nested_prefixes_resolve_to_what_the_server_receives()
-    {
+    public void Nested_prefixes_resolve_to_what_the_server_receives() =>
         NewPrefix().Get(_multiplexer.GetDatabase().WithKeyPrefix("a:").WithKeyPrefix("b:"), configured: string.Empty, _logger).Should().Be("a:b:");
-    }
 
     [Fact]
-    public void A_bare_database_resolves_to_no_prefix_whatever_is_configured()
-    {
-        NewPrefix().Get(_multiplexer.GetDatabase(), configured: "stale:", _logger).Should().BeEmpty();
-    }
+    public void A_bare_database_resolves_to_no_prefix_whatever_is_configured() => NewPrefix().Get(_multiplexer.GetDatabase(), configured: "stale:", _logger).Should().BeEmpty();
 
     [Fact]
     public void A_WithKeyPrefix_database_yields_its_prefix_as_key_bytes()
@@ -63,10 +56,8 @@ public sealed class ConnectorKeyPrefixTests : IDisposable
     }
 
     [Fact]
-    public void A_bare_database_hashes_with_no_prefix_even_when_the_configured_one_holds_a_SCAN_glob_character()
-    {
+    public void A_bare_database_hashes_with_no_prefix_even_when_the_configured_one_holds_a_SCAN_glob_character() =>
         NewPrefix().GetKey(_multiplexer.GetDatabase(), "a?b:", (RedisKey)"a?b:", _logger).Should().Be(default(RedisKey));
-    }
 
     [Fact]
     public void An_empty_probe_answer_gives_way_to_a_configured_prefix_with_one_warning()
@@ -141,10 +132,8 @@ public sealed class ConnectorKeyPrefixTests : IDisposable
     }
 
     [Fact]
-    public void A_prefix_that_is_not_UTF8_is_skipped_for_the_configured_one()
-    {
+    public void A_prefix_that_is_not_UTF8_is_skipped_for_the_configured_one() =>
         NewPrefix().Get(_multiplexer.GetDatabase().WithKeyPrefix(new byte[] { 0xFF, (byte)':' }), "configured:", _logger).Should().Be("configured:");
-    }
 
     [Theory]
     [InlineData('*')]
@@ -152,10 +141,8 @@ public sealed class ConnectorKeyPrefixTests : IDisposable
     [InlineData('[')]
     [InlineData(']')]
     [InlineData('\\')]
-    public void A_prefix_holding_a_SCAN_glob_character_is_skipped_for_the_configured_one(char glob)
-    {
+    public void A_prefix_holding_a_SCAN_glob_character_is_skipped_for_the_configured_one(char glob) =>
         NewPrefix().Get(_multiplexer.GetDatabase().WithKeyPrefix($"app{glob}:"), "configured:", _logger).Should().Be("configured:");
-    }
 
     [Theory]
     [InlineData("app*:")]

@@ -15,10 +15,8 @@ public sealed class WatchedWitnessRefusalTests
     [InlineData(true, true, false, true, MoveScripts.ExpectationFailed, false)]
     [InlineData(true, true, true, false, MoveScripts.ExpectationFailed, true)]
     [InlineData(false, true, true, false, MoveScripts.ExpectationFailed, false)]
-    public void A_watched_witness_refusal_is_read_from_its_conditions(bool identity, bool unfenced, bool held, bool? room, long code, bool atCapacity)
-    {
+    public void A_watched_witness_refusal_is_read_from_its_conditions(bool identity, bool unfenced, bool held, bool? room, long code, bool atCapacity) =>
         MoveScripts.WitnessRefusal(identity, unfenced, held, room).Should().Be((code, atCapacity));
-    }
 
     [Fact]
     public void An_abort_with_every_condition_held_leaves_the_write_unknown_with_its_contract()

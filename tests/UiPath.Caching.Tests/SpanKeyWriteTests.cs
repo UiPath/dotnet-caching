@@ -334,12 +334,10 @@ public class SpanKeyWriteTests
         return cache.SetAsync(new CacheKey(key), "v", Ct);
     }
 
-    private static void Complete(ValueTask<bool> write)
-    {
 #pragma warning disable S5034 // read once: the result of a completed write, or the awaited one; AsTask on every write would allocate
+    private static void Complete(ValueTask<bool> write) =>
         _ = write.IsCompletedSuccessfully ? write.Result : write.AsTask().GetAwaiter().GetResult();
 #pragma warning restore S5034
-    }
 
     /// <summary>The mean bytes the current thread allocates per warm call.</summary>
     private static long AllocatedBy(Action write)

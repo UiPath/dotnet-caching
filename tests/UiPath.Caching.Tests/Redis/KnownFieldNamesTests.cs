@@ -44,10 +44,8 @@ public class KnownFieldNamesTests
 
     [Theory]
     [MemberData(nameof(UserFields))]
-    public void Byte_and_string_checks_agree(string field)
-    {
+    public void Byte_and_string_checks_agree(string field) =>
         KnownFieldNames.IsSystemField(Encoding.UTF8.GetBytes(field).AsSpan()).Should().Be(KnownFieldNames.IsSystemField(field));
-    }
 
     [Fact]
     public void A_name_Redis_hands_back_is_matched_whatever_its_storage()

@@ -38,10 +38,8 @@ public sealed class CacheDefaultMemberTests
     }
 
     [Fact]
-    public void A_routed_cache_does_not_take_the_span_key_path_that_the_sealed_members_would_prefer()
-    {
+    public void A_routed_cache_does_not_take_the_span_key_path_that_the_sealed_members_would_prefer() =>
         typeof(RoutedCache<Item>).GetInterfaces().Should().NotContain(typeof(ISpanKeyCache<Item>), "a cache with the span-key capability takes the sealed members past the CacheKey members the router implements");
-    }
 
     private static CacheKeyHandler Key()
     {

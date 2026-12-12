@@ -167,8 +167,5 @@ internal static class ClaimGrammar
         return new ClaimPointer(g, t, a, b);
     }
 
-    private static bool All(string s, Func<char, bool> test)
-    {
-        return s.AsEnumerable().All(test);
-    }
+    private static bool All(string s, Func<char, bool> test) => s.AsEnumerable().All(test);
 }

@@ -70,10 +70,7 @@ public class KeyMoveStageNamesTests
     [InlineData("future-stage")]
     [InlineData("")]
     [InlineData(" ")]
-    public void An_unrecognized_stored_stage_keeps_its_raw_value(string stored)
-    {
-        KeyMoveStates.NameOf(stored).Should().Be(stored);
-    }
+    public void An_unrecognized_stored_stage_keeps_its_raw_value(string stored) => KeyMoveStates.NameOf(stored).Should().Be(stored);
 
     [Theory]
     [InlineData(null)]

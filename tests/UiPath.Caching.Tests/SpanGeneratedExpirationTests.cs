@@ -314,25 +314,17 @@ public class SpanGeneratedExpirationTests
 
     private static string? Complete(ValueTask<string?> call) => SpanReads.Complete(call);
 
-    private static ValueTask<string?> Span(ICache cache, string key, Func<CancellationToken, Task<GeneratedValue<string>>> generator, CachePolicy? policy = null, CancellationToken? token = null)
-    {
-        return cache.GetOrAddWithExpirationAsync($"{key}", generator, policy, token ?? Ct);
-    }
+    private static ValueTask<string?> Span(ICache cache, string key, Func<CancellationToken, Task<GeneratedValue<string>>> generator, CachePolicy? policy = null, CancellationToken? token = null) =>
+        cache.GetOrAddWithExpirationAsync($"{key}", generator, policy, token ?? Ct);
 
-    private static ValueTask<string?> SpanState<TState>(ICache cache, string key, TState state, Func<TState, CancellationToken, Task<GeneratedValue<string>>> generator, CachePolicy? policy = null)
-    {
-        return cache.GetOrAddWithExpirationAsync($"{key}", state, generator, policy, Ct);
-    }
+    private static ValueTask<string?> SpanState<TState>(ICache cache, string key, TState state, Func<TState, CancellationToken, Task<GeneratedValue<string>>> generator, CachePolicy? policy = null) =>
+        cache.GetOrAddWithExpirationAsync($"{key}", state, generator, policy, Ct);
 
-    private static ValueTask<string?> SpanTyped(ICache<string> cache, string key, Func<CancellationToken, Task<GeneratedValue<string>>> generator)
-    {
-        return cache.GetOrAddWithExpirationAsync($"{key}", generator, Ct);
-    }
+    private static ValueTask<string?> SpanTyped(ICache<string> cache, string key, Func<CancellationToken, Task<GeneratedValue<string>>> generator) =>
+        cache.GetOrAddWithExpirationAsync($"{key}", generator, Ct);
 
-    private static ValueTask<string?> SpanTypedState<TState>(ICache<string> cache, string key, TState state, Func<TState, CancellationToken, Task<GeneratedValue<string>>> generator)
-    {
-        return cache.GetOrAddWithExpirationAsync($"{key}", state, generator, Ct);
-    }
+    private static ValueTask<string?> SpanTypedState<TState>(ICache<string> cache, string key, TState state, Func<TState, CancellationToken, Task<GeneratedValue<string>>> generator) =>
+        cache.GetOrAddWithExpirationAsync($"{key}", state, generator, Ct);
 
     private sealed class DecliningStrategy : ICacheKeyStrategy, ISpanCacheKeyStrategy
     {
