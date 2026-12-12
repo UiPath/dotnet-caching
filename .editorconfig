@@ -285,6 +285,8 @@ dotnet_diagnostic.IDE0035.severity = warning
 dotnet_diagnostic.IDE0043.severity = warning
 dotnet_diagnostic.IDE0051.severity = warning
 dotnet_diagnostic.IDE0052.severity = warning
+# Public and protected parameters are API shape, so only non-public ones count.
+dotnet_code_quality_unused_parameters = non_public
 dotnet_diagnostic.IDE0060.severity = warning
 dotnet_diagnostic.IDE1006.severity = warning
 
