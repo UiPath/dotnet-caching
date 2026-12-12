@@ -19,13 +19,12 @@ public class MultilayerCachePerNameLockTests(ITestContextAccessor testContextAcc
     private InMemoryRedisCacheOptions _options = default!;
     private CacheKey _cacheKey = default!;
     private TopicKey _topicKey = default!;
-    private MultilayerCache? _sut;
 
     public interface ITopicProviderWithConnectionState : ITopicProvider, IConnectionState
     {
     }
 
-    private MultilayerCache Sut => _sut ??= RunTables.Track(_fixture.Create<MultilayerCache>());
+    private MultilayerCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerCache>()); set; }
 
     [Fact]
     public async Task GetOrAdd_with_null_policy_and_no_distributed_lock_takes_no_lock()

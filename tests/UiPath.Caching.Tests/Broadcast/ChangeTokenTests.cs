@@ -21,8 +21,8 @@ public sealed class ChangeTokenTests : IAsyncLifetime
     private Uri? _source = null;
     private ISet<string>? _acceptedEvents = null;
     private SystemJsonByteSerializerProxy _serializer = default!;
-    private ChangeToken<byte[]>? _sut = null;
-    private ChangeToken<byte[]> Sut => _sut ??= new ChangeToken<byte[]>(_key, _topic, _source, _serializer, _fixture.Freeze<ILogger<ChangeToken<byte[]>>>(), _telemetryProvider, _acceptedEvents);
+
+    private ChangeToken<byte[]> Sut { get => field ??= new ChangeToken<byte[]>(_key, _topic, _source, _serializer, _fixture.Freeze<ILogger<ChangeToken<byte[]>>>(), _telemetryProvider, _acceptedEvents); set; } = null;
 
     public static TheoryData<TestCacheEvent> InvalidEvents() =>
     [

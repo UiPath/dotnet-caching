@@ -86,17 +86,17 @@ internal sealed class RedisInfoHealthSource(RedisInfoWatch watch, MoverLatency l
     // The first red ends the judgement; the first amber is kept as the verdict when nothing is red.
     private sealed class Worst
     {
-        private KeyMoveHealth? _red;
         private string _amber = string.Empty;
 
-        public KeyMoveHealth Verdict => _red
-            ?? (_amber.Length > 0 ? new KeyMoveHealth(KeyMoveHealthState.Amber, _amber) : new KeyMoveHealth(KeyMoveHealthState.Green, string.Empty));
+        public KeyMoveHealth Verdict { get => field
+            ?? (_amber.Length > 0 ? new KeyMoveHealth(KeyMoveHealthState.Amber, _amber) : new KeyMoveHealth(KeyMoveHealthState.Green, string.Empty)); private set;
+        }
 
         public bool IsRed(bool reached, Func<string> reason)
         {
             if (reached)
             {
-                _red = new KeyMoveHealth(KeyMoveHealthState.Red, reason());
+                Verdict = new KeyMoveHealth(KeyMoveHealthState.Red, reason());
             }
 
             return reached;

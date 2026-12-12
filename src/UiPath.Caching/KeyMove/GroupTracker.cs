@@ -14,7 +14,6 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private bool _recordFound;
     private bool _everPresent;
     private ActedState? _lastKnown;
-    private ActedState? _acknowledged;
     private ControlSample? _sample;
     private bool _regressed;
     private long? _readAt;
@@ -79,9 +78,11 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         {
             lock (_gate)
             {
-                return _acknowledged;
+                return field;
             }
         }
+
+        private set;
     }
 
     /// <summary>The record read; for an absent one, Off when the node never read a state and the source shows no move, or the last durable Off or Done.</summary>
@@ -154,7 +155,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
 
             if (_lastKnown is null || record.Ep > _lastKnown.Ep)
             {
-                _acknowledged = null;
+                Acknowledged = null;
             }
 
             _lastKnown = ActedState.From(record);
@@ -236,7 +237,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
                 return false;
             }
 
-            _acknowledged = known;
+            Acknowledged = known;
             return true;
         }
     }

@@ -7,7 +7,6 @@ internal sealed class LastGoodOptions : IOptionsMonitor<KeyMoveMoverOptions>
 {
     private readonly IOptionsMonitor<KeyMoveMoverOptions> _inner;
     private readonly Lock _gate = new();
-    private KeyMoveMoverOptions? _good;
 
     private LastGoodOptions(IOptionsMonitor<KeyMoveMoverOptions> inner) => _inner = inner;
 
@@ -24,17 +23,19 @@ internal sealed class LastGoodOptions : IOptionsMonitor<KeyMoveMoverOptions>
 
             try
             {
-                return _good = _inner.CurrentValue;
+                return field = _inner.CurrentValue;
             }
             catch (Exception ex) when (ex is OptionsValidationException or InvalidOperationException)
             {
-                return _good ??= new KeyMoveMoverOptions();
+                return field ??= new KeyMoveMoverOptions();
             }
             finally
             {
                 _gate.Exit();
             }
         }
+
+        private set;
     }
 
     /// <summary>Test seam: signals when a reader has to wait for the current read to finish.</summary>

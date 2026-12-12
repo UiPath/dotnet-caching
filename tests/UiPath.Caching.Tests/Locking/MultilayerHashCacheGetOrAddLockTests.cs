@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Caching.Memory;
 using UiPath.Caching.Tests.Broadcast;
 using UiPath.Caching.Tests.Fakes;
@@ -22,25 +23,27 @@ public class MultilayerHashCacheGetOrAddLockTests(ITestContextAccessor testConte
     private InMemoryRedisCacheOptions _options = default!;
     private TopicKey _topicKey = default!;
 
-    private MultilayerHashCache? _sut;
+    [AllowNull]
     private MultilayerHashCache Sut
     {
         get
         {
-            if (_sut is not null)
+            if (field is not null)
             {
-                return _sut;
+                return field;
             }
 
-            lock (_sutLock) { return _sut ??= RunTables.Track(_fixture.Create<MultilayerHashCache>()); }
+            lock (_sutLock) { return field ??= RunTables.Track(_fixture.Create<MultilayerHashCache>()); }
         }
+
+        set;
     }
 
     [Fact]
     public async Task GetOrAddAsync_runs_generator_exactly_once_under_concurrent_callers_for_the_same_key()
     {
         _options.LocalSingleFlightTimeout = TimeSpan.FromMinutes(1);
-        _sut = null;
+        Sut = null;
 
         var token = testContextAccessor.Current.CancellationToken;
         var cacheKey = _fixture.Create<string>();
@@ -146,7 +149,7 @@ public class MultilayerHashCacheGetOrAddLockTests(ITestContextAccessor testConte
     public async Task GetOrAddAsync_falls_through_to_generator_when_local_lock_is_disabled()
     {
         _options.LocalSingleFlightEnabled = false;
-        _sut = null;
+        Sut = null;
 
         var token = testContextAccessor.Current.CancellationToken;
         var cacheKey = _fixture.Create<string>();

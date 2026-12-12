@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using UiPath.Caching.Locking;
 using UiPath.Caching.Tests.Fakes;
 
@@ -18,9 +19,9 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
     private InMemoryRedisCacheOptions _options = default!;
     private CacheKey _cacheKey = default!;
     private TopicKey _topicKey = default!;
-    private MultilayerCache? _sut;
 
-    private MultilayerCache Sut => _sut ??= RunTables.Track(_fixture.Create<MultilayerCache>());
+    [AllowNull]
+    private MultilayerCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerCache>()); set; }
 
     [Fact]
     public async Task GetOrAdd_uses_policy_DistributedExpiration_when_caller_omits_expiration()
@@ -72,7 +73,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         var defaultPolicy = new CachePolicy { DistributedExpiration = defaultTtl };
         _options.DefaultExpiration = null;
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
 
@@ -95,7 +96,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         var token = TestContext.Current.CancellationToken;
         var defaultPolicy = new CachePolicy { Lock = new LockProfile { LocalSingleFlightEnabled = false } };
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
 
@@ -118,7 +119,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
     {
         _options.DefaultExpiration = null;
         _fixture.Inject(new CacheOptions { KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         _innerCache.SetAsync<string?>(_cacheKey, Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
@@ -142,7 +143,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
     {
         _options.DefaultExpiration = TimeSpan.MaxValue;
         _fixture.Inject(new CacheOptions { KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         _innerCache.SetAsync<string?>(_cacheKey, Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
@@ -161,7 +162,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
     {
         _options.DefaultExpiration = TimeSpan.MaxValue;
         _fixture.Inject(new CacheOptions { KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         _innerCache.SetAsync<string?>(_cacheKey, Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
@@ -182,7 +183,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         var defaultPolicy = new CachePolicy { DistributedExpiration = defaultTtl };
         _options.DefaultExpiration = null;
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         _innerCache.SetAsync<string?>(_cacheKey, Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
@@ -229,7 +230,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         _options.LocalMaxExpiration = null;
         var defaultPolicy = new CachePolicy { LocalExpiration = policyCap };
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         var cacheEntry = _fixture.Freeze<Microsoft.Extensions.Caching.Memory.ICacheEntry>();
         _memoryCache.CreateEntry(Arg.Any<object>()).Returns(cacheEntry);
@@ -275,7 +276,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         var defaultPolicy = new CachePolicy { DistributedExpiration = policyTtl };
         _options.DefaultExpiration = null;
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         _innerCache.RefreshAsync<string>(_cacheKey, Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
@@ -300,7 +301,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         var defaultPolicy = new CachePolicy { DistributedExpiration = baseTtl, JitterMaxDuration = maxJitter };
         _options.DefaultExpiration = null;
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         _innerCache.SetAsync<string?>(_cacheKey, Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
@@ -324,7 +325,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         var maxJitter = TimeSpan.FromMinutes(1);
         var defaultPolicy = new CachePolicy { JitterMaxDuration = maxJitter };
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         var callerTtl = TimeSpan.FromMinutes(2);
 
@@ -352,7 +353,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         var defaultPolicy = new CachePolicy { DistributedExpiration = baseTtl, JitterMaxDuration = maxJitter };
         _options.DefaultExpiration = null;
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         static Task<string?> Generator(CancellationToken _) => Task.FromResult<string?>("v");
 
@@ -377,7 +378,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         var maxJitter = TimeSpan.FromSeconds(30);
         var defaultPolicy = new CachePolicy { JitterMaxDuration = maxJitter }; // no DistributedExpiration
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         _innerCache.SetAsync<string?>(_cacheKey, Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
@@ -403,7 +404,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         var defaultPolicy = new CachePolicy { DistributedExpiration = baseTtl, JitterMaxDuration = maxJitter };
         _options.DefaultExpiration = null;
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         _innerCache.SetAsync<string?>(_cacheKey, Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
@@ -429,7 +430,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         var defaultPolicy = new CachePolicy { DistributedExpiration = baseTtl, JitterMaxDuration = maxJitter };
         _options.DefaultExpiration = null;
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         _innerCache.SetAsync<string?>(Arg.Any<KeyValuePair<CacheKey, string?>[]>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);
@@ -456,7 +457,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         var maxJitter = TimeSpan.FromSeconds(10);
         var defaultPolicy = new CachePolicy { DistributedExpiration = baseTtl, JitterMaxDuration = maxJitter };
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         var ttls = new List<TimeSpan>();
         _innerCache.SetAsync<string?>(_cacheKey,
@@ -528,7 +529,7 @@ public class MultilayerCachePerNamePolicyWiringTests : IAsyncLifetime
         var baseTtl = TimeSpan.FromHours(1);
         var defaultPolicy = new CachePolicy { DistributedExpiration = baseTtl, JitterMaxDuration = TimeSpan.MaxValue };
         _fixture.Inject(new CacheOptions { DefaultCachePolicy = defaultPolicy, KeyNamespace = "test" });
-        _sut = null;
+        Sut = null;
 
         _innerCache.SetAsync<string?>(_cacheKey, Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>())
             .Returns(true);

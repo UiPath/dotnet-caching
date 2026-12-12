@@ -24,7 +24,7 @@ internal sealed partial class RedisHashCache
             var options = new HashCacheEntryOptions(effectiveExpiration, default, default, setOption);
             await SetAsync(cacheKey, ret, options, policy, token).ConfigureAwait(false);
         }
-        else if (_cacheNullValues)
+        else if (CachesNulls)
         {
             var options = new HashCacheEntryOptions(effectiveExpiration, default, default, setOption);
             await SetEmptyMarkerAsync<T>(cacheKey, options, policy, token).ConfigureAwait(false);

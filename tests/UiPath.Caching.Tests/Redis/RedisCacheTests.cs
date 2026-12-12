@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Configuration;
@@ -38,7 +39,6 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     private bool _isConnected = true;
     private Version _version = new(6, 0);
     private ILogger<RedisCache> _logger = default!;
-    private RedisCache? _sut = null;
 
     private DateTimeOffset Now
     {
@@ -46,7 +46,8 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         set => _time.Advance(value - _time.GetUtcNow());
     }
 
-    private RedisCache Sut => _sut ??= _fixture.Create<RedisCache>();
+    [AllowNull]
+    private RedisCache Sut { get => field ??= _fixture.Create<RedisCache>(); set; } = null;
 
     private int HitCount => _telemetry.Metrics.Count(m => m.Name.Contains(".Hits."));
     private int MissCount => _telemetry.Metrics.Count(m => m.Name.Contains(".Misses."));
@@ -2602,7 +2603,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
             ConnectionMonitorEnabled = true,
             DefaultCachePolicy = new CachePolicy { DistributedExpiration = defaultTtl },
         });
-        _sut = null;
+        Sut = null;
         _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>())
             .Returns(_fixture.Create<bool>());
 

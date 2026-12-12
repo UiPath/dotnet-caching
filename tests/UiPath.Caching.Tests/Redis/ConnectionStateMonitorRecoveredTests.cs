@@ -322,7 +322,6 @@ public class ConnectionStateMonitorRecoveredTests
     {
         private readonly ManualResetEventSlim _release = new();
         private ManualResetEventSlim? _sampling;
-        private bool _reading;
         private volatile bool _up = up;
 
         public event EventHandler? OnConnectionFailed;
@@ -354,13 +353,15 @@ public class ConnectionStateMonitorRecoveredTests
 
                 sampling.Set();
                 _release.Wait(TimeSpan.FromSeconds(10));
-                return _reading;
+                return field;
             }
+
+            private set;
         }
 
         public ManualResetEventSlim HoldNextRead(bool reading = false)
         {
-            _reading = reading;
+            IsConnected = reading;
             var sampling = new ManualResetEventSlim();
             _sampling = sampling;
             return sampling;

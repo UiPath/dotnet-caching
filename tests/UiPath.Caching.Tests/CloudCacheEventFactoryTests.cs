@@ -12,8 +12,7 @@ public class CloudCacheEventFactoryTests : IAsyncLifetime
     private CacheEventData _data = default!;
     private string? _id;
 
-    private CloudCacheEventFactory? _sut = null;
-    private CloudCacheEventFactory Sut => _sut ??= _fixture.Create<CloudCacheEventFactory>();
+    private CloudCacheEventFactory Sut { get => field ??= _fixture.Create<CloudCacheEventFactory>(); set; } = null;
 
     [Fact]
     public void Create_with_no_id()

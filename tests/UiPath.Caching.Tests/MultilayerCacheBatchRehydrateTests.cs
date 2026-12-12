@@ -42,12 +42,11 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
     private InMemoryRedisCacheOptions _options = default!;
     private TopicKey _topicKey = default!;
     private RecordingTelemetryProvider _telemetry = default!;
-    private MultilayerCache? _sut;
     private TimeSpan _agedRemaining = TimeSpan.FromMinutes(2);
     private int _lockAcquired;
     private Func<CancellationToken, Task>? _duringRehydrateRead;
 
-    private MultilayerCache Sut => _sut ??= RunTables.Track(_fixture.Create<MultilayerCache>());
+    private MultilayerCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerCache>()); set; }
 
     [Fact]
     public async Task Batch_rehydration_writes_L2_before_publishing_its_invalidation()

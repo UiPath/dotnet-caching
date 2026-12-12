@@ -28,9 +28,8 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
     private CacheKey _cacheKey = default!;
     private TopicKey _topicKey = default!;
     private RecordingTelemetryProvider _telemetry = default!;
-    private MultilayerCache? _sut;
 
-    private MultilayerCache Sut => _sut ??= RunTables.Track(_fixture.Create<MultilayerCache>());
+    private MultilayerCache Sut { get => field ??= RunTables.Track(_fixture.Create<MultilayerCache>()); set; }
 
     [Fact]
     public async Task Hit_before_threshold_does_not_trigger_rehydrate()
