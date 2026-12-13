@@ -4,8 +4,6 @@ namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisCache : IValidatorWriteTier
 {
-    private static readonly RedisValue[] AnchoredScriptArgs = [1];
-
     private volatile bool _metWindowedFrame;
     private int _failureFallbackIgnoredWarned;
     private int _staleReadIgnoredWarned;
@@ -88,7 +86,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         }
 
         var parts = ((RedisResult[]?)reply)!;
-        var timeToLive = (long)parts[2];
+        var timeToLive = (long)parts[1];
         return ((RedisValue)parts[0], timeToLive < 0 ? null : TimeSpan.FromMilliseconds(timeToLive));
     }
 
@@ -104,7 +102,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         var sentAt = self.Clock.GetTimestamp();
         RedisValue value;
         TimeSpan? timeToLive;
-        if (!onMaster && await self.TryReadScriptAsync(ReadWithExpirationScript, [key], self._logReadScriptUnavailable, AnchoredScriptArgs).ConfigureAwait(false) is { } reply)
+        if (!onMaster && await self.TryReadScriptAsync(ReadWithExpirationScript, [key], self._logReadScriptUnavailable).ConfigureAwait(false) is { } reply)
         {
             (value, timeToLive) = AnchoredReply(reply);
         }
@@ -219,14 +217,14 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         var lives = new KeyLife[keys.Length];
         if (useScripts)
         {
-            if (await TryReadScriptAsync(ReadManyWithExpirationScript, keys, _logReadScriptUnavailable, AnchoredScriptArgs).ConfigureAwait(false) is { } reply)
+            if (await TryReadScriptAsync(ReadManyWithExpirationScript, keys, _logReadScriptUnavailable).ConfigureAwait(false) is { } reply)
             {
                 var values = new RedisValue[keys.Length];
                 var parts = ((RedisResult[]?)reply)!;
                 for (var i = 0; i < keys.Length; i++)
                 {
                     values[i] = (RedisValue)parts[2 * i];
-                    var timeToLive = (long)parts[(2 * keys.Length) + i];
+                    var timeToLive = (long)parts[(2 * i) + 1];
                     lives[i] = KeyLife.Of(timeToLive < 0 ? null : TimeSpan.FromMilliseconds(timeToLive), sentAt);
                 }
 

@@ -64,16 +64,6 @@ internal sealed partial class RedisCache : IFencedFillTier
         return !_readsTombstones ? base.TimeToLiveOfAsync(key) : TimeToLiveUnlessTombstoneAsync(key);
     }
 
-    private protected override Task<DateTime?> ExpireTimeOfAsync(RedisKey key)
-    {
-        if (EntryMetadataEnabled)
-        {
-            return ExpireTimeByFrameAsync(key);
-        }
-
-        return !_readsTombstones ? base.ExpireTimeOfAsync(key) : ExpireTimeUnlessTombstoneAsync(key);
-    }
-
     /// <summary>A refresh that is not awaited answers nothing.</summary>
     private static bool IsOne(RedisResult? reply) => reply is { IsNull: false } && (long)reply == 1;
 
@@ -92,31 +82,6 @@ internal sealed partial class RedisCache : IFencedFillTier
             if (!IsTombstoneHead(await head.ConfigureAwait(false)))
             {
                 return left;
-            }
-        }
-        catch
-        {
-            head.Forget();
-            throw;
-        }
-
-        await RepairTombstoneAsync(key).ConfigureAwait(false);
-        return null;
-    }
-
-    private async Task<DateTime?> ExpireTimeUnlessTombstoneAsync(RedisKey key)
-    {
-        var flags = ReadFlagsFor(key);
-        var batch = Database.CreateBatch();
-        var expiration = batch.KeyExpireTimeAsync(key, flags);
-        var head = batch.StringGetRangeAsync(key, 0, 1, flags);
-        batch.Execute();
-        try
-        {
-            var at = await expiration.ConfigureAwait(false);
-            if (!IsTombstoneHead(await head.ConfigureAwait(false)))
-            {
-                return at;
             }
         }
         catch

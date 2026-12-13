@@ -221,19 +221,6 @@ internal sealed partial class RedisCache
         return LogicalLife(read) is { } life ? life.Left : null;
     }
 
-    /// <summary>The logical expiration of the key, from one read taken at the send.</summary>
-    private async Task<DateTime?> ExpireTimeByFrameAsync(RedisKey key)
-    {
-        var read = await ReadKeyAsync(key, default).ConfigureAwait(false);
-        if (read.Kind == KeyKind.Tombstone)
-        {
-            await RepairTombstoneAsync(key).ConfigureAwait(false);
-            return null;
-        }
-
-        return LogicalLife(read) is { } life ? life.Deadline.UtcDateTime : null;
-    }
-
     /// <summary>The deadline a result call reports for a value its run read without one. A frame with a window has none to report, so a value rewritten into one since is not paired with a deadline of its own; any other value gets the deadline of this read.</summary>
     private async ValueTask<DateTimeOffset?> ReadDeadlineByFrameAsync<T>(CacheKey cacheKey, CancellationToken token) =>
         await RunAsync(

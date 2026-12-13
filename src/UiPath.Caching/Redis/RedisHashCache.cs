@@ -8,8 +8,8 @@ namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpanKeyHashCache, ISharedHashTier, IFrameTier
 {
-    /// <summary>All fields and the absolute expiration in one atomic read-only call.</summary>
-    private const string ReadWithExpirationScript = "local n = redis.call('HLEN', KEYS[1]) if n > tonumber(ARGV[1]) then return {n, redis.call('PEXPIRETIME', KEYS[1])} end return {redis.call('HGETALL', KEYS[1]), redis.call('PEXPIRETIME', KEYS[1])}";
+    /// <summary>All fields and the PTTL in one atomic read-only call; the node adds the time left to its own clock.</summary>
+    private const string ReadWithExpirationScript = "local n = redis.call('HLEN', KEYS[1]) if n > tonumber(ARGV[1]) then return {n, redis.call('PTTL', KEYS[1])} end return {redis.call('HGETALL', KEYS[1]), redis.call('PTTL', KEYS[1])}";
 
     /// <summary>Times <c>HashFieldBatchSize</c>: the field count above which a hash is read by pages.</summary>
     private const int PagedReadFactor = 10;
@@ -54,7 +54,6 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
         _logger = logger;
         _logFailure = LogRedisHashCacheException;
         _logReadScriptUnavailable = LogReadScriptUnavailable;
-        base.LogExpireTimeUnavailable = LogExpireTimeUnavailableMessage;
         _rewriteScriptRefused = RewriteScriptsRefused;
         _read = new ConnectingPipeline(redis, resiliencePipelineProvider.Get(ResiliencePipelineNames.Read));
         _write = new ConnectingPipeline(redis, resiliencePipelineProvider.Get(ResiliencePipelineNames.Write));
@@ -302,9 +301,6 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Scripts are unavailable; hash cache reads now use an HGETALL and PTTL pair")]
     private partial void LogReadScriptUnavailable(Exception ex);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "EXPIRETIME is unavailable; hash cache expirations are now read from the TTL")]
-    private partial void LogExpireTimeUnavailableMessage(Exception ex);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "The server refused the script that rewrites hash fields; rewrites now use a transaction per field")]
     private partial void LogRewriteScriptRefused(Exception ex);

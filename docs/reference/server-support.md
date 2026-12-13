@@ -38,7 +38,6 @@ For AWS and Google Cloud IAM tokens, see [cloud IAM authentication](../recipes/c
 - No Streams: broadcast falls back to Pub/Sub. See [When the server has no Streams](../how-to/broadcast.md#when-the-server-has-no-streams).
 - Streams that keep the groups of a deleted stream (Kvrocks): broadcast uses Pub/Sub.
 - `SPUBLISH` refused: the doorbell uses `PUBLISH`.
-- `EXPIRETIME` missing: the library uses `PTTL`.
 - `SELECT` ignored: the library logs one error.
 - A cluster entry endpoint (Azure Managed Redis): counted once, not as an extra shard.
 - `PUBSUB NUMSUB` that is not a client count (Azure Managed Redis): Pub/Sub writes stay JSON unless `AssumeAllNodesCanRead` is set.

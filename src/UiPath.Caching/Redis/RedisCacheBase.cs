@@ -18,8 +18,6 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     private readonly RedisKey _keyPrefixKey;
     private readonly ConnectorKeyPrefix _connectorPrefix;
     private bool? _supportsExpireTime;
-    // Set once the server refuses EXPIRETIME whatever version it reports; expirations then come from the TTL.
-    private volatile bool _noExpireTime;
     // Set once scripts turn out to be disabled or denied on this server; reads then send the value and TTL commands as a pair.
     private bool _noReadScript;
     // Set by the first script that succeeds; until then any failure of a script turns scripts off.
@@ -111,8 +109,8 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
 
     protected bool KeyReadTelemetryEnabled { get; }
 
-    /// <summary>EXPIRETIME arrived in Redis 7; before it, an expiration is the TTL added to now. The version is a hint: a server that misreports it and refuses EXPIRETIME turns this off for good. Read on first use, since resolving the server version connects.</summary>
-    protected bool SupportsExpireTime => !_noExpireTime && (_supportsExpireTime ??= RedisUtils.SupportsExpireTime(_redis.Version));
+    /// <summary>Whether the server is Redis 7 or later, where EXPIRETIME arrived; read scripts run only there. Expirations never come from EXPIRETIME: they are the TTL added to this node's now. Read on first use, since resolving the server version connects.</summary>
+    protected bool SupportsExpireTime => _supportsExpireTime ??= RedisUtils.SupportsExpireTime(_redis.Version);
 
     protected CachePolicy DefaultPolicy { get; }
 
@@ -121,9 +119,6 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     protected TimeProvider Clock { get; }
 
     protected IDatabase Database => _redis.Database;
-
-    /// <summary>Set by the cache to log the first refusal of EXPIRETIME; the base has no logger.</summary>
-    private protected Action<Exception>? LogExpireTimeUnavailable { get; set; }
 
     /// <summary>The version of the server, resolved on first use.</summary>
     private protected Version ServerVersion => _redis.Version;
@@ -247,28 +242,11 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     protected ValueTask<TimeSpan?> KeyTimeToLiveAsync(IResiliencePipeline pipeline, TelemetryScope operation, IRedisKeyStrategy keyStrategy, CacheKey cacheKey, Action<Exception> logFailure, CancellationToken token) =>
         RunAsync(pipeline, operation, static (s, token) => TimeToLiveCommand(s.Self, s.Strategy, s.Key, token), (Self: this, Strategy: keyStrategy, Key: cacheKey), (TimeSpan?)null, static timeToLive => timeToLive != null, logFailure, answerCancellationWithFallback: true, token);
 
-    /// <summary>The key's expiration: EXPIRETIME on Redis 7, else the TTL added to now, under the same operation. A server that refuses EXPIRETIME is answered through the TTL from then on.</summary>
+    /// <summary>The key's expiration: its TTL added to this node's now, on every server. Never the server's EXPIRETIME, so a skew between this node's clock and the server's cannot move it.</summary>
     protected async ValueTask<DateTimeOffset?> KeyExpireTimeAsync(IResiliencePipeline pipeline, TelemetryScope operation, IRedisKeyStrategy keyStrategy, CacheKey cacheKey, Action<Exception> logFailure, CancellationToken token)
     {
-        bool supported;
-        try
-        {
-            supported = await SupportsExpireTimeAsync(token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-            operation.Stop();
-            operation.Track(false);
-            return null;
-        }
-
-        if (!supported)
-        {
-            var timeToLive = await KeyTimeToLiveAsync(pipeline, operation, keyStrategy, cacheKey, logFailure, token).ConfigureAwait(false);
-            return timeToLive.HasValue ? Clock.ToDateTimeOffset(timeToLive.Value) : null;
-        }
-
-        return await RunAsync(pipeline, operation, static (s, token) => ExpireTimeCommand(s.Self, s.Strategy, s.Key, token), (Self: this, Strategy: keyStrategy, Key: cacheKey), (DateTime?)null, static expireTime => expireTime.HasValue, logFailure, answerCancellationWithFallback: true, token).ConfigureAwait(false);
+        var timeToLive = await KeyTimeToLiveAsync(pipeline, operation, keyStrategy, cacheKey, logFailure, token).ConfigureAwait(false);
+        return timeToLive.HasValue ? Clock.ToDateTimeOffset(timeToLive.Value) : null;
     }
 
     /// <summary>Write duration when the call carries none: policy, then cache default, then <see cref="CachePolicy.DefaultDistributedExpiration"/>; never unbounded by omission.</summary>
@@ -387,25 +365,10 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
         }
     }
 
-    /// <summary>Waits for the first connect without blocking, since reading the server version connects; a connect that fails is left to the command, which logs it.</summary>
-    private protected async ValueTask<bool> SupportsExpireTimeAsync(CancellationToken token)
-    {
-        try
-        {
-            await _redis.ConnectAsync(token).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            // GetVersion falls back to the configured version.
-        }
-
-        return SupportsExpireTime;
-    }
-
     /// <summary>Whether a read can fetch value and expiration in one script; otherwise it sends a <c>GET</c> with <c>PTTL</c>.</summary>
     private protected bool IsReadScriptAvailable() => SupportsExpireTime && !_noReadScript;
 
-    /// <summary>Runs a read-only script when the server has PEXPIRETIME (Redis 7) and has not refused scripts. Null tells the caller to read with a <c>GET</c> and <c>PTTL</c>: scripts are off, or the server just refused one, which turns them off for good. Until one script has succeeded, any failure counts as a refusal, so a server or proxy that cannot run them never turns reads into misses; after that, only a refusal (unknown or not permitted) does, and other errors propagate to the read pipeline.</summary>
+    /// <summary>Runs a read-only script on Redis 7 and later when the server has not refused scripts. Null tells the caller to read with a <c>GET</c> and <c>PTTL</c>: scripts are off, or the server just refused one, which turns them off for good. Until one script has succeeded, any failure counts as a refusal, so a server or proxy that cannot run them never turns reads into misses; after that, only a refusal (unknown or not permitted) does, and other errors propagate to the read pipeline.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private protected async ValueTask<RedisResult?> TryReadScriptAsync(string script, RedisKey[] keys, Action<Exception> logUnavailable, RedisValue[]? values = null)
     {
@@ -488,32 +451,10 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
 
     private protected virtual Task<TimeSpan?> TimeToLiveOfAsync(RedisKey key) => Database.KeyTimeToLiveAsync(key, ReadFlagsFor(key));
 
-    private protected virtual Task<DateTime?> ExpireTimeOfAsync(RedisKey key) => Database.KeyExpireTimeAsync(key, ReadFlagsFor(key));
-
     private static ValueTask<TimeSpan?> TimeToLiveCommand(RedisCacheBase self, IRedisKeyStrategy keyStrategy, CacheKey cacheKey, CancellationToken token)
     {
         var key = ToRedisKey(keyStrategy, cacheKey, token);
         return self.TimeToLiveOfAsync(key).AsValueTask();
-    }
-
-    private static async ValueTask<DateTime?> ExpireTimeCommand(RedisCacheBase self, IRedisKeyStrategy keyStrategy, CacheKey cacheKey, CancellationToken token)
-    {
-        var key = ToRedisKey(keyStrategy, cacheKey, token);
-        try
-        {
-            return await self.ExpireTimeOfAsync(key).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (RedisUtils.IsUnsupportedCommand(ex) || RedisUtils.IsDenied(ex))
-        {
-            if (!self._noExpireTime)
-            {
-                self._noExpireTime = true;
-                self.LogExpireTimeUnavailable?.Invoke(ex);
-            }
-
-            var timeToLive = await self.TimeToLiveOfAsync(key).ConfigureAwait(false);
-            return timeToLive.HasValue ? self.Clock.ToDateTimeOffset(timeToLive.Value).UtcDateTime : null;
-        }
     }
 
     /// <summary>The key as the server hashes it, with the prefix the connector's <see cref="IDatabase"/> applies through <c>WithKeyPrefix</c>.</summary>

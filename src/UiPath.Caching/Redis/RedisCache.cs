@@ -15,11 +15,11 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
     private const string ReplayNeedsStampMessage = "RedisCacheOptions.DisconnectedWriteReplayLimit needs RedisCacheOptions.WriteStamp, or the router's library frames.";
     private const string FrameClockIgnoredMessage = "RedisCacheOptions.FrameClock is Client but ReadFrom is Replica, so the option is ignored: a read that may go to a replica is judged by the server's clock, because a lagging replica could answer a frame the primary has ended.";
 
-    /// <summary>Value and absolute expiration in one atomic read-only call; also the PTTL for a value that starts with the frame header, or for every value when ARGV[1] is 1 (an anchored read).</summary>
-    private const string ReadWithExpirationScript = "local v = redis.call('GET', KEYS[1]) if not v then return false end if ARGV[1] == '1' or string.byte(v, 1) == 14 then return {v, redis.call('PEXPIRETIME', KEYS[1]), redis.call('PTTL', KEYS[1])} end return {v, redis.call('PEXPIRETIME', KEYS[1])}";
+    /// <summary>Value and PTTL in one atomic read-only call. The time left, not the server's deadline, so the node adds it to its own clock as a GET and PTTL pair does.</summary>
+    private const string ReadWithExpirationScript = "local v = redis.call('GET', KEYS[1]) if not v then return false end return {v, redis.call('PTTL', KEYS[1])}";
 
-    /// <summary>Each key's value and absolute expiration, flat: a missing key answers a null value and -2. Then one PTTL per key when any value starts with the frame header, or when ARGV[1] is 1.</summary>
-    private const string ReadManyWithExpirationScript = "local r = {} local n = #KEYS local t = ARGV[1] == '1' for i, k in ipairs(KEYS) do local v = redis.call('GET', k) r[2 * i - 1] = v r[2 * i] = redis.call('PEXPIRETIME', k) if v and string.byte(v, 1) == 14 then t = true end end if t then for i, k in ipairs(KEYS) do r[2 * n + i] = redis.call('PTTL', k) end end return r";
+    /// <summary>Each key's value and PTTL, flat: a missing key answers a null value and -2.</summary>
+    private const string ReadManyWithExpirationScript = "local r = {} for i, k in ipairs(KEYS) do r[2 * i - 1] = redis.call('GET', k) r[2 * i] = redis.call('PTTL', k) end return r";
     private static readonly CompositeFormat FrameClockUndefinedMessage = CompositeFormat.Parse("RedisCacheOptions.FrameClock must be Server or Client; it is {0}.");
 
     private readonly ISerializerProxy<byte[]> _serializer;
@@ -86,7 +86,6 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
         _logger = logger;
         _logFailure = LogRedisCacheException;
         _logReadScriptUnavailable = LogReadScriptUnavailable;
-        base.LogExpireTimeUnavailable = LogExpireTimeUnavailableMessage;
         _rewriteScriptRefused = RewriteScriptsRefused;
         _serializer = serializer;
         _memorySerializer = serializer as IMemorySerializerProxy;
@@ -220,9 +219,6 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Scripts are unavailable; cache reads now use a GET and PTTL pair")]
     private partial void LogReadScriptUnavailable(Exception ex);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "EXPIRETIME is unavailable; cache expirations are now read from the TTL")]
-    private partial void LogExpireTimeUnavailableMessage(Exception ex);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "The server refused the script that rewrites a value; rewrites now use a transaction")]
     private partial void LogRewriteScriptRefused(Exception ex);

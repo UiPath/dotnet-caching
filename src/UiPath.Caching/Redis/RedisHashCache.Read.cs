@@ -48,23 +48,6 @@ internal sealed partial class RedisHashCache
         }
     }
 
-    private static DateTimeOffset? ToExpiration(long expireAt) =>
-        // PEXPIRETIME answers -1 for a key without a TTL and -2 for a missing one.
-        expireAt < 0 ? null : DateTimeOffset.FromUnixTimeMilliseconds(expireAt);
-
-    private static (HashEntry[] Entries, DateTimeOffset? Expiration) ReadReply(RedisResult reply)
-    {
-        var parts = ((RedisResult[]?)reply)!;
-        var fields = ((RedisValue[]?)parts[0])!;
-        var entries = new HashEntry[fields.Length / 2];
-        for (var i = 0; i < entries.Length; i++)
-        {
-            entries[i] = new HashEntry(fields[2 * i], fields[(2 * i) + 1]);
-        }
-
-        return (entries, ToExpiration((long)parts[1]));
-    }
-
     private static RedisValue[] FieldsWithTags(string[] fields, int start, int count)
     {
         var request = new RedisValue[count + 1];
@@ -83,6 +66,23 @@ internal sealed partial class RedisHashCache
     // A single reply still carries its tag. The batch reader checks each tag before combining the user fields.
     private static bool HasNamedFields(RedisValue[] reply, int count, int fieldsPerCommand) =>
         count <= fieldsPerCommand ? HasUntaggedFields(reply, count) : reply.Length == count;
+
+    // PTTL answers -1 for a key without a TTL and -2 for a missing one.
+    private DateTimeOffset? ToExpiration(long timeToLive) =>
+        timeToLive < 0 ? null : Clock.ToDateTimeOffset(TimeSpan.FromMilliseconds(timeToLive));
+
+    private (HashEntry[] Entries, DateTimeOffset? Expiration) ReadReply(RedisResult reply)
+    {
+        var parts = ((RedisResult[]?)reply)!;
+        var fields = ((RedisValue[]?)parts[0])!;
+        var entries = new HashEntry[fields.Length / 2];
+        for (var i = 0; i < entries.Length; i++)
+        {
+            entries[i] = new HashEntry(fields[2 * i], fields[(2 * i) + 1]);
+        }
+
+        return (entries, ToExpiration((long)parts[1]));
+    }
 
     private async ValueTask<T?> GetItemCoreAsync<T, TFormat>(CacheKey cacheKey, string field, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
@@ -122,6 +122,9 @@ internal sealed partial class RedisHashCache
             return ReadReply(reply);
         }
 
+        // The time left is taken on receipt, before the pages.
+        var expiration = ToExpiration((long)parts[1]);
+
         // The pages are not one snapshot: a write between two of them can show in one and not the other.
         var fields = new Dictionary<RedisValue, RedisValue>();
         await foreach (var entry in Database.HashScanAsync(redisKey, pageSize: _fieldBatchSize, flags: ReadFlagsFor(redisKey)).ConfigureAwait(false))
@@ -133,7 +136,7 @@ internal sealed partial class RedisHashCache
             }
         }
 
-        return (fields.Select(f => new HashEntry(f.Key, f.Value)).ToArray(), ToExpiration((long)parts[1]));
+        return (fields.Select(f => new HashEntry(f.Key, f.Value)).ToArray(), expiration);
     }
 
     /// <summary>One HGETALL, or where scripts run, the script that pages a large hash.</summary>

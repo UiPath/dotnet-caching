@@ -53,7 +53,7 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
     {
         if (scripts)
         {
-            Assert.SkipUnless(fixture.SupportsEvalRo && fixture.ServerVersion.Major >= 7, "The read script needs EVAL_RO and PEXPIRETIME.");
+            Assert.SkipUnless(fixture.SupportsEvalRo && fixture.ServerVersion.Major >= 7, "The read script needs EVAL_RO and runs only on Redis 7.0 or later.");
         }
 
         return await _rig.NodeAsync(

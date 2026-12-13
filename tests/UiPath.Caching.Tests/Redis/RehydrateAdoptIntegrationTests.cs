@@ -25,15 +25,6 @@ public sealed class RehydrateAdoptIntegrationTests(RedisContainerFixture fixture
         },
     };
 
-    // A copy is due once 3 s of its 30 s lifetime have passed, and a copy with more than 27 s left is fresh enough to adopt.
-    // The node clock runs ServerLead behind the server; b reads a Redis copy with ReadLeft; Due then takes both local copies past the threshold;
-    // the Redis copy a's run reads keeps StoredLeft, so a generates. Each margin is at least 1 s on either clock, so the steps before a's
-    // refresh may take up to 1 s of real time.
-    private static readonly TimeSpan ServerLead = TimeSpan.FromSeconds(1.5);
-    private static readonly TimeSpan ReadLeft = TimeSpan.FromSeconds(28);
-    private static readonly TimeSpan Due = TimeSpan.FromSeconds(3.5);
-    private static readonly TimeSpan StoredLeft = TimeSpan.FromSeconds(25);
-
     private readonly ManualTimeProvider _time = new(fixture.TimeOrigin);
     private readonly RedisTestSignals _signals = new();
     private readonly string _app = $"ra{Guid.NewGuid():N}"[..10];
@@ -66,15 +57,18 @@ public sealed class RehydrateAdoptIntegrationTests(RedisContainerFixture fixture
             return Task.FromResult<string?>("generated-by-b");
         }
 
-        // A read script on Redis 7 answers the Redis deadline on the server's clock (PEXPIRETIME); GET and PTTL answer the time left,
-        // which the node adds to its own clock. Setting the node clock against the server here keeps node start-up out of the margins.
-        _time.StepUtc(fixture.TimeOrigin - ServerLead - _time.GetUtcNow());
         (await a.GetOrAddAsync(key, GenerateA, Policy, Ct)).Should().Be("v1");
-        await ExpireAsync(key, ReadLeft);
         (await b.GetOrAddAsync(key, GenerateB, Policy, Ct)).Should().Be("v1");
 
-        _time.Advance(Due);
-        await ExpireAsync(key, StoredLeft);
+        // Past the threshold of the 30 s lifetime (3 s), both copies are due.
+        _time.Advance(TimeSpan.FromSeconds(3.5));
+        await using (var connection = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString))
+        {
+            foreach (var redisKey in RedisTestKeys.Keys(connection, $"*{key}"))
+            {
+                await connection.GetDatabase().KeyExpireAsync(redisKey, TimeSpan.FromSeconds(26.5));
+            }
+        }
         versionOfA = "v2";
         (await a.GetOrAddAsync(key, GenerateA, Policy, Ct)).Should().Be("v1");
         (await EventuallyAsync(() => Tracked(telemetryA, "uipath.caching.rehydrate.succeeded"))).Should().BeTrue("node a refreshed the key");
@@ -111,15 +105,6 @@ public sealed class RehydrateAdoptIntegrationTests(RedisContainerFixture fixture
     private Task<bool> EventuallyAsync(Func<bool> condition) => EventuallyAsync(() => Task.FromResult(condition()));
 
     private Task<bool> EventuallyAsync(Func<Task<bool>> condition) => _signals.UntilAsync(condition, Ct);
-
-    private async Task ExpireAsync(string key, TimeSpan left)
-    {
-        await using var connection = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
-        foreach (var redisKey in RedisTestKeys.Keys(connection, $"*{key}"))
-        {
-            await connection.GetDatabase().KeyExpireAsync(redisKey, left);
-        }
-    }
 
     private async Task<bool> LockGoneAsync(string key)
     {
