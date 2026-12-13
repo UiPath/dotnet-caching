@@ -97,7 +97,9 @@ public sealed class CacheFactory : ICacheFactory, IPolicyDefaults
         || string.Equals(providerName, KnownCacheProviderNames.Redis, StringComparison.OrdinalIgnoreCase)
         || string.Equals(providerName, KnownCacheProviderNames.InMemoryRedis, StringComparison.OrdinalIgnoreCase)
         || string.Equals(providerName, KnownCacheProviderNames.InMemoryRedisStreams, StringComparison.OrdinalIgnoreCase)
-        || string.Equals(providerName, KnownCacheProviderNames.InMemoryRedisPubSub, StringComparison.OrdinalIgnoreCase);
+        || string.Equals(providerName, KnownCacheProviderNames.InMemoryRedisPubSub, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(providerName, KnownCacheProviderNames.InMemoryStreams, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(providerName, KnownCacheProviderNames.InMemoryPubSub, StringComparison.OrdinalIgnoreCase);
 
     private ICacheProvider? GetProvider(string providerName) =>
         _providers.TryGetValue(providerName, out var provider) && provider.Enabled ? provider : null;

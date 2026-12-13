@@ -16,6 +16,7 @@ public sealed class InMemoryCacheProvider : ICacheProvider
     private readonly ICachePolicyFactory _policyFactory;
     private readonly TimeProvider _clock;
     private readonly IKeyMaskingPolicy? _keyMaskingPolicy;
+    private readonly bool _available;
 
     private readonly Lazy<MultilayerCache> _cache;
     private readonly Lazy<MultilayerHashCache> _hashCache;
@@ -32,7 +33,27 @@ public sealed class InMemoryCacheProvider : ICacheProvider
         ICachePolicyFactory policyFactory,
         TimeProvider clock,
         IKeyMaskingPolicy? keyMaskingPolicy = null)
+        : this(KnownCacheProviderNames.InMemory, available: true, optionsAccessor, cacheOptionsAccessor, memoryCacheFactory, cacheEventFactory, changeTokenFactory, topicFactory, cachingTelemetryProvider, loggerFactory, policyFactory, clock, keyMaskingPolicy)
     {
+    }
+
+    internal InMemoryCacheProvider(
+        string name,
+        bool available,
+        IOptions<InMemoryCacheOptions> optionsAccessor,
+        IOptions<CacheOptions> cacheOptionsAccessor,
+        IMemoryCacheFactory memoryCacheFactory,
+        ICacheEventFactory cacheEventFactory,
+        IChangeTokenFactory changeTokenFactory,
+        ITopicFactory topicFactory,
+        ICachingTelemetryProvider cachingTelemetryProvider,
+        ILoggerFactory loggerFactory,
+        ICachePolicyFactory policyFactory,
+        TimeProvider clock,
+        IKeyMaskingPolicy? keyMaskingPolicy = null)
+    {
+        Name = name;
+        _available = available;
         _keyMaskingPolicy = keyMaskingPolicy;
         _clock = clock;
         _options = optionsAccessor.Value;
@@ -70,9 +91,9 @@ public sealed class InMemoryCacheProvider : ICacheProvider
         }
     }
 
-    public string Name => KnownCacheProviderNames.InMemory;
+    public string Name { get; }
 
-    public bool Enabled => _options.Enabled;
+    public bool Enabled => _options.Enabled && _available;
 
     public ICache CreateCache() =>
         _cache.Value;

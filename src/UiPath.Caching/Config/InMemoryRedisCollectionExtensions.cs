@@ -10,9 +10,9 @@ public static class InMemoryRedisCollectionExtensions
             var section = builder.Configuration.GetSection(sectionName);
             RemovedConfigurationKeys.ThrowIfPresent(section, RemovedConfigurationKeys.Multilayer);
             var result = builder.AddInMemoryRedis(opt => section.Bind(opt));
-            foreach (var flavor in InMemoryRedisFlavors.Names)
+            foreach (var flavor in BroadcastFlavors.InMemoryRedis)
             {
-                builder.Services.Configure<InMemoryRedisCacheOptions>(flavor, opt => builder.Configuration.GetSection(flavor).Bind(opt));
+                builder.Services.Configure<InMemoryRedisCacheOptions>(flavor.Name, opt => builder.Configuration.GetSection(flavor.Name).Bind(opt));
             }
 
             return result;
@@ -50,13 +50,23 @@ public static class InMemoryRedisCollectionExtensions
                 .TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<InMemoryRedisCacheOptions>, MultilayerCacheLockCrossOptionsValidator<InMemoryRedisCacheOptions>>());
             builder.Services
                 .TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<InMemoryRedisCacheOptions>, InMemoryRedisTimeoutValidator>());
-            builder.Services
-                .TryAddEnumerable(ServiceDescriptor.Singleton<ICacheProvider, InMemoryRedisAliasProvider>(static sp => new InMemoryRedisAliasProvider(
-                    sp.GetRequiredService<IOptions<InMemoryRedisCacheOptions>>(),
-                    sp.GetRequiredService<IOptions<CacheOptions>>(),
-                    sp.GetServices<ICacheProvider>,
-                    () => InMemoryRedisFlavors.CreatePlain(sp))));
-            AddFlavors(builder.Services);
+            BroadcastFlavors.Add<InMemoryRedisCacheOptions>(
+                builder.Services,
+                BroadcastFlavors.InMemoryRedis,
+                BroadcastFlavors.CreateInMemoryRedis,
+                static sp =>
+                {
+                    var options = sp.GetRequiredService<IOptions<InMemoryRedisCacheOptions>>().Value;
+                    return new FlavorAliasProvider(
+                        KnownCacheProviderNames.InMemoryRedis,
+                        BroadcastFlavors.InMemoryRedis,
+                        () => options.Enabled,
+                        () => options.BroadcastEnable,
+                        () => options.Topic,
+                        sp.GetRequiredService<IOptions<CacheOptions>>(),
+                        sp.GetServices<ICacheProvider>,
+                        () => BroadcastFlavors.CreateInMemoryRedisPlain(sp));
+                });
             builder.AddBroadcast();
             return builder.AddCallback();
         }
@@ -71,21 +81,6 @@ public static class InMemoryRedisCollectionExtensions
             });
 
             return builder;
-        }
-    }
-    private static void AddFlavors(IServiceCollection services)
-    {
-        if (services.Any(d => d.ImplementationType == typeof(InMemoryRedisFlavorOptionsSetup)))
-        {
-            return;
-        }
-
-        services.AddSingleton<InMemoryRedisFlavorOptionsSetup>();
-        services.AddSingleton<IConfigureOptions<InMemoryRedisCacheOptions>>(static sp => sp.GetRequiredService<InMemoryRedisFlavorOptionsSetup>());
-        services.AddSingleton<IPostConfigureOptions<InMemoryRedisCacheOptions>>(static sp => sp.GetRequiredService<InMemoryRedisFlavorOptionsSetup>());
-        foreach (var flavor in InMemoryRedisFlavors.Names)
-        {
-            services.AddSingleton<ICacheProvider>(sp => InMemoryRedisFlavors.CreateFlavor(sp, flavor));
         }
     }
 }

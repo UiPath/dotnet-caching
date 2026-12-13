@@ -363,3 +363,5 @@ UiPath.Caching.TimeProviderExtensions.extension(System.TimeProvider!)
 UiPath.Caching.TimeProviderExtensions.extension(System.TimeProvider!).ToDateTimeOffset(System.TimeSpan? timeSpan) -> System.DateTimeOffset
 const UiPath.Caching.KnownCacheProviderNames.InMemoryRedisPubSub = "InMemoryRedisPubSub" -> string!
 const UiPath.Caching.KnownCacheProviderNames.InMemoryRedisStreams = "InMemoryRedisStreams" -> string!
+const UiPath.Caching.KnownCacheProviderNames.InMemoryPubSub = "InMemoryPubSub" -> string!
+const UiPath.Caching.KnownCacheProviderNames.InMemoryStreams = "InMemoryStreams" -> string!

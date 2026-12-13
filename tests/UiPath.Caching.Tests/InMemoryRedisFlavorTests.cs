@@ -13,15 +13,24 @@ public class InMemoryRedisFlavorTests
     private const string PubSubEnabled = "Caching:Broadcast:RedisPubSub:Enabled";
 
     [Fact]
-    public void By_default_the_alias_and_the_streams_flavor_share_one_instance_and_pubsub_is_unavailable()
+    public void By_default_both_flavors_are_available_and_the_alias_shares_the_streams_instance()
     {
         using var provider = Build([]);
         var factory = provider.GetRequiredService<ICacheFactory>();
 
-        factory.ProviderNames.Should().Contain([Alias, Streams]).And.NotContain(PubSub);
+        factory.ProviderNames.Should().Contain([Alias, Streams, PubSub]);
         factory.CreateCache(Alias).Should().BeSameAs(factory.CreateCache(Streams));
         factory.CreateHashCache(Alias).Should().BeSameAs(factory.CreateHashCache(Streams));
         factory.CreateCache(Alias).Name.Should().Be(Streams);
+    }
+
+    [Fact]
+    public void With_pubsub_disabled_only_the_streams_flavor_is_available()
+    {
+        using var provider = Build(new() { [PubSubEnabled] = "false" });
+        var factory = provider.GetRequiredService<ICacheFactory>();
+
+        factory.ProviderNames.Should().Contain([Alias, Streams]).And.NotContain(PubSub);
         factory.CreateCache(PubSub).Should().BeSameAs(factory.CreateCache(Alias), "a provider that is off gives the default cache");
     }
 
@@ -110,7 +119,7 @@ public class InMemoryRedisFlavorTests
     [Fact]
     public void An_alias_that_resolves_to_a_disabled_transport_fails_host_start()
     {
-        using var provider = Build(new() { ["Caching:InMemoryRedis:Topic"] = KnownTopicNames.RedisPubSub, ["Caching:DefaultTopic"] = KnownTopicNames.RedisPubSub });
+        using var provider = Build(new() { [PubSubEnabled] = "false", ["Caching:InMemoryRedis:Topic"] = KnownTopicNames.RedisPubSub, ["Caching:DefaultTopic"] = KnownTopicNames.RedisPubSub });
         var validator = provider.GetServices<IHostedService>().OfType<TopicSelectionValidator>().Single();
 
         validator.Validate().Should().NotBeEmpty();

@@ -1,0 +1,121 @@
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using UiPath.Caching.Config;
+
+namespace UiPath.Caching.Tests;
+
+public class InMemoryFlavorTests
+{
+    private const string Alias = KnownCacheProviderNames.InMemory;
+    private const string Streams = KnownCacheProviderNames.InMemoryStreams;
+    private const string PubSub = KnownCacheProviderNames.InMemoryPubSub;
+    private const string BroadcastOn = "Caching:InMemory:BroadcastEnable";
+
+    [Fact]
+    public void By_default_broadcast_is_off_and_the_alias_is_one_plain_instance_with_no_flavors()
+    {
+        using var provider = Build([]);
+        var factory = provider.GetRequiredService<ICacheFactory>();
+
+        factory.ProviderNames.Should().Contain(Alias).And.NotContain([Streams, PubSub]);
+        var cache = factory.CreateCache(Alias);
+        cache.Name.Should().Be(Alias);
+        cache.Should().BeSameAs(factory.CreateCache(Alias));
+    }
+
+    [Fact]
+    public void With_broadcast_on_both_flavors_are_available_and_the_alias_shares_the_streams_instance()
+    {
+        using var provider = Build(new() { [BroadcastOn] = "true" });
+        var factory = provider.GetRequiredService<ICacheFactory>();
+
+        factory.ProviderNames.Should().Contain([Alias, Streams, PubSub]);
+        var streams = factory.CreateCache(Streams);
+        factory.CreateCache(Alias).Should().BeSameAs(streams);
+        factory.CreateHashCache(Alias).Should().BeSameAs(factory.CreateHashCache(Streams));
+        streams.Name.Should().Be(Streams);
+        var pubSub = factory.CreateCache(PubSub);
+        pubSub.Should().NotBeSameAs(streams);
+        pubSub.Name.Should().Be(PubSub);
+    }
+
+    [Fact]
+    public void A_pubsub_topic_on_InMemory_makes_the_alias_resolve_to_the_pubsub_flavor()
+    {
+        using var provider = Build(new() { [BroadcastOn] = "true", ["Caching:InMemory:Topic"] = KnownTopicNames.RedisPubSub });
+        var factory = provider.GetRequiredService<ICacheFactory>();
+
+        factory.CreateCache(Alias).Should().BeSameAs(factory.CreateCache(PubSub));
+        factory.CreateHashCache(Alias).Should().BeSameAs(factory.CreateHashCache(PubSub));
+        factory.CreateCache(Alias).Should().NotBeSameAs(factory.CreateCache(Streams));
+    }
+
+    [Fact]
+    public void A_pubsub_flavor_is_unavailable_while_its_transport_is_disabled()
+    {
+        using var provider = Build(new() { [BroadcastOn] = "true", ["Caching:Broadcast:RedisPubSub:Enabled"] = "false" });
+        var factory = provider.GetRequiredService<ICacheFactory>();
+
+        factory.ProviderNames.Should().Contain([Alias, Streams]).And.NotContain(PubSub);
+    }
+
+    [Fact]
+    public void Broadcast_off_for_the_app_leaves_the_alias_plain_and_the_flavors_unavailable()
+    {
+        using var provider = Build(new() { [BroadcastOn] = "true", ["Caching:BroadcastEnabled"] = "false" });
+        var factory = provider.GetRequiredService<ICacheFactory>();
+
+        factory.ProviderNames.Should().NotContain([Streams, PubSub]);
+        factory.CreateCache(Alias).Name.Should().Be(Alias);
+    }
+
+    [Fact]
+    public void A_flavor_section_overrides_that_flavor_only()
+    {
+        using var provider = Build(new()
+        {
+            [BroadcastOn] = "true",
+            ["Caching:InMemory:SizeLimit"] = "100",
+            ["Caching:InMemoryPubSub:SizeLimit"] = "200",
+        });
+        var options = provider.GetRequiredService<IOptionsMonitor<InMemoryCacheOptions>>();
+
+        provider.GetRequiredService<IOptions<InMemoryCacheOptions>>().Value.SizeLimit.Should().Be(100);
+        options.Get(Streams).SizeLimit.Should().Be(100);
+        options.Get(PubSub).SizeLimit.Should().Be(200);
+        options.Get(Streams).Topic.Should().Be(KnownTopicNames.RedisStreams);
+        options.Get(PubSub).Topic.Should().Be(KnownTopicNames.RedisPubSub);
+    }
+
+    [Fact]
+    public async Task A_flavor_section_that_names_the_other_transport_fails_host_start()
+    {
+        using var provider = Build(new() { [BroadcastOn] = "true", ["Caching:InMemoryStreams:Topic"] = KnownTopicNames.RedisPubSub });
+        var validator = provider.GetServices<IHostedService>().OfType<UiPath.Caching.Broadcast.TopicSelectionValidator>().Single();
+
+        var start = () => validator.StartAsync(TestContext.Current.CancellationToken);
+
+        var thrown = await start.Should().ThrowAsync<OptionsValidationException>();
+        thrown.Which.Failures.Should().ContainSingle().Which.Should().Contain("InMemoryStreams.Topic");
+    }
+
+    [Fact]
+    public void InMemoryRedis_keeps_its_own_alias_next_to_the_InMemory_one()
+    {
+        using var provider = Build(new() { [BroadcastOn] = "true" });
+        var factory = provider.GetRequiredService<ICacheFactory>();
+
+        factory.CreateCache(KnownCacheProviderNames.InMemoryRedis).Should().BeSameAs(factory.CreateCache(KnownCacheProviderNames.InMemoryRedisStreams));
+        factory.CreateCache(KnownCacheProviderNames.InMemoryRedis).Should().NotBeSameAs(factory.CreateCache(Alias));
+    }
+
+    private static ServiceProvider Build(Dictionary<string, string?> settings)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).AddInMemoryCollection(new Dictionary<string, string?> { ["Caching:KeyNamespace"] = "app" }).Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddCaching(configuration, builder => builder.AddRedisConnection(o => o.ConnectionString = "localhost:1").AddRedis().AddInMemoryRedis().AddMemory());
+        return services.BuildServiceProvider();
+    }
+}
