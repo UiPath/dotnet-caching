@@ -37,7 +37,28 @@ public sealed partial class InMemoryRedisCacheProvider : ICacheProvider
         ICachePolicyFactory policyFactory,
         TimeProvider clock,
         IKeyMaskingPolicy? keyMaskingPolicy = null)
+        : this(KnownCacheProviderNames.InMemoryRedis, available: true, optionsAccessor, cacheOptionsAccessor, memoryCacheFactory, cacheFactoryAccessor, changeTokenFactory, topicFactory, cacheEventFactory, cachingTelemetryProvider, loggerFactory, distributedLock, policyFactory, clock, keyMaskingPolicy)
     {
+    }
+
+    internal InMemoryRedisCacheProvider(
+        string name,
+        bool available,
+        IOptions<InMemoryRedisCacheOptions> optionsAccessor,
+        IOptions<CacheOptions> cacheOptionsAccessor,
+        IMemoryCacheFactory memoryCacheFactory,
+        Func<ICacheFactory> cacheFactoryAccessor,
+        IChangeTokenFactory changeTokenFactory,
+        ITopicFactory topicFactory,
+        ICacheEventFactory cacheEventFactory,
+        ICachingTelemetryProvider cachingTelemetryProvider,
+        ILoggerFactory loggerFactory,
+        IDistributedLock distributedLock,
+        ICachePolicyFactory policyFactory,
+        TimeProvider clock,
+        IKeyMaskingPolicy? keyMaskingPolicy = null)
+    {
+        Name = name;
         _keyMaskingPolicy = keyMaskingPolicy;
         _clock = clock;
         _options = optionsAccessor.Value;
@@ -62,7 +83,7 @@ public sealed partial class InMemoryRedisCacheProvider : ICacheProvider
         _policyFactory = policyFactory;
         _cache = new Lazy<MultilayerCache>(() => BuildCache());
         _hashCache = new Lazy<MultilayerHashCache>(() => BuildHashCache());
-        Enabled = _options.Enabled;
+        Enabled = _options.Enabled && available;
         if (Enabled && !IsCap(_options.LocalMaxExpiration) && !IsCap(policyFactory.Default?.LocalExpiration))
         {
             LogUncappedLocalTier(loggerFactory.CreateLogger(Name));
@@ -76,7 +97,7 @@ public sealed partial class InMemoryRedisCacheProvider : ICacheProvider
         }
     }
 
-    public string Name => KnownCacheProviderNames.InMemoryRedis;
+    public string Name { get; }
 
     public bool Enabled { get; }
 

@@ -361,3 +361,5 @@ UiPath.Caching.StatefulCacheExtensions.extension(UiPath.Caching.ICache!).GetOrAd
 UiPath.Caching.StatefulCacheExtensions.extension(UiPath.Caching.ICache!).GetOrAddAsync<T, TState>(UiPath.Caching.CacheKey cacheKey, TState state, System.Func<TState, System.Threading.CancellationToken, System.Threading.Tasks.Task<T?>!>! generator, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<T?>
 UiPath.Caching.TimeProviderExtensions.extension(System.TimeProvider!)
 UiPath.Caching.TimeProviderExtensions.extension(System.TimeProvider!).ToDateTimeOffset(System.TimeSpan? timeSpan) -> System.DateTimeOffset
+const UiPath.Caching.KnownCacheProviderNames.InMemoryRedisPubSub = "InMemoryRedisPubSub" -> string!
+const UiPath.Caching.KnownCacheProviderNames.InMemoryRedisStreams = "InMemoryRedisStreams" -> string!

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Hosting;
+using UiPath.Caching.Config;
 
 namespace UiPath.Caching.Broadcast;
 
@@ -8,7 +9,8 @@ internal sealed class TopicSelectionValidator(
     ITopicFactory factory,
     IEnumerable<ITopicProvider> providers,
     IOptions<InMemoryCacheOptions> inMemoryOptions,
-    IOptions<InMemoryRedisCacheOptions> inMemoryRedisOptions) : IHostedService
+    IOptions<InMemoryRedisCacheOptions> inMemoryRedisOptions,
+    IOptionsMonitor<InMemoryRedisCacheOptions> flavorOptions) : IHostedService
 {
     private static readonly Dictionary<string, string> EnableSettings = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -52,6 +54,16 @@ internal sealed class TopicSelectionValidator(
             && Check(redisTopic, nameof(InMemoryRedisCacheOptions) + "." + nameof(InMemoryRedisCacheOptions.Topic)) is { } redisFailure)
         {
             yield return redisFailure;
+        }
+
+        foreach (var flavor in InMemoryRedisFlavors.Names)
+        {
+            var transport = InMemoryRedisFlavors.TopicOf(flavor);
+            var topic = flavorOptions.Get(flavor).Topic;
+            if (!string.Equals(topic, transport, StringComparison.OrdinalIgnoreCase))
+            {
+                yield return $"{flavor}.{nameof(InMemoryRedisCacheOptions.Topic)} names '{topic}', but {flavor} always uses '{transport}'. Remove the setting.";
+            }
         }
     }
 
