@@ -1,17 +1,77 @@
+using UiPath.Caching.KeyMove;
+
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-// A dry run probes the keys of a page together, up to the width.
+// The keys of one batch move together up to the width, and a key that ends the batch lets the running ones finish and starts no other; a dry run probes the keys of a page together.
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
 public sealed class MoverConcurrencyTests(RedisFixture fixture)
 {
-    // Yields given to a probe that waits for the others to arrive, so a dry run that never overlaps its probes fails the assertion instead of waiting; the first probe to run out lets all the others pass.
+    // Yields given to a key that waits for the others to arrive, so a mover that never overlaps its keys fails the assertion instead of waiting; the first key to run out lets all the others pass.
     private const int ArrivalYields = 3_000_000;
 
     // A SCAN count far above the keys of the shared test database, so the 12 keys of the test arrive in one page and can overlap.
     private const int WholeDatabaseScanCount = 10_000_000;
 
+    private const int SettleYields = 50_000;
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(4, 4)]
+    public async Task The_keys_of_a_batch_run_together_up_to_the_width(int width, int expectedPeak)
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        var keys = Enumerable.Range(0, 12).Select(i => "k" + i).ToArray();
+        await kit.SeedAsync(keys);
+        var meeting = new Meeting(4);
+        var target = new CountingTarget(kit.Target) { Before = async (_, _) => { await meeting.ArriveAsync(); return null; } };
+
+        await RunAsync(kit, target, width);
+
+        meeting.Peak.Should().Be(expectedPeak);
+        target.TotalMoved.Should().Be(keys.Length);
+        foreach (var key in keys)
+        {
+            (await kit.Db.StringGetAsync(kit.Kit.N(key))).ToString().Should().Be("v-" + key);
+        }
+    }
+
+    [Fact]
+    public async Task A_key_that_ends_the_batch_lets_the_running_keys_finish_and_starts_no_other()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        var keys = Enumerable.Range(0, 12).Select(i => "k" + i).ToArray();
+        await kit.SeedAsync(keys);
+        var meeting = new Meeting(4);
+
+        // SCAN does not return the keys in the order they were written, so the key that ends the batch is the first one to arrive.
+        string? stopper = null;
+        var target = new CountingTarget(kit.Target)
+        {
+            Before = async (key, _) =>
+            {
+                var first = Interlocked.CompareExchange(ref stopper, key, null) is null;
+                await meeting.ArriveAsync();
+
+                // The running keys outlast the one that ends the batch, which does no I/O.
+                for (var yields = 0; !first && yields < SettleYields; yields++)
+                {
+                    await Task.Yield();
+                }
+
+                return first ? MoveResult.Skip(MoveResult.OwnershipLost) : null;
+            },
+        };
+
+        await RunAsync(kit, target, 4);
+
+        meeting.Peak.Should().Be(4);
+        target.Total.Should().Be(4, "the keys beyond the window were never started");
+        target.TotalMoved.Should().Be(3, "the three keys that were running finished");
+        (await kit.Db.StringGetAsync(kit.Kit.L(stopper!))).HasValue.Should().BeTrue("the key that ended the batch stays where it was");
+    }
 
     [Theory]
     [InlineData(1, 1)]
@@ -33,6 +93,14 @@ public sealed class MoverConcurrencyTests(RedisFixture fixture)
         cache.Probed.Should().Be(12);
         cache.Decoded.Should().Be(5, "the first two keys, then every third as when the keys were probed one by one");
         probing.Decoding.Count(decoded => decoded).Should().Be(5);
+    }
+
+    private static async Task RunAsync(MoverKit kit, CountingTarget target, int width)
+    {
+        var unit = (await kit.Units.ListAsync(Ct)).Single();
+        var options = MoverKit.Quick with { KeyConcurrency = width, ScanCount = WholeDatabaseScanCount };
+        var runner = new MoverUnitRunner(kit.Kit.Group, unit, MoverKit.MoveId, kit.Kit.Id, _ => Task.FromResult(true), kit.Kit.Plane, kit.Space, new Dictionary<string, IMoveTarget> { [kit.Kit.Cid] = target }, string.Empty, options, NoLimit.Instance, kit.Kit.Clock, new ThrottledAlerts(null, kit.Kit.Clock, TimeSpan.Zero));
+        await runner.RunOnceAsync(kit.Kit.Plane.Data!, Ct);
     }
 
     // Holds each probe until a full window has arrived, and records which probes were asked to decode.

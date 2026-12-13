@@ -43,7 +43,8 @@ internal sealed class MoverKit : IAsyncDisposable
         Units = new MultiplexerScanUnits(() => kit.Mux);
     }
 
-    public static MoverOptions Quick { get; } = new() { MoverPollInterval = TimeSpan.FromMilliseconds(40), MoverPassInterval = TimeSpan.FromHours(1), MinScanInterval = TimeSpan.Zero };
+    // The keys run one at a time, the regime the pacing, lease and admission tests describe; the tests of the concurrent regime ask for a width.
+    public static MoverOptions Quick { get; } = new() { KeyConcurrency = 1, MoverPollInterval = TimeSpan.FromMilliseconds(40), MoverPassInterval = TimeSpan.FromHours(1), MinScanInterval = TimeSpan.Zero };
 
     public KeyMoveKit Kit { get; }
 
