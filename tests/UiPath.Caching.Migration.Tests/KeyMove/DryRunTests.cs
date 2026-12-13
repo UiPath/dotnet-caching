@@ -157,10 +157,22 @@ public sealed class DryRunTests(RedisFixture fixture)
         var overlapping = cache with { Name = "overlap", InPlacePattern = kit.Kit.L("a[12]"), OwnsInPlace = _ => false, OwnsStandard = _ => false };
         var space = new RegisteredKeySpace([cache, overlapping], kit.Kit.N(string.Empty));
 
+        KeyInventory.SourcePatterns(space, kit.Kit.Group, MoveSide.InPlace, []).Should().Equal(cache.InPlacePattern);
         var report = await Runner(kit, space: space).RunAsync(Ct);
 
         report.Scanned.Should().Be(2);
         report.Caches[kit.Kit.Cid].Movable.Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData("team:a*", "team:*")]
+    [InlineData("team:a*", "team:b*")]
+    [InlineData("team:[ab]*", "team:a*")]
+    [InlineData(@"team:\**", "team:other*")]
+    [InlineData("team:exact", "team:exactly")]
+    public void Scan_plans_keep_patterns_without_a_covering_literal_prefix(string first, string second)
+    {
+        GlobPatterns.RemoveCovered([first, second]).Should().Equal(first, second);
     }
 
     [Fact]

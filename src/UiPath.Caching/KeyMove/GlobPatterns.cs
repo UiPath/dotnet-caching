@@ -7,6 +7,35 @@ internal static class GlobPatterns
 {
     private const string Meta = "*?[\\";
 
+    public static IReadOnlyList<string> RemoveCovered(IReadOnlyList<string> patterns)
+    {
+        List<string>? retained = null;
+        for (var index = 1; index < patterns.Count; index++)
+        {
+            var covered = false;
+            for (var earlier = 0; earlier < index && !covered; earlier++)
+            {
+                var previous = patterns[earlier].AsSpan();
+                if (previous.Length > 1 && previous[^1] == '*' && !char.IsHighSurrogate(previous[^2]))
+                {
+                    var prefix = previous[..^1];
+                    covered = prefix.IndexOfAny(Meta) < 0 && patterns[index].AsSpan().StartsWith(prefix, StringComparison.Ordinal);
+                }
+            }
+
+            if (covered)
+            {
+                retained ??= [.. patterns.Take(index)];
+            }
+            else
+            {
+                retained?.Add(patterns[index]);
+            }
+        }
+
+        return retained ?? patterns;
+    }
+
     /// <summary>False only when the literal heads of the patterns differ, so no key can match both; anything else may overlap.</summary>
     public static bool MayOverlap(string first, string second)
     {
