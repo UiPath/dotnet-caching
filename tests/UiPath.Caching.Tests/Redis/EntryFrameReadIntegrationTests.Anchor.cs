@@ -645,9 +645,9 @@ public sealed partial class EntryFrameReadIntegrationTests
     }
 
     [Fact]
-    public async Task On_a_server_without_PEXPIRETIME_the_transaction_judges_frames()
+    public async Task On_a_server_before_Redis_7_the_transaction_judges_frames()
     {
-        Assert.SkipWhen(fixture.Enabled && fixture.ServerVersion.Major >= 7, "This server has PEXPIRETIME; the Redis 6 entry of the compat matrix runs this test.");
+        Assert.SkipWhen(fixture.Enabled && fixture.ServerVersion.Major >= 7, "This server runs read scripts; the Redis 6 entry of the compat matrix runs this test.");
         var node = await NodeAsync(Scripts.Off, o => o.ReadScriptsEnabled = true);
         var (key, raw) = await KeyAsync(node);
         await StoreFrameAsync(node, raw, "A", TimeSpan.FromMinutes(1), keyTtl: TimeSpan.FromHours(1));

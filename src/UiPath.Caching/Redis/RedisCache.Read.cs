@@ -120,7 +120,7 @@ internal sealed partial class RedisCache
         return reads;
     }
 
-    /// <summary>The script's answer as today's read takes it; a value that starts with the frame header carries its PTTL, which is added to this node's now on receipt, so its deadline is late.</summary>
+    /// <summary>The script's answer as today's read takes it: the PTTL is added to this node's now on receipt, as a GET and PTTL pair's is, so the deadline is late and never depends on the server's clock.</summary>
     private static (RedisValue Value, DateTimeOffset? Expiration) ReadReply(RedisResult reply, TimeProvider clock)
     {
         if (reply.IsNull)
@@ -129,45 +129,36 @@ internal sealed partial class RedisCache
         }
 
         var parts = ((RedisResult[]?)reply)!;
-        var value = (RedisValue)parts[0];
-        if (parts.Length > 2)
-        {
-            return (value, LateDeadline((long)parts[2], clock));
-        }
-
-        var expireAt = (long)parts[1];
-        // PEXPIRETIME answers -1 for a key without a TTL, as EXPIRETIME does for KeyExpireTimeAsync.
-        return (value, expireAt < 0 ? null : DateTimeOffset.FromUnixTimeMilliseconds(expireAt));
+        return ((RedisValue)parts[0], LateDeadline((long)parts[1], clock.GetUtcNow()));
     }
 
-    /// <summary>As <see cref="ReadReply"/>, for the batch script: the pairs, then one PTTL per key when any value starts with the frame header.</summary>
+    /// <summary>As <see cref="ReadReply"/>, for the batch script's value and PTTL pairs.</summary>
     private static (RedisValue[] Values, DateTimeOffset?[] Expirations) ReadManyReply(RedisResult reply, int count, TimeProvider clock)
     {
         var parts = ((RedisResult[]?)reply)!;
-        var withTimesToLive = parts.Length >= 3 * count;
         var values = new RedisValue[count];
         var expirations = new DateTimeOffset?[count];
+        var now = clock.GetUtcNow();
         for (var i = 0; i < count; i++)
         {
             values[i] = (RedisValue)parts[2 * i];
-            if (withTimesToLive && StartsLikeFrame(values[i]))
-            {
-                expirations[i] = LateDeadline((long)parts[(2 * count) + i], clock);
-                continue;
-            }
-
-            var expireAt = (long)parts[(2 * i) + 1];
-            expirations[i] = expireAt < 0 ? null : DateTimeOffset.FromUnixTimeMilliseconds(expireAt);
+            expirations[i] = LateDeadline((long)parts[(2 * i) + 1], now);
         }
 
         return (values, expirations);
     }
 
-    private static DateTimeOffset? LateDeadline(long timeToLive, TimeProvider clock) =>
-        timeToLive < 0 ? null : clock.ToDateTimeOffset(TimeSpan.FromMilliseconds(timeToLive));
+    // PTTL answers -1 for a key without a TTL and -2 for a missing one; a batch passes the one clock reading it took for all its keys.
+    private static DateTimeOffset? LateDeadline(long timeToLive, DateTimeOffset now)
+    {
+        if (timeToLive < 0)
+        {
+            return null;
+        }
 
-    private static bool StartsLikeFrame(in RedisValue value) =>
-        !value.IsNull && value.Length() > 0 && ((ReadOnlyMemory<byte>)value).Span[0] == EntryFrame.Header;
+        var left = TimeSpan.FromMilliseconds(timeToLive);
+        return left.Ticks > DateTimeOffset.MaxValue.UtcTicks - now.UtcTicks ? DateTimeOffset.MaxValue : now + left;
+    }
 
     /// <summary>Whether a first read under the client's clock needs the key's PTTL: a missing key, a frame with a window and a deadline frame still ahead of <paramref name="now"/> answer without it.</summary>
     // A deadline that passed on this clock may be skew, so the server's TTL judges it.
@@ -936,7 +927,7 @@ internal sealed partial class RedisCache
 
     /// <summary>A value with its key's PTTL reply: -2 is a key that ended after the read, -1 a key without a TTL.</summary>
     private (RedisValue Value, KeyLife Life) WithTimeToLive(in RedisValue value, long timeToLive) =>
-        timeToLive == -2 ? (RedisValue.Null, KeyLife.Carried) : (value, KeyLife.Late(LateDeadline(timeToLive, Clock)));
+        timeToLive == -2 ? (RedisValue.Null, KeyLife.Carried) : (value, KeyLife.Late(LateDeadline(timeToLive, Clock.GetUtcNow())));
 
     /// <summary>One PTTL on the primary, as Redis answers it: -2 for a missing key, -1 for a key without a TTL. Null when the pipeline refused it.</summary>
     private ValueTask<long?> ReadTimeToLiveAsync(RedisKey key, CancellationToken token) =>

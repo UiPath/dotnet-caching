@@ -73,6 +73,53 @@ public class RedisReadScriptIntegrationTests(RedisContainerFixture fixture)
         }
     }
 
+    // Every read answers the time left on the node's clock, so a node far from the server's clock judges freshness as a node in step with it.
+    [Theory]
+    [InlineData(true, -3600)]
+    [InlineData(true, 0)]
+    [InlineData(true, 3600)]
+    [InlineData(false, -3600)]
+    [InlineData(false, 0)]
+    [InlineData(false, 3600)]
+    public async Task Every_read_answers_the_time_left_on_the_node_clock_however_far_it_is_from_the_server(bool readScripts, int skewSeconds)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var clock = new ManualTimeProvider(fixture.TimeOrigin + TimeSpan.FromSeconds(skewSeconds));
+        var tag = Guid.NewGuid().ToString("N");
+        CacheKey key = $"{{{tag}}}a";
+        CacheKey other = $"{{{tag}}}b";
+        var lifetime = TimeSpan.FromMinutes(5);
+
+        // A writer on the server's time stores the lifetime; only the reader's clock is off.
+        using (var writer = Build(fixture.ConnectionString, readScripts: readScripts))
+        {
+            var writes = writer.GetRequiredService<ICacheFactory>();
+            var expiration = _time.GetUtcNow() + lifetime;
+            (await writes.CreateCache(KnownCacheProviderNames.Redis).SetAsync(key, "value", expiration, policy: null, Ct)).Should().BeTrue();
+            (await writes.CreateCache(KnownCacheProviderNames.Redis).SetAsync(other, "other", expiration, policy: null, Ct)).Should().BeTrue();
+            (await writes.CreateHashCache(KnownCacheProviderNames.Redis).SetAsync(key, new Dictionary<string, string?> { ["f"] = "v" }, expiration, policy: null, Ct)).Should().BeTrue();
+        }
+
+        using var provider = Build(fixture.ConnectionString, readScripts: readScripts, clock: clock);
+        var factory = provider.GetRequiredService<ICacheFactory>();
+        var cache = factory.CreateCache(KnownCacheProviderNames.Redis);
+        var hashCache = factory.CreateHashCache(KnownCacheProviderNames.Redis);
+
+        var single = await cache.GetCacheEntryAsync<string>(key, policy: null, Ct);
+        var batch = await cache.GetCacheEntriesAsync<string>([key, other], policy: null, Ct);
+        var hash = await hashCache.GetCacheEntryAsync<string>(key, policy: null, Ct);
+        var expireTime = await cache.ExpireTimeAsync<string>(key, Ct);
+        var hashExpireTime = await hashCache.ExpireTimeAsync<string>(key, Ct);
+
+        // The clock does not move, so only the server's time between the write and the read comes off the lifetime.
+        var now = clock.GetUtcNow();
+        foreach (var read in new[] { single.Expiration, batch[0].Value.Expiration, batch[1].Value.Expiration, hash.Expiration, expireTime, hashExpireTime })
+        {
+            read.Should().NotBeNull();
+            (read!.Value - now).Should().BeCloseTo(lifetime, ClockSkew, "the time left is added to the node's clock, whatever the server's clock says");
+        }
+    }
+
     [Fact]
     public async Task Script_reads_find_keys_under_the_app_name_and_the_connection_prefix()
     {
@@ -155,7 +202,7 @@ public class RedisReadScriptIntegrationTests(RedisContainerFixture fixture)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         Assert.SkipUnless(fixture.SupportsEvalRo, "Needs EVAL_RO, which this server does not have.");
-        Assert.SkipWhen(fixture.ServerVersion.Major < 7, "The read script needs PEXPIRETIME, which Redis 7.0 added.");
+        Assert.SkipWhen(fixture.ServerVersion.Major < 7, "The read script runs only on Redis 7.0 or later.");
         using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
         var session = new ProfilingSession();
         mux.RegisterProfiler(() => session);
@@ -290,9 +337,9 @@ public class RedisReadScriptIntegrationTests(RedisContainerFixture fixture)
 
     private static int Count(Dictionary<string, int> calls, string command) => calls.GetValueOrDefault(command);
 
-    private ServiceProvider Build(string connectionString, string app = "readscript", IRedisConnector? connector = null, bool? readScripts = true)
+    private ServiceProvider Build(string connectionString, string app = "readscript", IRedisConnector? connector = null, bool? readScripts = true, TimeProvider? clock = null)
     {
-        var services = new ServiceCollection().AddSingleton<TimeProvider>(_time);
+        var services = new ServiceCollection().AddSingleton(clock ?? _time);
         if (connector is not null)
         {
             services.AddSingleton(connector);

@@ -563,7 +563,7 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
         await using var rig = new FrameWriteRig(fixture);
         if (scripts == Scripts.On)
         {
-            Assert.SkipUnless(fixture.SupportsEvalRo && fixture.ServerVersion.Major >= 7, "The read script needs EVAL_RO and PEXPIRETIME.");
+            Assert.SkipUnless(fixture.SupportsEvalRo && fixture.ServerVersion.Major >= 7, "The read script needs EVAL_RO and runs only on Redis 7.0 or later.");
         }
 
         var (writer, reader) = await ClientNodesAsync(rig, new ManualTimeProvider(rig.Manual.GetUtcNow()), scripts: scripts);

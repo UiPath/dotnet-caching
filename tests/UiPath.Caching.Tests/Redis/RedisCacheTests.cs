@@ -1481,42 +1481,17 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         await _database.Received(1).ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>());
     }
 
-    [Theory]
-    [InlineData("ERR unknown command 'PEXPIRETIME', with args beginning with: 'k'")]
-    [InlineData("NOPERM this user has no permissions to run the 'pexpiretime' command")]
-    public async Task ExpireTime_answers_from_the_TTL_and_stops_asking_when_a_v7_server_refuses_it(string error)
-    {
-        _version = new(7, 2, 4);
-        _database.KeyExpireTimeAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
-            .ThrowsAsync(new RedisServerException(RedisErrorKind.None, CommandFlags.None, error));
-        _database.KeyTimeToLiveAsync(_redisKey, Arg.Any<CommandFlags>()).Returns(TimeSpan.FromMinutes(15));
-        _database.StringGetAsync(_redisKey, Arg.Any<CommandFlags>()).Returns(_serializer.Serialize("v"));
-        var token = testContextAccessor.Current.CancellationToken;
-
-        var first = await Sut.ExpireTimeAsync<string>(_cacheKey, token);
-        var second = await Sut.ExpireTimeAsync<string>(_cacheKey, token);
-        var entry = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: token);
-
-        first.Should().Be(Now.AddMinutes(15));
-        second.Should().Be(Now.AddMinutes(15));
-        entry.Value.Should().Be("v");
-        await _database.Received(1).KeyExpireTimeAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
-        await _database.DidNotReceive().ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>());
-    }
-
+    /// <summary>The server's deadline is on the server's clock, so a v7 server is asked for the time left, as any other is.</summary>
     [Fact]
-    public async Task ExpireTime_does_not_latch_on_an_unrelated_server_error()
+    public async Task ExpireTime_on_a_v7_server_is_the_TTL_added_to_the_node_clock_not_the_server_deadline()
     {
         _version = new(7, 2, 4);
-        _database.KeyExpireTimeAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
-            .ThrowsAsync(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "LOADING Redis is loading the dataset in memory"));
-        var token = testContextAccessor.Current.CancellationToken;
+        _database.KeyExpireTimeAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns((DateTime?)Now.AddHours(1).UtcDateTime);
+        _database.KeyTimeToLiveAsync(_redisKey, Arg.Any<CommandFlags>()).Returns(TimeSpan.FromMinutes(15));
 
-        (await Sut.ExpireTimeAsync<string>(_cacheKey, token)).Should().BeNull();
-        (await Sut.ExpireTimeAsync<string>(_cacheKey, token)).Should().BeNull();
+        (await Sut.ExpireTimeAsync<string>(_cacheKey, testContextAccessor.Current.CancellationToken)).Should().Be(Now.AddMinutes(15));
 
-        await _database.Received(2).KeyExpireTimeAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
-        await _database.DidNotReceive().KeyTimeToLiveAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
+        await _database.DidNotReceive().KeyExpireTimeAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
     }
 
     [Fact]
@@ -2940,11 +2915,11 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     {
         var wasCalled = false;
         _version = new(7,0);
-        _database.KeyExpireTimeAsync(_redisKey, Arg.Any<CommandFlags>())
+        _database.KeyTimeToLiveAsync(_redisKey, Arg.Any<CommandFlags>())
             .Returns(ci =>
             {
                 wasCalled = true;
-                return Task.FromResult(default(DateTime?));
+                return Task.FromResult(default(TimeSpan?));
             });
         var actual = await Sut.ExpireTimeAsync<string>(_cacheKey, testContextAccessor.Current.CancellationToken);
         wasCalled.Should().BeTrue();
@@ -2965,12 +2940,13 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task Read_ExpireTime_For_Known_Key_v7()
     {
         _version = new(7, 0);
-        DateTimeOffset? expected = _fixture.Create<DateTimeOffset>();
-        _database.KeyExpireTimeAsync(_redisKey, Arg.Any<CommandFlags>())
-            .Returns((DateTime?)expected.GetValueOrDefault().UtcDateTime);
+        TimeSpan? expected = _fixture.Create<TimeSpan>();
+        _database.KeyTimeToLiveAsync(_redisKey, Arg.Any<CommandFlags>())
+            .Returns(expected);
         var actual = await Sut.ExpireTimeAsync<string>(_cacheKey, testContextAccessor.Current.CancellationToken);
-        await _database.Received(1).KeyExpireTimeAsync(_redisKey, Arg.Any<CommandFlags>());
-        actual.Should().Be(expected.GetValueOrDefault());
+        await _database.Received(1).KeyTimeToLiveAsync(_redisKey, Arg.Any<CommandFlags>());
+        await _database.DidNotReceive().KeyExpireTimeAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
+        actual.Should().Be(_clock.UtcNow.Add(expected.Value));
     }
 
     [Fact]
@@ -3040,10 +3016,10 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task Read_ExpireTime_throw_exception_v7()
     {
         _version = new(7, 0);
-        _database.KeyExpireTimeAsync(_redisKey, Arg.Any<CommandFlags>())
+        _database.KeyTimeToLiveAsync(_redisKey, Arg.Any<CommandFlags>())
             .ThrowsAsync(new Exception());
         var actual = await Sut.ExpireTimeAsync<string>(_cacheKey, testContextAccessor.Current.CancellationToken);
-        await _database.Received(1).KeyExpireTimeAsync(_redisKey, Arg.Any<CommandFlags>());
+        await _database.Received(1).KeyTimeToLiveAsync(_redisKey, Arg.Any<CommandFlags>());
         actual.Should().BeNull();
     }
 

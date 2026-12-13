@@ -84,10 +84,11 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
 
         (await cache.GetAsync("key", Ct)).Should().BeEquivalentTo(original);
         await RedisFixture.AssertExpiryAsync(Db, RedisKeyOf("key"), deadline);
-        if (fixture.SupportsAbsoluteExpiry)
-        {
-            (await cache.ExpireTimeAsync("key", Ct)).Should().BeCloseTo(deadline, TimeSpan.FromSeconds(1));
-        }
+
+        // The expiration is the time left added to the node's clock, which moved a minute that the server did not see.
+        var left = await Db.KeyTimeToLiveAsync(RedisKeyOf("key"));
+        left.Should().NotBeNull();
+        (await cache.ExpireTimeAsync("key", Ct)).Should().BeCloseTo(Clock.GetUtcNow() + left!.Value, TimeSpan.FromSeconds(1));
     }
 
     [Fact]

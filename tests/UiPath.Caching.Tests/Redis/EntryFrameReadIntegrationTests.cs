@@ -174,7 +174,7 @@ public sealed partial class EntryFrameReadIntegrationTests(RedisContainerFixture
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         if (scripts == Scripts.On)
         {
-            Assert.SkipUnless(fixture.SupportsEvalRo && fixture.ServerVersion.Major >= 7, "The read script needs EVAL_RO and PEXPIRETIME.");
+            Assert.SkipUnless(fixture.SupportsEvalRo && fixture.ServerVersion.Major >= 7, "The read script needs EVAL_RO and runs only on Redis 7.0 or later.");
         }
 
         _admin ??= await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString + ",allowAdmin=true");

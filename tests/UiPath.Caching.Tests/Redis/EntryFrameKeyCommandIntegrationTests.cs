@@ -420,7 +420,7 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests(RedisContainerF
     [InlineData(Command.ExpireTime)]
     public async Task A_key_read_refused_GETRANGE_never_answers_an_expired_frame_as_a_plain_key(Command command)
     {
-        Assert.SkipUnless(fixture.SupportsEvalRo && fixture.ServerVersion.Major >= 7, "The read script needs EVAL_RO and PEXPIRETIME.");
+        Assert.SkipUnless(fixture.SupportsEvalRo && fixture.ServerVersion.Major >= 7, "The read script needs EVAL_RO and runs only on Redis 7.0 or later.");
         var node = await _rig.NodeAsync(o => o.ReadScriptsEnabled = true, user: static _ => "-getrange");
         var (key, _, raw) = await SeedAsync(node);
         await StoreExpiredAsync(node, raw, Expired.ByFrame);
