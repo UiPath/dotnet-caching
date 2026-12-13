@@ -11,7 +11,7 @@ public sealed partial class InstanceExitPublicationTests
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
 
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         var settling = (await kit.ReadStateAsync())!;
         settling.Field(StateFields.DestinationSweepPending).Should().Be(settling.Id);
         (await kit.Sequence.ConfirmExitAsync(kit.Group, lease, Ct)).Outcome.Should().Be(TransitionOutcome.Completed);
@@ -28,7 +28,7 @@ public sealed partial class InstanceExitPublicationTests
         var copied = await CopiedForwardAsync(kit);
         var target = TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 };
 
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, target, await kit.ApproveAsync(copied, target, await LeaseAsync(kit)), Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, target, await kit.ApproveAsync(copied, target, await LeaseAsync(kit)), null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
 
         (await kit.ReadStateAsync())!.Field(StateFields.DestinationSweepPending).Should().BeEmpty();
     }
@@ -129,7 +129,7 @@ public sealed partial class InstanceExitPublicationTests
     {
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         (await kit.Sequence.ConfirmExitAsync(kit.Group, lease, Ct)).Outcome.Should().Be(TransitionOutcome.Completed);
         return ((await kit.ReadStateAsync())!, lease);
     }

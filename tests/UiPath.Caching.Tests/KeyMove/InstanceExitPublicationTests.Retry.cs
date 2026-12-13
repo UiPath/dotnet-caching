@@ -15,7 +15,7 @@ public sealed partial class InstanceExitPublicationTests
         var cut = new TwoServerKit.Cut(RecordSide.Dst, "TRANSIT", TwoServerKit.CutMode.Down, times: TransitSendsPerAttempt);
         kit.Cuts.Add(cut);
 
-        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), Ct);
+        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), null, Ct);
 
         result.Should().Be(new TransitionResult(TransitionOutcome.ExitSettling, Detail: InstanceTransitionSequence.ExitSettleClean));
         cut.Fired.Should().Be(TransitSendsPerAttempt);
@@ -29,7 +29,7 @@ public sealed partial class InstanceExitPublicationTests
         var cut = new TwoServerKit.Cut(RecordSide.Dst, "TRANSIT", TwoServerKit.CutMode.Down, times: 2 * TransitSendsPerAttempt);
         kit.Cuts.Add(cut);
 
-        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), Ct);
+        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), null, Ct);
 
         result.Outcome.Should().Be(TransitionOutcome.ExitNotPublished);
         cut.Fired.Should().Be(2 * TransitSendsPerAttempt);
@@ -47,7 +47,7 @@ public sealed partial class InstanceExitPublicationTests
         var copied = await CopiedBackAsync(kit);
         kit.Cuts.Add(new TwoServerKit.Cut(RecordSide.Dst, "TRANSIT", TwoServerKit.CutMode.Lost, times: 1));
 
-        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), Ct);
+        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), null, Ct);
 
         result.Should().Be(new TransitionResult(TransitionOutcome.ExitSettling, Detail: InstanceTransitionSequence.ExitSettleClean));
         var state = (await kit.ReadStateAsync())!;
@@ -61,7 +61,7 @@ public sealed partial class InstanceExitPublicationTests
         var copied = await CopiedBackAsync(kit);
         await kit.RawDst.HashSetAsync(kit.DstRecord, StateFields.Id, "other");
 
-        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), Ct);
+        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), null, Ct);
 
         result.Outcome.Should().Be(TransitionOutcome.ExitNotPublished);
         (await ControlAsync(kit, RecordSide.Src)).Should().NotContainKey(MoveScripts.ExitFenceEpochField);

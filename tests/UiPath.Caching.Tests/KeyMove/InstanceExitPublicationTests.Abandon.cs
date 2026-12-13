@@ -10,7 +10,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
 
         var result = await kit.Sequence.AbandonAsync(kit.Group, false, 1, lease, Ct);
 
@@ -28,7 +28,7 @@ public sealed partial class InstanceExitPublicationTests
         var target = forward ? TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 } : ExitTarget(copied);
         var lease = await LeaseAsync(kit);
         var sequence = forward ? await kit.ApproveAsync(copied, target, lease) : lease;
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, target, sequence, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, target, sequence, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
         (await witness.ReleaseExitSettleAsync(kit.Group, ExitSettleRecord.Of((await kit.ReadStateAsync())!)!, lease.Fence!)).Should().Be(MoveScripts.Written);
 

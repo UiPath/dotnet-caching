@@ -16,7 +16,7 @@ public sealed partial class InstanceExitPublicationTests(TwoServerFixture fixtur
         var copied = await CopiedBackAsync(kit);
         var target = ExitTarget(copied);
 
-        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, target, await LeaseAsync(kit), Ct);
+        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, target, await LeaseAsync(kit), null, Ct);
 
         result.Outcome.Should().Be(TransitionOutcome.ExitSettling);
         var published = (await kit.ReadStateAsync())!;
@@ -96,7 +96,7 @@ public sealed partial class InstanceExitPublicationTests(TwoServerFixture fixtur
         var target = TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 };
         var sequence = await kit.ApproveAsync(copied, target, await LeaseAsync(kit));
 
-        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, target, sequence, Ct);
+        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, target, sequence, null, Ct);
 
         result.Outcome.Should().Be(TransitionOutcome.ExitSettling);
         var published = (await kit.ReadStateAsync())!;
@@ -142,7 +142,7 @@ public sealed partial class InstanceExitPublicationTests(TwoServerFixture fixtur
                 break;
         }
 
-        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, target, sequence, Ct);
+        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, target, sequence, null, Ct);
 
         result.Outcome.Should().Be(refusal is "unleased" or "lost" ? TransitionOutcome.LeaseLost : TransitionOutcome.StateChanged);
         (await kit.ReadStateAsync())!.Field(StateFields.ExitSettle).Should().BeEmpty();
@@ -173,7 +173,7 @@ public sealed partial class InstanceExitPublicationTests(TwoServerFixture fixtur
         var copied = await CopiedForwardAsync(kit);
         var target = TwoServerKit.Target(copied, KeyMoveStates.Done) with { NPop = 1 };
 
-        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, target, await LeaseAsync(kit), Ct);
+        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, target, await LeaseAsync(kit), null, Ct);
 
         result.Outcome.Should().Be(TransitionOutcome.StateChanged);
         (await ControlAsync(kit, RecordSide.Src)).Should().NotContainKey(MoveScripts.ExitFenceEpochField);
@@ -187,7 +187,7 @@ public sealed partial class InstanceExitPublicationTests(TwoServerFixture fixtur
         var copied = await CopiedBackAsync(kit);
         await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.HoldAuto, "failures");
 
-        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), Ct);
+        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), null, Ct);
 
         result.Outcome.Should().Be(TransitionOutcome.StateChanged);
         (await ControlAsync(kit, RecordSide.Src)).Should().NotContainKey(MoveScripts.ExitFenceEpochField);
@@ -202,7 +202,7 @@ public sealed partial class InstanceExitPublicationTests(TwoServerFixture fixtur
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var target = ExitTarget(copied);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, target, await LeaseAsync(kit), Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, target, await LeaseAsync(kit), null, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
         var moves = new MoveScripts(kit.RawDst, scripts, kit.DstCapabilities.Version);
         var held = await kit.RawDst.HashGetAllAsync(kit.StateKey, CommandFlags.DemandMaster);
 

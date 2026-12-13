@@ -5,14 +5,28 @@ internal sealed partial class InstanceTransitionSequence
     internal const string ExitSettleClean = "the exit settle is clean and waits for its confirmation";
     internal const string ExitSettleOpen = "the exit settle is open and runs again";
     internal const string ExitPublicationMismatch = "the exit publication no longer matches the fenced controls";
+    internal const string ExitApprovalShort = "the gate approval would expire before the exit publication, so the exit is not fenced";
+    internal const string ExitApprovalExpired = "the gate approval expired after the fences, so they are lifted at once";
+    internal const string ExitLiftFailedAlert = "exit_lift_failed";
+    internal const string ExitCallFailed = "a Redis call failed during the exit publication";
+    internal const string ExitLeaseUnread = "the destination lease could not be read after a fence";
+    internal const string ExitLiftCallFailed = "a Redis call failed during the exit fence lift";
     private const string ExitShapeRefused = "the target is not the exit of the stored durable Copied state";
     private const string ExitHeld = "the group is held, so the exit is not fenced";
     private const string ExitSettleBothRolled = "both sides changed generation since their exit fences";
     private const string ExitSettleCheckpointRolled = "a checkpoint lacks tokens its peer witnessed, so the exit settle stops";
     private const string ExitSettleFenceRefused = "a control no longer holds the Copied identity, so the exit fence refuses";
 
+    // The fences, their lease checks and the Redis TIME read of the write must all fit in this part of the approval.
+    private static readonly TimeSpan ExitFenceReserve = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>Runs the witness scan the exit settle may skip; the caller runs it before the gate approval, since the scan grows with the key count.</summary>
+    public Task<GenerationPair?> ReadExitPrefenceAsync(string group, StateRecord copied, CancellationToken cancellationToken) =>
+        placement.Witnesses(generations, time).ExitPrefenceAsync(group, copied.Id, cancellationToken);
+
     /// <summary>Checks the gate, fences the Src and then the Dst, and publishes the exit with its settle record; it never enters, commits or completes the exit.</summary>
-    public async Task<TransitionResult> PublishExitAsync(string group, StateRecord copied, StateTarget target, SequenceOptions sequence, CancellationToken cancellationToken)
+    /// <remarks>The settle skips its own scan only when both fences carry the generation pair of a clean <paramref name="prefence"/> scan.</remarks>
+    public async Task<TransitionResult> PublishExitAsync(string group, StateRecord copied, StateTarget target, SequenceOptions sequence, GenerationPair? prefence, CancellationToken cancellationToken)
     {
         var episode = StartEpisode(group, sequence);
         if (await CheckStartAsync(group, episode, cancellationToken).ConfigureAwait(false) is { } blocked)
@@ -56,17 +70,34 @@ internal sealed partial class InstanceTransitionSequence
         }
 
         // A failure after the first fence leaves both fences up: the leader publishes once more, then lifts both at once.
-        var attempt = new ExitAttempt(copied, target, stored, kept, control, expected, fence);
-        var published = await FenceAndPublishAsync(group, attempt, episode, cancellationToken).ConfigureAwait(false);
-        if (published.Outcome == TransitionOutcome.ExitNotPublished)
+        // An approval that expired cannot pass a second time, so it goes straight to the lift.
+        var attempt = new ExitAttempt(copied, target, stored, kept, control, expected, fence, prefence);
+        var published = await UnpublishedOnFailureAsync(() => FenceAndPublishAsync(group, attempt, episode, cancellationToken)).ConfigureAwait(false);
+        if (published.Outcome == TransitionOutcome.ExitNotPublished && published.Detail != ExitApprovalExpired)
         {
-            published = await RepublishExitAsync(group, attempt, episode, cancellationToken).ConfigureAwait(false);
+            published = await UnpublishedOnFailureAsync(() => RepublishExitAsync(group, attempt, episode, cancellationToken)).ConfigureAwait(false);
         }
 
         return published.Outcome == TransitionOutcome.ExitNotPublished
             ? await LiftExitFencesAsync(group, copied, published, episode, cancellationToken).ConfigureAwait(false)
             : published;
     }
+
+    // Either fence may stand after a failed call, so the failure goes on to the retry, which reads whether the TRANSIT landed, and then to the lift.
+    private static async Task<TransitionResult> UnpublishedOnFailureAsync(Func<Task<TransitionResult>> attempt)
+    {
+        try
+        {
+            return await attempt().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return ExitNotPublished(CallFailed(ExitCallFailed, ex));
+        }
+    }
+
+    // The detail names the exception type, never its message, so the alerts for one cause stay equal and their dedupe holds.
+    private static string CallFailed(string what, Exception ex) => $"{what} ({ex.GetType().Name})";
 
     private static bool IsSameDurable(StateRecord stored, StateRecord copied) => stored.Durable && stored.Id == copied.Id && stored.Ep == copied.Ep;
 
@@ -97,10 +128,18 @@ internal sealed partial class InstanceTransitionSequence
         };
     }
 
+    // An approval that cannot reach the write must leave no fence; on the retry the first attempt's fences may stand, so it goes to the lift.
+    private static bool ApprovalOutlasts(Episode episode, TimeSpan reserve) =>
+        episode.AlreadyDurable || episode.Approval is not { } approval || approval.Outlasts(reserve);
+
     private async Task<TransitionResult> FenceAndPublishAsync(string group, ExitAttempt attempt, Episode episode, CancellationToken cancellationToken)
     {
+        if (!ApprovalOutlasts(episode, ExitFenceReserve))
+        {
+            return attempt.Retry ? ExitNotPublished(ExitApprovalExpired) : new TransitionResult(TransitionOutcome.StateChanged, Detail: ExitApprovalShort);
+        }
+
         var witness = placement.Witnesses(generations, time);
-        var prefence = await witness.ExitPrefenceAsync(group, attempt.Copied.Id, cancellationToken).ConfigureAwait(false);
         var (exit, failure) = await FenceExitAsync(group, witness, attempt, episode, cancellationToken).ConfigureAwait(false);
         if (exit is null)
         {
@@ -115,6 +154,12 @@ internal sealed partial class InstanceTransitionSequence
         };
         var key = placement.State(group).Key;
         var write = await WriteStateAsync(episode, gate => MoveScripts.ExitTransitOp(key, attempt.Control, attempt.Expected, prepared, attempt.Fence, exit, gate), cancellationToken).ConfigureAwait(false);
+        if (write.Code == MoveScripts.GateExpired && !ApprovalOutlasts(episode, TimeSpan.Zero))
+        {
+            // A refused deadline applies nothing, and no retry can pass with this approval.
+            return ExitNotPublished(ExitApprovalExpired);
+        }
+
         var stopped = write.Code == MoveScripts.ExitPublicationRefused
             ? ExitNotPublished(ExitPublicationMismatch)
             : await TransitRefusalAsync(group, prepared, episode, write, cancellationToken).ConfigureAwait(false);
@@ -124,7 +169,7 @@ internal sealed partial class InstanceTransitionSequence
         }
 
         // The TRANSIT counts as published only once the read shows it; anything else leaves the fences to the retry or the lift.
-        var bracket = stopped is null ? prefence : null;
+        var bracket = stopped is null ? attempt.Prefence : null;
         return await ReadStateAsync(group, cancellationToken).ConfigureAwait(false) is { } published && published.Id == target.Id &&
             ExitSettleRecord.Of(published) is { } settle
                 ? await SettleExitAsync(group, settle, bracket, episode, cancellationToken).ConfigureAwait(false)
@@ -150,8 +195,59 @@ internal sealed partial class InstanceTransitionSequence
     {
         var prev = StateRecord.FormatPrev(copied.State, copied.Direction, copied.NPop, copied.Ep, copied.Id);
         var target = new StateTarget(copied.State, copied.Direction, copied.NPop, copied.Ep + 1, MoveScripts.NewNonce(), prev, time.GetUtcNow().ToUnixTimeMilliseconds());
-        var lifted = await RunAsync(group, StateExpectation.Holding(copied.Ep, copied.Id, 1), target, WithoutExitHooks(episode.Sequence) with { GateApproval = null }, cancellationToken).ConfigureAwait(false);
-        return lifted.Outcome == TransitionOutcome.Completed ? failed : lifted;
+        TransitionResult lifted;
+        try
+        {
+            lifted = await RunAsync(group, StateExpectation.Holding(copied.Ep, copied.Id, 1), target, WithoutExitHooks(episode.Sequence) with { GateApproval = null }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            report?.Invoke(ExitLiftFailedAlert, CallFailed(ExitLiftCallFailed, ex));
+            throw;
+        }
+
+        if (lifted.Outcome == TransitionOutcome.Completed)
+        {
+            return failed;
+        }
+
+        // The fences stay until the control upkeep rebuilds the records, which restarts the close.
+        if (await FencesMayStandAsync(group, cancellationToken).ConfigureAwait(false))
+        {
+            report?.Invoke(ExitLiftFailedAlert, $"{lifted.Outcome}:{lifted.Detail}");
+        }
+
+        return lifted;
+    }
+
+    // A refused lift is a failure only while a fence stands that no publication owns: a landed exit keeps its fences for its settle,
+    // and a rebuild or an abandon that won the race has already taken them.
+    private async Task<bool> FencesMayStandAsync(string group, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (await ReadStateAsync(group, cancellationToken).ConfigureAwait(false) is { } state && ExitSettleRecord.Of(state) is not null)
+            {
+                return false;
+            }
+
+            foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
+            {
+                foreach (var (_, key) in placement.Control(side, group))
+                {
+                    if (await conns.Barrier(side).HashExistsAsync(key, MoveScripts.ExitFenceEpochField, Master).WaitAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return true;
+        }
     }
 
     private async Task<(ExitPublication? Exit, TransitionResult? Failure)> FenceExitAsync(
@@ -164,7 +260,9 @@ internal sealed partial class InstanceTransitionSequence
         {
             foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
             {
-                if (await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is { } lost)
+                // Before the first fence nothing stands; after it, an unread lease goes to the retry and the lift, and only a lost lease leaves the fences.
+                var unread = side == RecordSide.Src && !attempt.Retry ? DestinationLeaseLost() : ExitNotPublished(ExitLeaseUnread);
+                if (await CheckLeaseAsync(episode, unread, cancellationToken).ConfigureAwait(false) is { } lost)
                 {
                     return (null, lost);
                 }
@@ -182,7 +280,7 @@ internal sealed partial class InstanceTransitionSequence
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
             // Either fence may have applied, and nothing is committed.
-            return (null, ExitNotPublished(ex.Message));
+            return (null, ExitNotPublished(CallFailed(ExitCallFailed, ex)));
         }
 
         return (new ExitPublication(receipts[(int)RecordSide.Src], receipts[(int)RecordSide.Dst], attempt.Kept), null);
@@ -221,5 +319,6 @@ internal sealed partial class InstanceTransitionSequence
         return abandoned.Outcome == TransitionOutcome.Completed ? new TransitionResult(TransitionOutcome.StateChanged, Detail: stuck) : abandoned;
     }
 
-    private sealed record ExitAttempt(StateRecord Copied, StateTarget Target, StateRecord Stored, RecordSide Kept, RedisKey Control, StateExpectation Expected, LeaseFence Fence, bool Retry = false);
+    private sealed record ExitAttempt(
+        StateRecord Copied, StateTarget Target, StateRecord Stored, RecordSide Kept, RedisKey Control, StateExpectation Expected, LeaseFence Fence, GenerationPair? Prefence, bool Retry = false);
 }

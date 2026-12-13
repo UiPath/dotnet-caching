@@ -56,6 +56,83 @@ public class StageDriverExitTests(RedisContainerFixture fixture)
 
         probe.Calls.Should().Equal("publish");
         (await kit.StateAsync()).Should().Match<StateRecord>(s => s.Durable && s.Id == copied.Id);
+        kit.Alerts.Should().Contain(("exit_not_published", "ExitNotPublished:not published"));
+    }
+
+    [Fact]
+    public async Task An_exit_step_scans_the_witnesses_once_per_copied_identity_and_gives_each_publication_the_pair()
+    {
+        ExitProbeSequence? probe = null;
+        await using var kit = await DriverKit.CreateAsync(fixture, wrapSequence: inner => probe = new ExitProbeSequence(inner));
+        var copied = await ToCopiedAsync(kit);
+        var pair = new GenerationPair(new ServerGeneration("src-run", "src-replication"), new ServerGeneration("dst-run", "dst-replication"));
+        probe!.Prefence = pair;
+        probe.Publication = new TransitionResult(TransitionOutcome.ExitNotPublished, Detail: "not published");
+        probe.Calls.Clear();
+
+        await StepUntilCalledAsync(kit, probe, "publish");
+        probe.Calls.Clear();
+        await StepUntilCalledAsync(kit, probe, "publish");
+
+        probe.Prefenced.Should().Equal(copied.Identity);
+        probe.PublishedPrefences.Should().Equal(pair, pair);
+    }
+
+    [Fact]
+    public async Task An_exit_scan_without_a_pair_runs_again_on_the_next_attempt()
+    {
+        ExitProbeSequence? probe = null;
+        await using var kit = await DriverKit.CreateAsync(fixture, wrapSequence: inner => probe = new ExitProbeSequence(inner));
+        var copied = await ToCopiedAsync(kit);
+        probe!.Prefence = null;
+        probe.Publication = new TransitionResult(TransitionOutcome.ExitNotPublished, Detail: "not published");
+        probe.Calls.Clear();
+
+        await StepUntilCalledAsync(kit, probe, "publish");
+        probe.Calls.Clear();
+        await StepUntilCalledAsync(kit, probe, "publish");
+
+        probe.Prefenced.Should().Equal(new[] { copied.Identity, copied.Identity }, "an unreadable server or a failover during one scan may clear by the next");
+        probe.PublishedPrefences.Should().Equal([null, null]);
+    }
+
+    [Fact]
+    public async Task An_exit_step_scans_before_it_stamps_the_target_the_gate_approves()
+    {
+        ExitProbeSequence? probe = null;
+        await using var kit = await DriverKit.CreateAsync(fixture, wrapSequence: inner => probe = new ExitProbeSequence(inner));
+        await ToCopiedAsync(kit);
+        var scanned = DateTimeOffset.MinValue;
+        probe!.DuringPrefence = () =>
+        {
+            // A scan of a large group takes seconds of the few the gate approval lasts.
+            kit.Kit.Time.Advance(TimeSpan.FromSeconds(2));
+            scanned = kit.Kit.Time.GetUtcNow();
+        };
+        probe.Publication = new TransitionResult(TransitionOutcome.ExitNotPublished, Detail: "not published");
+        probe.Calls.Clear();
+
+        await StepUntilCalledAsync(kit, probe, "publish");
+
+        probe.PublishedTargets.Should().ContainSingle().Which.UpdatedAt.Should().BeGreaterThanOrEqualTo(scanned.ToUnixTimeMilliseconds(), "the gate approves the target after the scan, so the scan spends none of the approval");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_exit_stopped_by_a_leader_change_or_a_contract_hold_raises_no_unpublished_alert(bool leaseLost)
+    {
+        ExitProbeSequence? probe = null;
+        await using var kit = await DriverKit.CreateAsync(fixture, wrapSequence: inner => probe = new ExitProbeSequence(inner));
+        await ToCopiedAsync(kit);
+        probe!.Publication = leaseLost
+            ? new TransitionResult(TransitionOutcome.LeaseLost, Detail: "the controller no longer holds the lease")
+            : new TransitionResult(TransitionOutcome.BarrierStuck, Detail: InstanceTransitionSequence.ContractHoldDetail);
+        probe.Calls.Clear();
+
+        (await StepUntilCalledAsync(kit, probe, "publish")).Should().Be(probe.Publication);
+
+        kit.Alerts.Should().NotContain(alert => alert.Code == "exit_not_published");
     }
 
     [Fact]

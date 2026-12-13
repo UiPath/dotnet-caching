@@ -13,6 +13,7 @@ internal sealed partial class StageDriver
     private const string DestinationSweepAgain = "destination_sweep:not_cleared";
     private const string DrainDiscarded = "drain_discarded";
     private const string DrainDiscardVoid = "drain_discard_void";
+    private const string ExitNotPublishedAlert = "exit_not_published";
 
     private static bool? CheckedJournal(StateRecord state) => state.ContractJournalChecked ? !state.ContractJournalUnavailable : null;
 
@@ -54,6 +55,11 @@ internal sealed partial class StageDriver
 
     private static bool IsCleanExitSettle(TransitionResult result) =>
         result is { Outcome: TransitionOutcome.ExitSettling, Detail: InstanceTransitionSequence.ExitSettleClean };
+
+    // A lost lease is a normal leader change and a contract hold raises its own alert, so neither counts as an exit that failed.
+    private static bool IsUnpublishedExit(TransitionResult published) =>
+        published.Outcome is not (TransitionOutcome.ExitSettling or TransitionOutcome.Completed or TransitionOutcome.LeaseLost) &&
+        !(published.Outcome == TransitionOutcome.BarrierStuck && published.Detail == InstanceTransitionSequence.ContractHoldDetail);
 
     private static string DryRunPausedGate(string detail) => $"{KeyMoveGateIds.StartDryRun}:paused:{detail}";
 
@@ -196,6 +202,7 @@ internal sealed partial class StageDriver
             return null;
         }
 
+        var prefence = await ExitPrefenceAsync(group, state, spec, memory, cancellationToken).ConfigureAwait(false);
         var gate = await GateInputAsync(group, input, cancellationToken).ConfigureAwait(false);
         if (await ClaimForTransitAsync(group, state, input, spec, gate, cancellationToken).ConfigureAwait(false) is not { } token)
         {
@@ -209,7 +216,7 @@ internal sealed partial class StageDriver
             return null;
         }
 
-        var result = await RunTransitAsync(group, state, target, sequence, spec.WayBack, cancellationToken).ConfigureAwait(false);
+        var result = await RunTransitAsync(group, state, target, sequence, prefence, spec.WayBack, cancellationToken).ConfigureAwait(false);
         if (result.Outcome == TransitionOutcome.StateChanged && result.Detail is ViewsFell or ClaimRefused)
         {
             return await AbandonAsync(group, state with { Ep = ep, Id = target.Id, Durable = false, Prev = target.Prev, State = spec.State, Direction = spec.Direction, Claim = token }, input, cancellationToken).ConfigureAwait(false);
@@ -276,8 +283,33 @@ internal sealed partial class StageDriver
         return null;
     }
 
+    // The exit's witness scan grows with the key count and would spend the gate approval, so it runs before the approval, once per Copied identity.
+    // A pair it read is used only while both exit fences still carry it, so a later generation change costs a scan in the settle, never a wrong one.
+    private async Task<GenerationPair?> ExitPrefenceAsync(string group, StateRecord state, TransitionSpec spec, GroupMemory memory, CancellationToken cancellationToken)
+    {
+        if (services.Sequence is not IStagedExitSequence exits || !IsStagedExit(state, spec.State, spec.Direction))
+        {
+            return null;
+        }
+
+        if (memory.ExitPrefence is { } known && known.Identity == state.Identity)
+        {
+            return known.Pair;
+        }
+
+        // A scan with no pair runs again on the next attempt, since an unreadable server or a failover may clear by then.
+        var pair = await exits.ReadExitPrefenceAsync(group, state, cancellationToken).ConfigureAwait(false);
+        if (pair is { } clean)
+        {
+            memory.ExitPrefence = (state.Identity, clean);
+        }
+
+        return pair;
+    }
+
     // A two-copy exit goes through its fences and settle, and the confirmation after a clean settle commits it.
-    private async Task<TransitionResult> RunTransitAsync(string group, StateRecord state, StateTarget target, SequenceOptions sequence, bool wayBack, CancellationToken cancellationToken)
+    private async Task<TransitionResult> RunTransitAsync(
+        string group, StateRecord state, StateTarget target, SequenceOptions sequence, GenerationPair? prefence, bool wayBack, CancellationToken cancellationToken)
     {
         if (services.Sequence is not IStagedExitSequence exits || !IsStagedExit(state, target.State, target.Direction))
         {
@@ -286,7 +318,12 @@ internal sealed partial class StageDriver
             return await services.Sequence.RunAsync(group, expected, target, sequence, cancellationToken).ConfigureAwait(false);
         }
 
-        var published = await exits.PublishExitAsync(group, state, target, sequence, cancellationToken).ConfigureAwait(false);
+        var published = await exits.PublishExitAsync(group, state, target, sequence, prefence, cancellationToken).ConfigureAwait(false);
+        if (IsUnpublishedExit(published))
+        {
+            Notify(group, ExitNotPublishedAlert, $"{published.Outcome}:{published.Detail}");
+        }
+
         return IsCleanExitSettle(published)
             ? await exits.ConfirmExitAsync(group, sequence, cancellationToken).ConfigureAwait(false)
             : published;

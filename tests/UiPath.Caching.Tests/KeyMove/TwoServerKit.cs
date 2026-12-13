@@ -31,7 +31,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
         DstDb = Intercepted(RawDst, RecordSide.Dst);
         SrcCapabilities = CapabilitiesOf(srcMux, kit.SrcScripts);
         DstCapabilities = CapabilitiesOf(dstMux, kit.DstScripts);
-        Views = MoveViews.Create(RawSrc, RawDst, SrcPrefix, DstPrefix);
+        Views = kit.WitnessHooks ? MoveViews.Create(SrcDb, DstDb, SrcPrefix, DstPrefix) : MoveViews.Create(RawSrc, RawDst, SrcPrefix, DstPrefix);
         Placement = new MovePlacement(Views, App, LibraryPrefix, SrcCapabilities, DstCapabilities, dstCluster: false);
         Conns = new SideConnections(SrcDb, DstDb, Options, openRecoveryWatch: OpenRecoveryWatchAsync);
         Generations = new ScriptedGenerations(Conns.Generations());
@@ -136,6 +136,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
     /// <summary>Called with <c>side:kind</c> as each transaction with a known script is executed.</summary>
     public Action<string>? OnExec { get; set; }
 
+    /// <summary>Called with the side and the text of each script evaluation; the witness scripts reach it only with <see cref="KitOptions.WitnessHooks"/>.</summary>
+    public Action<RecordSide, string>? BeforeScript { get; set; }
+
     /// <summary>Pauses an already queued transaction before it is sent.</summary>
     public Func<string, Task>? BeforeExecAsync { get; set; }
 
@@ -180,6 +183,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     /// <summary>Runs before every multi-field HMGET with the side, the key and the fields; may throw to make the read fail.</summary>
     public Action<RecordSide, RedisKey, RedisValue[]>? BeforeHashGetOf { get; set; }
+
+    /// <summary>Runs before every single-key GET with the side and the key; may throw to make the read fail.</summary>
+    public Action<RecordSide, RedisKey>? BeforeStringGetOf { get; set; }
 
     /// <summary>How many three-field record reads (the verification of barrier 1 and 2) went through the dedicated connections.</summary>
     public int VerifyReads => Volatile.Read(ref _verifyReads);
@@ -417,6 +423,11 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
             if (method.Name == nameof(IDatabase.ScriptEvaluateAsync))
             {
+                if (BeforeScript is { } beforeScript && args is [string evaluated, ..])
+                {
+                    beforeScript(side, evaluated);
+                }
+
                 return InterceptPend(real, args, side);
             }
 
@@ -476,6 +487,11 @@ internal sealed class TwoServerKit : IAsyncDisposable
         if (method == nameof(IDatabase.HashGetAsync) && args is [RedisKey read, RedisValue[] fields, ..])
         {
             BeforeHashGetOf?.Invoke(side, read, fields);
+        }
+
+        if (method == nameof(IDatabase.StringGetAsync) && args is [RedisKey got, ..])
+        {
+            BeforeStringGetOf?.Invoke(side, got);
         }
 
         if (method != nameof(IDatabase.HashGetAllAsync))
@@ -734,7 +750,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
         int? DstEnrollmentReplicas = null,
         bool DstPrimaryRegistered = false,
         bool DstPrefixed = false,
-        bool NodeLease = false);
+        bool NodeLease = false,
+        bool WitnessHooks = false);
 
 
     private sealed record DeferredControlScript(string Script, RedisKey[] Keys, RedisValue[] Values, CommandFlags Flags, bool Bootstrap, int ProofIndex = -1)

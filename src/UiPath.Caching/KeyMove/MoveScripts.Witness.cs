@@ -8,6 +8,16 @@ internal sealed partial class MoveScripts
     /// <summary>A watched write that aborted while every condition held: a watched key changed under it, so its result is unknown. Never a script reply.</summary>
     internal const long WatchAborted = long.MinValue + 1;
 
+    internal const string SampleWitnessScript = InstanceHashBlob.Lua + """
+        local identity = redis.call('HGET', KEYS[1], 'id')
+        if identity ~= ARGV[1] then return false end
+        local value = false
+        if ARGV[2] == '1' then value = redis.call('GET', KEYS[2]) elseif ARGV[2] == 'h' then value = hash_blob(KEYS[2]) end
+        local checkpoints = {redis.call('SMEMBERS', KEYS[7]), redis.call('SMEMBERS', KEYS[8])}
+        if ARGV[3] == '1' then return {identity, value, redis.call('SMEMBERS', KEYS[3]), redis.call('SMEMBERS', KEYS[4]), checkpoints[1], checkpoints[2]} end
+        return {identity, value, redis.call('SCARD', KEYS[3]), redis.call('SCARD', KEYS[4]), redis.call('HMGET', KEYS[5], 'n', 's'), redis.call('HMGET', KEYS[6], 'n', 's'), checkpoints[1], checkpoints[2]}
+        """;
+
     // The control field a completed settle pass leaves; a gate counts the control as the group's own record, so it adds nothing to a start.
     private const string SettledField = "wsd";
 
@@ -31,16 +41,6 @@ internal sealed partial class MoveScripts
             redis.call('HSET', digest, 'n', n, 's', string.format('%.0f', s))
         end
         """ + "\n";
-
-    private const string SampleWitnessScript = InstanceHashBlob.Lua + """
-        local identity = redis.call('HGET', KEYS[1], 'id')
-        if identity ~= ARGV[1] then return false end
-        local value = false
-        if ARGV[2] == '1' then value = redis.call('GET', KEYS[2]) elseif ARGV[2] == 'h' then value = hash_blob(KEYS[2]) end
-        local checkpoints = {redis.call('SMEMBERS', KEYS[7]), redis.call('SMEMBERS', KEYS[8])}
-        if ARGV[3] == '1' then return {identity, value, redis.call('SMEMBERS', KEYS[3]), redis.call('SMEMBERS', KEYS[4]), checkpoints[1], checkpoints[2]} end
-        return {identity, value, redis.call('SCARD', KEYS[3]), redis.call('SCARD', KEYS[4]), redis.call('HMGET', KEYS[5], 'n', 's'), redis.call('HMGET', KEYS[6], 'n', 's'), checkpoints[1], checkpoints[2]}
-        """;
 
     private const string WitnessScript = ControlLiveLua + WitnessDigestLua + """
         local control = live(KEYS[1], ARGV[1])
