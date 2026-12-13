@@ -1214,6 +1214,127 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         await _database.ReceivedWithAnyArgs(1).ScriptEvaluateReadOnlyAsync(default(string)!, default, default, default);
     }
 
+    [Theory]
+    [InlineData("write")]
+    [InlineData("refresh")]
+    public async Task A_write_retried_after_its_commit_failed_sends_a_new_transaction(string path)
+    {
+        var token = testContextAccessor.Current.CancellationToken;
+        _pipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new RetryOnceResiliencePipeline());
+        var first = Substitute.For<ITransaction>();
+        var second = Substitute.For<ITransaction>();
+        first.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost", null, CommandStatus.Sent)));
+        second.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
+        _database.CreateTransaction().Returns(first, second);
+
+        var done = path == "write"
+            ? await Sut.SetAsync(_cacheKey, new Dictionary<string, string?> { ["a"] = "1" }, TimeSpan.FromMinutes(5), token)
+            : await Sut.RefreshAsync<string>(_cacheKey, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5), Metadata: new Dictionary<string, string?> { ["m"] = "1" }), policy: null, token);
+
+        done.Should().BeTrue();
+        await first.Received(1).ExecuteAsync(Arg.Any<CommandFlags>());
+        await second.Received(1).ExecuteAsync(Arg.Any<CommandFlags>());
+        second.ReceivedCalls().Should().Contain(static call => call.GetMethodInfo().Name == nameof(ITransaction.HashSetAsync), "the retry queues its own write: executing the first transaction again would send nothing and answer true");
+    }
+
+    [Fact]
+    public async Task Removing_a_tagged_hash_retried_after_its_commit_failed_sends_a_new_transaction()
+    {
+        _pipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new RetryOnceResiliencePipeline());
+        _database.HashGetAllAsync(_redisKey, Arg.Any<CommandFlags>()).Returns([new HashEntry("a", "\"1\""), new HashEntry(KnownFieldNames.TagsKey, "t")]);
+        var first = Substitute.For<ITransaction>();
+        var second = Substitute.For<ITransaction>();
+        first.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost", null, CommandStatus.Sent)));
+        second.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
+        _database.CreateTransaction().Returns(first, second);
+
+        var removed = await Sut.RemoveIfUnreadableAsync<string>(_cacheKey, policy: null, testContextAccessor.Current.CancellationToken);
+
+        removed.Should().BeTrue();
+        await first.Received(1).ExecuteAsync(Arg.Any<CommandFlags>());
+        await second.Received(1).ExecuteAsync(Arg.Any<CommandFlags>());
+        await second.Received(1).KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster);
+    }
+
+    [Fact]
+    public async Task A_counted_write_retried_after_its_commit_failed_reports_the_version_the_retry_counted()
+    {
+        var (first, second) = RetriedTransactions();
+        first.HashIncrementAsync(_redisKey, KnownFieldNames.VersionKey, 1, CommandFlags.DemandMaster).Returns(5L);
+        second.HashIncrementAsync(_redisKey, KnownFieldNames.VersionKey, 1, CommandFlags.DemandMaster).Returns(7L);
+
+        var written = await Sut.SetVersionedAsync(_cacheKey, new Dictionary<string, string?> { ["a"] = "1" }, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5)), policy: null, new PeerFieldLimits(8, 1024), testContextAccessor.Current.CancellationToken);
+
+        written.Written.Should().BeTrue();
+        written.Version.Should().Be(7, "the count of the attempt that committed answers");
+    }
+
+    [Fact]
+    public async Task A_routed_fill_retried_after_its_commit_failed_queues_its_conditions_on_the_retry()
+    {
+        var (first, second) = RetriedTransactions();
+
+        var written = await Sut.FillForRoutingAsync(_cacheKey, new Dictionary<string, string?> { ["a"] = "1" }, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5)), policy: null, testContextAccessor.Current.CancellationToken);
+
+        written.Written.Should().BeTrue();
+        first.Received(3).AddCondition(Arg.Any<Condition>());
+        second.Received(3).AddCondition(Arg.Any<Condition>());
+        second.ReceivedCalls().Should().Contain(static call => call.GetMethodInfo().Name == nameof(ITransaction.HashIncrementAsync), "the retry counts its own write");
+    }
+
+    [Fact]
+    public async Task A_counted_write_whose_commit_answers_later_reports_its_version()
+    {
+        var exec = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(exec.Task);
+        _transaction.HashIncrementAsync(_redisKey, KnownFieldNames.VersionKey, 1, CommandFlags.DemandMaster).Returns(3L);
+
+        var writing = Sut.SetVersionedAsync(_cacheKey, new Dictionary<string, string?> { ["a"] = "1" }, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5)), policy: null, new PeerFieldLimits(8, 1024), testContextAccessor.Current.CancellationToken).AsTask();
+        writing.IsCompleted.Should().BeFalse();
+        exec.SetResult(true);
+        var written = await writing;
+
+        written.Written.Should().BeTrue();
+        written.Version.Should().Be(3);
+    }
+
+    [Theory]
+    [InlineData("write")]
+    [InlineData("refresh")]
+    public async Task A_retry_sends_the_life_left_when_it_is_built(string path)
+    {
+        var (first, second) = RetriedTransactions(() => _time.Advance(TimeSpan.FromMinutes(2)));
+
+        (await WriteOrRefreshAsync(path)).Should().BeTrue();
+
+        await first.Received(1).KeyExpireAsync(_redisKey, TimeSpan.FromMinutes(5), Arg.Any<CommandFlags>());
+        await second.Received(1).KeyExpireAsync(_redisKey, TimeSpan.FromMinutes(3), Arg.Any<CommandFlags>());
+    }
+
+    [Theory]
+    [InlineData("write")]
+    [InlineData("refresh")]
+    public async Task A_retry_after_the_life_ran_out_sends_nothing_and_answers_false(string path)
+    {
+        RetriedTransactions(() => _time.Advance(TimeSpan.FromMinutes(6)));
+
+        (await WriteOrRefreshAsync(path)).Should().BeFalse();
+
+        _database.Received(1).CreateTransaction(Arg.Any<object?>());
+    }
+
+    [Fact]
+    public async Task A_refresh_without_metadata_retried_while_nulls_are_cached_writes_the_marker_again()
+    {
+        _redisCacheOptions.CacheNullValues = true;
+        var (_, second) = RetriedTransactions();
+
+        (await Sut.RefreshAsync<string>(_cacheKey, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5)), policy: null, testContextAccessor.Current.CancellationToken)).Should().BeTrue();
+
+        second.Received(1).AddCondition(Arg.Any<Condition>());
+        await second.Received(1).HashSetAsync(_redisKey, Arg.Is<HashEntry[]>(static entries => entries.Length == 1 && entries[0].Name == KnownFieldNames.MetadataKey && entries[0].Value == RedisValue.EmptyString), Arg.Any<CommandFlags>());
+    }
+
     [Fact]
     public async Task Get_cache_entry_sends_the_pair_again_when_the_read_is_retried()
     {
@@ -2757,6 +2878,8 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
 
     public ValueTask InitializeAsync()
     {
+        // A TTL under 1 ms is not sent, and AutoFixture's TimeSpan is a few ticks.
+        _fixture.Customize<TimeSpan>(c => c.FromFactory<byte>(static seconds => TimeSpan.FromSeconds(60 + seconds)));
         _prefix = _fixture.Create<string>();
         _cacheKey = _fixture.Create<string>();
         _redisKey = string.Join(':', _prefix, RedisKeyspaces.Hash, _cacheKey).ToLowerInvariant();
@@ -2818,6 +2941,9 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         }
     }
 
+    private static Task<bool> LostReply() =>
+        Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost", null, CommandStatus.Sent));
+
     private async Task CancelHashCallMidFlightAsync<T>(TaskCompletionSource<T> pending, Func<CancellationToken, Task> call)
     {
         using var cts = new CancellationTokenSource();
@@ -2847,6 +2973,23 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
 
     private void AuditLargeValues(bool enabled = true, int threshold = 1000) =>
         _fixture.Inject(new CacheOptions { KeyNamespace = "test", AuditEnabled = enabled, LargeValueThreshold = threshold });
+
+    /// <summary>A write pipeline that runs a second attempt after the first commit lost its reply, and the transaction of each attempt.</summary>
+    private (ITransaction First, ITransaction Second) RetriedTransactions(Action? beforeRetry = null)
+    {
+        _pipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new RetryOnceResiliencePipeline(beforeRetry));
+        var first = Substitute.For<ITransaction>();
+        var second = Substitute.For<ITransaction>();
+        first.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(LostReply());
+        second.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
+        _database.CreateTransaction().Returns(first, second);
+        return (first, second);
+    }
+
+    private async Task<bool> WriteOrRefreshAsync(string path) =>
+        path == "write"
+            ? await Sut.SetAsync(_cacheKey, new Dictionary<string, string?> { ["a"] = "1" }, TimeSpan.FromMinutes(5), testContextAccessor.Current.CancellationToken)
+            : await Sut.RefreshAsync<string>(_cacheKey, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5), Metadata: new Dictionary<string, string?> { ["m"] = "1" }), policy: null, testContextAccessor.Current.CancellationToken);
 
     private sealed class RecordingRawSerializer : RawByteSerializerProxy
     {

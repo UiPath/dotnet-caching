@@ -259,15 +259,40 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
 
     internal TimeSpan LifeFor(CachePolicy? policy) => PolicyDuration(policy);
 
-    /// <summary>Queues the expiry of <paramref name="expiration"/> as the life left on <paramref name="clock"/>: an instant on this node's clock means nothing on the server's.</summary>
-    private static void QueueExpirationUpdate(ITransaction transaction, RedisKey redisKey, DateTimeOffset expiration, TimeProvider clock)
+    /// <summary>Queues the expiry as <paramref name="left"/>, the life left on this node's clock as the attempt is built: an instant on this node's clock means nothing on the server's. Null persists the key.</summary>
+    private static void QueueExpirationUpdate(ITransaction transaction, RedisKey redisKey, TimeSpan? left)
     {
-        if (expiration != DateTimeOffset.MaxValue)
+        if (left is { } ttl)
         {
-            transaction.KeyExpireAsync(redisKey, expiration - clock.GetUtcNow(), CommandFlags.DemandMaster | CommandFlags.FireAndForget).Forget();
+            transaction.KeyExpireAsync(redisKey, ttl, CommandFlags.DemandMaster | CommandFlags.FireAndForget).Forget();
             return;
         }
         transaction.KeyPersistAsync(redisKey, CommandFlags.DemandMaster | CommandFlags.FireAndForget).Forget();
+    }
+
+    /// <summary>The client sends a TTL in whole milliseconds, and Redis refuses 0: a life left under 1 ms is not sent.</summary>
+    private static bool Sendable(TimeSpan ttl) => ttl.Ticks >= TimeSpan.TicksPerMillisecond;
+
+    /// <summary>One attempt of an add. StackExchange.Redis runs a transaction once, and executing the same one again sends nothing and answers true, so each attempt builds its own. An attempt whose life left is under 1 ms sends nothing and answers false.</summary>
+    private static ValueTask<bool> AddOnceAsync(SetAdd add, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        add.Added = null;
+        var expires = add.Expiration != DateTimeOffset.MaxValue;
+        var left = expires ? add.Expiration - add.Cache.Clock.GetUtcNow() : TimeSpan.Zero;
+        add.Lapsed = expires && !Sendable(left);
+        if (add.Lapsed)
+        {
+            return new ValueTask<bool>(false);
+        }
+
+        var transaction = add.Cache.Database.CreateTransaction();
+        add.Added = transaction.SetAddAsync(add.Key, add.Values, CommandFlags.DemandMaster);
+
+        // Observed now: an uncommitted transaction leaves it unawaited.
+        add.Added.Forget();
+        QueueExpirationUpdate(transaction, add.Key, expires ? left : null);
+        return transaction.ExecuteAsync(CommandFlags.DemandMaster).AsValueTask();
     }
 
     private ValueTask<long> AddCoreAsync<T>(CacheKey cacheKey, IEnumerable<T> items, DateTimeOffset expiration, CancellationToken token)
@@ -305,27 +330,14 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
         var operation = StartOperation<T>(nameof(AddAsync));
         try
         {
-            var transaction = Database.CreateTransaction();
-            var addTask = transaction.SetAddAsync(redisKey, values, CommandFlags.DemandMaster);
-
-            // Observed now: an uncommitted transaction leaves it unawaited.
-            addTask.Forget();
-            QueueExpirationUpdate(transaction, redisKey, expiration, Clock);
-
-            var committed = await WritePipeline.ExecuteAsync(static (s, token) =>
-            {
-                token.ThrowIfCancellationRequested();
-                return s.ExecuteAsync(CommandFlags.DemandMaster).AsValueTask();
-            },
-            transaction,
-            default,
-            token).ConfigureAwait(false);
-
+            // The add of the attempt that ran last answers.
+            var add = new SetAdd(this, redisKey, values, expiration);
+            var committed = await WritePipeline.ExecuteAsync(static (add, token) => AddOnceAsync(add, token), add, false, token).ConfigureAwait(false);
             if (committed)
             {
-                ret = await addTask.ConfigureAwait(false);
+                ret = await add.Added!.ConfigureAwait(false);
             }
-            else
+            else if (!add.Lapsed)
             {
                 LogRedisTransactionFailed();
             }
@@ -381,4 +393,21 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Redis transaction failed.")]
     private partial void LogRedisTransactionFailed();
+
+    /// <summary>What each attempt of an add needs to build its transaction, and the add the attempt that ran last queued.</summary>
+    private sealed class SetAdd(RedisSetCache cache, RedisKey key, RedisValue[] values, DateTimeOffset expiration)
+    {
+        public RedisSetCache Cache { get; } = cache;
+
+        public RedisKey Key { get; } = key;
+
+        public RedisValue[] Values { get; } = values;
+
+        public DateTimeOffset Expiration { get; } = expiration;
+
+        public Task<long>? Added { get; set; }
+
+        /// <summary>The attempt that ran last sent nothing: the life left was under 1 ms.</summary>
+        public bool Lapsed { get; set; }
+    }
 }

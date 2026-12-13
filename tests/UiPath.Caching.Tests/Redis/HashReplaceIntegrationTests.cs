@@ -1,6 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
+using UiPath.Caching.Policies;
+using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Broadcast;
 
 namespace UiPath.Caching.Tests.Redis;
@@ -209,6 +212,26 @@ public sealed class HashReplaceIntegrationTests(RedisContainerFixture fixture) :
         (await cache.GetAsync<string>(key, Ct)).Should().BeEquivalentTo(many);
     }
 
+    [Fact]
+    public async Task A_counted_merge_whose_first_reply_is_dropped_is_sent_again_by_the_retry()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var pipelines = new DropsOneWriteReply();
+        var cache = DirectHashes(pipelines);
+        var key = (CacheKey)$"it-{Guid.NewGuid():N}";
+        var limits = new PeerFieldLimits(8, 1024);
+        var first = await cache.SetVersionedAsync(key, new Dictionary<string, string?> { ["a"] = "1" }, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(10)), null, limits, Ct);
+
+        pipelines.Armed = true;
+        var merged = await cache.SetVersionedAsync(key, new Dictionary<string, string?> { ["b"] = "2" }, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(10), SetOption: HashCacheSetOption.HashReplace), null, limits, Ct);
+
+        pipelines.Dropped.Should().Be(1);
+        merged.Written.Should().BeTrue();
+        merged.Version.Should().Be(first.Version + 2, "the first EXEC applied and its reply was dropped, so the retry sent the merge again and counted it again");
+        (await cache.GetAsync<string>(key, Ct)).Should().BeEquivalentTo(new Dictionary<string, string?> { ["a"] = "1", ["b"] = "2" });
+        (await cache.TimeToLiveAsync<string>(key, Ct)).Should().BeGreaterThan(TimeSpan.FromMinutes(9));
+    }
+
     public void Dispose()
     {
         foreach (var node in _nodes)
@@ -220,6 +243,25 @@ public sealed class HashReplaceIntegrationTests(RedisContainerFixture fixture) :
     }
 
     private Task<bool> EventuallyAsync(Func<Task<bool>> condition) => _signals.UntilAsync(condition, Ct);
+
+    /// <summary>A hash cache on the fixture's server whose write pipeline comes from <paramref name="pipelines"/>.</summary>
+    private RedisHashCache DirectHashes(IResiliencePipelineProvider pipelines)
+    {
+        var provider = new ServiceCollection().AddSingleton<TimeProvider>(_time)
+            .AddCaching(b => b.AddRedisConnection(o => o.ConnectionString = fixture.ConnectionString), o => o.KeyNamespace = _app)
+            .BuildServiceProvider();
+        _nodes.Add(provider);
+        return new RedisHashCache(
+            provider.GetRequiredService<IRedisConnector>(),
+            new SystemJsonByteSerializerProxy(),
+            pipelines,
+            NullTelemetryProvider.Instance,
+            new RedisCacheOptions(),
+            new CacheOptions { KeyNamespace = _app },
+            new DefaultCachePolicyFactory(null, null),
+            _time,
+            NullLogger<RedisHashCache>.Instance);
+    }
 
     private IHashCache Hashes(string source, int fieldBatch = 1000)
     {
@@ -244,5 +286,34 @@ public sealed class HashReplaceIntegrationTests(RedisContainerFixture fixture) :
         StreamsReady.Await(provider);
         provider.Listen();
         return provider.GetRequiredService<ICacheFactory>().CreateHashCache(fieldBatch == 1000 ? KnownCacheProviderNames.InMemoryRedis : KnownCacheProviderNames.Redis);
+    }
+
+    /// <summary>Once armed, runs the next write, drops its reply and runs it again, as a retry after a reply lost on the wire.</summary>
+    private sealed class DropsOneWriteReply : IResiliencePipelineProvider
+    {
+        private readonly Writes _writes;
+
+        public DropsOneWriteReply() => _writes = new Writes(this);
+
+        public bool Armed { get; set; }
+
+        public int Dropped { get; private set; }
+
+        public IResiliencePipeline Get(string? name) => name == ResiliencePipelineNames.Write ? _writes : EmptyResiliencePipeline.Instance;
+
+        private sealed class Writes(DropsOneWriteReply owner) : IResiliencePipeline
+        {
+            public async ValueTask<TResult> ExecuteAsync<TResult>(Func<CancellationToken, ValueTask<TResult>> callback, TResult defaultValue, CancellationToken cancellationToken = default)
+            {
+                if (owner.Armed)
+                {
+                    owner.Armed = false;
+                    owner.Dropped++;
+                    _ = await callback(cancellationToken).ConfigureAwait(false);
+                }
+
+                return await callback(cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 }

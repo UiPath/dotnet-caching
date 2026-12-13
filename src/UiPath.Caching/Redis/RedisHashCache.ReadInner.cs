@@ -271,22 +271,22 @@ internal sealed partial class RedisHashCache
             return false;
         }
 
-        // Only the hash that was read: a field a peer wrote since leaves the key to it.
-        var transaction = Database.CreateTransaction();
-        transaction.AddCondition(Condition.HashLengthEqual(redisKey, entries.Length));
-        foreach (var entry in entries)
-        {
-            transaction.AddCondition(Condition.HashEqual(redisKey, entry.Name, entry.Value));
-        }
-
-        transaction.KeyDeleteAsync(redisKey, CommandFlags.DemandMaster).Forget();
+        // Only the hash that was read: a field a peer wrote since leaves the key to it. Each attempt builds its own transaction, since a transaction runs once.
         return await _write.ExecuteAsync(
             static (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
-                return s.ExecuteAsync(CommandFlags.DemandMaster).AsValueTask();
+                var transaction = s.Self.Database.CreateTransaction();
+                transaction.AddCondition(Condition.HashLengthEqual(s.Key, s.Entries.Length));
+                foreach (var entry in s.Entries)
+                {
+                    transaction.AddCondition(Condition.HashEqual(s.Key, entry.Name, entry.Value));
+                }
+
+                transaction.KeyDeleteAsync(s.Key, CommandFlags.DemandMaster).Forget();
+                return transaction.ExecuteAsync(CommandFlags.DemandMaster).AsValueTask();
             },
-            transaction,
+            (Self: this, Key: redisKey, Entries: entries),
             default,
             token).ConfigureAwait(false);
     }

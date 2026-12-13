@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Policies;
+using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Telemetry;
 
 namespace UiPath.Caching.Tests.Redis;
@@ -408,6 +409,85 @@ public class RedisHashCacheMigrationOutcomeTests(ITestContextAccessor testContex
         await _database.Received(1).KeyTypeAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
     }
 
+    [Fact]
+    public async Task A_write_and_a_renew_whose_reply_was_lost_are_committed_when_the_retry_commits()
+    {
+        Stub();
+        var sut = Create(new RetryOnceResiliencePipeline());
+
+        var (_, write) = Retried(secondCommits: true);
+        (await sut.WriteAsync("k", Fields, Replace, null, Token)).Should().Be(StoreOutcome.Committed);
+        await write.Received(1).ExecuteAsync(Arg.Any<CommandFlags>());
+
+        var (_, renew) = Retried(secondCommits: true);
+        (await sut.RenewAsync<string>("k", Replace, null, Token)).Should().Be(StoreOutcome.Committed);
+        renew.Received(1).AddCondition(Arg.Any<Condition>());
+    }
+
+    [Fact]
+    public async Task A_renew_and_a_tagged_repair_whose_retry_condition_fails_after_a_lost_reply_are_unknown()
+    {
+        Stub();
+        var sut = Create(new RetryOnceResiliencePipeline());
+
+        Retried(secondCommits: false);
+        (await sut.RenewAsync<string>("k", Replace, null, Token)).Should().Be(StoreOutcome.Unknown, "the first EXEC may have applied, and the retry's condition then failed on what it left");
+
+        Retried(secondCommits: false);
+        (await sut.RepairTaggedAsync("k", Fields, Replace, null, Token)).Should().Be(StoreOutcome.Unknown);
+    }
+
+    [Fact]
+    public async Task A_write_and_a_renew_retried_after_their_life_ran_out_send_nothing_again_and_are_unknown()
+    {
+        Stub();
+        var sut = Create(new RetryOnceResiliencePipeline(() => _time.Advance(TimeSpan.FromMinutes(6))));
+
+        Retried(secondCommits: true);
+        (await sut.WriteAsync("k", Fields, Replace, null, Token)).Should().Be(StoreOutcome.Unknown, "the first attempt was sent and its reply lost");
+        _database.Received(1).CreateTransaction(Arg.Any<object?>());
+
+        _database.ClearReceivedCalls();
+        Retried(secondCommits: true);
+        (await sut.RenewAsync<string>("k", Replace, null, Token)).Should().Be(StoreOutcome.Unknown);
+        _database.Received(1).CreateTransaction(Arg.Any<object?>());
+    }
+
+    [Fact]
+    public async Task A_renew_and_an_expiry_only_renew_retried_after_a_lost_reply_queue_their_commands_again()
+    {
+        Stub();
+        var sut = Create(new RetryOnceResiliencePipeline(() => _time.Advance(TimeSpan.FromMinutes(2))));
+        var options = Replace with { Metadata = new Dictionary<string, string?> { ["m"] = "v" } };
+
+        var (_, renew) = Retried(secondCommits: true);
+        (await sut.RenewAsync<string>("k", options, null, Token)).Should().Be(StoreOutcome.Committed);
+        renew.Received(1).AddCondition(Arg.Any<Condition>());
+        await renew.Received(1).HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>());
+        await renew.Received(1).KeyExpireAsync(Arg.Any<RedisKey>(), TimeSpan.FromMinutes(3), Arg.Any<CommandFlags>());
+
+        var (_, expiry) = Retried(secondCommits: true);
+        (await sut.RenewExpiryAsync<string>("k", options, null, Token)).Should().Be(StoreOutcome.Committed);
+        expiry.Received(1).AddCondition(Arg.Any<Condition>());
+        await expiry.DidNotReceive().HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>());
+        await expiry.DidNotReceive().HashDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>());
+        await expiry.Received(1).KeyExpireAsync(Arg.Any<RedisKey>(), TimeSpan.FromMinutes(3), Arg.Any<CommandFlags>());
+    }
+
+    [Fact]
+    public async Task An_expired_renew_retried_after_a_lost_reply_deletes_the_hash_again()
+    {
+        Stub();
+        var sut = Create(new RetryOnceResiliencePipeline());
+
+        var (_, second) = Retried(secondCommits: true);
+        (await sut.RenewAsync<string>("k", new HashCacheEntryOptions(ExpireTime: _time.GetUtcNow() - TimeSpan.FromMinutes(1)), null, Token)).Should().Be(StoreOutcome.Committed);
+
+        second.Received(1).AddCondition(Arg.Any<Condition>());
+        await second.Received(1).KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
+        await second.DidNotReceive().KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>());
+    }
+
     private Task<bool> LostRenameAsync()
     {
         _time.Advance(TimeSpan.FromMilliseconds(400));
@@ -422,6 +502,17 @@ public class RedisHashCacheMigrationOutcomeTests(ITestContextAccessor testContex
         _transaction.KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
         _database.KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
+    }
+
+    /// <summary>The transactions of two attempts: the first loses its reply, and the second commits or fails its condition.</summary>
+    private (ITransaction First, ITransaction Second) Retried(bool secondCommits)
+    {
+        var first = Substitute.For<ITransaction>();
+        var second = Substitute.For<ITransaction>();
+        first.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost", null, CommandStatus.Sent)));
+        second.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(secondCommits);
+        _database.CreateTransaction(Arg.Any<object?>()).Returns(first, second);
+        return (first, second);
     }
 
     private RedisHashCache Create(IResiliencePipeline? write = null, ISerializerProxy<byte[]>? proxy = null, bool connected = true, bool awaitRefresh = true, int fieldBatch = 0, Version? version = null)
