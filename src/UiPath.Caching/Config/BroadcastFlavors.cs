@@ -50,11 +50,11 @@ internal static class BroadcastFlavors
     internal static void BindSections<TOptions>(ICachingBuilder builder, IEnumerable<BroadcastFlavor> flavors)
         where TOptions : class
     {
-        foreach (var flavor in flavors)
+        foreach (var name in flavors.Select(flavor => flavor.Name))
         {
-            var section = builder.Configuration.GetSection(flavor.Name);
+            var section = builder.Configuration.GetSection(name);
             RemovedConfigurationKeys.ThrowIfPresent(section, RemovedConfigurationKeys.Multilayer);
-            builder.Services.Configure<TOptions>(flavor.Name, options => section.Bind(options));
+            builder.Services.Configure<TOptions>(name, options => section.Bind(options));
         }
     }
 
