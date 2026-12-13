@@ -30,6 +30,8 @@ internal sealed partial class MoveScripts
         return 0
         """;
 
+    private const string CmpDelWithTargetScript = "if redis.call('EXISTS', KEYS[3]) == 0 then return 0 end\n" + CmpDelScript;
+
     private const string CmpDelHashScript = """
         if redis.call('HGET', KEYS[2], 'id') ~= ARGV[1] then return -1 end
         if redis.call('HLEN', KEYS[1]) ~= tonumber(ARGV[2]) then return 0 end
@@ -122,16 +124,18 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>CMPDEL: deletes the source only while it holds exactly <paramref name="expected"/>; a key of another type reads as changed.</summary>
-    public async Task<long> CompareDeleteAsync(RedisKey key, RedisKey control, string id, RedisValue expected, Func<bool>? owned = null, SourceLayout? layout = null)
-    {
-        if (layout is not null)
-        {
-            return await LayoutAsync(layout.CompareDelete, [key, control], [expected, id], owned).ConfigureAwait(false);
-        }
+    public Task<long> CompareDeleteAsync(RedisKey key, RedisKey control, string id, RedisValue expected, Func<bool>? owned = null, SourceLayout? layout = null) =>
+        layout is not null
+            ? LayoutAsync(layout.CompareDelete, [key, control], [expected, id], owned)
+            : CompareDeleteStringAsync(key, control, id, expected, owned, null);
 
+    public async Task<long> CompareDeleteStringAsync(RedisKey key, RedisKey control, string id, RedisValue expected, Func<bool>? owned, RedisKey? requiredTarget)
+    {
         try
         {
-            var reply = await EvaluateAsync(CmpDelScript, [key, control], [expected, id]).ConfigureAwait(false);
+            var reply = requiredTarget is { } target
+                ? await EvaluateAsync(CmpDelWithTargetScript, [key, control, target], [expected, id]).ConfigureAwait(false)
+                : await EvaluateAsync(CmpDelScript, [key, control], [expected, id]).ConfigureAwait(false);
             if (reply is not null)
             {
                 return (long)reply;
@@ -143,6 +147,10 @@ internal sealed partial class MoveScripts
                 var queued = new List<Task>();
                 transaction.AddCondition(Condition.HashEqual(control, "id", id));
                 transaction.AddCondition(Condition.StringEqual(key, expected));
+                if (requiredTarget is { } required)
+                {
+                    transaction.AddCondition(Condition.KeyExists(required));
+                }
                 var deleted = transaction.KeyDeleteAsync(key, Master);
                 if (await ExecuteAllAsync(transaction, queued).ConfigureAwait(false))
                 {
@@ -152,6 +160,11 @@ internal sealed partial class MoveScripts
                 if (!await HoldsIdentityAsync(control, id).ConfigureAwait(false))
                 {
                     return IdentityMismatch;
+                }
+
+                if (requiredTarget is { } remaining && !await _db.KeyExistsAsync(remaining, Master).ConfigureAwait(false))
+                {
+                    return 0;
                 }
 
                 return await _db.StringGetAsync(key, Master).ConfigureAwait(false) == expected ? null : 0;
