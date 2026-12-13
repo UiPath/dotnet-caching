@@ -10,10 +10,10 @@ internal sealed class KeyMoveMoverOptions
     public const double FloorBytesPerSecond = 1024;
 
     /// <summary>The rate a scan unit starts at, in keys per second.</summary>
-    public double StartKeysPerSecond { get; set; } = 100;
+    public double StartKeysPerSecond { get; set; } = 1000;
 
     /// <summary>The rate a scan unit starts at, in bytes per second.</summary>
-    public double StartBytesPerSecond { get; set; } = 1024 * 1024;
+    public double StartBytesPerSecond { get; set; } = 10 * 1024 * 1024;
 
     /// <summary>The floor a halving never goes under, in keys per second.</summary>
     public double MinKeysPerSecond { get; set; } = 1;

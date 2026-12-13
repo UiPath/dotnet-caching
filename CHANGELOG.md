@@ -150,6 +150,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - **A custom entry factory makes the miss entry of an entry read only on a miss, after the Redis read.** An entry read on the Redis tier (`GetCacheEntryAsync`, and the read of the shared tier under `InMemoryRedis`) used to ask `RedisCacheOptions.EntryFactory` for its miss entry before it sent the read, on every call. It now asks only when Redis returned no entry, so a factory that throws for the miss entry no longer fails a hit, and fails a miss after the Redis read, which is counted as a miss. A read is counted as a hit only for an entry that Redis returned, whatever `Found` of the factory's miss entry says. The built-in factory behaves as before.
 
 - **A background write stores its local entry once.** When its Redis write lands, the entry it stored for the disconnected cap gets the normal local lifetime in place. It no longer stores the entry a second time, which saved about 0.9 KB per background write in a local probe. The entry keeps its change token and leaves at the same deadline, for the same reasons, as before. A custom `IMemoryCacheFactory`, or a cache over an inner tier that is not shared, keeps the second store.
+- **The key move mover and the dry run start at 1,000 keys per second and 10 MiB per second.** Each Redis primary used to start at 100 keys and 1 MiB per second, so a default-pace move of 100k keys now takes minutes less. Set `KeyMove:Mover:StartKeysPerSecond` and `StartBytesPerSecond` to keep the old pace.
 
 ### Added
 

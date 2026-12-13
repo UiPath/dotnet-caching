@@ -572,7 +572,7 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
 
         var report = await router.DryRunAsync(Group, cancellationToken: Ct);
 
-        report.EstimatedDuration.Should().Be(TimeSpan.FromMilliseconds(10), "the defaults start at 100 keys per second");
+        report.EstimatedDuration.Should().Be(TimeSpan.FromMilliseconds(1), "the defaults start at 1,000 keys per second");
     }
 
     [Fact]

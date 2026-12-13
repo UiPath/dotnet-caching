@@ -297,8 +297,8 @@ These settings belong under `KeyMove:Mover` in the section passed to `AddCaching
 
 | Key | Default | Valid values and effect |
 |---|---|---|
-| `KeyMove:Mover:StartKeysPerSecond` | `100` | At least `0.1`, from `MinKeysPerSecond` to `MaxKeysPerSecond`. The rate a unit starts at, and the rate of the dry run and its estimate. |
-| `KeyMove:Mover:StartBytesPerSecond` | `1048576` | At least `1024`, from `MinBytesPerSecond` to `MaxBytesPerSecond`. The byte rate a unit starts at. |
+| `KeyMove:Mover:StartKeysPerSecond` | `1000` | At least `0.1`, from `MinKeysPerSecond` to `MaxKeysPerSecond`. The rate a unit starts at, and the rate of the dry run and its estimate. |
+| `KeyMove:Mover:StartBytesPerSecond` | `10485760` | At least `1024`, from `MinBytesPerSecond` to `MaxBytesPerSecond`. The byte rate a unit starts at. |
 | `KeyMove:Mover:MinKeysPerSecond` | `1` | At least `0.1`. The floor a unit backs off to. |
 | `KeyMove:Mover:MinBytesPerSecond` | `16384` | At least `1024`. The byte floor a unit backs off to. |
 | `KeyMove:Mover:MaxKeysPerSecond` | `10000` | At least `0.1`. The ceiling a unit ramps up to. |

@@ -254,7 +254,7 @@ public sealed class DryRunTests(RedisFixture fixture)
         var report = await Runner(kit).RunAsync(Ct);
 
         report.EstimatedStandardBytes.Should().Be(0);
-        report.EstimatedDuration.Should().Be(TimeSpan.FromMilliseconds(10));
+        report.EstimatedDuration.Should().Be(TimeSpan.FromMilliseconds(1));
     }
 
     [Fact]
@@ -407,7 +407,7 @@ public sealed class DryRunTests(RedisFixture fixture)
         await run;
 
         rate.Remaining(unit).Should().Be(pending);
-        rate.Remaining("dry:" + unit).Should().Be(TimeSpan.FromMilliseconds(10));
+        rate.Remaining("dry:" + unit).Should().Be(TimeSpan.FromMilliseconds(1));
     }
 
     [Fact]
@@ -531,12 +531,12 @@ public sealed class DryRunTests(RedisFixture fixture)
         health.State = KeyMoveHealthState.Amber;
         rateClock.Advance(new KeyMoveMoverOptions().EvaluationInterval);
         await rate.PauseReasonAsync(unit, Ct);
-        rate.RateOf(DryUnit + unit).KeysPerSecond.Should().Be(50);
+        rate.RateOf(DryUnit + unit).KeysPerSecond.Should().Be(500);
 
         health.State = KeyMoveHealthState.Green;
         await DryRunAsync(kit, rate);
 
-        rate.RateOf(DryUnit + unit).KeysPerSecond.Should().Be(100, "an amber slows a run while it reads, and the next run starts again at the starting rate");
+        rate.RateOf(DryUnit + unit).KeysPerSecond.Should().Be(1000, "an amber slows a run while it reads, and the next run starts again at the starting rate");
     }
 
     [Fact]
