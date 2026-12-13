@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;
@@ -320,45 +321,62 @@ internal sealed class MoverUnitRunner
         return step == MoveScripts.UnitLeaseLost ? (null, null) : (cursor, null);
     }
 
-    // Moves the keys of one batch. False when the pass must stop: the lease or the state was lost, or a key ended the batch.
-    // The rate is charged before a key is captured: its key, and the bytes of the value published before it, which the promotion recorded after its publish.
+    // Moves the keys of one batch, up to KeyConcurrency at a time. False when the pass must stop: the lease or the state was lost, or a key ended the batch.
+    // The rate is charged before a key is started: its key, and the bytes of the value published before it, which the promotion recorded after its publish.
+    // A key that stops the batch lets the keys already running finish, and no other starts, so the cursor never moves past a key that is still in flight.
     // Nothing waits while a fence or a marker is held, and the wait stays out of the mover's own timing.
     private async Task<bool> MoveBatchAsync(PassKeys pass, IGroupKeySpace scanSpace, List<string> keys, KeyMoveKind? kind, Tally tally, PassOwnership ownership, CancellationToken cancellationToken)
     {
         var renewal = new RenewalCount();
-        foreach (var key in keys)
+        var window = new KeyWindow(Math.Max(1, _options.KeyConcurrency));
+        var seen = new HashSet<string>(keys.Count, StringComparer.Ordinal);
+        var paid = true;
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!await PayAsync(pass, 1, cancellationToken).ConfigureAwait(false))
+            foreach (var key in keys)
             {
-                return false;
-            }
+                cancellationToken.ThrowIfCancellationRequested();
 
-            bool completed;
-            if (kind is { } valueKind)
-            {
-                ownership.NewKey();
-                completed = await MoveWithRetryAsync(pass, scanSpace, key, valueKind, tally, ownership, renewal, cancellationToken).ConfigureAwait(false) != EndBatch;
-            }
-            else
-            {
-                completed = await MayMoveAsync(pass, renewal, cancellationToken).ConfigureAwait(false)
-                    && await SweepKeyAsync(pass.Data, key, tally).ConfigureAwait(false);
-            }
+                // A key SCAN returned twice runs after the first one has finished, as it did when the keys ran one by one.
+                if (!await (seen.Add(key) ? window.AdmitAsync() : window.IdleAsync()).ConfigureAwait(false))
+                {
+                    break;
+                }
 
-            if (!completed)
-            {
-                return false;
+                if (!await PayAsync(pass, 1, cancellationToken).ConfigureAwait(false))
+                {
+                    paid = false;
+                    break;
+                }
+
+                window.Start(MoveOneKeyAsync(pass, scanSpace, key, kind, tally, ownership.ForKey(), renewal, cancellationToken));
             }
         }
+        finally
+        {
+            await window.DrainAsync().ConfigureAwait(false);
+        }
+
+        window.ThrowFailure();
 
         // The last value of the batch is paid before the cursor moves on.
-        return await PayAsync(pass, 0, cancellationToken).ConfigureAwait(false);
+        return paid && !window.Stopped && await PayAsync(pass, 0, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<bool> MoveOneKeyAsync(PassKeys pass, IGroupKeySpace scanSpace, string key, KeyMoveKind? kind, Tally tally, IMoveOwnership ownership, RenewalCount renewal, CancellationToken cancellationToken)
+    {
+        if (kind is { } valueKind)
+        {
+            return await MoveWithRetryAsync(pass, scanSpace, key, valueKind, tally, ownership, renewal, cancellationToken).ConfigureAwait(false) != EndBatch;
+        }
+
+        return await MayMoveAsync(pass, renewal, cancellationToken).ConfigureAwait(false)
+            && await SweepKeyAsync(pass.Data, key, tally).ConfigureAwait(false);
     }
 
     // A key the server refused for memory is tried once more when the backoff has ended, through the same checks; the retry runs CAP again, which asks the ownership first.
     // The second refusal is counted and left for the next pass.
-    private async Task<long> MoveWithRetryAsync(PassKeys pass, IGroupKeySpace scanSpace, string key, KeyMoveKind kind, Tally tally, PassOwnership ownership, RenewalCount renewal, CancellationToken cancellationToken)
+    private async Task<long> MoveWithRetryAsync(PassKeys pass, IGroupKeySpace scanSpace, string key, KeyMoveKind kind, Tally tally, IMoveOwnership ownership, RenewalCount renewal, CancellationToken cancellationToken)
     {
         var retryOnOom = true;
         string? writtenCache = null;
@@ -409,9 +427,9 @@ internal sealed class MoverUnitRunner
             return false;
         }
 
-        if (RenewalDue(++renewal.Keys))
+        if (RenewalDue(renewal.Count()))
         {
-            renewal.Keys = 0;
+            renewal.Reset();
             if (!await RenewAsync(pass.Data, pass.Lease, pass.LeaseMs).ConfigureAwait(false) || !await _stillAllowed(cancellationToken).ConfigureAwait(false))
             {
                 return false;
@@ -781,10 +799,8 @@ internal sealed class MoverUnitRunner
     }
 
     // The lease as one key's promotion sees it: valid locally and in the state it started under, and renewed when a third of its life is spent.
-    private sealed class PassOwnership(MoverUnitRunner runner, KeyMoveData data, RedisKey lease, long leaseMs) : IMoveOwnership
+    private sealed class PassOwnership(MoverUnitRunner runner, KeyMoveData data, RedisKey lease, long leaseMs)
     {
-        private bool _recorded;
-
         public bool StillHeld => runner.HoldsLease() && runner.ActsUnderPass();
 
         public async ValueTask<bool> HoldsAsync(CancellationToken cancellationToken)
@@ -808,35 +824,58 @@ internal sealed class MoverUnitRunner
             return await runner._stillAllowed(cancellationToken).ConfigureAwait(false) && runner.HoldsLease() && runner.ActsUnderPass();
         }
 
-        /// <summary>A new key begins: its publish may be recorded again.</summary>
-        public void NewKey() => _recorded = false;
+        public void Owe(long bytes) => runner._rate.Owe(runner._unit.Id, bytes);
 
-        public void Published(long bytes)
+        /// <summary>The ownership one key's promotion sees: the pass's lease, with a publish recorded once for the key.</summary>
+        public IMoveOwnership ForKey() => new KeyOwnership(this);
+
+        private sealed class KeyOwnership(PassOwnership pass) : IMoveOwnership
         {
-            if (!_recorded)
+            private bool _recorded;
+
+            public bool StillHeld => pass.StillHeld;
+
+            public ValueTask<bool> HoldsAsync(CancellationToken cancellationToken) => pass.HoldsAsync(cancellationToken);
+
+            public void Published(long bytes)
             {
-                _recorded = true;
-                runner._rate.Owe(runner._unit.Id, bytes);
+                if (!_recorded)
+                {
+                    _recorded = true;
+                    pass.Owe(bytes);
+                }
             }
         }
     }
 
+    // Counts of the keys of one batch; the keys that run together report into it, so each change is taken one at a time.
     private sealed class Tally(string group, Dictionary<(string Cache, string Reason), long>? versionSkips, KeyProgress? progress)
     {
+        private readonly Lock _gate = new();
+        private int _failed;
+        private volatile bool _unconfirmed;
+
         public Dictionary<string, long> Counts { get; } = [];
 
         /// <summary>Keys the pass could not settle: any skip outside the accepted classes.</summary>
-        public int Failed { get; private set; }
+        public int Failed => Volatile.Read(ref _failed);
 
-        public bool Unconfirmed { get; set; }
+        public bool Unconfirmed
+        {
+            get => _unconfirmed;
+            set => _unconfirmed = value;
+        }
 
-        public void Fail() => Failed++;
+        public void Fail() => Interlocked.Increment(ref _failed);
 
         public void DeferVersionSkip(string cache, string reason)
         {
             var skip = (cache, reason);
             var skips = versionSkips!;
-            skips[skip] = skips.GetValueOrDefault(skip) + 1;
+            lock (_gate)
+            {
+                skips[skip] = skips.GetValueOrDefault(skip) + 1;
+            }
         }
 
         public void ConfirmVersionSkips()
@@ -851,7 +890,11 @@ internal sealed class MoverUnitRunner
         public void Moved(string cacheId)
         {
             RouterTelemetry.CountMoverMoved(cacheId, group);
-            progress?.Found(cacheId, moved: true);
+            lock (_gate)
+            {
+                progress?.Found(cacheId, moved: true);
+            }
+
             Add("moved");
         }
 
@@ -861,18 +904,89 @@ internal sealed class MoverUnitRunner
             Add("skipped:" + reason);
             if (!Accepted.Contains(reason))
             {
-                Failed++;
-                progress?.Found(cacheId, moved: false);
+                Fail();
+                lock (_gate)
+                {
+                    progress?.Found(cacheId, moved: false);
+                }
             }
         }
 
-        private void Add(string field, long count = 1) => Counts[field] = Counts.GetValueOrDefault(field) + count;
+        private void Add(string field, long count = 1)
+        {
+            lock (_gate)
+            {
+                Counts[field] = Counts.GetValueOrDefault(field) + count;
+            }
+        }
     }
 
-    // The keys of a batch moved since the lease was last renewed.
+    // The keys of a batch moved since the lease was last renewed; the keys that run together count into it.
     private sealed class RenewalCount
     {
-        public int Keys { get; set; }
+        private int _keys;
+
+        public int Count() => Interlocked.Increment(ref _keys);
+
+        public void Reset() => Volatile.Write(ref _keys, 0);
+    }
+
+    // The keys of a batch that run together: a start waits for a free place, a key that ends the batch or fails closes the window, and the drain waits for the keys left.
+    private sealed class KeyWindow(int width)
+    {
+        private readonly List<Task> _running = [];
+        private readonly Lock _gate = new();
+        private ExceptionDispatchInfo? _failure;
+        private volatile bool _stopped;
+
+        public bool Stopped => _stopped;
+
+        // False when a key has ended the batch, so no other starts.
+        public async Task<bool> AdmitAsync()
+        {
+            _running.RemoveAll(static task => task.IsCompleted);
+            while (_running.Count >= width)
+            {
+                await Task.WhenAny(_running).ConfigureAwait(false);
+                _running.RemoveAll(static task => task.IsCompleted);
+            }
+
+            return !_stopped;
+        }
+
+        // Waits for the running keys, so the next one starts alone; false when a key has ended the batch.
+        public async Task<bool> IdleAsync()
+        {
+            await Task.WhenAll(_running).ConfigureAwait(false);
+            _running.Clear();
+            return !_stopped;
+        }
+
+        public void Start(Task<bool> key) => _running.Add(Watch(key));
+
+        public Task DrainAsync() => Task.WhenAll(_running);
+
+        public void ThrowFailure() => _failure?.Throw();
+
+        private async Task Watch(Task<bool> key)
+        {
+            try
+            {
+                if (!await key.ConfigureAwait(false))
+                {
+                    _stopped = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                lock (_gate)
+                {
+                    _failure ??= ExceptionDispatchInfo.Capture(ex);
+                }
+
+                _stopped = true;
+            }
+        }
     }
 
     // The keys one pass of the unit writes, on the connection it runs on.

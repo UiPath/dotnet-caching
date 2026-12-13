@@ -11,6 +11,7 @@ public sealed class MoverLeaseTests(RedisFixture fixture)
     private static readonly MoverOptions Small = new()
     {
         ScanCount = 5,
+        KeyConcurrency = 1,
         MoverPollInterval = TimeSpan.FromMilliseconds(40),
         MoverPassInterval = TimeSpan.FromHours(1),
         MinScanInterval = TimeSpan.Zero,

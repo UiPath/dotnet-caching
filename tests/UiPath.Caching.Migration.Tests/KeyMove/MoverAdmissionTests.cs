@@ -10,6 +10,7 @@ public sealed class MoverAdmissionTests(RedisFixture fixture)
     private static readonly MoverOptions Small = new()
     {
         ScanCount = 5,
+        KeyConcurrency = 1,
         MoverPollInterval = TimeSpan.FromMilliseconds(40),
         MinScanInterval = TimeSpan.FromMilliseconds(1),
         MoverPassInterval = TimeSpan.FromHours(1),
