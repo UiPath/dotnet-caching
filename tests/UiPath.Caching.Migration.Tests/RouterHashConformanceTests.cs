@@ -75,7 +75,8 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         Assert.SkipUnless(fixture.Enabled, Skip);
         await UseLibraryAsync(true);
         var cache = Cache(NewNode());
-        var deadline = Clock.GetUtcNow() + Life;
+        var writtenAt = Clock.GetUtcNow();
+        var deadline = writtenAt + Life;
         var original = Fields(("kept", "1"));
         (await cache.SetAsync("key", original, deadline, Ct)).Should().BeTrue();
 
@@ -83,7 +84,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         (await cache.SetAsync("key", Fields(), new HashCacheEntryOptions(SetOption: HashCacheSetOption.HashReplace), Ct)).Should().BeTrue();
 
         (await cache.GetAsync("key", Ct)).Should().BeEquivalentTo(original);
-        await RedisFixture.AssertExpiryAsync(Db, RedisKeyOf("key"), deadline);
+        await RedisFixture.AssertLifeLeftAsync(Db, RedisKeyOf("key"), deadline, writtenAt);
 
         // The expiration is the time left added to the node's clock, which moved a minute that the server did not see.
         var left = await Db.KeyTimeToLiveAsync(RedisKeyOf("key"));
@@ -149,7 +150,14 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
                 (await cache.SetAsync("key", Fields(("added", "2")), merge, Ct)).Should().BeTrue();
 
                 var expected = expiration ?? (hasDefault ? Clock.GetUtcNow() + Life : DateTimeOffset.MaxValue);
-                await RedisFixture.AssertExpiryAsync(Db, key, expected);
+                if (library)
+                {
+                    await RedisFixture.AssertLifeLeftAsync(Db, key, expected, Clock.GetUtcNow());
+                }
+                else
+                {
+                    await RedisFixture.AssertExpiryAsync(Db, key, expected);
+                }
             }
         }
     }
@@ -241,7 +249,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         await SameHashAsync("viasource", "vialibrary", deadline);
         await UseLibraryAsync(true);
         (await cache.RefreshAsync("vialibrary", later, Ct)).Should().BeTrue();
-        await RedisFixture.AssertExpiryAsync(Db, RedisKeyOf("vialibrary"), later);
+        await RedisFixture.AssertLifeLeftAsync(Db, RedisKeyOf("vialibrary"), later, Clock.GetUtcNow());
         (await cache.GetAsync("vialibrary", Ct)).Keys.Should().BeEquivalentTo("b", "c", "d");
     }
 
@@ -380,7 +388,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         }
 
         await RedisFixture.AssertExpiryAsync(Db, RedisKeyOf(expected), deadline);
-        await RedisFixture.AssertExpiryAsync(Db, RedisKeyOf(actual), deadline);
+        await RedisFixture.AssertLifeLeftAsync(Db, RedisKeyOf(actual), deadline, Clock.GetUtcNow());
     }
 
     private async Task UseLibraryAsync(bool value)

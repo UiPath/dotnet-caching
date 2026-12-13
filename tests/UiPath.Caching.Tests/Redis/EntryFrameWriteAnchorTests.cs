@@ -342,7 +342,7 @@ public sealed partial class EntryFrameWriteAnchorTests(RedisContainerFixture fix
 
         await node.Cache.RefreshAsync<string>(key, Now + TimeSpan.FromMinutes(1), null, Ct);
 
-        _rig.Clock.Timestamps.Should().Be(0, "a refresh carries its instant on the server's clock");
+        _rig.Clock.Timestamps.Should().Be(0, "a refresh sends the life left to its instant on the wall clock at the send");
     }
 
     // The compare-and-set of a stamped write reads the gate and the anchor at the send of the command it picks, as often as the stamped add does.

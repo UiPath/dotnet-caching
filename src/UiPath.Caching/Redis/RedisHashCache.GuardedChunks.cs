@@ -8,13 +8,13 @@ internal sealed partial class RedisHashCache
     /// <summary>How often the fallback transaction is sent again when its watch aborts it, as the move scripts do.</summary>
     private const int MaxChunkWatchAborts = 16;
 
-    // KEYS 1 hash. ARGV 1 absolute expiry in Unix milliseconds or -1, 2 tag marker name, then field and value pairs.
+    // KEYS 1 hash. ARGV 1 life left in milliseconds or -1, 2 tag marker name, then field and value pairs.
     private const string GuardedChunkScript = """
         local t = redis.call('TYPE', KEYS[1])['ok']
         if t ~= 'none' and t ~= 'hash' then return -9 end
         for i = 3, #ARGV, 2 do redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1]) end
         redis.call('HDEL', KEYS[1], ARGV[2])
-        if ARGV[1] == '-1' then redis.call('PERSIST', KEYS[1]) else redis.call('PEXPIREAT', KEYS[1], ARGV[1]) end
+        if ARGV[1] == '-1' then redis.call('PERSIST', KEYS[1]) else redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
         return 1
         """;
 
@@ -23,10 +23,10 @@ internal sealed partial class RedisHashCache
     private int _chunkScriptsRefused;
 
     /// <summary>Runs the chunk as the guarded script; false when the server refused the script and the fallback has to write it.</summary>
-    private async Task<bool> TryWriteGuardedChunkScriptAsync(RedisKey target, HashEntry[] chunk, long expireAt)
+    private async Task<bool> TryWriteGuardedChunkScriptAsync(RedisKey target, HashEntry[] chunk, long lifeLeft)
     {
         var arguments = new RedisValue[(chunk.Length * 2) + 2];
-        arguments[0] = expireAt;
+        arguments[0] = lifeLeft;
         arguments[1] = KnownFieldNames.TagsKey;
         for (var i = 0; i < chunk.Length; i++)
         {
@@ -57,8 +57,8 @@ internal sealed partial class RedisHashCache
     /// <exception cref="HashTypeRefusedException">The key holds another type; nothing was changed.</exception>
     private async Task<bool> WriteGuardedChunkAsync(RedisKey target, HashEntry[] chunk, DateTimeOffset expiration)
     {
-        var expireAt = expiration == DateTimeOffset.MaxValue ? -1 : expiration.ToUnixTimeMilliseconds();
-        if (ChunkScriptsEnabled && Volatile.Read(ref _chunkScriptsRefused) == 0 && await TryWriteGuardedChunkScriptAsync(target, chunk, expireAt).ConfigureAwait(false))
+        var lifeLeft = expiration == DateTimeOffset.MaxValue ? -1 : RedisUtils.ScriptMilliseconds(LifeLeft(expiration));
+        if (ChunkScriptsEnabled && Volatile.Read(ref _chunkScriptsRefused) == 0 && await TryWriteGuardedChunkScriptAsync(target, chunk, lifeLeft).ConfigureAwait(false))
         {
             return true;
         }
@@ -93,7 +93,7 @@ internal sealed partial class RedisHashCache
             var cleared = transaction.HashDeleteAsync(target, KnownFieldNames.TagsKey, CommandFlags.DemandMaster);
             var lifetime = expiration == DateTimeOffset.MaxValue
                 ? (Task)transaction.KeyPersistAsync(target, CommandFlags.DemandMaster)
-                : transaction.KeyExpireAsync(target, expiration.UtcDateTime, CommandFlags.DemandMaster);
+                : transaction.KeyExpireAsync(target, LifeLeft(expiration), CommandFlags.DemandMaster);
             if (await transaction.ExecuteAsync(CommandFlags.DemandMaster).ConfigureAwait(false))
             {
                 await ObserveAllAsync([written, cleared, lifetime]).ConfigureAwait(false);

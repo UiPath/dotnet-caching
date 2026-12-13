@@ -67,7 +67,7 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
 
     public enum RefreshDeny
     {
-        PExpireAt,
+        PExpire,
         Persist,
         Set,
     }
@@ -349,7 +349,7 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
         refreshed.Should().BeTrue();
         client.Select(static call => call.Command).Should().Equal("EVAL");
         server.Where(static call => call.Source == "client").Select(static call => call.Command).Should().Equal(["evalsha"], "the client sends the loaded script by its hash, and the script reads the key on the server");
-        RefreshWrites(server).Should().Equal("pexpireat");
+        RefreshWrites(server).Should().Equal("pexpire");
         AssertRefreshTtl((await RefreshRawAsync(c)).Ttl, TimeSpan.FromSeconds(5));
     }
 
@@ -399,7 +399,7 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
 
         var writes = RefreshWrites(server);
         writes.Length.Should().BeLessThanOrEqualTo(1);
-        writes.Should().NotContain(["setrange", "pexpire", "del", "unlink"]);
+        writes.Should().NotContain(["setrange", "pexpireat", "del", "unlink"]);
         if (writes.Length == 1)
         {
             server.Where(static call => call.Source == "lua").Select(static call => call.Command).Last().Should().Be(writes[0], "nothing runs after the write");
@@ -457,7 +457,7 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
 
         refreshed.Should().BeTrue();
         client.Select(static call => call.Command).Should().Equal("EVAL");
-        RefreshWrites(server).Should().Equal("pexpireat");
+        RefreshWrites(server).Should().Equal("pexpire");
         var (bytes, ttl) = await RefreshRawAsync(c);
         bytes.Should().Equal(before);
         AssertRefreshTtl(ttl, TimeSpan.FromHours(1));
@@ -596,7 +596,7 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
             commands.Should().Equal("EVAL");
             var names = server.Select(static call => call.Command).ToArray();
             names.Count(static name => name == "getrange").Should().Be(1);
-            names.Count(static name => name == "pexpireat").Should().Be(1);
+            names.Count(static name => name == "pexpire").Should().Be(1);
             names.Should().NotContain("get");
         }
         else if (tombstone)
@@ -802,11 +802,12 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
 
         var (bytes, ttl) = await RefreshRawAsync(c);
         bytes.Should().Equal(RefreshJson);
-        AssertRefreshTtl(ttl, TimeSpan.FromSeconds(15));
-        // The plain value that the same call refreshes gets the same instant from PEXPIREAT.
+        // The node's clock runs 10 seconds ahead of the server, and the key gets the 5 seconds left on the node's clock.
+        AssertRefreshTtl(ttl, TimeSpan.FromSeconds(5));
+        // The plain value that the same call refreshes gets the same life left.
         await c.Rig.Db.StringSetAsync(c.Raw, RefreshJson, TimeSpan.FromMinutes(5));
         (await c.Node.Cache.RefreshAsync<string>(c.Key, instant, null, RefreshCt)).Should().BeTrue();
-        AssertRefreshTtl((await RefreshRawAsync(c)).Ttl, TimeSpan.FromSeconds(15));
+        AssertRefreshTtl((await RefreshRawAsync(c)).Ttl, TimeSpan.FromSeconds(5));
     }
 
     [Theory]
@@ -818,14 +819,14 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
     [InlineData(RefreshCall.Never, true)]
     public async Task A_delayed_unwrap_never_passes_the_requested_instant(RefreshCall row, bool scripts)
     {
-        // Keep: 10 seconds ahead of the server. Drop: 1 second behind the server and 5 seconds ahead of the node, as a reply held past the instant meets it. Never: no TTL.
+        // Keep: 10 seconds ahead of the node. Drop: 1 second behind the server and 5 seconds ahead of the node, whose clock decides. Never: no TTL.
         await using var c = await RefreshBeginAsync(scripts);
         await c.Rig.Db.StringSetAsync(c.Raw, RefreshFrame(DateTimeOffset.MaxValue, TimeSpan.Zero, 3), TimeSpan.FromSeconds(60));
         c.Rig.WriteGate.Close();
         var server = Millisecond(await RefreshServerNowAsync(c));
         var instant = row switch
         {
-            RefreshCall.Keep => server + TimeSpan.FromSeconds(10),
+            RefreshCall.Keep => Millisecond(c.Rig.Manual.GetUtcNow()) + TimeSpan.FromSeconds(10),
             RefreshCall.Drop => server - TimeSpan.FromSeconds(1),
             _ => DateTimeOffset.MaxValue,
         };
@@ -857,7 +858,9 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
                 ttl!.Value.Should().BeLessThanOrEqualTo(TimeSpan.FromSeconds(10)).And.BeGreaterThan(TimeSpan.Zero);
                 break;
             case RefreshCall.Drop:
-                stored.Should().BeNull("the instant had passed on the server when the script ran, as with PEXPIREAT");
+                stored.Should().Equal(RefreshJson, "the instant had passed on the server's clock, not on the node's");
+                ttl.Should().NotBeNull();
+                ttl!.Value.Should().BeLessThanOrEqualTo(TimeSpan.FromSeconds(5)).And.BeGreaterThan(TimeSpan.Zero);
                 break;
             default:
                 stored.Should().Equal(RefreshJson);
@@ -871,12 +874,12 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
     [InlineData(true, true)]
     [InlineData(false, false)]
     [InlineData(true, false)]
-    public async Task A_server_without_PXAT_refuses_the_unwrap(bool scripts, bool awaited)
+    public async Task A_server_that_rejects_the_unwrap_option_refuses_the_unwrap(bool scripts, bool awaited)
     {
         await using var c = await RefreshBeginAsync(scripts, awaited);
         await c.Rig.Db.StringSetAsync(c.Raw, RefreshFrame(DateTimeOffset.MaxValue, TimeSpan.Zero, 3), TimeSpan.FromMinutes(5));
         c.Rig.WriteGate.Close();
-        c.Redis.RefreshScript = FrameScripts.BuildRefresh("PXATX");
+        c.Redis.RefreshScript = FrameScripts.BuildRefresh("PXX");
         var before = await RefreshRawAsync(c);
 
         var (refreshed, server, client) = await RefreshObservedAsync(c, async () => await RefreshCallAsync(c, RefreshTo.Later));
@@ -975,7 +978,7 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
         var (refreshed, server, _) = await RefreshObservedAsync(c, async () => await RefreshCallAsync(c, to));
 
         refreshed.Should().BeTrue();
-        RefreshWrites(server).Should().Equal("setrange", to == RefreshTo.Never ? "persist" : "pexpireat");
+        RefreshWrites(server).Should().Equal("setrange", to == RefreshTo.Never ? "persist" : "pexpire");
         var (bytes, ttl) = await RefreshRawAsync(c);
         EntryFrame.TryRead(bytes!, out var after).Should().BeTrue();
         after.HasDeadline.Should().BeTrue();
@@ -1035,7 +1038,7 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
         var (refreshed, server, _) = await RefreshObservedAsync(c, async () => await RefreshCallAsync(c, RefreshTo.Later));
 
         refreshed.Should().BeTrue();
-        RefreshWrites(server).Should().Equal("pexpireat");
+        RefreshWrites(server).Should().Equal("pexpire");
         var (bytes, ttl) = await RefreshRawAsync(c);
         bytes.Should().Equal(RefreshJson);
         AssertRefreshTtl(ttl, TimeSpan.FromHours(1));
@@ -1180,7 +1183,7 @@ public sealed partial class EntryFrameKeyCommandIntegrationTests
         value switch
         {
             RefreshValue.ExpiredByFrame => false,
-            _ when gate == RefreshGate.Open || value == RefreshValue.Plain => deny == (to == RefreshTo.Never ? RefreshDeny.Persist : RefreshDeny.PExpireAt),
+            _ when gate == RefreshGate.Open || value == RefreshValue.Plain => deny == (to == RefreshTo.Never ? RefreshDeny.Persist : RefreshDeny.PExpire),
             _ => deny == RefreshDeny.Set,
         };
 

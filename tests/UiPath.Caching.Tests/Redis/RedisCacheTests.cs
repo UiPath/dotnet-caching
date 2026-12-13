@@ -370,7 +370,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     {
         _cacheOptions.ReadFrom = RedisReadFrom.Replica;
         StubReads(out var flags);
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>()).Returns(true);
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(true);
         await Sut.RefreshAsync<string>(_cacheKey, TimeSpan.FromMinutes(1), policy: null, testContextAccessor.Current.CancellationToken);
 
         await Sut.GetAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
@@ -1926,6 +1926,47 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     }
 
     [Fact]
+    public async Task A_write_sent_late_carries_the_life_left_to_the_deadline_of_its_call()
+    {
+        var token = testContextAccessor.Current.CancellationToken;
+        var late = TimeSpan.FromMinutes(2);
+        _resiliencePipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new LateSendPipeline(_time, late));
+        _database.StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>(), Arg.Any<CommandFlags>()).Returns(true);
+        _database.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(true);
+        _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
+        var life = TimeSpan.FromMinutes(10);
+        var left = life - late;
+
+        (await Sut.SetAsync(_cacheKey, "a", life, policy: null, token)).Should().BeTrue();
+        (await Sut.SetAsync(_cacheKey, "b", Now + life, policy: null, token)).Should().BeTrue();
+        (await Sut.TryAddAsync(_cacheKey, "c", life, policy: null, token)).Should().BeTrue();
+        (await Sut.SetAsync([new KeyValuePair<CacheKey, string?>(_cacheKey, "d")], life, policy: null, token)).Should().BeTrue();
+        await Sut.RefreshAsync<string>(_cacheKey, life, policy: null, token);
+
+        await _database.Received(2).StringSetAsync(_redisKey, Arg.Any<RedisValue>(), left, When.Always, CommandFlags.DemandMaster);
+        await _database.Received(1).StringSetAsync(_redisKey, Arg.Any<RedisValue>(), left, When.NotExists, CommandFlags.DemandMaster);
+        await _transaction.Received(1).StringSetAsync(_redisKey, Arg.Any<RedisValue>(), left, When.Always, CommandFlags.DemandMaster);
+        await _database.Received(1).KeyExpireAsync(_redisKey, left, Arg.Any<CommandFlags>());
+        await _database.DidNotReceive().StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), life, Arg.Any<When>(), Arg.Any<CommandFlags>());
+    }
+
+    [Fact]
+    public async Task A_write_whose_life_runs_out_before_its_send_sends_nothing()
+    {
+        var token = testContextAccessor.Current.CancellationToken;
+        var life = TimeSpan.FromMinutes(10);
+        _resiliencePipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new LateSendPipeline(_time, life));
+        _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
+
+        (await Sut.SetAsync(_cacheKey, "a", life, policy: null, token)).Should().BeFalse();
+        (await Sut.TryAddAsync(_cacheKey, "b", life, policy: null, token)).Should().BeFalse();
+        (await Sut.SetAsync([new KeyValuePair<CacheKey, string?>(_cacheKey, "c")], life, policy: null, token)).Should().BeFalse();
+
+        await _database.DidNotReceive().StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>(), Arg.Any<CommandFlags>());
+        await _transaction.DidNotReceive().StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>(), Arg.Any<CommandFlags>());
+    }
+
+    [Fact]
     public async Task GetOrAddWithExpiration_stores_for_the_time_left_until_the_returned_expiration()
     {
         var token = testContextAccessor.Current.CancellationToken;
@@ -2460,7 +2501,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     {
         var expiration =  _clock.UtcNow.AddDays(1);
         bool called = false;
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime>(), Arg.Any<CommandFlags>())
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>())
             .Returns(ci =>
             {
                 called = true;
@@ -2474,49 +2515,47 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task Refresh_datetime_works_as_expected()
     {
         var expiration = _fixture.Create<TimeSpan>();
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime>(), Arg.Any<CommandFlags>())
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>())
             .Returns(ci =>
             {
                 return _fixture.Create<bool>();
             });
         await Sut.RefreshAsync<string>(_cacheKey, expiration, token: testContextAccessor.Current.CancellationToken);
-        await _database.Received(1).KeyExpireAsync(_redisKey, Arg.Any<DateTime>(), Arg.Any<CommandFlags>());
+        await _database.Received(1).KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>());
     }
 
     [Fact]
     public async Task Refresh_no_expiration_works_as_expected()
     {
-        DateTime? actualExpiration = default;
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>())
+        TimeSpan? actualExpiration = default;
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>())
             .Returns(ci =>
             {
-                actualExpiration = ci.Arg<DateTime?>();
+                actualExpiration = ci.Arg<TimeSpan?>();
                 return _fixture.Create<bool>();
             });
         await Sut.RefreshAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
-        await _database.Received(1).KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>());
+        await _database.Received(1).KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>());
         actualExpiration.Should().NotBeNull();
-        DateTimeOffset actualOffset = DateTime.SpecifyKind(actualExpiration!.Value, DateTimeKind.Utc);
-        var expected = Now.Add(_cacheOptions.DefaultExpiration.GetValueOrDefault());
-        actualOffset.Should().Be(expected);
+        actualExpiration.Should().Be(_cacheOptions.DefaultExpiration.GetValueOrDefault());
     }
 
     [Fact]
     public async Task Refresh_with_no_expiration_and_no_default_takes_the_library_default()
     {
         _cacheOptions.DefaultExpiration = null;
-        DateTime? actualExpiration = default;
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>())
+        TimeSpan? actualExpiration = default;
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>())
             .Returns(ci =>
             {
-                actualExpiration = ci.Arg<DateTime?>();
+                actualExpiration = ci.Arg<TimeSpan?>();
                 return true;
             });
 
         await Sut.RefreshAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
 
         await _database.DidNotReceive().KeyPersistAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
-        actualExpiration.Should().Be(Now.Add(CachePolicy.DefaultDistributedExpiration).UtcDateTime);
+        actualExpiration.Should().Be(CachePolicy.DefaultDistributedExpiration);
     }
 
     /// <summary>Unbounded is still reachable — it just has to be asked for.</summary>
@@ -2527,7 +2566,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
 
         await Sut.RefreshAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
 
-        await _database.DidNotReceive().KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<DateTime?>(), Arg.Any<CommandFlags>());
+        await _database.DidNotReceive().KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>());
         await _database.Received(1).KeyPersistAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
     }
 
@@ -2537,18 +2576,18 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     {
         await Sut.RefreshAsync<string>(_cacheKey, TimeSpan.MaxValue, policy: null, token: testContextAccessor.Current.CancellationToken);
 
-        await _database.DidNotReceive().KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<DateTime?>(), Arg.Any<CommandFlags>());
+        await _database.DidNotReceive().KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>());
         await _database.Received(1).KeyPersistAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
     }
 
     [Fact]
     public async Task GetOrAdd_default_key_expiration()
     {
-        DateTime? actualExpiration = default;
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>())
+        TimeSpan? actualExpiration = default;
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>())
             .Returns(ci =>
             {
-                actualExpiration = ci.Arg<DateTime?>();
+                actualExpiration = ci.Arg<TimeSpan?>();
                 return _fixture.Create<bool>();
             });
         await Sut.GetOrAddAsync(_cacheKey, _ => Task.FromResult(_fixture.Create<string?>()), token: testContextAccessor.Current.CancellationToken);
@@ -2562,7 +2601,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     {
         var policyTtl = TimeSpan.FromMinutes(7);
         var policy = new CachePolicy { DistributedExpiration = policyTtl };
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>())
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>())
             .Returns(_fixture.Create<bool>());
 
         await Sut.GetOrAddAsync(_cacheKey, _ => Task.FromResult(_fixture.Create<string?>()), policy: policy, token: testContextAccessor.Current.CancellationToken);
@@ -2589,7 +2628,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
             DefaultCachePolicy = new CachePolicy { DistributedExpiration = defaultTtl },
         });
         Sut = null;
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>())
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>())
             .Returns(_fixture.Create<bool>());
 
         await Sut.GetOrAddAsync(_cacheKey, _ => Task.FromResult(_fixture.Create<string?>()), policy: null, token: testContextAccessor.Current.CancellationToken);
@@ -2714,11 +2753,11 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     public async Task GetOrAdd_key_expiration_no_default_expiration()
     {
         _cacheOptions.DefaultExpiration = null;
-        DateTime? actualExpiration = default;
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>())
+        TimeSpan? actualExpiration = default;
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>())
             .Returns(ci =>
             {
-                actualExpiration = ci.Arg<DateTime?>();
+                actualExpiration = ci.Arg<TimeSpan?>();
                 return _fixture.Create<bool>();
             });
         var expiration = _clock.UtcNow.AddMinutes(5);
@@ -2736,11 +2775,11 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
             ? TimeSpan.FromMinutes(expirationMinutes.Value)
             : _cacheOptions.DefaultExpiration ?? TimeSpan.MinValue;
 
-        DateTime? actualExpiration = default;
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), CommandFlags.DemandMaster| CommandFlags.FireAndForget)
+        TimeSpan? actualExpiration = default;
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), CommandFlags.DemandMaster| CommandFlags.FireAndForget)
                 .ThrowsAsync(ci =>
                 {
-                    actualExpiration = ci.Arg<DateTime?>();
+                    actualExpiration = ci.Arg<TimeSpan?>();
                     return new RedisException("test");
                 });
         // No expiration minutes means the caller omits the argument entirely, which is now the
@@ -2748,7 +2787,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         await (expirationMinutes.HasValue
             ? Sut.RefreshAsync<string>(_cacheKey, TimeSpan.FromMinutes(expirationMinutes.Value), policy: null, testContextAccessor.Current.CancellationToken)
             : Sut.RefreshAsync<string>(_cacheKey, policy: null, testContextAccessor.Current.CancellationToken));
-        actualExpiration.GetValueOrDefault().Subtract(Now.UtcDateTime).Should().BeCloseTo(expectedExpiration, TimeSpan.FromSeconds(10));
+        actualExpiration.Should().Be(expectedExpiration);
     }
 
     [Fact]
@@ -3247,6 +3286,8 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
 
     public ValueTask InitializeAsync()
     {
+        // A lifetime of whole seconds, as a caller gives: a generated TimeSpan of a few ticks is under the 1 ms a write can send.
+        _fixture.Customize<TimeSpan>(c => c.FromFactory<byte>(static seconds => TimeSpan.FromSeconds(60 + seconds)));
         _prefix = "test";
         _cacheKey = _fixture.Create<string>();
         _redisKey = string.Join(':', _prefix, RedisKeyspaces.String, _cacheKey).ToLowerInvariant();
@@ -3465,6 +3506,16 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         {
             Runs++;
             return Task.FromResult(Array.ConvertAll(states, s => new KeyValuePair<string, string?>(s, s + suffix)));
+        }
+    }
+
+    /// <summary>Lets <paramref name="delay"/> pass on the clock before each command runs, as a retry after a backoff would.</summary>
+    private sealed class LateSendPipeline(ManualTimeProvider clock, TimeSpan delay) : IResiliencePipeline
+    {
+        public ValueTask<TResult> ExecuteAsync<TResult>(Func<CancellationToken, ValueTask<TResult>> callback, TResult defaultValue, CancellationToken cancellationToken = default)
+        {
+            clock.Advance(delay);
+            return callback(cancellationToken);
         }
     }
 

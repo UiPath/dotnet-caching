@@ -238,7 +238,7 @@ internal sealed partial class RedisCache
             token).ConfigureAwait(false);
 
     /// <summary>The add that lost its <c>NX</c> to an expired frame, or to a tombstone when the grace is set, replaces it; any other value, or a frame that is not expired, refuses it.</summary>
-    private async ValueTask<bool> AddOverExpiredFrameAsync<TFormat>(RedisKey key, RedisValue serialized, TimeSpan lifetime, TFormat format, CancellationToken token)
+    private async ValueTask<bool> AddOverExpiredFrameAsync<TFormat>(RedisKey key, RedisValue serialized, SendLife lifetime, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
         // An unframed add sends its pair as given: the send form would strip bytes that only look like a frame.
@@ -246,7 +246,7 @@ internal sealed partial class RedisCache
         var (until, anchor) = plain ? (default(DateTimeOffset?), default(WriteAnchor)) : (format.Frame.Until, format.Frame.Anchor);
         for (var attempt = 0; attempt < FillAttempts; attempt++)
         {
-            if (AddSendForm(plain, serialized, lifetime, until, anchor) is not { } send)
+            if (AddSendForm(plain, serialized, lifetime.Left(Clock), until, anchor) is not { } send)
             {
                 return false;
             }
@@ -272,7 +272,7 @@ internal sealed partial class RedisCache
                 key,
                 held,
                 (Self: this, Stored: serialized, Life: lifetime, Until: until, Anchor: anchor, Plain: plain),
-                static s => s.Self.AddSendForm(s.Plain, s.Stored, s.Life, s.Until, s.Anchor) ?? (RedisValue.Null, TimeSpan.Zero),
+                static s => s.Self.AddSendForm(s.Plain, s.Stored, s.Life.Left(s.Self.Clock), s.Until, s.Anchor) ?? (RedisValue.Null, TimeSpan.Zero),
                 RewriteScriptsOn,
                 _rewriteScriptRefused).ConfigureAwait(false);
             switch (replaced)
@@ -287,9 +287,12 @@ internal sealed partial class RedisCache
         return false;
     }
 
-    /// <summary>The pair an add sends: as given when unframed, else its send form.</summary>
-    private (RedisValue Bytes, TimeSpan Ttl)? AddSendForm(bool plain, RedisValue serialized, TimeSpan lifetime, DateTimeOffset? until, in WriteAnchor anchor) =>
-        plain ? (serialized, lifetime) : SendFormOf(serialized, lifetime, until, anchor);
+    /// <summary>The pair an add sends: as given when unframed, else its send form; null once the TTL it would send is under 1 ms.</summary>
+    private (RedisValue Bytes, TimeSpan Ttl)? AddSendForm(bool plain, RedisValue serialized, TimeSpan lifetime, DateTimeOffset? until, in WriteAnchor anchor)
+    {
+        (RedisValue Bytes, TimeSpan Ttl)? form = plain ? (serialized, lifetime) : SendFormOf(serialized, lifetime, until, anchor);
+        return form is { } sent && RedisUtils.Sendable(sent.Ttl) ? sent : null;
+    }
 
     private bool CanAddOver(in RedisValue held, KeyLife life) =>
         (_readsTombstones && TombstoneValue.Is(held))

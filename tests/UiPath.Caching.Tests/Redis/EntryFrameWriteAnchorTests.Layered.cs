@@ -112,15 +112,15 @@ public sealed partial class EntryFrameWriteAnchorTests
     public static TheoryData<TierShape?, bool, string, int, int, int> Ordinary =>
         new()
         {
-            { null, false, "off", 0, 0, 0 },
-            { null, true, "unframed", 0, 0, 1 },
+            { null, false, "off", 0, 0, 2 },
+            { null, true, "unframed", 0, 0, 3 },
             { null, true, "framed", 0, 0, 2 },
-            { null, true, "relative", 0, 0, 0 },
+            { null, true, "relative", 0, 0, 2 },
             { null, true, "never", 0, 0, 0 },
             { null, true, "batch", 0, 0, 2 },
-            { TierShape.Layered, false, "set", 0, 1, 0 },
+            { TierShape.Layered, false, "set", 0, 1, 2 },
             { TierShape.Layered, true, "set", 0, 1, 2 },
-            { TierShape.Layered, true, "set-unframed", 0, 1, 1 },
+            { TierShape.Layered, true, "set-unframed", 0, 1, 3 },
             { TierShape.Layered, true, "never", 0, 1, 0 },
             { TierShape.Layered, true, "relative", 0, 1, 2 },
             { TierShape.Layered, false, "hit-explicit", 0, 1, 0 },
@@ -131,7 +131,7 @@ public sealed partial class EntryFrameWriteAnchorTests
             { TierShape.Layered, true, "miss-policy", 0, 1, 4 },
             { TierShape.Layered, false, "miss-explicit", 0, 1, 0 },
             { TierShape.Layered, true, "miss-explicit", 0, 1, 4 },
-            { TierShape.TwoLevels, false, "set", 1, 2, 0 },
+            { TierShape.TwoLevels, false, "set", 1, 2, 2 },
             { TierShape.TwoLevels, true, "set", 1, 1, 2 },
             { TierShape.TwoLevels, true, "never", 1, 1, 0 },
             { TierShape.TwoLevels, false, "hit-explicit", 1, 1, 0 },
@@ -294,7 +294,7 @@ public sealed partial class EntryFrameWriteAnchorTests
                 break;
         }
 
-        _rig.Clock.Timestamps.Should().Be(timestamps, "one capture at the origin, and one timestamp per evaluation of a framed send ({0})", string.Concat(_rig.Clock.Readings));
+        _rig.Clock.Timestamps.Should().Be(timestamps, "one capture at the origin, one timestamp per evaluation of a framed send, and one at the call and one at the send of a send without an anchor ({0})", string.Concat(_rig.Clock.Readings));
         stack.Bottom.Queries.Should().Be(bottomQueries, "the query of the tier the layered cache asks, once per call and level");
         stack.Middle.Queries.Should().Be(middleQueries);
     }
@@ -434,7 +434,7 @@ public sealed partial class EntryFrameWriteAnchorTests
             _ => await node.Cache.SetAsync(key, "v", Now + Life, policy, Ct),
         };
 
-        _rig.Clock.Timestamps.Should().Be(timestamps, "one capture at the entry of an enabled instant, and one per evaluation of a framed send");
+        _rig.Clock.Timestamps.Should().Be(timestamps, "one capture at the entry of an enabled instant, one per evaluation of a framed send, and one at the call and one at the send of a send without an anchor");
     }
 
     private async Task PrepareLayeredAsync(ICache cache, Handoff handoff, CacheKey key, CachePolicy policy)

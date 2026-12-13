@@ -106,7 +106,7 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
         actual.Should().BeTrue();
         _database.Received(1).CreateTransaction();
         await _transaction.Received(1).SetAddAsync(_redisKey, Arg.Any<RedisValue[]>(), CommandFlags.DemandMaster);
-        await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
+        await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
     }
 
     [Fact]
@@ -191,7 +191,7 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
         actual.Should().Be(items.Length);
         _database.Received(1).CreateTransaction();
         await _transaction.Received(1).SetAddAsync(_redisKey, Arg.Any<RedisValue[]>(), CommandFlags.DemandMaster);
-        await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
+        await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
     }
 
     [Fact]
@@ -204,7 +204,7 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
         var actual = await Sut.AddAsync<TestDto>(_cacheKey, items, _clock.UtcNow.AddHours(1), policy: null, token: testContextAccessor.Current.CancellationToken);
 
         actual.Should().Be(items.Length);
-        await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
+        await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
     }
 
     /// <summary>The per-call spelling of unbounded lands on PERSIST rather than overflowing into a deadline.</summary>
@@ -218,7 +218,7 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
         var actual = await Sut.AddAsync<TestDto>(_cacheKey, items, TimeSpan.MaxValue, policy: null, token: testContextAccessor.Current.CancellationToken);
 
         actual.Should().Be(items.Length);
-        await _transaction.DidNotReceive().KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>());
+        await _transaction.DidNotReceive().KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>());
         await _transaction.Received(1).KeyPersistAsync(_redisKey, CommandFlags.DemandMaster | CommandFlags.FireAndForget);
     }
 

@@ -344,7 +344,7 @@ internal sealed partial class RedisHashCache
         if (expiration != DateTimeOffset.MaxValue || setOption == HashCacheSetOption.HashReplace)
         {
             // A HashReplace keeps the key, and so would a TTL an earlier write gave it: it persists. A traced write is answered by its expiry command too.
-            QueueExpirationUpdate(transaction, redisKey, expiration, commands);
+            QueueExpirationUpdate(transaction, redisKey, expiration, Clock, commands);
         }
 
         var committed = await CommitAsync(transaction, trace, commands, token).ConfigureAwait(false);

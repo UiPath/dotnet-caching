@@ -1,3 +1,4 @@
+using System.Buffers;
 using UiPath.Caching.Serialization;
 
 namespace UiPath.Caching.Redis;
@@ -71,7 +72,7 @@ internal sealed partial class RedisCache
                 ret = await _write.ExecuteAsync(static (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
-                    return s.Self.ExpireFrameAwareAsync(s.Key, s.Expiration == DateTimeOffset.MaxValue ? null : s.Expiration.UtcDateTime);
+                    return s.Self.ExpireFrameAwareAsync(s.Key, s.Expiration);
                 },
                 (Self: this, Key: redisKey, Expiration: expiration),
                 default,
@@ -93,7 +94,7 @@ internal sealed partial class RedisCache
                 ret = await _write.ExecuteAsync(static (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
-                    return !s.Self._readsTombstones ? s.Self.Database.KeyExpireAsync(s.Key, s.Expiration.UtcDateTime, s.Self.RefreshFlags).AsValueTask() : s.Self.ExpireUnlessTombstoneAsync(s.Key, s.Expiration.UtcDateTime);
+                    return !s.Self._readsTombstones ? s.Self.Database.KeyExpireAsync(s.Key, s.Self.LifeLeft(s.Expiration), s.Self.RefreshFlags).AsValueTask() : s.Self.ExpireUnlessTombstoneAsync(s.Key, s.Expiration);
                 },
                 (Self: this, Key: redisKey, Expiration: expiration),
                 default,
@@ -216,6 +217,7 @@ internal sealed partial class RedisCache
             return false;
         }
 
+        var since = Clock.GetTimestamp();
         NoteWritten(redisKey);
         var operation = StartOperation<T>(nameof(SetAsync));
         try
@@ -228,9 +230,9 @@ internal sealed partial class RedisCache
                     ret = await _write.ExecuteAsync(static (s, token) =>
                     {
                         token.ThrowIfCancellationRequested();
-                        return s.Self.Database.StringSetAsync(s.Key, RedisValue.EmptyString, s.Expiration, When.Always, CommandFlags.DemandMaster).AsValueTask();
+                        return s.Self.SetNullOnceAsync(s.Key, s.Life);
                     },
-                    (Self: this, Key: redisKey, Expiration: expiration),
+                    (Self: this, Key: redisKey, Life: new SendLife(expiration, since)),
                     default,
                     token).ConfigureAwait(false);
                 }
@@ -251,7 +253,7 @@ internal sealed partial class RedisCache
                         (serialized, expiration) = Framed(serialized, expiration, format.Frame, payload.HeadRoom);
                     }
 
-                    ret = await SetSerializedAsync<TFormat>(redisKey, serialized, expiration, token).ConfigureAwait(false);
+                    ret = await SetSerializedAsync<TFormat>(redisKey, serialized, new SendLife(expiration, since), token).ConfigureAwait(false);
                 }
             }
             operation.Stop();
@@ -288,6 +290,8 @@ internal sealed partial class RedisCache
             return false;
         }
 
+        // A framed instant takes its life left from its anchor, so only a relative life needs the time of the call.
+        var since = format.Frame.Until is null ? Clock.GetTimestamp() : 0;
         var operation = StartOperation<T>(nameof(SetAsync));
         var payloads = new SerializedPayload[keyValues.Length];
         try
@@ -298,8 +302,8 @@ internal sealed partial class RedisCache
             var stamp = NeverFramed<TFormat>() ? 0 : StampFor(format.Frame, default);
             var committed = await PerSlotAsync(
                 SlotGroups(redisKeys, _logger),
-                (Self: this, KeyValues: keyValues, Keys: redisKeys, Payloads: payloads, Expiration: expiration, Format: format, Stamp: stamp, Token: token),
-                static (s, group) => s.Self.SetSlotAsync(s.KeyValues, s.Keys, s.Payloads, group, s.Expiration, s.Format, s.Stamp, s.Token),
+                (Self: this, KeyValues: keyValues, Keys: redisKeys, Payloads: payloads, Life: new SendLife(expiration, since), Format: format, Stamp: stamp, Token: token),
+                static (s, group) => s.Self.SetSlotAsync(s.KeyValues, s.Keys, s.Payloads, group, s.Life, s.Format, s.Stamp, s.Token),
                 false,
                 LogRedisCacheException).ConfigureAwait(false);
             ret = Array.TrueForAll(committed, static c => c);
@@ -328,65 +332,107 @@ internal sealed partial class RedisCache
         return ret;
     }
 
-    private ValueTask<bool> SetSerializedAsync<TFormat>(RedisKey redisKey, RedisValue serialized, TimeSpan expiration, CancellationToken token)
+    /// <summary>One attempt to store a cached null with the life left now; nothing is sent once that life has run out.</summary>
+    private ValueTask<bool> SetNullOnceAsync(RedisKey key, SendLife life) =>
+        life.Left(Clock) is var left && RedisUtils.Sendable(left)
+            ? Database.StringSetAsync(key, RedisValue.EmptyString, left, When.Always, CommandFlags.DemandMaster).AsValueTask()
+            : new ValueTask<bool>(false);
+
+    private ValueTask<bool> SetSerializedAsync<TFormat>(RedisKey redisKey, RedisValue serialized, SendLife life, CancellationToken token)
         where TFormat : struct, IValueFormat =>
         _write.ExecuteAsync(static (s, token) =>
         {
             token.ThrowIfCancellationRequested();
-            var (bytes, life) = NeverFramed<TFormat>() ? (s.Serialized, s.Expiration) : s.Self.SendForm(s.Serialized, s.Expiration);
-            return s.Self.Database.StringSetAsync(s.Key, bytes, life, When.Always, CommandFlags.DemandMaster).AsValueTask();
+            var left = s.Life.Left(s.Self.Clock);
+            var (bytes, ttl) = NeverFramed<TFormat>() ? (s.Serialized, left) : s.Self.SendForm(s.Serialized, left);
+            return RedisUtils.Sendable(ttl)
+                ? s.Self.Database.StringSetAsync(s.Key, bytes, ttl, When.Always, CommandFlags.DemandMaster).AsValueTask()
+                : new ValueTask<bool>(false);
         },
-        (Self: this, Key: redisKey, Serialized: serialized, Expiration: expiration),
+        (Self: this, Key: redisKey, Serialized: serialized, Life: life),
         default,
         token);
 
-    /// <summary>One transaction for the keys of one slot; it serializes into <paramref name="payloads"/>, which the caller disposes.</summary>
-    private ValueTask<bool> SetSlotAsync<T, TFormat>(KeyValuePair<CacheKey, T?>[] keyValues, RedisKey[] redisKeys, SerializedPayload[] payloads, int[] group, TimeSpan expiration, TFormat format, long stamp, CancellationToken token)
+    /// <summary>One slot of a batch set; the plain slot serializes into <paramref name="payloads"/>, which the caller disposes.</summary>
+    private ValueTask<bool> SetSlotAsync<T, TFormat>(KeyValuePair<CacheKey, T?>[] keyValues, RedisKey[] redisKeys, SerializedPayload[] payloads, int[] group, SendLife life, TFormat format, long stamp, CancellationToken token)
+        where TFormat : struct, IValueFormat =>
+        NeverFramed<TFormat>()
+            ? SetPlainSlotAsync(keyValues, redisKeys, payloads, group, life, format, token)
+            : SetSlotFramedAsync(keyValues, redisKeys, payloads, group, life, format, stamp, token);
+
+    /// <summary>The plain slot. The values are serialized once, outside the pipeline, so a value that cannot be serialized is no Redis failure. Each attempt builds its own transaction, since a transaction runs once.</summary>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<bool> SetPlainSlotAsync<T, TFormat>(KeyValuePair<CacheKey, T?>[] keyValues, RedisKey[] redisKeys, SerializedPayload[] payloads, int[] group, SendLife life, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
-        if (!NeverFramed<TFormat>())
+        var stored = ArrayPool<RedisValue>.Shared.Rent(group.Length);
+        try
         {
-            return SetSlotFramedAsync(keyValues, redisKeys, payloads, group, expiration, format, stamp, token);
-        }
-
-        var transaction = Database.CreateTransaction(asyncState: null);
-        foreach (var i in group)
-        {
-            var redisKey = redisKeys[i];
-            var value = keyValues[i].Value;
-            if (IsDefault(value))
+            for (var g = 0; g < group.Length; g++)
             {
-                if (_cacheNullValues && expiration > TimeSpan.Zero)
+                var i = group[g];
+                var value = keyValues[i].Value;
+                if (IsDefault(value))
                 {
-                    transaction.StringSetAsync(redisKey, RedisValue.EmptyString, expiration, When.Always, CommandFlags.DemandMaster).Forget();
+                    // A cached null is stored as the empty value; any other null removes the key.
+                    stored[g] = _cacheNullValues && life.Life > TimeSpan.Zero ? RedisValue.EmptyString : RedisValue.Null;
+                    continue;
                 }
-                else
-                {
-                    QueueRemove(transaction, redisKey);
-                }
+
+                (stored[g], payloads[i]) = SerializeValue(value, format);
+                _auditKeySize?.Invoke(Logged(keyValues[i].Key, redisKeys[i], typeof(T)), stored[g]);
+            }
+
+            return await _write.ExecuteAsync(
+                static (s, token) => s.Self.CommitPlainSlotOnceAsync(s.Keys, s.Group, s.Stored, s.Life, token),
+                (Self: this, Keys: redisKeys, Group: group, Stored: stored, Life: life),
+                default,
+                token).ConfigureAwait(false);
+        }
+        finally
+        {
+            ArrayPool<RedisValue>.Shared.Return(stored, clearArray: true);
+        }
+    }
+
+    /// <summary>One attempt of a plain slot with the life left now. A key whose value is not stored is removed in any case, as a single set removes it; the values are set only while that life can be sent.</summary>
+    private ValueTask<bool> CommitPlainSlotOnceAsync(RedisKey[] keys, int[] group, RedisValue[] stored, SendLife life, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var left = life.Left(Clock);
+        var sendable = RedisUtils.Sendable(left);
+        ITransaction? transaction = null;
+        var lapsed = false;
+        for (var g = 0; g < group.Length; g++)
+        {
+            var key = keys[group[g]];
+            if (stored[g].IsNull)
+            {
+                QueueRemove(transaction ??= Database.CreateTransaction(asyncState: null), key);
+            }
+            else if (sendable)
+            {
+                (transaction ??= Database.CreateTransaction(asyncState: null)).StringSetAsync(key, stored[g], left, When.Always, CommandFlags.DemandMaster).Forget();
             }
             else
             {
-                (var serialized, payloads[i]) = SerializeValue(value, format);
-                _auditKeySize?.Invoke(Logged(keyValues[i].Key, redisKey, typeof(T)), serialized);
-                transaction.StringSetAsync(redisKey, serialized, expiration, When.Always, CommandFlags.DemandMaster).Forget();
+                lapsed = true;
             }
         }
 
-        return _write.ExecuteAsync(static (s, token) =>
+        if (transaction is null)
         {
-            token.ThrowIfCancellationRequested();
-            return s.ExecuteAsync(CommandFlags.DemandMaster).AsValueTask();
-        },
-        transaction,
-        default,
-        token);
+            return new ValueTask<bool>(false);
+        }
+
+        return lapsed ? RedisUtils.ExecuteLapsedAsync(transaction) : transaction.ExecuteAsync(CommandFlags.DemandMaster).AsValueTask();
     }
 
     /// <summary>The framed slot: the bytes are built once, and each attempt builds its transaction inside the callback from them, with one gate answer and, for an instant, one remainder.</summary>
-    private ValueTask<bool> SetSlotFramedAsync<T, TFormat>(KeyValuePair<CacheKey, T?>[] keyValues, RedisKey[] redisKeys, SerializedPayload[] payloads, int[] group, TimeSpan expiration, TFormat format, long stamp, CancellationToken token)
+    private ValueTask<bool> SetSlotFramedAsync<T, TFormat>(KeyValuePair<CacheKey, T?>[] keyValues, RedisKey[] redisKeys, SerializedPayload[] payloads, int[] group, SendLife life, TFormat format, long stamp, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
+        var expiration = life.Life;
         var spec = format.Frame;
         var keys = new RedisKey[group.Length];
         var stored = new RedisValue[group.Length];
@@ -420,38 +466,16 @@ internal sealed partial class RedisCache
             (stored[j], lives[j]) = spec.Until is { } until ? (FramedUntilWith(serialized, until, spec, stamp, headRoom).Stored, default) : FramedWith(serialized, expiration, spec, stamp, headRoom);
         }
 
-        return CommitFramedSlotAsync(keys, stored, lives, spec, token);
+        return CommitFramedSlotAsync(keys, stored, lives, spec, life, token);
     }
 
-    private ValueTask<bool> CommitFramedSlotAsync(RedisKey[] keys, RedisValue[] stored, TimeSpan[] lives, FrameSpec spec, CancellationToken token) =>
-        _write.ExecuteAsync(static (s, token) =>
-        {
-            token.ThrowIfCancellationRequested();
-            var left = s.Until is { } until ? s.Anchor.Left(s.Self.Clock, until) : TimeSpan.MaxValue;
-            if (left <= TimeSpan.Zero)
-            {
-                return new ValueTask<bool>(false);
-            }
-
-            var open = s.Self.GateNow();
-            var transaction = s.Self.Database.CreateTransaction(asyncState: null);
-            for (var j = 0; j < s.Keys.Length; j++)
-            {
-                if (s.Stored[j].IsNull)
-                {
-                    s.Self.QueueRemove(transaction, s.Keys[j]);
-                    continue;
-                }
-
-                var (bytes, life) = s.Until is null ? SendForm(s.Stored[j], s.Lives[j], open) : SendFormFor(s.Stored[j], left, open);
-                transaction.StringSetAsync(s.Keys[j], bytes, life, When.Always, CommandFlags.DemandMaster).Forget();
-            }
-
-            return transaction.ExecuteAsync(CommandFlags.DemandMaster).AsValueTask();
-        },
-        (Self: this, Keys: keys, Stored: stored, Lives: lives, spec.Until, spec.Anchor),
-        default,
-        token);
+    /// <summary>Each attempt sends the life left at that attempt: an instant's remainder through its anchor, or each relative life less the time since the call.</summary>
+    private ValueTask<bool> CommitFramedSlotAsync(RedisKey[] keys, RedisValue[] stored, TimeSpan[] lives, FrameSpec spec, SendLife life, CancellationToken token) =>
+        _write.ExecuteAsync(
+            static (s, token) => s.CommitOnceAsync(token),
+            new FramedSlot(this, keys, stored, lives, spec.Until, spec.Anchor, life),
+            default,
+            token);
 
     /// <summary><c>SET key value EX … NX</c> in one round-trip: Redis decides, so no probe precedes the write. Safe to retry: an attempt whose reply was lost is refused by the key it just wrote, and reports the same <c>false</c> the exception would have.</summary>
     private async ValueTask<bool> TryAddInternalAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, T? value, TimeSpan expiration, TFormat format, CancellationToken token)
@@ -469,6 +493,7 @@ internal sealed partial class RedisCache
         try
         {
             var isNull = IsDefault(value);
+            var since = Clock.GetTimestamp();
             if (expiration <= TimeSpan.Zero)
             {
                 LogTryAddSkippedExpiredEntry(Logged(cacheKey, redisKey, typeof(T)), expiration);
@@ -489,7 +514,7 @@ internal sealed partial class RedisCache
                         (serialized, expiration) = format.Frame.Until is { } until ? (FramedUntil(serialized, until, format.Frame, payload.HeadRoom).Stored, expiration) : Framed(serialized, expiration, format.Frame, payload.HeadRoom);
                     }
 
-                    ret = await TryAddSerializedAsync(redisKey, serialized, expiration, format, token).ConfigureAwait(false);
+                    ret = await TryAddSerializedAsync(redisKey, serialized, new SendLife(expiration, since), format, token).ConfigureAwait(false);
                 }
             }
             operation.Stop();
@@ -514,13 +539,13 @@ internal sealed partial class RedisCache
         return ret;
     }
 
-    private ValueTask<bool> TryAddSerializedAsync<TFormat>(RedisKey redisKey, RedisValue serialized, TimeSpan expiration, TFormat format, CancellationToken token)
+    private ValueTask<bool> TryAddSerializedAsync<TFormat>(RedisKey redisKey, RedisValue serialized, SendLife life, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
         if (EntryMetadataEnabled)
         {
-            return _write.ExecuteAsync(static (s, token) => s.Self.AddOverExpiredFrameAsync(s.Key, s.Serialized, s.Expiration, s.Format, token),
-                (Self: this, Key: redisKey, Serialized: serialized, Expiration: expiration, Format: format),
+            return _write.ExecuteAsync(static (s, token) => s.Self.AddOverExpiredFrameAsync(s.Key, s.Serialized, s.Life, s.Format, token),
+                (Self: this, Key: redisKey, Serialized: serialized, Life: life, Format: format),
                 default,
                 token);
         }
@@ -529,11 +554,16 @@ internal sealed partial class RedisCache
         return _write.ExecuteAsync(static (s, token) =>
         {
             token.ThrowIfCancellationRequested();
+            if (s.Life.Left(s.Self.Clock) is var left && !RedisUtils.Sendable(left))
+            {
+                return new ValueTask<bool>(false);
+            }
+
             return !s.Self._readsTombstones
-                ? s.Self.Database.StringSetAsync(s.Key, s.Serialized, s.Expiration, When.NotExists, CommandFlags.DemandMaster).AsValueTask()
-                : s.Self.AddOverTombstoneAsync(s.Key, s.Serialized, s.Expiration);
+                ? s.Self.Database.StringSetAsync(s.Key, s.Serialized, left, When.NotExists, CommandFlags.DemandMaster).AsValueTask()
+                : s.Self.AddOverTombstoneAsync(s.Key, s.Serialized, left);
         },
-        (Self: this, Key: redisKey, Serialized: serialized, Expiration: expiration),
+        (Self: this, Key: redisKey, Serialized: serialized, Life: life),
         default,
         token);
     }
@@ -618,5 +648,54 @@ internal sealed partial class RedisCache
         }
 
         return ret;
+    }
+    /// <summary>The keys of one framed slot, ready to send, with the deadline of the call.</summary>
+    private readonly record struct FramedSlot(RedisCache Self, RedisKey[] Keys, RedisValue[] Stored, TimeSpan[] Lives, DateTimeOffset? Until, WriteAnchor Anchor, SendLife Life)
+    {
+        /// <summary>One attempt: the life left now. The removes always go; a key whose TTL is under 1 ms is not set, and the attempt then reports false.</summary>
+        public ValueTask<bool> CommitOnceAsync(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var left = Until is { } until ? Anchor.Left(Self.Clock, until) : Life.Left(Self.Clock);
+            ITransaction? transaction = null;
+            var lapsed = Queue(ref transaction, left, Self.GateNow());
+            if (transaction is null)
+            {
+                return new ValueTask<bool>(false);
+            }
+
+            return lapsed ? RedisUtils.ExecuteLapsedAsync(transaction) : transaction.ExecuteAsync(CommandFlags.DemandMaster).AsValueTask();
+        }
+
+        /// <summary>Queues every remove and every set whose TTL is 1 ms or more, creating the transaction at the first command; true when a set was left out.</summary>
+        private bool Queue(ref ITransaction? transaction, TimeSpan left, SendGate open)
+        {
+            var lapsed = false;
+            for (var j = 0; j < Keys.Length; j++)
+            {
+                if (Stored[j].IsNull)
+                {
+                    Self.QueueRemove(transaction ??= Self.Database.CreateTransaction(asyncState: null), Keys[j]);
+                    continue;
+                }
+
+                if (left <= TimeSpan.Zero)
+                {
+                    lapsed = true;
+                    continue;
+                }
+
+                var (bytes, ttl) = Until is null ? SendForm(Stored[j], SendLife.Less(Lives[j], Life.Spent(left)), open) : SendFormFor(Stored[j], left, open);
+                if (!RedisUtils.Sendable(ttl))
+                {
+                    lapsed = true;
+                    continue;
+                }
+
+                (transaction ??= Self.Database.CreateTransaction(asyncState: null)).StringSetAsync(Keys[j], bytes, ttl, When.Always, CommandFlags.DemandMaster).Forget();
+            }
+
+            return lapsed;
+        }
     }
 }

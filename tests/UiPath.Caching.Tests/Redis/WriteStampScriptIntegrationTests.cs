@@ -26,13 +26,14 @@ public sealed class WriteStampScriptIntegrationTests(RedisContainerFixture fixtu
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         var at = _origin.AddMinutes(20).ToUnixTimeMilliseconds();
+        var left = (long)TimeSpan.FromMinutes(20).TotalMilliseconds;
         foreach (var gate in new[] { "1", "0" })
         {
             var plain = await StoreAsync(flags, stamped: false);
             var stamped = await StoreAsync(flags, stamped: true);
 
-            var plainReply = (long)await Db.ScriptEvaluateAsync(FrameScripts.Refresh, [plain], [at, gate]);
-            var stampedReply = (long)await Db.ScriptEvaluateAsync(FrameScripts.Refresh, [stamped], [at, gate]);
+            var plainReply = (long)await Db.ScriptEvaluateAsync(FrameScripts.Refresh, [plain], [at, gate, left]);
+            var stampedReply = (long)await Db.ScriptEvaluateAsync(FrameScripts.Refresh, [stamped], [at, gate, left]);
 
             stampedReply.Should().Be(plainReply, $"flags {flags:X2}, gate {gate}");
             var after = await Db.StringGetAsync(stamped);
@@ -88,6 +89,7 @@ public sealed class WriteStampScriptIntegrationTests(RedisContainerFixture fixtu
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         var at = _origin.AddMinutes(20).ToUnixTimeMilliseconds();
+        var left = (long)TimeSpan.FromMinutes(20).TotalMilliseconds;
         foreach (var headerByte in new[] { 1_800_000_000_014, 1_800_000_000_015 })
         {
             var plain = await StoreAsync(flags, stamped: false);
@@ -95,8 +97,8 @@ public sealed class WriteStampScriptIntegrationTests(RedisContainerFixture fixtu
 
             var plainRead = (RedisResult[])(await Db.ScriptEvaluateAsync(FrameScripts.KeyRead, [plain]))!;
             var stampedRead = (RedisResult[])(await Db.ScriptEvaluateAsync(FrameScripts.KeyRead, [stamped]))!;
-            var plainRefresh = (long)await Db.ScriptEvaluateAsync(FrameScripts.Refresh, [plain], [at, "1"]);
-            var stampedRefresh = (long)await Db.ScriptEvaluateAsync(FrameScripts.Refresh, [stamped], [at, "1"]);
+            var plainRefresh = (long)await Db.ScriptEvaluateAsync(FrameScripts.Refresh, [plain], [at, "1", left]);
+            var stampedRefresh = (long)await Db.ScriptEvaluateAsync(FrameScripts.Refresh, [stamped], [at, "1", left]);
 
             ((long)stampedRead[0]).Should().Be((long)plainRead[0], $"flags {flags:X2}, stamp {headerByte:X}: the stamp bytes are not the start of a frame");
             stampedRefresh.Should().Be(plainRefresh, $"flags {flags:X2}, stamp {headerByte:X}");
