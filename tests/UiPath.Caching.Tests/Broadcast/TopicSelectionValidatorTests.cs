@@ -90,7 +90,7 @@ public class TopicSelectionValidatorTests
     {
         var factory = new TopicFactory(Options.Create(new CacheOptions { DefaultTopic = "Kafka" }));
         var sut = new TopicSelectionValidator(
-            Options.Create(new CacheOptions { DefaultTopic = "Kafka" }), factory, [], Options.Create(new InMemoryCacheOptions()), Options.Create(new InMemoryRedisCacheOptions()));
+            Options.Create(new CacheOptions { DefaultTopic = "Kafka" }), factory, [], Options.Create(new InMemoryCacheOptions()), Options.Create(new InMemoryRedisCacheOptions()), Flavors());
         sut.Validate().Should().ContainSingle();
 
         factory.AddProvider(Provider("Kafka", true));
@@ -129,6 +129,23 @@ public class TopicSelectionValidatorTests
         await start.Should().NotThrowAsync();
     }
 
+    [Fact]
+    public void A_flavor_that_names_the_other_transport_is_an_error()
+    {
+        var providers = new[] { Provider("RedisStreams", true) };
+
+        Sut(new CacheOptions(), providers, flavors: Flavors(streamsTopic: KnownTopicNames.RedisPubSub)).Validate()
+            .Should().ContainSingle().Which.Should().Contain("InMemoryRedisStreams.Topic").And.Contain("RedisPubSub");
+    }
+
+    [Fact]
+    public void A_flavor_on_its_own_transport_is_accepted() =>
+        Sut(new CacheOptions(), [Provider("RedisStreams", true)], flavors: Flavors()).Validate().Should().BeEmpty();
+
+    [Fact]
+    public void A_flavor_is_not_checked_when_broadcast_is_off() =>
+        Sut(new CacheOptions { BroadcastEnabled = false }, [], flavors: Flavors(streamsTopic: "Kafka")).Validate().Should().BeEmpty();
+
     private static ServiceProvider Host(bool streamsEnabled, string defaultTopic, bool pubSubEnabled = false) =>
         new ServiceCollection()
             .AddLogging()
@@ -156,6 +173,14 @@ public class TopicSelectionValidatorTests
         return provider;
     }
 
-    private static TopicSelectionValidator Sut(CacheOptions cache, ITopicProvider[] providers, InMemoryCacheOptions? inMemory = null, InMemoryRedisCacheOptions? inMemoryRedis = null) =>
-        new(Options.Create(cache), new TopicFactory(Options.Create(cache), providers), providers,Options.Create(inMemory ?? new InMemoryCacheOptions()), Options.Create(inMemoryRedis ?? new InMemoryRedisCacheOptions()));
+    private static TopicSelectionValidator Sut(CacheOptions cache, ITopicProvider[] providers, InMemoryCacheOptions? inMemory = null, InMemoryRedisCacheOptions? inMemoryRedis = null, IOptionsMonitor<InMemoryRedisCacheOptions>? flavors = null) =>
+        new(Options.Create(cache), new TopicFactory(Options.Create(cache), providers), providers, Options.Create(inMemory ?? new InMemoryCacheOptions()), Options.Create(inMemoryRedis ?? new InMemoryRedisCacheOptions()), flavors ?? Flavors());
+
+    private static IOptionsMonitor<InMemoryRedisCacheOptions> Flavors(string? streamsTopic = KnownTopicNames.RedisStreams, string? pubSubTopic = KnownTopicNames.RedisPubSub)
+    {
+        var monitor = Substitute.For<IOptionsMonitor<InMemoryRedisCacheOptions>>();
+        monitor.Get(KnownCacheProviderNames.InMemoryRedisStreams).Returns(new InMemoryRedisCacheOptions { Topic = streamsTopic });
+        monitor.Get(KnownCacheProviderNames.InMemoryRedisPubSub).Returns(new InMemoryRedisCacheOptions { Topic = pubSubTopic });
+        return monitor;
+    }
 }

@@ -69,6 +69,16 @@ builder.Host.ConfigureCaching(x => x
 
 **When to prefer Pub/Sub:** the main use case is services that process events from an external Pub/Sub channel already and want to reuse the same Redis connection without the overhead of stream consumer groups. Pub/Sub can also be a reasonable default for services that restart frequently (e.g. short-lived batch jobs) where creating and cleaning up consumer groups would add noise. Outside these cases, Streams is almost always the better choice — at-least-once delivery and consumer group replay mean that a pod restart does not miss invalidations that arrived while it was down.
 
+## Flavors of `InMemoryRedis`
+
+`InMemoryRedisStreams` broadcasts over the Streams transport and `InMemoryRedisPubSub` over Pub/Sub. A flavor is available only while its transport is enabled, so with the defaults only `InMemoryRedisStreams` is; set `Broadcast:RedisPubSub:Enabled: true` to add the other.
+
+`InMemoryRedis` is an alias, not a third cache. It resolves to the flavor of `InMemoryRedis:Topic`, or of `DefaultTopic` when that is unset, and `CreateCache("InMemoryRedis")` returns the same instance as `CreateCache("InMemoryRedisStreams")` when Streams is the default. If that transport is disabled, host start fails. With broadcast off (`InMemoryRedis:BroadcastEnable` or `BroadcastEnabled` set to `false`), `InMemoryRedis` is one plain instance and neither flavor is available.
+
+Each flavor reads the `InMemoryRedis` section as its base, and an optional `InMemoryRedisStreams` or `InMemoryRedisPubSub` section overrides it for that flavor. A flavor's `Topic` is fixed to its own transport, and a flavor section that names the other one fails host start. Telemetry and logger names carry the flavor name.
+
+**One value type per flavor.** The two flavors keep separate memory tiers and invalidate over different transports. Reading and writing the same keys with the same value type through both misses invalidations, so give each key to one flavor.
+
 ## When the server has no Streams
 
 Streams is the default transport, and the library does not assume the server runs it. Each connection probes once, by behaviour and never by `INFO`: it creates a consumer group on a throwaway key under the streams prefix (`XGROUP CREATE ... MKSTREAM`), deletes the key, and checks that a stream deleted and written again answers `NOGROUP` to `XREADGROUP`. A server that refuses `XGROUP` (an unknown command, or `NOPERM` for a user that may not run it) has no usable Streams. A command the server refuses later (`XADD`, `XREADGROUP`, `XGROUP`) counts the same way. Timeouts, `LOADING` and `READONLY` decide nothing: the probe tries again with a growing delay.
