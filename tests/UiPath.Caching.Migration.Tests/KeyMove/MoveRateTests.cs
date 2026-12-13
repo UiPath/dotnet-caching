@@ -19,14 +19,14 @@ public sealed class MoveRateTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task A_unit_starts_at_100_keys_and_1_MiB_per_second()
+    public async Task A_unit_starts_at_1000_keys_and_10_MiB_per_second_by_default()
     {
-        var rig = new Rig();
+        var rig = new Rig(o => (o.StartKeysPerSecond, o.StartBytesPerSecond) = (new KeyMoveMoverOptions().StartKeysPerSecond, new KeyMoveMoverOptions().StartBytesPerSecond));
 
         (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().BeNull();
 
-        rig.Rate.RateOf("u1").Should().Be((100d, 1024d * 1024));
-        rig.Rate.RateOf("never-seen").Should().Be((100d, 1024d * 1024));
+        rig.Rate.RateOf("u1").Should().Be((1000d, 10d * 1024 * 1024));
+        rig.Rate.RateOf("never-seen").Should().Be((1000d, 10d * 1024 * 1024));
     }
 
     [Fact]
@@ -401,7 +401,7 @@ public sealed class MoveRateTests
     public async Task Options_replaced_through_the_monitor_after_construction_cap_the_rate_at_the_next_evaluation()
     {
         var time = new ManualTimeProvider(Noon);
-        var monitor = new SwappableOptions(new KeyMoveMoverOptions());
+        var monitor = new SwappableOptions(new KeyMoveMoverOptions { StartKeysPerSecond = 100 });
         var rate = new AimdMoveRate(new FakeHealth(), monitor, time);
         await rate.PauseReasonAsync("u1", Ct);
         rate.Reserve("u1", 100, 0).Should().Be(TimeSpan.FromSeconds(1));
@@ -424,7 +424,7 @@ public sealed class MoveRateTests
         monitor.Invalid = true;
 
         (await rate.PauseReasonAsync("u1", Ct)).Should().BeNull();
-        rate.Reserve("u1", 10, 0).Should().Be(TimeSpan.FromSeconds(1), "the rate of the last good options, not the default of 100 keys per second");
+        rate.Reserve("u1", 10, 0).Should().Be(TimeSpan.FromSeconds(1), "the rate of the last good options, not the default of 1,000 keys per second");
     }
 
     [Fact]
@@ -872,7 +872,7 @@ public sealed class MoveRateTests
         public Rig(Action<KeyMoveMoverOptions>? configure = null)
         {
             Time = new ManualTimeProvider(Noon);
-            Options = new KeyMoveMoverOptions();
+            Options = new KeyMoveMoverOptions { StartKeysPerSecond = 100, StartBytesPerSecond = 1024 * 1024 };
             configure?.Invoke(Options);
             Latency = new MoverLatency(Time);
             Rate = new AimdMoveRate(Health, new StaticOptionsMonitor<KeyMoveMoverOptions>(Options), Time, Latency);
