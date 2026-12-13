@@ -9,6 +9,7 @@ internal sealed class CacheInventory
     private readonly Dictionary<string, long> _counts = [with(StringComparer.Ordinal)];
     private readonly long[] _sizes = new long[BucketLimits.Count + 1];
     private long _movableSourceBytes;
+    private long _started;
 
     public IReadOnlyDictionary<string, long> Counts => _counts;
 
@@ -34,9 +35,20 @@ internal sealed class CacheInventory
     /// <summary>The mean encoded length of the sample times the movable keys; the movable source bytes when there is no encoded sample.</summary>
     public long EstimatedStandardBytes => EncodedKeys == 0 ? _movableSourceBytes : (long)((double)EncodedBytes / EncodedKeys * Movable);
 
-    /// <summary>Whether the next probed key is decoded: every key up to the cap, then one in every <see cref="DryRunOptions.SampleEvery"/>.</summary>
-    public bool ShouldDecode(DryRunOptions options) =>
-        Probed < options.DecodeCap || (Probed + 1 - options.DecodeCap) % options.SampleEvery == 0;
+    /// <summary>Whether the next probed key is decoded: every key up to the cap, then one in every <see cref="DryRunOptions.SampleEvery"/>; the probes started and not yet added count as probed.</summary>
+    public bool ShouldDecode(DryRunOptions options)
+    {
+        var probed = Probed + _started;
+        return probed < options.DecodeCap || (probed + 1 - options.DecodeCap) % options.SampleEvery == 0;
+    }
+
+    /// <summary>Decides whether a probe that is starting is decoded, and counts it as started until its result is added.</summary>
+    public bool Begin(DryRunOptions options)
+    {
+        var decode = ShouldDecode(options);
+        _started++;
+        return decode;
+    }
 
     public CacheInventory Clone()
     {
@@ -56,6 +68,11 @@ internal sealed class CacheInventory
     public void Add(DryRunProbe probe, bool decodeRequested)
     {
         Probed++;
+        if (_started > 0)
+        {
+            _started--;
+        }
+
         Count(probe.Class);
         if (probe.SourceBytes is { } bytes)
         {
