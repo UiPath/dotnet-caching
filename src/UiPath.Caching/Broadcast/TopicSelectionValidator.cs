@@ -58,24 +58,9 @@ internal sealed class TopicSelectionValidator(
             yield return redisFailure;
         }
 
-        foreach (var alias in cacheProviders.OfType<IFlavorAlias>())
-        {
-            if (alias.Problem() is { } problem)
-            {
-                yield return problem;
-            }
-        }
-
-        foreach (var flavor in BroadcastFlavors.InMemoryRedis.Where(f => cacheProviders.Any(p => p.Enabled && string.Equals(p.Name, f.Name, StringComparison.OrdinalIgnoreCase))))
-        {
-            var flavorNulls = inMemoryRedisFlavorOptions.Get(flavor.Name).CacheNullValues;
-            if (flavorNulls != inMemoryRedis.CacheNullValues)
-            {
-                yield return $"{flavor.Name}.{nameof(InMemoryRedisCacheOptions.CacheNullValues)} is {flavorNulls}, but {KnownCacheProviderNames.InMemoryRedis}.{nameof(InMemoryRedisCacheOptions.CacheNullValues)} is {inMemoryRedis.CacheNullValues}. Both flavors share one Redis tier, so they must match. Remove the setting from {flavor.Name}.";
-            }
-        }
-
-        foreach (var failure in CheckFlavors(BroadcastFlavors.InMemoryRedis, flavor => inMemoryRedisFlavorOptions.Get(flavor).Topic)
+        foreach (var failure in AliasProblems()
+            .Concat(NullValueMismatches(inMemoryRedis))
+            .Concat(CheckFlavors(BroadcastFlavors.InMemoryRedis, flavor => inMemoryRedisFlavorOptions.Get(flavor).Topic))
             .Concat(CheckFlavors(BroadcastFlavors.InMemory, flavor => inMemoryFlavorOptions.Get(flavor).Topic)))
         {
             yield return failure;
@@ -90,6 +75,24 @@ internal sealed class TopicSelectionValidator(
             if (!string.IsNullOrEmpty(topic) && !string.Equals(topic, flavor.Topic, StringComparison.OrdinalIgnoreCase))
             {
                 yield return $"{flavor.Name}.{nameof(InMemoryRedisCacheOptions.Topic)} names '{topic}', but {flavor.Name} always uses '{flavor.Topic}'. Remove the setting.";
+            }
+        }
+    }
+
+    private IEnumerable<string> AliasProblems() =>
+        cacheProviders.OfType<IFlavorAlias>().Select(alias => alias.Problem()).OfType<string>();
+
+    private IEnumerable<string> NullValueMismatches(InMemoryRedisCacheOptions inMemoryRedis)
+    {
+        var enabled = BroadcastFlavors.InMemoryRedis
+            .Select(flavor => flavor.Name)
+            .Where(name => cacheProviders.Any(p => p.Enabled && string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)));
+        foreach (var name in enabled)
+        {
+            var flavorNulls = inMemoryRedisFlavorOptions.Get(name).CacheNullValues;
+            if (flavorNulls != inMemoryRedis.CacheNullValues)
+            {
+                yield return $"{name}.{nameof(InMemoryRedisCacheOptions.CacheNullValues)} is {flavorNulls}, but {KnownCacheProviderNames.InMemoryRedis}.{nameof(InMemoryRedisCacheOptions.CacheNullValues)} is {inMemoryRedis.CacheNullValues}. Both flavors share one Redis tier, so they must match. Remove the setting from {name}.";
             }
         }
     }
