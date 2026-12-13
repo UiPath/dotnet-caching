@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace UiPath.Caching.Tests.Broadcast;
@@ -5,6 +7,10 @@ namespace UiPath.Caching.Tests.Broadcast;
 /// <summary>Brings a node's broadcast up on a stopped <see cref="ManualTimeProvider"/>, where its subscribe timers never fall due on their own.</summary>
 internal static class FakeTimeBroadcast
 {
+    /// <summary>The longest a test waits for the subscription connection, so a regression fails instead of hanging.</summary>
+    private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
+    private static readonly CompositeFormat SubscriptionDown = CompositeFormat.Parse("The node's subscription connection did not come up within {0} s.");
+
     extension(IServiceCollection services)
     {
         /// <summary>Makes the broadcast's subscribe timers due at once, so <see cref="ListenAsync"/> runs them without moving the clock.</summary>
@@ -56,7 +62,10 @@ internal static class FakeTimeBroadcast
             {
                 while (!redis.Subscriber.IsConnected())
                 {
-                    await restored.WaitAsync(token);
+                    if (!await restored.WaitAsync(WaitBound, token))
+                    {
+                        throw new TimeoutException(string.Format(CultureInfo.InvariantCulture, SubscriptionDown, WaitBound.TotalSeconds));
+                    }
                 }
             }
             finally
