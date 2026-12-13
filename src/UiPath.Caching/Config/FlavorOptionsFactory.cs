@@ -19,7 +19,7 @@ internal sealed class FlavorOptionsFactory<TOptions>(
         }
 
         var options = new TOptions();
-        foreach (var setup in setups.Where(s => !IsNamedFor(s, flavor.Name)))
+        foreach (var setup in setups.Where(s => !IsFrameworkNamedFor(s, flavor.Name)))
         {
             if (setup is IConfigureNamedOptions<TOptions> named)
             {
@@ -31,19 +31,19 @@ internal sealed class FlavorOptionsFactory<TOptions>(
             }
         }
 
-        foreach (var post in posts.Where(p => !IsNamedFor(p, flavor.Name)))
+        foreach (var post in posts.Where(p => !IsFrameworkNamedFor(p, flavor.Name)))
         {
             post.PostConfigure(Options.DefaultName, options);
         }
 
         var baseBroadcast = broadcastOf(options);
         options.Topic = null;
-        foreach (var setup in setups.Where(s => IsNamedFor(s, flavor.Name)))
+        foreach (var setup in setups.OfType<IConfigureNamedOptions<TOptions>>().Where(s => IsForFlavor(s, flavor.Name)))
         {
-            ((IConfigureNamedOptions<TOptions>)setup).Configure(flavor.Name, options);
+            setup.Configure(flavor.Name, options);
         }
 
-        foreach (var post in posts.Where(p => IsNamedFor(p, flavor.Name)))
+        foreach (var post in posts.Where(p => IsForFlavor(p, flavor.Name)))
         {
             post.PostConfigure(flavor.Name, options);
         }
@@ -54,11 +54,18 @@ internal sealed class FlavorOptionsFactory<TOptions>(
         return options;
     }
 
-    private static bool IsNamedFor(IConfigureOptions<TOptions> setup, string flavorName) =>
+    private static bool IsFrameworkNamedFor(IConfigureOptions<TOptions> setup, string flavorName) =>
         setup is ConfigureNamedOptions<TOptions> { Name: { } name } && string.Equals(name, flavorName, StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsNamedFor(IPostConfigureOptions<TOptions> post, string flavorName) =>
+    private static bool IsFrameworkNamedFor(IPostConfigureOptions<TOptions> post, string flavorName) =>
         post is PostConfigureOptions<TOptions> { Name: { } name } && string.Equals(name, flavorName, StringComparison.OrdinalIgnoreCase);
+
+    // A custom named setup decides by the name it is given, so it sees both the base and the flavor name.
+    private static bool IsForFlavor(IConfigureNamedOptions<TOptions> setup, string flavorName) =>
+        setup is not ConfigureNamedOptions<TOptions> || IsFrameworkNamedFor(setup, flavorName);
+
+    private static bool IsForFlavor(IPostConfigureOptions<TOptions> post, string flavorName) =>
+        post is not PostConfigureOptions<TOptions> || IsFrameworkNamedFor(post, flavorName);
 
     private static void Validate(string name, TOptions options, List<IValidateOptions<TOptions>> validations)
     {

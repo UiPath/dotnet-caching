@@ -23,6 +23,7 @@ public sealed partial class InMemoryRedisCacheProvider : ICacheProvider, IStartu
     private readonly Lazy<MultilayerCache> _cache;
     private readonly Lazy<MultilayerHashCache> _hashCache;
     private readonly ITopicFactory _topicFactoryAccessor;
+    private readonly Lock _checkGate = new();
     private int _checked;
 
     public InMemoryRedisCacheProvider(
@@ -134,20 +135,30 @@ public sealed partial class InMemoryRedisCacheProvider : ICacheProvider, IStartu
 
     private void RunChecks()
     {
-        if (Interlocked.Exchange(ref _checked, 1) == 1 || !Enabled)
+        if (Volatile.Read(ref _checked) == 1 || !Enabled)
         {
             return;
         }
 
-        var logger = _loggerFactory.CreateLogger(Name);
-        if (!IsCap(_options.LocalMaxExpiration) && !IsCap(_policyFactory.Default?.LocalExpiration))
+        // Marked done only after every check passes, so a check that throws throws again on the next call.
+        lock (_checkGate)
         {
-            LogUncappedLocalTier(logger, Name);
-        }
+            if (_checked == 1)
+            {
+                return;
+            }
 
-        // A topic backed by the null provider receives no peer events.
-        CachePolicyFactoryValidator.ValidateDistributedFailSafeBroadcast(_policyFactory, () => _options.BroadcastEnable && _cacheOptions.BroadcastEnabled && _topicFactoryAccessor.Get(_options.Topic) is not NullTopicProvider);
-        FailSafeLifetimeWarning.Log(logger, Name, _policyFactory, _options.SizeLimit);
+            var logger = _loggerFactory.CreateLogger(Name);
+            if (!IsCap(_options.LocalMaxExpiration) && !IsCap(_policyFactory.Default?.LocalExpiration))
+            {
+                LogUncappedLocalTier(logger, Name);
+            }
+
+            // A topic backed by the null provider receives no peer events.
+            CachePolicyFactoryValidator.ValidateDistributedFailSafeBroadcast(_policyFactory, () => _options.BroadcastEnable && _cacheOptions.BroadcastEnabled && _topicFactoryAccessor.Get(_options.Topic) is not NullTopicProvider);
+            FailSafeLifetimeWarning.Log(logger, Name, _policyFactory, _options.SizeLimit);
+            Volatile.Write(ref _checked, 1);
+        }
     }
 
     private MultilayerCache BuildCache() =>
