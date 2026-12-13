@@ -57,6 +57,15 @@ internal sealed class TopicSelectionValidator(
             yield return redisFailure;
         }
 
+        foreach (var flavor in BroadcastFlavors.InMemoryRedis)
+        {
+            var flavorNulls = inMemoryRedisFlavorOptions.Get(flavor.Name).CacheNullValues;
+            if (flavorNulls != inMemoryRedis.CacheNullValues)
+            {
+                yield return $"{flavor.Name}.{nameof(InMemoryRedisCacheOptions.CacheNullValues)} is {flavorNulls}, but {KnownCacheProviderNames.InMemoryRedis}.{nameof(InMemoryRedisCacheOptions.CacheNullValues)} is {inMemoryRedis.CacheNullValues}. Both flavors share one Redis tier, so they must match. Remove the setting from {flavor.Name}.";
+            }
+        }
+
         foreach (var failure in CheckFlavors(BroadcastFlavors.InMemoryRedis, flavor => inMemoryRedisFlavorOptions.Get(flavor).Topic)
             .Concat(CheckFlavors(BroadcastFlavors.InMemory, flavor => inMemoryFlavorOptions.Get(flavor).Topic)))
         {

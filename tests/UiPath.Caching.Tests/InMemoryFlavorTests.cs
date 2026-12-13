@@ -30,7 +30,7 @@ public class InMemoryFlavorTests
         using var provider = Build(new() { [BroadcastOn] = "true" });
         var factory = provider.GetRequiredService<ICacheFactory>();
 
-        factory.ProviderNames.Should().Contain([Alias, Streams, PubSub]);
+        factory.ProviderNames.Should().Contain([Streams, PubSub]).And.NotContain(Alias, "the alias is listed only while it serves its own instance");
         var streams = factory.CreateCache(Streams);
         factory.CreateCache(Alias).Should().BeSameAs(streams);
         factory.CreateHashCache(Alias).Should().BeSameAs(factory.CreateHashCache(Streams));
@@ -57,7 +57,7 @@ public class InMemoryFlavorTests
         using var provider = Build(new() { [BroadcastOn] = "true", ["Caching:Broadcast:RedisPubSub:Enabled"] = "false" });
         var factory = provider.GetRequiredService<ICacheFactory>();
 
-        factory.ProviderNames.Should().Contain([Alias, Streams]).And.NotContain(PubSub);
+        factory.ProviderNames.Should().Contain(Streams).And.NotContain([Alias, PubSub]);
     }
 
     [Fact]

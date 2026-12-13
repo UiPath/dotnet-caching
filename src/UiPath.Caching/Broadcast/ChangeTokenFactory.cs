@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using UiPath.Caching.Config;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Broadcast;
@@ -40,7 +41,7 @@ public sealed partial class ChangeTokenFactory<T>(IOptions<CacheOptions> options
 
     private ChangeToken<T>.Context CreateContext(string cacheName, KeyMasker masker, bool ignoreSubscriptionGaps = false)
     {
-        var acceptedEvents = KnownCacheProviderNames.InMemory.Equals(cacheName, StringComparison.OrdinalIgnoreCase) ? MemoryAcceptedEvents : null;
+        var acceptedEvents = BroadcastFlavors.IsMemoryOnly(cacheName) ? MemoryAcceptedEvents : null;
         return new(masker, _sourceUri, _serializer, TokenLogger, _telemetryProvider, acceptedEvents, ignoreSubscriptionGaps);
     }
 

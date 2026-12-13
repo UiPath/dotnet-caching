@@ -18,7 +18,7 @@ public class InMemoryRedisFlavorTests
         using var provider = Build([]);
         var factory = provider.GetRequiredService<ICacheFactory>();
 
-        factory.ProviderNames.Should().Contain([Alias, Streams, PubSub]);
+        factory.ProviderNames.Should().Contain([Streams, PubSub]).And.NotContain(Alias, "the alias is listed only while it serves its own instance");
         factory.CreateCache(Alias).Should().BeSameAs(factory.CreateCache(Streams));
         factory.CreateHashCache(Alias).Should().BeSameAs(factory.CreateHashCache(Streams));
         factory.CreateCache(Alias).Name.Should().Be(Streams);
@@ -30,7 +30,7 @@ public class InMemoryRedisFlavorTests
         using var provider = Build(new() { [PubSubEnabled] = "false" });
         var factory = provider.GetRequiredService<ICacheFactory>();
 
-        factory.ProviderNames.Should().Contain([Alias, Streams]).And.NotContain(PubSub);
+        factory.ProviderNames.Should().Contain(Streams).And.NotContain([Alias, PubSub]);
         factory.CreateCache(PubSub).Should().BeSameAs(factory.CreateCache(Alias), "a provider that is off gives the default cache");
     }
 
@@ -40,7 +40,7 @@ public class InMemoryRedisFlavorTests
         using var provider = Build(new() { [PubSubEnabled] = "true" });
         var factory = provider.GetRequiredService<ICacheFactory>();
 
-        factory.ProviderNames.Should().Contain([Alias, Streams, PubSub]);
+        factory.ProviderNames.Should().Contain([Streams, PubSub]).And.NotContain(Alias, "the alias is listed only while it serves its own instance");
         var streams = factory.CreateCache(Streams);
         var pubSub = factory.CreateCache(PubSub);
         pubSub.Should().NotBeSameAs(streams);

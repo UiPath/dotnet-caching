@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Config;
 
-/// <summary>Builds a flavor's named options from the alias's base options, then pins an unset Topic to the flavor's own transport.</summary>
+/// <summary>Builds a flavor's named options from the alias's base options, then replays the base post-configures and pins an unset Topic to the flavor's own transport.</summary>
 internal sealed class FlavorOptionsSetup<TOptions>(IServiceProvider services, IReadOnlyList<BroadcastFlavor> flavors) : IConfigureNamedOptions<TOptions>, IPostConfigureOptions<TOptions>
     where TOptions : class, IMultilayerCacheOptions
 {
@@ -32,9 +32,17 @@ internal sealed class FlavorOptionsSetup<TOptions>(IServiceProvider services, IR
 
     public void PostConfigure(string? name, TOptions options)
     {
-        if (BroadcastFlavors.Find(flavors, name) is { } flavor && string.IsNullOrWhiteSpace(options.Topic))
+        if (BroadcastFlavors.Find(flavors, name) is not { } flavor)
         {
-            options.Topic = flavor.Topic;
+            return;
         }
+
+        var own = options.Topic;
+        foreach (var setup in services.GetServices<IPostConfigureOptions<TOptions>>())
+        {
+            setup.PostConfigure(Options.DefaultName, options);
+        }
+
+        options.Topic = string.IsNullOrWhiteSpace(own) ? flavor.Topic : own;
     }
 }

@@ -77,6 +77,8 @@ builder.Host.ConfigureCaching(x => x
 
 Each flavor reads its alias's section (`InMemoryRedis` or `InMemory`) as its base, and an optional section named for the flavor overrides it for that flavor. A flavor's `Topic` is fixed to its own transport, and a flavor section that names the other one fails host start. Telemetry and logger names carry the flavor name.
 
+A flavor sees the base settings whether they came from configuration, `Configure` or `PostConfigure`, in any registration order. `CacheNullValues` must be the same on the base and on both `InMemoryRedis` flavors, since they share one Redis tier, and a flavor section that differs fails host start. If the selected flavor is off (its section sets `Enabled` or `BroadcastEnable` to `false`), the alias is off with it. If `Topic` names a provider that is neither `RedisStreams` nor `RedisPubSub`, the alias is one plain instance under its own name on that topic, as before the flavors. `CacheFactory.ProviderNames` lists an alias only while it serves its own instance, and otherwise lists the flavor.
+
 **Choosing.** Streams keeps the invalidations a node missed while it was disconnected and replays them when it reconnects. Pub/Sub is fire-and-forget: lower latency, no stored messages, so a node that is disconnected loses what was sent meanwhile. Use it for caches where a lost invalidation is acceptable, such as short local lifetimes or another refresh path.
 
 **One value type per flavor.** The two flavors keep separate memory tiers and invalidate over different transports. Reading and writing the same keys with the same value type through both misses invalidations, so give each key to one flavor.
