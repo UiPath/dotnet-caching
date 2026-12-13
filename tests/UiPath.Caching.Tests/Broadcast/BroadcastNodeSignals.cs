@@ -20,12 +20,20 @@ internal sealed class BroadcastNodeSignals : IObserver<ICacheEvent>, IMissedEven
 
     private BroadcastNodeSignals(ManualTimeProvider clock) => _clock = clock;
 
+    /// <summary>Whether the node's InMemoryRedis cache broadcasts over Pub/Sub; Pub/Sub being enabled is not enough, since it is on by default beside Streams.</summary>
+    public static bool UsesPubSub(IServiceProvider node) =>
+        string.Equals(
+            node.GetRequiredService<IOptions<InMemoryRedisCacheOptions>>().Value.Topic ?? node.GetRequiredService<IOptions<CacheOptions>>().Value.DefaultTopic,
+            KnownTopicNames.RedisPubSub,
+            StringComparison.OrdinalIgnoreCase);
+
     public static async Task<BroadcastNodeSignals> AttachAsync(ServiceProvider node, string key)
     {
         var clock = (ManualTimeProvider)node.GetRequiredService<TimeProvider>();
         var signals = new BroadcastNodeSignals(clock) { _key = key };
         var pubSub = node.GetRequiredService<RedisPubSubTopicProvider>();
-        var topics = pubSub.Enabled
+        var usesPubSub = UsesPubSub(node);
+        var topics = usesPubSub
             ? pubSub.CreatedTopics().ToArray()
             : [.. node.GetRequiredService<RedisStreamsTopicProvider>().CreatedTopics()];
         foreach (var topic in topics)
@@ -43,7 +51,7 @@ internal sealed class BroadcastNodeSignals : IObserver<ICacheEvent>, IMissedEven
                 : new CacheEventFactory(options);
             var marker = factory.Create("test", KnownEventTypes.CacheRemoved, new CacheEventData(signals._markerId), signals._markerId);
             (await topic.PublishAsync(marker, TestContext.Current.CancellationToken)).Should().BeTrue();
-            if (!pubSub.Enabled)
+            if (!usesPubSub)
             {
                 await signals.TickAsync();
             }

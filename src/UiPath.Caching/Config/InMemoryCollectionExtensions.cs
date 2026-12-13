@@ -9,13 +9,7 @@ public static class InMemoryCollectionExtensions
         {
             var section = builder.Configuration.GetSection(sectionName);
             RemovedConfigurationKeys.ThrowIfPresent(section, RemovedConfigurationKeys.Multilayer);
-            var result = builder.AddMemory(opt => section.Bind(opt));
-            foreach (var flavor in BroadcastFlavors.InMemory)
-            {
-                builder.Services.Configure<InMemoryCacheOptions>(flavor.Name, opt => builder.Configuration.GetSection(flavor.Name).Bind(opt));
-            }
-
-            return result;
+            return builder.AddMemory(opt => section.Bind(opt));
         }
 
         public ICachingBuilder AddMemory(Action<InMemoryCacheOptions> configure)
@@ -23,6 +17,7 @@ public static class InMemoryCollectionExtensions
             var options = new InMemoryCacheOptions();
             configure(options);
             builder.Services.Configure(configure);
+            BroadcastFlavors.BindSections<InMemoryCacheOptions>(builder, BroadcastFlavors.InMemory);
             if (!builder.Enabled || !options.Enabled)
             {
                 return builder;
@@ -56,9 +51,12 @@ public static class InMemoryCollectionExtensions
                         () => options.BroadcastEnable,
                         () => options.Topic,
                         sp.GetRequiredService<IOptions<CacheOptions>>(),
+                        sp.GetRequiredService<ITopicFactory>,
                         sp.GetServices<ICacheProvider>,
                         () => BroadcastFlavors.CreateInMemoryPlain(sp));
-                });
+                },
+                static options => options.BroadcastEnable,
+                static (options, value) => options.BroadcastEnable = value);
 
             return builder;
         }

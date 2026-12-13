@@ -62,7 +62,7 @@ public sealed class MessagePackEventIntegrationTests(RedisContainerFixture fixtu
 
         using var staleObserved = _nodes.Count == 3 ? await BroadcastNodeSignals.AttachAsync(_nodes[2], key) : null;
         await writer.SetAsync(key, "second", policy: null, Ct);
-        if (!_nodes[1].GetRequiredService<RedisPubSubTopicProvider>().Enabled)
+        if (!BroadcastNodeSignals.UsesPubSub(_nodes[1]))
         {
             await observed.TickAsync();
             if (staleObserved is not null)
@@ -95,7 +95,7 @@ public sealed class MessagePackEventIntegrationTests(RedisContainerFixture fixtu
 
         using var staleObserved = _nodes.Count == 3 ? await BroadcastNodeSignals.AttachAsync(_nodes[2], key) : null;
         await writer.SetAsync(key, "second", policy: null, Ct);
-        if (!_nodes[1].GetRequiredService<RedisPubSubTopicProvider>().Enabled)
+        if (!BroadcastNodeSignals.UsesPubSub(_nodes[1]))
         {
             await observed.TickAsync();
             if (staleObserved is not null)
@@ -132,7 +132,7 @@ public sealed class MessagePackEventIntegrationTests(RedisContainerFixture fixtu
         using var observed = await BroadcastNodeSignals.AttachAsync(_nodes[1], key);
 
         await writer.SetAsync(key, "second", policy: null, Ct);
-        if (!_nodes[1].GetRequiredService<RedisPubSubTopicProvider>().Enabled)
+        if (!BroadcastNodeSignals.UsesPubSub(_nodes[1]))
         {
             await observed.TickAsync();
         }

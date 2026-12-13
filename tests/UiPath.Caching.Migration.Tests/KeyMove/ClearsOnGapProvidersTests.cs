@@ -22,12 +22,52 @@ public class ClearsOnGapProvidersTests
         RouterServiceCollectionExtensions.ClearsOnGap(provider).Should().Be(clears);
     }
 
-    private static ServiceProvider Build(string setup)
+    [Fact]
+    public void A_selected_flavor_that_keeps_its_local_copy_on_reconnect_decides_for_the_stack()
+    {
+        using var provider = Build("redis_only", services => services.Configure<InMemoryRedisCacheOptions>(KnownCacheProviderNames.InMemoryRedisStreams, o => o.ClearLocalOnReconnect = false));
+
+        RouterServiceCollectionExtensions.ClearsOnGap(provider).Should().BeFalse();
+    }
+
+    [Fact]
+    public void An_enabled_flavor_nobody_selected_still_decides_for_the_stack()
+    {
+        using var provider = Build("redis_only", services => services.Configure<InMemoryRedisCacheOptions>(KnownCacheProviderNames.InMemoryRedisPubSub, o => o.ClearLocalOnReconnect = false));
+
+        RouterServiceCollectionExtensions.ClearsOnGap(provider).Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_flavor_without_its_connection_monitor_decides_for_the_stack()
+    {
+        using var provider = Build("redis_only", services => services.Configure<InMemoryRedisCacheOptions>(KnownCacheProviderNames.InMemoryRedisStreams, o => o.ConnectionMonitorEnabled = false));
+
+        RouterServiceCollectionExtensions.ClearsOnGap(provider).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Flavors_that_clear_on_reconnect_override_a_base_that_does_not()
+    {
+        using var provider = Build(
+            "redis_only",
+            services =>
+            {
+                services.Configure<InMemoryRedisCacheOptions>(o => o.ClearLocalOnReconnect = false);
+                services.Configure<InMemoryRedisCacheOptions>(KnownCacheProviderNames.InMemoryRedisStreams, o => o.ClearLocalOnReconnect = true);
+                services.Configure<InMemoryRedisCacheOptions>(KnownCacheProviderNames.InMemoryRedisPubSub, o => o.ClearLocalOnReconnect = true);
+            });
+
+        RouterServiceCollectionExtensions.ClearsOnGap(provider).Should().BeTrue();
+    }
+
+    private static ServiceProvider Build(string setup, Action<IServiceCollection>? configure = null)
     {
         var redis = !setup.StartsWith("memory_only", StringComparison.Ordinal);
         var memory = setup.Contains("memory", StringComparison.Ordinal) && !setup.StartsWith("redis_only", StringComparison.Ordinal);
         var services = new ServiceCollection();
         services.AddLogging();
+        configure?.Invoke(services);
         services.AddCaching(
             builder =>
             {

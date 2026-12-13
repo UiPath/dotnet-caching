@@ -90,7 +90,7 @@ public class TopicSelectionValidatorTests
     {
         var factory = new TopicFactory(Options.Create(new CacheOptions { DefaultTopic = "Kafka" }));
         var sut = new TopicSelectionValidator(
-            Options.Create(new CacheOptions { DefaultTopic = "Kafka" }), factory, [], Options.Create(new InMemoryCacheOptions()), Options.Create(new InMemoryRedisCacheOptions()), Flavors(), InMemoryFlavors());
+            Options.Create(new CacheOptions { DefaultTopic = "Kafka" }), factory, [], Options.Create(new InMemoryCacheOptions()), Options.Create(new InMemoryRedisCacheOptions()), Flavors(), InMemoryFlavors(), []);
         sut.Validate().Should().ContainSingle();
 
         factory.AddProvider(Provider("Kafka", true));
@@ -116,7 +116,7 @@ public class TopicSelectionValidatorTests
 
         var start = () => StartValidator(host);
 
-        (await start.Should().ThrowAsync<OptionsValidationException>()).Which.Failures.Should().ContainSingle().Which.Should().Contain("Broadcast:RedisStreams:Enabled");
+        (await start.Should().ThrowAsync<OptionsValidationException>()).Which.Failures.Should().Contain(f => f.Contains("Broadcast:RedisStreams:Enabled"));
     }
 
     [Fact]
@@ -182,8 +182,8 @@ public class TopicSelectionValidatorTests
         return provider;
     }
 
-    private static TopicSelectionValidator Sut(CacheOptions cache, ITopicProvider[] providers, InMemoryCacheOptions? inMemory = null, InMemoryRedisCacheOptions? inMemoryRedis = null, IOptionsMonitor<InMemoryRedisCacheOptions>? flavors = null, IOptionsMonitor<InMemoryCacheOptions>? inMemoryFlavors = null) =>
-        new(Options.Create(cache), new TopicFactory(Options.Create(cache), providers), providers, Options.Create(inMemory ?? new InMemoryCacheOptions()), Options.Create(inMemoryRedis ?? new InMemoryRedisCacheOptions()), flavors ?? Flavors(), inMemoryFlavors ?? InMemoryFlavors());
+    private static TopicSelectionValidator Sut(CacheOptions cache, ITopicProvider[] providers, InMemoryCacheOptions? inMemory = null, InMemoryRedisCacheOptions? inMemoryRedis = null, IOptionsMonitor<InMemoryRedisCacheOptions>? flavors = null, IOptionsMonitor<InMemoryCacheOptions>? inMemoryFlavors = null, ICacheProvider[]? cacheProviders = null) =>
+        new(Options.Create(cache), new TopicFactory(Options.Create(cache), providers), providers, Options.Create(inMemory ?? new InMemoryCacheOptions()), Options.Create(inMemoryRedis ?? new InMemoryRedisCacheOptions()), flavors ?? Flavors(), inMemoryFlavors ?? InMemoryFlavors(), cacheProviders ?? []);
 
     private static IOptionsMonitor<InMemoryCacheOptions> InMemoryFlavors(string? streamsTopic = KnownTopicNames.RedisStreams, string? pubSubTopic = KnownTopicNames.RedisPubSub)
     {

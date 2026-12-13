@@ -103,10 +103,10 @@ public static class DistributedCacheCollectionExtensions
             return;
         }
 
-        if (sp.GetService<IChangeTokenFactory>() is null or NullChangeTokenFactory)
+        if (sp.GetService<IChangeTokenFactory>() is null or NullChangeTokenFactory || sp.GetService<ITopicFactory>() is null or NullTopicFactory)
         {
             throw new InvalidOperationException(
-                $"AddDistributedCache('{KnownCacheProviderNames.InMemoryRedis}') requires the broadcast wiring installed by AddInMemoryRedis; without it the local cache layer is never invalidated across nodes. Call AddInMemoryRedis on the caching builder, or use the Redis tier.");
+                $"AddDistributedCache('{KnownCacheProviderNames.InMemoryRedis}') requires the broadcast wiring installed by AddInMemoryRedis and AddBroadcast; without it the local cache layer is never invalidated across nodes. Call AddInMemoryRedis on the caching builder, or use the Redis tier.");
         }
 
         if (!sp.GetRequiredService<IOptions<InMemoryRedisCacheOptions>>().Value.BroadcastEnable)
