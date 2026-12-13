@@ -99,7 +99,7 @@ public class StreamsFallbackWiringTests(ITestContextAccessor testContextAccessor
     [Fact]
     public void The_standby_Pub_Sub_provider_is_registered_but_not_selected_and_is_the_Streams_fallback()
     {
-        using var services = Build(streams => { });
+        using var services = Build(streams => { }, pubSub => pubSub.Enabled = false);
 
         var streams = services.GetRequiredService<RedisStreamsTopicProvider>();
         var standby = services.GetRequiredService<RedisPubSubTopicProvider>();

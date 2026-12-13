@@ -49,14 +49,14 @@ Two things to know:
 
 ## Choosing a transport
 
-`AddBroadcast()` calls both `AddRedisStreams()` and `AddRedisPubSub()` — which provider actually handles a topic depends on whether its `Enabled` flag is `true`. By default Redis Streams is enabled and Pub/Sub is disabled (`RedisPubSubTopicOptions.Enabled` defaults to `false`).
+`AddBroadcast()` calls both `AddRedisStreams()` and `AddRedisPubSub()` — which provider actually handles a topic depends on whether its `Enabled` flag is `true`. Both are enabled by default (`RedisStreamsTopicOptions.Enabled` and `RedisPubSubTopicOptions.Enabled` default to `true`); set `Broadcast:RedisPubSub:Enabled: false` to open no Pub/Sub subscription.
 
 | Transport | Durability | Replay | Consumer groups | Recommended |
 | --- | --- | --- | --- | --- |
 | Redis Streams | At-least-once | Yes (XREADGROUP) | Yes | Default |
 | Redis Pub/Sub | None (fire-and-forget) | No | No | Single-node or read-mostly |
 
-Switch to Pub/Sub by setting `Broadcast:RedisPubSub:Enabled: true`, `Broadcast:RedisStreams:Enabled: false`, **and `DefaultTopic: "RedisPubSub"`** at the root of the `Caching` section. The last step matters: `TopicFactory.Get(name)` resolves topics by their configured provider name, not by "the first enabled provider". Leaving `DefaultTopic` at its `RedisStreams` default while disabling Streams (or naming any provider that is disabled or not registered) fails host start with an `OptionsValidationException`; with `BroadcastEnabled: false` nothing is checked.
+Switch the default to Pub/Sub by setting `Broadcast:RedisStreams:Enabled: false`, **and `DefaultTopic: "RedisPubSub"`** at the root of the `Caching` section. The last step matters: `TopicFactory.Get(name)` resolves topics by their configured provider name, not by "the first enabled provider". Leaving `DefaultTopic` at its `RedisStreams` default while disabling Streams (or naming any provider that is disabled or not registered) fails host start with an `OptionsValidationException`; with `BroadcastEnabled: false` nothing is checked.
 
 You can also call `AddRedisStreams()` / `AddRedisPubSub()` directly instead of `AddBroadcast()` to register only the transport you need:
 
@@ -69,13 +69,15 @@ builder.Host.ConfigureCaching(x => x
 
 **When to prefer Pub/Sub:** the main use case is services that process events from an external Pub/Sub channel already and want to reuse the same Redis connection without the overhead of stream consumer groups. Pub/Sub can also be a reasonable default for services that restart frequently (e.g. short-lived batch jobs) where creating and cleaning up consumer groups would add noise. Outside these cases, Streams is almost always the better choice — at-least-once delivery and consumer group replay mean that a pod restart does not miss invalidations that arrived while it was down.
 
-## Flavors of `InMemoryRedis`
+## Flavors of `InMemoryRedis` and `InMemory`
 
-`InMemoryRedisStreams` broadcasts over the Streams transport and `InMemoryRedisPubSub` over Pub/Sub. A flavor is available only while its transport is enabled, so with the defaults only `InMemoryRedisStreams` is; set `Broadcast:RedisPubSub:Enabled: true` to add the other.
+`InMemoryRedisStreams` and `InMemoryRedisPubSub` are the memory plus Redis cache on one transport each, and `InMemoryStreams` and `InMemoryPubSub` are the memory-only cache on one transport each. A flavor is available only while broadcast is on for its cache and its transport is enabled. Both transports are on by default, so both `InMemoryRedis` flavors are, and an app picks one per cache. The `InMemory` flavors also need `InMemory:BroadcastEnable: true`, which is off by default.
 
-`InMemoryRedis` is an alias, not a third cache. It resolves to the flavor of `InMemoryRedis:Topic`, or of `DefaultTopic` when that is unset, and `CreateCache("InMemoryRedis")` returns the same instance as `CreateCache("InMemoryRedisStreams")` when Streams is the default. If that transport is disabled, host start fails. With broadcast off (`InMemoryRedis:BroadcastEnable` or `BroadcastEnabled` set to `false`), `InMemoryRedis` is one plain instance and neither flavor is available.
+`InMemoryRedis` and `InMemory` are aliases, not extra caches. Each resolves to the flavor of its own `Topic`, or of `DefaultTopic` when that is unset, so `CreateCache("InMemoryRedis")` returns the same instance as `CreateCache("InMemoryRedisStreams")` when Streams is the default. If that transport is disabled, host start fails. With broadcast off (the cache's `BroadcastEnable` or `BroadcastEnabled` set to `false`), the alias is one plain instance under its own name and its flavors are unavailable.
 
-Each flavor reads the `InMemoryRedis` section as its base, and an optional `InMemoryRedisStreams` or `InMemoryRedisPubSub` section overrides it for that flavor. A flavor's `Topic` is fixed to its own transport, and a flavor section that names the other one fails host start. Telemetry and logger names carry the flavor name.
+Each flavor reads its alias's section (`InMemoryRedis` or `InMemory`) as its base, and an optional section named for the flavor overrides it for that flavor. A flavor's `Topic` is fixed to its own transport, and a flavor section that names the other one fails host start. Telemetry and logger names carry the flavor name.
+
+**Choosing.** Streams keeps the invalidations a node missed while it was disconnected and replays them when it reconnects. Pub/Sub is fire-and-forget: lower latency, no stored messages, so a node that is disconnected loses what was sent meanwhile. Use it for caches where a lost invalidation is acceptable, such as short local lifetimes or another refresh path.
 
 **One value type per flavor.** The two flavors keep separate memory tiers and invalidate over different transports. Reading and writing the same keys with the same value type through both misses invalidations, so give each key to one flavor.
 
@@ -149,7 +151,7 @@ Departed nodes. A consumer group is named for its node, so the maintainer also r
 
 | Field | Default | Per-topic | Notes |
 | --- | --- | --- | --- |
-| `Enabled` | `false` | No | App-wide provider toggle. Must be `true` to use Pub/Sub. |
+| `Enabled` | `true` | No | App-wide provider toggle. Set `false` to open no Pub/Sub subscription. |
 | `RedisChannelStrategy` | `null` | Yes | Code-only `IRedisChannelStrategy`. |
 | `ConsumerCapacity` | `2048` | Yes | Bounded channel capacity. |
 | `FullMode` | `Wait` | Yes | `BoundedChannelFullMode` for backpressure. |

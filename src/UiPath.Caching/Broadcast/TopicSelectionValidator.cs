@@ -10,7 +10,8 @@ internal sealed class TopicSelectionValidator(
     IEnumerable<ITopicProvider> providers,
     IOptions<InMemoryCacheOptions> inMemoryOptions,
     IOptions<InMemoryRedisCacheOptions> inMemoryRedisOptions,
-    IOptionsMonitor<InMemoryRedisCacheOptions> flavorOptions) : IHostedService
+    IOptionsMonitor<InMemoryRedisCacheOptions> inMemoryRedisFlavorOptions,
+    IOptionsMonitor<InMemoryCacheOptions> inMemoryFlavorOptions) : IHostedService
 {
     private static readonly Dictionary<string, string> EnableSettings = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -56,13 +57,21 @@ internal sealed class TopicSelectionValidator(
             yield return redisFailure;
         }
 
-        foreach (var flavor in InMemoryRedisFlavors.Names)
+        foreach (var failure in CheckFlavors(BroadcastFlavors.InMemoryRedis, flavor => inMemoryRedisFlavorOptions.Get(flavor).Topic)
+            .Concat(CheckFlavors(BroadcastFlavors.InMemory, flavor => inMemoryFlavorOptions.Get(flavor).Topic)))
         {
-            var transport = InMemoryRedisFlavors.TopicOf(flavor);
-            var topic = flavorOptions.Get(flavor).Topic;
-            if (!string.Equals(topic, transport, StringComparison.OrdinalIgnoreCase))
+            yield return failure;
+        }
+    }
+
+    private static IEnumerable<string> CheckFlavors(IEnumerable<BroadcastFlavor> flavors, Func<string, string?> topicOf)
+    {
+        foreach (var flavor in flavors)
+        {
+            var topic = topicOf(flavor.Name);
+            if (!string.IsNullOrEmpty(topic) && !string.Equals(topic, flavor.Topic, StringComparison.OrdinalIgnoreCase))
             {
-                yield return $"{flavor}.{nameof(InMemoryRedisCacheOptions.Topic)} names '{topic}', but {flavor} always uses '{transport}'. Remove the setting.";
+                yield return $"{flavor.Name}.{nameof(InMemoryRedisCacheOptions.Topic)} names '{topic}', but {flavor.Name} always uses '{flavor.Topic}'. Remove the setting.";
             }
         }
     }

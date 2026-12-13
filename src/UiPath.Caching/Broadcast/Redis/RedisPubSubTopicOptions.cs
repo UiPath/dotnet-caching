@@ -5,7 +5,7 @@ namespace UiPath.Caching.Broadcast.Redis;
 public class RedisPubSubTopicOptions
 {
     /// <summary>Enables or disables the Redis Pub/Sub topic provider for the whole app; per-topic overrides are ignored.</summary>
-    public bool Enabled { get; set; }
+    public bool Enabled { get; set; } = true;
 
     public IRedisChannelStrategy? RedisChannelStrategy { get; set; }
 
