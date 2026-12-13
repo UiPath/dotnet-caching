@@ -4,7 +4,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching;
 
-public sealed partial class InMemoryRedisCacheProvider : ICacheProvider
+public sealed partial class InMemoryRedisCacheProvider : ICacheProvider, IStartupChecks
 {
     private readonly InMemoryRedisCacheOptions _options;
     private readonly CacheOptions _cacheOptions;
@@ -22,6 +22,8 @@ public sealed partial class InMemoryRedisCacheProvider : ICacheProvider
     private readonly IKeyMaskingPolicy? _keyMaskingPolicy;
     private readonly Lazy<MultilayerCache> _cache;
     private readonly Lazy<MultilayerHashCache> _hashCache;
+    private readonly ITopicFactory _topicFactoryAccessor;
+    private int _checked;
 
     public InMemoryRedisCacheProvider(
         IOptions<InMemoryRedisCacheOptions> optionsAccessor,
@@ -37,13 +39,14 @@ public sealed partial class InMemoryRedisCacheProvider : ICacheProvider
         ICachePolicyFactory policyFactory,
         TimeProvider clock,
         IKeyMaskingPolicy? keyMaskingPolicy = null)
-        : this(KnownCacheProviderNames.InMemoryRedis, available: true, optionsAccessor, cacheOptionsAccessor, memoryCacheFactory, cacheFactoryAccessor, changeTokenFactory, topicFactory, cacheEventFactory, cachingTelemetryProvider, loggerFactory, distributedLock, policyFactory, clock, keyMaskingPolicy)
+        : this(KnownCacheProviderNames.InMemoryRedis, available: true, deferChecks: false, optionsAccessor, cacheOptionsAccessor, memoryCacheFactory, cacheFactoryAccessor, changeTokenFactory, topicFactory, cacheEventFactory, cachingTelemetryProvider, loggerFactory, distributedLock, policyFactory, clock, keyMaskingPolicy)
     {
     }
 
     internal InMemoryRedisCacheProvider(
         string name,
         bool available,
+        bool deferChecks,
         IOptions<InMemoryRedisCacheOptions> optionsAccessor,
         IOptions<CacheOptions> cacheOptionsAccessor,
         IMemoryCacheFactory memoryCacheFactory,
@@ -84,16 +87,10 @@ public sealed partial class InMemoryRedisCacheProvider : ICacheProvider
         _cache = new Lazy<MultilayerCache>(() => BuildCache());
         _hashCache = new Lazy<MultilayerHashCache>(() => BuildHashCache());
         Enabled = _options.Enabled && available;
-        if (Enabled && !IsCap(_options.LocalMaxExpiration) && !IsCap(policyFactory.Default?.LocalExpiration))
+        _topicFactoryAccessor = topicFactory;
+        if (!deferChecks)
         {
-            LogUncappedLocalTier(loggerFactory.CreateLogger(Name));
-        }
-
-        if (Enabled)
-        {
-            // A topic backed by the null provider receives no peer events.
-            CachePolicyFactoryValidator.ValidateDistributedFailSafeBroadcast(policyFactory, () => _options.BroadcastEnable && _cacheOptions.BroadcastEnabled && topicFactory.Get(_options.Topic) is not NullTopicProvider);
-            FailSafeLifetimeWarning.Log(loggerFactory.CreateLogger(Name), Name, policyFactory, _options.SizeLimit);
+            RunChecks();
         }
     }
 
@@ -101,11 +98,20 @@ public sealed partial class InMemoryRedisCacheProvider : ICacheProvider
 
     public bool Enabled { get; }
 
-    public ICache CreateCache() =>
-        _cache.Value;
+    public ICache CreateCache()
+    {
+        RunChecks();
+        return _cache.Value;
+    }
 
-    public IHashCache CreateHashCache() =>
-        _hashCache.Value;
+    public IHashCache CreateHashCache()
+    {
+        RunChecks();
+        return _hashCache.Value;
+    }
+
+    void IStartupChecks.RunStartupChecks() =>
+        RunChecks();
 
     public void Dispose()
     {
@@ -120,11 +126,29 @@ public sealed partial class InMemoryRedisCacheProvider : ICacheProvider
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "The InMemoryRedis local tier has no lifetime cap: neither InMemoryRedis LocalMaxExpiration nor the default policy's LocalExpiration is set. If a peer's invalidation is lost, a local copy can outlive what the application expects; set either one to bound it. A named policy's own LocalExpiration bounds only the caches that use it.")]
-    private static partial void LogUncappedLocalTier(ILogger logger);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The {Provider} local tier has no lifetime cap: neither {Provider} LocalMaxExpiration nor the default policy's LocalExpiration is set. If a peer's invalidation is lost, a local copy can outlive what the application expects; set either one to bound it. A named policy's own LocalExpiration bounds only the caches that use it.")]
+    private static partial void LogUncappedLocalTier(ILogger logger, string provider);
 
     private bool IsCap(TimeSpan? lifetime) =>
         lifetime.HasValue && _clock.ToDateTimeOffset(lifetime) != DateTimeOffset.MaxValue;
+
+    private void RunChecks()
+    {
+        if (Interlocked.Exchange(ref _checked, 1) == 1 || !Enabled)
+        {
+            return;
+        }
+
+        var logger = _loggerFactory.CreateLogger(Name);
+        if (!IsCap(_options.LocalMaxExpiration) && !IsCap(_policyFactory.Default?.LocalExpiration))
+        {
+            LogUncappedLocalTier(logger, Name);
+        }
+
+        // A topic backed by the null provider receives no peer events.
+        CachePolicyFactoryValidator.ValidateDistributedFailSafeBroadcast(_policyFactory, () => _options.BroadcastEnable && _cacheOptions.BroadcastEnabled && _topicFactoryAccessor.Get(_options.Topic) is not NullTopicProvider);
+        FailSafeLifetimeWarning.Log(logger, Name, _policyFactory, _options.SizeLimit);
+    }
 
     private MultilayerCache BuildCache() =>
         new(

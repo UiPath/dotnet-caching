@@ -11,7 +11,8 @@ internal sealed class TopicSelectionValidator(
     IOptions<InMemoryCacheOptions> inMemoryOptions,
     IOptions<InMemoryRedisCacheOptions> inMemoryRedisOptions,
     IOptionsMonitor<InMemoryRedisCacheOptions> inMemoryRedisFlavorOptions,
-    IOptionsMonitor<InMemoryCacheOptions> inMemoryFlavorOptions) : IHostedService
+    IOptionsMonitor<InMemoryCacheOptions> inMemoryFlavorOptions,
+    IEnumerable<ICacheProvider> cacheProviders) : IHostedService
 {
     private static readonly Dictionary<string, string> EnableSettings = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -57,7 +58,15 @@ internal sealed class TopicSelectionValidator(
             yield return redisFailure;
         }
 
-        foreach (var flavor in BroadcastFlavors.InMemoryRedis)
+        foreach (var alias in cacheProviders.OfType<IFlavorAlias>())
+        {
+            if (alias.Problem() is { } problem)
+            {
+                yield return problem;
+            }
+        }
+
+        foreach (var flavor in BroadcastFlavors.InMemoryRedis.Where(f => cacheProviders.Any(p => p.Enabled && string.Equals(p.Name, f.Name, StringComparison.OrdinalIgnoreCase))))
         {
             var flavorNulls = inMemoryRedisFlavorOptions.Get(flavor.Name).CacheNullValues;
             if (flavorNulls != inMemoryRedis.CacheNullValues)

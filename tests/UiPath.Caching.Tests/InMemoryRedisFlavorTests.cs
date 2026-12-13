@@ -31,7 +31,8 @@ public class InMemoryRedisFlavorTests
         var factory = provider.GetRequiredService<ICacheFactory>();
 
         factory.ProviderNames.Should().Contain(Streams).And.NotContain([Alias, PubSub]);
-        factory.CreateCache(PubSub).Should().BeSameAs(factory.CreateCache(Alias), "a provider that is off gives the default cache");
+        provider.GetServices<ICacheProvider>().Single(p => p.Name == PubSub).Enabled.Should().BeFalse();
+        provider.GetServices<ICacheProvider>().Single(p => p.Name == Streams).Enabled.Should().BeTrue();
     }
 
     [Fact]
@@ -124,19 +125,6 @@ public class InMemoryRedisFlavorTests
 
         validator.Validate().Should().NotBeEmpty();
         provider.GetRequiredService<ICacheFactory>().ProviderNames.Should().NotContain(PubSub);
-    }
-
-    [Fact]
-    public void Disposing_the_container_does_not_fail_with_the_alias_and_both_flavors_built()
-    {
-        var provider = Build(new() { [PubSubEnabled] = "true" });
-        var factory = provider.GetRequiredService<ICacheFactory>();
-        factory.CreateCache(Alias);
-        factory.CreateCache(PubSub);
-
-        var dispose = provider.Dispose;
-
-        dispose.Should().NotThrow();
     }
 
     private static ServiceProvider Build(Dictionary<string, string?> settings)

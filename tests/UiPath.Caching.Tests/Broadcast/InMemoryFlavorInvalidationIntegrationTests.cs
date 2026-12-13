@@ -19,8 +19,6 @@ public sealed class InMemoryFlavorInvalidationIntegrationTests(RedisContainerFix
     [Theory]
     [InlineData(KnownCacheProviderNames.InMemoryRedisStreams, KnownTopicNames.RedisStreams)]
     [InlineData(KnownCacheProviderNames.InMemoryRedisPubSub, KnownTopicNames.RedisPubSub)]
-    [InlineData(KnownCacheProviderNames.InMemoryStreams, KnownTopicNames.RedisStreams)]
-    [InlineData(KnownCacheProviderNames.InMemoryPubSub, KnownTopicNames.RedisPubSub)]
     public async Task An_overwrite_on_one_node_invalidates_the_copy_on_the_other(string flavor, string transport)
     {
         Assert.SkipUnless(fixture.Enabled, Skipped);
@@ -37,10 +35,32 @@ public sealed class InMemoryFlavorInvalidationIntegrationTests(RedisContainerFix
         await a.SetAsync("key", Replacement, Lifetime, null, Ct);
 
         await WaitUntilAsync(async () => await b.GetAsync<string>("key", null, Ct) != Original);
-        if (IsRedisBacked(flavor))
-        {
-            (await b.GetAsync<string>("key", null, Ct)).Should().Be(Replacement);
-        }
+        (await b.GetAsync<string>("key", null, Ct)).Should().Be(Replacement);
+    }
+
+    [Theory]
+    [InlineData(KnownCacheProviderNames.InMemoryStreams, KnownTopicNames.RedisStreams)]
+    [InlineData(KnownCacheProviderNames.InMemoryPubSub, KnownTopicNames.RedisPubSub)]
+    public async Task An_overwrite_on_one_node_never_gives_the_other_of_a_memory_only_flavor_the_new_value(string flavor, string transport)
+    {
+        Assert.SkipUnless(fixture.Enabled, Skipped);
+        Assert.SkipWhen(transport == KnownTopicNames.RedisStreams && !fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
+        var app = App();
+        using var nodeA = Node(app, "a");
+        using var nodeB = Node(app, "b");
+        var a = nodeA.GetRequiredService<ICacheFactory>().CreateCache(flavor);
+        var b = nodeB.GetRequiredService<ICacheFactory>().CreateCache(flavor);
+        await PopulateAsync(a, "warm");
+        await PopulateAsync(b, "key");
+        await PopulateAsync(b, "marker");
+        (await b.GetAsync<string>("key", null, Ct)).Should().Be(Original);
+        await SubscribedAsync(nodeA, transport);
+        await SubscribedAsync(nodeB, transport);
+        await a.SetAsync("key", Replacement, Lifetime, null, Ct);
+        await a.RemoveAsync<string>("marker", Ct);
+
+        await WaitUntilAsync(async () => await b.GetAsync<string>("marker", null, Ct) is null);
+        (await b.GetAsync<string>("key", null, Ct)).Should().NotBe(Replacement, "a memory-only cache has no inner tier to carry the new value to a peer");
     }
 
     [Theory]
@@ -58,7 +78,8 @@ public sealed class InMemoryFlavorInvalidationIntegrationTests(RedisContainerFix
         var a = nodeA.GetRequiredService<ICacheFactory>().CreateCache(flavor);
         var b = nodeB.GetRequiredService<ICacheFactory>().CreateCache(flavor);
         await a.SetAsync("warm", Original, Lifetime, null, Ct);
-        await b.SetAsync("key", Original, Lifetime, null, Ct);
+        await PopulateAsync(b, "key");
+        (await b.GetAsync<string>("key", null, Ct)).Should().Be(Original);
         await SubscribedAsync(nodeA, transport);
         await SubscribedAsync(nodeB, transport);
         await a.RemoveAsync<string>("key", Ct);
@@ -66,8 +87,8 @@ public sealed class InMemoryFlavorInvalidationIntegrationTests(RedisContainerFix
         await WaitUntilAsync(async () => await b.GetAsync<string>("key", null, Ct) is null);
     }
 
-    private static bool IsRedisBacked(string flavor) =>
-        flavor is KnownCacheProviderNames.InMemoryRedisStreams or KnownCacheProviderNames.InMemoryRedisPubSub;
+    private static async Task PopulateAsync(ICache cache, string key) =>
+        await cache.GetOrAddAsync<string>(key, _ => Task.FromResult<string?>(Original), Lifetime, null, Ct);
 
     private static string App() => $"fl{Guid.NewGuid():N}"[..12];
 

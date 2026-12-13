@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Config;
 
-/// <summary>An alias name such as <c>InMemoryRedis</c>: resolves to the flavor of the default transport, or to one plain instance when broadcast is off or the topic is not a known transport.</summary>
+/// <summary>An alias name such as <c>InMemoryRedis</c>: resolves to the flavor of the default transport, or to one plain instance when broadcast is off, there is no topic factory, or the topic is not a known transport.</summary>
 internal sealed class FlavorAliasProvider(
     string name,
     IReadOnlyList<BroadcastFlavor> flavors,
@@ -8,17 +8,19 @@ internal sealed class FlavorAliasProvider(
     Func<bool> broadcastEnable,
     Func<string?> topic,
     IOptions<CacheOptions> cacheOptionsAccessor,
+    Func<ITopicFactory> topicFactory,
     Func<IEnumerable<ICacheProvider>> providers,
     Func<ICacheProvider> plainFactory) : ICacheProvider, IFlavorAlias
 {
     private readonly Lazy<ICacheProvider> _plain = new(plainFactory);
-    private readonly Lazy<(ICacheProvider? Flavor, bool Plain)> _selection = new(() => Select(flavors, broadcastEnable, topic, cacheOptionsAccessor.Value, providers));
+    private CacheFactory? _factory;
+    private int _disposed;
 
     public string Name => name;
 
-    public bool Enabled => enabled() && (_selection.Value.Plain || _selection.Value.Flavor is not null);
+    public bool Enabled => enabled() && Select() is not { Plain: false, Target: null };
 
-    public bool DelegatesToFlavor => _selection.Value.Flavor is not null;
+    public bool DelegatesToFlavor => Select().Target is not null;
 
     internal bool BaseEnabled => enabled();
 
@@ -28,37 +30,67 @@ internal sealed class FlavorAliasProvider(
     public IHashCache CreateHashCache() =>
         Target().CreateHashCache();
 
+    public void Attach(CacheFactory factory) => _factory = factory;
+
+    public string? Problem()
+    {
+        if (!enabled() || Select() is not { Plain: false, Target: null, Wanted: { } wanted })
+        {
+            return null;
+        }
+
+        return $"{name} selects the {wanted.Topic} transport, but {wanted.Name} is not available, so broadcast would be off. Enable the {wanted.Topic} transport and {wanted.Name}, or point {name}:Topic or DefaultTopic at an available one.";
+    }
+
+    public void Start()
+    {
+        if (!enabled())
+        {
+            return;
+        }
+
+        var selection = Select();
+        if ((selection.Plain ? _plain.Value : selection.Target) is IStartupChecks checks)
+        {
+            checks.RunStartupChecks();
+        }
+    }
+
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+        {
+            return;
+        }
+
         if (_plain.IsValueCreated)
         {
             _plain.Value.Dispose();
         }
     }
 
-    private static (ICacheProvider? Flavor, bool Plain) Select(
-        IReadOnlyList<BroadcastFlavor> flavors,
-        Func<bool> broadcastEnable,
-        Func<string?> topic,
-        CacheOptions cacheOptions,
-        Func<IEnumerable<ICacheProvider>> providers)
+    private (ICacheProvider? Target, bool Plain, BroadcastFlavor? Wanted) Select()
     {
-        if (!broadcastEnable() || !cacheOptions.BroadcastEnabled)
+        var cacheOptions = cacheOptionsAccessor.Value;
+        if (!broadcastEnable() || !cacheOptions.BroadcastEnabled || topicFactory() is not TopicFactory)
         {
-            return (null, true);
+            return (null, true, null);
         }
 
         var selected = topic();
         var flavor = BroadcastFlavors.OfTopic(flavors, string.IsNullOrWhiteSpace(selected) ? cacheOptions.DefaultTopic : selected);
         if (flavor is null)
         {
-            return (null, true);
+            return (null, true, null);
         }
 
-        var target = providers().FirstOrDefault(p => string.Equals(p.Name, flavor.Name, StringComparison.OrdinalIgnoreCase));
-        return (target is { Enabled: true } ? target : null, false);
+        var target = _factory?.FindProvider(flavor.Name) ?? providers().FirstOrDefault(p => string.Equals(p.Name, flavor.Name, StringComparison.OrdinalIgnoreCase));
+        return (target is { Enabled: true } ? target : null, false, flavor);
     }
 
-    private ICacheProvider Target() =>
-        _selection.Value.Plain ? _plain.Value : _selection.Value.Flavor ?? throw new InvalidOperationException($"{name} resolves to a flavor that is not available.");
+    private ICacheProvider Target()
+    {
+        var selection = Select();
+        return selection.Plain ? _plain.Value : selection.Target ?? throw new InvalidOperationException($"{name} resolves to a flavor that is not available.");
+    }
 }

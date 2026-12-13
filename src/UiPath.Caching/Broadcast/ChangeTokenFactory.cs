@@ -27,7 +27,7 @@ public sealed partial class ChangeTokenFactory<T>(IOptions<CacheOptions> options
     private ILogger<ChangeToken<T>> TokenLogger { get; } = loggerFactory.CreateLogger<ChangeToken<T>>();
 
     public ICacheChangeToken Create(string token, ITopic<ICacheEvent> topic, string cacheName, Type entryType) =>
-        CreateCore(token, topic, entryType, callerKey: token, _contexts.GetOrAdd(cacheName, name => CreateContext(name, KeyMasker.For(_keyMaskingPolicy, name))));
+        CreateCore(token, topic, entryType, callerKey: token, _contexts.GetOrAdd(cacheName, name => CreateContext(name, KeyMasker.For(_keyMaskingPolicy, BroadcastFlavors.MaskingName(name)))));
 
     /// <summary>A tier built with its own policy, such as a private cache behind the distributed adapter, passes the masker it was given.</summary>
     object IMaskedChangeTokenFactory.CreateContext(string cacheName, KeyMasker masker, bool ignoreSubscriptionGaps) =>

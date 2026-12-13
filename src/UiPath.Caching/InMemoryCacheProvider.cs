@@ -3,7 +3,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching;
 
-public sealed class InMemoryCacheProvider : ICacheProvider
+public sealed class InMemoryCacheProvider : ICacheProvider, IStartupChecks
 {
     private readonly InMemoryCacheOptions _options;
     private readonly CacheOptions _cacheOptions;
@@ -20,6 +20,7 @@ public sealed class InMemoryCacheProvider : ICacheProvider
 
     private readonly Lazy<MultilayerCache> _cache;
     private readonly Lazy<MultilayerHashCache> _hashCache;
+    private int _checked;
 
     public InMemoryCacheProvider(
         IOptions<InMemoryCacheOptions> optionsAccessor,
@@ -33,13 +34,14 @@ public sealed class InMemoryCacheProvider : ICacheProvider
         ICachePolicyFactory policyFactory,
         TimeProvider clock,
         IKeyMaskingPolicy? keyMaskingPolicy = null)
-        : this(KnownCacheProviderNames.InMemory, available: true, optionsAccessor, cacheOptionsAccessor, memoryCacheFactory, cacheEventFactory, changeTokenFactory, topicFactory, cachingTelemetryProvider, loggerFactory, policyFactory, clock, keyMaskingPolicy)
+        : this(KnownCacheProviderNames.InMemory, available: true, deferChecks: false, optionsAccessor, cacheOptionsAccessor, memoryCacheFactory, cacheEventFactory, changeTokenFactory, topicFactory, cachingTelemetryProvider, loggerFactory, policyFactory, clock, keyMaskingPolicy)
     {
     }
 
     internal InMemoryCacheProvider(
         string name,
         bool available,
+        bool deferChecks,
         IOptions<InMemoryCacheOptions> optionsAccessor,
         IOptions<CacheOptions> cacheOptionsAccessor,
         IMemoryCacheFactory memoryCacheFactory,
@@ -85,9 +87,9 @@ public sealed class InMemoryCacheProvider : ICacheProvider
         _policyFactory = policyFactory;
         _cache = new Lazy<MultilayerCache>(BuildCache);
         _hashCache = new Lazy<MultilayerHashCache>(BuildHashCache);
-        if (Enabled)
+        if (!deferChecks)
         {
-            FailSafeLifetimeWarning.Log(loggerFactory.CreateLogger(Name), Name, policyFactory, _options.SizeLimit);
+            RunChecks();
         }
     }
 
@@ -95,11 +97,20 @@ public sealed class InMemoryCacheProvider : ICacheProvider
 
     public bool Enabled => _options.Enabled && _available;
 
-    public ICache CreateCache() =>
-        _cache.Value;
+    public ICache CreateCache()
+    {
+        RunChecks();
+        return _cache.Value;
+    }
 
-    public IHashCache CreateHashCache() =>
-        _hashCache.Value;
+    public IHashCache CreateHashCache()
+    {
+        RunChecks();
+        return _hashCache.Value;
+    }
+
+    void IStartupChecks.RunStartupChecks() =>
+        RunChecks();
 
     public void Dispose()
     {
@@ -112,6 +123,16 @@ public sealed class InMemoryCacheProvider : ICacheProvider
         {
             _hashCache.Value.Dispose();
         }
+    }
+
+    private void RunChecks()
+    {
+        if (Interlocked.Exchange(ref _checked, 1) == 1 || !Enabled)
+        {
+            return;
+        }
+
+        FailSafeLifetimeWarning.Log(_loggerFactory.CreateLogger(Name), Name, _policyFactory, _options.SizeLimit);
     }
 
     private MultilayerCache BuildCache() =>

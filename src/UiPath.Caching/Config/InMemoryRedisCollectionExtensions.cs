@@ -9,13 +9,7 @@ public static class InMemoryRedisCollectionExtensions
         {
             var section = builder.Configuration.GetSection(sectionName);
             RemovedConfigurationKeys.ThrowIfPresent(section, RemovedConfigurationKeys.Multilayer);
-            var result = builder.AddInMemoryRedis(opt => section.Bind(opt));
-            foreach (var flavor in BroadcastFlavors.InMemoryRedis)
-            {
-                builder.Services.Configure<InMemoryRedisCacheOptions>(flavor.Name, opt => builder.Configuration.GetSection(flavor.Name).Bind(opt));
-            }
-
-            return result;
+            return builder.AddInMemoryRedis(opt => section.Bind(opt));
         }
 
         public ICachingBuilder AddInMemoryRedis(Action<InMemoryRedisCacheOptions> configure)
@@ -23,6 +17,7 @@ public static class InMemoryRedisCollectionExtensions
             var options = new InMemoryRedisCacheOptions();
             configure(options);
             builder.Services.Configure(configure);
+            BroadcastFlavors.BindSections<InMemoryRedisCacheOptions>(builder, BroadcastFlavors.InMemoryRedis);
             if (!builder.Enabled || !options.Enabled)
             {
                 return builder;
@@ -64,9 +59,12 @@ public static class InMemoryRedisCollectionExtensions
                         () => options.BroadcastEnable,
                         () => options.Topic,
                         sp.GetRequiredService<IOptions<CacheOptions>>(),
+                        sp.GetRequiredService<ITopicFactory>,
                         sp.GetServices<ICacheProvider>,
                         () => BroadcastFlavors.CreateInMemoryRedisPlain(sp));
-                });
+                },
+                static options => options.BroadcastEnable,
+                static (options, value) => options.BroadcastEnable = value);
             builder.AddBroadcast();
             BroadcastFlavors.AddEventServices(builder);
             return builder;

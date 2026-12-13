@@ -30,6 +30,11 @@ public sealed class CacheFactory : ICacheFactory, IPolicyDefaults
             AddProvider(provider);
         }
 
+        foreach (var alias in _providers.Values.OfType<IFlavorAlias>())
+        {
+            alias.Start();
+        }
+
         _disabledProviderFallback = ValidatedFallback(_options.DisabledProviderFallback);
     }
 
@@ -41,6 +46,7 @@ public sealed class CacheFactory : ICacheFactory, IPolicyDefaults
     {
         this.ThrowIfDisposed(_disposed);
         _providers[provider.Name] = provider;
+        (provider as IFlavorAlias)?.Attach(this);
     }
 
     public ICache CreateCache(string? providerName = null) =>
@@ -69,6 +75,9 @@ public sealed class CacheFactory : ICacheFactory, IPolicyDefaults
         _providers.Clear();
         _disposed = true;
     }
+
+    internal ICacheProvider? FindProvider(string providerName) =>
+        _providers.GetValueOrDefault(providerName);
 
     private ICache DefaultCache() => GetProvider(_options.DefaultCache)?.CreateCache() ?? NullCache.Instance;
 

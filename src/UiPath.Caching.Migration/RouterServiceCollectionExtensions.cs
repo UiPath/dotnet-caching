@@ -310,11 +310,27 @@ public static partial class RouterServiceCollectionExtensions
     internal static bool ClearsOnGap(IServiceProvider root)
     {
         var providers = root.GetServices<ICacheProvider>().ToList();
-        return InstanceMoveHost.ClearsOnGap(
-            providers.Exists(provider => provider is InMemoryRedisCacheProvider { Enabled: true } or FlavorAliasProvider { Name: KnownCacheProviderNames.InMemoryRedis, BaseEnabled: true }),
-            providers.Exists(provider => provider is InMemoryCacheProvider { Enabled: true } or FlavorAliasProvider { Name: KnownCacheProviderNames.InMemory, BaseEnabled: true }),
-            root.GetRequiredService<IOptions<InMemoryRedisCacheOptions>>().Value,
-            root.GetService<IOptions<CacheOptions>>()?.Value ?? new CacheOptions());
+        var layered = providers.Exists(provider => provider is InMemoryRedisCacheProvider { Enabled: true } or FlavorAliasProvider { Name: KnownCacheProviderNames.InMemoryRedis, BaseEnabled: true });
+        var memoryOnly = providers.Exists(provider => provider is InMemoryCacheProvider { Enabled: true } or FlavorAliasProvider { Name: KnownCacheProviderNames.InMemory, BaseEnabled: true });
+        var cache = root.GetService<IOptions<CacheOptions>>()?.Value ?? new CacheOptions();
+        return ServingOptions(root, providers).All(options => InstanceMoveHost.ClearsOnGap(layered, memoryOnly, options, cache));
+    }
+
+    // The options of every layered instance that can serve: the plain one when the alias does not delegate, and each enabled flavor, whose section may override the base.
+    private static List<InMemoryRedisCacheOptions> ServingOptions(IServiceProvider root, List<ICacheProvider> providers)
+    {
+        var options = new List<InMemoryRedisCacheOptions>();
+        var alias = providers.OfType<FlavorAliasProvider>().FirstOrDefault(provider => provider.Name == KnownCacheProviderNames.InMemoryRedis);
+        if (alias is not { DelegatesToFlavor: true })
+        {
+            options.Add(root.GetRequiredService<IOptions<InMemoryRedisCacheOptions>>().Value);
+        }
+
+        var monitor = root.GetRequiredService<IOptionsMonitor<InMemoryRedisCacheOptions>>();
+        options.AddRange(BroadcastFlavors.InMemoryRedis
+            .Where(flavor => providers.Exists(provider => provider.Enabled && string.Equals(provider.Name, flavor.Name, StringComparison.OrdinalIgnoreCase)))
+            .Select(flavor => monitor.Get(flavor.Name)));
+        return options;
     }
 
     // The topic and consumer group of a stack's node: the group is the stack's source identity.

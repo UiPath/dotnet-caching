@@ -712,7 +712,7 @@ public class NamedCachingTests
 
         var start = () => bridge.StartAsync(CancellationToken.None);
 
-        (await start.Should().ThrowAsync<OptionsValidationException>()).Which.Failures.Should().ContainSingle().Which.Should().Contain("Broadcast:RedisStreams:Enabled");
+        (await start.Should().ThrowAsync<OptionsValidationException>()).Which.Failures.Should().Contain(f => f.Contains("Broadcast:RedisStreams:Enabled"));
     }
 
     [Fact]

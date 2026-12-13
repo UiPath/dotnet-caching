@@ -25,23 +25,41 @@ internal static class BroadcastFlavors
             b.Services.TryAddSingleton<ICacheEventFactory, CacheEventFactory>();
         });
 
-    internal static void Add<TOptions>(IServiceCollection services, BroadcastFlavor[] flavors, Func<IServiceProvider, BroadcastFlavor, ICacheProvider> create, Func<IServiceProvider, ICacheProvider> createAlias)
-        where TOptions : class, IMultilayerCacheOptions
+    internal static void Add<TOptions>(
+        IServiceCollection services,
+        BroadcastFlavor[] flavors,
+        Func<IServiceProvider, BroadcastFlavor, ICacheProvider> create,
+        Func<IServiceProvider, ICacheProvider> createAlias,
+        Func<TOptions, bool> broadcastOf,
+        Action<TOptions, bool> setBroadcast)
+        where TOptions : class, IMultilayerCacheOptions, new()
     {
-        if (services.Any(d => d.ServiceType == typeof(FlavorOptionsSetup<TOptions>)))
+        if (services.Any(d => d.ServiceType == typeof(IOptionsFactory<TOptions>)))
         {
             return;
         }
 
-        services.AddSingleton(sp => new FlavorOptionsSetup<TOptions>(sp, flavors));
-        services.Insert(0, ServiceDescriptor.Singleton<IConfigureOptions<TOptions>>(static sp => sp.GetRequiredService<FlavorOptionsSetup<TOptions>>()));
-        services.Insert(0, ServiceDescriptor.Singleton<IPostConfigureOptions<TOptions>>(static sp => sp.GetRequiredService<FlavorOptionsSetup<TOptions>>()));
+        services.AddSingleton<IOptionsFactory<TOptions>>(sp => new FlavorOptionsFactory<TOptions>(sp, flavors, broadcastOf, setBroadcast));
         services.AddSingleton(createAlias);
         foreach (var flavor in flavors)
         {
             services.AddSingleton(sp => create(sp, flavor));
         }
     }
+
+    internal static void BindSections<TOptions>(ICachingBuilder builder, IEnumerable<BroadcastFlavor> flavors)
+        where TOptions : class
+    {
+        foreach (var flavor in flavors)
+        {
+            var section = builder.Configuration.GetSection(flavor.Name);
+            RemovedConfigurationKeys.ThrowIfPresent(section, RemovedConfigurationKeys.Multilayer);
+            builder.Services.Configure<TOptions>(flavor.Name, options => section.Bind(options));
+        }
+    }
+
+    internal static string MaskingName(string cacheName) =>
+        InMemoryRedis.Concat(InMemory).FirstOrDefault(f => string.Equals(f.Name, cacheName, StringComparison.OrdinalIgnoreCase))?.Alias ?? cacheName;
 
     internal static bool IsMemoryOnly(string? providerName) =>
         string.Equals(providerName, KnownCacheProviderNames.InMemory, StringComparison.OrdinalIgnoreCase)
@@ -61,25 +79,26 @@ internal static class BroadcastFlavors
     internal static InMemoryRedisCacheProvider CreateInMemoryRedis(IServiceProvider sp, BroadcastFlavor flavor)
     {
         var options = sp.GetRequiredService<IOptionsMonitor<InMemoryRedisCacheOptions>>().Get(flavor.Name);
-        return CreateInMemoryRedis(sp, flavor.Name, IsAvailable(sp, options.BroadcastEnable, flavor), Options.Create(options));
+        return CreateInMemoryRedis(sp, flavor.Name, flavor.Alias, IsAvailable(sp, options.BroadcastEnable, flavor), Options.Create(options));
     }
 
     internal static InMemoryRedisCacheProvider CreateInMemoryRedisPlain(IServiceProvider sp) =>
-        CreateInMemoryRedis(sp, KnownCacheProviderNames.InMemoryRedis, available: true, sp.GetRequiredService<IOptions<InMemoryRedisCacheOptions>>());
+        CreateInMemoryRedis(sp, KnownCacheProviderNames.InMemoryRedis, KnownCacheProviderNames.InMemoryRedis, available: true, sp.GetRequiredService<IOptions<InMemoryRedisCacheOptions>>());
 
     internal static InMemoryCacheProvider CreateInMemory(IServiceProvider sp, BroadcastFlavor flavor)
     {
         var options = sp.GetRequiredService<IOptionsMonitor<InMemoryCacheOptions>>().Get(flavor.Name);
-        return CreateInMemory(sp, flavor.Name, IsAvailable(sp, options.BroadcastEnable, flavor), Options.Create(options));
+        return CreateInMemory(sp, flavor.Name, flavor.Alias, IsAvailable(sp, options.BroadcastEnable, flavor), Options.Create(options));
     }
 
     internal static InMemoryCacheProvider CreateInMemoryPlain(IServiceProvider sp) =>
-        CreateInMemory(sp, KnownCacheProviderNames.InMemory, available: true, sp.GetRequiredService<IOptions<InMemoryCacheOptions>>());
+        CreateInMemory(sp, KnownCacheProviderNames.InMemory, KnownCacheProviderNames.InMemory, available: true, sp.GetRequiredService<IOptions<InMemoryCacheOptions>>());
 
-    private static InMemoryRedisCacheProvider CreateInMemoryRedis(IServiceProvider sp, string name, bool available, IOptions<InMemoryRedisCacheOptions> options) =>
+    private static InMemoryRedisCacheProvider CreateInMemoryRedis(IServiceProvider sp, string name, string baseName, bool available, IOptions<InMemoryRedisCacheOptions> options) =>
         new(
             name,
             available,
+            deferChecks: true,
             options,
             sp.GetRequiredService<IOptions<CacheOptions>>(),
             sp.GetRequiredService<IMemoryCacheFactory>(),
@@ -92,12 +111,13 @@ internal static class BroadcastFlavors
             sp.GetRequiredService<IDistributedLock>(),
             sp.GetRequiredService<ICachePolicyFactory>(),
             sp.GetRequiredService<TimeProvider>(),
-            sp.GetService<IKeyMaskingPolicy>());
+            BaseNameMaskingPolicy.For(sp.GetService<IKeyMaskingPolicy>(), baseName));
 
-    private static InMemoryCacheProvider CreateInMemory(IServiceProvider sp, string name, bool available, IOptions<InMemoryCacheOptions> options) =>
+    private static InMemoryCacheProvider CreateInMemory(IServiceProvider sp, string name, string baseName, bool available, IOptions<InMemoryCacheOptions> options) =>
         new(
             name,
             available,
+            deferChecks: true,
             options,
             sp.GetRequiredService<IOptions<CacheOptions>>(),
             sp.GetRequiredService<IMemoryCacheFactory>(),
@@ -108,5 +128,5 @@ internal static class BroadcastFlavors
             sp.GetRequiredService<ILoggerFactory>(),
             sp.GetRequiredService<ICachePolicyFactory>(),
             sp.GetRequiredService<TimeProvider>(),
-            sp.GetService<IKeyMaskingPolicy>());
+            BaseNameMaskingPolicy.For(sp.GetService<IKeyMaskingPolicy>(), baseName));
 }
