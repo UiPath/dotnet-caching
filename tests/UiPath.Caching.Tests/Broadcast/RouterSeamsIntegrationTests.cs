@@ -46,7 +46,7 @@ public sealed class RouterSeamsIntegrationTests(RedisContainerFixture fixture) :
         (await publisher.TopicInvalidatedAsync(key)).Should().BeTrue();
 
         await ReadAsync(subscriberNode, transport);
-        await observer.Lost.Task.WaitAsync(Ct);
+        await observer.Lost.Task.WaitAsync(WaitBound, Ct);
         observer.Reasons.Should().Contain(MissedEventsReason.Lost, "the other node's public invalidation expires every subscriber of the topic");
         await ReadAsync(publisherNode, transport);
         ownObserver.Reasons.Should().NotContain(MissedEventsReason.Lost, "a node does not hear its own events, this one included");

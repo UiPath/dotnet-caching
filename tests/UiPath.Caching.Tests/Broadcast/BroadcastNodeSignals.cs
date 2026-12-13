@@ -8,6 +8,9 @@ namespace UiPath.Caching.Tests.Broadcast;
 
 internal sealed class BroadcastNodeSignals : IObserver<ICacheEvent>, IMissedEventsObserver, IDisposable
 {
+    /// <summary>The longest <see cref="ReadyAsync"/> waits for a Pub/Sub subscription, so a regression fails instead of hanging.</summary>
+    private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
+
     private readonly ManualTimeProvider _clock;
     private readonly List<IDisposable> _subscriptions = [];
     private readonly List<ITopic<ICacheEvent>> _topics = [];
@@ -79,7 +82,7 @@ internal sealed class BroadcastNodeSignals : IObserver<ICacheEvent>, IMissedEven
             clock.Advance(due ?? TimeSpan.FromSeconds(5));
             if (!channel.IsSubscribed)
             {
-                await subscribed.Task.WaitAsync(TestContext.Current.CancellationToken);
+                await subscribed.Task.WaitAsync(WaitBound, TestContext.Current.CancellationToken);
             }
         }
         else
