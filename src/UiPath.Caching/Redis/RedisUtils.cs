@@ -50,4 +50,17 @@ internal static class RedisUtils
                 || ex.Message.Contains("ACL failure", StringComparison.OrdinalIgnoreCase)
                 || ex.Message.Contains("not allowed from script", StringComparison.OrdinalIgnoreCase)
                 || ex.Message.Contains("can't run this command", StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary><paramref name="left"/> as the whole milliseconds a script sends with <c>PEXPIRE</c> or <c>PX</c>, at least 1: a deadline that has passed expires the key at once, as it did when the script sent the instant.</summary>
+    internal static long ScriptMilliseconds(TimeSpan left) => Math.Max(1, (long)Math.Ceiling(left.TotalMilliseconds));
+
+    /// <summary>Whether a write may send <paramref name="ttl"/>. The client sends whole milliseconds and Redis refuses a TTL of 0, so a TTL under 1 ms is a life that has run out, and nothing is sent.</summary>
+    internal static bool Sendable(TimeSpan ttl) => ttl.Ticks >= TimeSpan.TicksPerMillisecond;
+
+    /// <summary>Sends <paramref name="transaction"/> and answers false: a slot whose sets lapsed still sends its removes.</summary>
+    internal static async ValueTask<bool> ExecuteLapsedAsync(ITransaction transaction)
+    {
+        await transaction.ExecuteAsync(CommandFlags.DemandMaster).ConfigureAwait(false);
+        return false;
+    }
 }

@@ -13,6 +13,7 @@ internal sealed partial class RedisCache
         RedisValue serialized;
         SerializedPayload payload;
         TimeSpan duration;
+        long since;
         try
         {
             NotCacheableException.ThrowIfNotCacheable<T>();
@@ -21,6 +22,7 @@ internal sealed partial class RedisCache
                 return AddOutcome.NotSent;
             }
 
+            since = Clock.GetTimestamp();
             duration = CallerDuration(expiration);
             if (IsDefault(value))
             {
@@ -55,12 +57,9 @@ internal sealed partial class RedisCache
                 added = await _write.ExecuteAsync(static (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
-                    s.Trace.MarkSent();
-                    return s.Self._readsTombstones
-                        ? s.Trace.AcknowledgeAsync(s.Self.AddOverTombstoneAsync(s.Key, s.Serialized, s.Expiration).AsTask())
-                        : s.Trace.AcknowledgeAsync(s.Self.Database.StringSetAsync(s.Key, s.Serialized, s.Expiration, When.NotExists, CommandFlags.DemandMaster));
+                    return s.Self.SendCreateOnceAsync(s.Key, s.Serialized, s.Life, s.Trace);
                 },
-                (Self: this, Key: redisKey, Serialized: serialized, Expiration: duration, Trace: trace),
+                (Self: this, Key: redisKey, Serialized: serialized, Life: new SendLife(duration, since), Trace: trace),
                 default,
                 token).ConfigureAwait(false);
                 operation.Stop();
@@ -121,12 +120,27 @@ internal sealed partial class RedisCache
         }
     }
 
+    /// <summary>One attempt of <c>TryCreateAsync</c> with the life left now; nothing is sent, nor marked sent, once that life has run out.</summary>
+    private ValueTask<bool> SendCreateOnceAsync(RedisKey key, RedisValue serialized, SendLife life, SendTrace trace)
+    {
+        var left = life.Left(Clock);
+        if (!RedisUtils.Sendable(left))
+        {
+            return new ValueTask<bool>(false);
+        }
+
+        trace.MarkSent();
+        return _readsTombstones
+            ? trace.AcknowledgeAsync(AddOverTombstoneAsync(key, serialized, left).AsTask())
+            : trace.AcknowledgeAsync(Database.StringSetAsync(key, serialized, left, When.NotExists, CommandFlags.DemandMaster));
+    }
+
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<StoreOutcome> WritePlainAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token)
     {
         RedisKey redisKey;
         ValueFormat format;
-        TimeSpan duration;
+        SendLife duration;
         try
         {
             NotCacheableException.ThrowIfNotCacheable<T>();
@@ -137,7 +151,8 @@ internal sealed partial class RedisCache
 
             // The migration seam writes plain values, so it asks for no frame and keeps today's conversion of the instant.
             format = FormatFor(policy, forWrite: true);
-            duration = CallerDuration(expiration);
+            var since = Clock.GetTimestamp();
+            duration = new SendLife(CallerDuration(expiration), since);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -167,7 +182,7 @@ internal sealed partial class RedisCache
 
     /// <summary>The write of <c>SetAsync</c>, with the trace owned by this one command through every retry.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    private async ValueTask SendSetAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, T? value, TimeSpan expiration, TFormat format, SendTrace trace, CancellationToken token)
+    private async ValueTask SendSetAsync<T, TFormat>(CacheKey cacheKey, RedisKey redisKey, T? value, SendLife expiration, TFormat format, SendTrace trace, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
         NoteWritten(redisKey);
@@ -177,15 +192,14 @@ internal sealed partial class RedisCache
         {
             if (IsDefault(value))
             {
-                if (_cacheNullValues && expiration > TimeSpan.Zero)
+                if (_cacheNullValues && expiration.Life > TimeSpan.Zero)
                 {
                     ret = await _write.ExecuteAsync(static (s, token) =>
                     {
                         token.ThrowIfCancellationRequested();
-                        s.Trace.MarkSent();
-                        return s.Trace.AcknowledgeAsync(s.Self.Database.StringSetAsync(s.Key, RedisValue.EmptyString, s.Expiration, When.Always, CommandFlags.DemandMaster));
+                        return s.Self.SendSetOnceAsync(s.Key, s.Value, s.Life, s.Trace);
                     },
-                    (Self: this, Key: redisKey, Expiration: expiration, Trace: trace),
+                    (Self: this, Key: redisKey, Value: RedisValue.EmptyString, Life: expiration, Trace: trace),
                     default,
                     token).ConfigureAwait(false);
                 }
@@ -204,10 +218,9 @@ internal sealed partial class RedisCache
                     ret = await _write.ExecuteAsync(static (s, token) =>
                     {
                         token.ThrowIfCancellationRequested();
-                        s.Trace.MarkSent();
-                        return s.Trace.AcknowledgeAsync(s.Self.Database.StringSetAsync(s.Key, s.Serialized, s.Expiration, When.Always, CommandFlags.DemandMaster));
+                        return s.Self.SendSetOnceAsync(s.Key, s.Serialized, s.Life, s.Trace);
                     },
-                    (Self: this, Key: redisKey, Serialized: serialized, Expiration: expiration, Trace: trace),
+                    (Self: this, Key: redisKey, Serialized: serialized, Life: expiration, Trace: trace),
                     default,
                     token).ConfigureAwait(false);
                 }
@@ -230,6 +243,19 @@ internal sealed partial class RedisCache
             NoteWritten(redisKey);
             operation.Track(ret);
         }
+    }
+
+    /// <summary>One attempt of <c>SetAsync</c> with the life left now; nothing is sent, nor marked sent, once that life has run out.</summary>
+    private ValueTask<bool> SendSetOnceAsync(RedisKey key, RedisValue value, SendLife life, SendTrace trace)
+    {
+        var left = life.Left(Clock);
+        if (!RedisUtils.Sendable(left))
+        {
+            return new ValueTask<bool>(false);
+        }
+
+        trace.MarkSent();
+        return trace.AcknowledgeAsync(Database.StringSetAsync(key, value, left, When.Always, CommandFlags.DemandMaster));
     }
 
     /// <summary>The delete of <c>RemoveAsync</c>, with the trace owned by this one command through every retry.</summary>

@@ -147,6 +147,21 @@ public class LibraryReplayTests
     }
 
     [Fact]
+    public async Task A_kept_set_sent_after_the_restore_keeps_the_deadline_of_its_call()
+    {
+        using var rig = new Rig();
+        rig.Down();
+        rig.NoteSet("a", LibraryPolicy);
+        rig.Clock.Advance(TimeSpan.FromMinutes(4));
+
+        await rig.RestoreAsync();
+
+        var scripts = rig.Scripts();
+        scripts.Should().ContainSingle();
+        ((long)scripts[0][3]).Should().Be((long)TimeSpan.FromMinutes(26).TotalMilliseconds, "the set's deadline is 30 minutes from its call, and 4 of them passed while Redis was down");
+    }
+
+    [Fact]
     public async Task A_note_is_sent_while_it_is_inside_the_window_and_dropped_after_it()
     {
         using var inside = new Rig();

@@ -54,7 +54,7 @@ public class RedisHashCacheMigrationOutcomeTests(ITestContextAccessor testContex
         Stub();
         var denied = new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'expire' command");
         var flags = new List<CommandFlags>();
-        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<DateTime?>(), Arg.Do<CommandFlags>(flags.Add)).Returns(true);
+        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Do<CommandFlags>(flags.Add)).Returns(true);
 
         (await sut.WriteAsync("k", Fields, Replace, null, Token)).Should().Be(StoreOutcome.Committed);
         (await sut.SetAsync("k", Fields, Replace, null, Token)).Should().BeTrue();
@@ -62,7 +62,7 @@ public class RedisHashCacheMigrationOutcomeTests(ITestContextAccessor testContex
         flags[0].HasFlag(CommandFlags.FireAndForget).Should().BeFalse("a traced write is answered by its expiry command");
         flags[1].HasFlag(CommandFlags.FireAndForget).Should().BeTrue("the library's own write is unchanged");
 
-        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<DateTime?>(), Arg.Any<CommandFlags>()).Returns(Task.FromException<bool>(denied));
+        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(Task.FromException<bool>(denied));
         _transaction.KeyPersistAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(Task.FromException<bool>(denied));
         var persistent = new HashCacheEntryOptions(ExpireTime: DateTimeOffset.MaxValue, SetOption: HashCacheSetOption.HashReplace);
 
@@ -198,7 +198,7 @@ public class RedisHashCacheMigrationOutcomeTests(ITestContextAccessor testContex
 
         (await write).Should().Be(StoreOutcome.Failed);
         await _transaction.DidNotReceive().HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>());
-        _ = _transaction.DidNotReceiveWithAnyArgs().KeyExpireAsync(default, default(DateTime?), default);
+        _ = _transaction.DidNotReceiveWithAnyArgs().KeyExpireAsync(default, default(TimeSpan?), default);
     }
 
     [Fact]
@@ -278,10 +278,10 @@ public class RedisHashCacheMigrationOutcomeTests(ITestContextAccessor testContex
         _transaction.Received().AddCondition(Arg.Any<Condition>());
 
         var denied = new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'expire' command");
-        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<DateTime?>(), Arg.Any<CommandFlags>()).Returns(Task.FromException<bool>(denied));
+        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(Task.FromException<bool>(denied));
         (await sut.RenewExpiryAsync<string>("k", Replace, null, Token)).Should().Be(StoreOutcome.Unknown, "EXEC ran and the expiry in it did not, which leaves the metadata and the fields as they were but is no answer that nothing was applied");
 
-        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<DateTime?>(), Arg.Any<CommandFlags>()).Returns(true);
+        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(true);
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(false);
         (await sut.RenewExpiryAsync<string>("k", Replace, null, Token)).Should().Be(StoreOutcome.Failed, "the condition that the hash is there failed");
     }
@@ -373,7 +373,7 @@ public class RedisHashCacheMigrationOutcomeTests(ITestContextAccessor testContex
         (await sut.WriteAsync("k", Fields, Replace with { SetOption = HashCacheSetOption.HashReplace }, null, Token)).Should().Be(StoreOutcome.Failed);
 
         await _transaction.DidNotReceiveWithAnyArgs().ExecuteAsync(default);
-        _ = _transaction.DidNotReceiveWithAnyArgs().KeyExpireAsync(default, default(DateTime?), default);
+        _ = _transaction.DidNotReceiveWithAnyArgs().KeyExpireAsync(default, default(TimeSpan?), default);
     }
 
     // A script that fails from inside has run commands: the write may have applied, so it is not run again another way, whatever the fallback would then find.
@@ -418,7 +418,7 @@ public class RedisHashCacheMigrationOutcomeTests(ITestContextAccessor testContex
     {
         _transaction.HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>()).Returns(Task.CompletedTask);
         _transaction.HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue>(), Arg.Any<When>(), Arg.Any<CommandFlags>()).Returns(true);
-        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<DateTime?>(), Arg.Any<CommandFlags>()).Returns(true);
+        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(true);
         _transaction.KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
         _database.KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);

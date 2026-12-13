@@ -333,6 +333,9 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     private protected static TItem[] Pick<TItem>(TItem[] items, int[] positions) =>
         positions.Length == items.Length ? items : Array.ConvertAll(positions, i => items[i]);
 
+    /// <summary>The life left to <paramref name="deadline"/> on this node's clock, read when a write is sent: the write sends it as the key's TTL, so the server's clock never moves the deadline and a retry keeps it. Not positive once the deadline has passed.</summary>
+    private protected TimeSpan LifeLeft(DateTimeOffset deadline) => deadline - Clock.GetUtcNow();
+
     /// <summary>Waits for the first connect without blocking a thread, before a step that must run ahead of the command, such as reading the keys' slots; free once connected.</summary>
     private protected ValueTask EnsureConnectedAsync(IResiliencePipeline pipeline, CancellationToken token)
     {

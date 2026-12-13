@@ -259,11 +259,12 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
 
     internal TimeSpan LifeFor(CachePolicy? policy) => PolicyDuration(policy);
 
-    private static void QueueExpirationUpdate(ITransaction transaction, RedisKey redisKey, DateTimeOffset expiration)
+    /// <summary>Queues the expiry of <paramref name="expiration"/> as the life left on <paramref name="clock"/>: an instant on this node's clock means nothing on the server's.</summary>
+    private static void QueueExpirationUpdate(ITransaction transaction, RedisKey redisKey, DateTimeOffset expiration, TimeProvider clock)
     {
         if (expiration != DateTimeOffset.MaxValue)
         {
-            transaction.KeyExpireAsync(redisKey, expiration.UtcDateTime, CommandFlags.DemandMaster | CommandFlags.FireAndForget).Forget();
+            transaction.KeyExpireAsync(redisKey, expiration - clock.GetUtcNow(), CommandFlags.DemandMaster | CommandFlags.FireAndForget).Forget();
             return;
         }
         transaction.KeyPersistAsync(redisKey, CommandFlags.DemandMaster | CommandFlags.FireAndForget).Forget();
@@ -309,7 +310,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
 
             // Observed now: an uncommitted transaction leaves it unawaited.
             addTask.Forget();
-            QueueExpirationUpdate(transaction, redisKey, expiration);
+            QueueExpirationUpdate(transaction, redisKey, expiration, Clock);
 
             var committed = await WritePipeline.ExecuteAsync(static (s, token) =>
             {

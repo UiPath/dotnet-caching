@@ -159,7 +159,7 @@ public class CallerCancellationTests(ITestContextAccessor testContextAccessor) :
     public async Task A_refresh_the_caller_cancels_reaches_the_caller()
     {
         var pending = Pending<bool>();
-        _database.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<DateTime?>(), Arg.Any<CommandFlags>()).Returns(pending.Task);
+        _database.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(pending.Task);
 
         await CancelMidFlightAsync(pending, token => Sut.RefreshAsync<string>(_cacheKey, TimeSpan.FromMinutes(1), policy: null, token).AsTask());
     }

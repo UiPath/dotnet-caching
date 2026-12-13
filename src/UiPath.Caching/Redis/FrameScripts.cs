@@ -3,17 +3,18 @@ namespace UiPath.Caching.Redis;
 /// <summary>The server-side scripts of a node that reads entry frames. The refresh runs for every key such a node refreshes, because only the server knows what the key holds when the command lands.</summary>
 internal static partial class FrameScripts
 {
-    /// <summary>The <c>SET</c> option that gives the unwrapped value the requested instant; a server before 6.2 does not know it.</summary>
-    internal const string UnwrapOption = "PXAT";
+    /// <summary>The <c>SET</c> option that gives the unwrapped value the requested life left, in milliseconds.</summary>
+    internal const string UnwrapOption = "PX";
 
     /// <summary>The mark in <c>ARGV[1]</c> that asks for no expiration.</summary>
     internal const string Never = "-1";
 
     internal const string RefreshTemplate = """
         local at = ARGV[1]
+        local left = ARGV[3]
         local function today()
           if at == '-1' then return redis.call('PERSIST', KEYS[1]) end
-          return redis.call('PEXPIREAT', KEYS[1], at)
+          return redis.call('PEXPIRE', KEYS[1], left)
         end
         local function stamp()
           if at == '-1' then return '\255\255\255\255\255\255\255\127' end
@@ -87,7 +88,7 @@ internal static partial class FrameScripts
         if at == '-1' then
           set = { pcall(redis.call, 'SET', KEYS[1], inner) }
         else
-          set = { pcall(redis.call, 'SET', KEYS[1], inner, '@OPTION@', at) }
+          set = { pcall(redis.call, 'SET', KEYS[1], inner, '@OPTION@', left) }
         end
         if set[1] then return 1 end
         if says(set[2], 'syntax') then return 0 end
@@ -97,7 +98,7 @@ internal static partial class FrameScripts
     /// <summary>The refresh script, for a server that knows <see cref="UnwrapOption"/>.</summary>
     internal static readonly string Refresh = BuildRefresh(UnwrapOption);
 
-    /// <summary>The refresh script with <paramref name="setOption"/> as the <c>SET</c> option of the unwrap, so a test can give it a word that no server knows. ARGV[1] is the requested expiration in Unix milliseconds, or <see cref="Never"/>; ARGV[2] is 1 while the frame gate is open. Every path ends in one command that writes, or in none, and nothing runs after it, except that an open gate first rewrites the deadline of a frame that carries one. That rewrite may fail, for a user without the <c>SETRANGE</c> grant or at <c>maxmemory</c>; the TTL command still runs and the old deadline stays. The instance move's refusal probe after a discarded transaction is a <c>SETRANGE</c> too, so for such a user it finds no refusal and the side is not blamed.</summary>
+    /// <summary>The refresh script with <paramref name="setOption"/> as the <c>SET</c> option of the unwrap, so a test can give it a word that no server knows. ARGV[1] is the requested expiration in Unix milliseconds on the writer's clock, which only a frame's deadline stores, or <see cref="Never"/>; ARGV[2] is 1 while the frame gate is open; ARGV[3] is the life left in milliseconds, which the key's TTL gets, so the server's clock never moves it. Every path ends in one command that writes, or in none, and nothing runs after it, except that an open gate first rewrites the deadline of a frame that carries one. That rewrite may fail, for a user without the <c>SETRANGE</c> grant or at <c>maxmemory</c>; the TTL command still runs and the old deadline stays. The instance move's refusal probe after a discarded transaction is a <c>SETRANGE</c> too, so for such a user it finds no refusal and the side is not blamed.</summary>
     internal static string BuildRefresh(string setOption) =>
         RefreshTemplate.Replace("@OPTION@", setOption, StringComparison.Ordinal);
 }

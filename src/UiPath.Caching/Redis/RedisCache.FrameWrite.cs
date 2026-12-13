@@ -153,7 +153,13 @@ internal sealed partial class RedisCache
     internal (RedisValue Bytes, TimeSpan Ttl)? SendFormLeft(RedisValue stored, DateTimeOffset until, in WriteAnchor anchor)
     {
         var left = anchor.Left(Clock, until);
-        return left > TimeSpan.Zero ? SendFormFor(stored, left, GateNow()) : null;
+        if (left <= TimeSpan.Zero)
+        {
+            return null;
+        }
+
+        var form = SendFormFor(stored, left, GateNow());
+        return RedisUtils.Sendable(form.Ttl) ? form : null;
     }
 
     /// <summary>The gate answers a send reads once: the frame gate, and the stamp gate when stamps are written, since a node that cannot read a stamp may have joined after the frame was built.</summary>

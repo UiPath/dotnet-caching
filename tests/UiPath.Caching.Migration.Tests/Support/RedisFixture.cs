@@ -47,6 +47,21 @@ public sealed class RedisFixture : IAsyncLifetime
         return ttl is { } remaining ? (before.Add(remaining).UtcDateTime, after.Add(remaining).UtcDateTime) : null;
     }
 
+    /// <summary>Asserts that the key exists and that its TTL is the life <paramref name="deadline"/> had when the library wrote it at <paramref name="writtenAt"/> on its own clock, within a second, or that it is persistent. The library sends the time left on its own clock, so the server's clock does not enter it; a source that sends an instant is checked with <see cref="AssertExpiryAsync"/>.</summary>
+    internal static async Task AssertLifeLeftAsync(IDatabase database, RedisKey key, DateTimeOffset deadline, DateTimeOffset writtenAt)
+    {
+        (await database.KeyExistsAsync(key, CommandFlags.DemandMaster)).Should().BeTrue("the key {0} should exist", key);
+        var ttl = await database.KeyTimeToLiveAsync(key, CommandFlags.DemandMaster);
+        if (deadline == DateTimeOffset.MaxValue)
+        {
+            ttl.Should().BeNull("the key {0} should be persistent", key);
+            return;
+        }
+
+        ttl.Should().NotBeNull("the key {0} should have a TTL", key);
+        ttl!.Value.Should().BeCloseTo(deadline - writtenAt, TimeSpan.FromSeconds(1), "the life left of {0} on the writer's clock", key);
+    }
+
     /// <summary>Asserts that the key exists and has the expected deadline or is persistent.</summary>
     internal static async Task AssertExpiryAsync(IDatabase database, RedisKey key, DateTimeOffset deadline)
     {

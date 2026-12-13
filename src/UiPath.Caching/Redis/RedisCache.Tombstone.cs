@@ -7,8 +7,8 @@ internal sealed partial class RedisCache : IFencedFillTier
     /// <summary>Persists the key unless it holds a tombstone, in one step.</summary>
     private const string PersistUnlessTombstoneScript = "local ok, h = pcall(redis.call, 'GETRANGE', KEYS[1], 0, 1) if ok then local a, b = string.byte(h, 1, 2) if a == 15 and b and b >= 48 and b <= 57 then return 0 end end return redis.call('PERSIST', KEYS[1])";
 
-    /// <summary>Sets the key's deadline (ARGV[1], Unix milliseconds) unless it holds a tombstone, in one step.</summary>
-    private const string ExpireUnlessTombstoneScript = "local ok, h = pcall(redis.call, 'GETRANGE', KEYS[1], 0, 1) if ok then local a, b = string.byte(h, 1, 2) if a == 15 and b and b >= 48 and b <= 57 then return 0 end end return redis.call('PEXPIREAT', KEYS[1], ARGV[1])";
+    /// <summary>Sets the key's life left (ARGV[1], milliseconds on the node's clock) unless it holds a tombstone, in one step.</summary>
+    private const string ExpireUnlessTombstoneScript = "local ok, h = pcall(redis.call, 'GETRANGE', KEYS[1], 0, 1) if ok then local a, b = string.byte(h, 1, 2) if a == 15 and b and b >= 48 and b <= 57 then return 0 end end return redis.call('PEXPIRE', KEYS[1], ARGV[1])";
 
     /// <summary>Sets the key (ARGV[1], for ARGV[2] milliseconds, none for 0) when it is missing or holds a tombstone, in one step; a value or a key of another type keeps it.</summary>
     private const string AddUnlessValueScript = "local ok, h = pcall(redis.call, 'GETRANGE', KEYS[1], 0, 1) if not ok then return 0 end if h == '' then if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end else local a, b = string.byte(h, 1, 2) if not (a == 15 and b and b >= 48 and b <= 57) then return 0 end end if tonumber(ARGV[2]) > 0 then redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2]) else redis.call('SET', KEYS[1], ARGV[1]) end return 1";
@@ -172,14 +172,13 @@ internal sealed partial class RedisCache : IFencedFillTier
         return await RefreshUnlessTombstoneAsync(key, null).ConfigureAwait(false);
     }
 
-    private async ValueTask<bool> ExpireUnlessTombstoneAsync(RedisKey key, DateTime expiration)
+    private async ValueTask<bool> ExpireUnlessTombstoneAsync(RedisKey key, DateTimeOffset expiration)
     {
         if (TombstoneScriptsOn)
         {
             try
             {
-                var at = new DateTimeOffset(expiration.ToUniversalTime()).ToUnixTimeMilliseconds();
-                return IsOne(await Database.ScriptEvaluateAsync(ExpireUnlessTombstoneScript, [key], [at], RefreshFlags).ConfigureAwait(false));
+                return IsOne(await Database.ScriptEvaluateAsync(ExpireUnlessTombstoneScript, [key], [RedisUtils.ScriptMilliseconds(LifeLeft(expiration))], RefreshFlags).ConfigureAwait(false));
             }
             catch (Exception ex) when (RedisUtils.RefusesScript(ex))
             {
@@ -191,7 +190,7 @@ internal sealed partial class RedisCache : IFencedFillTier
     }
 
     /// <summary>Changes the key's deadline in a transaction that commits only while the key is as inspected; a tombstone seen is put back to its grace and the refresh is refused.</summary>
-    private async ValueTask<bool> RefreshUnlessTombstoneAsync(RedisKey key, DateTime? expiration)
+    private async ValueTask<bool> RefreshUnlessTombstoneAsync(RedisKey key, DateTimeOffset? expiration)
     {
         var head = await Database.StringGetRangeAsync(key, 0, TombstoneValue.MaxLength, CommandFlags.DemandMaster).ConfigureAwait(false);
         if (IsTombstoneHead(head))
@@ -210,7 +209,7 @@ internal sealed partial class RedisCache : IFencedFillTier
         transaction.AddCondition(head.Length() > TombstoneValue.MaxLength ? Condition.StringLengthGreaterThan(key, TombstoneValue.MaxLength) : Condition.StringEqual(key, head));
         if (expiration is { } at)
         {
-            transaction.KeyExpireAsync(key, at, CommandFlags.DemandMaster).Forget();
+            transaction.KeyExpireAsync(key, LifeLeft(at), CommandFlags.DemandMaster).Forget();
         }
         else
         {
@@ -221,17 +220,19 @@ internal sealed partial class RedisCache : IFencedFillTier
     }
 
     /// <summary>The refresh of a frame-aware node: the refresh script and no other command, whatever <c>ReadScriptsEnabled</c> says. It never changes a frame with a window; every other value gets the plain command in one step on the server, and a frame with a deadline gets the new one in the same step. The gate is asked here, at the send, and the arguments are built again for each attempt of the write pipeline.</summary>
-    private async ValueTask<bool> ExpireFrameAwareAsync(RedisKey key, DateTime? expiration)
+    private async ValueTask<bool> ExpireFrameAwareAsync(RedisKey key, DateTimeOffset expiration)
     {
         if (Volatile.Read(ref _refreshScriptRefused) != 0 && Clock.GetElapsedTime(Volatile.Read(ref _refreshScriptRefusedAt)) < RefreshScriptRetryAfter)
         {
             return false;
         }
 
+        var never = expiration == DateTimeOffset.MaxValue;
         RedisValue[] arguments =
         [
-            expiration is { } at ? Math.Max(1, new DateTimeOffset(at.ToUniversalTime()).ToUnixTimeMilliseconds()) : FrameScripts.Never,
+            never ? FrameScripts.Never : Math.Max(1, expiration.ToUnixTimeMilliseconds()),
             FrameWrites.Allowed ? 1 : 0,
+            never ? FrameScripts.Never : RedisUtils.ScriptMilliseconds(LifeLeft(expiration)),
         ];
         if (BeforeRefreshSend is { } hook)
         {

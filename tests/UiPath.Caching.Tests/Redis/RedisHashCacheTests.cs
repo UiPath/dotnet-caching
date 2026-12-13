@@ -258,7 +258,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     {
         _redisCacheOptions.ReadFrom = RedisReadFrom.Replica;
         var flags = StubFieldReads();
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>()).Returns(true);
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(true);
         await Sut.RefreshAsync<string>(_cacheKey, TimeSpan.FromMinutes(1), policy: null, testContextAccessor.Current.CancellationToken);
 
         await Sut.GetItemAsync<string>(_cacheKey, "f", policy: null, token: testContextAccessor.Current.CancellationToken);
@@ -331,7 +331,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     public async Task A_refresh_the_caller_cancels_reaches_the_caller_and_is_not_logged_or_counted()
     {
         var pending = PendingHash<bool>();
-        _database.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<DateTime?>(), Arg.Any<CommandFlags>()).Returns(pending.Task);
+        _database.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(pending.Task);
 
         await CancelHashCallMidFlightAsync(pending, token => Sut.RefreshAsync<string>(_cacheKey, TimeSpan.FromMinutes(1), policy: null, token).AsTask());
     }
@@ -710,7 +710,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
         _database.Multiplexer.GetHashSlot(Arg.Any<RedisKey>()).Returns(7);
         _database.HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>()).Returns(Task.CompletedTask);
-        _database.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<DateTime?>(), Arg.Any<CommandFlags>()).Returns(true);
+        _database.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(true);
         _database.KeyRenameAsync(Arg.Any<RedisKey>(), Arg.Any<RedisKey>(), Arg.Any<When>(), Arg.Any<CommandFlags>()).Returns(true);
         var values = Enumerable.Range(0, 8).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
 
@@ -808,7 +808,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         var written = calls.Where(c => c.GetMethodInfo().Name == nameof(IDatabaseAsync.HashSetAsync)).Select(c => (RedisKey)c.GetArguments()[0]!).ToArray();
         var expiries = calls.Where(c => c.GetMethodInfo().Name == nameof(IDatabaseAsync.KeyExpireAsync)).ToArray();
         expiries.Select(c => (RedisKey)c.GetArguments()[0]!).Should().Equal(written);
-        expiries.Select(c => c.GetArguments()[1]).Should().AllBeEquivalentTo((DateTime?)deadline.UtcDateTime);
+        expiries.Select(c => c.GetArguments()[1]).Should().AllBeEquivalentTo((TimeSpan?)TimeSpan.FromMinutes(5));
         await _database.DidNotReceive().HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>());
     }
 
@@ -962,7 +962,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         Sut = null;
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(false);
         _transaction.HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>()).Returns(Task.FromCanceled(new CancellationToken(true)));
-        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<DateTime?>(), Arg.Any<CommandFlags>()).Returns(Task.FromCanceled<bool>(new CancellationToken(true)));
+        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(Task.FromCanceled<bool>(new CancellationToken(true)));
         _database.HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>()).Returns(Task.CompletedTask);
         var values = Enumerable.Range(0, 8).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
 
@@ -1000,7 +1000,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         Sut = null;
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(false);
         _transaction.HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>()).Returns(_ => Task.FromException(new RedisCommandException("WRONGTYPE")));
-        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<DateTime?>(), Arg.Any<CommandFlags>()).Returns(_ => Task.FromException<bool>(new RedisCommandException("WRONGTYPE")));
+        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(_ => Task.FromException<bool>(new RedisCommandException("WRONGTYPE")));
         _database.HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>()).Returns(Task.CompletedTask);
         var values = Enumerable.Range(0, 8).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
 
@@ -1026,7 +1026,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
 
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(_ => Task.FromException<bool>(new TimeoutException("exec")));
         _transaction.HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>()).Returns(_ => Task.FromException(new RedisException(marker)));
-        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<DateTime?>(), Arg.Any<CommandFlags>()).Returns(_ => Task.FromException<bool>(new RedisException(marker)));
+        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(_ => Task.FromException<bool>(new RedisException(marker)));
         _database.HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>()).Returns(Task.CompletedTask);
         var values = Enumerable.Range(0, 8).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
         TaskScheduler.UnobservedTaskException += OnUnobserved;
@@ -1079,7 +1079,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         var calls = 0;
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>())
             .Returns(_ => Interlocked.Increment(ref calls) == 2 ? Task.FromException<bool>(new RedisException("down")) : Task.FromResult(true));
-        _database.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<DateTime?>(), Arg.Any<CommandFlags>()).Returns(true);
+        _database.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(true);
         var values = Enumerable.Range(0, 8).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
 
         (await Sut.SetAsync(_cacheKey, values, TimeSpan.FromMinutes(5), policy: null, token: testContextAccessor.Current.CancellationToken)).Should().BeFalse();
@@ -1095,7 +1095,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         Sut = null;
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
         _database.HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>()).Returns(Task.CompletedTask);
-        _database.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<DateTime?>(), Arg.Any<CommandFlags>()).Returns(true);
+        _database.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(true);
         var values = Enumerable.Range(0, 8).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
 
         (await Sut.SetAsync(_cacheKey, values, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5), SetOption: HashCacheSetOption.HashReplace), policy: null, token: testContextAccessor.Current.CancellationToken)).Should().BeTrue();
@@ -2187,12 +2187,12 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     public async Task Refresh_works_as_expected(int? expirationMinutes)
     {
         var fieldsCalled = false;
-        DateTime actualExpiration = default;
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget)
+        TimeSpan actualExpiration = default;
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget)
             .Returns(c =>
             {
                 fieldsCalled = true;
-                actualExpiration = ((DateTime?)c[1]).GetValueOrDefault();
+                actualExpiration = ((TimeSpan?)c[1]).GetValueOrDefault();
                 return _fixture.Create<bool>();
             });
 
@@ -2204,8 +2204,8 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         fieldsCalled.Should().BeTrue();
         _logger.ReceivedCalls().Should().Contain(c => c.GetMethodInfo().Name == "Log" && (LogLevel)c.GetArguments()[0]! == LogLevel.Trace);
         var expectedTime = expirationMinutes.HasValue
-            ? _clock.UtcNow.AddMinutes(expirationMinutes.Value).UtcDateTime
-            : _clock.UtcNow.Add(_redisCacheOptions.DefaultExpiration ?? TimeSpan.MinValue).UtcDateTime;
+            ? TimeSpan.FromMinutes(expirationMinutes.Value)
+            : _redisCacheOptions.DefaultExpiration ?? TimeSpan.MinValue;
         actualExpiration.Should().Be(expectedTime);
     }
 
@@ -2213,25 +2213,25 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     public async Task Refresh_default_expiration()
     {
         var fieldsCalled = false;
-        DateTime actualExpiration = default;
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget)
+        TimeSpan actualExpiration = default;
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget)
             .Returns(c =>
             {
                 fieldsCalled = true;
-                actualExpiration = ((DateTime?)c[1]).GetValueOrDefault();
+                actualExpiration = ((TimeSpan?)c[1]).GetValueOrDefault();
                 return _fixture.Create<bool>();
             });
 
         await Sut.RefreshAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
         fieldsCalled.Should().BeTrue();
-        var expectedTime = _clock.UtcNow.Add(_redisCacheOptions.DefaultExpiration ?? TimeSpan.MinValue).UtcDateTime;
+        var expectedTime = _redisCacheOptions.DefaultExpiration ?? TimeSpan.MinValue;
         actualExpiration.Should().Be(expectedTime);
     }
 
     [Fact]
     public async Task Refresh_redis_exception_timespan()
     {
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget)
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget)
             .ThrowsAsync<Exception>();
 
         var actual = await Sut.RefreshAsync<string>(_cacheKey, TimeSpan.FromMinutes(5), token: testContextAccessor.Current.CancellationToken);
@@ -2241,7 +2241,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     [Fact]
     public async Task Refresh_redis_exception_datetime()
     {
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget)
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget)
             .ThrowsAsync<Exception>();
 
         var actual = await Sut.RefreshAsync<string>(_cacheKey, _clock.UtcNow.AddMinutes(5), token: testContextAccessor.Current.CancellationToken);
@@ -2261,7 +2261,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     [Fact]
     public async Task Refresh_HashCacheEntryOptions_expired()
     {
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget)
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget)
             .ThrowsAsync<Exception>();
         var options = new HashCacheEntryOptions(Now.Subtract(TimeSpan.FromMilliseconds(1)), null, null);
         await Sut.RefreshAsync<string>(_cacheKey, options, token: testContextAccessor.Current.CancellationToken);
@@ -2273,13 +2273,13 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     public async Task Refresh_HashCacheEntryOptions_with_extended_props()
     {
         var metadata = _fixture.Create<IDictionary<string, string?>>();
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget)
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget)
             .ThrowsAsync<Exception>();
         var options = new HashCacheEntryOptions(default, _fixture.Create<TimeSpan>(), metadata);
         var actual = await Sut.RefreshAsync<string>(_cacheKey, options, token: testContextAccessor.Current.CancellationToken);
         await _database.DidNotReceive().KeyDeleteAsync(_redisKey, Arg.Any<CommandFlags>());
         await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>());
-        await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>());
+        await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>());
         await _transaction.Received(1).ExecuteAsync(CommandFlags.DemandMaster);
         actual.Should().BeTrue();
     }
@@ -2287,13 +2287,13 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     [Fact]
     public async Task Refresh_HashCacheEntryOptions_no_extended_props()
     {
-        _database.KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget)
+        _database.KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget)
             .ThrowsAsync<Exception>();
         var options = new HashCacheEntryOptions(default, _fixture.Create<TimeSpan>(), default);
         await Sut.RefreshAsync<string>(_cacheKey, options, token: testContextAccessor.Current.CancellationToken);
         await _database.DidNotReceive().KeyDeleteAsync(_redisKey, Arg.Any<CommandFlags>());
         await _transaction.Received(1).HashDeleteAsync(_redisKey, new RedisValue("_metadata_"), Arg.Any<CommandFlags>());
-        await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>());
+        await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>());
         await _transaction.Received(1).ExecuteAsync(CommandFlags.DemandMaster);
     }
 
@@ -2303,7 +2303,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     {
         await Sut.RefreshAsync<string>(_cacheKey, TimeSpan.MaxValue, policy: null, testContextAccessor.Current.CancellationToken);
 
-        await _database.DidNotReceive().KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>());
+        await _database.DidNotReceive().KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>());
         await _database.Received(1).KeyPersistAsync(_redisKey, Arg.Any<CommandFlags>());
     }
 
@@ -2316,7 +2316,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
 
         actual.Should().BeTrue();
         await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
-        await _transaction.DidNotReceive().KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>());
+        await _transaction.DidNotReceive().KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>());
         await _transaction.DidNotReceive().KeyPersistAsync(_redisKey, Arg.Any<CommandFlags>());
     }
 
@@ -2413,7 +2413,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         actual.Should().Be(transactionSuccess);
         _database.Received(1).CreateTransaction();
         await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
-        await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
+        await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
     }
 
     [Fact]
@@ -2426,7 +2426,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         actual.Should().Be(true);
         _database.Received(1).CreateTransaction();
         await _transaction.Received(1).HashSetAsync(_redisKey, Arg.Any<HashEntry[]>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
-        await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
+        await _transaction.Received(1).KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), CommandFlags.DemandMaster | CommandFlags.FireAndForget);
     }
 
     [Fact]
@@ -2462,7 +2462,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         await Sut.SetAsync(_cacheKey, values, options, token: testContextAccessor.Current.CancellationToken);
 
         await _database.DidNotReceive().KeyDeleteAsync(_redisKey, Arg.Any<CommandFlags>());
-        await _transaction.DidNotReceive().KeyExpireAsync(_redisKey, Arg.Any<DateTime?>(), Arg.Any<CommandFlags>());
+        await _transaction.DidNotReceive().KeyExpireAsync(_redisKey, Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>());
         await _transaction.Received(1).KeyPersistAsync(_redisKey, CommandFlags.DemandMaster | CommandFlags.FireAndForget);
         await _transaction.Received(1).ExecuteAsync(CommandFlags.DemandMaster);
     }

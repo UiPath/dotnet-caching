@@ -322,7 +322,7 @@ internal sealed partial class RedisHashCache
         Task lifetime;
         if (expiration != DateTimeOffset.MaxValue)
         {
-            lifetime = transaction.KeyExpireAsync(target, expiration.UtcDateTime, CommandFlags.DemandMaster);
+            lifetime = transaction.KeyExpireAsync(target, LifeLeft(expiration), CommandFlags.DemandMaster);
         }
         else if (setOption == HashCacheSetOption.HashReplace)
         {

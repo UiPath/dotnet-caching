@@ -67,6 +67,9 @@ internal sealed partial class RedisCache : IReplayTier
     private const long ReplayLost = 2;
     private const long ReplaySame = 3;
 
+    // Not a script reply: the set's life ran out before an attempt was sent, so nothing was.
+    private const long ReplayLapsed = -1;
+
     private static readonly TimeSpan DefaultCommandTimeout = TimeSpan.FromSeconds(5);
 
     private TimeSpan? _commandTimeout;
@@ -166,12 +169,12 @@ internal sealed partial class RedisCache : IReplayTier
                 return ReplayAnswer.Held;
             }
 
-            var ttl = send.Ttl == TimeSpan.MaxValue ? 0 : (long)Math.Ceiling(send.Ttl.TotalMilliseconds);
-            return await ReplayAsync(redisKey, SetOperation, stamp, ttl, send.Bytes, serialized, token).ConfigureAwait(false);
+            return await ReplayAsync(redisKey, SetOperation, stamp, 0, send.Bytes, serialized, token, (expiration, anchor)).ConfigureAwait(false);
         }
     }
 
-    private async ValueTask<ReplayAnswer> ReplayAsync(RedisKey redisKey, string operation, long stamp, long ttlMilliseconds, RedisValue bytes, RedisValue inner, CancellationToken token)
+    /// <summary>One replay script; a set's TTL is the life left to <paramref name="deadline"/> at each attempt, so a retry keeps the original deadline, and none is sent once it has passed.</summary>
+    private async ValueTask<ReplayAnswer> ReplayAsync(RedisKey redisKey, string operation, long stamp, long ttlMilliseconds, RedisValue bytes, RedisValue inner, CancellationToken token, (DateTimeOffset At, WriteAnchor Anchor)? deadline = null)
     {
         if (!ReplayScriptsOn)
         {
@@ -184,10 +187,16 @@ internal sealed partial class RedisCache : IReplayTier
             var reply = await _write.ExecuteAsync(static async (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
-                var arguments = new RedisValue[] { s.Operation, s.Stamp, (long)WriteStampClock.Guard.TotalMilliseconds, s.Ttl, s.Bytes, s.Inner };
+                var ttl = s.Deadline is { } d ? s.Self.ReplayTtlNow(s.Bytes, d.At, d.Anchor) : s.Ttl;
+                if (ttl == ReplayLapsed)
+                {
+                    return ReplayLapsed;
+                }
+
+                var arguments = new RedisValue[] { s.Operation, s.Stamp, (long)WriteStampClock.Guard.TotalMilliseconds, ttl, s.Bytes, s.Inner };
                 return (long)await s.Self.Database.ScriptEvaluateAsync(ReplayScript, [s.Key], arguments, CommandFlags.DemandMaster).ConfigureAwait(false);
             },
-            (Self: this, Key: redisKey, Operation: operation, Stamp: stamp, Ttl: ttlMilliseconds, Bytes: bytes, Inner: inner),
+            (Self: this, Key: redisKey, Operation: operation, Stamp: stamp, Ttl: ttlMilliseconds, Bytes: bytes, Inner: inner, Deadline: deadline),
             0L,
             token).ConfigureAwait(false);
             return reply switch
@@ -195,6 +204,7 @@ internal sealed partial class RedisCache : IReplayTier
                 ReplayWritten => ReplayAnswer.Written,
                 ReplayLost => ReplayAnswer.Lost,
                 ReplaySame => ReplayAnswer.Same,
+                ReplayLapsed => ReplayAnswer.Skipped,
                 _ => ReplayAnswer.Failed,
             };
         }
@@ -208,6 +218,25 @@ internal sealed partial class RedisCache : IReplayTier
             LogRedisCacheException(ex);
             return ReplayAnswer.Failed;
         }
+    }
+
+    /// <summary>The TTL in milliseconds a replayed set sends now: the life left to <paramref name="at"/> plus the window of its frame, as the set's send form has it; 0 for no TTL, and <see cref="ReplayLapsed"/> once the life left has run out or the TTL is under 1 ms.</summary>
+    private long ReplayTtlNow(RedisValue bytes, DateTimeOffset at, in WriteAnchor anchor)
+    {
+        var left = anchor.Left(Clock, at);
+        if (left <= TimeSpan.Zero)
+        {
+            return ReplayLapsed;
+        }
+
+        // The bytes carry the stamp, so the gate was open for them: the send form is the frame as it is, with its window.
+        var ttl = SendFormFor(bytes, left, new SendGate(Frames: true, Stamps: true)).Ttl;
+        if (ttl == TimeSpan.MaxValue)
+        {
+            return 0;
+        }
+
+        return RedisUtils.Sendable(ttl) ? (long)Math.Ceiling(ttl.TotalMilliseconds) : ReplayLapsed;
     }
 
     private void ReplayScriptsRefused(Exception ex)

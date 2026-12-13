@@ -5,11 +5,12 @@ internal sealed partial class RedisHashCache
     private static CommandFlags QueuedFlags(List<Task>? commands) =>
         commands is null ? CommandFlags.DemandMaster | CommandFlags.FireAndForget : CommandFlags.DemandMaster;
 
-    private static void QueueExpirationUpdate(ITransaction transaction, RedisKey redisKey, DateTimeOffset expiration, List<Task>? commands = null)
+    /// <summary>Queues the key's TTL: the life left to <paramref name="expiration"/> on <paramref name="clock"/> as the transaction is built, so the server's clock never moves it.</summary>
+    private static void QueueExpirationUpdate(ITransaction transaction, RedisKey redisKey, DateTimeOffset expiration, TimeProvider clock, List<Task>? commands = null)
     {
         var flags = QueuedFlags(commands);
         var update = expiration != DateTimeOffset.MaxValue
-            ? transaction.KeyExpireAsync(redisKey, expiration.UtcDateTime, flags)
+            ? transaction.KeyExpireAsync(redisKey, expiration - clock.GetUtcNow(), flags)
             : transaction.KeyPersistAsync(redisKey, flags);
         update.Forget();
         commands?.Add(update);
@@ -141,7 +142,7 @@ internal sealed partial class RedisHashCache
 
         using (expiryOnly ? default : QueueMetadataWrite(transaction, Logged(cacheKey, redisKey, typeof(T)), redisKey, options.Metadata, writer, commands))
         {
-            QueueExpirationUpdate(transaction, redisKey, expiration, commands);
+            QueueExpirationUpdate(transaction, redisKey, expiration, Clock, commands);
             return await CommitAsync(transaction, trace, commands, token).ConfigureAwait(false);
         }
     }
@@ -160,7 +161,7 @@ internal sealed partial class RedisHashCache
                 ? await _write.ExecuteAsync(static (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
-                    return s.Self.Database.KeyExpireAsync(s.Key, s.LocalExpiration.UtcDateTime, s.Self.RefreshFlags).AsValueTask();
+                    return s.Self.Database.KeyExpireAsync(s.Key, s.Self.LifeLeft(s.LocalExpiration), s.Self.RefreshFlags).AsValueTask();
                 },
                 (Self: this, Key: redisKey, LocalExpiration: localExpiration),
                 default,
