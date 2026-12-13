@@ -41,6 +41,7 @@ public static class InMemoryCollectionExtensions
             // The policy validator checks lock timeouts against these intervals, so they are checked at start even with no distributed lock registered.
             builder.Services
                 .TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<CacheOptions>, CacheOptionsLockValidator>());
+            BroadcastFlavors.AddEventServices(builder);
             BroadcastFlavors.Add<InMemoryCacheOptions>(
                 builder.Services,
                 BroadcastFlavors.InMemory,

@@ -68,18 +68,7 @@ public static class InMemoryRedisCollectionExtensions
                         () => BroadcastFlavors.CreateInMemoryRedisPlain(sp));
                 });
             builder.AddBroadcast();
-            return builder.AddCallback();
-        }
-
-        private ICachingBuilder AddCallback()
-        {
-            builder.RegisterOnCompleteCallback(typeof(InMemoryRedisCollectionExtensions), b =>
-            {
-                b.Services.TryAddSingleton<IChangeTokenFactory, ChangeTokenFactory<byte[]>>();
-                b.Services.TryAddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>();
-                b.Services.TryAddSingleton<ICacheEventFactory, CacheEventFactory>();
-            });
-
+            BroadcastFlavors.AddEventServices(builder);
             return builder;
         }
     }

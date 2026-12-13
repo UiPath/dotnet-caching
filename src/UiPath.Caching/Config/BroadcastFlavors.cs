@@ -17,6 +17,14 @@ internal static class BroadcastFlavors
         new(KnownCacheProviderNames.InMemoryPubSub, KnownCacheProviderNames.InMemory, KnownTopicNames.RedisPubSub),
     ];
 
+    internal static void AddEventServices(ICachingBuilder builder) =>
+        builder.RegisterOnCompleteCallback(typeof(BroadcastFlavors), b =>
+        {
+            b.Services.TryAddSingleton<IChangeTokenFactory, ChangeTokenFactory<byte[]>>();
+            b.Services.TryAddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>();
+            b.Services.TryAddSingleton<ICacheEventFactory, CacheEventFactory>();
+        });
+
     internal static void Add<TOptions>(IServiceCollection services, BroadcastFlavor[] flavors, Func<IServiceProvider, BroadcastFlavor, ICacheProvider> create, Func<IServiceProvider, ICacheProvider> createAlias)
         where TOptions : class, IMultilayerCacheOptions
     {
