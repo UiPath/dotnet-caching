@@ -103,19 +103,26 @@ public class InMemoryFlavorTests
     [Fact]
     public void InMemoryRedis_keeps_its_own_alias_next_to_the_InMemory_one()
     {
-        using var provider = Build(new() { [BroadcastOn] = "true" });
+        using var provider = Build(new() { [BroadcastOn] = "true" }, withInMemoryRedis: true);
         var factory = provider.GetRequiredService<ICacheFactory>();
 
         factory.CreateCache(KnownCacheProviderNames.InMemoryRedis).Should().BeSameAs(factory.CreateCache(KnownCacheProviderNames.InMemoryRedisStreams));
         factory.CreateCache(KnownCacheProviderNames.InMemoryRedis).Should().NotBeSameAs(factory.CreateCache(Alias));
     }
 
-    private static ServiceProvider Build(Dictionary<string, string?> settings)
+    private static ServiceProvider Build(Dictionary<string, string?> settings, bool withInMemoryRedis = false)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).AddInMemoryCollection(new Dictionary<string, string?> { ["Caching:KeyNamespace"] = "app" }).Build();
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddCaching(configuration, builder => builder.AddRedisConnection(o => o.ConnectionString = "localhost:1").AddRedis().AddInMemoryRedis().AddMemory());
+        services.AddCaching(configuration, builder =>
+        {
+            builder.AddRedisConnection(o => o.ConnectionString = "localhost:1").AddBroadcast().AddMemory();
+            if (withInMemoryRedis)
+            {
+                builder.AddRedis().AddInMemoryRedis();
+            }
+        });
         return services.BuildServiceProvider();
     }
 }
