@@ -23,6 +23,7 @@ internal sealed partial class InstanceTransitionSequence(
     internal const string ForceInitRefusedAlert = "force_init_refused";
     internal const string EnableRefusedAlert = "enable_refused";
     internal const string ForceInitReplacedAlert = "force_init_replaced";
+    internal const string ContractHoldDetail = "checked keys need reconciliation";
     private const string RecordSurvives = "record_survives";
     private const string LeaseLostReason = "lease_lost";
     private const string PendingKept = "pending_kept";
@@ -168,7 +169,7 @@ internal sealed partial class InstanceTransitionSequence(
         new(TransitionOutcome.LeaseLost, Detail: "the destination lease could not be verified");
 
     private static TransitionResult ContractHold() =>
-        new(TransitionOutcome.BarrierStuck, Detail: "checked keys need reconciliation");
+        new(TransitionOutcome.BarrierStuck, Detail: ContractHoldDetail);
 
     private static TransitionResult GateBlocked() =>
         new(TransitionOutcome.BarrierStuck, Detail: "the pending transition needs current gate evidence");
@@ -359,7 +360,11 @@ internal sealed partial class InstanceTransitionSequence(
 
     // EPSYNC and COMMIT can target a different server or slot. Check the destination lease before dispatch.
     // In-flight messages still face the identity check, and an epoch never goes down.
-    private async Task<TransitionResult?> CheckLeaseAsync(Episode episode, CancellationToken cancellationToken)
+    private Task<TransitionResult?> CheckLeaseAsync(Episode episode, CancellationToken cancellationToken) =>
+        CheckLeaseAsync(episode, DestinationLeaseLost(), cancellationToken);
+
+    // A lease that cannot be read is not a lease another node holds; the caller says what an unread lease means at its step.
+    private async Task<TransitionResult?> CheckLeaseAsync(Episode episode, TransitionResult unread, CancellationToken cancellationToken)
     {
         if (LeaseLost(episode) is { } lost)
         {
@@ -378,7 +383,7 @@ internal sealed partial class InstanceTransitionSequence(
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
-            return DestinationLeaseLost();
+            return unread;
         }
     }
 

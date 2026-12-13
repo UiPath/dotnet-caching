@@ -11,7 +11,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         var refused = new TransitionResult(TransitionOutcome.StateChanged, Detail: "refused before the release");
 
         var result = await kit.Sequence.ConfirmExitAsync(kit.Group, lease with { BeforeCommit = _ => Task.FromResult<TransitionResult?>(refused) }, Ct);
@@ -30,7 +30,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         var calls = 0;
 
         var result = await kit.Sequence.ConfirmExitAsync(kit.Group, lease with { BeforeCommit = _ => Task.FromResult<TransitionResult?>(++calls > 1 ? new TransitionResult(TransitionOutcome.StateChanged) : null) }, Ct);
@@ -46,7 +46,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         var halted = new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: "halted before DURABLE");
         (await kit.Sequence.ConfirmExitAsync(kit.Group, lease with { BeforeDurable = _ => Task.FromResult<TransitionResult?>(halted) }, Ct)).Should().Be(halted);
         var released = (await kit.ReadStateAsync())!;
@@ -68,7 +68,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         kit.Cuts.Add(new TwoServerKit.Cut(RecordSide.Src, "CTLSYNC", TwoServerKit.CutMode.Down));
         (await kit.Sequence.ConfirmExitAsync(kit.Group, lease, Ct)).Outcome.Should().NotBe(TransitionOutcome.Completed);
         kit.Cuts.Clear();
@@ -140,7 +140,7 @@ public sealed partial class InstanceExitPublicationTests
     {
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         kit.Cuts.Add(new TwoServerKit.Cut(RecordSide.Dst, "CTLSYNC", TwoServerKit.CutMode.Down));
         (await kit.Sequence.ConfirmExitAsync(kit.Group, lease, Ct)).Outcome.Should().NotBe(TransitionOutcome.Completed);
         kit.Cuts.Clear();

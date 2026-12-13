@@ -83,6 +83,9 @@ internal sealed record InstanceGateApproval(
         return wall < monotonic ? wall : monotonic;
     }
 
+    /// <summary>Whether a write could still use the approval after the reserve passes; <see cref="ForWrite"/> refuses once only the clock regression bound is left.</summary>
+    public bool Outlasts(TimeSpan reserve) => ClockRegressionBound >= TimeSpan.Zero && Remaining() > ClockRegressionBound + reserve;
+
     public InstanceGateWrite? ForWrite(DateTimeOffset redisTime)
     {
         // The Redis sample predates receipt, so adding the remaining lifetime at receipt is conservative.

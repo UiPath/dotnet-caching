@@ -19,6 +19,21 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
 
     public TransitionResult? Abandon { get; set; }
 
+    /// <summary>The pair the probe's exit witness scan returns.</summary>
+    public GenerationPair? Prefence { get; set; }
+
+    /// <summary>The identity of each state the driver scanned before an exit, in order.</summary>
+    public List<string> Prefenced { get; } = [];
+
+    /// <summary>The scan pair each publication was given, in order.</summary>
+    public List<GenerationPair?> PublishedPrefences { get; } = [];
+
+    /// <summary>The target each publication was given, in order.</summary>
+    public List<StateTarget> PublishedTargets { get; } = [];
+
+    /// <summary>Runs inside the probe's exit witness scan, as the time a real scan takes.</summary>
+    public Action? DuringPrefence { get; set; }
+
     /// <summary>Clears the pending sweep field of the Off state with this id; the sweep reports it ran under one generation when set.</summary>
     public Func<string, Task>? ClearSweep { get; set; }
 
@@ -54,9 +69,18 @@ internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransition
         return inner.ResumeAsync(group, sequence, cancellationToken);
     }
 
-    public async Task<TransitionResult> PublishExitAsync(string group, StateRecord copied, StateTarget target, SequenceOptions sequence, CancellationToken cancellationToken)
+    public Task<GenerationPair?> ReadExitPrefenceAsync(string group, StateRecord copied, CancellationToken cancellationToken)
+    {
+        Prefenced.Add(copied.Identity);
+        DuringPrefence?.Invoke();
+        return Task.FromResult(Prefence);
+    }
+
+    public async Task<TransitionResult> PublishExitAsync(string group, StateRecord copied, StateTarget target, SequenceOptions sequence, GenerationPair? prefence, CancellationToken cancellationToken)
     {
         Calls.Add("publish");
+        PublishedPrefences.Add(prefence);
+        PublishedTargets.Add(target);
         if (Publication is { } publication)
         {
             return publication;

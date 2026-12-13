@@ -76,7 +76,7 @@ public sealed partial class InstanceExitPublicationTests
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
         var target = ExitTarget(copied);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, target, lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, target, lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
 
         // A string where the control hash belongs makes the read fail with a server error.
         await kit.RawSrc.KeyDeleteAsync(kit.SrcRecord);
@@ -95,7 +95,7 @@ public sealed partial class InstanceExitPublicationTests
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
         var target = ExitTarget(copied);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, target, lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, target, lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         await kit.RawSrc.HashSetAsync(kit.SrcRecord, [new(StateFields.Id, target.Id), new(StateFields.Ep, target.Ep), new(StateFields.Durable, 0)]);
         await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.RecoveryAdmissionId, target.Id);
         var published = (await kit.ReadStateAsync())!;

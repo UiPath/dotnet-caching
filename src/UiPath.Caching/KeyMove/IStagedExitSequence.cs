@@ -3,7 +3,10 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>A sequence that runs a two-copy exit through its fences and settle, then commits it on confirmation.</summary>
 internal interface IStagedExitSequence
 {
-    Task<TransitionResult> PublishExitAsync(string group, StateRecord copied, StateTarget target, SequenceOptions sequence, CancellationToken cancellationToken);
+    /// <summary>Scans the witnessed keys of both sides once, before any gate approval, and returns the generation pair a clean scan held; null when the scan was not clean.</summary>
+    Task<GenerationPair?> ReadExitPrefenceAsync(string group, StateRecord copied, CancellationToken cancellationToken);
+
+    Task<TransitionResult> PublishExitAsync(string group, StateRecord copied, StateTarget target, SequenceOptions sequence, GenerationPair? prefence, CancellationToken cancellationToken);
 
     Task<TransitionResult> ConfirmExitAsync(string group, SequenceOptions sequence, CancellationToken cancellationToken);
 

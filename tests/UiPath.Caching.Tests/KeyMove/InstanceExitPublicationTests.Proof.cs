@@ -45,7 +45,7 @@ public sealed partial class InstanceExitPublicationTests
     {
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         await kit.RawDst.HashDeleteAsync(kit.StateKey, [StateFields.ExitSettle, StateFields.ExitSettleConfirmed]);
         var pending = (await kit.ReadStateAsync())!;
         if (releasedFor is not null)

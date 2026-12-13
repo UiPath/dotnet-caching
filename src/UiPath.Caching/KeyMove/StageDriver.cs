@@ -480,6 +480,9 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
         public string? ConfirmedSweep { get; set; }
 
+        /// <summary>The exit witness scan of one Copied identity, so the step pays for it once and not on each gate attempt.</summary>
+        public (string Identity, GenerationPair Pair)? ExitPrefence { get; set; }
+
         /// <summary>The leader that started a transition that then waited at dur=0 counts the retry time from that start.</summary>
         public void Seed(string identity, TimeProvider time) => (_zeroIdentity, _zeroSince) = (identity, time.GetTimestamp());
 

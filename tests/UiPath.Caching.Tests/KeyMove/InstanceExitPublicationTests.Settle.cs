@@ -13,7 +13,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
 
-        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), Ct);
+        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), null, Ct);
 
         result.Should().Be(new TransitionResult(TransitionOutcome.ExitSettling, Detail: InstanceTransitionSequence.ExitSettleClean));
     }
@@ -30,7 +30,7 @@ public sealed partial class InstanceExitPublicationTests
         await SeedRolledKeyAsync(kit, logical, rolled, "lost-token");
         var peer = rolled == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
 
-        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), Ct);
+        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), null, Ct);
 
         result.Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         var repaired = Records(kit, rolled, logical);
@@ -54,7 +54,7 @@ public sealed partial class InstanceExitPublicationTests
         var unwitnessed = Records(kit, rolled, kit.LibraryPrefix + "unwitnessed").Effect.Data;
         await Raw(kit, rolled).StringSetAsync(unwitnessed, "value");
 
-        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), Ct);
+        var result = await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), null, Ct);
 
         result.Outcome.Should().Be(TransitionOutcome.StateChanged);
         kit.Reports.Should().ContainSingle(report => report.Kind == BarrierStuckAlert && report.Detail == result.Detail);
@@ -69,7 +69,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         var settle = ExitSettleRecord.Of((await kit.ReadStateAsync())!)!;
 
         var verdict = await kit.Placement.Witnesses(kit.Generations, kit.Time).SettleExitAsync(kit.Group, settle, null, ChangeSourceGeneration, lease.Fence, Ct);
@@ -90,7 +90,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         var logical = kit.LibraryPrefix + "witnessed";
         await SeedRolledKeyAsync(kit, logical, RecordSide.Src, "first-token");
         var peer = Records(kit, RecordSide.Dst, logical).PeerWitnesses;
@@ -114,7 +114,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         var logical = kit.LibraryPrefix + "late";
         await SeedRolledKeyAsync(kit, logical, RecordSide.Src, "late-token");
         var settle = ExitSettleRecord.Of((await kit.ReadStateAsync())!)!;
@@ -132,7 +132,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         await kit.RawDst.HashDeleteAsync(kit.DstRecord, [MoveScripts.ExitFenceEpochField, MoveScripts.ExitFenceGenerationField]);
 
         var result = await kit.ResumeAsync(kit.Group, lease, Ct);
@@ -147,7 +147,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Detail.Should().Be(InstanceTransitionSequence.ExitSettleClean);
         var logical = kit.LibraryPrefix + "late";
         await SeedRolledKeyAsync(kit, logical, RecordSide.Src, "late-token");
 
@@ -166,7 +166,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
         var kept = (await ControlAsync(kit, RecordSide.Src))[MoveScripts.ExitFenceGenerationField];
         await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.ExitSettleGeneration, "lost-run:lost-replication");
 
@@ -182,7 +182,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
         await kit.RawDst.HashSetAsync(kit.StateKey, [
             new(StateFields.ExitSettleGeneration, "lost-run:lost-replication"),
             new(StateFields.ExitSettleDestination, $"{copied.Ep}|{copied.Id}|other-run:other-replication"),
@@ -201,7 +201,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
         await kit.RawDst.HashSetAsync(kit.Placement.Control(RecordSide.Dst, kit.Group).Single().Key, StateFields.Id, "rolled-back");
 
         var result = await kit.ResumeAsync(kit.Group, lease, Ct);
@@ -220,7 +220,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
         var logical = kit.LibraryPrefix + "bracketed";
         await SeedRolledKeyAsync(kit, logical, RecordSide.Src, "bracketed-token");
         var pair = (await ((IGenerationSource)kit.Generations).ReadPairAsync(Ct))!.Value;
@@ -243,7 +243,7 @@ public sealed partial class InstanceExitPublicationTests
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
         var lease = await LeaseAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), lease, null, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
         var settle = ExitSettleRecord.Of((await kit.ReadStateAsync())!)!;
         if (leased)
         {
@@ -265,7 +265,7 @@ public sealed partial class InstanceExitPublicationTests
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var copied = await CopiedBackAsync(kit);
-        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
+        (await kit.Sequence.PublishExitAsync(kit.Group, copied, ExitTarget(copied), await LeaseAsync(kit), null, Ct)).Outcome.Should().Be(TransitionOutcome.ExitSettling);
         if (field is not null)
         {
             await kit.RawDst.HashSetAsync(kit.StateKey, field, value);
