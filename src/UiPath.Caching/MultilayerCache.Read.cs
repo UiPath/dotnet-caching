@@ -189,50 +189,51 @@ internal sealed partial class MultilayerCache
 
     private async ValueTask<KeyValuePair<CacheKey, T?>[]> GetInnerAsync<T>(CacheEntryOptions[] options, CachePolicy policy, CancellationToken token = default)
     {
-        List<KeyValuePair<CacheKey, T?>> results = [];
-        List<CacheEntryOptions> cacheEntriesToFetch = [];
+        KeyValuePair<CacheKey, T?>[]? results = null;
+        var count = 0;
+        List<CacheEntryOptions>? cacheEntriesToFetch = null;
         foreach (var option in options)
         {
             if (_memoryCache.TryGetValue<ICacheEntry<T>>(option.CacheKey.Name, out var entry) && Live(entry))
             {
                 LogFoundLocal(Logged(option, typeof(T)));
-                if (_connectionState.IsConnected)
+                if (!_connectionState.IsConnected)
                 {
-                    MarkRead(entry);
-                    results.Add(new KeyValuePair<CacheKey, T?>(option.CacheKey, entry!.Value));
-                }
-                else if (_useLocalOnlyWhenDisconnected)
-                {
+                    if (!_useLocalOnlyWhenDisconnected)
+                    {
+                        LogReturningDefaultDisconnected(Logged(option, typeof(T)));
+                        RemoveLocal(option.CacheKey.Name);
+                        continue;
+                    }
+
                     LogUsingPrimaryOnlyWhenDisconnected(Logged(option, typeof(T)));
-                    MarkRead(entry);
-                    results.Add(new KeyValuePair<CacheKey, T?>(option.CacheKey, entry!.Value));
                 }
-                else
-                {
-                    LogReturningDefaultDisconnected(Logged(option, typeof(T)));
-                    RemoveLocal(option.CacheKey.Name);
-                }
+
+                MarkRead(entry);
+                results ??= new KeyValuePair<CacheKey, T?>[options.Length];
+                results[count++] = new(option.CacheKey, entry!.Value);
             }
             else
             {
-                cacheEntriesToFetch.Add(option);
+                (cacheEntriesToFetch ??= []).Add(option);
             }
         }
 
-        var keys = cacheEntriesToFetch.Select(c => c.CacheKey).ToArray();
-        if (keys.Length == 0)
+        if (cacheEntriesToFetch is null)
         {
-            return [.. results];
+            return results is null ? [] : count == results.Length ? results : results[..count];
         }
 
+        var keys = cacheEntriesToFetch.Select(c => c.CacheKey).ToArray();
         var marks = MarkInnerReads(keys, cacheEntriesToFetch[0].TopicKey);
         var fetched = await _innerCache.GetCacheEntriesAsync<T>(keys, policy, token).ConfigureAwait(false);
 
+        results ??= new KeyValuePair<CacheKey, T?>[keys.Length];
         for (int i = 0; i < keys.Length; i++)
         {
             var entry = fetched[i].Value;
             var key = fetched[i].Key;
-            results.Add(new KeyValuePair<CacheKey, T?>(key, entry.Value));
+            results[count++] = new(key, entry.Value);
 
             if (!entry.Found)
             {
@@ -243,7 +244,7 @@ internal sealed partial class MultilayerCache
             KeepInnerRead(cacheEntriesToFetch[i], marks?[i] ?? 0, entry, policy);
         }
 
-        return [.. results];
+        return count == results.Length ? results : results[..count];
     }
 
     private async ValueTask<T?> GetInnerAsync<T>(CacheEntryOptions options, CachePolicy policy)
