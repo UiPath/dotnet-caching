@@ -335,6 +335,29 @@ public sealed class MoverAdmissionTests(RedisFixture fixture)
         (await kit.Kit.ExistsAsync(kit.Kit.N("a"))).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_mover_keeps_the_source_if_the_destination_disappears_before_retirement(bool useScripts)
+    {
+        var schedule = new RecordingSchedule();
+        await using var kit = await MoverKit.CreateAsync(fixture, schedule: schedule, useScripts: useScripts);
+        const string key = "retire";
+        await kit.SeedAsync(key);
+        schedule.Hook = async (step, _) =>
+        {
+            if (step == SchedulePointStep.CompareDelete)
+            {
+                await kit.Db.KeyDeleteAsync(kit.Kit.N(key));
+            }
+        };
+
+        await kit.Target.MoveAsync(key, TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
+
+        (await kit.Kit.ExistsAsync(kit.Kit.N(key))).Should().BeFalse();
+        (await kit.Kit.GetAsync(kit.Kit.L(key))).Should().Be("v-" + key);
+    }
+
     [Fact]
     public async Task A_writer_that_replaces_the_fence_between_the_capture_and_the_publish_is_never_overwritten_by_the_mover()
     {

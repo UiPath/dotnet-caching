@@ -719,6 +719,19 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
     // The source stays as the copy unless the target is there.
     private async ValueTask<(PromotionResult<T>? Stopped, bool Unconfirmed)> DeleteSourceAsync(PromotionRun run, KeyMoveSnap snap, CancellationToken cancellationToken)
     {
+        // The ordinary forward mover keeps both keys in this database. Confirm the target at the instant of deletion.
+        if (run.Mover is not null && !_reverse && _p.Source is null && _p.SourceLayout is null && !run.Data.Names.Cluster && ReferenceEquals(_p.Plane.Data, run.Data))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!run.Data.IsConnected())
+            {
+                return default;
+            }
+
+            await At(SchedulePointStep.ConfirmDestination).ConfigureAwait(false);
+            return await DropSourceAsync(run, snap, cancellationToken, requiredTarget: run.Target).ConfigureAwait(false);
+        }
+
         if (await ExistsAsync(run.Target, SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false) != true)
         {
             return default;
@@ -728,7 +741,7 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
     }
 
     // Compare against the exact bytes read and keep admission while an unconfirmed delete can still land.
-    private async ValueTask<(PromotionResult<T>? Stopped, bool Unconfirmed)> DropSourceAsync(PromotionRun run, KeyMoveSnap snap, CancellationToken cancellationToken)
+    private async ValueTask<(PromotionResult<T>? Stopped, bool Unconfirmed)> DropSourceAsync(PromotionRun run, KeyMoveSnap snap, CancellationToken cancellationToken, RedisKey? requiredTarget = null)
     {
         await At(SchedulePointStep.CompareDelete).ConfigureAwait(false);
         if (!await run.Ownership.HoldsAsync(cancellationToken).ConfigureAwait(false))
@@ -738,7 +751,16 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
 
         try
         {
-            _ = await _source.CompareDeleteAsync(run.Key, run.Unit.Id, snap.Bytes ?? [], StillHeld(run.Ownership)).ConfigureAwait(false);
+            var owned = StillHeld(run.Ownership);
+            if (requiredTarget is { } target)
+            {
+                var key = _source.Key(run.Key);
+                _ = await run.Data.Scripts.CompareDeleteStringAsync(key, run.Data.Names.ControlFor(_p.Group, key), run.Unit.Id, snap.Bytes ?? [], owned, target).ConfigureAwait(false);
+            }
+            else
+            {
+                _ = await _source.CompareDeleteAsync(run.Key, run.Unit.Id, snap.Bytes ?? [], owned).ConfigureAwait(false);
+            }
         }
         catch (OwnershipLostException)
         {
