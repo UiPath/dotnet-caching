@@ -13,13 +13,13 @@ internal sealed class KeyInventory(MasterScanner scanner, IGroupKeySpace space, 
 
     /// <summary>The patterns the drain scans on the source side.</summary>
     public static IReadOnlyList<string> SourcePatterns(IGroupKeySpace space, string group, MoveSide side, IReadOnlyList<string> cacheIds) =>
-        IncludesUnversioned(side)
+        GlobPatterns.RemoveCovered(IncludesUnversioned(side)
             ? space.Patterns(group, side).Concat(space.AdditionalBlockerPatterns(group, side, cacheIds, side)).Distinct(StringComparer.Ordinal).ToArray()
-            : space.Patterns(group, side);
+            : space.Patterns(group, side));
 
     /// <summary>The patterns the drain scans on the destination side, for blockers only.</summary>
     public static IReadOnlyList<string> DestinationPatterns(IGroupKeySpace space, string group, MoveSide side, IReadOnlyList<string> cacheIds) =>
-        space.AdditionalBlockerPatterns(group, side, cacheIds, side == MoveSide.InPlace ? MoveSide.Standard : MoveSide.InPlace);
+        GlobPatterns.RemoveCovered(space.AdditionalBlockerPatterns(group, side, cacheIds, side == MoveSide.InPlace ? MoveSide.Standard : MoveSide.InPlace));
 
     /// <summary>Inspects a scanned key by its Redis type, as the drain and the dry run both do; null when the key is gone.</summary>
     public static KeyInspection? InspectKey(IGroupKeySpace space, string group, MoveSide side, string key, RedisType type, bool includeUnversioned, out KeyMoveKind? kind)
