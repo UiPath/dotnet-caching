@@ -16,6 +16,7 @@ public class FlavorHostRulesTests
     private const string Memory = KnownCacheProviderNames.InMemory;
     private const string PubSubEnabled = "Caching:Broadcast:RedisPubSub:Enabled";
     private const string UncappedWarning = "no lifetime cap";
+    private const long CustomSizeLimit = 4242;
 
     [Theory]
     [InlineData(false)]
@@ -260,6 +261,19 @@ public class FlavorHostRulesTests
         flavor.DidNotReceive().Dispose();
     }
 
+    [Fact]
+    public void A_custom_named_setup_for_a_flavor_applies_to_that_flavor_only()
+    {
+        using var provider = Host(
+            b => b.AddRedisConnection(o => o.ConnectionString = "localhost:1").AddRedis().AddInMemoryRedis(),
+            services: s => s.AddSingleton<IConfigureOptions<InMemoryRedisCacheOptions>>(new NamedSetup(RedisStreams, o => o.SizeLimit = CustomSizeLimit)));
+        var options = provider.GetRequiredService<IOptionsMonitor<InMemoryRedisCacheOptions>>();
+
+        options.Get(RedisStreams).SizeLimit.Should().Be(CustomSizeLimit);
+        options.Get(RedisPubSub).SizeLimit.Should().NotBe(CustomSizeLimit);
+        options.Get(Options.DefaultName).SizeLimit.Should().NotBe(CustomSizeLimit);
+    }
+
     private static KeyMasker MaskerOf(ICache cache)
     {
         var type = cache.GetType();
@@ -291,6 +305,19 @@ public class FlavorHostRulesTests
         services?.Invoke(collection);
         collection.AddCaching(new ConfigurationBuilder().AddInMemoryCollection(all).Build(), configure);
         return collection.BuildServiceProvider();
+    }
+
+    private sealed class NamedSetup(string target, Action<InMemoryRedisCacheOptions> configure) : IConfigureNamedOptions<InMemoryRedisCacheOptions>
+    {
+        public void Configure(InMemoryRedisCacheOptions options) => Configure(Options.DefaultName, options);
+
+        public void Configure(string? name, InMemoryRedisCacheOptions options)
+        {
+            if (name == target)
+            {
+                configure(options);
+            }
+        }
     }
 
     private sealed class NamePolicy(string cacheName) : IKeyMaskingPolicy

@@ -2,6 +2,8 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Primitives;
 using UiPath.Caching;
+using UiPath.Caching.Locking;
+using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Tests;
 
@@ -233,6 +235,34 @@ public class InMemoryRedisCacheProviderTests : IAsyncLifetime
         {
             topicFactory.DidNotReceive().Get(Arg.Any<string?>());
         }
+    }
+
+    [Fact]
+    public void A_deferred_check_that_throws_throws_again_on_the_next_run()
+    {
+        _options.Enabled = true;
+        InjectDefaultPolicy(new CachePolicy { FailSafeEnabled = true, FailSafeAllowStaleReads = true });
+        IStartupChecks sut = new InMemoryRedisCacheProvider(
+            KnownCacheProviderNames.InMemoryRedisStreams,
+            available: true,
+            deferChecks: true,
+            Options.Create(_options),
+            _fixture.Create<IOptions<CacheOptions>>(),
+            _fixture.Create<IMemoryCacheFactory>(),
+            _fixture.Create<ICacheFactory>,
+            _fixture.Create<IChangeTokenFactory>(),
+            _fixture.Create<ITopicFactory>(),
+            _fixture.Create<ICacheEventFactory>(),
+            _fixture.Create<ICachingTelemetryProvider>(),
+            _fixture.Create<ILoggerFactory>(),
+            _fixture.Create<IDistributedLock>(),
+            _fixture.Create<ICachePolicyFactory>(),
+            new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+
+        var run = sut.RunStartupChecks;
+
+        run.Should().Throw<OptionsValidationException>();
+        run.Should().Throw<OptionsValidationException>("a check that threw is not marked done");
     }
 
     [Fact]
