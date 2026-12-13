@@ -177,6 +177,8 @@ internal sealed class DryRunner
                 await InventoryKeyAsync(unit, fresh[n], types[n], pass, run, cancellationToken).ConfigureAwait(false);
             }
 
+            await SettleProbesAsync(unit, run, cancellationToken).ConfigureAwait(false);
+
             if (cursor != "0" || index + 1 < patterns.Count)
             {
                 await Task.Delay(_moverOptions.MinScanInterval, _time, cancellationToken).ConfigureAwait(false);
@@ -263,7 +265,7 @@ internal sealed class DryRunner
         }
         else
         {
-            return InventoryInPlaceKeyAsync(unit, inspection, cacheId, inventory, cancellationToken);
+            return InventoryInPlaceKeyAsync(unit, inspection, cacheId, inventory, run, cancellationToken);
         }
 
         return Task.CompletedTask;
@@ -280,7 +282,7 @@ internal sealed class DryRunner
         }
     }
 
-    private async Task InventoryInPlaceKeyAsync(ScanUnit unit, KeyInspection inspection, string cacheId, CacheInventory inventory, CancellationToken cancellationToken)
+    private async Task InventoryInPlaceKeyAsync(ScanUnit unit, KeyInspection inspection, string cacheId, CacheInventory inventory, Run run, CancellationToken cancellationToken)
     {
         if (MoverUnitRunner.TargetOf(_targets, cacheId, inspection.Version) is not { } target)
         {
@@ -292,20 +294,44 @@ internal sealed class DryRunner
         }
         else
         {
-            await ProbeKeyAsync(unit, target, cacheId, caller, inventory, cancellationToken).ConfigureAwait(false);
+            await ProbeKeyAsync(unit, target, cacheId, caller, inventory, run, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    private async Task ProbeKeyAsync(ScanUnit unit, IMoveTarget target, string cacheId, string caller, CacheInventory inventory, CancellationToken cancellationToken)
+    // The probe starts now and is settled with the others of its page, up to ProbeConcurrency together; a probe only reads, so they overlap.
+    private async Task ProbeKeyAsync(ScanUnit unit, IMoveTarget target, string cacheId, string caller, CacheInventory inventory, Run run, CancellationToken cancellationToken)
     {
-        var decode = inventory.ShouldDecode(_options);
-        var rateUnit = DryUnit + unit.Id;
-        _rate.Begin(rateUnit);
-        var probe = await target.ProbeAsync(caller, _space.MoveMinTtl(_group, cacheId), decode, cancellationToken).ConfigureAwait(false);
-        inventory.Add(probe, decode);
-        if (_rate.Reserve(rateUnit, 1, probe.SourceBytes ?? 0) is { } delay && delay > TimeSpan.Zero)
+        var decode = inventory.Begin(_options);
+
+        // Each probe marks when its work begins, so a held probe gives the next one no slot in the past.
+        _rate.Begin(DryUnit + unit.Id);
+        var probe = target.ProbeAsync(caller, _space.MoveMinTtl(_group, cacheId), decode, cancellationToken).AsTask();
+        run.Probes.Add(new PendingProbe(probe, inventory, decode));
+        if (run.Probes.Count >= Math.Max(1, _moverOptions.ProbeConcurrency))
         {
-            await Task.Delay(delay, _time, cancellationToken).ConfigureAwait(false);
+            await SettleProbesAsync(unit, run, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // Adds the results in the order the keys were scanned, and charges the rate for each as a probe that ran alone would.
+    private async Task SettleProbesAsync(ScanUnit unit, Run run, CancellationToken cancellationToken)
+    {
+        if (run.Probes.Count == 0)
+        {
+            return;
+        }
+
+        var pending = run.Probes.ToArray();
+        run.Probes.Clear();
+        await Task.WhenAll(pending.Select(p => p.Probe)).ConfigureAwait(false);
+        foreach (var (task, inventory, decode) in pending)
+        {
+            var probe = task.Result;
+            inventory.Add(probe, decode);
+            if (_rate.Reserve(DryUnit + unit.Id, 1, probe.SourceBytes ?? 0) is { } delay && delay > TimeSpan.Zero)
+            {
+                await Task.Delay(delay, _time, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 
@@ -343,6 +369,8 @@ internal sealed class DryRunner
         }
     }
 
+    private readonly record struct PendingProbe(Task<DryRunProbe> Probe, CacheInventory Inventory, bool Decode);
+
     private readonly record struct ScanPass(IReadOnlyList<string> Patterns, MoveSide Side, bool BlockersOnly);
 
     private sealed class Run(IGroupKeySpace space)
@@ -358,6 +386,9 @@ internal sealed class DryRunner
         public bool Unconfirmed { get; set; }
 
         public VersionBlockerAlerts Alerts { get; } = new();
+
+        /// <summary>The probes started and not yet settled, in the order of their keys.</summary>
+        public List<PendingProbe> Probes { get; } = [];
 
         public Run Clone()
         {
