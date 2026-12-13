@@ -5,12 +5,12 @@ internal sealed partial class RedisHashCache
     private static CommandFlags QueuedFlags(List<Task>? commands) =>
         commands is null ? CommandFlags.DemandMaster | CommandFlags.FireAndForget : CommandFlags.DemandMaster;
 
-    /// <summary>Queues the key's TTL: the life left to <paramref name="expiration"/> on <paramref name="clock"/> as the transaction is built, so the server's clock never moves it.</summary>
-    private static void QueueExpirationUpdate(ITransaction transaction, RedisKey redisKey, DateTimeOffset expiration, TimeProvider clock, List<Task>? commands = null)
+    /// <summary>Queues the key's TTL: <paramref name="left"/>, the life left on this node's clock as the attempt is built, so the server's clock never moves it; null persists the key.</summary>
+    private static void QueueExpirationUpdate(ITransaction transaction, RedisKey redisKey, TimeSpan? left, List<Task>? commands = null)
     {
         var flags = QueuedFlags(commands);
-        var update = expiration != DateTimeOffset.MaxValue
-            ? transaction.KeyExpireAsync(redisKey, expiration - clock.GetUtcNow(), flags)
+        var update = left is { } ttl
+            ? transaction.KeyExpireAsync(redisKey, ttl, flags)
             : transaction.KeyPersistAsync(redisKey, flags);
         update.Forget();
         commands?.Add(update);
@@ -63,12 +63,6 @@ internal sealed partial class RedisHashCache
             return false;
         }
     }
-
-    /// <summary>An untraced commit carries only the transaction, so the write path allocates no trace state.</summary>
-    private ValueTask<bool> CommitAsync(ITransaction transaction, SendTrace? trace, List<Task>? commands, CancellationToken token) =>
-        trace is not null && commands is not null
-            ? _write.ExecuteAsync(static (s, token) => ExecuteTracedAsync(s.Transaction, s.Trace, s.Commands, token), (Transaction: transaction, Trace: trace, Commands: commands), default, token)
-            : _write.ExecuteAsync(static (s, token) => ExecuteUntracedAsync(s, token), transaction, default, token);
 
     private async ValueTask<bool> RefreshWithOptionsAsync<T>(CacheKey cacheKey, HashCacheEntryOptions options, CachePolicy? policy, ICacheValueSerializer? writer, CancellationToken token, SendTrace? trace = null, bool requireKey = false, bool expiryOnly = false)
     {
@@ -124,27 +118,59 @@ internal sealed partial class RedisHashCache
     private async ValueTask<bool> RefreshInTransactionAsync<T>(CacheKey cacheKey, RedisKey redisKey, HashCacheEntryOptions options, DateTimeOffset expiration, DateTimeOffset now, ICacheValueSerializer? writer, SendTrace? trace, bool requireKey, bool expiryOnly, CancellationToken token)
     {
         await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
+        var expired = expiration < now;
+        var refresh = HashRefresh.Pool.Rent();
+        try
+        {
+            // Serialized once, before the pipeline: a value that cannot be serialized is no Redis failure, and each attempt queues the same bytes. The holder keeps it, so a refresh that waits on Redis carries one reference across the wait.
+            var metadata = expired || expiryOnly ? default : SerializeMetadataWrite(Logged(cacheKey, redisKey, typeof(T)), options.Metadata, writer);
+            refresh.Start(this, redisKey, expiration, expired, requireKey, expiryOnly, metadata, trace);
+            return await _write.ExecuteAsync(static (refresh, token) => refresh.Cache.RefreshOnceAsync(refresh, token), refresh, false, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            refresh.Metadata.Dispose();
+            refresh.Clear();
+            HashRefresh.Pool.Return(refresh);
+        }
+    }
+
+    /// <summary>One attempt of a refresh. StackExchange.Redis runs a transaction once, and executing the same one again sends nothing and answers true, so each attempt builds its own. An attempt whose life left is under 1 ms sends nothing and answers false.</summary>
+    private ValueTask<bool> RefreshOnceAsync(HashRefresh refresh, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var expires = !refresh.Expired && refresh.Expiration != DateTimeOffset.MaxValue;
+        var left = expires ? refresh.Expiration - Clock.GetUtcNow() : TimeSpan.Zero;
+        if (expires && !RedisUtils.Sendable(left))
+        {
+            return new ValueTask<bool>(false);
+        }
+
+        var commands = refresh.Trace is null ? null : new List<Task>();
         var transaction = Database.CreateTransaction();
-        if (requireKey)
+        if (refresh.RequireKey)
         {
             // A refresh that reports acts on a hash that is there, and on nothing otherwise: the library's own would make a key of the metadata alone. The condition is held under WATCH, so the key cannot become another type, or go, between it and the commit.
-            transaction.AddCondition(Condition.HashLengthGreaterThan(redisKey, 0));
+            transaction.AddCondition(Condition.HashLengthGreaterThan(refresh.Key, 0));
         }
 
-        var commands = trace is null ? null : new List<Task>();
-        if (expiration < now)
+        if (refresh.Expired)
         {
-            var deleted = transaction.KeyDeleteAsync(redisKey, QueuedFlags(commands));
+            var deleted = transaction.KeyDeleteAsync(refresh.Key, QueuedFlags(commands));
             deleted.Forget();
             commands?.Add(deleted);
-            return await CommitAsync(transaction, trace, commands, token).ConfigureAwait(false);
+        }
+        else
+        {
+            if (!refresh.ExpiryOnly)
+            {
+                QueueMetadataWrite(transaction, refresh.Key, refresh.Metadata, commands);
+            }
+
+            QueueExpirationUpdate(transaction, refresh.Key, expires ? left : null, commands);
         }
 
-        using (expiryOnly ? default : QueueMetadataWrite(transaction, Logged(cacheKey, redisKey, typeof(T)), redisKey, options.Metadata, writer, commands))
-        {
-            QueueExpirationUpdate(transaction, redisKey, expiration, Clock, commands);
-            return await CommitAsync(transaction, trace, commands, token).ConfigureAwait(false);
-        }
+        return refresh.Trace is null ? ExecuteUntracedAsync(transaction, token) : ExecuteTracedAsync(transaction, refresh.Trace, commands!, token);
     }
 
     private async ValueTask<bool> RefreshCoreAsync<T>(CacheKey cacheKey, DateTimeOffset localExpiration, CancellationToken token)
@@ -193,5 +219,43 @@ internal sealed partial class RedisHashCache
         }
 
         return ret;
+    }
+
+    /// <summary>What each attempt of a refresh needs to build its transaction. Rented from <see cref="Pool"/> for one call.</summary>
+    private sealed class HashRefresh
+    {
+        public static readonly AttemptPool<HashRefresh> Pool = new();
+
+        public RedisHashCache Cache { get; private set; } = null!;
+
+        public RedisKey Key { get; private set; }
+
+        public DateTimeOffset Expiration { get; private set; }
+
+        /// <summary>The expiry had passed when the call began: the attempt removes the key.</summary>
+        public bool Expired { get; private set; }
+
+        public bool RequireKey { get; private set; }
+
+        public bool ExpiryOnly { get; private set; }
+
+        public MetadataWrite Metadata { get; private set; }
+
+        public SendTrace? Trace { get; private set; }
+
+        public void Start(RedisHashCache cache, RedisKey key, DateTimeOffset expiration, bool expired, bool requireKey, bool expiryOnly, MetadataWrite metadata, SendTrace? trace)
+        {
+            Cache = cache;
+            Key = key;
+            Expiration = expiration;
+            Expired = expired;
+            RequireKey = requireKey;
+            ExpiryOnly = expiryOnly;
+            Metadata = metadata;
+            Trace = trace;
+        }
+
+        /// <summary>Drops every reference, so a pooled holder keeps nothing of the call alive.</summary>
+        public void Clear() => Start(null!, default, default, false, false, false, default, null);
     }
 }

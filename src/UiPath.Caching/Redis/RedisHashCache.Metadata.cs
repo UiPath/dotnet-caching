@@ -144,48 +144,52 @@ internal sealed partial class RedisHashCache
         return dropped;
     }
 
-    /// <summary>Returns the metadata's payload, which the caller disposes once the transaction has executed.</summary>
-    private SerializedPayload QueueMetadataWrite(ITransaction transaction, LoggedKey logged, RedisKey redisKey, IDictionary<string, string?>? metadata, ICacheValueSerializer? writer, List<Task>? commands = null)
+    /// <summary>The metadata a refresh writes, serialized once; the caller disposes it once the call ends, since the client may still be writing an attempt that failed.</summary>
+    private MetadataWrite SerializeMetadataWrite(LoggedKey logged, IDictionary<string, string?>? metadata, ICacheValueSerializer? writer)
     {
         metadata = MetadataToWrite(metadata, writer);
-        if (metadata != null)
+        if (metadata is null)
+        {
+            return default;
+        }
+
+        var (value, payload) = SerializeFieldValue(metadata, writer);
+        if (_auditLargeValues)
+        {
+            AuditKeySize(logged, KnownFieldNames.MetadataKey, value);
+        }
+
+        return new MetadataWrite(true, value, payload);
+    }
+
+    /// <summary>Queues the metadata of <paramref name="write"/>: its value, or, with none, the empty marker when nulls are cached and the removal of the field otherwise.</summary>
+    private void QueueMetadataWrite(ITransaction transaction, RedisKey redisKey, in MetadataWrite write, List<Task>? commands)
+    {
+        if (write.Present)
         {
             if (CachesNulls)
             {
                 transaction.AddCondition(Condition.KeyExists(redisKey));
             }
-            var (value, payload) = SerializeFieldValue(metadata, writer);
-            if (_auditLargeValues)
-            {
-                AuditKeySize(logged, KnownFieldNames.MetadataKey, value);
-            }
 
-            try
-            {
-                var hashEntries = new[] { new HashEntry(KnownFieldNames.MetadataKey, value) };
-                var set = transaction.HashSetAsync(redisKey, hashEntries, QueuedFlags(commands));
-                set.Forget();
-                commands?.Add(set);
-            }
-            catch
-            {
-                payload.Dispose();
-                throw;
-            }
-            return payload;
+            var set = transaction.HashSetAsync(redisKey, [new HashEntry(KnownFieldNames.MetadataKey, write.Value)], QueuedFlags(commands));
+            set.Forget();
+            commands?.Add(set);
+            return;
         }
+
         if (CachesNulls)
         {
             transaction.AddCondition(Condition.KeyExists(redisKey));
             var marker = transaction.HashSetAsync(redisKey, EmptyMarkerEntries(), QueuedFlags(commands));
             marker.Forget();
             commands?.Add(marker);
-            return default;
+            return;
         }
+
         var drop = transaction.HashDeleteAsync(redisKey, new RedisValue(KnownFieldNames.MetadataKey), QueuedFlags(commands));
         drop.Forget();
         commands?.Add(drop);
-        return default;
     }
 
     /// <summary>The metadata a write asks to store: none for an empty hash unless nulls are cached, which keeps the empty hash as its metadata.</summary>
@@ -195,4 +199,10 @@ internal sealed partial class RedisHashCache
     /// <summary>With a non-JSON serializer the metadata field is left out when it is empty and nulls are not cached, so the hash reads back with none; the JSON default keeps writing it as it always has.</summary>
     private IDictionary<string, string?>? MetadataToWrite(IDictionary<string, string?>? metadata, ICacheValueSerializer? writer) =>
         writer is not null && !CachesNulls && metadata is { Count: 0 } ? null : metadata;
+
+    /// <summary>A serialized metadata value; <see cref="Present"/> is false when there is none to write.</summary>
+    private readonly record struct MetadataWrite(bool Present, RedisValue Value, SerializedPayload Payload) : IDisposable
+    {
+        public void Dispose() => Payload.Dispose();
+    }
 }

@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using NSubstitute.ExceptionExtensions;
 using StackExchange.Redis;
 using UiPath.Caching.Policies;
+using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Redis;
 
@@ -177,6 +178,52 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
         }
 
         unobserved.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Add_many_retried_after_its_commit_failed_sends_a_new_transaction()
+    {
+        _pipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new RetryOnceResiliencePipeline());
+        var items = _fixture.CreateMany<TestDto>().ToArray();
+        var first = Substitute.For<ITransaction>();
+        var second = Substitute.For<ITransaction>();
+        first.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost", null, CommandStatus.Sent)));
+        second.SetAddAsync(_redisKey, Arg.Any<RedisValue[]>(), CommandFlags.DemandMaster).Returns(items.Length);
+        second.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
+        _database.CreateTransaction().Returns(first, second);
+
+        var actual = await Sut.AddAsync<TestDto>(_cacheKey, items, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        actual.Should().Be(items.Length, "the add of the retry answers: executing the first transaction again would send nothing and answer true");
+        await first.Received(1).ExecuteAsync(Arg.Any<CommandFlags>());
+        await second.Received(1).ExecuteAsync(Arg.Any<CommandFlags>());
+    }
+
+    [Fact]
+    public async Task Add_many_retried_after_its_commit_failed_queues_the_life_left_on_the_retry()
+    {
+        _pipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new RetryOnceResiliencePipeline(() => _now += TimeSpan.FromMinutes(2)));
+        var items = _fixture.CreateMany<TestDto>().ToArray();
+        var (first, second) = RetriedAdd(items.Length);
+
+        var actual = await Sut.AddAsync<TestDto>(_cacheKey, items, TimeSpan.FromMinutes(5), policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        actual.Should().Be(items.Length);
+        await first.Received(1).KeyExpireAsync(_redisKey, TimeSpan.FromMinutes(5), Arg.Any<CommandFlags>());
+        await second.Received(1).KeyExpireAsync(_redisKey, TimeSpan.FromMinutes(3), Arg.Any<CommandFlags>());
+    }
+
+    [Fact]
+    public async Task Add_many_retried_after_its_life_ran_out_sends_nothing_again_and_adds_nothing()
+    {
+        _pipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new RetryOnceResiliencePipeline(() => _now += TimeSpan.FromMinutes(6)));
+        var items = _fixture.CreateMany<TestDto>().ToArray();
+        RetriedAdd(items.Length);
+
+        var actual = await Sut.AddAsync<TestDto>(_cacheKey, items, TimeSpan.FromMinutes(5), policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        actual.Should().Be(0);
+        _database.Received(1).CreateTransaction(Arg.Any<object?>());
     }
 
     [Fact]
@@ -686,6 +733,18 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
         _connector.Database.Returns(_ => _database);
         _connector.IsConnected.Returns(_ => _isConnected);
         return ValueTask.CompletedTask;
+    }
+
+    /// <summary>The transactions of two adds: the first loses its reply, and the second commits and adds <paramref name="added"/>.</summary>
+    private (ITransaction First, ITransaction Second) RetriedAdd(long added)
+    {
+        var first = Substitute.For<ITransaction>();
+        var second = Substitute.For<ITransaction>();
+        first.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost", null, CommandStatus.Sent)));
+        second.SetAddAsync(_redisKey, Arg.Any<RedisValue[]>(), CommandFlags.DemandMaster).Returns(added);
+        second.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
+        _database.CreateTransaction().Returns(first, second);
+        return (first, second);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]

@@ -320,41 +320,73 @@ internal sealed partial class RedisHashCache
     private async ValueTask<bool> WriteInTransactionOnceAsync(RedisKey redisKey, HashEntry[] hashEntries, HashCacheSetOption setOption, DateTimeOffset expiration, WriteReport? report, bool dropMetadata, SendTrace? trace, RedisType? held, CancellationToken token)
     {
         await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
+        var write = HashWrite.Pool.Rent();
+        try
+        {
+            write.Start(this, redisKey, hashEntries, setOption, expiration, report, dropMetadata, trace, held);
+            var committed = await _write.ExecuteAsync(static (write, token) => write.Cache.WriteOnceAsync(write, token), write, false, token).ConfigureAwait(false);
+            if (!committed && write.NoTag is { WasSatisfied: false } && write.Hash is { WasSatisfied: true })
+            {
+                report!.Tagged = true;
+            }
+
+            if (write.Lapsed)
+            {
+                // Nothing was sent: the key is as it was, and a fill found nothing held.
+                return false;
+            }
+
+            await RecordCommitAsync(committed, report, write.Counted).ConfigureAwait(false);
+            return committed;
+        }
+        finally
+        {
+            write.Clear();
+            HashWrite.Pool.Return(write);
+        }
+    }
+
+    /// <summary>One attempt of a hash write. StackExchange.Redis runs a transaction once, and executing the same one again sends nothing and answers true, so each attempt builds its own; the entries were serialized once, before the pipeline. An attempt whose life left is under 1 ms sends nothing and answers false.</summary>
+    private ValueTask<bool> WriteOnceAsync(HashWrite write, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        write.NoTag = null;
+        write.Hash = null;
+        write.Counted = null;
+        var expires = write.Expiration != DateTimeOffset.MaxValue;
+        var left = expires ? write.Expiration - Clock.GetUtcNow() : TimeSpan.Zero;
+        write.Lapsed = expires && !RedisUtils.Sendable(left);
+        if (write.Lapsed)
+        {
+            return new ValueTask<bool>(false);
+        }
+
         var transaction = Database.CreateTransaction();
-        AddHashWriteConditions(transaction, redisKey, report, held);
-        var (noTag, hash) = report?.WatchWinner(transaction, redisKey) ?? default;
+        AddHashWriteConditions(transaction, write.Key, write.Report, write.Held);
+        (write.NoTag, write.Hash) = write.Report?.WatchWinner(transaction, write.Key) ?? default;
 
         List<Task>? commands = null;
-        if (trace is not null)
+        if (write.Trace is not null)
         {
-            var capacity = setOption == HashCacheSetOption.HashReplace && dropMetadata ? 4 : 3;
+            var capacity = write.SetOption == HashCacheSetOption.HashReplace && write.DropMetadata ? 4 : 3;
             commands = [with(capacity)];
         }
 
-        QueueHashWrite(transaction, redisKey, hashEntries, setOption, dropMetadata, commands);
-
-        Task<long>? counted = null;
-        if (report is not null)
+        QueueHashWrite(transaction, write.Key, write.Entries, write.SetOption, write.DropMetadata, commands);
+        if (write.Report is not null)
         {
-            transaction.HashSetAsync(redisKey, KnownFieldNames.VersionKey, HashVersion.NewEpochSeed(), When.NotExists, CommandFlags.DemandMaster).Forget();
-            counted = transaction.HashIncrementAsync(redisKey, KnownFieldNames.VersionKey, 1, CommandFlags.DemandMaster);
-            counted.Forget();
+            transaction.HashSetAsync(write.Key, KnownFieldNames.VersionKey, HashVersion.NewEpochSeed(), When.NotExists, CommandFlags.DemandMaster).Forget();
+            write.Counted = transaction.HashIncrementAsync(write.Key, KnownFieldNames.VersionKey, 1, CommandFlags.DemandMaster);
+            write.Counted.Forget();
         }
 
-        if (expiration != DateTimeOffset.MaxValue || setOption == HashCacheSetOption.HashReplace)
+        if (expires || write.SetOption == HashCacheSetOption.HashReplace)
         {
             // A HashReplace keeps the key, and so would a TTL an earlier write gave it: it persists. A traced write is answered by its expiry command too.
-            QueueExpirationUpdate(transaction, redisKey, expiration, Clock, commands);
+            QueueExpirationUpdate(transaction, write.Key, expires ? left : null, commands);
         }
 
-        var committed = await CommitAsync(transaction, trace, commands, token).ConfigureAwait(false);
-        if (!committed && noTag is { WasSatisfied: false } && hash is { WasSatisfied: true })
-        {
-            report!.Tagged = true;
-        }
-
-        await RecordCommitAsync(committed, report, counted).ConfigureAwait(false);
-        return committed;
+        return write.Trace is null ? ExecuteUntracedAsync(transaction, token) : ExecuteTracedAsync(transaction, write.Trace, commands!, token);
     }
 
     private async ValueTask RecordCommitAsync(bool committed, WriteReport? report, Task<long>? counted)
@@ -404,6 +436,62 @@ internal sealed partial class RedisHashCache
         {
             LogVersionNotCounted(ex);
             return 0;
+        }
+    }
+
+    /// <summary>What each attempt of a hash write needs to build its transaction, and what the attempt that ran last queued. Rented from <see cref="Pool"/> for one call.</summary>
+    private sealed class HashWrite
+    {
+        public static readonly AttemptPool<HashWrite> Pool = new();
+
+        public RedisHashCache Cache { get; private set; } = null!;
+
+        public RedisKey Key { get; private set; }
+
+        public HashEntry[] Entries { get; private set; } = [];
+
+        public HashCacheSetOption SetOption { get; private set; }
+
+        public DateTimeOffset Expiration { get; private set; }
+
+        public WriteReport? Report { get; private set; }
+
+        public bool DropMetadata { get; private set; }
+
+        public SendTrace? Trace { get; private set; }
+
+        public RedisType? Held { get; private set; }
+
+        public ConditionResult? NoTag { get; set; }
+
+        public ConditionResult? Hash { get; set; }
+
+        public Task<long>? Counted { get; set; }
+
+        /// <summary>The attempt that ran last sent nothing: the life left was under 1 ms.</summary>
+        public bool Lapsed { get; set; }
+
+        public void Start(RedisHashCache cache, RedisKey key, HashEntry[] entries, HashCacheSetOption setOption, DateTimeOffset expiration, WriteReport? report, bool dropMetadata, SendTrace? trace, RedisType? held)
+        {
+            Cache = cache;
+            Key = key;
+            Entries = entries;
+            SetOption = setOption;
+            Expiration = expiration;
+            Report = report;
+            DropMetadata = dropMetadata;
+            Trace = trace;
+            Held = held;
+        }
+
+        /// <summary>Drops every reference, so a pooled holder keeps nothing of the call alive.</summary>
+        public void Clear()
+        {
+            Start(null!, default, [], default, default, null, false, null, null);
+            NoTag = null;
+            Hash = null;
+            Counted = null;
+            Lapsed = false;
         }
     }
 }
