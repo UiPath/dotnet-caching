@@ -1,3 +1,5 @@
+using UiPath.Caching.Config;
+
 namespace UiPath.Caching;
 
 public sealed class CacheFactory : ICacheFactory, IPolicyDefaults
@@ -31,7 +33,7 @@ public sealed class CacheFactory : ICacheFactory, IPolicyDefaults
         _disabledProviderFallback = ValidatedFallback(_options.DisabledProviderFallback);
     }
 
-    public IEnumerable<string> ProviderNames => _providers.Values.Where(p => p.Enabled).Select(p => p.Name);
+    public IEnumerable<string> ProviderNames => _providers.Values.Where(p => p.Enabled && p is not IFlavorAlias { DelegatesToFlavor: true }).Select(p => p.Name);
 
     public ICachePolicyFactory? PolicyFactory { get; }
 

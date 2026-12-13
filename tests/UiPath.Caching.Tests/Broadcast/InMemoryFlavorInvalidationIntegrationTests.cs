@@ -30,10 +30,10 @@ public sealed class InMemoryFlavorInvalidationIntegrationTests(RedisContainerFix
         using var nodeB = Node(app, "b");
         var a = nodeA.GetRequiredService<ICacheFactory>().CreateCache(flavor);
         var b = nodeB.GetRequiredService<ICacheFactory>().CreateCache(flavor);
+        await a.SetAsync("warm", Original, Lifetime, null, Ct);
+        await b.SetAsync("key", Original, Lifetime, null, Ct);
         await SubscribedAsync(nodeA, transport);
         await SubscribedAsync(nodeB, transport);
-
-        await b.SetAsync("key", Original, Lifetime, null, Ct);
         await a.SetAsync("key", Replacement, Lifetime, null, Ct);
 
         await WaitUntilAsync(async () => await b.GetAsync<string>("key", null, Ct) != Original);
@@ -57,10 +57,10 @@ public sealed class InMemoryFlavorInvalidationIntegrationTests(RedisContainerFix
         using var nodeB = Node(app, "b");
         var a = nodeA.GetRequiredService<ICacheFactory>().CreateCache(flavor);
         var b = nodeB.GetRequiredService<ICacheFactory>().CreateCache(flavor);
+        await a.SetAsync("warm", Original, Lifetime, null, Ct);
+        await b.SetAsync("key", Original, Lifetime, null, Ct);
         await SubscribedAsync(nodeA, transport);
         await SubscribedAsync(nodeB, transport);
-
-        await b.SetAsync("key", Original, Lifetime, null, Ct);
         await a.RemoveAsync<string>("key", Ct);
 
         await WaitUntilAsync(async () => await b.GetAsync<string>("key", null, Ct) is null);

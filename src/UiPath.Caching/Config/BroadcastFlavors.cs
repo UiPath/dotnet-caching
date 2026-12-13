@@ -34,14 +34,18 @@ internal static class BroadcastFlavors
         }
 
         services.AddSingleton(sp => new FlavorOptionsSetup<TOptions>(sp, flavors));
-        services.AddSingleton<IConfigureOptions<TOptions>>(static sp => sp.GetRequiredService<FlavorOptionsSetup<TOptions>>());
-        services.AddSingleton<IPostConfigureOptions<TOptions>>(static sp => sp.GetRequiredService<FlavorOptionsSetup<TOptions>>());
+        services.Insert(0, ServiceDescriptor.Singleton<IConfigureOptions<TOptions>>(static sp => sp.GetRequiredService<FlavorOptionsSetup<TOptions>>()));
+        services.Insert(0, ServiceDescriptor.Singleton<IPostConfigureOptions<TOptions>>(static sp => sp.GetRequiredService<FlavorOptionsSetup<TOptions>>()));
         services.AddSingleton(createAlias);
         foreach (var flavor in flavors)
         {
             services.AddSingleton(sp => create(sp, flavor));
         }
     }
+
+    internal static bool IsMemoryOnly(string? providerName) =>
+        string.Equals(providerName, KnownCacheProviderNames.InMemory, StringComparison.OrdinalIgnoreCase)
+        || InMemory.Any(f => string.Equals(f.Name, providerName, StringComparison.OrdinalIgnoreCase));
 
     internal static BroadcastFlavor? Find(IEnumerable<BroadcastFlavor> flavors, string? name) =>
         flavors.FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase));

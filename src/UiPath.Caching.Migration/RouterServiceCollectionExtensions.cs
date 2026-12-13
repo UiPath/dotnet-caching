@@ -307,12 +307,12 @@ public static partial class RouterServiceCollectionExtensions
             .Where(entry => builder.InstanceMoveGroups.Contains(entry.Value.Group))
             .All(entry => entry.Value.Sourceless || builder.SetNames.Contains(entry.Key));
 
-    private static bool ClearsOnGap(IServiceProvider root)
+    internal static bool ClearsOnGap(IServiceProvider root)
     {
-        var enabled = root.GetServices<ICacheProvider>().Where(provider => provider.Enabled).ToList();
+        var providers = root.GetServices<ICacheProvider>().ToList();
         return InstanceMoveHost.ClearsOnGap(
-            enabled.Exists(provider => provider is InMemoryRedisCacheProvider),
-            enabled.Exists(provider => provider is InMemoryCacheProvider),
+            providers.Exists(provider => provider is InMemoryRedisCacheProvider { Enabled: true } or FlavorAliasProvider { Name: KnownCacheProviderNames.InMemoryRedis, BaseEnabled: true }),
+            providers.Exists(provider => provider is InMemoryCacheProvider { Enabled: true } or FlavorAliasProvider { Name: KnownCacheProviderNames.InMemory, BaseEnabled: true }),
             root.GetRequiredService<IOptions<InMemoryRedisCacheOptions>>().Value,
             root.GetService<IOptions<CacheOptions>>()?.Value ?? new CacheOptions());
     }

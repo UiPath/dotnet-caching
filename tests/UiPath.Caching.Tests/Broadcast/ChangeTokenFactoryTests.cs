@@ -24,11 +24,13 @@ public class ChangeTokenFactoryTests
         Sut.Create(_fixture.Create<string>(), _fixture.Create<ITopic<ICacheEvent>>(), "InMemory", _fixture.Create<Type>()).Should().NotBeNull();
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void A_token_of_the_in_memory_cache_changes_on_a_removal_and_not_on_a_write(bool sharedContext)
+    [InlineData(KnownCacheProviderNames.InMemory, false)]
+    [InlineData(KnownCacheProviderNames.InMemory, true)]
+    [InlineData(KnownCacheProviderNames.InMemoryStreams, false)]
+    [InlineData(KnownCacheProviderNames.InMemoryPubSub, true)]
+    public void A_token_of_the_in_memory_cache_changes_on_a_removal_and_not_on_a_write(string cacheName, bool sharedContext)
     {
-        var token = Token(KnownCacheProviderNames.InMemory, sharedContext);
+        var token = Token(cacheName, sharedContext);
 
         token.OnNext(Event(KnownEventTypes.CacheSet, Peer));
         token.HasChanged.Should().BeFalse("a memory-only cache takes removals and refreshes alone");

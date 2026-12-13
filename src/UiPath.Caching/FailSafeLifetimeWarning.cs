@@ -1,3 +1,5 @@
+using UiPath.Caching.Config;
+
 namespace UiPath.Caching;
 
 /// <summary>Warns once per policy that enables fail-safe on a cache with no size limit, where nothing caps how many values are kept, and logs once per policy that keeps a stale window in Redis.</summary>
@@ -52,7 +54,7 @@ internal static partial class FailSafeLifetimeWarning
         }
 
         // The shared Redis provider logs this for both Redis-backed caches.
-        if (provider == KnownCacheProviderNames.InMemory && StaleRead.Wanted(policy))
+        if (BroadcastFlavors.IsMemoryOnly(provider) && StaleRead.Wanted(policy))
         {
             LogStaleReads(logger, name);
         }
