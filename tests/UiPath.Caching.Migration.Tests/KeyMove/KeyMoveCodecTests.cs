@@ -4,12 +4,10 @@ using MessagePack;
 using MessagePack.Resolvers;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.MessagePack;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 

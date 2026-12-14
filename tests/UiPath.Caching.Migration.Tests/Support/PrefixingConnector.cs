@@ -1,7 +1,6 @@
 using System.Net;
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests.Support;
 

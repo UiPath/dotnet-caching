@@ -102,4 +102,4 @@ public sealed class RedisFixture : IAsyncLifetime
 }
 
 [CollectionDefinition("RedisIntegration")]
-public sealed class RedisIntegrationCollection : ICollectionFixture<RedisFixture>;
+public sealed class RedisIntegrationCollection : ICollectionFixture<RedisFixture>, ICollectionFixture<UiPath.Caching.Tests.Redis.RedisContainerFixture>;

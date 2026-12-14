@@ -1,8 +1,6 @@
 using System.Net;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
-using UiPath.Caching.Broadcast;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration.Tests;
 

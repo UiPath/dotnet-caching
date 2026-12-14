@@ -1,6 +1,7 @@
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Tests.KeyMove;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -578,14 +579,14 @@ public sealed class InstanceMoveStageChangeReadTests(TwoServerFixture fixture)
     }
 
     // Counts the control id reads a commit check sends.
-    private static IDatabase CountingChecks(IDatabase database, Action counted) => UiPath.Caching.Tests.Redis.InterceptingProxy.Wrap(database, (method, args) =>
+    private static IDatabase CountingChecks(IDatabase database, Action counted) => InterceptingProxy.Wrap(database, (method, args) =>
     {
         if (method.Name == nameof(IDatabase.HashGetAsync) && args.Length == 3 && args[1] is RedisValue)
         {
             counted();
         }
 
-        return UiPath.Caching.Tests.Redis.InterceptingProxy.Proceed;
+        return InterceptingProxy.Proceed;
     });
 
     private static Task<bool> TakeAsync(InstanceMoveRig rig, RecordSide side, string id) =>

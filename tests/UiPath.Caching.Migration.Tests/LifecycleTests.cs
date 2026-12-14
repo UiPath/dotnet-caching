@@ -1,5 +1,3 @@
-using UiPath.Caching.Broadcast;
-
 namespace UiPath.Caching.Migration.Tests;
 
 public sealed class LifecycleTests : RouterTestBase

@@ -1,7 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Redis;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests;
 

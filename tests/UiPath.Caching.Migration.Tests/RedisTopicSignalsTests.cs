@@ -1,5 +1,5 @@
 using StackExchange.Redis;
-using UiPath.Caching.Broadcast.Redis;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests;
 

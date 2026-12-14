@@ -1,5 +1,4 @@
 using UiPath.Caching.Telemetry;
-using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Telemetry;
 
@@ -14,7 +13,7 @@ internal sealed class RecordingTelemetryProvider : ICachingTelemetryProvider
 
     public event Action<EventRecord>? EventRecorded;
 
-    public TestSignal Signal { get; } = new();
+    public Fakes.TestSignal Signal { get; } = new();
     public Fakes.AsyncTestSignal Changes { get; } = new();
 
     public IReadOnlyList<EventRecord> Events => Snapshot(_events);

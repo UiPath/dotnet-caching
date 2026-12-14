@@ -2,6 +2,7 @@ using System.Reflection;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Tests.KeyMove;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -618,13 +619,13 @@ public sealed class InstanceMoveHashClientTests(TwoServerFixture fixture)
     }
 
     private static IDatabase Recording(IDatabase database, List<string> calls) =>
-        Support.InterceptingProxy.Wrap(database, (method, _) =>
+        InterceptingProxy.Wrap(database, (method, _) =>
         {
             lock (calls)
             {
                 calls.Add(method.Name);
             }
 
-            return Support.InterceptingProxy.Proceed;
+            return InterceptingProxy.Proceed;
         });
 }
