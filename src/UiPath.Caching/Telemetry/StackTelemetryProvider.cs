@@ -3,7 +3,7 @@ using System.Buffers;
 namespace UiPath.Caching.Telemetry;
 
 /// <summary>Names the stack on everything a named caching stack reports, so its telemetry stays apart from the application's.</summary>
-internal sealed class StackTelemetryProvider(ICachingTelemetryProvider inner, string stack) : ICachingTelemetryProvider, ITelemetryListening
+internal class StackTelemetryProvider(ICachingTelemetryProvider inner, string stack) : ICachingTelemetryProvider, ITelemetryListening
 {
     internal const string StackProperty = "CachingStack";
 
@@ -61,13 +61,13 @@ internal sealed class StackTelemetryProvider(ICachingTelemetryProvider inner, st
         }
     }
 
-    private static void Return(KeyValuePair<string, string>[] tags, int length)
+    private protected static void Return(KeyValuePair<string, string>[] tags, int length)
     {
         tags.AsSpan(0, length).Clear();
         ArrayPool<KeyValuePair<string, string>>.Shared.Return(tags);
     }
 
-    private KeyValuePair<string, string>[] Rent(TelemetryTags<string> properties, out int length)
+    private protected KeyValuePair<string, string>[] Rent(TelemetryTags<string> properties, out int length)
     {
         length = properties.Count + 1;
         var tags = ArrayPool<KeyValuePair<string, string>>.Shared.Rent(length);

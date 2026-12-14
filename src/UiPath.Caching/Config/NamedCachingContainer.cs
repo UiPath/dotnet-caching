@@ -206,8 +206,20 @@ internal sealed class NamedCachingContainer : IDisposable
         if (root.GetService<ICachingTelemetryProvider>() is { } telemetry)
         {
             services.AddSingleton<ICachingTelemetryProvider>(
-                telemetry is NullTelemetryProvider ? telemetry : new StackTelemetryProvider(telemetry, name));
+                WrapForStack(telemetry, name));
         }
+    }
+
+    private static ICachingTelemetryProvider WrapForStack(ICachingTelemetryProvider telemetry, string name)
+    {
+        if (telemetry is NullTelemetryProvider)
+        {
+            return telemetry;
+        }
+
+        return telemetry is IObservableTelemetryProvider
+            ? new ObservableStackTelemetryProvider(telemetry, name)
+            : new StackTelemetryProvider(telemetry, name);
     }
 
     /// <summary>The application opens a request's profiling session on its own profiler only.</summary>
