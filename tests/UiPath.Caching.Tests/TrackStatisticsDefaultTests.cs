@@ -27,7 +27,7 @@ public class TrackStatisticsDefaultTests
         var cache = new MemoryCacheFactory(new ManualTimeProvider(DateTimeOffset.UnixEpoch), NullLoggerFactory.Instance).Get(options);
         var telemetry = Substitute.For<ICachingTelemetryProvider>();
 
-        var monitor = cache.Monitor(options, telemetry, "test", new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        var monitor = cache.Monitor(options, telemetry, "test", "test", new ManualTimeProvider(DateTimeOffset.UnixEpoch));
 
         monitor.Should().NotBeOfType<CacheMemoryMonitor>();
         ((MemoryCache)cache).GetCurrentStatistics().Should().BeNull();
