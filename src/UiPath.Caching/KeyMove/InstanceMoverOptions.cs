@@ -3,7 +3,13 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>The settings of the mover over two instances and of its headroom guard.</summary>
 internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
 {
-    /// <summary>Overrides the SCAN count for both copy and sweep steps.</summary>
+    /// <summary>COUNT of a copy step's SCAN call, which also sets how often the headroom guard is asked.</summary>
+    internal const int CopyScanCount = 500;
+
+    /// <summary>COUNT of a delete-only sweep step's SCAN call; the sweep copies nothing, so a larger page does not widen the copy guard's exposure.</summary>
+    internal const int SweepScanCount = 2_000;
+
+    /// <summary>Overrides the SCAN count for both copy and sweep steps; null uses <see cref="CopyScanCount"/> for a copy and <see cref="SweepScanCount"/> for the sweep.</summary>
     public int? ScanCount { get; init; }
 
     /// <summary>How long one memory reading stands before the guard reads again, unless a primary is within one reserve of the pause.</summary>
