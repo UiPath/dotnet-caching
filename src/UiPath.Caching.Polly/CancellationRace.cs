@@ -23,7 +23,7 @@ internal sealed class CancellationRace<TResult> : IValueTaskSource<TResult>
 
     private readonly Action _onCompleted;
 
-    private ManualResetValueTaskSourceCore<TResult> _core;
+    private ManualResetValueTaskSourceCore<TResult> _core = new();
     private ConfiguredValueTaskAwaitable<TResult>.ConfiguredValueTaskAwaiter _awaiter;
     private CancellationTokenRegistration _registration;
     private CancellationToken _token;
