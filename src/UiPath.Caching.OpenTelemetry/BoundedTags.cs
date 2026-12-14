@@ -5,8 +5,6 @@ namespace UiPath.Caching.OpenTelemetry;
 /// <summary>The (event, key) pairs whose values come from a small fixed set, so they may be metric dimensions; every other property reaches the span only.</summary>
 internal static class BoundedTags
 {
-    internal const string ExceptionScope = "exception";
-
     private const string StackKey = "CachingStack";
     private const string CacheName = "cache.name";
     private const string Reason = "reason";
@@ -19,17 +17,15 @@ internal static class BoundedTags
     private const string Operation = "operation";
     private const string ExceptionTypeKey = "ExceptionType";
     private const string FailureType = "FailureType";
-    private const string TransportReason = "Reason";
+    private const string TransportReasonKey = "Reason";
     private const string Stage = "stage";
     private const string From = "From";
     private const string To = "To";
     private const string Outcome = "outcome";
     private const string Announced = "announced";
     private const string Connected = "connected";
-    private const string SourceType = "Source";
-    private const string NotificationType = "NotificationTypeString";
+    private const string MaintenanceSource = "Source";
     private const string IsReplica = "IsReplica";
-    private const string Adopted = "adopted";
     private const string ExceptionTypeTag = "exception_type";
 
     private const string BackgroundWriteFailed = "uipath.caching.background_write.failed";
@@ -78,7 +74,7 @@ internal static class BoundedTags
         (TransportChanged, Topic),
         (TransportChanged, From),
         (TransportChanged, To),
-        (TransportChanged, TransportReason),
+        (TransportChanged, TransportReasonKey),
         (FactoryTimedOut, CacheName),
         (FactoryTimedOut, Source),
         (RefreshMetadataFailed, TopicKey),
@@ -104,10 +100,9 @@ internal static class BoundedTags
         (Reauthentication, FailureType),
         (Reauthentication, ExceptionTypeKey),
         (EvaluateConnected, Connected),
-        (StaleEndpointScanDisabled, TransportReason),
+        (StaleEndpointScanDisabled, TransportReasonKey),
         (InternalError, ExceptionTypeKey),
-        (Maintenance, SourceType),
-        (Maintenance, NotificationType),
+        (Maintenance, MaintenanceSource),
         (Maintenance, IsReplica),
         (LockAcquired, Contended),
         (LockTimeout, Contended),
@@ -118,14 +113,12 @@ internal static class BoundedTags
         (RehydrateSucceeded, CacheName),
         (RehydrateSucceeded, Kind),
         (RehydrateSucceeded, Profile),
-        (RehydrateSucceeded, Adopted),
         (RehydrateAdopted, CacheName),
         (RehydrateAdopted, Kind),
         (RehydrateAdopted, Profile),
         (RehydrateFailed, CacheName),
         (RehydrateFailed, Kind),
         (RehydrateFailed, Profile),
-        (RehydrateFailed, Adopted),
         (RehydrateFailed, ExceptionTypeTag),
         (RehydrateDeduped, CacheName),
         (RehydrateDeduped, Kind),
@@ -134,16 +127,19 @@ internal static class BoundedTags
         (RehydrateTimedOut, CacheName),
         (RehydrateTimedOut, Kind),
         (RehydrateTimedOut, Profile),
-        (RehydrateTimedOut, Adopted),
         (RehydrateAdoptReadFailed, CacheName),
         (RehydrateAdoptReadFailed, Kind),
         (RehydrateAdoptReadFailed, Profile),
         (RehydrateAdoptReadFailed, Reason),
-        (ExceptionScope, Operation),
-        (ExceptionScope, Contended),
     }.ToFrozenSet();
+
+    private static readonly FrozenSet<string> ExceptionKeys = new[] { Operation, Contended }.ToFrozenSet();
 
     /// <summary>Whether <paramref name="key"/> of <paramref name="eventName"/> may be a counter tag: the stack name always, the rest by pair.</summary>
     internal static bool IsAllowed(string eventName, string key) =>
         key == StackKey || Allowed.Contains((eventName, key));
+
+    /// <summary>Whether <paramref name="key"/> of an exception may be a counter tag: the stack name, the operation and whether the lock was contended.</summary>
+    internal static bool IsAllowedForException(string key) =>
+        key == StackKey || ExceptionKeys.Contains(key);
 }

@@ -134,6 +134,72 @@ public class OpenTelemetryCachingTelemetryProviderTests
         });
     }
 
+    [Theory]
+    [InlineData("uipath.caching.rehydrate.succeeded")]
+    [InlineData("uipath.caching.rehydrate.timed_out")]
+    [InlineData("uipath.caching.rehydrate.failed")]
+    public void The_adopted_count_of_a_rehydrate_event_is_not_a_counter_tag(string eventName)
+    {
+        var m = RecordDouble("uipath.caching.event", p => p.TrackEvent(eventName, [new("cache.name", "orders"), new("kind", "cache"), new("profile", "fast"), new("adopted", "3")]));
+
+        m.Should().ContainSingle();
+        m[0].Tags.Should().Equal(new Dictionary<string, object?>
+        {
+            ["event.name"] = eventName,
+            ["cache.name"] = "orders",
+            ["kind"] = "cache",
+            ["profile"] = "fast",
+        });
+    }
+
+    [Fact]
+    public void The_notification_type_of_a_maintenance_event_is_not_a_counter_tag()
+    {
+        var m = RecordDouble("uipath.caching.event", p => p.TrackEvent("Redis.Maintenance", [new("Source", "AzureMaintenanceEvent"), new("NotificationTypeString", "NodeMaintenanceStarting"), new("IsReplica", "False")]));
+
+        m.Should().ContainSingle();
+        m[0].Tags.Should().Equal(new Dictionary<string, object?>
+        {
+            ["event.name"] = "Redis.Maintenance",
+            ["Source"] = "AzureMaintenanceEvent",
+            ["IsReplica"] = "False",
+        });
+    }
+
+    [Fact]
+    public void An_application_event_named_exception_keeps_only_the_stack_on_the_counter()
+    {
+        var m = RecordDouble("uipath.caching.event", p => p.TrackEvent("exception", [new("operation", "x"), new("contended", "True"), new("CachingStack", "main")]));
+
+        m.Should().ContainSingle();
+        m[0].Tags.Should().Equal(new Dictionary<string, object?>
+        {
+            ["event.name"] = "exception",
+            ["CachingStack"] = "main",
+        });
+    }
+
+    [Fact]
+    public void A_metric_does_not_replace_a_property_of_the_same_key_on_the_span_event()
+    {
+        using var span = StartSpan(ActivitySamplingResult.AllDataAndRecorded);
+
+        RecordDouble("uipath.caching.event", p => p.TrackEvent("uipath.caching.fail_safe.stale_read", [new("count", "text")], [new("count", 7), new("other", 1)]));
+
+        span.Activity.Events.Single().Tags.Should().BeEquivalentTo(new Dictionary<string, object?> { ["count"] = "text", ["other"] = 1d });
+    }
+
+    [Fact]
+    public void No_exception_event_is_built_when_the_activity_is_not_sampled()
+    {
+        using var span = StartSpan(ActivitySamplingResult.PropagationData);
+
+        span.Activity.IsAllDataRequested.Should().BeFalse();
+        RecordDouble("uipath.caching.exception", p => p.TrackException(new InvalidOperationException("boom")));
+
+        span.Activity.Events.Should().BeEmpty();
+    }
+
     [Fact]
     public void The_activity_source_and_every_meter_of_the_library_carry_its_version()
     {
