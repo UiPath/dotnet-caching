@@ -11,6 +11,7 @@ internal sealed class ScriptedPrimary
     public const string Persistence = "# Persistence\r\naof_enabled:1\r\naof_last_write_status:ok\r\naof_last_bgrewrite_status:ok\r\naof_rewrite_in_progress:0\r\naof_rewrite_scheduled:0\r\n";
     public const string Keyspace = "# Keyspace\r\ndb0:keys=3,expires=0,avg_ttl=0\r\ndb2:keys=4,expires=0,avg_ttl=0\r\n";
 
+    private const string ScanCommand = "SCAN";
     private readonly Dictionary<string, int> _reads = [];
     private int _generations;
 
@@ -39,6 +40,8 @@ internal sealed class ScriptedPrimary
 
     // The field count HLEN answers for a key; the commands issued are recorded in HashLengthReads.
     public Dictionary<RedisKey, long> HashLengths { get; } = [];
+
+    public int ScanCountHint { get; private set; }
 
     public List<RedisKey> HashLengthReads { get; } = [];
 
@@ -86,10 +89,15 @@ internal sealed class ScriptedPrimary
 
     private RedisResult Command(int database, string command, ICollection<object> args)
     {
+        if (command == ScanCommand)
+        {
+            ScanCountHint = (int)args.ElementAt(4);
+        }
+
         var keys = Databases.GetValueOrDefault(database) ?? [];
         return command switch
         {
-            "SCAN" => RedisResult.Create([RedisResult.Create((RedisValue)"0"), RedisResult.Create([.. keys.Keys.Select(RedisResult.Create)])]),
+            ScanCommand => RedisResult.Create([RedisResult.Create((RedisValue)"0"), RedisResult.Create([.. keys.Keys.Select(RedisResult.Create)])]),
             "TYPE" => RedisResult.Create((RedisValue)(keys.GetValueOrDefault((RedisKey)args.First()) ?? "none")),
             "HLEN" => RedisResult.Create(HashLength((RedisKey)args.First())),
             _ => throw new NotSupportedException(command),
