@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Broadcast.Redis;
 
-namespace UiPath.Caching.Broadcast.Redis;
+namespace UiPath.Caching.KeyMove;
 
 /// <summary>Keeps every group and stream of the moves in progress, on either side, while each move lasts.</summary>
 internal sealed class StreamMoveHold : IStreamGroupHold

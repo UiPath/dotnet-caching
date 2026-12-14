@@ -8,7 +8,7 @@ using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Redis;
 using UiPath.Caching.Tests.Telemetry;
 
-namespace UiPath.Caching.Tests.Broadcast;
+namespace UiPath.Caching.Tests.KeyMove;
 
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]

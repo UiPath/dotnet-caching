@@ -46,21 +46,6 @@ internal sealed class MoveViews : IDisposable
     /// <summary>Connection events on both servers, for the promotion's abandon rule.</summary>
     public ConnectionChanges Changes { get; }
 
-    public static async Task<MoveViews> CreateAsync(
-        IRedisConnector destination,
-        RedisCacheOptions sourceCacheOptions,
-        RedisCacheOptions destinationCacheOptions,
-        bool keyMoveConfigured,
-        ILogger logger,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(sourceCacheOptions);
-        ArgumentNullException.ThrowIfNull(destinationCacheOptions);
-        var options = destinationCacheOptions.InstanceMove ?? throw new InvalidOperationException("An instance move is not configured.");
-        var prefixes = new ConfiguredPrefixes(sourceCacheOptions.KeyPrefix, destinationCacheOptions.KeyPrefix);
-        return await CreateAsync(options, destination, prefixes, sourceCacheOptions.ReadFrom, destinationCacheOptions.ReadFrom, keyMoveConfigured, logger, cancellationToken).ConfigureAwait(false);
-    }
-
     /// <summary>The views of an instance move from <see cref="InstanceMoveSpec.Source"/> to <paramref name="destination"/>, with the options validated and the source prefix tagged.</summary>
     public static async Task<MoveViews> CreateAsync(
         InstanceMoveSpec options,

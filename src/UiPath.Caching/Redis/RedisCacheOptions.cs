@@ -1,4 +1,3 @@
-using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Redis;
 
@@ -87,8 +86,6 @@ public class RedisCacheOptions : ICacheOptions
 
     /// <summary>Whether any write of this stack may be framed: the option is on, or the router frames the writes of its cut-over groups.</summary>
     internal bool FramesInUse => EntryMetadataEnabled || LibraryFrames is not null;
-
-    internal InstanceMoveSpec? InstanceMove { get; set; }
 
     /// <summary>The format of the node list and the stream maintainer's keys while a format move runs; null follows <see cref="KeyFormat"/>.</summary>
     internal RedisKeyFormat? PinnedKeyFormat { get; set; }

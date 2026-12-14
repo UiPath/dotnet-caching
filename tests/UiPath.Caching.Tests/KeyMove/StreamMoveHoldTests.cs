@@ -3,7 +3,7 @@ using UiPath.Caching.KeyMove;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.Broadcast;
+namespace UiPath.Caching.Tests.KeyMove;
 
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]
