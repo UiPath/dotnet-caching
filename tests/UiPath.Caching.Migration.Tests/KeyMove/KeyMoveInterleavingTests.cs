@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.Tests.KeyMove.Harness;
 
@@ -8,6 +10,17 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class KeyMoveInterleavingTests(RedisFixture fixture) : IClassFixture<RedisFixture>
 {
+    private const string NoReplica = "Set REDIS_CONNECTION_STRING to a master and its replica to run.";
+    private const string Wait = "WAIT";
+    private const string Client = "CLIENT";
+    private const string Pause = "PAUSE";
+    private const string Unpause = "UNPAUSE";
+    private const string BlockedFlag = "b";
+
+    // The longest the final read waits for the replicas to take the history, so a lost replica fails instead of hanging.
+    private static readonly TimeSpan ReplicaWaitBound = TimeSpan.FromSeconds(30);
+    private static readonly CompositeFormat NeverWaited = CompositeFormat.Parse("The master showed no client waiting for the replica within {0} s.");
+
     private static readonly InterleavingScenario[] Scenarios =
     [
         new("promotion against an origin write", "S3", false, "v0", null, c => [c.Read(), c.Write("v1")]),
@@ -131,7 +144,7 @@ public sealed class KeyMoveInterleavingTests(RedisFixture fixture) : IClassFixtu
         await using var sides = await Placement.OpenAsync(fixture, Placement.One, true, noOrigin: false);
         var kit = sides.Kit;
         var replica = kit.Mux.GetServers().FirstOrDefault(s => s.IsReplica && s.IsConnected);
-        Assert.SkipWhen(replica is null, "Set REDIS_CONNECTION_STRING to a master and its replica to run.");
+        Assert.SkipWhen(replica is null, NoReplica);
         await kit.PrepareAsync("k");
         var scenario = Scenarios[0];
         await ResetAsync(sides, scenario);
@@ -141,8 +154,8 @@ public sealed class KeyMoveInterleavingTests(RedisFixture fixture) : IClassFixtu
 
         // The first read promotes v0 into N, and the replica acknowledges it.
         await context.Read()();
-        await kit.Db.ExecuteAsync("WAIT", 1, 0);
-        await replica!.ExecuteAsync("CLIENT", "PAUSE", 60_000, "WRITE");
+        ((long)await kit.Db.ExecuteAsync(Wait, 1, (long)ReplicaWaitBound.TotalMilliseconds)).Should().Be(1, "the replica takes the promoted value before it is paused");
+        await replica!.ExecuteAsync(Client, Pause, 60_000, "WRITE");
         try
         {
             await context.Write("v1")();
@@ -151,10 +164,48 @@ public sealed class KeyMoveInterleavingTests(RedisFixture fixture) : IClassFixtu
         }
         finally
         {
-            await replica.ExecuteAsync("CLIENT", "UNPAUSE");
+            await replica.ExecuteAsync(Client, Unpause);
         }
 
         violations.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task The_final_read_of_a_schedule_waits_for_a_replica_that_has_not_taken_the_history_yet()
+    {
+        await using var sides = await Placement.OpenAsync(fixture, Placement.One, true, noOrigin: false);
+        var kit = sides.Kit;
+        var replica = kit.Mux.GetServers().FirstOrDefault(s => s.IsReplica && s.IsConnected);
+        Assert.SkipWhen(replica is null, NoReplica);
+        await kit.PrepareAsync("k");
+        // A connection of its own: on the kit's, the poll would queue behind the WAIT it looks for.
+        var options = new ConfigurationOptions { AllowAdmin = true };
+        options.EndPoints.Add(kit.Db.IdentifyEndpoint(kit.N("k"))!);
+        await using var watch = await ConnectionMultiplexer.ConnectAsync(options);
+        var master = watch.GetServers().Single();
+        var scheduler = new StepScheduler();
+        kit.Schedule.Hook = (_, _) => scheduler.ParkAsync();
+        var scenario = new InterleavingScenario("a delete the replica takes late", "S3", false, "v0", "v0", c => [c.Delete()]);
+
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var run = RunAsync(sides, scenario, scheduler, (_, _) => 0, started: async () =>
+            {
+                ((long)await kit.Db.ExecuteAsync(Wait, 1, (long)ReplicaWaitBound.TotalMilliseconds)).Should().Be(1, "the replica takes the initial values before it is paused");
+                // The replica keeps v0 after the delete until the row ends the pause: a final read it serves early returns the deleted value.
+                await replica!.ExecuteAsync(Client, Pause, (long)ReplicaWaitBound.TotalMilliseconds, "WRITE");
+                paused.SetResult();
+            });
+            await Task.WhenAny(paused.Task, run).WaitAsync(ReplicaWaitBound, TestContext.Current.CancellationToken);
+            await UnpauseOnceTheMasterWaitsAsync(master, replica!, run);
+
+            (await run).Violations.Should().BeEmpty();
+        }
+        finally
+        {
+            await replica!.ExecuteAsync(Client, Unpause);
+        }
     }
 
     [Fact]
@@ -171,17 +222,23 @@ public sealed class KeyMoveInterleavingTests(RedisFixture fixture) : IClassFixtu
         miss!.Kind.Should().Be(OracleViolations.FalseMiss);
     }
 
-    private static async Task<InterleavingRun> RunAsync(Placement sides, InterleavingScenario scenario, StepScheduler scheduler, Func<int, int, int> choose, Action<InterleavingContext>? after = null)
+    private static async Task<InterleavingRun> RunAsync(Placement sides, InterleavingScenario scenario, StepScheduler scheduler, Func<int, int, int> choose, Action<InterleavingContext>? after = null, Func<Task>? started = null)
     {
         var kit = sides.Kit;
         await ResetAsync(sides, scenario);
+        if (started is not null)
+        {
+            await started();
+        }
 
         var oracle = new HistoryOracle([new OracleKey("k", scenario.NoOrigin, scenario.InitialL, scenario.InitialN)]);
         var violations = new List<string>();
         var context = new InterleavingContext(kit, oracle, violations);
         var trace = await scheduler.RunAsync(scenario.Actors(context), choose);
 
-        // After every actor ended, a read that starts later must agree with the history.
+        // After every actor ended, a read that starts later must agree with the history. The client reads N from a replica
+        // first, so the replicas take the history before that read, and the read stays a strict check.
+        await ReplicasCaughtUpAsync(kit);
         var id = oracle.BeginRead(0);
         var final = await kit.Client.ReadAsync("k", CancellationToken.None);
         if (final.Kind is not (ReadOutcome.Found or ReadOutcome.Absent))
@@ -196,6 +253,44 @@ public sealed class KeyMoveInterleavingTests(RedisFixture fixture) : IClassFixtu
 
         after?.Invoke(context);
         return new InterleavingRun(trace, violations);
+    }
+
+    /// <summary>Ends the replica's pause once the master holds a client blocked in WAIT, or once the run ended without one.</summary>
+    private static async Task UnpauseOnceTheMasterWaitsAsync(IServer master, IServer replica, Task run)
+    {
+        using var bound = new CancellationTokenSource(ReplicaWaitBound);
+        while (!run.IsCompleted && await BlockedAsync(master) == 0)
+        {
+            if (bound.IsCancellationRequested)
+            {
+                throw new TimeoutException(string.Format(CultureInfo.InvariantCulture, NeverWaited, ReplicaWaitBound.TotalSeconds));
+            }
+
+            await Task.Yield();
+        }
+
+        await replica.ExecuteAsync(Client, Unpause);
+    }
+
+    // A client blocked in WAIT now: its last command is WAIT and it carries the blocked flag. A WAIT that returned keeps the command but not the flag.
+    private static async Task<long> BlockedAsync(IServer master) =>
+        (await master.ClientListAsync()).Count(client => string.Equals(client.LastCommand, Wait, StringComparison.OrdinalIgnoreCase) && client.FlagsRaw is { } flags && flags.Contains(BlockedFlag, StringComparison.Ordinal));
+
+    private static async Task ReplicasCaughtUpAsync(KeyMoveKit kit)
+    {
+        if (!kit.Mux.GetServers().Any(s => s.IsReplica))
+        {
+            return;
+        }
+
+        var master = kit.Mux.GetServer(kit.Db.IdentifyEndpoint(kit.N("k"))!);
+        if (await master.RoleAsync() is not Role.Master { Replicas.Count: > 0 } role)
+        {
+            return;
+        }
+
+        var acknowledged = (long)await master.ExecuteAsync(Wait, role.Replicas.Count, (long)ReplicaWaitBound.TotalMilliseconds);
+        acknowledged.Should().Be(role.Replicas.Count, $"every replica of N's master takes the history within {ReplicaWaitBound.TotalSeconds} s before the final read");
     }
 
     private static async Task ResetAsync(Placement sides, InterleavingScenario scenario)
