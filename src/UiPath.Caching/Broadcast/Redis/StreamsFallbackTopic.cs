@@ -9,6 +9,8 @@ internal sealed partial class StreamsFallbackTopic : ITopic<ICacheEvent>, ITopic
     internal const string ReasonRefused = "refused";
     internal const string ReasonSwitchFailed = "switch_failed";
     internal const string ReasonError = "error";
+    private const string DetailSwitchFailed = "the new transport could not be created";
+    private const string DetailStreamsUnsupported = "the server cannot run Streams";
 
     // A publish may meet a refusal on Streams and another on the Pub/Sub it moves to: it follows both, ending where the topic is off.
     private const int MaxSwitches = 2;
@@ -224,7 +226,8 @@ internal sealed partial class StreamsFallbackTopic : ITopic<ICacheEvent>, ITopic
     private void SwitchTo(Mode mode)
     {
         State previous;
-        var switchFailed = false;
+        string category;
+        string detail;
         lock (_gate)
         {
             previous = _state;
@@ -233,6 +236,8 @@ internal sealed partial class StreamsFallbackTopic : ITopic<ICacheEvent>, ITopic
                 return;
             }
 
+            category = ReasonCategory();
+            detail = _capability.Reason ?? DetailStreamsUnsupported;
             ITopic<ICacheEvent>? inner = null;
             Bridge? bridge = null;
             try
@@ -270,7 +275,8 @@ internal sealed partial class StreamsFallbackTopic : ITopic<ICacheEvent>, ITopic
                 inner = null;
                 bridge = null;
                 mode = Mode.Off;
-                switchFailed = true;
+                category = ReasonSwitchFailed;
+                detail = DetailSwitchFailed;
             }
 
             Volatile.Write(ref _state, new State(mode, inner, bridge));
@@ -298,37 +304,31 @@ internal sealed partial class StreamsFallbackTopic : ITopic<ICacheEvent>, ITopic
         }
 
         LogSwitched(TopicKey, previous.Mode, mode);
-        TrackSwitched(previous.Mode, mode, switchFailed);
+        TrackSwitched(previous.Mode, mode, category, detail);
     }
 
     // One event per switch, not for the first attach onto Streams, which is where the topic always starts; a topic that starts elsewhere
     // because the capability was decided already reports leaving Streams.
-    private void TrackSwitched(Mode from, Mode to, bool switchFailed)
+    private void TrackSwitched(Mode from, Mode to, string category, string detail)
     {
         if (_telemetry is null || (from == Mode.Undecided && to == Mode.Streams))
         {
             return;
         }
 
-        var detail = switchFailed ? "the new transport could not be created" : _capability.Reason ?? "the server cannot run Streams";
         _telemetry.TryTrackEvent(
             Metrics.TransportChanged,
             [
                 new(Metrics.TopicName, TopicKey),
                 new(Metrics.TransportFrom, TransportName(from == Mode.Undecided ? Mode.Streams : from)),
                 new(Metrics.TransportTo, TransportName(to)),
-                new(Metrics.TransportReason, ReasonCategory(switchFailed)),
+                new(Metrics.TransportReason, category),
                 new(Metrics.TransportReasonDetail, detail),
             ]);
     }
 
-    private string ReasonCategory(bool switchFailed)
+    private string ReasonCategory()
     {
-        if (switchFailed)
-        {
-            return ReasonSwitchFailed;
-        }
-
         if (_capability.PubSubIsRefused)
         {
             return ReasonRefused;

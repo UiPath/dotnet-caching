@@ -140,9 +140,9 @@ public class EventFormatNegotiationTests
         blockers.Select(m => (m.Properties!.Single().Key, m.Properties!.Single().Value, m.Value))
             .Should().BeEquivalentTo(
             [
-                (FormatNegotiator.BlockerKind, FormatNegotiator.BlockerNodes, 1d),
-                (FormatNegotiator.BlockerKind, FormatNegotiator.BlockerChannels, 2d),
-                (FormatNegotiator.BlockerKind, FormatNegotiator.BlockerShortChannels, 2d),
+                ("kind", "nodes", 1d),
+                ("kind", "channels", 2d),
+                ("kind", "short_channels", 2d),
             ]);
     }
 

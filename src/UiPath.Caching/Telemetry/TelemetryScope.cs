@@ -18,6 +18,7 @@ public struct TelemetryScope
     private const string Misses = Prefix + "Misses.";
     private const string HitOutcome = "Hit";
     private const string MissOutcome = "Miss";
+    private const string KeysNone = "0";
     private const string KeysOne = "1";
     private const string KeysFew = "2-10";
     private const string KeysMany = "11-100";
@@ -114,7 +115,8 @@ public struct TelemetryScope
 
     private static string KeysBucket(int keyCount) => keyCount switch
     {
-        <= 1 => KeysOne,
+        <= 0 => KeysNone,
+        1 => KeysOne,
         <= 10 => KeysFew,
         <= 100 => KeysMany,
         _ => KeysVast,

@@ -123,7 +123,7 @@ public class StreamsFallbackTopicTests : IDisposable
         changed.Should().ContainSingle();
         changed[0].Properties![Metrics.TransportFrom].Should().Be(Metrics.TransportStreams);
         changed[0].Properties![Metrics.TransportTo].Should().Be(Metrics.TransportPubSub);
-        changed[0].Properties![Metrics.TransportReason].Should().Be(StreamsFallbackTopic.ReasonUnsupported);
+        changed[0].Properties![Metrics.TransportReason].Should().Be("unsupported");
         changed[0].Properties![Metrics.TransportReasonDetail].Should().NotBeNullOrEmpty();
         changed[0].Properties![Metrics.TopicName].Should().Be("orders");
         ((ITopic<ICacheEvent>)sut).Transport.Should().Be(Metrics.TransportPubSub);
@@ -390,7 +390,7 @@ public class StreamsFallbackTopicTests : IDisposable
         await WaitForAsync(() => _pubSub.Subscribers.Count == 0);
 
         await WaitForAsync(() => telemetry.Events.Any(e => e.Name == Metrics.TransportChanged && e.Properties![Metrics.TransportTo] == Metrics.TransportOff));
-        telemetry.Events.Single(e => e.Properties?[Metrics.TransportTo] == Metrics.TransportOff).Properties![Metrics.TransportReason].Should().Be(StreamsFallbackTopic.ReasonRefused);
+        telemetry.Events.Single(e => e.Properties?[Metrics.TransportTo] == Metrics.TransportOff).Properties![Metrics.TransportReason].Should().Be("refused");
 
         (await sut.PublishAsync(Event(null), Token)).Should().BeTrue();
         _pubSub.Published.Should().BeEmpty();
@@ -526,8 +526,29 @@ public class StreamsFallbackTopicTests : IDisposable
 
         await WaitForAsync(() => telemetry.Events.Any(e => e.Name == Metrics.TransportChanged));
         var changed = telemetry.Events.Single(e => e.Name == Metrics.TransportChanged);
-        changed.Properties![Metrics.TransportReason].Should().Be(StreamsFallbackTopic.ReasonSwitchFailed);
+        changed.Properties![Metrics.TransportReason].Should().Be("switch_failed");
         changed.Properties![Metrics.TransportReasonDetail].Should().Be("the new transport could not be created");
+    }
+
+    [Fact]
+    public void The_reason_categories_keep_their_wire_values()
+    {
+        new[] { StreamsFallbackTopic.ReasonUnsupported, StreamsFallbackTopic.ReasonRefused, StreamsFallbackTopic.ReasonSwitchFailed, StreamsFallbackTopic.ReasonError }
+            .Should().Equal("unsupported", "refused", "switch_failed", "error");
+    }
+
+    [Fact]
+    public async Task A_refusal_while_the_Streams_topic_is_cleaned_up_does_not_relabel_the_earlier_switch()
+    {
+        var telemetry = new RecordingTelemetryProvider();
+        _streams.Topic.When(topic => topic.Dispose()).Do(_ => _capability.PubSubRefused(StreamsFakes.NoPermission()));
+        Create(telemetry: telemetry);
+
+        _capability.Refused(StreamsFakes.UnknownCommand());
+
+        await WaitForAsync(() => telemetry.Events.Count(e => e.Name == Metrics.TransportChanged) == 2);
+        telemetry.Events.Single(e => e.Name == Metrics.TransportChanged && e.Properties![Metrics.TransportTo] == Metrics.TransportPubSub)
+            .Properties![Metrics.TransportReason].Should().Be("unsupported");
     }
 
     [Fact]
