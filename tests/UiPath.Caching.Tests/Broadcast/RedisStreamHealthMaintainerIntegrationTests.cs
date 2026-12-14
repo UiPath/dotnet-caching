@@ -341,12 +341,12 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
         }
     }
 
-    /// <summary>What an application's own connector does: every command goes through a <c>WithKeyPrefix</c> database.</summary>
+    /// <summary>Keeps the gauge callbacks it is given so a test can read them.</summary>
     private sealed class GaugeCollector : ICachingTelemetryProvider, IObservableTelemetryProvider
     {
         private readonly Dictionary<string, Func<double?>> _readers = [];
 
-        public double? Read(string name, string? group = null) => _readers[group is null ? name : $"{name}|{group}"]();
+        public double? Read(string name, string? group = null) => _readers.TryGetValue(group is null ? name : $"{name}|{group}", out var read) ? read() : null;
 
         public IDisposable RegisterObservableGauge(string name, Func<double?> read, TelemetryTags<string> tags = default)
         {
@@ -373,6 +373,7 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
         }
     }
 
+    /// <summary>What an application's own connector does: every command goes through a <c>WithKeyPrefix</c> database.</summary>
     private sealed class PrefixingConnector(RedisConnector inner, string prefix, bool decorated, bool exposePrimaries = true, int? database = null) : IRedisConnector
     {
         public event EventHandler? OnConnectionFailed

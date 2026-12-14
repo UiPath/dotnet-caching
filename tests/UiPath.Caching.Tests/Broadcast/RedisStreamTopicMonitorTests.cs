@@ -9,6 +9,10 @@ using UiPath.Caching.Tests.Telemetry;
 namespace UiPath.Caching.Tests.Broadcast;
 public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAccessor) : IAsyncLifetime
 {
+    private const string StreamOne = "stream1";
+    private const string StreamTwo = "stream2";
+
+    private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
     private static readonly ManualTimeProvider Clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
@@ -28,12 +32,13 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
 
     private RedisValue[] _streams = ["stream1", "stream2"];
     private IServer _primary = default!;
+    private GaugeProbe? _gauges;
     private ITransaction _transaction = default!;
     private bool _transactionSuccess = true;
 
     private RedisStreamHealthMaintainer Sut { get => field ??= new RedisStreamHealthMaintainer(
         _redisConnector,
-        _telemetryProvider,
+        (ICachingTelemetryProvider?)_gauges ?? _telemetryProvider,
         Options.Create(_streamOptions),
         Options.Create(_redisCacheOptions),
         Options.Create(_cacheOptions),
@@ -631,7 +636,6 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
     [Fact]
     public async Task TrackStatistics_off_skips_stream_and_group_metrics()
     {
-        // Both TrackStream and TrackStreamGroup early-return when TrackStatistics is false.
         _streamOptions.TrackStatistics = false;
         var g1 = GenerateGroupInfo(Clock.GetUtcNow().Subtract(TimeSpan.FromMilliseconds(10)), consumerCount: 1);
         _streamGroupInfos = [g1];
@@ -640,8 +644,148 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
         Sut.Initialize();
         await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
 
-        _telemetryProvider.Metrics.Should().NotContain(m => m.Name == Metrics.Stream);
-        _telemetryProvider.Metrics.Should().NotContain(m => m.Name == Metrics.StreamGroup);
+        _telemetryProvider.Metrics.Should().NotContain(m => m.Name == Metrics.StreamLength);
+        _telemetryProvider.Metrics.Should().NotContain(m => m.Name == Metrics.StreamGroupPendingMessageCount);
+    }
+
+    [Fact]
+    public async Task TrackStatistics_on_sends_stream_and_group_metrics()
+    {
+        var g1 = GenerateGroupInfo(Clock.GetUtcNow().Subtract(TimeSpan.FromMilliseconds(10)), consumerCount: 1);
+        _streamGroupInfos = [g1];
+        _streamConsumerInfos = [GenerateConsumerInfo()];
+        _database.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
+
+        Sut.Initialize();
+        await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
+
+        _telemetryProvider.Metrics.Should().Contain(m => m.Name == Metrics.StreamLength);
+        _telemetryProvider.Metrics.Should().Contain(m => m.Name == Metrics.StreamGroupPendingMessageCount);
+    }
+
+    [Fact]
+    public async Task A_failed_primary_scan_keeps_the_statistics_of_the_streams_already_reported()
+    {
+        var gauges = ObserveGauges();
+        _streams = [StreamOne];
+        _database.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
+        Sut.Initialize();
+        await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
+        gauges.Read(Metrics.StreamLength).Should().NotBeNull();
+
+        _primary.ExecuteAsync(Arg.Any<int?>(), Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
+            .Returns<Task<RedisResult>>(_ => throw new RedisConnectionException(ConnectionFailureType.UnableToConnect, CommandFlags.None, "unreachable", null, CommandStatus.Unknown));
+        await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
+
+        gauges.Registered(Metrics.StreamLength).Should().BeTrue();
+        gauges.Read(Metrics.StreamLength).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_complete_scan_removes_the_statistics_of_a_stream_that_is_gone()
+    {
+        var gauges = await ReportTwoStreamsAsync();
+
+        _streams = [StreamOne];
+        await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
+
+        gauges.Registered(Metrics.StreamLength).Should().BeTrue();
+        gauges.Registered(Metrics.StreamLength, stream: StreamTwo).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_disconnected_primary_keeps_the_statistics_of_streams_the_scan_could_not_see()
+    {
+        var gauges = await ReportTwoStreamsAsync();
+        var disconnected = Substitute.For<IServer>();
+        disconnected.IsConnected.Returns(false);
+        MultiplexerHolds(_primary, disconnected);
+
+        _streams = [StreamOne];
+        await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
+
+        gauges.Registered(Metrics.StreamLength, stream: StreamTwo).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_deleted_group_loses_its_statistics()
+    {
+        var gauges = ObserveGauges();
+        var group = ArrangeEmptyGroup();
+        Sut.Initialize();
+        await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
+        gauges.Read(Metrics.StreamGroupPendingMessageCount, group).Should().NotBeNull();
+
+        _quarantineValue = ElapsedQuarantine();
+        await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
+
+        gauges.Registered(Metrics.StreamGroupPendingMessageCount, group).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_group_is_dropped_from_the_statistics_before_its_quarantine_entry_is_deleted()
+    {
+        var gauges = ObserveGauges();
+        var group = ArrangeEmptyGroup();
+        Sut.Initialize();
+        await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
+        _quarantineValue = ElapsedQuarantine();
+        var deleteStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deleteRelease = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _database.HashDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>()).Returns(_ =>
+        {
+            deleteStarted.TrySetResult();
+            return deleteRelease.Task;
+        });
+
+        var pass = Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
+        await deleteStarted.Task.WaitAsync(HangGuard, testContextAccessor.Current.CancellationToken);
+
+        gauges.Registered(Metrics.StreamGroupPendingMessageCount, group).Should().BeFalse();
+        deleteRelease.SetResult(true);
+        await pass.WaitAsync(HangGuard, testContextAccessor.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task A_held_group_reports_no_consumer_aggregates()
+    {
+        var gauges = ObserveGauges();
+        var g1 = GenerateGroupInfo(Clock.GetUtcNow().Subtract(TimeSpan.FromMilliseconds(10)), consumerCount: 1);
+        _streamGroupInfos = [g1];
+        _streamConsumerInfos = [GenerateConsumerInfo()];
+        _streams = [StreamOne];
+        _database.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
+        var hold = Substitute.For<IStreamGroupHold>();
+        hold.Holds(Arg.Any<string>(), Arg.Any<string>()).Returns(true);
+        Sut.GroupHold = hold;
+
+        Sut.Initialize();
+        await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
+
+        gauges.Read(Metrics.StreamGroupPendingMessageCount, g1.Name).Should().NotBeNull();
+        gauges.Read(Metrics.StreamGroupConsumersMaxIdle, g1.Name).Should().BeNull();
+        gauges.Read(Metrics.StreamGroupConsumersPending, g1.Name).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_pass_that_fails_after_taking_the_lock_ends_its_readings_before_releasing_it()
+    {
+        var gauges = ObserveGauges();
+        _streams = [StreamOne];
+        _database.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
+        Sut.Initialize();
+        await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
+        double? readingAtRelease = -1;
+        _database.LockReleaseAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>()).Returns(_ =>
+        {
+            readingAtRelease = gauges.Read(Metrics.StreamLength);
+            return true;
+        });
+        _database.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns<Task<bool>>(_ => throw new InvalidOperationException("boom"));
+
+        await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
+
+        readingAtRelease.Should().BeNull();
     }
 
     public ValueTask DisposeAsync()
@@ -750,6 +894,40 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
         _database.ExecuteAsync("ECHO", Arg.Any<ICollection<object>?>(), Arg.Any<CommandFlags>())
             .Returns(RedisResult.Create((RedisValue)(prefix + ConnectorKeyPrefix.ProbeMarker)));
 
+    private GaugeProbe ObserveGauges() => _gauges = new GaugeProbe();
+
+    private string ArrangeEmptyGroup()
+    {
+        var g1 = GenerateGroupInfo(Clock.GetUtcNow().Subtract(TimeSpan.FromMilliseconds(10)), consumerCount: 0);
+        _streamGroupInfos = [g1];
+        _streams = [StreamOne];
+        _quarantineValue = RedisValue.Null;
+        _database.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
+        return g1.Name;
+    }
+
+    private void MultiplexerHolds(params IServer[] servers)
+    {
+        var multiplexer = Substitute.For<IConnectionMultiplexer>();
+        multiplexer.GetServers().Returns(servers);
+        _database.Multiplexer.Returns(multiplexer);
+    }
+
+    private RedisValue ElapsedQuarantine() => Clock.GetUtcNow().Subtract(_streamOptions.MaintainerQuarantineInterval).Subtract(TimeSpan.FromMilliseconds(10)).ToString("O");
+
+    private async Task<GaugeProbe> ReportTwoStreamsAsync()
+    {
+        var gauges = ObserveGauges();
+        _streams = [StreamOne, StreamTwo];
+        _primary.IsConnected.Returns(true);
+        MultiplexerHolds(_primary);
+        _database.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
+        Sut.Initialize();
+        await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
+        gauges.Registered(Metrics.StreamLength, stream: StreamTwo).Should().BeTrue();
+        return gauges;
+    }
+
     private StreamInfo GenerateStreamInfo(int? groupsCount = null)
     {
         // StreamInfo's internal ctor keeps its leading params (length, radixTreeKeys, radixTreeNodes,
@@ -798,5 +976,46 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
            (object?)_fixture.Create<long>(),
         ];
         return (StreamConsumerInfo)Activator.CreateInstance(typeof(StreamConsumerInfo), BindingFlags.Instance | BindingFlags.NonPublic, null, args, null)!;
+    }
+
+    private sealed class GaugeProbe : ICachingTelemetryProvider, IObservableTelemetryProvider
+    {
+        private readonly Dictionary<string, Func<double?>> _readers = [];
+
+        public double? Read(string name, string? group = null, string stream = StreamOne) => _readers.TryGetValue(Key(name, group, stream), out var read) ? read() : null;
+
+        public bool Registered(string name, string? group = null, string stream = StreamOne) => _readers.ContainsKey(Key(name, group, stream));
+
+        public IDisposable RegisterObservableGauge(string name, Func<double?> read, TelemetryTags<string> tags = default)
+        {
+            var key = Key(name, tags.FirstOrDefault(tag => tag.Key == "group").Value, tags.First(tag => tag.Key == "stream").Value);
+            _readers[key] = read;
+            return new Removal(() => _readers.Remove(key));
+        }
+
+        public IDisposable RegisterObservableCounter(string name, Func<long?> read, TelemetryTags<string> tags = default) => new Removal(static () => { });
+
+        public void TrackMetric(string name, double value, TelemetryTags<string> properties = default)
+        {
+        }
+
+        public void TrackException(Exception ex, TelemetryTags<string> properties = default, TelemetryTags<double> metrics = default)
+        {
+        }
+
+        public void TrackEvent(string eventName, TelemetryTags<string> properties = default, TelemetryTags<double> metrics = default)
+        {
+        }
+
+        public void TrackDependency(string type, string target, string name, string data, DateTimeOffset startTime, TimeSpan duration, string resultCode, bool success, TelemetryTags<string> properties = default, TelemetryTags<double> metrics = default)
+        {
+        }
+
+        private static string Key(string name, string? group, string stream) => $"{stream}|{name}|{group}";
+
+        private sealed class Removal(Action remove) : IDisposable
+        {
+            public void Dispose() => remove();
+        }
     }
 }
