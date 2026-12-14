@@ -33,9 +33,14 @@ internal sealed partial class MultilayerCache
             return LocalProbe.Unavailable;
         }
 
-        if (!memoryCache.TryGetValue(composed[..written], out var cached) || !TryLocalHit(cached, out ICacheEntry<T>? found))
+        if (!memoryCache.TryGetValue(composed[..written], out var cached))
         {
             return LocalProbe.Miss;
+        }
+
+        if (!TryLocalHit(cached, out ICacheEntry<T>? found))
+        {
+            return LocalProbe.Unavailable;
         }
 
         if (!(_connectionState.IsConnected || _useLocalOnlyWhenDisconnected))
@@ -74,9 +79,14 @@ internal sealed partial class MultilayerCache
             return LocalProbe.Unavailable;
         }
 
-        if (!_memoryCache.TryGetValue(cacheKey.Name, out var cached) || !TryLocalHit(cached, out ICacheEntry<T>? found))
+        if (!_memoryCache.TryGetValue(cacheKey.Name, out var cached))
         {
             return LocalProbe.Miss;
+        }
+
+        if (!TryLocalHit(cached, out ICacheEntry<T>? found))
+        {
+            return LocalProbe.Unavailable;
         }
 
         MarkRead(found);
