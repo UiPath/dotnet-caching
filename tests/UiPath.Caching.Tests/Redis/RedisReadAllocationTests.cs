@@ -13,6 +13,7 @@ public sealed class RedisReadAllocationTests(RedisContainerFixture fixture)
     private const string ProfilerAttached = "A profiler changes allocation counts.";
     // Minimum calling-thread bytes before the Redis read suspends, excluding the reply and its decoding.
     private const int Attempts = 64;
+    private const int BatchSize = 32;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -25,6 +26,9 @@ public sealed class RedisReadAllocationTests(RedisContainerFixture fixture)
         var bytes = await SuspendedBytesAsync(() => cache.GetCacheEntryAsync<string>(key, null, Ct), entry => entry.Found.Should().BeFalse());
         bytes.Should().BeLessThanOrEqualTo(880);
     }
+
+    [Fact]
+    public Task A_batch_read_allocates_one_result_buffer() => CheckBatchAsync<Guid?>(2_800);
 
     private static async Task<long> SuspendedBytesAsync<T>(Func<ValueTask<T>> read, Action<T> verify)
     {
@@ -43,6 +47,15 @@ public sealed class RedisReadAllocationTests(RedisContainerFixture fixture)
         }
 
         return fewest;
+    }
+
+    private async Task CheckBatchAsync<T>(long limit)
+    {
+        using var provider = Node();
+        var cache = provider.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
+        CacheKey[] keys = [.. Enumerable.Range(0, BatchSize).Select(_ => new CacheKey(Guid.NewGuid().ToString("N")))];
+        var bytes = await SuspendedBytesAsync(() => cache.GetAsync<T>(keys, null, Ct), pairs => pairs.Select(pair => pair.Key).Should().Equal(keys));
+        bytes.Should().BeLessThanOrEqualTo(limit);
     }
 
     private ServiceProvider Node()

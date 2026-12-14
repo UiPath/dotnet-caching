@@ -583,12 +583,13 @@ internal sealed partial class RedisCache
     private async ValueTask<KeyValuePair<CacheKey, T?>[]> GetAsyncInternal<T, TFormat>(CacheKey[] keys, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
-        KeyValuePair<CacheKey, T?>[] retValues = new KeyValuePair<CacheKey, T?>[keys.Length];
         token.ThrowIfCancellationRequested();
         if (keys.Length == 0)
         {
-            return retValues;
+            return [];
         }
+
+        KeyValuePair<CacheKey, T?>[] retValues;
         var redisKeys = Array.ConvertAll(keys, k => ToRedisKey(k, token));
         if (!IsConnected)
         {
