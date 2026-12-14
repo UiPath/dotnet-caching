@@ -1,4 +1,3 @@
-using System.Globalization;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching;
@@ -53,15 +52,11 @@ internal sealed class CacheMemoryMonitor : IDisposable
                 continue;
             }
 
-            _telemetryProvider.TrackMetric(_name,
-                currentStats.CurrentEntryCount,
-            [
-                new("CurrentEntryCount", currentStats.CurrentEntryCount.ToString(CultureInfo.InvariantCulture)),
-                new("CurrentEstimatedSize", currentStats.CurrentEstimatedSize.GetValueOrDefault().ToString(CultureInfo.InvariantCulture)),
-                new("TotalHits", currentStats.TotalHits.ToString(CultureInfo.InvariantCulture)),
-                new("TotalMisses", currentStats.TotalMisses.ToString(CultureInfo.InvariantCulture)),
-                new("name", _name),
-            ]);
+            // The statistics are values, not tags: as tags every flush starts a new metric series.
+            _telemetryProvider.TrackMetric(_name, currentStats.CurrentEntryCount, [new("name", _name)]);
+            _telemetryProvider.TrackMetric($"{_name}.CurrentEstimatedSize", currentStats.CurrentEstimatedSize.GetValueOrDefault(), [new("name", _name)]);
+            _telemetryProvider.TrackMetric($"{_name}.TotalHits", currentStats.TotalHits, [new("name", _name)]);
+            _telemetryProvider.TrackMetric($"{_name}.TotalMisses", currentStats.TotalMisses, [new("name", _name)]);
         }
     }
 }
