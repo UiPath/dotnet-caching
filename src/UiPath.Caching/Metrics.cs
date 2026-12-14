@@ -7,6 +7,17 @@ public static class Metrics
     public const string Stream = Prefix + "Stream";
     public const string StreamGroup = Prefix + "StreamGroup";
     public const string StreamConsumer = Prefix + "StreamConsumer";
+    public const string StreamLength = Stream + ".Length";
+    public const string StreamConsumerGroupCount = Stream + ".ConsumerGroupCount";
+    public const string StreamRadixTreeKeys = Stream + ".RadixTreeKeys";
+    public const string StreamRadixTreeNodes = Stream + ".RadixTreeNodes";
+    public const string StreamGroupLag = StreamGroup + ".Lag";
+    public const string StreamGroupPendingMessageCount = StreamGroup + ".PendingMessageCount";
+    public const string StreamGroupEntriesRead = StreamGroup + ".EntriesRead";
+    public const string StreamGroupConsumerCount = StreamGroup + ".ConsumerCount";
+    public const string StreamGroupLastDeliveredAge = StreamGroup + ".LastDeliveredAge";
+    public const string StreamGroupConsumersMaxIdle = StreamGroup + ".ConsumersMaxIdle";
+    public const string StreamGroupConsumersPending = StreamGroup + ".ConsumersPending";
     public const string DepartedGroupDeleted = Prefix + "DepartedGroupDeleted";
     public const string RedisClient = Prefix + "RedisClient";
     public const string MemoryCache = Prefix + "MemoryCache";

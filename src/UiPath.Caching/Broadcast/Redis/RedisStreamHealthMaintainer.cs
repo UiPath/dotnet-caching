@@ -38,6 +38,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     private readonly ICachingTelemetryProvider _telemetryProvider;
     private readonly SemaphoreSlim _semaphore;
     private readonly TimeProvider _clock;
+    private readonly StreamStatistics _statistics;
     private string _streamsSearchPattern = string.Empty;
     private bool _searchPatternIsDerived;
     private PeriodicTimer? _timer;
@@ -48,6 +49,8 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     private NodeListStore? _nodeList;
     private Task<DepartedOwners?>? _departed;
     private bool _idleCountsAttempts;
+    private DateTimeOffset _leaseEnds;
+    private bool _scanIncomplete;
 
     public RedisStreamHealthMaintainer(
         IRedisConnector redis,
@@ -73,6 +76,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         _lockValue = $"{_sourceUri}|{Guid.NewGuid():N}";
         _clock = clock;
         _semaphore = new SemaphoreSlim(1);
+        _statistics = new StreamStatistics(telemetryProvider, clock, _streamOptions.MaintainerCheckInterval);
     }
 
     internal Task Task { get; private set; } = Task.CompletedTask;
@@ -98,12 +102,28 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         return Task.CompletedTask;
     }
 
-    public Task StopAsync(CancellationToken cancellationToken)
+    public async Task StopAsync(CancellationToken cancellationToken)
     {
-        _cancellationTokenSource?.Cancel();
-        _cancellationTokenSource?.Dispose();
+        if (_cancellationTokenSource is not null)
+        {
+            await _cancellationTokenSource.CancelAsync().ConfigureAwait(false);
+            _cancellationTokenSource.Dispose();
+        }
+
         _timer?.Dispose();
-        return Task.CompletedTask;
+        _statistics.StopPublishing();
+        try
+        {
+            await Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // The worker's own failures are logged by the pass; shutdown goes on to release the instruments.
+        }
+        finally
+        {
+            _statistics.Dispose();
+        }
     }
 
     internal void Initialize()
@@ -141,12 +161,14 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         bool ownsLock = false;
         try
         {
+            var leaseStart = _clock.GetUtcNow();
             ownsLock = await Database.LockTakeAsync(LockKey, _lockValue, _streamOptions.MaintainerCheckInterval, CommandFlags.DemandMaster).ConfigureAwait(false);
             if (!ownsLock)
             {
                 return;
             }
 
+            _leaseEnds = leaseStart + _streamOptions.MaintainerCheckInterval;
             var minOffset = _clock.GetUtcNow().Subtract(_streamOptions.MaintainerTrimInterval);
 
             // Every primary, connected or not: one whose version cannot be read now may be older, and then absent owners are kept.
@@ -156,6 +178,12 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             foreach (var stream in streams)
             {
                 await CheckStreamAsync(stream, minOffset, cancellationToken).ConfigureAwait(false);
+            }
+
+            // Only a pass that saw every stream can tell a stream is gone; otherwise it goes stale on its own.
+            if (!_scanIncomplete && !cancellationToken.IsCancellationRequested)
+            {
+                _statistics.RemoveExcept(streams.Select(static stream => stream.StreamKey).ToHashSet());
             }
         }
         catch (Exception ex)
@@ -298,11 +326,11 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         if (!exists)
         {
             LogStreamGone(context.StreamKey);
+            _statistics.Remove(context.StreamKey);
             return;
         }
 
         var streamInfo = await Database.StreamInfoAsync(context.StreamKey, CommandFlags.DemandMaster).ConfigureAwait(false);
-        TrackStream(context.StreamKey, streamInfo);
         if (streamInfo.ConsumerGroupCount == 0)
         {
             await CheckEmptyStreamAsync(context, streamInfo).ConfigureAwait(false);
@@ -311,11 +339,14 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         {
             await CheckStreamWithGroupsAsync(context, minOffset, streamInfo, cancellationToken).ConfigureAwait(false);
         }
+
+        PublishStatistics(context, streamInfo);
     }
 
     private async Task CheckStreamWithGroupsAsync(StreamContext context, DateTimeOffset minOffset, StreamInfo streamInfo, CancellationToken cancellationToken)
     {
         var groupInfos = await Database.StreamGroupInfoAsync(context.StreamKey, CommandFlags.DemandMaster).ConfigureAwait(false);
+        context.Groups = groupInfos;
         var transaction = Database.CreateTransaction();
         transaction.HashSetAsync(context.QuarantineKey, [], CommandFlags.DemandMaster).Forget();
         transaction.KeyExpireAsync(context.QuarantineKey, _streamOptions.MaintainerQuarantineInterval.Multiply(10), CommandFlags.DemandMaster).Forget();
@@ -375,14 +406,14 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             // failing after that would strand the hash, which may carry no TTL yet.
             await Database.KeyDeleteAsync(context.QuarantineKey, CommandFlags.DemandMaster).ConfigureAwait(false);
             await Database.KeyDeleteAsync(context.StreamKey, CommandFlags.DemandMaster).ConfigureAwait(false);
+            context.Deleted = true;
+            _statistics.Remove(context.StreamKey);
         }
     }
 
     private async Task CheckStreamGroupAsync(StreamContext context, StreamGroupInfo groupInfo, DateTimeOffset minOffset, RedisValue lastGeneratedId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
-        TrackStreamGroup(context.StreamKey, groupInfo);
 
         if (GroupHold?.Holds(context.StreamKey.ToString(), groupInfo.Name) == true)
         {
@@ -435,6 +466,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             if (deleted)
             {
                 await Database.HashDeleteAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
+                GroupDeleted(context, groupInfo.Name);
                 LogGroupDeleted(groupInfo.Name, context.StreamKey, quarantinedAt.Value);
             }
 
@@ -453,10 +485,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         if (_streamOptions.TrackStatistics)
         {
             var streamConsumerInfos = fetched ?? await Database.StreamConsumerInfoAsync(context.StreamKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
-            foreach (var consumerInfo in streamConsumerInfos)
-            {
-                CheckConsumer(context.StreamKey, groupInfo, consumerInfo);
-            }
+            RecordConsumers(context, groupInfo, streamConsumerInfos);
         }
     }
 
@@ -484,6 +513,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         if (deleted)
         {
             await Database.HashDeleteAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
+            GroupDeleted(context, groupInfo.Name);
             LogConsumerGroupDeleted(groupInfo.Name, context.StreamKey);
         }
     }
@@ -566,6 +596,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         if (await DestroyIfIdleAsync(context.StreamKey, groupInfo.Name, reason).ConfigureAwait(false))
         {
             await Database.HashDeleteAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
+            GroupDeleted(context, groupInfo.Name);
             LogDepartedGroupDeleted(groupInfo.Name, context.StreamKey, reason);
             var props = new List<KeyValuePair<string, string>>(2);
             AddProp(props, "Stream", context.StreamKey.ToString());
@@ -616,21 +647,63 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     private bool QuarantineElapsed(DateTimeOffset quarantinedAt) =>
         quarantinedAt <= _clock.GetUtcNow().Subtract(_streamOptions.MaintainerQuarantineInterval);
 
-    private void CheckConsumer(RedisKey stream, StreamGroupInfo groupInfo, StreamConsumerInfo consumerInfo)
+    private void RecordConsumers(StreamContext context, StreamGroupInfo groupInfo, StreamConsumerInfo[] consumers)
     {
-        var props = new List<KeyValuePair<string, string>>(5);
-        AddProp(props, "Name", consumerInfo.Name);
-        AddProp(props, "IdleTimeInMilliseconds", consumerInfo.IdleTimeInMilliseconds.ToString(CultureInfo.InvariantCulture));
-        AddProp(props, "PendingMessageCount", consumerInfo.PendingMessageCount.ToString(CultureInfo.InvariantCulture));
-        AddProp(props, "Group", groupInfo.Name);
-        AddProp(props, "Stream", stream.ToString());
-        _telemetryProvider.TrackMetric(Metrics.StreamConsumer, groupInfo.Lag.GetValueOrDefault(), CollectionsMarshal.AsSpan(props));
+        long maxIdle = 0;
+        long pending = 0;
+        foreach (var consumer in consumers)
+        {
+            maxIdle = Math.Max(maxIdle, consumer.IdleTimeInMilliseconds);
+            pending += consumer.PendingMessageCount;
+            LogConsumer(consumer.Name, groupInfo.Name, context.StreamKey, consumer.IdleTimeInMilliseconds, consumer.PendingMessageCount);
+        }
+
+        context.Consumers[groupInfo.Name] = (maxIdle / 1000d, pending);
+    }
+
+    private void GroupDeleted(StreamContext context, string group)
+    {
+        context.DeletedGroups.Add(group);
+        _statistics.Remove(context.StreamKey, group);
+    }
+
+    private void PublishStatistics(StreamContext context, StreamInfo streamInfo)
+    {
+        if (!_streamOptions.TrackStatistics || context.Deleted || (streamInfo.ConsumerGroupCount > 0 && context.Groups is null))
+        {
+            return;
+        }
+
+        var groups = new List<GroupSnapshot>(context.Groups?.Length ?? 0);
+        foreach (var groupInfo in context.Groups ?? [])
+        {
+            if (context.DeletedGroups.Contains(groupInfo.Name))
+            {
+                continue;
+            }
+
+            context.Consumers.TryGetValue(groupInfo.Name, out var consumers);
+            DateTimeOffset? lastDelivered = TryParseDeliveredIdToDatetimeOffset(groupInfo.LastDeliveredId, out var delivered) ? delivered : null;
+            groups.Add(new GroupSnapshot(groupInfo.Name, groupInfo.Lag, groupInfo.PendingMessageCount, groupInfo.EntriesRead, groupInfo.ConsumerCount, lastDelivered, consumers.MaxIdleSeconds, consumers.Pending));
+        }
+
+        var sampledAt = _clock.GetUtcNow();
+        var snapshot = new StreamSnapshot(context.StreamKey, streamInfo.Length, streamInfo.ConsumerGroupCount, streamInfo.RadixTreeKeys, streamInfo.RadixTreeNodes, groups, sampledAt, _leaseEnds);
+        try
+        {
+            _statistics.Publish(snapshot);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogStatisticsNotPublished(ex, context.StreamKey);
+        }
     }
 
     private async Task<List<StreamContext>> GetAllStreamsAsync(CancellationToken cancellationToken)
     {
         // A set: a slot in migration answers on both its source and its target primary.
         var discovered = new HashSet<RedisKey>();
+        _scanIncomplete = false;
         // SCAN answers with the keys as stored, so both the pattern and the parse need what the connector prepends.
         var keyPrefix = await _connectorPrefix.GetAsync(Database, _redisOptions.KeyPrefix ?? string.Empty, _logger, cancellationToken).ConfigureAwait(false);
         var primaries = _redis.GetPrimaries().ToList();
@@ -642,6 +715,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
         if (primaries.Count == 0)
         {
+            _scanIncomplete = true;
             LogNoPrimariesToScan();
             await ScanStreamsAsync((command, args, flags) => Database.ExecuteAsync(command, args, flags), keyPrefix, discovered, cancellationToken).ConfigureAwait(false);
         }
@@ -676,6 +750,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            _scanIncomplete = true;
             LogPrimaryScanFailed(ex, primary.EndPoint);
         }
 
@@ -707,45 +782,11 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         }
     }
 
-    private void TrackStream(RedisKey stream, StreamInfo streamInfo)
-    {
-        if (!_streamOptions.TrackStatistics)
-        {
-            return;
-        }
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Consumer {Consumer} of group {Group} on stream {Stream}: idle {IdleMilliseconds} ms, {Pending} pending")]
+    private partial void LogConsumer(string? consumer, string? group, RedisKey stream, long idleMilliseconds, long pending);
 
-        var props = new List<KeyValuePair<string, string>>(6);
-        AddProp(props, "Name", stream.ToString());
-        AddProp(props, "Length", streamInfo.Length.ToString(CultureInfo.InvariantCulture));
-        AddProp(props, "LastGeneratedId", streamInfo.LastGeneratedId.ToString());
-        AddProp(props, "ConsumerGroupCount", streamInfo.ConsumerGroupCount.ToString(CultureInfo.InvariantCulture));
-        AddProp(props, "RadixTreeKeys", streamInfo.RadixTreeKeys.ToString(CultureInfo.InvariantCulture));
-        AddProp(props, "RadixTreeNodes", streamInfo.RadixTreeNodes.ToString(CultureInfo.InvariantCulture));
-        _telemetryProvider.TrackMetric(Metrics.Stream, streamInfo.Length, CollectionsMarshal.AsSpan(props));
-    }
-
-    private void TrackStreamGroup(RedisKey stream, StreamGroupInfo groupInfo)
-    {
-        if (!_streamOptions.TrackStatistics)
-        {
-            return;
-        }
-
-        var props = new List<KeyValuePair<string, string>>(8);
-        AddProp(props, "Name", groupInfo.Name);
-        AddProp(props, "Lag", groupInfo.Lag.GetValueOrDefault(0).ToString(CultureInfo.InvariantCulture));
-        AddProp(props, "LastDeliveredId", groupInfo.LastDeliveredId);
-        AddProp(props, "PendingMessageCount", groupInfo.PendingMessageCount.ToString(CultureInfo.InvariantCulture));
-        AddProp(props, "EntriesRead", groupInfo.EntriesRead.GetValueOrDefault().ToString(CultureInfo.InvariantCulture));
-        AddProp(props, "ConsumerCount", groupInfo.ConsumerCount.ToString(CultureInfo.InvariantCulture));
-        AddProp(props, "Stream", stream.ToString());
-        if (TryParseDeliveredIdToDatetimeOffset(groupInfo.LastDeliveredId, out var lastDeliveredDate) && lastDeliveredDate.HasValue)
-        {
-            AddProp(props, "LastDeliveredDate", lastDeliveredDate.Value.ToString("u"));
-        }
-
-        _telemetryProvider.TrackMetric(Metrics.StreamGroup, groupInfo.Lag.GetValueOrDefault(), CollectionsMarshal.AsSpan(props));
-    }
+    [LoggerMessage(Level = LogLevel.Error, Message = "The statistics of stream {StreamKey} could not be published")]
+    private partial void LogStatisticsNotPublished(Exception ex, RedisKey streamKey);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Redis stream monitor")]
     private partial void LogRedisStreamMonitorError(Exception ex);
@@ -795,5 +836,14 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     [LoggerMessage(Level = LogLevel.Warning, Message = "Consumer group {Group} from stream {Stream} deleted due to stale last-delivered-id (quarantined since {QuarantinedAt:O})")]
     private partial void LogGroupDeleted(string group, RedisKey stream, DateTimeOffset quarantinedAt);
 
-    private sealed record StreamContext(RedisKey StreamKey, RedisKey QuarantineKey);
+    private sealed record StreamContext(RedisKey StreamKey, RedisKey QuarantineKey)
+    {
+        public StreamGroupInfo[]? Groups { get; set; }
+
+        public bool Deleted { get; set; }
+
+        public HashSet<string> DeletedGroups { get; } = [];
+
+        public Dictionary<string, (double MaxIdleSeconds, long Pending)> Consumers { get; } = [];
+    }
 }
