@@ -100,6 +100,8 @@ public class TelemetryScopeTests
     }
 
     [Theory]
+    [InlineData(-1, "0")]
+    [InlineData(0, "0")]
     [InlineData(1, "1")]
     [InlineData(2, "2-10")]
     [InlineData(10, "2-10")]
