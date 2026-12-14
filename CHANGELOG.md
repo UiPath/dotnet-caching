@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+- **Dependency floors.** The `Microsoft.Extensions.*` floor for net10.0 rises from 10.0.13 to 10.0.16, and so does `Microsoft.Extensions.Logging.Abstractions` on every target. `UiPath.Caching.Azure` on net8.0 now takes `System.Text.Json` 10.0.16, so `Azure.Core` no longer brings in 10.0.3. 10.0.16 fixes GHSA-jhxf-6qff-p2jg and GHSA-mr7c-36pq-2g89.
+
 ## [3.1.4] - 2026-12-07
 
 - **Dependency floors.** `StackExchange.Redis` rises from 3.4.29 to 3.5.0. The others are unchanged from 3.1.3.
