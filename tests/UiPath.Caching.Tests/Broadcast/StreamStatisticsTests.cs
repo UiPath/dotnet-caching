@@ -8,6 +8,7 @@ public class StreamStatisticsTests
     private const string StreamName = "streams:orders";
     private const string GroupName = "group-a";
     private const string OtherGroup = "group-b";
+    private const string OtherStream = "streams:other";
 
     private static readonly DateTimeOffset Start = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan Period = TimeSpan.FromMinutes(1);
@@ -44,12 +45,103 @@ public class StreamStatisticsTests
     {
         var harness = Observable();
         using var sut = new StreamStatistics(harness.Provider, _clock, Period);
-        sut.Publish(Snapshot(length: 1, groups: [Group(GroupName, pending: 1)]));
-        sut.Publish(Snapshot(length: 2, groups: [Group(GroupName, pending: 2)]));
+        var firstGroups = new List<GroupSnapshot> { Group(GroupName, lag: 1, pending: 1) };
+        var first = Snapshot(length: 1, groups: firstGroups);
+        sut.Publish(first);
+
+        sut.Publish(Snapshot(length: 2, groups: [Group(OtherGroup, lag: 2, pending: 2)]));
 
         harness.Read(Metrics.StreamLength).Should().Be(2);
-        harness.Read(Metrics.StreamGroupPendingMessageCount, GroupName).Should().Be(2);
-        harness.Registrations.Should().HaveCount(4 + 7);
+        harness.Read(Metrics.StreamGroupPendingMessageCount, OtherGroup).Should().Be(2);
+        harness.Read(Metrics.StreamGroupLag, GroupName).Should().BeNull();
+        harness.Read(Metrics.StreamGroupPendingMessageCount, GroupName).Should().BeNull();
+        first.Length.Should().Be(1);
+        firstGroups.Should().ContainSingle().Which.Should().Be(Group(GroupName, lag: 1, pending: 1));
+        harness.Registrations.Should().HaveCount(4 + 7 + 7);
+    }
+
+    [Fact]
+    public void RemoveExcept_removes_only_the_streams_that_are_absent_and_disposes_their_registrations()
+    {
+        var harness = Observable();
+        using var sut = new StreamStatistics(harness.Provider, _clock, Period);
+        sut.Publish(Snapshot(stream: StreamName, groups: [Group(GroupName)]));
+        sut.Publish(Snapshot(stream: OtherStream, groups: [Group(GroupName), Group(OtherGroup)]));
+
+        sut.RemoveExcept(new HashSet<RedisKey> { (RedisKey)StreamName });
+
+        harness.DisposedFor(OtherStream).Should().Be(4 + 7 + 7);
+        harness.HandlesOf(OtherStream).Should().OnlyContain(h => h.DisposeCount == 1);
+        harness.HandlesOf(StreamName).Should().HaveCount(4 + 7).And.OnlyContain(h => h.DisposeCount == 0);
+        harness.Read(Metrics.StreamLength).Should().Be(1);
+        harness.Read(Metrics.StreamGroupLag, GroupName).Should().Be(1);
+    }
+
+    [Fact]
+    public void After_StopPublishing_a_publish_is_ignored_and_Dispose_disposes_every_handle_once()
+    {
+        var harness = Observable();
+        var sut = new StreamStatistics(harness.Provider, _clock, Period);
+        sut.Publish(Snapshot(groups: [Group(GroupName)]));
+
+        sut.StopPublishing();
+        sut.Publish(Snapshot(stream: OtherStream, groups: [Group(OtherGroup)]));
+
+        harness.Handles.Should().HaveCount(4 + 7).And.OnlyContain(h => h.DisposeCount == 0);
+        sut.Dispose();
+        sut.Dispose();
+        harness.Handles.Should().OnlyContain(h => h.DisposeCount == 1);
+    }
+
+    [Fact]
+    public void After_StopPublishing_a_push_only_provider_gets_nothing()
+    {
+        var provider = Substitute.For<ICachingTelemetryProvider>();
+        using var sut = new StreamStatistics(provider, _clock, Period);
+        sut.StopPublishing();
+
+        sut.Publish(Snapshot(groups: [Group(GroupName)]));
+
+        provider.DidNotReceiveWithAnyArgs().TrackMetric(default!, default, default);
+    }
+
+    [Fact]
+    public void Consumers_that_were_not_read_are_omitted_and_a_group_read_with_no_consumers_reports_zero()
+    {
+        var harness = Observable();
+        using var sut = new StreamStatistics(harness.Provider, _clock, Period);
+
+        sut.Publish(Snapshot(groups:
+        [
+            Group(GroupName, maxIdle: null, consumersPending: null),
+            Group(OtherGroup, consumerCount: 0, maxIdle: 0, consumersPending: 0),
+        ]));
+
+        harness.Read(Metrics.StreamGroupConsumersMaxIdle, GroupName).Should().BeNull();
+        harness.Read(Metrics.StreamGroupConsumersPending, GroupName).Should().BeNull();
+        harness.Read(Metrics.StreamGroupPendingMessageCount, GroupName).Should().Be(0);
+        harness.Read(Metrics.StreamGroupConsumersMaxIdle, OtherGroup).Should().Be(0);
+        harness.Read(Metrics.StreamGroupConsumersPending, OtherGroup).Should().Be(0);
+    }
+
+    [Fact]
+    public void Push_only_provider_gets_no_consumer_aggregates_for_a_group_whose_consumers_were_not_read()
+    {
+        var provider = Substitute.For<ICachingTelemetryProvider>();
+        var tracked = new List<(string Name, string Tags)>();
+        provider.When(p => p.TrackMetric(Arg.Any<string>(), Arg.Any<double>(), Arg.Any<TelemetryTags<string>>()))
+            .Do(ci => tracked.Add((ci.ArgAt<string>(0), Describe(ci.ArgAt<TelemetryTags<string>>(2)))));
+        using var sut = new StreamStatistics(provider, _clock, Period);
+
+        sut.Publish(Snapshot(groups:
+        [
+            Group(GroupName, maxIdle: null, consumersPending: null),
+            Group(OtherGroup, consumerCount: 0, maxIdle: 0, consumersPending: 0),
+        ]));
+
+        var consumerMetrics = tracked.Where(t => t.Name is Metrics.StreamGroupConsumersMaxIdle or Metrics.StreamGroupConsumersPending).ToList();
+        consumerMetrics.Should().HaveCount(2).And.OnlyContain(t => t.Tags == $"stream={StreamName},group={OtherGroup}");
+        tracked.Should().Contain(t => t.Name == Metrics.StreamGroupPendingMessageCount && t.Tags == $"stream={StreamName},group={GroupName}");
     }
 
     [Fact]
@@ -251,12 +343,12 @@ public class StreamStatisticsTests
         long? entriesRead = 0,
         long consumerCount = 1,
         DateTimeOffset? lastDelivered = null,
-        double maxIdle = 0,
-        long consumersPending = 0) =>
+        double? maxIdle = 0,
+        long? consumersPending = 0) =>
         new(name, lag, pending, entriesRead, consumerCount, lastDelivered, maxIdle, consumersPending);
 
-    private static StreamSnapshot Snapshot(long length = 1, IReadOnlyList<GroupSnapshot>? groups = null, DateTimeOffset? leaseEnds = null) =>
-        new((RedisKey)StreamName, length, 2, 8, 9, groups ?? [], Start, leaseEnds ?? Start + TimeSpan.FromHours(1));
+    private static StreamSnapshot Snapshot(long length = 1, IReadOnlyList<GroupSnapshot>? groups = null, DateTimeOffset? leaseEnds = null, string stream = StreamName) =>
+        new((RedisKey)stream, length, 2, 8, 9, groups ?? [], Start, leaseEnds ?? Start + TimeSpan.FromHours(1));
 
     private static Harness Observable(int failOnRegistration = 0, bool throwOnDispose = false) => new(failOnRegistration, throwOnDispose);
 
@@ -290,11 +382,15 @@ public class StreamStatisticsTests
 
         public IEnumerable<Handle> Registrations => Handles;
 
-        public double? Read(string name, string? group = null) => _readers[Key(name, group)]();
+        public double? Read(string name, string? group = null, string stream = StreamName) => _readers[Key(name, group, stream)]();
 
         public int Disposed(string group) => Handles.Count(h => h.Tags.EndsWith($"group={group}", StringComparison.Ordinal) && h.DisposeCount > 0);
 
-        private static string Key(string name, string? group) => group is null ? name : $"{name}|{group}";
+        public IEnumerable<Handle> HandlesOf(string stream) => Handles.Where(h => h.Tags.StartsWith($"stream={stream}", StringComparison.Ordinal));
+
+        public int DisposedFor(string stream) => HandlesOf(stream).Count(h => h.DisposeCount > 0);
+
+        private static string Key(string name, string? group, string stream) => group is null ? $"{stream}|{name}" : $"{stream}|{name}|{group}";
 
         private Handle Register(string name, Func<double?> read, TelemetryTags<string> tags, bool isGauge)
         {
@@ -304,7 +400,8 @@ public class StreamStatisticsTests
             }
             var description = Describe(tags);
             var group = tags.FirstOrDefault(t => t.Key == "group").Value;
-            _readers[Key(name, group)] = read;
+            var stream = tags.First(t => t.Key == "stream").Value;
+            _readers[Key(name, group, stream)] = read;
             var handle = new Handle(name, description, isGauge, _throwOnDispose);
             Handles.Add(handle);
             return handle;

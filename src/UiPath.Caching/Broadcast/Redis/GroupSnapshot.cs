@@ -7,5 +7,5 @@ internal sealed record GroupSnapshot(
     long? EntriesRead,
     long ConsumerCount,
     DateTimeOffset? LastDelivered,
-    double ConsumersMaxIdleSeconds,
-    long ConsumersPending);
+    double? ConsumersMaxIdleSeconds,
+    long? ConsumersPending);
