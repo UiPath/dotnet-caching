@@ -9,6 +9,9 @@ internal interface IMovePace
     /// <summary>Charges keys and bytes against the unit's rate and the caps, and returns how long to wait before the next key.</summary>
     TimeSpan Reserve(string unit, int keys, long bytes);
 
+    /// <summary>Marks the start of the work a reservation paid for, so a key held after its reservation gives the next key no slot in the past.</summary>
+    void Begin(string unit);
+
     /// <summary>Records bytes the unit published and has not paid for yet, on the rate, so the debt outlives the mover.</summary>
     void Owe(string unit, long bytes);
 

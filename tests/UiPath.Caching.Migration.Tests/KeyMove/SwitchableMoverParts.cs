@@ -25,6 +25,8 @@ internal sealed class SwitchableMoveRate : IMoveRate
 
     public TimeSpan? Remaining(string unit) => Inner.Remaining(unit);
 
+    public void Begin(string unit) => Inner.Begin(unit);
+
     public void Observed(string unit, MoveResult result, TimeSpan elapsed) => Inner.Observed(unit, result, elapsed);
 }
 

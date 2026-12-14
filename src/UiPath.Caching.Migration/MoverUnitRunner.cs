@@ -409,13 +409,17 @@ internal sealed class MoverUnitRunner
             return false;
         }
 
-        if (!RenewalDue(++renewal.Keys))
+        if (RenewalDue(++renewal.Keys))
         {
-            return true;
+            renewal.Keys = 0;
+            if (!await RenewAsync(pass.Data, pass.Lease, pass.LeaseMs).ConfigureAwait(false) || !await _stillAllowed(cancellationToken).ConfigureAwait(false))
+            {
+                return false;
+            }
         }
 
-        renewal.Keys = 0;
-        return await RenewAsync(pass.Data, pass.Lease, pass.LeaseMs).ConfigureAwait(false) && await _stillAllowed(cancellationToken).ConfigureAwait(false);
+        _rate.Begin(_unit.Id);
+        return true;
     }
 
     // Reserves the keys and the bytes the promotions have recorded since the last payment, and waits them out.

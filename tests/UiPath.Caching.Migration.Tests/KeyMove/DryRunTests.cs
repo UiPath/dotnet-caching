@@ -350,6 +350,32 @@ public sealed class DryRunTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task A_pause_before_a_probe_gives_it_no_slot_that_began_before_it()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync("k1", "k2", "k3");
+        var rates = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions { StartKeysPerSecond = 100, MaxKeysPerSecond = 100, StartBytesPerSecond = 1e15, MaxBytesPerSecond = 1e15 });
+        var rate = new MoverPaceTests.HeldAfterPayment(new AimdMoveRate(new MoveRateTests.FakeHealth(), rates, kit.Kit.Time.Manual), kit.Kit.Time.Manual, heldReservation: 0);
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var run = Runner(kit, rate: rate).RunAsync(Ct);
+        for (var i = 0; i < 1_000; i++)
+        {
+            var timer = kit.Kit.Time.NextTimerAsync(stop.Token).AsTask();
+            if (await Task.WhenAny(timer, run) != timer)
+            {
+                await stop.CancelAsync();
+                break;
+            }
+
+            kit.Kit.Time.Advance(await timer);
+        }
+
+        await run;
+        rate.Reserved.Should().Equal([TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(10)], "a probe's slot begins when the probe does, not while the run was paused before it");
+    }
+
+    [Fact]
     public async Task A_paused_rate_holds_the_first_scan_and_pages_use_the_configured_interval()
     {
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);

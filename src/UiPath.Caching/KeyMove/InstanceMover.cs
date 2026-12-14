@@ -361,6 +361,7 @@ internal sealed class InstanceMover
             return null;
         }
 
+        _pace?.Rate.Begin(_paceUnit);
         var started = _pace?.Time.GetTimestamp() ?? 0;
         var outcome = state.State == KeyMoveStates.Done
             ? await _witness.SweepAsync(_group, logical, kind, state, _promotion, cancellationToken).ConfigureAwait(false)

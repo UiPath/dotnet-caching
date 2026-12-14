@@ -299,9 +299,11 @@ internal sealed class DryRunner
     private async Task ProbeKeyAsync(ScanUnit unit, IMoveTarget target, string cacheId, string caller, CacheInventory inventory, CancellationToken cancellationToken)
     {
         var decode = inventory.ShouldDecode(_options);
+        var rateUnit = DryUnit + unit.Id;
+        _rate.Begin(rateUnit);
         var probe = await target.ProbeAsync(caller, _space.MoveMinTtl(_group, cacheId), decode, cancellationToken).ConfigureAwait(false);
         inventory.Add(probe, decode);
-        if (_rate.Reserve(DryUnit + unit.Id, 1, probe.SourceBytes ?? 0) is { } delay && delay > TimeSpan.Zero)
+        if (_rate.Reserve(rateUnit, 1, probe.SourceBytes ?? 0) is { } delay && delay > TimeSpan.Zero)
         {
             await Task.Delay(delay, _time, cancellationToken).ConfigureAwait(false);
         }
