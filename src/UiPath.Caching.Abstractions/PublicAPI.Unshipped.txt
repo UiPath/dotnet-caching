@@ -365,3 +365,6 @@ const UiPath.Caching.KnownCacheProviderNames.InMemoryRedisPubSub = "InMemoryRedi
 const UiPath.Caching.KnownCacheProviderNames.InMemoryRedisStreams = "InMemoryRedisStreams" -> string!
 const UiPath.Caching.KnownCacheProviderNames.InMemoryPubSub = "InMemoryPubSub" -> string!
 const UiPath.Caching.KnownCacheProviderNames.InMemoryStreams = "InMemoryStreams" -> string!
+UiPath.Caching.Telemetry.IObservableTelemetryProvider
+UiPath.Caching.Telemetry.IObservableTelemetryProvider.RegisterObservableCounter(string! name, System.Func<long?>! read, UiPath.Caching.Telemetry.TelemetryTags<string!> tags = default(UiPath.Caching.Telemetry.TelemetryTags<string!>)) -> System.IDisposable!
+UiPath.Caching.Telemetry.IObservableTelemetryProvider.RegisterObservableGauge(string! name, System.Func<double?>! read, UiPath.Caching.Telemetry.TelemetryTags<string!> tags = default(UiPath.Caching.Telemetry.TelemetryTags<string!>)) -> System.IDisposable!
