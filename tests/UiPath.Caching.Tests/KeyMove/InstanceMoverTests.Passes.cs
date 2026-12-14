@@ -310,8 +310,12 @@ public sealed partial class InstanceMoverTests
         throw new InvalidOperationException($"Every step moved after {MaxSteps} steps.");
     }
 
+    // Holds each call until two are in flight, so calls dispatched together always overlap; a lone call goes on once its yields run out, and the peak stays 1.
     private sealed class ConcurrencyCounter
     {
+        private const int MeetAt = 2;
+        private const int ArrivalYields = 3_000_000;
+        private volatile bool _met;
         private int _inFlight;
         private int _peak;
 
@@ -326,9 +330,15 @@ public sealed partial class InstanceMoverTests
                 current = Volatile.Read(ref _peak);
             }
             while (active > current && Interlocked.CompareExchange(ref _peak, active, current) != current);
+            _met |= active >= MeetAt;
             try
             {
-                await Task.Yield();
+                for (var yields = 0; !_met && yields < ArrivalYields; yields++)
+                {
+                    await Task.Yield();
+                }
+
+                _met = true;
                 return await call();
             }
             finally
