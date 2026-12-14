@@ -549,6 +549,8 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
 
         public long TakeDebt(string unit) => inner.TakeDebt(unit);
 
+        public void Begin(string unit) => inner.Begin(unit);
+
         public TimeSpan Reserve(string unit, int keys, long bytes)
         {
             _asks = 0;

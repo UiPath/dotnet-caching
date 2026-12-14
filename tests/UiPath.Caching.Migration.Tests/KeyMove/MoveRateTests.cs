@@ -198,6 +198,107 @@ public sealed class MoveRateTests
     }
 
     [Fact]
+    public void A_unit_waits_only_while_it_is_ahead_of_its_rate_and_never_on_top_of_its_own_work()
+    {
+        var rig = new Rig();
+
+        // 100 keys per second: each key has a slot of 10 ms.
+        rig.Rate.Reserve("u1", 1, 0).Should().Be(TimeSpan.FromMilliseconds(10), "a unit's first slot begins now, as the rate knows nothing of what ran before it");
+        rig.Time.Advance(TimeSpan.FromMilliseconds(10 + 4));
+        rig.Rate.Reserve("u1", 1, 0).Should().Be(TimeSpan.FromMilliseconds(6), "a key that took 4 ms waits only the rest of its slot");
+        rig.Time.Advance(TimeSpan.FromMilliseconds(6 + 15));
+        rig.Rate.Reserve("u1", 1, 0).Should().Be(TimeSpan.Zero, "a key that outlasted its slot leaves the unit behind, so the next one starts at once");
+        rig.Rate.Reserve("u1", 1, 0).Should().Be(TimeSpan.FromMilliseconds(10), "and the one after it keeps to the rate");
+    }
+
+    [Fact]
+    public void The_node_cap_waits_only_while_the_node_is_ahead_of_it()
+    {
+        var rig = new Rig(o => (o.StartKeysPerSecond, o.GlobalKeysPerSecond) = (1000, 100));
+
+        // The cap gives each key of the node a slot of 10 ms; each unit's own slot is 1 ms.
+        rig.Rate.Reserve("u1", 1, 0).Should().Be(TimeSpan.FromMilliseconds(10), "the cap's first slot begins now");
+        rig.Time.Advance(TimeSpan.FromMilliseconds(10 + 4));
+        rig.Rate.Reserve("u2", 1, 0).Should().Be(TimeSpan.FromMilliseconds(6), "the node took 4 ms of the next slot, so another unit waits only the rest of it");
+        rig.Time.Advance(TimeSpan.FromMilliseconds(6 + 15));
+        rig.Rate.Reserve("u1", 1, 0).Should().Be(TimeSpan.Zero, "the node fell behind the cap, so the next key starts at once");
+    }
+
+    [Fact]
+    public void A_key_held_after_its_reservation_gives_the_next_key_no_slot_in_the_past()
+    {
+        var rig = new Rig();
+
+        rig.Rate.Reserve("u1", 1, 0).Should().Be(TimeSpan.FromMilliseconds(10));
+        rig.Time.Advance(TimeSpan.FromMilliseconds(10) + TimeSpan.FromSeconds(30));
+        rig.Rate.Begin("u1");
+        rig.Time.Advance(TimeSpan.FromMilliseconds(3));
+
+        rig.Rate.Reserve("u1", 1, 0).Should().Be(TimeSpan.FromMilliseconds(7), "the key's slot began when its work did, 30 s after its reservation");
+    }
+
+    [Fact]
+    public void Over_any_second_a_unit_starts_no_more_keys_than_its_rate_after_a_pause_a_hold_a_restart_or_a_reload()
+    {
+        var rig = new Rig();
+        var starts = new List<Start>();
+        var run = new KeyRun(rig, "u1", starts);
+
+        run.Move(300);
+        (starts[299].At - starts[0].At).Should().Be(TimeSpan.FromMilliseconds(2990), "keys of 3 ms at 100 a second start 10 ms apart: the wait is the rest of the slot, not a slot on top of the work");
+        rig.Time.Advance(TimeSpan.FromSeconds(30));
+        run.Move(300);
+        run.Move(300, heldAfterPay: 100);
+        rig.Rate.Restart("u1");
+        run.Move(300);
+        var reloaded = starts.Count;
+        rig.Options.MaxKeysPerSecond = 50;
+        run.Move(150);
+
+        for (var i = 0; i < starts.Count; i++)
+        {
+            InSecond(starts, i).Count.Should().BeLessThanOrEqualTo(i >= reloaded ? 50 : 100, $"the second from key {i} holds the rate, with no burst after a pause, a key held after its payment, a restart or a reload");
+        }
+    }
+
+    [Fact]
+    public void Over_any_second_the_node_starts_no_more_keys_than_its_cap_across_units_and_after_a_hold()
+    {
+        var rig = new Rig(o => (o.StartKeysPerSecond, o.GlobalKeysPerSecond) = (1000, 100));
+        var starts = new List<Start>();
+        var u1 = new KeyRun(rig, "u1", starts);
+        var u2 = new KeyRun(rig, "u2", starts);
+
+        for (var round = 0; round < 200; round++)
+        {
+            u1.Move(1, heldAfterPay: round == 100 ? 0 : -1);
+            u2.Move(1);
+        }
+
+        for (var i = 0; i < starts.Count; i++)
+        {
+            InSecond(starts, i).Count.Should().BeLessThanOrEqualTo(100, $"the second from key {i} holds the node cap, a key held after its payment too");
+        }
+    }
+
+    [Fact]
+    public void Over_any_second_a_unit_writes_no_more_bytes_than_its_rate_and_the_one_value_paid_after_it()
+    {
+        var rig = new Rig();
+        const long Value = 400 * 1024;
+        var starts = new List<Start>();
+        var run = new KeyRun(rig, "u1", starts);
+
+        run.Move(30, Value);
+        run.Move(30, Value, heldAfterPay: 10);
+
+        for (var i = 0; i < starts.Count; i++)
+        {
+            InSecond(starts, i).Sum(s => s.Bytes).Should().BeLessThanOrEqualTo((long)rig.Options.StartBytesPerSecond + Value, $"a value is paid with the next key, so the second from key {i} holds the rate and that one value, a key held after its payment too");
+        }
+    }
+
+    [Fact]
     public void The_global_bytes_cap_holds_across_units()
     {
         var rig = new Rig(o => o.GlobalBytesPerSecond = 1024 * 1024);
@@ -410,6 +511,7 @@ public sealed class MoveRateTests
         time.Advance(TimeSpan.FromSeconds(10));
         await rate.PauseReasonAsync("u1", Ct);
 
+        rate.Reserve("u1", 100, 0).Should().Be(TimeSpan.Zero, "the unit idled past its slot");
         rate.Reserve("u1", 100, 0).Should().Be(TimeSpan.FromSeconds(2));
     }
 
@@ -867,6 +969,9 @@ public sealed class MoveRateTests
         return id;
     }
 
+    private static List<Start> InSecond(List<Start> starts, int from) =>
+        [.. starts.Where(s => s.At >= starts[from].At && s.At < starts[from].At + TimeSpan.FromSeconds(1))];
+
     internal sealed class Rig
     {
         public Rig(Action<KeyMoveMoverOptions>? configure = null)
@@ -954,5 +1059,37 @@ public sealed class MoveRateTests
         public KeyMoveMoverOptions Get(string? name) => CurrentValue;
 
         public IDisposable? OnChange(Action<KeyMoveMoverOptions, string?> listener) => null;
+    }
+
+    private sealed record Start(TimeSpan At, long Bytes);
+
+    // Moves keys as a mover does: it pays the key and the last value's bytes, waits, may be held, begins, then works 3 ms.
+    private sealed class KeyRun(Rig rig, string unit, List<Start> starts)
+    {
+        private static readonly TimeSpan Work = TimeSpan.FromMilliseconds(3);
+        private static readonly TimeSpan Hold = TimeSpan.FromSeconds(30);
+
+        private long _debt;
+
+        public void Move(int keys, long bytes = 0, int heldAfterPay = -1)
+        {
+            for (var i = 0; i < keys; i++)
+            {
+                if (rig.Rate.Reserve(unit, 1, _debt) is var wait && wait > TimeSpan.Zero)
+                {
+                    rig.Time.Advance(wait);
+                }
+
+                if (i == heldAfterPay)
+                {
+                    rig.Time.Advance(Hold);
+                }
+
+                rig.Rate.Begin(unit);
+                starts.Add(new Start(rig.Time.GetUtcNow() - Noon, bytes));
+                rig.Time.Advance(Work);
+                _debt = bytes;
+            }
+        }
     }
 }

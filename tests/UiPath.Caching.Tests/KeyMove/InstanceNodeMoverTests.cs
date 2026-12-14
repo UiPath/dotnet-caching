@@ -1022,6 +1022,10 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
 
         public TimeSpan? Remaining(string unit) => TimeSpan.Zero;
 
+        public void Begin(string unit)
+        {
+        }
+
         public void Observed(string unit, bool moved, TimeSpan elapsed)
         {
             if (moved)

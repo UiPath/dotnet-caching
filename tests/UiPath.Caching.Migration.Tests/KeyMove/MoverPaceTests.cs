@@ -585,6 +585,72 @@ public sealed class MoverPaceTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task A_key_held_after_its_payment_gives_the_next_key_no_earlier_slot()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture, database: OwnDatabase);
+        string[] keys = ["k0", "k1", "k2", "k3"];
+        await kit.SeedAsync(keys);
+        var rate = new HeldAfterPayment(Fast(kit.Kit.Time, new MoveRateTests.FakeHealth(), o => (o.StartKeysPerSecond, o.MaxKeysPerSecond) = (100, 100)), kit.Kit.Time.Manual, heldReservation: 1);
+        var host = kit.Host(rate: rate);
+        host.Start();
+        try
+        {
+            for (var i = 0; i < 1_000; i++)
+            {
+                var wait = await kit.Kit.Time.NextTimerAsync(Ct);
+                if (wait == MoverKit.Quick.MoverPassInterval)
+                {
+                    break;
+                }
+
+                kit.Kit.Time.Advance(wait);
+            }
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+
+        (await kit.ProgressAsync())[MovedField].Should().Be(keys.Length);
+        rate.Reserved[2].Should().Be(TimeSpan.FromMilliseconds(10), "the held key's slot began when its work did, so the next key waits its own slot");
+    }
+
+    [Fact]
+    public async Task A_key_tried_again_after_an_out_of_memory_backoff_gives_the_next_key_no_earlier_slot()
+    {
+        PublishFaultingDatabase? fault = null;
+        await using var kit = await MoverKit.CreateAsync(fixture, interceptDb: db => PublishFaultingDatabase.Over(db, out fault), database: OwnDatabase);
+        string[] keys = ["k0", "k1", "k2"];
+        await kit.SeedAsync(keys);
+        fault!.Fail(Oom(), 1);
+        var inner = Fast(kit.Kit.Time, new MoveRateTests.FakeHealth(), o => (o.StartKeysPerSecond, o.MaxKeysPerSecond, o.OomBackoff) = (100, 100, TimeSpan.FromMilliseconds(300)));
+        var rate = new HeldAfterPayment(inner, kit.Kit.Time.Manual, heldReservation: -1);
+        var host = kit.Host(rate: rate);
+        host.Start();
+        try
+        {
+            for (var i = 0; i < 1_000; i++)
+            {
+                var wait = await kit.Kit.Time.NextTimerAsync(Ct);
+                if (wait == MoverKit.Quick.MoverPassInterval)
+                {
+                    break;
+                }
+
+                kit.Kit.Time.Advance(wait);
+            }
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+
+        fault.Faulted.Should().Be(1);
+        (await kit.ProgressAsync())[MovedField].Should().Be(keys.Length);
+        rate.Reserved[1].Should().Be(TimeSpan.FromMilliseconds(10), "the retry began after the backoff, so the next key waits its own slot");
+    }
+
+    [Fact]
     public async Task Two_runners_with_large_values_keep_to_one_byte_cap()
     {
         await using var first = await MoverKit.CreateAsync(fixture);
@@ -796,6 +862,48 @@ public sealed class MoverPaceTests(RedisFixture fixture)
     private static AimdMoveRate Fast(ObservedClock clock, IKeyMoveHealthSource health, Action<KeyMoveMoverOptions>? configure = null) =>
         new(health, Quiet(configure), clock.Manual);
 
+    // Holds the unit after one reservation's wait, as a pause that begins after a payment does, and records each reservation's wait; -1 holds none.
+    internal sealed class HeldAfterPayment(IMoveRate inner, TimeProvider time, int heldReservation) : IMoveRate
+    {
+        private const string Held = "red";
+        private static readonly TimeSpan Hold = TimeSpan.FromMilliseconds(400);
+
+        private long _heldUntil;
+
+        public List<TimeSpan> Reserved { get; } = [];
+
+        public ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken) =>
+            time.GetUtcNow().UtcTicks < Interlocked.Read(ref _heldUntil) ? ValueTask.FromResult<string?>(Held) : inner.PauseReasonAsync(unit, cancellationToken);
+
+        public ValueTask EvaluateAsync(string unit, CancellationToken cancellationToken) => inner.EvaluateAsync(unit, cancellationToken);
+
+        public string? PauseDetail(string unit) => inner.PauseDetail(unit);
+
+        public TimeSpan Reserve(string unit, int keys, long bytes)
+        {
+            var wait = inner.Reserve(unit, keys, bytes);
+            if (Reserved.Count == heldReservation)
+            {
+                Interlocked.Exchange(ref _heldUntil, (time.GetUtcNow() + wait + Hold).UtcTicks);
+            }
+
+            Reserved.Add(wait);
+            return wait;
+        }
+
+        public void Begin(string unit) => inner.Begin(unit);
+
+        public void Owe(string unit, long bytes) => inner.Owe(unit, bytes);
+
+        public long TakeDebt(string unit) => inner.TakeDebt(unit);
+
+        public TimeSpan? Remaining(string unit) => inner.Remaining(unit);
+
+        public void Restart(string unit) => inner.Restart(unit);
+
+        public void Observed(string unit, MoveResult result, TimeSpan elapsed) => inner.Observed(unit, result, elapsed);
+    }
+
     private sealed class NamedRate(IMoveRate inner, string name) : IMoveRate
     {
         public ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken) => inner.PauseReasonAsync(name, cancellationToken);
@@ -811,6 +919,8 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         public long TakeDebt(string unit) => inner.TakeDebt(name);
 
         public TimeSpan? Remaining(string unit) => inner.Remaining(name);
+
+        public void Begin(string unit) => inner.Begin(name);
 
         public void Observed(string unit, MoveResult result, TimeSpan elapsed) => inner.Observed(name, result, elapsed);
     }

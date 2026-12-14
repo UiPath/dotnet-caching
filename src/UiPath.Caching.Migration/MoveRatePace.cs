@@ -9,6 +9,8 @@ internal sealed class MoveRatePace(IMoveRate rate) : IMovePace
 
     public TimeSpan Reserve(string unit, int keys, long bytes) => rate.Reserve(unit, keys, bytes);
 
+    public void Begin(string unit) => rate.Begin(unit);
+
     public void Owe(string unit, long bytes) => rate.Owe(unit, bytes);
 
     public long TakeDebt(string unit) => rate.TakeDebt(unit);

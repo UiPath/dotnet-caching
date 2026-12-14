@@ -24,6 +24,11 @@ internal interface IMoveRate
     /// <summary>How long is left of the last reservation of the unit at the rates now in force, so a wait in progress follows a reload; null when the rate keeps no such state and the caller counts the wait down itself.</summary>
     TimeSpan? Remaining(string unit) => null;
 
+    /// <summary>Marks the start of the work a reservation paid for, so a key held after its reservation gives the next key no slot in the past.</summary>
+    void Begin(string unit)
+    {
+    }
+
     /// <summary>Drops what the rate keeps for the unit, so its next reservation starts at the start rate in force.</summary>
     void Restart(string unit)
     {

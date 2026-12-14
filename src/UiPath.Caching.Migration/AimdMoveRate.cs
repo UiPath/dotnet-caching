@@ -23,7 +23,7 @@ internal sealed class AimdMoveRate : IMoveRate
     private string? _memoryPause;
     private string? _readFailure;
     private TimeSpan _oomUntil;
-    private TimeSpan _globalNext;
+    private TimeSpan? _globalNext;
     private string? _lastPause;
 
     public AimdMoveRate(IKeyMoveHealthSource health, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time, MoverLatency? latency = null)
@@ -142,6 +142,21 @@ internal sealed class AimdMoveRate : IMoveRate
         }
     }
 
+    public void Begin(string unit)
+    {
+        var o = Options();
+        lock (_lock)
+        {
+            var now = Elapsed();
+            var rate = UnitOf(unit, o);
+            rate.Next = Max(rate.Next ?? now, now);
+            if (o.GlobalKeysPerSecond > 0 || o.GlobalBytesPerSecond > 0)
+            {
+                _globalNext = Max(_globalNext ?? now, now);
+            }
+        }
+    }
+
     public TimeSpan Reserve(string unit, int keys, long bytes)
     {
         var o = Options();
@@ -150,20 +165,24 @@ internal sealed class AimdMoveRate : IMoveRate
             var now = Elapsed();
             var rate = UnitOf(unit, o);
             var unitCost = UnitCost(rate, o, keys, bytes);
-            rate.Next = Max(rate.Next, now) + unitCost;
-            var until = rate.Next;
+
+            // A queue's first slot begins now, as nothing is known of what ran before it. After that a slot may begin up to its own cost ago, though not before Begin marked the
+            // work of the last one, so a unit waits only while it is ahead of its rate, and an idle or held one gains no burst.
+            rate.Next = Max(rate.Next ?? now, now - unitCost) + unitCost;
+            var unitUntil = rate.Next.Value;
+            var until = unitUntil;
             var globalCost = TimeSpan.Zero;
             var globalUntil = TimeSpan.MinValue;
             if (o.GlobalKeysPerSecond > 0 || o.GlobalBytesPerSecond > 0)
             {
                 globalCost = Cost(keys, bytes, o.GlobalKeysPerSecond, o.GlobalBytesPerSecond);
-                _globalNext = Max(_globalNext, now) + globalCost;
-                globalUntil = _globalNext;
+                _globalNext = Max(_globalNext ?? now, now - globalCost) + globalCost;
+                globalUntil = _globalNext.Value;
                 until = Max(until, globalUntil);
             }
 
             // The reservation keeps its own deadline: the queues' tails move on when others reserve, and this wait does not move with them.
-            rate.Pending = new Pending(keys, bytes, unitCost, globalCost, rate.Next, globalUntil);
+            rate.Pending = new Pending(keys, bytes, unitCost, globalCost, unitUntil, globalUntil);
             return until - now;
         }
     }
@@ -442,7 +461,7 @@ internal sealed class AimdMoveRate : IMoveRate
 
         public TimeSpan LastIncrease { get; set; }
 
-        public TimeSpan Next { get; set; }
+        public TimeSpan? Next { get; set; }
 
         // The last reservation, kept while its wait runs, so the wait can be costed again.
         public Pending? Pending { get; set; }
