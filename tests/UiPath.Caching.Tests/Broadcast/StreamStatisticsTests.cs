@@ -149,7 +149,7 @@ public class StreamStatisticsTests
     {
         var harness = Observable();
         using var sut = new StreamStatistics(harness.Provider, _clock, Period);
-        sut.Publish(Snapshot(length: 1, groups: [Group(GroupName)], leaseEnds: Start + TimeSpan.FromSeconds(30)));
+        sut.Publish(Snapshot(length: 1, groups: [Group(GroupName)], lease: TimeSpan.FromSeconds(30)));
 
         _clock.Advance(TimeSpan.FromSeconds(29));
         harness.Read(Metrics.StreamLength).Should().Be(1);
@@ -164,7 +164,7 @@ public class StreamStatisticsTests
     {
         var harness = Observable();
         using var sut = new StreamStatistics(harness.Provider, _clock, Period);
-        sut.Publish(Snapshot(length: 1, groups: [Group(GroupName)], leaseEnds: Start + TimeSpan.FromHours(1)));
+        sut.Publish(Snapshot(length: 1, groups: [Group(GroupName)], lease: TimeSpan.FromHours(1)));
 
         _clock.Advance(Period * 2);
         harness.Read(Metrics.StreamLength).Should().Be(1);
@@ -334,6 +334,92 @@ public class StreamStatisticsTests
         provider.Received().TrackMetric(Metrics.StreamRadixTreeNodes, 9, Arg.Any<TelemetryTags<string>>());
     }
 
+    [Fact]
+    public void EndLease_stops_every_reading_and_a_later_publish_reopens_them()
+    {
+        var harness = Observable();
+        using var sut = new StreamStatistics(harness.Provider, _clock, Period);
+        sut.Publish(Snapshot(length: 1, groups: [Group(GroupName)]));
+
+        sut.EndLease();
+
+        harness.Read(Metrics.StreamLength).Should().BeNull();
+        harness.Read(Metrics.StreamGroupLag, GroupName).Should().BeNull();
+        sut.Publish(Snapshot(length: 5, groups: [Group(GroupName)]));
+        harness.Read(Metrics.StreamLength).Should().Be(5);
+        harness.Read(Metrics.StreamGroupLag, GroupName).Should().Be(1);
+    }
+
+    [Fact]
+    public void A_push_only_provider_gets_nothing_from_a_snapshot_whose_lease_has_ended()
+    {
+        var provider = Substitute.For<ICachingTelemetryProvider>();
+        using var sut = new StreamStatistics(provider, _clock, Period);
+        var snapshot = Snapshot(groups: [Group(GroupName)], lease: TimeSpan.FromSeconds(30));
+        _clock.Advance(TimeSpan.FromSeconds(30));
+
+        sut.Publish(snapshot);
+
+        provider.DidNotReceiveWithAnyArgs().TrackMetric(default!, default, default);
+    }
+
+    [Fact]
+    public void A_push_only_provider_gets_a_snapshot_whose_lease_is_still_live()
+    {
+        var provider = Substitute.For<ICachingTelemetryProvider>();
+        using var sut = new StreamStatistics(provider, _clock, Period);
+        var snapshot = Snapshot(groups: [Group(GroupName)], lease: TimeSpan.FromSeconds(30));
+        _clock.Advance(TimeSpan.FromSeconds(29));
+
+        sut.Publish(snapshot);
+
+        provider.Received().TrackMetric(Metrics.StreamLength, 1, Arg.Any<TelemetryTags<string>>());
+    }
+
+    [Fact]
+    public void A_backward_wall_clock_step_does_not_extend_the_lease()
+    {
+        var harness = Observable();
+        using var sut = new StreamStatistics(harness.Provider, _clock, Period);
+        sut.Publish(Snapshot(length: 1, groups: [Group(GroupName)], lease: TimeSpan.FromSeconds(30)));
+
+        _clock.Advance(TimeSpan.FromSeconds(30));
+        _clock.JumpWall(-TimeSpan.FromHours(1));
+
+        harness.Read(Metrics.StreamLength).Should().BeNull();
+    }
+
+    [Fact]
+    public void A_forward_wall_clock_step_does_not_end_the_lease_early()
+    {
+        var harness = Observable();
+        using var sut = new StreamStatistics(harness.Provider, _clock, Period);
+        sut.Publish(Snapshot(length: 1, groups: [Group(GroupName)], lease: TimeSpan.FromSeconds(30)));
+
+        _clock.JumpWall(TimeSpan.FromHours(1));
+
+        harness.Read(Metrics.StreamLength).Should().Be(1);
+    }
+
+    [Fact]
+    public void Each_of_many_groups_reads_its_own_values()
+    {
+        const int GroupCount = 50;
+        var harness = Observable();
+        using var sut = new StreamStatistics(harness.Provider, _clock, Period);
+        var groups = Enumerable.Range(0, GroupCount).Select(i => Group($"group-{i}", lag: i, pending: i * 2)).ToList();
+
+        sut.Publish(Snapshot(groups: groups));
+        sut.Publish(Snapshot(groups: [.. groups.Skip(1)]));
+
+        harness.Read(Metrics.StreamGroupLag, "group-0").Should().BeNull();
+        for (var i = 1; i < GroupCount; i++)
+        {
+            harness.Read(Metrics.StreamGroupLag, $"group-{i}").Should().Be(i);
+            harness.Read(Metrics.StreamGroupPendingMessageCount, $"group-{i}").Should().Be(i * 2);
+        }
+    }
+
     private static string Describe(TelemetryTags<string> tags) => string.Join(",", tags.Select(t => $"{t.Key}={t.Value}"));
 
     private static GroupSnapshot Group(
@@ -347,10 +433,13 @@ public class StreamStatisticsTests
         long? consumersPending = 0) =>
         new(name, lag, pending, entriesRead, consumerCount, lastDelivered, maxIdle, consumersPending);
 
-    private static StreamSnapshot Snapshot(long length = 1, IReadOnlyList<GroupSnapshot>? groups = null, DateTimeOffset? leaseEnds = null, string stream = StreamName) =>
-        new((RedisKey)stream, length, 2, 8, 9, groups ?? [], Start, leaseEnds ?? Start + TimeSpan.FromHours(1));
-
     private static Harness Observable(int failOnRegistration = 0, bool throwOnDispose = false) => new(failOnRegistration, throwOnDispose);
+
+    private StreamSnapshot Snapshot(long length = 1, IReadOnlyList<GroupSnapshot>? groups = null, TimeSpan? lease = null, string stream = StreamName)
+    {
+        var sampledAt = _clock.GetTimestamp();
+        return new((RedisKey)stream, length, 2, 8, 9, groups ?? [], sampledAt, sampledAt + ((lease ?? TimeSpan.FromHours(1)).Ticks * _clock.TimestampFrequency / TimeSpan.TicksPerSecond));
+    }
 
     private sealed class Harness
     {

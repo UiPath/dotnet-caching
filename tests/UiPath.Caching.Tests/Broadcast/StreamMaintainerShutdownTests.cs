@@ -10,6 +10,8 @@ public class StreamMaintainerShutdownTests
 {
     private const string StreamName = "stream1";
     private const int StreamGauges = 4;
+    private const int FirstLength = 1;
+    private const int BlockedLength = 99;
 
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
@@ -20,6 +22,7 @@ public class StreamMaintainerShutdownTests
     private readonly TaskCompletionSource _blocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<StreamInfo> _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ICachingTelemetryProvider _telemetry = Substitute.For<ICachingTelemetryProvider, IObservableTelemetryProvider>();
+    private readonly List<Func<double?>> _readers = [];
     private int _registrations;
     private int _streamInfoCalls;
 
@@ -32,15 +35,17 @@ public class StreamMaintainerShutdownTests
 
         stop.IsCompleted.Should().BeFalse();
         maintainer.Task.IsCompleted.Should().BeFalse();
+        _readers.Select(read => read()).Should().NotContain(BlockedLength);
         foreach (var handle in _handles)
         {
             handle.DidNotReceive().Dispose();
         }
 
-        _release.SetResult(StreamInfoNow());
+        _release.SetResult(StreamInfoNow(BlockedLength));
         await stop.WaitAsync(HangGuard, TestContext.Current.CancellationToken);
 
         maintainer.Task.IsCompleted.Should().BeTrue();
+        _readers.Select(read => read()).Should().OnlyContain(value => value == null);
         _handles.Should().HaveCount(StreamGauges);
         foreach (var handle in _handles)
         {
@@ -65,18 +70,46 @@ public class StreamMaintainerShutdownTests
             handle.Received(1).Dispose();
         }
 
-        _release.SetResult(StreamInfoNow());
+        _release.SetResult(StreamInfoNow(BlockedLength));
         await maintainer.Task.WaitAsync(HangGuard, TestContext.Current.CancellationToken);
         _registrations.Should().Be(StreamGauges);
     }
 
+    [Fact]
+    public async Task A_pass_that_was_blocked_during_stop_pushes_nothing_afterwards()
+    {
+        var pushed = new List<double>();
+        var pushOnly = Substitute.For<ICachingTelemetryProvider>();
+        pushOnly.When(provider => provider.TrackMetric(Metrics.StreamLength, Arg.Any<double>(), Arg.Any<TelemetryTags<string>>()))
+            .Do(call =>
+            {
+                lock (pushed)
+                {
+                    pushed.Add(call.ArgAt<double>(1));
+                }
+
+                _published.TrySetResult();
+            });
+        var maintainer = await StartWithBlockedPassAsync(pushOnly);
+
+        var stop = maintainer.StopAsync(CancellationToken.None);
+        _release.SetResult(StreamInfoNow(BlockedLength));
+        await stop.WaitAsync(HangGuard, TestContext.Current.CancellationToken);
+
+        lock (pushed)
+        {
+            pushed.Should().Equal(FirstLength);
+        }
+    }
+
     // Pass 1 publishes the stream; pass 2 blocks in StreamInfo and would publish again once it returns.
-    private async Task<RedisStreamHealthMaintainer> StartWithBlockedPassAsync()
+    private async Task<RedisStreamHealthMaintainer> StartWithBlockedPassAsync(ICachingTelemetryProvider? telemetry = null)
     {
         var instruments = (IObservableTelemetryProvider)_telemetry;
         instruments.RegisterObservableGauge(Arg.Any<string>(), Arg.Any<Func<double?>>(), Arg.Any<TelemetryTags<string>>())
-            .Returns(_ =>
+            .Returns(call =>
             {
+                _readers.Add(call.ArgAt<Func<double?>>(1));
                 var handle = Substitute.For<IDisposable>();
                 _handles.Add(handle);
                 Interlocked.Increment(ref _registrations);
@@ -86,7 +119,7 @@ public class StreamMaintainerShutdownTests
 
         var maintainer = new RedisStreamHealthMaintainer(
             Connector(),
-            _telemetry,
+            telemetry ?? _telemetry,
             Options.Create(new RedisStreamsTopicOptions { TrackStatistics = true, MaintainerEnabled = true, MaintainerCheckInterval = Interval }),
             Options.Create(new RedisCacheOptions { Enabled = true }),
             Options.Create(new CacheOptions { Enabled = true, KeyNamespace = "tst" }),
@@ -110,7 +143,7 @@ public class StreamMaintainerShutdownTests
         {
             if (Interlocked.Increment(ref _streamInfoCalls) == 1)
             {
-                return Task.FromResult(StreamInfoNow());
+                return Task.FromResult(StreamInfoNow(FirstLength));
             }
 
             _blocked.TrySetResult();
@@ -129,7 +162,7 @@ public class StreamMaintainerShutdownTests
     }
 
     // A stream with no groups and a fresh last entry: it is kept and its statistics are published.
-    private StreamInfo StreamInfoNow()
+    private StreamInfo StreamInfoNow(int length)
     {
         var constructor = typeof(StreamInfo).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single();
         var parameters = constructor.GetParameters();
@@ -139,7 +172,7 @@ public class StreamMaintainerShutdownTests
             args[i] = parameters[i].ParameterType.IsValueType ? Activator.CreateInstance(parameters[i].ParameterType) : null;
         }
 
-        args[0] = 1;
+        args[0] = length;
         args[1] = 2;
         args[2] = 3;
         args[3] = 0;
