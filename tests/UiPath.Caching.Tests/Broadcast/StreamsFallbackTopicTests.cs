@@ -123,7 +123,8 @@ public class StreamsFallbackTopicTests : IDisposable
         changed.Should().ContainSingle();
         changed[0].Properties![Metrics.TransportFrom].Should().Be(Metrics.TransportStreams);
         changed[0].Properties![Metrics.TransportTo].Should().Be(Metrics.TransportPubSub);
-        changed[0].Properties![Metrics.TransportReason].Should().NotBeNullOrEmpty();
+        changed[0].Properties![Metrics.TransportReason].Should().Be(StreamsFallbackTopic.ReasonUnsupported);
+        changed[0].Properties![Metrics.TransportReasonDetail].Should().NotBeNullOrEmpty();
         changed[0].Properties![Metrics.TopicName].Should().Be("orders");
         ((ITopic<ICacheEvent>)sut).Transport.Should().Be(Metrics.TransportPubSub);
     }
@@ -380,12 +381,16 @@ public class StreamsFallbackTopicTests : IDisposable
     [Fact]
     public async Task Pub_Sub_refused_as_well_turns_broadcast_off()
     {
-        var sut = Create();
+        var telemetry = new RecordingTelemetryProvider();
+        var sut = Create(telemetry: telemetry);
         _capability.Refused(StreamsFakes.UnknownCommand());
         await WaitForAsync(() => _pubSub.Subscribers.Count == 1);
 
         _capability.PubSubRefused(StreamsFakes.NoPermission());
         await WaitForAsync(() => _pubSub.Subscribers.Count == 0);
+
+        await WaitForAsync(() => telemetry.Events.Any(e => e.Name == Metrics.TransportChanged && e.Properties![Metrics.TransportTo] == Metrics.TransportOff));
+        telemetry.Events.Single(e => e.Properties?[Metrics.TransportTo] == Metrics.TransportOff).Properties![Metrics.TransportReason].Should().Be(StreamsFallbackTopic.ReasonRefused);
 
         (await sut.PublishAsync(Event(null), Token)).Should().BeTrue();
         _pubSub.Published.Should().BeEmpty();
@@ -509,6 +514,20 @@ public class StreamsFallbackTopicTests : IDisposable
         _streams.Disposed.Should().BeTrue("its fetch loop would run on with nobody to stop it");
         sut.OnStreams.Should().BeFalse();
         (await sut.PublishAsync(Event(null), Token)).Should().BeTrue("broadcast is off");
+    }
+
+    [Fact]
+    public async Task The_fallback_reason_is_a_category_and_the_text_is_a_detail()
+    {
+        _streams.Topic.Subscribe(Arg.Any<IObserver<ICacheEvent>>()).Throws(new InvalidOperationException("no subscription"));
+        var telemetry = new RecordingTelemetryProvider();
+
+        Create(telemetry: telemetry);
+
+        await WaitForAsync(() => telemetry.Events.Any(e => e.Name == Metrics.TransportChanged));
+        var changed = telemetry.Events.Single(e => e.Name == Metrics.TransportChanged);
+        changed.Properties![Metrics.TransportReason].Should().Be(StreamsFallbackTopic.ReasonSwitchFailed);
+        changed.Properties![Metrics.TransportReasonDetail].Should().Be("the new transport could not be created");
     }
 
     [Fact]

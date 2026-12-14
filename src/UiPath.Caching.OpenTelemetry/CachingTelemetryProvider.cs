@@ -12,6 +12,11 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObser
     public const string MeterName = "UiPath.Caching";
 
     private const string MetricNameTag = "metric.name";
+    private const string EventNameTag = "event.name";
+    private const string ExceptionTypeTag = "exception.type";
+    private const string ExceptionMessageTag = "exception.message";
+    private const string ExceptionStackTraceTag = "exception.stacktrace";
+    private const string ExceptionEventName = "exception";
     private const string GaugeInstrumentName = "uipath.caching.gauge";
     private const string CounterInstrumentName = "uipath.caching.counter";
 
@@ -59,12 +64,25 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObser
     {
         if (_events.Enabled)
         {
-            var tags = new TagList { { "event.name", eventName } };
+            var tags = new TagList { { EventNameTag, eventName } };
+            AddBounded(ref tags, eventName, properties);
+            _events.Add(1, tags);
+        }
+
+        if (Activity.Current is { IsAllDataRequested: true } activity)
+        {
+            var spanTags = new ActivityTagsCollection();
             foreach (var p in properties)
             {
-                tags.Add(p.Key, p.Value);
+                spanTags[p.Key] = p.Value;
             }
-            _events.Add(1, tags);
+
+            foreach (var m in metrics)
+            {
+                spanTags[m.Key] = m.Value;
+            }
+
+            activity.AddEvent(new ActivityEvent(eventName, tags: spanTags));
         }
 
         if (!_metric.Enabled)
@@ -74,30 +92,35 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObser
 
         foreach (var m in metrics)
         {
-            _metric.Record(m.Value, new TagList { { MetricNameTag, m.Key }, { "event.name", eventName } });
+            _metric.Record(m.Value, new TagList { { MetricNameTag, m.Key }, { EventNameTag, eventName } });
         }
     }
 
     public void TrackException(Exception ex, TelemetryTags<string> properties = default, TelemetryTags<double> metrics = default)
     {
+        var type = ex.GetType().FullName ?? string.Empty;
         if (_exceptions.Enabled)
         {
-            var tags = new TagList { { "exception.type", ex.GetType().FullName ?? string.Empty } };
-            foreach (var p in properties)
-            {
-                tags.Add(p.Key, p.Value);
-            }
+            var tags = new TagList { { ExceptionTypeTag, type } };
+            AddBounded(ref tags, BoundedTags.ExceptionScope, properties);
             _exceptions.Add(1, tags);
         }
 
         // BCL-only (net8 + net10): record an exception event on the current span rather than the
-        // net9+ Activity.AddException API.
-        Activity.Current?.AddEvent(new ActivityEvent("exception", tags: new ActivityTagsCollection
+        // net9+ Activity.AddException API. The reserved exception.* fields come last, so a property cannot replace them.
+        if (Activity.Current is { IsAllDataRequested: true } activity)
         {
-            { "exception.type", ex.GetType().FullName },
-            { "exception.message", ex.Message },
-            { "exception.stacktrace", ex.ToString() },
-        }));
+            var spanTags = new ActivityTagsCollection();
+            foreach (var p in properties)
+            {
+                spanTags[p.Key] = p.Value;
+            }
+
+            spanTags[ExceptionTypeTag] = type;
+            spanTags[ExceptionMessageTag] = ex.Message;
+            spanTags[ExceptionStackTraceTag] = ex.ToString();
+            activity.AddEvent(new ActivityEvent(ExceptionEventName, tags: spanTags));
+        }
     }
 
     public void TrackDependency(string type, string target, string name, string data, DateTimeOffset startTime, TimeSpan duration, string resultCode, bool success, TelemetryTags<string> properties = default, TelemetryTags<double> metrics = default)
@@ -154,6 +177,18 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObser
 
         _meter.Dispose();
         _activitySource.Dispose();
+    }
+
+    private static void AddBounded(ref TagList tags, string eventName, TelemetryTags<string> properties)
+    {
+        for (var i = 0; i < properties.Count; i++)
+        {
+            var p = properties[i];
+            if (BoundedTags.IsAllowed(eventName, p.Key))
+            {
+                tags.Add(p.Key, p.Value);
+            }
+        }
     }
 
     private static KeyValuePair<string, object?>[] ToTagArray(TelemetryTags<string> tags)

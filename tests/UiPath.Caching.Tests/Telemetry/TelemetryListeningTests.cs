@@ -176,13 +176,13 @@ public sealed class TelemetryListeningTests : IDisposable
         ListenToMeter(instrument => instrument.Name == "uipath.caching.event");
 
         provider.IsListening.Should().BeTrue();
-        provider.TrackEvent("e1", [new("cache", "c1")], [new("ms", 7)]);
+        provider.TrackEvent("e1", [new("CachingStack", "c1")], [new("ms", 7)]);
         provider.TrackException(new InvalidOperationException());
 
         var counted = _measurements.Single();
         counted.Instrument.Should().Be("uipath.caching.event");
         counted.Value.Should().Be(1);
-        counted.Tags.Should().BeEquivalentTo(new Dictionary<string, object?> { ["event.name"] = "e1", ["cache"] = "c1" });
+        counted.Tags.Should().BeEquivalentTo(new Dictionary<string, object?> { ["event.name"] = "e1", ["CachingStack"] = "c1" });
     }
 
     [Fact]
@@ -191,11 +191,11 @@ public sealed class TelemetryListeningTests : IDisposable
         using var provider = new CachingTelemetryProvider();
         ListenToMeter(instrument => instrument.Name == "uipath.caching.exception");
 
-        provider.TrackException(new InvalidOperationException(), [new("k", "v")]);
+        provider.TrackException(new InvalidOperationException(), [new("operation", "v")]);
 
         var counted = _measurements.Single();
         counted.Value.Should().Be(1);
-        counted.Tags.Should().BeEquivalentTo(new Dictionary<string, object?> { ["exception.type"] = "System.InvalidOperationException", ["k"] = "v" });
+        counted.Tags.Should().BeEquivalentTo(new Dictionary<string, object?> { ["exception.type"] = "System.InvalidOperationException", ["operation"] = "v" });
     }
 
     [Fact]

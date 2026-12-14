@@ -75,6 +75,7 @@ const UiPath.Caching.Metrics.TransportFrom = "From" -> string!
 const UiPath.Caching.Metrics.TransportOff = "off" -> string!
 const UiPath.Caching.Metrics.TransportPubSub = "pubsub" -> string!
 const UiPath.Caching.Metrics.TransportReason = "Reason" -> string!
+const UiPath.Caching.Metrics.TransportReasonDetail = "ReasonDetail" -> string!
 const UiPath.Caching.Metrics.TransportStreams = "streams" -> string!
 const UiPath.Caching.Metrics.TransportTo = "To" -> string!
 UiPath.Caching.InMemoryRedisCacheOptions.RepeatInvalidationAfter.get -> System.TimeSpan?

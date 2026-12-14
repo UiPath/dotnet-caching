@@ -53,11 +53,12 @@ public static class Metrics
     public const string TransportPubSub = "pubsub";
     public const string TransportOff = "off";
 
-    /// <summary>Tracked once when a Redis Streams topic moves to another transport; its tags are <see cref="TransportFrom"/>, <see cref="TransportTo"/> and <see cref="TransportReason"/>.</summary>
+    /// <summary>Tracked once when a Redis Streams topic moves to another transport; its tags are <see cref="TransportFrom"/>, <see cref="TransportTo"/>, <see cref="TransportReason"/> (a category: unsupported, refused, switch_failed or error) and <see cref="TransportReasonDetail"/> (free text, which only a span carries).</summary>
     public const string TransportChanged = Prefix + nameof(TransportChanged);
     public const string TransportFrom = "From";
     public const string TransportTo = "To";
     public const string TransportReason = "Reason";
+    public const string TransportReasonDetail = "ReasonDetail";
 
     private static readonly ConcurrentDictionary<string, string> TopicWriteMetricNames = new();
     private static readonly ConcurrentDictionary<string, string> TopicReadMetricNames = new();
