@@ -925,6 +925,8 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
         public ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken) =>
             checkPause is null ? ValueTask.FromResult<string?>(null) : checkPause(cancellationToken);
 
+        public ValueTask EvaluateAsync(string unit, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
         public string? PauseDetail(string unit) => detail;
 
         public TimeSpan Reserve(string unit, int keys, long bytes) => TimeSpan.Zero;

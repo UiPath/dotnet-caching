@@ -61,7 +61,7 @@ internal sealed class AimdMoveRate : IMoveRate
         }
     }
 
-    public async ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken)
+    public async ValueTask EvaluateAsync(string unit, CancellationToken cancellationToken)
     {
         var o = Options();
         lock (_lock)
@@ -70,6 +70,11 @@ internal sealed class AimdMoveRate : IMoveRate
         }
 
         await RefreshAsync(o, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken)
+    {
+        await EvaluateAsync(unit, cancellationToken).ConfigureAwait(false);
         string? reason;
         lock (_lock)
         {

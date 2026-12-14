@@ -101,6 +101,22 @@ internal sealed partial class InstanceWitness
         _ => InstancePromotionOutcome.Refused,
     };
 
+    private static long BytesOf(Snapped snapped)
+    {
+        if (snapped.Entries is not { } entries)
+        {
+            return snapped.Snapshot.Value.Length();
+        }
+
+        var bytes = 0L;
+        foreach (var entry in entries)
+        {
+            bytes += entry.Length();
+        }
+
+        return bytes;
+    }
+
     private static bool IsHeld(StateRecord state) => state.HoldOp.Length != 0 || state.HoldAuto.Length != 0;
 
     private static string PromotionToken(string id) => WitnessTokenPrefix(id) + MoveScripts.NewNonce();
@@ -347,6 +363,11 @@ internal sealed partial class InstanceWitness
         if (code is not (MoveScripts.Published or MoveScripts.DestinationExists or MoveScripts.DestinationDeleted))
         {
             return (AfterPublish(code), code);
+        }
+
+        if (code == MoveScripts.Published && unit.Options.Published is { } published)
+        {
+            published(BytesOf(snapped));
         }
 
         try

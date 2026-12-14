@@ -800,6 +800,8 @@ public sealed class DryRunTests(RedisFixture fixture)
         public ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken) =>
             ValueTask.FromResult<string?>(Interlocked.Increment(ref _pauseCalls) <= pauses ? "red" : null);
 
+        public ValueTask EvaluateAsync(string unit, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
         public string? PauseDetail(string unit) => null;
 
         public TimeSpan Reserve(string unit, int keys, long bytes)

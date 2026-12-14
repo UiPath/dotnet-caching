@@ -20,6 +20,9 @@ internal sealed record InstancePromotionOptions(
     /// <summary>The most fields a hash may have to be copied; a larger one stays on its side and fails the pass.</summary>
     internal int MaxHashFields { get; init; } = DefaultMaxHashFields;
 
+    /// <summary>Receives the bytes of each value a promotion wrote to its target.</summary>
+    internal Action<long>? Published { get; init; }
+
     /// <summary><see cref="ReplicaWait"/> as a step's wait that always goes on: a promotion never stops on its answer or its failure.</summary>
     internal IReplicaWait? OptionalWait => ReplicaWait is { } wait ? new OptionalReplicaWait(wait) : null;
 }

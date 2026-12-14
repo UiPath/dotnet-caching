@@ -834,6 +834,7 @@ public static partial class RouterServiceCollectionExtensions
         var options = InstanceHostOptionsOf(root, move, connector, app) with { Gates = instance.Gates };
         var host = await InstanceMoveHost.OpenAsync(options, node, listening, root.GetRequiredService<TimeProvider>(), cancellationToken).ConfigureAwait(false);
         started.Add(host);
+        node.InstancePace = new MoveRatePace(root.GetRequiredService<IMoveRate>());
         node.InstanceParts = host.NodeParts with { Streams = instance.Streams };
         return host;
     }

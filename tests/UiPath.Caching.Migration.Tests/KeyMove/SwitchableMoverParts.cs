@@ -13,6 +13,8 @@ internal sealed class SwitchableMoveRate : IMoveRate
 
     public ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken) => Inner.PauseReasonAsync(unit, cancellationToken);
 
+    public ValueTask EvaluateAsync(string unit, CancellationToken cancellationToken) => Inner.EvaluateAsync(unit, cancellationToken);
+
     public string? PauseDetail(string unit) => Inner.PauseDetail(unit);
 
     public TimeSpan Reserve(string unit, int keys, long bytes) => Inner.Reserve(unit, keys, bytes);

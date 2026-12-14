@@ -30,6 +30,9 @@ internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
     /// <summary>Counts one moved key by its cache.</summary>
     public Action<string>? Moved { get; init; }
 
+    /// <summary>The rate each key is reserved against before it moves; null moves at the speed of the server.</summary>
+    public InstanceMoverPace? Pace { get; init; }
+
     internal void Validate()
     {
         ArgumentNullException.ThrowIfNull(Promotion);
@@ -39,5 +42,11 @@ internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
         ArgumentOutOfRangeException.ThrowIfNegative(HeadroomReserveBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(HeadroomCeilingFraction);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(HeadroomCeilingFraction, 1d);
+        if (Pace is { } pace)
+        {
+            ArgumentNullException.ThrowIfNull(pace.Rate);
+            ArgumentNullException.ThrowIfNull(pace.Time);
+            ArgumentOutOfRangeException.ThrowIfLessThan(pace.Slice, TimeSpan.FromMilliseconds(1));
+        }
     }
 }

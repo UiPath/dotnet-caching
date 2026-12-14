@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
@@ -40,6 +41,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     // Past the stable windows in one step and well inside the lease, so the leader keeps it; the lowered flag's hold takes a few steps.
     private static readonly TimeSpan StepPause = TimeSpan.FromSeconds(10);
 
+    // Marks the flow of a timed mover step, so the timers it sets are told apart from those of the fleet's background loops.
+    private static readonly AsyncLocal<bool> Stepping = new();
+
     private readonly string _id = Guid.NewGuid().ToString("N")[..8];
 
     private readonly List<ServiceProvider> _providers = [];
@@ -47,6 +51,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     private readonly List<ConnectionMultiplexer> _sources = [];
     private readonly ConcurrentQueue<KeyMoveAlert> _alerts = new();
     private readonly FleetOptions _options;
+    private readonly System.Threading.Channels.Channel<TimeSpan> _stepTimers = System.Threading.Channels.Channel.CreateUnbounded<TimeSpan>();
     private int _flag = Off;
     private string _sourceEndpoint = string.Empty;
     private string _destinationEndpoint = string.Empty;
@@ -54,7 +59,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     private InstanceMoveFleet(FleetOptions options, DateTimeOffset now)
     {
         _options = options;
-        Clock = new ManualTimeProvider(now);
+        Clock = new ManualTimeProvider(now, TimerCreated);
     }
 
     public ManualTimeProvider Clock { get; }
@@ -303,6 +308,48 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         Assert.Fail($"No {kind} mover step in {steps} at {at?.State} {at?.Direction} durable={at?.Durable} move={at?.MoveId}: {string.Join(",", seen.TakeLast(5))} {Diagnostics()}");
     }
 
+    /// <summary>Steps the leader's mover to the end of a pass, moving the clock past every timer the steps set, at most <paramref name="timers"/>; returns them in order.</summary>
+    public async Task<IReadOnlyList<TimeSpan>> StepMoverPassTimedAsync(int steps = 20, int timers = 50)
+    {
+        await LeadAsync();
+        while (_stepTimers.Reader.TryRead(out _))
+        {
+            // Left by an earlier step.
+        }
+
+        Stepping.Value = true;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var timer = NextTimer();
+        var waits = new List<TimeSpan>();
+        try
+        {
+            for (var i = 0; i < steps; i++)
+            {
+                var step = LeaderNode.StepMoverAsync(Group, Ct);
+                while (await Task.WhenAny(timer, step) == timer)
+                {
+                    waits.Add(await timer);
+                    waits.Should().HaveCountLessThanOrEqualTo(timers, "a pass sets a bounded number of timers: {0}", string.Join(", ", waits));
+                    Clock.Advance(waits[^1]);
+                    timer = NextTimer();
+                }
+
+                if ((await step)?.Kind == InstanceMoverStepKind.PassEnded)
+                {
+                    return waits;
+                }
+            }
+        }
+        finally
+        {
+            await stop.CancelAsync();
+        }
+
+        throw new InvalidOperationException($"No pass ended in {steps} mover steps: {Diagnostics()}");
+
+        Task<TimeSpan> NextTimer() => _stepTimers.Reader.ReadAsync(stop.Token).AsTask();
+    }
+
     /// <summary>Steps the leader, moving the clock past the waits between steps, until <paramref name="done"/> holds, at most <paramref name="steps"/> times; the last step is returned either way.</summary>
     public async Task<StepOutcome?> StepUntilAsync(Func<StepOutcome?, bool> done, int steps = 10)
     {
@@ -434,6 +481,14 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     }
 
     // The lease loops are stopped, so only the explicit holds below take the lease; the other nodes give it up so the leader is the one that steps.
+    private void TimerCreated(TimeSpan due)
+    {
+        if (Stepping.Value)
+        {
+            _stepTimers.Writer.TryWrite(due);
+        }
+    }
+
     private async Task LeadAsync()
     {
         for (var attempt = 0; attempt < 3; attempt++)
@@ -461,6 +516,15 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         settings[$"{Section}:Broadcast:RedisStreams:Enabled"] = "true";
         settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "false";
         settings[KeyMove + "ExpectedReplicasPerMaster"] = "0";
+        settings[KeyMove + "Mover:StartKeysPerSecond"] = "1000000000";
+        settings[KeyMove + "Mover:MaxKeysPerSecond"] = "1000000000";
+        settings[KeyMove + "Mover:StartBytesPerSecond"] = "1000000000000";
+        settings[KeyMove + "Mover:MaxBytesPerSecond"] = "1000000000000";
+        if (_options.GlobalKeysPerSecond is { } cap)
+        {
+            settings[KeyMove + "Mover:GlobalKeysPerSecond"] = cap.ToString(CultureInfo.InvariantCulture);
+        }
+
         settings[KeyMove + "AckStableWindow"] = StableWindow;
         settings[KeyMove + "NodeListStableWindow"] = StableWindow;
         settings[KeyMove + "ClockSkewBound"] = ClockSkewOff;
@@ -589,5 +653,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>Also registers a hash cache with no field cap of its own.</summary>
         public bool HashCache { get; init; }
+
+        /// <summary>The node cap of the mover rate in keys a second; null leaves it off.</summary>
+        public double? GlobalKeysPerSecond { get; init; }
     }
 }
