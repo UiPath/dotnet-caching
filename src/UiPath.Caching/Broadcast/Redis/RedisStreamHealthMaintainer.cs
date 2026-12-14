@@ -682,9 +682,9 @@ public partial class RedisStreamHealthMaintainer : IHostedService
                 continue;
             }
 
-            context.Consumers.TryGetValue(groupInfo.Name, out var consumers);
+            var consumersRead = context.Consumers.TryGetValue(groupInfo.Name, out var consumers);
             DateTimeOffset? lastDelivered = TryParseDeliveredIdToDatetimeOffset(groupInfo.LastDeliveredId, out var delivered) ? delivered : null;
-            groups.Add(new GroupSnapshot(groupInfo.Name, groupInfo.Lag, groupInfo.PendingMessageCount, groupInfo.EntriesRead, groupInfo.ConsumerCount, lastDelivered, consumers.MaxIdleSeconds, consumers.Pending));
+            groups.Add(new GroupSnapshot(groupInfo.Name, groupInfo.Lag, groupInfo.PendingMessageCount, groupInfo.EntriesRead, groupInfo.ConsumerCount, lastDelivered, consumersRead ? consumers.MaxIdleSeconds : null, consumersRead ? consumers.Pending : null));
         }
 
         var sampledAt = _clock.GetUtcNow();

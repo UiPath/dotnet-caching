@@ -251,8 +251,15 @@ internal sealed class StreamStatistics : IDisposable
                 Track(Metrics.StreamGroupLastDeliveredAge, AgeSeconds(delivered, now), tags);
             }
 
-            Track(Metrics.StreamGroupConsumersMaxIdle, group.ConsumersMaxIdleSeconds, tags);
-            Track(Metrics.StreamGroupConsumersPending, group.ConsumersPending, tags);
+            if (group.ConsumersMaxIdleSeconds is { } maxIdle)
+            {
+                Track(Metrics.StreamGroupConsumersMaxIdle, maxIdle, tags);
+            }
+
+            if (group.ConsumersPending is { } consumersPending)
+            {
+                Track(Metrics.StreamGroupConsumersPending, consumersPending, tags);
+            }
         }
     }
 
