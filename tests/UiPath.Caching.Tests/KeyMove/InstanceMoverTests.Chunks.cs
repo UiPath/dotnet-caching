@@ -64,9 +64,19 @@ public sealed partial class InstanceMoverTests
             await Raw(kit, RecordSide.Src).StringSetAsync(Data(kit, RecordSide.Src, logical), "v-" + logical);
         }
 
+        // The physical name may carry the prefix of the database wrapper, so a scanned key is matched by the end of its name.
         var byData = logicals.ToDictionary(logical => (string)Data(kit, RecordSide.Src, logical)!, logical => logical);
         var server = kit.SrcMux.GetServer(kit.SrcMux.GetEndPoints()[0]);
-        var order = server.Keys(kit.RawSrc.Database, "*", pageSize: ChunkScanCount).Select(key => (string)key!).Where(byData.ContainsKey).Select(key => byData[key]).ToList();
+        var order = new List<string>();
+        foreach (var key in server.Keys(kit.RawSrc.Database, "*", pageSize: ChunkScanCount).Select(key => (string)key!))
+        {
+            var match = byData.Keys.FirstOrDefault(data => key.EndsWith(data, StringComparison.Ordinal));
+            if (match is not null)
+            {
+                order.Add(byData[match]);
+            }
+        }
+
         order.Should().HaveCount(ChunkKeys);
         return order;
     }
