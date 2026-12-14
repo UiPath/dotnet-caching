@@ -4,7 +4,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Broadcast;
 using UiPath.Caching.Config;
 using UiPath.Caching.Locking;
-using UiPath.Caching.Migration.Tests.Support;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.PluginContract.Tests;

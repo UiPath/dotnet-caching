@@ -19,7 +19,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Include="../UiPath.Caching.Migration.Tests/Support/ManualTimeProvider.cs" Link="Support/ManualTimeProvider.cs" />
+    <Compile Include="../UiPath.Caching.Tests/ManualTimeProvider.cs" Link="Support/ManualTimeProvider.cs" />
+    <Compile Include="../UiPath.Caching.Tests/Fakes/TestSignal.cs" Link="Support/TestSignal.cs" />
     <Compile Include="../UiPath.Caching.Migration.Tests/Support/SignalingTimeProvider.cs" Link="Support/SignalingTimeProvider.cs" />
     <Compile Include="../UiPath.Caching.Migration.Tests/Support/InterceptingProxy.cs" Link="Support/InterceptingProxy.cs" />
     <Compile Include="../UiPath.Caching.Migration.Tests/Support/RedisTopicSignals.cs" Link="Support/RedisTopicSignals.cs" />
