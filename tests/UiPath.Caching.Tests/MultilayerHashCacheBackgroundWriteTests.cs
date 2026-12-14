@@ -546,6 +546,75 @@ public class MultilayerHashCacheBackgroundWriteTests
         wrapped.Resolve("p")!.BackgroundDistributedWrite.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("set")]
+    [InlineData("fill")]
+    [InlineData("merge")]
+    public async Task A_promotion_keeps_the_entry_of_the_first_store_and_its_one_subscription(string write)
+    {
+        var clock = new ManualTimeProvider();
+        using var cluster = new PeerCluster(clock);
+        var a = cluster.Add("a", clock: clock);
+        if (write == "merge")
+        {
+            (await a.Cache.SetAsync<string>("k", Fields("seed"), Awaited, Ct)).Should().BeTrue();
+            await a.Settled();
+        }
+
+        var subscribedBefore = EntryTokens(a.Subscribers).Length;
+        if (write == "fill")
+        {
+            (await a.Cache.GetOrAddAsync<string>("k", static _ => Task.FromResult<IDictionary<string, string?>>(Fields("v")), Background, Ct))["f"].Should().Be("v");
+        }
+        else if (write == "merge")
+        {
+            (await a.Cache.SetAsync<string>("k", new Dictionary<string, string?> { ["x"] = "2" }, new HashCacheEntryOptions(SetOption: HashCacheSetOption.HashReplace), Background, Ct)).Should().BeTrue();
+        }
+        else
+        {
+            (await a.Cache.SetAsync<string>("k", Fields("v"), Background, Ct)).Should().BeTrue();
+        }
+
+        a.Local.TryGetValue("k", out var first).Should().BeTrue();
+        var unsubscribedAfterFirstStore = EntryTokens(a.Unsubscribed).Length;
+        await a.Settled();
+
+        EntryTokens(a.Subscribers).Should().HaveCount(subscribedBefore + 1, "the promotion moves the first store's deadline rather than storing again");
+        EntryTokens(a.Unsubscribed).Should().HaveCount(unsubscribedAfterFirstStore);
+        clock.Advance(TimeSpan.FromSeconds(31));
+        a.Local.TryGetValue("k", out var held).Should().BeTrue("the landed write took the entry past the 30 s disconnected cap");
+        held.Should().BeSameAs(first);
+    }
+
+    [Fact]
+    public async Task A_metadata_refresh_after_an_in_place_promotion_keeps_the_promoted_lifetime()
+    {
+        var clock = new ManualTimeProvider();
+        using var cluster = new PeerCluster(clock);
+        var a = cluster.Add("a", clock: clock);
+        var b = cluster.Add("b", clock: clock);
+        (await a.Cache.SetAsync<string>("k", Fields("v"), Background, Ct)).Should().BeTrue();
+        await a.Settled();
+
+        (await b.Cache.SetMetadataAsync<string>("k", new Dictionary<string, string?> { ["m"] = "1" }, Ct)).Should().BeTrue();
+        await a.Settled();
+
+        clock.Advance(TimeSpan.FromSeconds(31));
+        a.Local.TryGetValue("k", out ICacheEntry<IDictionary<string, string?>>? held).Should().BeTrue("the metadata rebuild inherits the promoted connected cap");
+        held!.Metadata.Should().NotBeNull().And.ContainKey("m").WhoseValue.Should().Be("1");
+
+        clock.Advance(TimeSpan.FromMinutes(10));
+        a.Local.TryGetValue("k", out _).Should().BeFalse();
+    }
+
+    private static IObserver<ICacheEvent>[] EntryTokens(List<IObserver<ICacheEvent>> observers)
+    {
+        lock (observers)
+        {
+            return [.. observers.Where(o => o is ICacheChangeToken)];
+        }
+    }
+
     private static Dictionary<string, string?> Fields(string value) => new() { ["f"] = value };
 
     private static IDictionary<string, string?>? Held(PeerCluster.Node node) =>

@@ -348,6 +348,10 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
 
         public List<ICacheEvent> Published { get; } = [];
 
+        public List<IObserver<ICacheEvent>> Subscribers { get; } = [];
+
+        public List<IObserver<ICacheEvent>> Unsubscribed { get; } = [];
+
         public int InnerReads => Inner.Reads;
 
         /// <summary>The node's local tier.</summary>
@@ -374,7 +378,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             Subject.Dispose();
         }
 
-        private sealed class KeptMemoryCacheFactory(Node node, TimeProvider clock) : IMemoryCacheFactory
+        private sealed class KeptMemoryCacheFactory(Node node, TimeProvider clock) : IMemoryCacheFactory, IExtendsInPlace
         {
             private readonly MemoryCacheFactory _inner = new(clock, NullLoggerFactory.Instance);
 
@@ -387,12 +391,37 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
 
             public EventHandler? OnDisposed { get; set; }
 
-            public IDisposable Subscribe(IObserver<ICacheEvent> observer) => node.Subject.Subscribe(observer);
+            public IDisposable Subscribe(IObserver<ICacheEvent> observer)
+            {
+                lock (node.Subscribers)
+                {
+                    node.Subscribers.Add(observer);
+                }
+
+                return new RecordedSubscription(node, observer, node.Subject.Subscribe(observer));
+            }
 
             public ValueTask<bool> PublishAsync(ICacheEvent @event, CancellationToken token = default) => cluster.Publish(node, @event);
 
             public void Dispose()
             {
+            }
+        }
+
+        private sealed class RecordedSubscription(Node node, IObserver<ICacheEvent> observer, IDisposable subscription) : IDisposable
+        {
+            private int _disposed;
+
+            public void Dispose()
+            {
+                subscription.Dispose();
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    lock (node.Unsubscribed)
+                    {
+                        node.Unsubscribed.Add(observer);
+                    }
+                }
             }
         }
     }

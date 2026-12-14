@@ -11,7 +11,7 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
     /// <summary>Local at once for the disconnected cap; the inner write, the promotion and the event follow detached.</summary>
     private bool SetInBackground<T>(InternalHashCacheEntryOptions options, IDictionary<string, T?> values, CachePolicy policy)
     {
-        var local = new LocalEntry<T>();
+        var local = new LocalEntry<T> { Commit = NewCommit() };
         if (_versioned is not null)
         {
             local.Pending = new OwnWrite([.. values.Keys], replace: !options.Partial);
@@ -36,7 +36,7 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
         if (!options.Partial)
         {
             options.Own = local.Pending is null ? null : [local.Pending];
-            return MemorySet(options, local.Entry!, DisconnectedLifetime(policy), policy);
+            return MemorySet(options, local.Entry!, DisconnectedLifetime(policy), policy, commit: local.Commit);
         }
 
         options.Pending = local.Pending;
@@ -45,7 +45,7 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
             if (TryMergeLocal(ref options, values, out var merged) || OnlyTier)
             {
                 local.Entry = CreateEntry(merged ?? values, options);
-                return MemorySet(options, local.Entry, DisconnectedLifetime(policy), merged is null ? null : policy);
+                return MemorySet(options, local.Entry, DisconnectedLifetime(policy), merged is null ? null : policy, commit: local.Commit);
             }
         }
 
@@ -55,7 +55,7 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
 
     private void FillInBackground<T>(InternalHashCacheEntryOptions options, IDictionary<string, T?> values, CachePolicy policy, long fill)
     {
-        var local = new LocalEntry<T> { Entry = NewEntry(options, values) };
+        var local = new LocalEntry<T> { Entry = NewEntry(options, values), Commit = NewCommit() };
         if (_versioned is not null)
         {
             local.Pending = new OwnWrite([.. values.Keys], replace: true);
@@ -70,7 +70,7 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
         _background.RunAppending(
             options.CacheKey.Name,
             (Cache: this, Options: options, Value: values, Policy: policy, Local: local, Fill: fill),
-            static s => s.Cache.MemorySet(s.Options, s.Local.Entry!, s.Cache.DisconnectedLifetime(s.Policy), s.Policy),
+            static s => s.Cache.MemorySet(s.Options, s.Local.Entry!, s.Cache.DisconnectedLifetime(s.Policy), s.Policy, commit: s.Local.Commit),
             static (s, token) => s.Cache.DetachedWriteAsync(s, static (s, token) => s.Cache.FillDetachedAsync(s.Options, s.Value, s.Policy, s.Local, s.Fill, token), static s => s.Cache.PromoteDetached(s.Options, s.Policy, s.Local), publish: null, token),
             static s => s.Cache.DropSuperseded(s.Options.CacheKey.Name),
             static s => s.Cache.EndFill(s.Options.CacheKey.Name, s.Fill),
@@ -139,12 +139,12 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
 
     private void PromoteDetached<T>(InternalHashCacheEntryOptions options, CachePolicy policy, LocalEntry<T> local)
     {
-        ApplyLocal(options.CacheKey.Name, (Cache: this, Options: options, Policy: policy, local.Entry), static s =>
-            s.Entry is not null && s.Cache.PromoteLocal(s.Options, s.Entry, s.Cache.ConnectedLifetime(s.Policy), s.Policy));
+        ApplyLocal(options.CacheKey.Name, (Cache: this, Options: options, Policy: policy, local.Entry, local.Commit), static s =>
+            s.Entry is not null && s.Cache.PromoteLocal(s.Options, s.Entry, s.Cache.ConnectedLifetime(s.Policy), s.Policy, s.Commit));
     }
 
     // The entry is still the held one, and a peer's update waits, for as long as the lock is held.
-    private bool PromoteLocal<T>(InternalHashCacheEntryOptions options, ICacheEntry<IDictionary<string, T?>> entry, TimeSpan? maxExpiration, CachePolicy policy)
+    private bool PromoteLocal<T>(InternalHashCacheEntryOptions options, ICacheEntry<IDictionary<string, T?>> entry, TimeSpan? maxExpiration, CachePolicy policy, LocalCommit? commit)
     {
         lock (MergeLock(options.CacheKey.Name))
         {
@@ -162,9 +162,11 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
                 options.Own = ahead;
             }
 
-            return MemorySet(options, entry, maxExpiration, policy);
+            return MemorySet(options, entry, maxExpiration, policy, commit: commit);
         }
     }
+
+    private LocalCommit? NewCommit() => _promotesInPlace ? new LocalCommit() : null;
 
     private sealed class LocalEntry<T>
     {
@@ -173,5 +175,7 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
         public VersionedWrite Counted { get; set; }
 
         public OwnWrite? Pending { get; set; }
+
+        public LocalCommit? Commit { get; init; }
     }
 }

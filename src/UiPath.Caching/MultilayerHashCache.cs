@@ -15,6 +15,7 @@ internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCa
     private readonly HashCacheEntryBuilder _entryBuilder;
     private readonly HashLocalMemorySetter _localMemorySetter;
     private readonly bool _sharedInner;
+    private readonly bool _promotesInPlace;
     private readonly ISharedHashTier? _versioned;
     private readonly PeerFieldLimits _peerLimits;
 
@@ -45,6 +46,7 @@ internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCa
         var topicKeyStrategy = _multiLayerCacheOptions.TopicKeyStrategy ?? new DefaultTopicKeyStrategy(cacheOptions.Separator);
         _entryBuilder = new HashCacheEntryBuilder(cacheKeyStrategy, topicKeyStrategy, _clock);
         _sharedInner = _innerTier.IsShared;
+        _promotesInPlace = _sharedInner && memoryCacheFactory is IExtendsInPlace;
         if (_innerTier.Versioned is not null && _topicProvider is not NullTopicProvider)
         {
             _versioned = _innerTier.Versioned;
