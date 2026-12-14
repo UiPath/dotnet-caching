@@ -88,11 +88,13 @@ internal sealed class NamedCachingContainer : IDisposable
         RemoveKeyCasingSeeder(services);
 
         // The application's maintainer already covers the one keyspace; a second would trim it on its own interval.
-        while (sharePrimaryConnector
-            && services.FirstOrDefault(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(RedisStreamHealthMaintainer)) is { } maintainer)
+        if (sharePrimaryConnector)
         {
-            services.Remove(maintainer);
+            RemoveHostedServices<RedisStreamHealthMaintainer>(services);
         }
+
+        // The application's warm-up already compiled the paths; a stack's own would only add Redis reads and start time.
+        RemoveHostedServices<StartupWarmUp>(services);
 
         var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         try
@@ -197,6 +199,18 @@ internal sealed class NamedCachingContainer : IDisposable
         if (seeder is not null)
         {
             services.Remove(seeder);
+        }
+    }
+
+    private static void RemoveHostedServices<TService>(ServiceCollection services)
+        where TService : IHostedService
+    {
+        for (var i = services.Count - 1; i >= 0; i--)
+        {
+            if (services[i].ServiceType == typeof(IHostedService) && services[i].ImplementationType == typeof(TService))
+            {
+                services.RemoveAt(i);
+            }
         }
     }
 

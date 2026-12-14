@@ -11,7 +11,7 @@ internal sealed partial class RedisCache
 
     private const string ExpirationPassed = "the requested expiration passed before the write, so the entry would retain nothing";
 
-    // Set by the first fill script that succeeds; until then any failure of the script counts as a refusal.
+    // Set by the first fill script that succeeds; until then an error the server replies with counts as a refusal (a timeout, a lost connection or a transient reply does not count).
     private volatile bool _fillScriptWorked;
 
     private enum ChangeStep
@@ -227,8 +227,8 @@ internal sealed partial class RedisCache
         return await ReadWinnerAsync(self, key, fence).ConfigureAwait(false);
     }
 
-    /// <summary>Until one fill script has succeeded any failure counts as a refusal, like a read script's; after that only a refusal does.</summary>
-    private bool FillScriptFailedForGood(Exception ex) => ex is not OperationCanceledException && (!_fillScriptWorked || RedisUtils.RefusesScript(ex));
+    /// <summary>Until one fill script has succeeded any error the server replies with counts as a refusal, like a read script's; after that only a refusal does. A timeout, a lost connection or a transient reply never does.</summary>
+    private bool FillScriptFailedForGood(Exception ex) => (!_fillScriptWorked && RedisUtils.IsLastingServerError(ex)) || RedisUtils.RefusesScript(ex);
 
     private FillFence NewFence(TimeSpan generatorElapsed) => !_readsTombstones ? default : new FillFence(generatorElapsed, Clock.GetTimestamp(), true);
 

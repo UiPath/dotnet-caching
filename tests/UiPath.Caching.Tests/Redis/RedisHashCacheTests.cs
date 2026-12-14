@@ -673,6 +673,21 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     }
 
     [Fact]
+    public async Task Get_cache_entry_keeps_the_read_script_when_the_acl_refuses_only_the_key_v7()
+    {
+        _version = new(7, 0);
+        _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>())
+            .ThrowsAsync(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM No permissions to access a key"));
+
+        _ = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+        _ = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        await _database.Received(2).ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>());
+        await _database.DidNotReceive().HashGetAllAsync(_redisKey, Arg.Any<CommandFlags>());
+        _database.DidNotReceive().CreateTransaction();
+    }
+
+    [Fact]
     public async Task RemoveFields_sends_one_HDEL_per_batch_of_fields()
     {
         _redisCacheOptions.HashFieldBatchSize = 3;

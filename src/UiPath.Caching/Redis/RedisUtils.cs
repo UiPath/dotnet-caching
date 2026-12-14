@@ -14,18 +14,42 @@ internal static class RedisUtils
     /// <summary>The answer of a server that has no EVAL or EVALSHA command.</summary>
     private static readonly Regex EvalUnknown = new(@"^ERR unknown command ['`](?:eval|evalsha)['`]", Matching, TimeSpan.FromSeconds(1));
 
+    /// <summary>The ACL refusing a key, not a command: Redis 7 answers <c>NOPERM No permissions to access a key</c>, Redis 6 names "one of the keys used as arguments".</summary>
+    private static readonly Regex KeyRefused = new(@"^NOPERM (?:No permissions to access a key|this user has no permissions to access one of the keys used as arguments)", Matching, TimeSpan.FromSeconds(1));
+
     private static readonly Version ExpireTimeVersion = new(7, 0);
+
+    /// <summary>Error codes of a server that cannot serve a command right now (loading, busy with a script, failing over, cluster down), as opposed to refusing it.</summary>
+    private static readonly string[] TransientErrorCodes = ["LOADING", "BUSY", "MASTERDOWN", "TRYAGAIN", "CLUSTERDOWN"];
 
     internal static bool SupportsExpireTime(Version version) => version >= ExpireTimeVersion;
 
     internal static bool IsDenied(Exception ex) =>
         ex is RedisServerException && ex.Message.StartsWith("NOPERM", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>A refusal of the keys the command named, which says nothing about whether the command itself is allowed.</summary>
+    internal static bool IsKeyDenied(Exception ex) =>
+        ex is RedisServerException && KeyRefused.IsMatch(ex.Message);
+
     /// <summary>An unknown command or a missing permission, as the server answers it. A client-side command error, a timeout, a server loading or a replica is not one.</summary>
     internal static bool IsServerRefusal(Exception ex) =>
         ex is RedisServerException
         && (ex.Message.Contains(UnknownCommandErrorMessage, StringComparison.OrdinalIgnoreCase)
             || ex.Message.StartsWith("NOPERM", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>An error the server replied with that says something lasting about the command, so not a loading, busy, failing-over or cluster-down reply; the code is matched as the reply's first word.</summary>
+    internal static bool IsLastingServerError(Exception ex)
+    {
+        if (ex is not RedisServerException)
+        {
+            return false;
+        }
+
+        var message = ex.Message;
+        var end = message.IndexOf(' ', StringComparison.Ordinal);
+        var code = end < 0 ? message : message[..end];
+        return !Array.Exists(TransientErrorCodes, c => code.Equals(c, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>A group that already exists, matched by its BUSYGROUP code since servers reword the text after it.</summary>
     internal static bool IsGroupExists(Exception ex) =>

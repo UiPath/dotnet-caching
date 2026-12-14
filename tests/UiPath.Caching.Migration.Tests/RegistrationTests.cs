@@ -27,7 +27,7 @@ public sealed class RegistrationTests(RedisFixture fixture)
         "Caching.DefaultCache=InMemoryRedis", "Caching.DefaultCachePolicy=none", "Caching.DefaultTopic=RedisStreams", "Caching.DisabledProviderFallback=none",
         "Caching.DistributedLockMaxPollInterval=00:00:00.5000000", "Caching.DistributedLockPollInterval=00:00:00.0500000", "Caching.Enabled=true",
         "Caching.KeyCasing=Insensitive", "Caching.KeyNamespace=none", "Caching.LargeValueThreshold=20000", "Caching.Policies=0 entries", "Caching.Separator=:", "Caching.ShardKeyEnabled=false",
-        "Caching.TelemetryEnabled=true",
+        "Caching.StartupWarmUp=Background", "Caching.TelemetryEnabled=true",
         "Policy.BackgroundDistributedWrite=none", "Policy.DistributedExpiration=none", "Policy.FactoryTimeout=none", "Policy.FailSafeAllowStaleReads=none", "Policy.FailSafeCooldown=none", "Policy.FailSafeDistributedEnabled=none", "Policy.FailSafeDistributedMaxStaleAge=none", "Policy.FailSafeDistributedReadTimeout=none",
         "Policy.FailSafeEnabled=none", "Policy.FailSafeMaxStaleAge=none", "Policy.FailSafeTimeout=none", "Policy.JitterMaxDuration=none", "Policy.LocalExpiration=none",
         "Policy.LocalExpirationDisconnected=none", "Policy.LocalExpirationOnRead=none", "Policy.LocalJitterMaxDuration=none", "Policy.Lock=none", "Policy.RefreshLocalOnPeerWrite=none", "Policy.RefreshLocalRetryWindow=none",

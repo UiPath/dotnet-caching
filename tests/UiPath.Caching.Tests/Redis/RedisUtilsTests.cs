@@ -15,6 +15,36 @@ public sealed class RedisUtilsTests
     public void A_script_refused_for_good_is_recognized(string message) =>
         RedisUtils.RefusesScript(new RedisServerException(RedisErrorKind.None, CommandFlags.None, message)).Should().BeTrue();
 
+    [Theory]
+    [InlineData("NOPERM No permissions to access a key", true)]
+    [InlineData("NOPERM this user has no permissions to access one of the keys used as arguments", true)]
+    [InlineData("NOPERM User default has no permissions to run the 'evalsha_ro' command", false)]
+    [InlineData("NOPERM User keys-admin has no permissions to run the 'eval_ro' command", false)]
+    [InlineData("NOPERM this user has no permissions to run the 'eval_ro' command", false)]
+    public void Only_a_refused_key_is_a_key_denial(string message, bool expected) =>
+        RedisUtils.IsKeyDenied(new RedisServerException(RedisErrorKind.None, CommandFlags.None, message)).Should().Be(expected);
+
+    [Theory]
+    [InlineData("LOADING Redis is loading the dataset in memory", false)]
+    [InlineData("BUSY Redis is busy running a script.", false)]
+    [InlineData("MASTERDOWN Link with MASTER is down", false)]
+    [InlineData("TRYAGAIN Multiple keys request during rehashing of slot", false)]
+    [InlineData("CLUSTERDOWN The cluster is down", false)]
+    [InlineData("loading", false)]
+    [InlineData("BUSYKEY Target key name already exists.", true)]
+    [InlineData("ERR unsupported by this proxy", true)]
+    [InlineData("NOPERM this user has no permissions to run the 'eval_ro' command", true)]
+    public void Only_a_reply_that_is_not_transient_is_a_lasting_server_error(string message, bool expected) =>
+        RedisUtils.IsLastingServerError(new RedisServerException(RedisErrorKind.None, CommandFlags.None, message)).Should().Be(expected);
+
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("connection")]
+    public void A_failure_with_no_server_reply_is_not_a_lasting_server_error(string failure) =>
+        RedisUtils.IsLastingServerError(failure == "timeout"
+            ? new RedisTimeoutException(CommandFlags.None, "timed out", CommandStatus.Sent)
+            : new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost")).Should().BeFalse();
+
     [Fact]
     public void A_script_the_client_disabled_is_recognized() =>
         RedisUtils.RefusesScript(new RedisCommandException("This operation has been disabled in the command-map and cannot be used: EVAL")).Should().BeTrue();
