@@ -25,6 +25,25 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Tracks_the_statistics_as_values_with_the_name_as_the_only_tag()
+    {
+        _memoryCache.Set(_fixture.Create<string>(), _fixture.Create<object>());
+        var flushed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _telemetryProvider.When(p => p.TrackMetric($"{_statsMetricName}.TotalMisses", Arg.Any<double>(), Arg.Any<TelemetryTags<string>>())).Do(_ => flushed.TrySetResult());
+        _ = Sut.MonitorTask;
+
+        await flushed.Task.WaitAsync(_statisticsFlushInterval.Multiply(50), TestContext.Current.CancellationToken);
+        Sut.Dispose();
+
+        TelemetryTags<string> nameOnly = [new("name", _statsMetricName)];
+        _telemetryProvider.Received().TrackMetric(_statsMetricName, 1, nameOnly);
+        _telemetryProvider.Received().TrackMetric($"{_statsMetricName}.CurrentEstimatedSize", Arg.Any<double>(), nameOnly);
+        _telemetryProvider.Received().TrackMetric($"{_statsMetricName}.TotalHits", 0, nameOnly);
+        _telemetryProvider.Received().TrackMetric($"{_statsMetricName}.TotalMisses", 0, nameOnly);
+        _telemetryProvider.DidNotReceive().TrackMetric(Arg.Any<string>(), Arg.Any<double>(), Arg.Is<TelemetryTags<string>>(t => t.Count != 1));
+    }
+
+    [Fact]
     public void Dispose_is_idempotent()
     {
         var sut = Sut;
@@ -42,7 +61,7 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
 
     public ValueTask InitializeAsync()
     {
-        _telemetryProvider = _fixture.Create<ICachingTelemetryProvider>();
+        _telemetryProvider = Substitute.For<ICachingTelemetryProvider>();
         _statsMetricName = _fixture.Create<string>();
         _statisticsFlushInterval = TimeSpan.FromMilliseconds(100);
         _memoryCache = new MemoryCache(Options.Create(new MemoryCacheOptions
