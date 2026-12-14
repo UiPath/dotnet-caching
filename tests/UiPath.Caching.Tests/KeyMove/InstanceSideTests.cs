@@ -6,10 +6,32 @@ namespace UiPath.Caching.Tests.KeyMove;
 
 public sealed class InstanceSideTests
 {
+    private const string ScanCommand = "SCAN";
+    private const string AllKeys = "*";
+    private const string EndCursor = "0";
     private const string Prefix = "{old}:";
     private const string Library = "app:";
     private const string Group = "group";
     private const string Nonce = "0123456789abcdef0123456789abcdef";
+
+    [Fact]
+    public async Task The_dry_run_requests_2000_keys_per_paced_page()
+    {
+        using var views = Views(out _, out _);
+        var sides = ScanningSides(views, out var counts);
+        var dryRun = new InstanceDryRun(
+            sides,
+            _ => [new MoveScan(AllKeys, KeyMoveKind.String)],
+            _ => _ => InstanceKeyOwnership.Group,
+            _ => true,
+            new ManualTimeProvider(),
+            TimeSpan.FromHours(1),
+            TimeSpan.Zero);
+
+        await dryRun.ScanAsync(Group, TestContext.Current.CancellationToken);
+
+        counts.Should().Equal(2_000);
+    }
 
     [Fact]
     public void Owned_keys_round_trip_byte_for_byte_with_the_logical_name_intact()
@@ -453,6 +475,29 @@ public sealed class InstanceSideTests
         var read = () => Side(views, RecordSide.Src).RawStateGroup("app:mg:{bad group}:state");
 
         read.Should().Throw<FormatException>();
+    }
+
+    private static InstanceMoverSides ScanningSides(MoveViews views, out List<int> counts)
+    {
+        var server = Substitute.For<IServer>();
+        var requests = counts = [];
+        server.ExecuteAsync(Arg.Any<int>(), ScanCommand, Arg.Any<object[]>(), CommandFlags.DemandMaster)
+            .Returns(call =>
+            {
+                var arguments = call.Arg<object[]>();
+                requests.Add((int)arguments[4]);
+                return RedisResult.Create([RedisResult.Create((RedisValue)EndCursor), RedisResult.Create(Array.Empty<RedisResult>())]);
+            });
+        var generations = Substitute.For<IGenerationSource>();
+        var generation = new ServerGeneration(Group, Nonce);
+        generations.ReadPairAsync(Arg.Any<CancellationToken>()).Returns(new GenerationPair(generation, generation));
+        return new InstanceMoverSides(
+            Side(views, RecordSide.Src, typed: true),
+            Side(views, RecordSide.Dst, typed: true),
+            (_, _) => Task.FromResult<IReadOnlyList<IServer>>([server]),
+            generations,
+            views.Changes,
+            new InstanceRollWatch());
     }
 
     private static InstanceSide Side(MoveViews views, RecordSide role, bool slotEnforced = false, bool typed = false, string[]? ownedPrefixes = null, string? namesPrefix = null, bool? namesCluster = null)
