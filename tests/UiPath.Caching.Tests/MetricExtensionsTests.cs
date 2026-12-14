@@ -1,4 +1,3 @@
-using System.Globalization;
 using StackExchange.Redis;
 using UiPath.Caching.Tests.Telemetry;
 namespace UiPath.Caching.Tests;
@@ -23,7 +22,7 @@ public class MetricExtensionsTests
     }
 
     [Fact]
-    public void TrackTopicMetric_records_invalid_sequence_when_stream_id_is_malformed()
+    public void TrackTopicMetric_records_a_zero_value_when_stream_id_is_malformed()
     {
         var topic = _fixture.Create<string>();
         var malformed = new RedisValue("not-a-stream-id-at-all");
@@ -36,8 +35,8 @@ public class MetricExtensionsTests
             m.Name == writeTopicMetricName &&
             Math.Abs(m.Value) < 1e-9 &&
             m.Properties != null &&
-            m.Properties[Metrics.TopicName] == topic &&
-            m.Properties[Metrics.SequenceNumber] == Metrics.Invalid);
+            m.Properties.Count == 1 &&
+            m.Properties[Metrics.TopicName] == topic);
     }
 
     [Fact]
@@ -50,6 +49,17 @@ public class MetricExtensionsTests
         telemetry.TrackTopicReadMetric("orders", "5-7");
 
         telemetry.Metrics.Select(m => m.Properties!.GetValueOrDefault(Metrics.Transport)).Should().Equal(Metrics.TransportStreams, Metrics.TransportPubSub, null);
+    }
+
+    [Fact]
+    public void A_topic_metric_carries_the_topic_and_the_transport_only()
+    {
+        var telemetry = new RecordingTelemetryProvider();
+
+        telemetry.TrackTopicWriteMetric("orders", "5-7", Metrics.TransportStreams);
+        telemetry.TrackTopicReadMetric("orders", "bad", Metrics.TransportPubSub);
+
+        telemetry.Metrics.Should().OnlyContain(m => m.Properties!.Count == 2 && m.Properties.ContainsKey(Metrics.TopicName) && m.Properties.ContainsKey(Metrics.Transport));
     }
 
     [Fact]
@@ -72,13 +82,13 @@ public class MetricExtensionsTests
             m.Name == writeTopicMetricName &&
             Math.Abs(m.Value - streamId.Timestamp) < 1e-9 &&
             m.Properties != null &&
-            m.Properties[Metrics.TopicName] == topic &&
-            m.Properties[Metrics.SequenceNumber] == streamId.Sequence.ToString(CultureInfo.CurrentCulture));
+            m.Properties.Count == 1 &&
+            m.Properties[Metrics.TopicName] == topic);
         telemetry.Metrics.Should().ContainSingle(m =>
             m.Name == readTopicMetricName &&
             Math.Abs(m.Value - streamId.Timestamp) < 1e-9 &&
             m.Properties != null &&
-            m.Properties[Metrics.TopicName] == topic &&
-            m.Properties[Metrics.SequenceNumber] == streamId.Sequence.ToString(CultureInfo.CurrentCulture));
+            m.Properties.Count == 1 &&
+            m.Properties[Metrics.TopicName] == topic);
     }
 }

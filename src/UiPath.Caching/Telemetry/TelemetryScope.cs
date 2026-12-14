@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Globalization;
 
 namespace UiPath.Caching.Telemetry;
 
@@ -19,6 +18,10 @@ public struct TelemetryScope
     private const string Misses = Prefix + "Misses.";
     private const string HitOutcome = "Hit";
     private const string MissOutcome = "Miss";
+    private const string KeysOne = "1";
+    private const string KeysFew = "2-10";
+    private const string KeysMany = "11-100";
+    private const string KeysVast = ">100";
 
     // One target per metric name each provider emits; weak on the provider, and keyed by the type's name so a collectible type is not rooted.
     private static readonly ConditionalWeakTable<ICachingTelemetryProvider, ConcurrentDictionary<(TimeProvider Clock, string Provider, string Method, string TypeName), Target>> Targets = [];
@@ -65,7 +68,7 @@ public struct TelemetryScope
         {
             return;
         }
-        target.Provider.TrackMetric(hit ? target.HitName : target.MissName, Elapsed(target).TotalMilliseconds, [new(KeysTag, keyCount.ToString(CultureInfo.InvariantCulture))]);
+        target.Provider.TrackMetric(hit ? target.HitName : target.MissName, Elapsed(target).TotalMilliseconds, [new(KeysTag, KeysBucket(keyCount))]);
     }
 
     public readonly void TrackKeyReads((string Key, bool Hit)[] reads)
@@ -108,6 +111,14 @@ public struct TelemetryScope
         Stop();
         _cancelled = true;
     }
+
+    private static string KeysBucket(int keyCount) => keyCount switch
+    {
+        <= 1 => KeysOne,
+        <= 10 => KeysFew,
+        <= 100 => KeysMany,
+        _ => KeysVast,
+    };
 
     private static TelemetryTags<string> Properties(Target target, bool hit, string batchId) =>
     [

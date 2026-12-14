@@ -13,6 +13,10 @@ internal sealed partial class FormatNegotiator : IEffectiveFormat, IEventWrites,
     public const string ReasonUnaccountedSubscriber = "unaccounted_subscriber";
     public const string ReasonSubscriberDeficit = "subscriber_deficit";
     public const string ReasonGated = "format_gate";
+    public const string BlockerKind = "kind";
+    public const string BlockerNodes = "nodes";
+    public const string BlockerChannels = "channels";
+    public const string BlockerShortChannels = "short_channels";
 
     // Not a reason to fall back: the Pub/Sub count has not yet shown the same thing twice, so a format in use stays and one not in use waits.
     private const string ReasonSettling = "settling";
@@ -555,19 +559,19 @@ internal sealed partial class FormatNegotiator : IEffectiveFormat, IEventWrites,
         if (blocking.Length > 0)
         {
             LogNodesWithoutAdvertisement(blocking);
-            _telemetry.TrackMetric(Metrics.FormatBlockers, view.Blockers.Count, [new("nodes", blocking)]);
+            _telemetry.TrackMetric(Metrics.FormatBlockers, view.Blockers.Count, [new(BlockerKind, BlockerNodes)]);
         }
 
         if (channels.Length > 0)
         {
             LogUnaccountedSubscribers(channels);
-            _telemetry.TrackMetric(Metrics.FormatBlockers, view.Subscribers!.Surplus, [new("channels", channels)]);
+            _telemetry.TrackMetric(Metrics.FormatBlockers, view.Subscribers!.Surplus, [new(BlockerKind, BlockerChannels)]);
         }
 
         if (missing.Length > 0)
         {
             LogShortChannels(missing);
-            _telemetry.TrackMetric(Metrics.FormatBlockers, view.Subscribers!.ShortChannels!.Count, [new("short_channels", missing)]);
+            _telemetry.TrackMetric(Metrics.FormatBlockers, view.Subscribers!.ShortChannels!.Count, [new(BlockerKind, BlockerShortChannels)]);
         }
     }
 

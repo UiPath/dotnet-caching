@@ -96,7 +96,24 @@ public class TelemetryScopeTests
 
         _telemetry.Metrics.Should().ContainSingle(m =>
             m.Name == "Caching.Stats.Hits.ProviderX.MethodY.String"
-            && m.Properties![TelemetryScope.KeysTag] == "5");
+            && m.Properties![TelemetryScope.KeysTag] == "2-10");
+    }
+
+    [Theory]
+    [InlineData(1, "1")]
+    [InlineData(2, "2-10")]
+    [InlineData(10, "2-10")]
+    [InlineData(11, "11-100")]
+    [InlineData(100, "11-100")]
+    [InlineData(101, ">100")]
+    public void The_Keys_tag_is_a_bucket_not_the_count(int keyCount, string bucket)
+    {
+        var scope = NewScope();
+
+        scope.Stop();
+        scope.Track(hit: true, keyCount: keyCount);
+
+        _telemetry.Metrics.Should().ContainSingle(m => m.Properties!.Count == 1 && m.Properties[TelemetryScope.KeysTag] == bucket);
     }
 
     [Fact]

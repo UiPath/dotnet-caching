@@ -1,4 +1,3 @@
-using System.Globalization;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching;
@@ -62,23 +61,11 @@ internal static class MetricExtensions
         string? transport)
     {
         var streamIdValue = streamId.GetStreamIdFromRedisValue();
-        if (streamIdValue.Valid)
-        {
-            cachingTelemetryProvider.TrackMetric(
-                metricName,
-                streamIdValue.Timestamp,
-                transport is null
-                    ? [new(Metrics.TopicName, topicName), new(Metrics.SequenceNumber, streamIdValue.Sequence.ToString(CultureInfo.InvariantCulture))]
-                    : [new(Metrics.TopicName, topicName), new(Metrics.SequenceNumber, streamIdValue.Sequence.ToString(CultureInfo.InvariantCulture)), new(Metrics.Transport, transport)]);
-        }
-        else
-        {
-            cachingTelemetryProvider.TrackMetric(
-                metricName,
-                0,
-                transport is null
-                    ? [new(Metrics.TopicName, topicName), new(Metrics.SequenceNumber, Metrics.Invalid)]
-                    : [new(Metrics.TopicName, topicName), new(Metrics.SequenceNumber, Metrics.Invalid), new(Metrics.Transport, transport)]);
-        }
+        cachingTelemetryProvider.TrackMetric(
+            metricName,
+            streamIdValue.Valid ? streamIdValue.Timestamp : 0,
+            transport is null
+                ? [new(Metrics.TopicName, topicName)]
+                : [new(Metrics.TopicName, topicName), new(Metrics.Transport, transport)]);
     }
 }

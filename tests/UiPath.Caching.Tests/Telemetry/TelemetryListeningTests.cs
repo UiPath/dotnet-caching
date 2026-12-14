@@ -58,7 +58,7 @@ public sealed class TelemetryListeningTests : IDisposable
 
         scope.IsEnabled.Should().BeTrue();
         spy.Names.Should().Equal("Caching.Stats.Misses.P.M.String", "Caching.Stats.Topic.topic.Read", "Caching.Stats.Topic.topic.Write");
-        spy.LastTags.Should().Equal(new Dictionary<string, string> { [Metrics.TopicName] = "topic", [Metrics.SequenceNumber] = "7" });
+        spy.LastTags.Should().Equal(new Dictionary<string, string> { [Metrics.TopicName] = "topic" });
     }
 
     [Fact]

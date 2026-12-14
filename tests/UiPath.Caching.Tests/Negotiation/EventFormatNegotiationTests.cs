@@ -129,13 +129,31 @@ public class EventFormatNegotiationTests
     }
 
     [Fact]
+    public void Each_blockers_metric_carries_the_kind_only_and_the_lists_stay_off_the_tags()
+    {
+        var sut = Negotiator();
+        var subscribers = new SubscriberReading(Known: true, Unaccounted: true, Settled: false, Surplus: 2, Channels: ["chan-a"], Short: true, ShortChannels: ["chan-b", "chan-c"]);
+
+        sut.Observe(new NodeListView([Stored(Node("a", Both))], ["urn:legacy"], Complete: true, subscribers));
+
+        var blockers = _telemetry.Metrics.Where(m => m.Name == Metrics.FormatBlockers).ToList();
+        blockers.Select(m => (m.Properties!.Single().Key, m.Properties!.Single().Value, m.Value))
+            .Should().BeEquivalentTo(
+            [
+                (FormatNegotiator.BlockerKind, FormatNegotiator.BlockerNodes, 1d),
+                (FormatNegotiator.BlockerKind, FormatNegotiator.BlockerChannels, 2d),
+                (FormatNegotiator.BlockerKind, FormatNegotiator.BlockerShortChannels, 2d),
+            ]);
+    }
+
+    [Fact]
     public void A_blocking_stream_node_is_named_on_the_blockers_metric_and_never_on_the_bounded_ones()
     {
         var sut = Negotiator();
 
         sut.Observe(new NodeListView([Stored(Node("a", Both))], ["urn:legacy"], Complete: true));
 
-        _telemetry.Metrics.Should().Contain(m => m.Name == Metrics.FormatBlockers && m.Properties!["nodes"] == "urn:legacy");
+        _telemetry.Metrics.Should().Contain(m => m.Name == Metrics.FormatBlockers && m.Properties!.Count == 1 && m.Properties[FormatNegotiator.BlockerKind] == FormatNegotiator.BlockerNodes);
         _telemetry.Metrics.Where(m => m.Name.StartsWith("uipath.caching.format.", StringComparison.Ordinal))
             .SelectMany(m => (IEnumerable<string>?)m.Properties?.Values ?? [])
             .Should().NotContain("urn:legacy");
