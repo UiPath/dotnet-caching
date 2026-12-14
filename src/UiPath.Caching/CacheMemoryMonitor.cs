@@ -149,7 +149,7 @@ internal sealed class CacheMemoryMonitor : IDisposable
             _telemetryProvider.TrackMetric(metricName, value, _tags);
             return true;
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             return false;
         }
