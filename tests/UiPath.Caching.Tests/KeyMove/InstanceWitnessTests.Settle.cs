@@ -177,6 +177,111 @@ public sealed partial class InstanceWitnessTests
         }
     }
 
+    [Fact]
+    public async Task In_a_cluster_a_retire_batch_holds_the_keys_of_one_slot_and_every_slot_is_retired()
+    {
+        const int Slots = 2;
+        const int PerSlot = 3;
+        const string RetireBatch = "-- retire witness batch";
+        await using var kit = await OpenAsync(scripts: true);
+        var state = (await kit.ReadStateAsync())!;
+        var placement = ClusterPlacement(kit, srcCluster: true, dstCluster: true);
+        var keys = KeysSharingSlots(kit, placement.Names(RecordSide.Dst), Slots, PerSlot);
+        await InstallControlIdsAsync(kit, placement, state.Id, keys);
+        var writer = placement.Witnesses(kit.Generations, kit.Time);
+        foreach (var key in keys)
+        {
+            (await EffectAsync(writer, kit, state.Id, key, RecordSide.Dst, RedisValue.Null, "v")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
+        }
+
+        var batches = new System.Collections.Concurrent.ConcurrentBag<(RecordSide Side, int Members, int KeySlots)>();
+        var observed = WithDatabases(kit, Count(kit.RawSrc, kit.SrcMux, RecordSide.Src), Count(kit.RawDst, kit.DstMux, RecordSide.Dst), placement: placement);
+
+        (await observed.CompleteAsync(kit.Group, state.Id, () => true, Ct)).Should().BeTrue();
+
+        foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
+        {
+            batches.Where(batch => batch.Side == side).Select(batch => batch.Members).Should().BeEquivalentTo(Enumerable.Repeat(PerSlot, Slots), $"each of the {Slots} slots retires in one batch on the {side} side");
+        }
+
+        batches.Should().OnlyContain(batch => batch.KeySlots == 1, "a script of a cluster may only name keys of one slot");
+        foreach (var key in keys)
+        {
+            foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
+            {
+                var names = placement.Names(side);
+                var database = side == RecordSide.Src ? kit.RawSrc : kit.RawDst;
+                var records = names.WitnessRecords(side, kit.Group, key);
+                (await database.KeyExistsAsync([records.Effect.Tokens, records.PeerWitnesses, records.Effect.Fence])).Should().Be(0);
+                (await database.SetContainsAsync(names.WitnessIndex(kit.Group, names.SlotOfContractKey(key)), key)).Should().BeFalse();
+            }
+        }
+
+        IDatabase Count(IDatabase database, IConnectionMultiplexer mux, RecordSide side) => InterceptingProxy.Wrap(database, (method, args) =>
+        {
+            if (method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args is [string script, RedisKey[] scriptKeys, RedisValue[] values, ..] && script.Contains(RetireBatch, StringComparison.Ordinal))
+            {
+                // ARGV is the identity then the members of the batch.
+                batches.Add((side, values.Length - 1, scriptKeys.Select(mux.HashSlot).Distinct().Count()));
+            }
+
+            return InterceptingProxy.Proceed;
+        });
+    }
+
+    [Fact]
+    public void The_visited_set_visits_each_key_once_up_to_its_limit_and_lets_later_keys_through_again()
+    {
+        var visited = new InstanceWitness.VisitedKeys(2);
+
+        visited.TryVisit("a").Should().BeTrue();
+        visited.TryVisit("b").Should().BeTrue();
+        visited.TryVisit("a").Should().BeFalse();
+        visited.TryVisit("b").Should().BeFalse();
+        visited.TryVisit("c").Should().BeTrue();
+        visited.TryVisit("c").Should().BeTrue("a key past the limit is not remembered, and a visit is idempotent");
+    }
+
+    [Fact]
+    public void The_visited_set_tells_apart_a_hundred_thousand_distinct_keys_including_long_and_non_ascii_names()
+    {
+        var visited = new InstanceWitness.VisitedKeys(InstanceWitness.DefaultDedupeLimit);
+        var names = Enumerable.Range(0, 100_000).Select(i => "app:cache:" + i).Append(new string('x', 500)).Append(new string('x', 501)).Append("clé-\u00e9").Append("clé-\u00e8");
+
+        foreach (var name in names)
+        {
+            visited.TryVisit(name).Should().BeTrue(name);
+        }
+
+        foreach (var name in names)
+        {
+            visited.TryVisit(name).Should().BeFalse(name);
+        }
+    }
+
+    // Names that share a hash slot, per slot, so a batch of a slot has several keys.
+    private static string[] KeysSharingSlots(TwoServerKit kit, MoveKeyNames names, int slots, int perSlot)
+    {
+        var bySlot = new Dictionary<int, List<string>>();
+        for (var i = 0; i < 100_000; i++)
+        {
+            var key = kit.LibraryPrefix + "slot-" + i;
+            var slot = names.SlotOfContractKey(key);
+            if (!bySlot.TryGetValue(slot, out var bucket))
+            {
+                bySlot[slot] = bucket = [];
+            }
+
+            bucket.Add(key);
+            if (bySlot.Values.Count(keys => keys.Count >= perSlot) >= slots)
+            {
+                return [.. bySlot.Values.Where(keys => keys.Count >= perSlot).Take(slots).SelectMany(keys => keys.Take(perSlot))];
+            }
+        }
+
+        throw new InvalidOperationException("No names share a slot.");
+    }
+
     private static MovePlacement ClusterPlacement(TwoServerKit kit, bool srcCluster, bool dstCluster) =>
         new(kit.Views, TwoServerKit.App, kit.LibraryPrefix, kit.SrcCapabilities, kit.DstCapabilities, dstCluster, srcCluster);
 
