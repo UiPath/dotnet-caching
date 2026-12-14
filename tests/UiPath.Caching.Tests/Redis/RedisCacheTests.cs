@@ -536,7 +536,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         actual.Should().Equal(new KeyValuePair<CacheKey, string?>(_cacheKey, first), new KeyValuePair<CacheKey, string?>(_multiKey, second));
         await _database.Received(2).StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>());
         HitCount.Should().Be(1);
-        _telemetry.Metrics.Should().ContainSingle(m => m.Name.Contains(".Hits.") && m.Properties![TelemetryScope.KeysTag] == "2");
+        _telemetry.Metrics.Should().ContainSingle(m => m.Name.Contains(".Hits.") && m.Properties![TelemetryScope.KeysTag] == "2-10");
     }
 
     [Fact]
@@ -819,7 +819,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
 
         HitCount.Should().Be(1);
         MissCount.Should().Be(0);
-        _telemetry.Metrics.Should().ContainSingle(m => m.Name.Contains(".Hits.") && m.Properties![TelemetryScope.KeysTag] == "2");
+        _telemetry.Metrics.Should().ContainSingle(m => m.Name.Contains(".Hits.") && m.Properties![TelemetryScope.KeysTag] == "2-10");
     }
 
     [Fact]
@@ -832,7 +832,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
 
         HitCount.Should().Be(0);
         MissCount.Should().Be(1);
-        _telemetry.Metrics.Should().ContainSingle(m => m.Name.Contains(".Misses.") && m.Properties![TelemetryScope.KeysTag] == "2");
+        _telemetry.Metrics.Should().ContainSingle(m => m.Name.Contains(".Misses.") && m.Properties![TelemetryScope.KeysTag] == "2-10");
     }
 
     [Fact]
@@ -929,7 +929,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
 
         await Sut.SetAsync(new KeyValuePair<CacheKey, string?>[] { new(_cacheKey, "a"), new(_multiKey, "b") }, policy: null, token: testContextAccessor.Current.CancellationToken);
 
-        _telemetry.Metrics.Should().Contain(m => m.Name.Contains(".Hits.") && m.Properties![TelemetryScope.KeysTag] == "2");
+        _telemetry.Metrics.Should().Contain(m => m.Name.Contains(".Hits.") && m.Properties![TelemetryScope.KeysTag] == "2-10");
     }
 
     [Fact]
@@ -956,7 +956,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
 
         HitCount.Should().Be(1);
         MissCount.Should().Be(0);
-        _telemetry.Metrics.Should().ContainSingle(m => m.Name.Contains(".Hits.") && m.Properties![TelemetryScope.KeysTag] == "2");
+        _telemetry.Metrics.Should().ContainSingle(m => m.Name.Contains(".Hits.") && m.Properties![TelemetryScope.KeysTag] == "2-10");
     }
 
     [Fact]
