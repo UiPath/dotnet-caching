@@ -291,13 +291,15 @@ public class OpenTelemetryObservableTests
     private static MeterListener Listen(string instrumentName, out List<Recorded> measurements)
     {
         var recorded = new List<Recorded>();
-        var listener = new MeterListener();
-        listener.InstrumentPublished = (instrument, l) =>
+        var listener = new MeterListener
         {
-            if (instrument.Meter.Name == CachingTelemetryProvider.MeterName && instrument.Name == instrumentName)
+            InstrumentPublished = (instrument, l) =>
             {
-                l.EnableMeasurementEvents(instrument);
-            }
+                if (instrument.Meter.Name == CachingTelemetryProvider.MeterName && instrument.Name == instrumentName)
+                {
+                    l.EnableMeasurementEvents(instrument);
+                }
+            },
         };
         listener.SetMeasurementEventCallback<double>((_, value, tags, _) => Add(recorded, value, tags));
         listener.SetMeasurementEventCallback<long>((_, value, tags, _) => Add(recorded, value, tags));
@@ -306,10 +308,8 @@ public class OpenTelemetryObservableTests
         return listener;
     }
 
-    private static void Add(List<Recorded> recorded, double value, ReadOnlySpan<KeyValuePair<string, object?>> tags)
-    {
+    private static void Add(List<Recorded> recorded, double value, ReadOnlySpan<KeyValuePair<string, object?>> tags) =>
         recorded.Add(new Recorded(value, tags.ToArray().ToDictionary(t => t.Key, t => t.Value)));
-    }
 
     private sealed record Recorded(double Value, Dictionary<string, object?> Tags);
 }
