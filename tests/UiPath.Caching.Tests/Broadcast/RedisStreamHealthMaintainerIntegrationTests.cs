@@ -49,8 +49,8 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
             await maintainer.CheckStreamsAsync(TestContext.Current.CancellationToken);
 
             telemetry.Metrics
-                .Where(metric => metric.Name == Metrics.Stream)
-                .Should().Contain(metric => metric.Properties!["Name"] == streamKey.ToString());
+                .Where(metric => metric.Name == Metrics.StreamLength)
+                .Should().Contain(metric => metric.Properties!["stream"] == streamKey.ToString());
         }
         finally
         {
@@ -91,8 +91,8 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
             await maintainer.CheckStreamsAsync(TestContext.Current.CancellationToken);
 
             telemetry.Metrics
-                .Where(metric => metric.Name == Metrics.Stream)
-                .Should().Contain(metric => metric.Properties!["Name"] == streamKey.ToString());
+                .Where(metric => metric.Name == Metrics.StreamLength)
+                .Should().Contain(metric => metric.Properties!["stream"] == streamKey.ToString());
         }
         finally
         {
@@ -139,8 +139,8 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
             await maintainer.CheckStreamsAsync(TestContext.Current.CancellationToken);
 
             telemetry.Metrics
-                .Where(metric => metric.Name == Metrics.Stream)
-                .Select(metric => metric.Properties!["Name"])
+                .Where(metric => metric.Name == Metrics.StreamLength)
+                .Select(metric => metric.Properties!["stream"])
                 .Should().BeEquivalentTo(streamKeys.Select(key => key.ToString()));
         }
         finally
@@ -186,8 +186,8 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
             await maintainer.CheckStreamsAsync(TestContext.Current.CancellationToken);
 
             telemetry.Metrics
-                .Where(metric => metric.Name == Metrics.Stream)
-                .Should().Contain(metric => metric.Properties!["Name"] == streamKey.ToString());
+                .Where(metric => metric.Name == Metrics.StreamLength)
+                .Should().Contain(metric => metric.Properties!["stream"] == streamKey.ToString());
         }
         finally
         {
@@ -242,6 +242,71 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
         }
     }
 
+    [Fact]
+    public async Task Two_maintainers_swapping_the_lock_never_both_report()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
+
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var cacheOptions = new CacheOptions { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10] };
+        var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions).GetRedisKey("topic");
+        var streamOptions = new RedisStreamsTopicOptions { TrackStatistics = true, MaintainerEnabled = true, MaintainerCheckInterval = TimeSpan.FromMinutes(1) };
+
+        using var connector = NewConnector();
+        await connector.ConnectAsync(TestContext.Current.CancellationToken);
+        var db = connector.Database;
+        await db.StreamAddAsync(streamKey, "field", "value");
+        await db.StreamCreateConsumerGroupAsync(streamKey, "group", "0-0");
+        await db.StreamReadGroupAsync(streamKey, "group", "consumer", ">");
+
+        var first = new GaugeCollector();
+        var second = new GaugeCollector();
+        var maintainerA = NewMaintainer(connector, first, streamOptions, cacheOptions, clock);
+        var maintainerB = NewMaintainer(connector, second, streamOptions, cacheOptions, clock);
+
+        try
+        {
+            await maintainerA.CheckStreamsAsync(TestContext.Current.CancellationToken);
+            await maintainerB.CheckStreamsAsync(TestContext.Current.CancellationToken);
+
+            first.Read(Metrics.StreamLength).Should().NotBeNull();
+            second.Read(Metrics.StreamLength).Should().BeNull("the node without the lock has not sampled");
+
+            // The fake clock does not move the server's TTL, so the lock is released as its lease would end.
+            clock.Advance(streamOptions.MaintainerCheckInterval);
+            await db.KeyDeleteAsync(maintainerA.LockKey);
+            await maintainerB.CheckStreamsAsync(TestContext.Current.CancellationToken);
+
+            first.Read(Metrics.StreamLength).Should().BeNull("the first node's lease has ended");
+            second.Read(Metrics.StreamLength).Should().NotBeNull();
+            second.Read(Metrics.StreamGroupPendingMessageCount, "group").Should().NotBeNull();
+            first.Read(Metrics.StreamGroupPendingMessageCount, "group").Should().BeNull();
+        }
+        finally
+        {
+            await maintainerA.StopAsync(CancellationToken.None);
+            await maintainerB.StopAsync(CancellationToken.None);
+            await db.KeyDeleteAsync(maintainerA.LockKey);
+            await db.KeyDeleteAsync(maintainerA.QuarantineKey(streamKey));
+            await db.KeyDeleteAsync(streamKey);
+        }
+    }
+
+    private static RedisStreamHealthMaintainer NewMaintainer(RedisConnector connector, ICachingTelemetryProvider telemetry, RedisStreamsTopicOptions streamOptions, CacheOptions cacheOptions, TimeProvider clock)
+    {
+        var maintainer = new RedisStreamHealthMaintainer(
+            connector,
+            telemetry,
+            Options.Create(streamOptions),
+            Options.Create(new RedisCacheOptions { Enabled = true }),
+            Options.Create(cacheOptions),
+            NullLogger<RedisStreamHealthMaintainer>.Instance,
+            clock);
+        maintainer.Initialize();
+        return maintainer;
+    }
+
     private RedisConnector NewConnector()
     {
         var options = Options.Create(new RedisConnectionOptions { ConnectionString = fixture.ConnectionString, EnableHangDetection = false });
@@ -277,6 +342,37 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
     }
 
     /// <summary>What an application's own connector does: every command goes through a <c>WithKeyPrefix</c> database.</summary>
+    private sealed class GaugeCollector : ICachingTelemetryProvider, IObservableTelemetryProvider
+    {
+        private readonly Dictionary<string, Func<double?>> _readers = [];
+
+        public double? Read(string name, string? group = null) => _readers[group is null ? name : $"{name}|{group}"]();
+
+        public IDisposable RegisterObservableGauge(string name, Func<double?> read, TelemetryTags<string> tags = default)
+        {
+            _readers[tags.FirstOrDefault(tag => tag.Key == "group").Value is { } group ? $"{name}|{group}" : name] = read;
+            return Disposable.Empty;
+        }
+
+        public IDisposable RegisterObservableCounter(string name, Func<long?> read, TelemetryTags<string> tags = default) => Disposable.Empty;
+
+        public void TrackMetric(string name, double value, TelemetryTags<string> properties = default)
+        {
+        }
+
+        public void TrackException(Exception ex, TelemetryTags<string> properties = default, TelemetryTags<double> metrics = default)
+        {
+        }
+
+        public void TrackEvent(string eventName, TelemetryTags<string> properties = default, TelemetryTags<double> metrics = default)
+        {
+        }
+
+        public void TrackDependency(string type, string target, string name, string data, DateTimeOffset startTime, TimeSpan duration, string resultCode, bool success, TelemetryTags<string> properties = default, TelemetryTags<double> metrics = default)
+        {
+        }
+    }
+
     private sealed class PrefixingConnector(RedisConnector inner, string prefix, bool decorated, bool exposePrimaries = true, int? database = null) : IRedisConnector
     {
         public event EventHandler? OnConnectionFailed

@@ -294,3 +294,14 @@ UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions.extension(System.Collection
 UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions.extension(UiPath.Caching.Redis.IReservedRedisKeyspace!)
 UiPath.Caching.TypeExtensions.extension(System.Type!)
 UiPath.Caching.TypeExtensions.extension(System.Type!).GetAllPublicConstantValues<T>() -> System.Collections.Generic.List<T>!
+const UiPath.Caching.Metrics.StreamLength = "Caching.Stats.Stream.Length" -> string!
+const UiPath.Caching.Metrics.StreamConsumerGroupCount = "Caching.Stats.Stream.ConsumerGroupCount" -> string!
+const UiPath.Caching.Metrics.StreamRadixTreeKeys = "Caching.Stats.Stream.RadixTreeKeys" -> string!
+const UiPath.Caching.Metrics.StreamRadixTreeNodes = "Caching.Stats.Stream.RadixTreeNodes" -> string!
+const UiPath.Caching.Metrics.StreamGroupLag = "Caching.Stats.StreamGroup.Lag" -> string!
+const UiPath.Caching.Metrics.StreamGroupPendingMessageCount = "Caching.Stats.StreamGroup.PendingMessageCount" -> string!
+const UiPath.Caching.Metrics.StreamGroupEntriesRead = "Caching.Stats.StreamGroup.EntriesRead" -> string!
+const UiPath.Caching.Metrics.StreamGroupConsumerCount = "Caching.Stats.StreamGroup.ConsumerCount" -> string!
+const UiPath.Caching.Metrics.StreamGroupLastDeliveredAge = "Caching.Stats.StreamGroup.LastDeliveredAge" -> string!
+const UiPath.Caching.Metrics.StreamGroupConsumersMaxIdle = "Caching.Stats.StreamGroup.ConsumersMaxIdle" -> string!
+const UiPath.Caching.Metrics.StreamGroupConsumersPending = "Caching.Stats.StreamGroup.ConsumersPending" -> string!
