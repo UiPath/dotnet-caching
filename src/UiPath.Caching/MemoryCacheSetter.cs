@@ -86,9 +86,10 @@ internal abstract partial class MemoryCacheSetter(
                 : changeTokenFactory.Create(options.CacheKey, TopicForCustomFactory(topic), cacheName, entryType);
             // The null token never changes and owns nothing to dispose, so it is not wired to the entry: the wiring costs a token list, a callback list and a thread-pool task per eviction.
             var wired = !ReferenceEquals(token, NullCacheChangeToken.Instance);
+            RefreshMetadataState? state = null;
             if (wired)
             {
-                Wire(token, options, item, entryType, maxExpiration, refresh);
+                state = Wire(token, options, item, entryType, maxExpiration, refresh);
             }
 
             // Filled in place rather than through MemoryCacheEntryOptions, which is copied into the entry and discarded.
@@ -117,7 +118,7 @@ internal abstract partial class MemoryCacheSetter(
                 }
 
                 entry.Value = item;
-                commit?.Entry = entry;
+                commit?.Hold(entry, state);
             }
 
             // The cache detaches, and so disposes, the token of an entry it replaces or removes. An entry that lost the commit to a concurrent write, or expired on insert, is released only by its eviction callback on the thread pool, and a rewritten key piles those up while the pool is busy: released here instead.
@@ -167,6 +168,8 @@ internal abstract partial class MemoryCacheSetter(
         {
             return false;
         }
+
+        commit.State?.MaxExpiration = maxExpiration;
 
         if (memoryCacheOptions.SizeLimit.HasValue)
         {
@@ -252,11 +255,11 @@ internal abstract partial class MemoryCacheSetter(
     }
 
     /// <summary>The key changed on the master whatever the event carried; a replica may still hold the old value, which the local tier would cache again.</summary>
-    private void Wire<TOptions>(ICacheChangeToken token, TOptions options, ICacheEntry item, Type entryType, TimeSpan? maxExpiration, PeerRefreshTarget? refresh)
+    private RefreshMetadataState Wire<TOptions>(ICacheChangeToken token, TOptions options, ICacheEntry item, Type entryType, TimeSpan? maxExpiration, PeerRefreshTarget? refresh)
         where TOptions : ICacheEntryOptions
     {
-        // Boxed once for every callback that takes it.
-        object state = new RefreshMetadataState(options.CacheKey, options.TopicKey, item, token, entryType, maxExpiration, options.CallerKey, refresh);
+        // Allocated once as a reference type for every callback that takes it.
+        var state = new RefreshMetadataState(options.CacheKey, options.TopicKey, item, token, entryType, maxExpiration, options.CallerKey, refresh);
         if ((Invalidations != null || RepeatInvalidation != null) && token is IPeerAwareToken source)
         {
             source.RegisterInvalidatingCallback(_invalidating ??= Invalidating, state);
@@ -270,8 +273,10 @@ internal abstract partial class MemoryCacheSetter(
         token.RegisterChangeCallback(_refreshMetadata ??= RefreshMetadata, state);
         if (AppliesPeerUpdates && token is IPeerAwareToken peer)
         {
-            HandlePeerUpdates(peer, (RefreshMetadataState)state);
+            HandlePeerUpdates(peer, state);
         }
+
+        return state;
     }
 
     // Its own method, so only a cache that applies peer updates pays for the closure. In Wire the compiler would create it on every write.

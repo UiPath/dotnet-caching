@@ -271,7 +271,7 @@ internal sealed partial class MultilayerHashCache
     }
 
     // Under the key's merge lock, so a merge never reads the hash a write is replacing and writes it back.
-    private bool MemorySet<T>(InternalHashCacheEntryOptions options, ICacheEntry<IDictionary<string, T?>> item, TimeSpan? maxExpiration, CachePolicy? policy = null, bool read = true)
+    private bool MemorySet<T>(InternalHashCacheEntryOptions options, ICacheEntry<IDictionary<string, T?>> item, TimeSpan? maxExpiration, CachePolicy? policy = null, bool read = true, LocalCommit? commit = null)
     {
         lock (MergeLock(options.CacheKey.Name))
         {
@@ -287,7 +287,8 @@ internal sealed partial class MultilayerHashCache
                 HashVersions.Stamp<T>(item, options.Version, maxExpiration is { } max ? _clock.ToDateTimeOffset(max) : null, options.Own);
             }
 
-            return _localMemorySetter.Set(options, item, typeof(T), maxExpiration, target);
+            return (commit?.Entry is not null && _localMemorySetter.TryExtend(options, item, commit, maxExpiration, out _, out _))
+                || _localMemorySetter.Set(options, item, typeof(T), maxExpiration, target, out _, out _, commit: commit);
         }
     }
 }
