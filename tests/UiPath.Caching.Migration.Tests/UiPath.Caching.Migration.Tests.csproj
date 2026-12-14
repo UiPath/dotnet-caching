@@ -18,8 +18,10 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" />
   </ItemGroup>
 
-  <!-- The two-server kit of the instance move tests, shared with the library tests. -->
+  <!-- The two-server kit of the instance move tests and the manual clock, shared with the library tests. -->
   <ItemGroup>
+    <Compile Include="..\UiPath.Caching.Tests\ManualTimeProvider.cs" Link="Support\Shared\ManualTimeProvider.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Fakes\TestSignal.cs" Link="Support\Shared\TestSignal.cs" />
     <Compile Include="..\UiPath.Caching.Tests\KeyMove\TwoServerKit.cs" Link="Support\TwoServers\TwoServerKit.cs" />
     <Compile Include="..\UiPath.Caching.Tests\KeyMove\TwoServerFixture.cs" Link="Support\TwoServers\TwoServerFixture.cs" />
     <Compile Include="..\UiPath.Caching.Tests\KeyMove\TwoServersCollection.cs" Link="Support\TwoServers\TwoServersCollection.cs" />
