@@ -15,7 +15,9 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
     private TimeSpan _statisticsFlushInterval = default!;
     private MemoryCache _memoryCache = default!;
 
-    private CacheMemoryMonitor Sut { get => field ??= new CacheMemoryMonitor(_statsMetricName, _statisticsFlushInterval, _memoryCache, _telemetryProvider, _clock); set; }
+    private string _providerName = default!;
+
+    private CacheMemoryMonitor Sut { get => field ??= new CacheMemoryMonitor(_statsMetricName, _providerName, _statisticsFlushInterval, _memoryCache, _telemetryProvider, _clock); set; }
 
     [Fact]
     public async Task Works_as_expected()
@@ -34,7 +36,7 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Tracks_the_statistics_as_values_with_the_name_as_the_only_tag()
+    public async Task Tracks_the_statistics_as_values_with_the_name_and_provider_tags()
     {
         _memoryCache.Set(_fixture.Create<string>(), _fixture.Create<object>());
         var flushed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -45,12 +47,12 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
         _clock.Advance(_statisticsFlushInterval);
         await flushed.Task.WaitAsync(Bound, TestContext.Current.CancellationToken);
 
-        TelemetryTags<string> nameOnly = [new("name", _statsMetricName)];
+        TelemetryTags<string> nameOnly = [new("name", _statsMetricName), new("provider", _providerName)];
         _telemetryProvider.Received().TrackMetric(_statsMetricName, 1, nameOnly);
-        _telemetryProvider.Received().TrackMetric($"{_statsMetricName}.CurrentEstimatedSize", Arg.Any<double>(), nameOnly);
+        _telemetryProvider.DidNotReceive().TrackMetric($"{_statsMetricName}.CurrentEstimatedSize", Arg.Any<double>(), Arg.Any<TelemetryTags<string>>());
         _telemetryProvider.Received().TrackMetric($"{_statsMetricName}.TotalHits", 0, nameOnly);
         _telemetryProvider.Received().TrackMetric($"{_statsMetricName}.TotalMisses", 0, nameOnly);
-        _telemetryProvider.DidNotReceive().TrackMetric(Arg.Any<string>(), Arg.Any<double>(), Arg.Is<TelemetryTags<string>>(t => t.Count != 1));
+        _telemetryProvider.DidNotReceive().TrackMetric(Arg.Any<string>(), Arg.Any<double>(), Arg.Is<TelemetryTags<string>>(t => t.Count != 2));
         Sut.Dispose();
         await monitor.WaitAsync(Bound, TestContext.Current.CancellationToken);
     }
@@ -66,6 +68,149 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
         act.Should().NotThrow("a second Dispose must short-circuit on the _disposed flag rather than re-disposing the inner CTS/timer");
     }
 
+    [Fact]
+    public async Task With_instruments_no_timer_runs_and_the_four_statistics_are_observed()
+    {
+        var observable = Substitute.For<ICachingTelemetryProvider, IObservableTelemetryProvider>();
+        var instruments = (IObservableTelemetryProvider)observable;
+        TelemetryTags<string> tags = [new("name", _statsMetricName), new("provider", _providerName)];
+
+        using var sut = new CacheMemoryMonitor(_statsMetricName, _providerName, _statisticsFlushInterval, _memoryCache, observable, _clock);
+        _clock.Advance(_statisticsFlushInterval.Multiply(5));
+
+        await sut.MonitorTask.WaitAsync(Bound, TestContext.Current.CancellationToken);
+        instruments.Received(1).RegisterObservableGauge(_statsMetricName, Arg.Any<Func<double?>>(), tags);
+        instruments.Received(1).RegisterObservableGauge($"{_statsMetricName}.CurrentEstimatedSize", Arg.Any<Func<double?>>(), tags);
+        instruments.Received(1).RegisterObservableCounter($"{_statsMetricName}.TotalHits", Arg.Any<Func<long?>>(), tags);
+        instruments.Received(1).RegisterObservableCounter($"{_statsMetricName}.TotalMisses", Arg.Any<Func<long?>>(), tags);
+        observable.DidNotReceiveWithAnyArgs().TrackMetric(default!, default, default);
+    }
+
+    [Fact]
+    public void Size_is_observed_only_when_the_statistics_carry_it()
+    {
+        var withoutLimit = Observe(new MemoryCacheStatistics { CurrentEntryCount = 3, TotalHits = 4, TotalMisses = 5 });
+        withoutLimit.Size().Should().BeNull();
+        withoutLimit.Count().Should().Be(3);
+        withoutLimit.Hits().Should().Be(4);
+        withoutLimit.Misses().Should().Be(5);
+
+        using var limited = new MemoryCache(Options.Create(new MemoryCacheOptions { TrackStatistics = true, SizeLimit = 100, Clock = new SystemClock() }));
+        var withLimit = Observe(limited.GetCurrentStatistics);
+        withLimit.Size().Should().Be(0);
+    }
+
+    [Fact]
+    public void A_disposed_monitor_reads_null()
+    {
+        var (sut, observed) = ObserveWithMonitor(() => new MemoryCacheStatistics { CurrentEntryCount = 1, CurrentEstimatedSize = 2, TotalHits = 3, TotalMisses = 4 });
+        sut.Dispose();
+
+        observed.Count().Should().BeNull();
+        observed.Size().Should().BeNull();
+        observed.Hits().Should().BeNull();
+        observed.Misses().Should().BeNull();
+    }
+
+    [Fact]
+    public void The_four_callbacks_of_one_pass_share_one_statistics_read_for_a_second()
+    {
+        var reads = 0;
+        var observed = Observe(() =>
+        {
+            reads++;
+            return new MemoryCacheStatistics { TotalHits = reads };
+        });
+
+        observed.Count();
+        observed.Size();
+        observed.Hits();
+        observed.Misses();
+        reads.Should().Be(1);
+
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        observed.Hits().Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Hits_and_misses_are_sent_as_deltas()
+    {
+        var stats = new MemoryCacheStatistics { TotalHits = 3, TotalMisses = 1 };
+        using var sut = StartPush(() => stats);
+        await _clock.WhenTimersCreatedAsync(0);
+
+        await FlushAsync(sut);
+        stats = new MemoryCacheStatistics { TotalHits = 5, TotalMisses = 1 };
+        await FlushAsync(sut);
+
+        Received.InOrder(() =>
+        {
+            _telemetryProvider.TrackMetric($"{_statsMetricName}.TotalHits", 3, Arg.Any<TelemetryTags<string>>());
+            _telemetryProvider.TrackMetric($"{_statsMetricName}.TotalHits", 2, Arg.Any<TelemetryTags<string>>());
+        });
+        _telemetryProvider.Received().TrackMetric($"{_statsMetricName}.TotalMisses", 1, Arg.Any<TelemetryTags<string>>());
+        _telemetryProvider.Received().TrackMetric($"{_statsMetricName}.TotalMisses", 0, Arg.Any<TelemetryTags<string>>());
+    }
+
+    [Fact]
+    public async Task A_lower_total_counts_as_a_reset()
+    {
+        var stats = new MemoryCacheStatistics { TotalHits = 10 };
+        using var sut = StartPush(() => stats);
+        await _clock.WhenTimersCreatedAsync(0);
+
+        await FlushAsync(sut);
+        stats = new MemoryCacheStatistics { TotalHits = 4 };
+        await FlushAsync(sut);
+
+        _telemetryProvider.Received().TrackMetric($"{_statsMetricName}.TotalHits", 10, Arg.Any<TelemetryTags<string>>());
+        _telemetryProvider.Received().TrackMetric($"{_statsMetricName}.TotalHits", 4, Arg.Any<TelemetryTags<string>>());
+    }
+
+    [Fact]
+    public async Task A_throwing_provider_does_not_stop_the_flush_or_lose_a_delta()
+    {
+        var hitsName = $"{_statsMetricName}.TotalHits";
+        var stats = new MemoryCacheStatistics { TotalHits = 3 };
+        var thrown = false;
+        _telemetryProvider.When(p => p.TrackMetric(hitsName, Arg.Any<double>(), Arg.Any<TelemetryTags<string>>())).Do(_ =>
+        {
+            if (!thrown)
+            {
+                thrown = true;
+                throw new InvalidOperationException("boom");
+            }
+        });
+        using var sut = StartPush(() => stats);
+        await _clock.WhenTimersCreatedAsync(0);
+
+        await FlushAsync(sut);
+        stats = new MemoryCacheStatistics { TotalHits = 5 };
+        await FlushAsync(sut);
+
+        _telemetryProvider.Received(1).TrackMetric(hitsName, 3, Arg.Any<TelemetryTags<string>>());
+        _telemetryProvider.Received(1).TrackMetric(hitsName, 5, Arg.Any<TelemetryTags<string>>());
+        _telemetryProvider.Received(2).TrackMetric($"{_statsMetricName}.TotalMisses", Arg.Any<double>(), Arg.Any<TelemetryTags<string>>());
+    }
+
+    [Fact]
+    public void Two_caches_in_one_stack_report_separate_series()
+    {
+        var observable = Substitute.For<ICachingTelemetryProvider, IObservableTelemetryProvider>();
+        var instruments = (IObservableTelemetryProvider)observable;
+
+        using var first = new CacheMemoryMonitor(_statsMetricName, "first", _statisticsFlushInterval, _memoryCache, observable, _clock);
+        using var second = new CacheMemoryMonitor(_statsMetricName, "second", _statisticsFlushInterval, _memoryCache, observable, _clock);
+
+        var tagSets = instruments.ReceivedCalls()
+            .Where(c => c.GetMethodInfo().Name == nameof(IObservableTelemetryProvider.RegisterObservableCounter))
+            .Select(c => (TelemetryTags<string>)c.GetArguments()[2]!)
+            .Select(t => string.Join(",", t.Select(x => $"{x.Key}={x.Value}")))
+            .Distinct()
+            .ToList();
+        tagSets.Should().BeEquivalentTo([$"name={_statsMetricName},provider=first", $"name={_statsMetricName},provider=second"]);
+    }
+
     public ValueTask DisposeAsync()
     {
         GC.SuppressFinalize(this);
@@ -76,6 +221,7 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
     {
         _telemetryProvider = Substitute.For<ICachingTelemetryProvider>();
         _statsMetricName = _fixture.Create<string>();
+        _providerName = _fixture.Create<string>();
         _statisticsFlushInterval = TimeSpan.FromMilliseconds(100);
         _memoryCache = new MemoryCache(Options.Create(new MemoryCacheOptions
         {
@@ -85,4 +231,55 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
         }));
         return ValueTask.CompletedTask;
     }
+
+    private ObservedStatistics Observe(MemoryCacheStatistics stats) => Observe(() => stats);
+
+    private ObservedStatistics Observe(Func<MemoryCacheStatistics?> read) => ObserveWithMonitor(read).Observed;
+
+    private (CacheMemoryMonitor Monitor, ObservedStatistics Observed) ObserveWithMonitor(Func<MemoryCacheStatistics?> read)
+    {
+        var observable = Substitute.For<ICachingTelemetryProvider, IObservableTelemetryProvider>();
+        var instruments = (IObservableTelemetryProvider)observable;
+        var gauges = new Dictionary<string, Func<double?>>();
+        var counters = new Dictionary<string, Func<long?>>();
+        instruments.RegisterObservableGauge(Arg.Any<string>(), Arg.Any<Func<double?>>(), Arg.Any<TelemetryTags<string>>())
+            .Returns(ci =>
+            {
+                gauges[ci.ArgAt<string>(0)] = ci.ArgAt<Func<double?>>(1);
+                return Disposable.Empty;
+            });
+        instruments.RegisterObservableCounter(Arg.Any<string>(), Arg.Any<Func<long?>>(), Arg.Any<TelemetryTags<string>>())
+            .Returns(ci =>
+            {
+                counters[ci.ArgAt<string>(0)] = ci.ArgAt<Func<long?>>(1);
+                return Disposable.Empty;
+            });
+
+        var sut = new CacheMemoryMonitor(_statsMetricName, _providerName, _statisticsFlushInterval, read, observable, _clock);
+        var observed = new ObservedStatistics(
+            gauges[_statsMetricName],
+            gauges[$"{_statsMetricName}.CurrentEstimatedSize"],
+            counters[$"{_statsMetricName}.TotalHits"],
+            counters[$"{_statsMetricName}.TotalMisses"]);
+        return (sut, observed);
+    }
+
+    private CacheMemoryMonitor StartPush(Func<MemoryCacheStatistics?> read) =>
+        new(_statsMetricName, _providerName, _statisticsFlushInterval, read, _telemetryProvider, _clock);
+
+    private async Task FlushAsync(CacheMemoryMonitor sut)
+    {
+        var before = _telemetryProvider.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(ICachingTelemetryProvider.TrackMetric));
+        _clock.Advance(_statisticsFlushInterval);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cts.CancelAfter(Bound);
+        while (_telemetryProvider.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(ICachingTelemetryProvider.TrackMetric)) < before + 3)
+        {
+            await Task.Yield();
+            cts.Token.ThrowIfCancellationRequested();
+        }
+        GC.KeepAlive(sut);
+    }
+
+    private sealed record ObservedStatistics(Func<double?> Count, Func<double?> Size, Func<long?> Hits, Func<long?> Misses);
 }
