@@ -599,6 +599,34 @@ public class NamedCachingTests
     }
 
     [Fact]
+    public void A_stack_over_an_observable_provider_gets_the_observable_wrapper()
+    {
+        var telemetry = Substitute.For<ICachingTelemetryProvider, IObservableTelemetryProvider>();
+        using var root = Build(register: (services, configuration) =>
+        {
+            services.AddSingleton(telemetry);
+            services.AddCaching(configuration, RootChain);
+            services.AddNamedCaching(Name, configuration, NamedChain);
+        });
+
+        Child(root).GetRequiredService<ICachingTelemetryProvider>().Should().BeOfType<ObservableStackTelemetryProvider>();
+    }
+
+    [Fact]
+    public void A_stack_over_a_push_only_provider_gets_the_plain_wrapper()
+    {
+        var telemetry = Substitute.For<ICachingTelemetryProvider>();
+        using var root = Build(register: (services, configuration) =>
+        {
+            services.AddSingleton(telemetry);
+            services.AddCaching(configuration, RootChain);
+            services.AddNamedCaching(Name, configuration, NamedChain);
+        });
+
+        Child(root).GetRequiredService<ICachingTelemetryProvider>().Should().BeOfType<StackTelemetryProvider>();
+    }
+
+    [Fact]
     public void Without_telemetry_on_the_application_the_stack_has_none_either()
     {
         using var root = Build();
