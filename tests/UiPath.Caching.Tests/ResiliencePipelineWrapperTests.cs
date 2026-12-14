@@ -403,10 +403,10 @@ public class ResiliencePipelineWrapperTests(ITestContextAccessor testContextAcce
 
     private static async Task<long> MeasureMinBytesAsync(ResiliencePipelineWrapper sut, ReusableValueTaskSource<int> source)
     {
-        var callback = (CancellationToken _) => source.Pending();
+        ValueTask<int> Callback(CancellationToken _) => source.Pending();
         for (var warmup = 0; warmup < 20; warmup++)
         {
-            var warm = sut.ExecuteAsync(callback, 0, CancellationToken.None);
+            var warm = sut.ExecuteAsync(Callback, 0, CancellationToken.None);
             source.Complete(warmup);
             (await warm).Should().Be(warmup);
         }
@@ -415,7 +415,7 @@ public class ResiliencePipelineWrapperTests(ITestContextAccessor testContextAcce
         for (var i = 0; i < 100; i++)
         {
             var before = GC.GetAllocatedBytesForCurrentThread();
-            var pending = sut.ExecuteAsync(callback, 0, CancellationToken.None);
+            var pending = sut.ExecuteAsync(Callback, 0, CancellationToken.None);
             var wasPending = !pending.IsCompleted;
             source.Complete(i);
             var value = await pending;
