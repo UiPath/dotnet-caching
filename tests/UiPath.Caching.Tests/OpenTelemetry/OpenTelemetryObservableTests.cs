@@ -1,4 +1,5 @@
 using System.Diagnostics.Metrics;
+using Microsoft.Extensions.Caching.Memory;
 using UiPath.Caching.OpenTelemetry;
 using UiPath.Caching.Tests.Telemetry;
 
@@ -113,21 +114,131 @@ public class OpenTelemetryObservableTests
     }
 
     [Fact]
-    public void Disposing_the_provider_drops_every_registration()
+    public void Registering_after_the_provider_is_disposed_returns_a_handle_that_is_never_read()
     {
         var provider = new CachingTelemetryProvider();
+        provider.Dispose();
         var reads = 0;
-        using var registration = provider.RegisterObservableGauge("g", () =>
+
+        var gauge = provider.RegisterObservableGauge("g", () =>
+        {
+            reads++;
+            return 1;
+        });
+        var counter = provider.RegisterObservableCounter("c", () =>
         {
             reads++;
             return 1;
         });
 
-        provider.Dispose();
-        var act = registration.Dispose;
-
+        var act = () =>
+        {
+            gauge.Dispose();
+            counter.Dispose();
+        };
         act.Should().NotThrow();
         reads.Should().Be(0);
+    }
+
+    [Fact]
+    public void A_registration_disposed_during_a_collection_is_not_read_in_that_pass()
+    {
+        using var provider = new CachingTelemetryProvider();
+        IDisposable? second = null;
+        var secondReads = 0;
+        using var first = provider.RegisterObservableGauge("first", () =>
+        {
+            second!.Dispose();
+            return 1;
+        });
+        second = provider.RegisterObservableGauge("second", () =>
+        {
+            secondReads++;
+            return 2;
+        });
+
+        var m = Collect(GaugeName);
+
+        secondReads.Should().Be(0);
+        m.Should().ContainSingle().Which.Tags["metric.name"].Should().Be("first");
+    }
+
+    [Fact]
+    public void A_registration_disposed_during_a_counter_collection_is_not_read_in_that_pass()
+    {
+        using var provider = new CachingTelemetryProvider();
+        IDisposable? second = null;
+        var secondReads = 0;
+        using var first = provider.RegisterObservableCounter("first", () =>
+        {
+            second!.Dispose();
+            return 1;
+        });
+        second = provider.RegisterObservableCounter("second", () =>
+        {
+            secondReads++;
+            return 2;
+        });
+
+        var m = Collect(CounterName);
+
+        secondReads.Should().Be(0);
+        m.Should().ContainSingle().Which.Tags["metric.name"].Should().Be("first");
+    }
+
+    [Fact]
+    public void An_out_of_memory_error_from_a_reading_surfaces()
+    {
+        using var provider = new CachingTelemetryProvider();
+        using var gauge = provider.RegisterObservableGauge("g", () => throw new OutOfMemoryException());
+        using var counter = provider.RegisterObservableCounter("c", () => throw new OutOfMemoryException());
+
+        var gaugeAct = () => Collect(GaugeName);
+        var counterAct = () => Collect(CounterName);
+
+        gaugeAct.Should().Throw<OutOfMemoryException>();
+        counterAct.Should().Throw<OutOfMemoryException>();
+    }
+
+    [Fact]
+    public void A_throwing_counter_reading_does_not_hide_the_others()
+    {
+        using var provider = new CachingTelemetryProvider();
+        using var bad = provider.RegisterObservableCounter("bad", () => throw new InvalidOperationException("boom"));
+        using var good = provider.RegisterObservableCounter("good", () => 3);
+
+        var m = Collect(CounterName);
+
+        m.Should().ContainSingle().Which.Tags["metric.name"].Should().Be("good");
+    }
+
+    [Fact]
+    public void A_monitor_is_observed_until_it_is_disposed()
+    {
+        using var provider = new CachingTelemetryProvider();
+        using var cache = NewStatisticsCache();
+        var monitor = NewMonitor(provider, cache);
+
+        var before = Collect(CounterName);
+        monitor.Dispose();
+        var after = Collect(CounterName);
+
+        before.Select(x => x.Tags["metric.name"]).Should().BeEquivalentTo(["name.TotalHits", "name.TotalMisses"]);
+        after.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Two_monitors_with_the_same_name_and_provider_both_report()
+    {
+        using var provider = new CachingTelemetryProvider();
+        using var cache = NewStatisticsCache();
+        using var first = NewMonitor(provider, cache);
+        using var second = NewMonitor(provider, cache);
+
+        var m = Collect(CounterName);
+
+        m.Where(x => (string?)x.Tags["metric.name"] == "name.TotalHits").Should().HaveCount(2);
+        m.Where(x => (string?)x.Tags["metric.name"] == "name.TotalMisses").Should().HaveCount(2);
     }
 
     [Fact]
@@ -142,6 +253,12 @@ public class OpenTelemetryObservableTests
 
         m[0].Tags["cache"].Should().Be("c1");
     }
+
+    private static MemoryCache NewStatisticsCache() =>
+        new(Options.Create(new MemoryCacheOptions { TrackStatistics = true, Clock = new MemoryCacheFactory.SystemClockAdapter(new ManualTimeProvider(DateTimeOffset.UnixEpoch)) }));
+
+    private static CacheMemoryMonitor NewMonitor(CachingTelemetryProvider provider, MemoryCache cache) =>
+        new("name", "provider", TimeSpan.FromSeconds(1), cache, provider, new ManualTimeProvider(DateTimeOffset.UnixEpoch));
 
     private static List<Recorded> Collect(string instrumentName)
     {
