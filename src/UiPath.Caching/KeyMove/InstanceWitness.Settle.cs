@@ -2,9 +2,10 @@ namespace UiPath.Caching.KeyMove;
 
 internal sealed partial class InstanceWitness
 {
-    internal const int DefaultDedupeLimit = 100_000;
+    internal const int DefaultDedupeLimit = 1_000_000;
 
     private const int WitnessBatchSize = 32;
+    private const int WitnessRetireConcurrency = 8;
 
     internal static async Task<bool> EveryShardAsync(IReadOnlyCollection<int> slots, Func<int, Task<bool>> operation, CancellationToken cancellationToken)
     {
@@ -69,6 +70,79 @@ internal sealed partial class InstanceWitness
     private static async Task<bool> VisitBatchAsync(List<string> batch, Func<string, Task<bool>> visit) =>
         Array.IndexOf(await Task.WhenAll(batch.Select(visit)).ConfigureAwait(false), false) < 0;
 
+    private static async Task<bool> VisitWitnessBatchesIndexAsync(
+        MoveScripts scripts, RedisKey index, Func<IReadOnlyList<string>, Task<bool>> visitBatch, VisitedKeys visited, CancellationToken cancellationToken)
+    {
+        var batches = new List<string[]>(WitnessRetireConcurrency);
+        var current = new List<string>(WitnessBatchSize);
+        await foreach (var member in scripts.ScanWitnessKeysAsync(index, cancellationToken).ConfigureAwait(false))
+        {
+            var logical = member.ToString();
+            if (!visited.TryVisit(logical))
+            {
+                continue;
+            }
+
+            current.Add(logical);
+            if (current.Count == WitnessBatchSize)
+            {
+                batches.Add([.. current]);
+                current.Clear();
+                if (batches.Count == WitnessRetireConcurrency)
+                {
+                    if (Array.IndexOf(await Task.WhenAll(batches.Select(visitBatch)).ConfigureAwait(false), false) >= 0)
+                    {
+                        return false;
+                    }
+
+                    batches.Clear();
+                }
+            }
+        }
+
+        if (current.Count > 0)
+        {
+            batches.Add([.. current]);
+        }
+
+        return batches.Count == 0 || Array.IndexOf(await Task.WhenAll(batches.Select(visitBatch)).ConfigureAwait(false), false) < 0;
+    }
+
+    private static Task<bool> RetireSlotBatchAsync(
+        string group, IReadOnlyList<string> logicalKeys, RecordSide side, MoveKeyNames names, MoveScripts database, int slot, string id, Func<bool> holdsLease, CancellationToken cancellationToken)
+    {
+        if (!holdsLease())
+        {
+            return Task.FromResult(false);
+        }
+
+        var members = new RedisValue[logicalKeys.Count];
+        var remove = new RedisKey[logicalKeys.Count * 8];
+        RedisKey control = default;
+        for (var i = 0; i < logicalKeys.Count; i++)
+        {
+            var logical = logicalKeys[i];
+            var records = names.WitnessRecords(side, group, logical);
+            if (i == 0)
+            {
+                control = records.Effect.Control;
+            }
+
+            members[i] = logical;
+            var offset = i * 8;
+            remove[offset] = records.Effect.Tokens;
+            remove[offset + 1] = records.PeerWitnesses;
+            remove[offset + 2] = records.TokenDigest;
+            remove[offset + 3] = records.PeerDigest;
+            remove[offset + 4] = records.Proven;
+            remove[offset + 5] = names.WitnessKeyReceipt(logical, peer: false);
+            remove[offset + 6] = names.WitnessKeyReceipt(logical, peer: true);
+            remove[offset + 7] = records.Effect.Fence;
+        }
+
+        return database.RetireWitnessBatchAsync(control, names.WitnessIndex(group, slot), id, members, remove).WaitAsync(cancellationToken);
+    }
+
     private async Task<bool> PassAsync(string group, string id, Func<bool> holdsLease, bool retire, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(id);
@@ -97,7 +171,7 @@ internal sealed partial class InstanceWitness
             (await SettleAllAsync(group, id, holdsLease, cancellationToken).ConfigureAwait(false) &&
                 await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) == before &&
                 await MarkSettledAsync(group, id, holdsLease).ConfigureAwait(false))) &&
-        await VisitWitnessKeysAsync(group, logical => RetireKeyAsync(group, logical, id, holdsLease, cancellationToken), cancellationToken).ConfigureAwait(false) &&
+        await VisitWitnessBatchesAsync(group, batch => RetireKeyBatchAsync(group, batch, id, holdsLease, cancellationToken), cancellationToken).ConfigureAwait(false) &&
         await RetireCheckpointsAsync(group, id, holdsLease, cancellationToken).ConfigureAwait(false);
 
     private async Task<bool> SettledAsync(string group, string id) =>
@@ -111,25 +185,43 @@ internal sealed partial class InstanceWitness
     // Slot 0 is in every slot set, and a tagged prefix maps it to the prefix's own control.
     private RedisKey SettledRecord(string group, RecordSide side) => placement.Names(side).Control(group, 0);
 
-    private async Task<bool> RetireKeyAsync(string group, string logical, string id, Func<bool> holdsLease, CancellationToken cancellationToken)
+    private async Task<bool> RetireKeyBatchAsync(string group, IReadOnlyList<string> logicalKeys, string id, Func<bool> holdsLease, CancellationToken cancellationToken)
     {
         foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
         {
-            var names = placement.Names(side);
-            var records = names.WitnessRecords(side, group, logical);
-            RedisKey[] remove =
-            [
-                records.Effect.Tokens, records.PeerWitnesses, records.TokenDigest, records.PeerDigest, records.Proven,
-                names.WitnessKeyReceipt(logical, peer: false), names.WitnessKeyReceipt(logical, peer: true), records.Effect.Fence,
-            ];
-            if (!holdsLease() ||
-                !await scripts(side).RetireWitnessAsync(records.Effect.Control, Index(group, logical, side, default), id, remove).WaitAsync(cancellationToken).ConfigureAwait(false))
+            if (!holdsLease() || !await RetireSideBatchAsync(group, logicalKeys, side, id, holdsLease, cancellationToken).ConfigureAwait(false))
             {
                 return false;
             }
         }
 
         return true;
+    }
+
+    private async Task<bool> RetireSideBatchAsync(string group, IReadOnlyList<string> logicalKeys, RecordSide side, string id, Func<bool> holdsLease, CancellationToken cancellationToken)
+    {
+        var names = placement.Names(side);
+        var database = scripts(side);
+        if (!names.NeedsContractSlotIndex)
+        {
+            return await RetireSlotBatchAsync(group, logicalKeys, side, names, database, names.FixedContractSlot, id, holdsLease, cancellationToken).ConfigureAwait(false);
+        }
+
+        var bySlot = new Dictionary<int, List<string>>();
+        for (var i = 0; i < logicalKeys.Count; i++)
+        {
+            var key = logicalKeys[i];
+            var slot = names.SlotOfContractKey(key);
+            if (!bySlot.TryGetValue(slot, out var bucket))
+            {
+                bySlot[slot] = bucket = [];
+            }
+
+            bucket.Add(key);
+        }
+
+        var results = await Task.WhenAll(bySlot.Select(pair => RetireSlotBatchAsync(group, pair.Value, side, names, database, pair.Key, id, holdsLease, cancellationToken))).ConfigureAwait(false);
+        return Array.IndexOf(results, false) < 0;
     }
 
     private Task<bool> RetireCheckpointsAsync(string group, string id, Func<bool> holdsLease, CancellationToken cancellationToken)
@@ -183,8 +275,15 @@ internal sealed partial class InstanceWitness
             return await source.CheckpointRetiredAsync(src, id).ConfigureAwait(false) || await destination.CheckpointRetiredAsync(dst, id).ConfigureAwait(false);
         }
 
-        return await SettleCheckpointDirectionAsync(destination, dst, id, l.Tokens, holdsLease).ConfigureAwait(false) &&
-            await SettleCheckpointDirectionAsync(source, src, id, n.Tokens, holdsLease).ConfigureAwait(false) &&
+        var settleDst = l.Tokens.Length == n.PeerWitnesses.Length
+            ? Task.FromResult(holdsLease())
+            : SettleCheckpointDirectionAsync(destination, dst, id, l.Tokens, holdsLease);
+        var settleSrc = n.Tokens.Length == l.PeerWitnesses.Length
+            ? Task.FromResult(holdsLease())
+            : SettleCheckpointDirectionAsync(source, src, id, n.Tokens, holdsLease);
+        await Task.WhenAll(settleDst, settleSrc).ConfigureAwait(false);
+        return await settleDst.ConfigureAwait(false) &&
+            await settleSrc.ConfigureAwait(false) &&
             await source.ReadCheckpointAsync(src, id).ConfigureAwait(false) is { } finalSrc &&
             await destination.ReadCheckpointAsync(dst, id).ConfigureAwait(false) is { } finalDst &&
             finalSrc.Covers(finalDst) && finalDst.Covers(finalSrc) &&
@@ -215,6 +314,36 @@ internal sealed partial class InstanceWitness
             try
             {
                 return await visit(logical).ConfigureAwait(false);
+            }
+            finally
+            {
+                inFlight.Release();
+            }
+        }
+    }
+
+    private async Task<bool> VisitWitnessBatchesAsync(string group, Func<IReadOnlyList<string>, Task<bool>> visitBatch, CancellationToken cancellationToken)
+    {
+        using var inFlight = new SemaphoreSlim(WitnessRetireConcurrency);
+        var visited = new VisitedKeys(dedupeLimit);
+        return await VisitSideAsync(RecordSide.Src).ConfigureAwait(false) && await VisitSideAsync(RecordSide.Dst).ConfigureAwait(false);
+
+        Task<bool> VisitSideAsync(RecordSide side)
+        {
+            var names = placement.Names(side);
+            var database = scripts(side);
+            return EveryShardAsync(
+                names.SlotSet(),
+                slot => VisitWitnessBatchesIndexAsync(database, names.WitnessIndex(group, slot), VisitBatchGuardedAsync, visited, cancellationToken),
+                cancellationToken);
+        }
+
+        async Task<bool> VisitBatchGuardedAsync(IReadOnlyList<string> batch)
+        {
+            await inFlight.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return await visitBatch(batch).ConfigureAwait(false);
             }
             finally
             {
