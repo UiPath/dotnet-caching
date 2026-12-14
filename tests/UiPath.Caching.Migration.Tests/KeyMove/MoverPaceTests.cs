@@ -10,6 +10,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
 {
     // The mover reads the state and pays once per scan batch, so a test that counts either seeds a database of its own, where a pass is one batch whatever other tests left.
     private const int OwnDatabase = 7;
+    private const int ConcurrentWidth = 16;
     private const string MovedField = "moved";
     private const string OomSkipField = "skipped:oom";
     private const string HealthMetric = RouterTelemetry.KeyMoveMoverHealth;
@@ -263,6 +264,26 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         rate.Keys.Should().Be(12, "a pass of one batch, which is also the final one, is charged in full");
         rate.Bytes.Should().BeGreaterThanOrEqualTo(12_000);
         rate.Bytes.Should().Be(checking.Bytes, "every byte published is charged once, the last value's before the cursor moves on");
+        (await kit.ProgressAsync())[MovedField].Should().Be(12);
+    }
+
+    [Fact]
+    public async Task Keys_that_run_together_are_each_reserved_before_they_start_and_every_byte_and_key_is_charged_once()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync(Enumerable.Range(0, 12).ToDictionary(i => $"k{i}", i => (new string('x', 1000), (TimeSpan?)null)));
+        var rate = new RecordingRate();
+        var reserved = new ReservedFirst(kit.Target, rate);
+        var host = kit.Host(options: MoverKit.Quick with { KeyConcurrency = ConcurrentWidth }, rate: rate, wrap: _ => reserved);
+
+        await kit.RunOnePassAsync(host);
+
+        // The bytes of a value are known only after its read, and the keys beside it have reserved by then: they are charged to a later reservation, or to the last one of the batch.
+        reserved.Unreserved.Should().Be(0, "no key started before its reservation");
+        rate.Keys.Should().Be(12);
+        rate.Bytes.Should().Be(reserved.Bytes, "every byte published is charged once, the last values' before the cursor moves on");
+        rate.Owed.Should().Be(0, "no debt is left when the batch ends");
+        rate.ObservedMoved.Should().Be(12, "the rate hears of each key, which it needs to rise while the unit moves keys");
         (await kit.ProgressAsync())[MovedField].Should().Be(12);
     }
 
@@ -933,6 +954,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         private int _first;
         private int _pauseChecks;
         private long _owed;
+        private int _observedMoved;
 
         public TimeSpan FirstDelay { get; init; }
 
@@ -947,6 +969,8 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         public int Keys => Volatile.Read(ref _keys);
 
         public long Bytes => Interlocked.Read(ref _bytes);
+
+        public int ObservedMoved => Volatile.Read(ref _observedMoved);
 
         public int PauseChecks => Volatile.Read(ref _pauseChecks);
 
@@ -984,6 +1008,40 @@ public sealed class MoverPaceTests(RedisFixture fixture)
 
         public void Observed(string unit, MoveResult result, TimeSpan elapsed)
         {
+            if (result.Moved)
+            {
+                Interlocked.Increment(ref _observedMoved);
+            }
+        }
+    }
+
+    // Counts the keys that start before their reservation, and the bytes published.
+    private sealed class ReservedFirst(IMoveTarget inner, RecordingRate rate) : IMoveTarget
+    {
+        private int _started;
+        private int _unreserved;
+        private long _bytes;
+
+        public int Unreserved => Volatile.Read(ref _unreserved);
+
+        public long Bytes => Interlocked.Read(ref _bytes);
+
+        public string CacheId => inner.CacheId;
+
+        public bool NoOrigin => inner.NoOrigin;
+
+        public ValueTask<DryRunProbe> ProbeAsync(string key, TimeSpan minTtl, bool decode, CancellationToken cancellationToken) => inner.ProbeAsync(key, minTtl, decode, cancellationToken);
+
+        public async ValueTask<MoveResult> MoveAsync(string key, TimeSpan minTtl, string identity, IMoveOwnership ownership, Action<long, long>? observeSourceTtl, CancellationToken cancellationToken)
+        {
+            if (rate.Keys < Interlocked.Increment(ref _started))
+            {
+                Interlocked.Increment(ref _unreserved);
+            }
+
+            var result = await inner.MoveAsync(key, minTtl, identity, ownership, observeSourceTtl, cancellationToken);
+            Interlocked.Add(ref _bytes, result.Bytes);
+            return result;
         }
     }
 
