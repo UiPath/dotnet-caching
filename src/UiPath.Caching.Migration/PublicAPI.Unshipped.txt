@@ -499,3 +499,20 @@ UiPath.Caching.Migration.KeyMoveEnableResult.Refused = 3 -> UiPath.Caching.Migra
 const UiPath.Caching.Migration.KeyMoveApprovalKinds.EnableInstanceMove = "enable_instance_move" -> string!
 const UiPath.Caching.Migration.KeyMoveApprovalKinds.ForceInitialize = "force_init" -> string!
 UiPath.Caching.Migration.IKeyMoveOperations.ForceInitializeAsync(string! group, string! confirm, string! operatorId, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMoveEnableResult>!
+UiPath.Caching.KeyMove.IMigrationStageSource
+UiPath.Caching.KeyMove.IMigrationStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
+UiPath.Caching.KeyMove.IntFlagStageSource
+UiPath.Caching.KeyMove.IntFlagStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
+UiPath.Caching.KeyMove.IntFlagStageSource.IntFlagStageSource(System.Func<string!, int, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<int>>! getInt) -> void
+const UiPath.Caching.KeyMove.IntFlagStageSource.Sentinel = -1 -> int
+UiPath.Caching.KeyMove.ContractResumeResult
+UiPath.Caching.KeyMove.ContractResumeResult.Detail.get -> string?
+UiPath.Caching.KeyMove.ContractResumeResult.PendingKeys.get -> System.Collections.Generic.IReadOnlyList<string!>!
+UiPath.Caching.KeyMove.ContractResumeResult.Resumed.get -> bool
+UiPath.Caching.KeyMove.KeyMoveAlert
+UiPath.Caching.KeyMove.KeyMoveAlert.Code.get -> string!
+UiPath.Caching.KeyMove.KeyMoveAlert.Detail.get -> string!
+UiPath.Caching.KeyMove.KeyMoveAlert.Group.get -> string!
+UiPath.Caching.KeyMove.StringFlagStageSource
+UiPath.Caching.KeyMove.StringFlagStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
+UiPath.Caching.KeyMove.StringFlagStageSource.StringFlagStageSource(System.Func<string!, string!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<string?>>! getString) -> void

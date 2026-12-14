@@ -162,7 +162,7 @@ flowchart LR
 | `UiPath.Caching.Azure` | Microsoft Entra ID authentication for Azure Managed Redis / Azure Cache for Redis. Adds `AddAzureEntraAuthentication()`. |
 | `UiPath.Caching.Queue` | Set ("queue") caches — `ISetCache` / `ISetCache<T>`, registered per backing via `AddQueueMemory` / `AddQueueRedis` / `AddQueueInMemoryRedis`. |
 | `UiPath.Caching.MessagePack` | MessagePack value serializer with LZ4 compression above a size threshold; selected per policy through `Serializer.Write`. |
-| `UiPath.Caching.Migration` | Moves cache groups between an existing Redis client and the library on one shared local tier, with the same keys and bytes on both. |
+| `UiPath.Caching.Migration` | Routes cache groups between an existing Redis client and the library on one shared local tier, with the same keys and bytes on both. Key move then moves a group's keys to the library's standard keys. |
 
 ## Documentation
 

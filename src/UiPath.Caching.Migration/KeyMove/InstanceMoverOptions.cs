@@ -42,9 +42,9 @@ internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
     internal void Validate()
     {
         ArgumentNullException.ThrowIfNull(Promotion);
-        if (ScanCount is { } count)
+        if (ScanCount is not null)
         {
-            ArgumentOutOfRangeException.ThrowIfLessThan(count, 1, nameof(ScanCount));
+            ArgumentOutOfRangeException.ThrowIfLessThan(ScanCount.Value, 1);
         }
 
         ArgumentOutOfRangeException.ThrowIfLessThan(UnavailableAlertSteps, 1);

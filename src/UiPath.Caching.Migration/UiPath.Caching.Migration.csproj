@@ -4,7 +4,7 @@
     <TargetFrameworks>$(TargetFrameworks)</TargetFrameworks>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
-    <Description>The migration package; its first part is a router that routes the caches of an application between an existing Redis client and UiPath.Caching on one shared local tier, with the same keys and bytes on both.</Description>
+    <Description>The migration package; its first part is a router that routes the caches of an application between an existing Redis client and UiPath.Caching on one shared local tier, with the same keys and bytes on both. It also moves the keys of a group to the standard keys of UiPath.Caching (key move).</Description>
     <PackageTags>UiPath;Caching;Migration;Router</PackageTags>
     <!-- New package: there is no release on nuget.org to compare with yet; clear this after the first release. -->
     <PackageValidationBaselineVersion />
