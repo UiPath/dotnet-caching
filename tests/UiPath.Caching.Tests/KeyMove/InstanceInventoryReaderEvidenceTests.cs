@@ -15,6 +15,16 @@ public sealed class InstanceInventoryReaderEvidenceTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task Inventory_requests_one_paced_page_per_1024_keys()
+    {
+        var primary = new ScriptedPrimary(First);
+
+        await ReadAsync(primary);
+
+        primary.ScanCountHint.Should().Be(1_024);
+    }
+
+    [Fact]
     public async Task A_module_header_without_modules_passes_the_native_type_check()
     {
         var primary = new ScriptedPrimary(First) { Info = Sections(modules: "# Modules\r\n") };

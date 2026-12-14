@@ -14,7 +14,7 @@ internal sealed class InstanceInventoryReader(
     IReadOnlySet<string>? receivingStreamKeys = null,
     int hashCap = 0)
 {
-    private const int PageSize = 256;
+    private const int PageSize = 1_024;
     private readonly InstanceInventoryCache _cache = new(time);
 
     public TimeProvider TimeProvider { get; } = time;
