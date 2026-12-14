@@ -389,10 +389,20 @@ internal sealed class InstanceMover
         {
             for (var i = 0; i < count; i++)
             {
-                if (_pace is { } pace && await PaceAsync(pace, state, keys: 1, cancellationToken).ConfigureAwait(false) is { } stopped)
+                if (_pace is { } pace)
                 {
-                    paced = stopped;
-                    break;
+                    // The pause check before the chunk read the rate's health for its first key. The later keys read it here, as one key at a time would have,
+                    // so the rate rises and falls on the clock of the keys, not on the clock of the chunks.
+                    if (i > 0)
+                    {
+                        await pace.Rate.EvaluateAsync(_paceUnit, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    if (await PaceAsync(pace, state, keys: 1, cancellationToken).ConfigureAwait(false) is { } stopped)
+                    {
+                        paced = stopped;
+                        break;
+                    }
                 }
 
                 started.Add(DispatchKeyAsync(state, kind, candidates[start + i], cancellationToken));

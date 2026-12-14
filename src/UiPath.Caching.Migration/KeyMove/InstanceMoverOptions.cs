@@ -3,6 +3,9 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>The settings of the mover over two instances and of its headroom guard.</summary>
 internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
 {
+    /// <summary>The default of <see cref="KeyConcurrency"/>.</summary>
+    internal const int DefaultKeyConcurrency = 16;
+
     /// <summary>COUNT of a copy step's SCAN call, which also sets how often the headroom guard is asked.</summary>
     internal const int CopyScanCount = 500;
 
@@ -13,7 +16,7 @@ internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
     public int? ScanCount { get; init; }
 
     /// <summary>How many keys of one scan page are promoted at the same time while the target has headroom; one key at a time within one reserve of the pause threshold.</summary>
-    public int KeyConcurrency { get; init; } = 16;
+    public int KeyConcurrency { get; init; } = DefaultKeyConcurrency;
 
     /// <summary>How long one memory reading stands before the guard reads again, unless a primary is within one reserve of the pause.</summary>
     public TimeSpan HeadroomInterval { get; init; } = TimeSpan.FromSeconds(10);

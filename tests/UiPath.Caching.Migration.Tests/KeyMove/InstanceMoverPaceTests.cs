@@ -14,6 +14,9 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
 {
     private const int MaxSteps = 1_000;
     private const int LastSlice = 4;
+    private const int DefaultWidth = 16;
+    private const int SequentialWidth = 1;
+    private const long KiB = 1024;
 
     private static readonly TimeSpan OneKeyAtStart = TimeSpan.FromMilliseconds(1);
     private static readonly TimeSpan LongSlice = TimeSpan.FromMinutes(10);
@@ -244,8 +247,10 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
         waits.Should().Equal([TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1)], "the first instance key queues behind the key mover's second in the node cap");
     }
 
-    [Fact]
-    public async Task The_bytes_of_a_hash_are_its_field_names_and_values_charged_to_the_key_after_it()
+    [Theory]
+    [InlineData(SequentialWidth)]
+    [InlineData(DefaultWidth)]
+    public async Task The_bytes_of_a_hash_are_its_field_names_and_values_charged_to_the_key_after_it(int width)
     {
         await using var kit = await OpenAsync();
         for (var i = 0; i < 3; i++)
@@ -253,16 +258,29 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
             await kit.RawSrc.HashSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "h" + i), [new HashEntry("a", new string('x', 1023)), new HashEntry("b", new string('y', 1023))]);
         }
 
-        var mover = Mover(kit, Rate(kit, new SwappableOptions(new KeyMoveMoverOptions { StartBytesPerSecond = 1024 })), LongSlice, kind: KeyMoveKind.Hash);
+        var rate = Rate(kit, new SwappableOptions(new KeyMoveMoverOptions { StartBytesPerSecond = KiB }));
+        var pace = new SpinGuard(new MoveRatePace(rate), kit.Time);
+        var mover = Mover(kit, rate, LongSlice, kind: KeyMoveKind.Hash, width: width, pace: pace);
 
         var (step, waits) = await PassAsync(mover, kit.Time);
 
         step.Ended!.Moved.Should().Be(3);
-        waits.Should().Equal([OneKeyAtStart, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2)], "two fields of 1 + 1,023 bytes make 2 KiB, which cost 2 s at 1 KiB/s");
+        if (width == SequentialWidth)
+        {
+            waits.Should().Equal([OneKeyAtStart, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2)], "two fields of 1 + 1,023 bytes make 2 KiB, which cost 2 s at 1 KiB/s");
+        }
+        else
+        {
+            AssertChargedUnderTheRate(pace, waits, keys: 3, bytes: 3 * 2048, bytesPerSecond: KiB);
+        }
     }
 
-    [Fact]
-    public async Task On_green_a_mover_that_moves_keys_rises_by_the_increase_step_once_the_increase_interval_has_passed()
+    // Each key's health reading comes after the keys before it have been observed, so the rise of the rate is the one of a mover that moves one key at a time, whatever its width;
+    // a mover that read the health once for a whole chunk would never rise within it.
+    [Theory]
+    [InlineData(SequentialWidth)]
+    [InlineData(DefaultWidth)]
+    public async Task On_green_a_mover_that_moves_keys_rises_by_the_increase_step_once_the_increase_interval_has_passed(int width)
     {
         await using var kit = await OpenAsync();
         await SeedAsync(kit, 5, "v");
@@ -273,7 +291,8 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
             EvaluationInterval = TimeSpan.FromMilliseconds(100),
             IncreaseInterval = TimeSpan.FromMilliseconds(300),
         };
-        var mover = Mover(kit, Rate(kit, new SwappableOptions(options)), LongSlice);
+        var rate = Rate(kit, new SwappableOptions(options));
+        var mover = Mover(kit, rate, LongSlice, width: width, pace: new SpinGuard(new MoveRatePace(rate), kit.Time, settleBeforeEvaluate: true));
 
         var (_, waits) = await PassAsync(mover, kit.Time);
 
@@ -317,21 +336,59 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task The_bytes_of_each_value_are_charged_to_the_key_after_it_at_the_unit_rate_and_under_the_node_cap(bool global)
+    [InlineData(false, SequentialWidth)]
+    [InlineData(true, SequentialWidth)]
+    [InlineData(false, DefaultWidth)]
+    [InlineData(true, DefaultWidth)]
+    public async Task The_bytes_of_each_value_are_charged_to_the_key_after_it_at_the_unit_rate_and_under_the_node_cap(bool global, int width)
     {
         await using var kit = await OpenAsync();
         await SeedAsync(kit, 3, new string('x', 2048));
-        var options = global ? new KeyMoveMoverOptions { GlobalBytesPerSecond = 1024 } : new KeyMoveMoverOptions { StartBytesPerSecond = 1024 };
-        var mover = Mover(kit, Rate(kit, new SwappableOptions(options)), LongSlice);
+        var options = global ? new KeyMoveMoverOptions { GlobalBytesPerSecond = KiB } : new KeyMoveMoverOptions { StartBytesPerSecond = KiB };
+        var rate = Rate(kit, new SwappableOptions(options));
+        var pace = new SpinGuard(new MoveRatePace(rate), kit.Time);
+        var mover = Mover(kit, rate, LongSlice, width: width, pace: pace);
 
         var (step, waits) = await PassAsync(mover, kit.Time);
 
         step.Ended!.Moved.Should().Be(3);
-        waits.Should().HaveCount(4, "the last value's bytes are waited out before the pass ends");
-        waits[0].Should().Be(OneKeyAtStart, "the first key owes no bytes");
-        waits.Skip(1).Should().AllBeEquivalentTo(TimeSpan.FromSeconds(2), "a value of 2 KiB costs 2 s at 1 KiB/s");
+        if (width == SequentialWidth)
+        {
+            waits.Should().HaveCount(4, "the last value's bytes are waited out before the pass ends");
+            waits[0].Should().Be(OneKeyAtStart, "the first key owes no bytes");
+            waits.Skip(1).Should().AllBeEquivalentTo(TimeSpan.FromSeconds(2), "a value of 2 KiB costs 2 s at 1 KiB/s");
+        }
+        else
+        {
+            AssertChargedUnderTheRate(pace, waits, keys: 3, bytes: 3 * 2048, bytesPerSecond: KiB);
+        }
+    }
+
+    // With keys in flight, a value's bytes are known only after its read, and the keys beside it have already reserved: the bytes go to a later reservation, and which one is not fixed.
+    // What holds for any width: every key and every byte is charged once, the cumulative bytes charged never run ahead of the rate on the clock, no key starts before the wait
+    // of its reservation, and the last reservation, of no key, pays the bytes still owed before the pass ends.
+    private static void AssertChargedUnderTheRate(SpinGuard pace, List<TimeSpan> waits, int keys, long bytes, long bytesPerSecond)
+    {
+        var reservations = pace.Reservations;
+        reservations.Sum(r => r.Keys).Should().Be(keys);
+        reservations.Sum(r => r.Bytes).Should().Be(bytes);
+        reservations[^1].Keys.Should().Be(0, "the bytes of the last values are paid before the pass ends");
+        waits.Sum(w => w.TotalSeconds).Should().BeGreaterThanOrEqualTo((double)bytes / bytesPerSecond, "the clock moved at least as far as the rate takes to carry the bytes");
+
+        var charged = 0L;
+        foreach (var reservation in reservations)
+        {
+            charged += reservation.Bytes;
+            var ends = reservation.At + reservation.Delay - reservations[0].At;
+            ((double)charged / bytesPerSecond).Should().BeLessThanOrEqualTo(ends.TotalSeconds, "the bytes charged so far are not ahead of the rate when this reservation's wait ends");
+        }
+
+        var started = reservations.Where(r => r.Keys > 0).ToList();
+        pace.Begins.Should().HaveCount(started.Count);
+        for (var i = 0; i < started.Count; i++)
+        {
+            pace.Begins[i].Should().BeGreaterThanOrEqualTo(started[i].At + started[i].Delay - OneKeyAtStart, "a key starts after the wait of its reservation, less the part under 1 ms the rate carries");
+        }
     }
 
     private static AimdMoveRate Rate(TwoServerKit kit, IOptionsMonitor<KeyMoveMoverOptions> options, KeyMoveHealthState health = KeyMoveHealthState.Green) =>
@@ -481,7 +538,8 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
         }
     }
 
-    private static InstanceMover Mover(TwoServerKit kit, AimdMoveRate rate, TimeSpan slice, Func<bool>? leads = null, KeyMoveKind kind = KeyMoveKind.String, Func<PrimaryMemory>? memory = null)
+    private static InstanceMover Mover(
+        TwoServerKit kit, AimdMoveRate rate, TimeSpan slice, Func<bool>? leads = null, KeyMoveKind kind = KeyMoveKind.String, Func<PrimaryMemory>? memory = null, int width = DefaultWidth, SpinGuard? pace = null)
     {
         var rolls = new InstanceRollWatch();
         var witness = new InstanceWitness(kit.Placement, Scripts, kit.Generations, kit.Time, rolls.Report);
@@ -491,8 +549,9 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
         var options = new InstanceMoverOptions(new InstancePromotionOptions(TimeSpan.FromHours(1), TimeSpan.FromSeconds(5), kit.Views.Changes))
         {
             ScanCount = 100,
+            KeyConcurrency = width,
             HeadroomInterval = HeadroomInterval,
-            Pace = new InstanceMoverPace(new SpinGuard(new MoveRatePace(rate)), kit.Time, slice, leads),
+            Pace = new InstanceMoverPace(pace ?? new SpinGuard(new MoveRatePace(rate), kit.Time), kit.Time, slice, leads),
         };
         var guard = new InstanceHeadroomGuard((_, _) => Task.FromResult<IReadOnlyList<PrimaryMemory>>([memory?.Invoke() ?? Ample]), options, kit.Time);
         return new InstanceMover(kit.Group, witness, sides, [new MoveScan(kit.LibraryPrefix + "*", kind)], async _ => await kit.ReadStateAsync(), guard, options);
@@ -526,6 +585,9 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
         }
     }
 
+    // A reservation: when it was made on the fake clock, what it charged and how long it asked to wait.
+    private readonly record struct Reservation(TimeSpan At, int Keys, long Bytes, TimeSpan Delay);
+
     private sealed class SwappableOptions(KeyMoveMoverOptions initial) : IOptionsMonitor<KeyMoveMoverOptions>
     {
         public KeyMoveMoverOptions Value { get; set; } = initial;
@@ -538,28 +600,85 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
     }
 
     // Fails the step when the mover asks what is left of a wait many times while the clock stands still, so a pace that spins fails instead of hanging.
-    private sealed class SpinGuard(IMovePace inner) : IMovePace
+    // It also records, on the fake clock, each reservation and each start of a key's work, and can hold each reading of the health until every key started has been observed,
+    // so that keys in flight cannot race a reading and the rise of the rate is the same for any width.
+    private sealed class SpinGuard(IMovePace inner, ManualTimeProvider time, bool settleBeforeEvaluate = false) : IMovePace
     {
         private const int MostAsks = 1_000;
+        private readonly Lock _gate = new();
+        private readonly long _origin = time.GetTimestamp();
+        private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _asks;
+        private int _begun;
+        private int _observed;
 
-        public ValueTask EvaluateAsync(string unit, CancellationToken cancellationToken) => inner.EvaluateAsync(unit, cancellationToken);
+        public List<Reservation> Reservations { get; } = [];
+
+        public List<TimeSpan> Begins { get; } = [];
+
+        public async ValueTask EvaluateAsync(string unit, CancellationToken cancellationToken)
+        {
+            while (settleBeforeEvaluate)
+            {
+                Task changed;
+                lock (_gate)
+                {
+                    if (_observed >= _begun)
+                    {
+                        break;
+                    }
+
+                    changed = _changed.Task;
+                }
+
+                await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await inner.EvaluateAsync(unit, cancellationToken).ConfigureAwait(false);
+        }
 
         public void Owe(string unit, long bytes) => inner.Owe(unit, bytes);
 
         public long TakeDebt(string unit) => inner.TakeDebt(unit);
 
-        public void Begin(string unit) => inner.Begin(unit);
+        public void Begin(string unit)
+        {
+            lock (_gate)
+            {
+                _begun++;
+                Begins.Add(time.GetElapsedTime(_origin));
+            }
+
+            inner.Begin(unit);
+        }
 
         public TimeSpan Reserve(string unit, int keys, long bytes)
         {
             _asks = 0;
-            return inner.Reserve(unit, keys, bytes);
+            var delay = inner.Reserve(unit, keys, bytes);
+            lock (_gate)
+            {
+                Reservations.Add(new Reservation(time.GetElapsedTime(_origin), keys, bytes, delay));
+            }
+
+            return delay;
         }
 
         public TimeSpan? Remaining(string unit) =>
             ++_asks > MostAsks ? throw new InvalidOperationException("The mover spun on the rest of a wait.") : inner.Remaining(unit);
 
-        public void Observed(string unit, bool moved, TimeSpan elapsed) => inner.Observed(unit, moved, elapsed);
+        public void Observed(string unit, bool moved, TimeSpan elapsed)
+        {
+            inner.Observed(unit, moved, elapsed);
+            TaskCompletionSource released;
+            lock (_gate)
+            {
+                _observed++;
+                released = _changed;
+                _changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+
+            released.TrySetResult();
+        }
     }
 }

@@ -86,8 +86,10 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         options.Invoking(o => o.Validate()).Should().Throw<ArgumentOutOfRangeException>();
     }
 
-    [Fact]
-    public async Task The_mover_of_an_instance_node_reserves_each_key_and_the_bytes_of_the_value_before_it_against_the_node_pace()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(16)]
+    public async Task The_mover_of_an_instance_node_reserves_each_key_and_the_bytes_of_the_value_before_it_against_the_node_pace(int width)
     {
         await using var kit = await CopyingAsync();
         await AcknowledgeAsync(kit);
@@ -96,6 +98,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         var pace = new RecordingPace();
         var node = Node(kit);
         node.InstancePace = pace;
+        node.InstanceKeyConcurrency = width;
         using var connector = Connector(kit);
         await node.StartAsync(connector, string.Empty, null, null, Ct);
         try
@@ -104,7 +107,24 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
 
             await StepUntilAsync(node, kit, InstanceMoverStepKind.Drained);
 
-            pace.Reserved.Should().Equal(("instance:" + kit.Group, 1, 0L), ("instance:" + kit.Group, 1, 2L), ("instance:" + kit.Group, 0, 2L));
+            var unit = "instance:" + kit.Group;
+            if (width == 1)
+            {
+                // One key at a time, the bytes of a value are known before the next key is reserved.
+                pace.Reserved.Should().Equal((unit, 1, 0L), (unit, 1, 2L), (unit, 0, 2L));
+            }
+            else
+            {
+                // Keys in flight have reserved before a value was read, so its bytes go to a later reservation, and which one is not fixed. Every key and every byte is charged once,
+                // and the bytes still owed are paid by a reservation of no key, which the pass waits out before it ends.
+                var reserved = pace.Reserved.ToArray();
+                reserved.Should().OnlyContain(r => r.Unit == unit);
+                reserved.Sum(r => r.Keys).Should().Be(2);
+                reserved.Sum(r => r.Bytes).Should().Be(4);
+                reserved.Count(r => r.Keys == 1).Should().Be(2);
+                reserved[^1].Keys.Should().Be(0);
+            }
+
             pace.Moved.Should().Be(2);
         }
         finally
