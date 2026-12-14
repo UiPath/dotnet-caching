@@ -310,7 +310,9 @@ internal sealed class InstanceMover
     {
         var view = _sides.View(pass.Side);
         var scan = _scans[pass.Scan];
-        var page = await view.ScanPageAsync(pass.Units[pass.Unit], scan, pass.Cursor, _options.ScanCount, cancellationToken).ConfigureAwait(false);
+        // The delete-only sweep can cover more of the keyspace per step without increasing the copy guard's exposure.
+        var count = _options.ScanCount ?? (state.State == KeyMoveStates.Done ? 2_000 : 500);
+        var page = await view.ScanPageAsync(pass.Units[pass.Unit], scan, pass.Cursor, count, cancellationToken).ConfigureAwait(false);
         foreach (var key in page.Keys)
         {
             if (!view.TryGetOwnedLogicalKey(key, out var logical) || Skips(pass, logical))

@@ -33,6 +33,41 @@ public sealed class InstanceSideTests
         counts.Should().Equal(2_000);
     }
 
+    [Theory]
+    [InlineData(KeyMoveStates.Done, null, 2_000)]
+    [InlineData(KeyMoveStates.Copying, null, 500)]
+    [InlineData(KeyMoveStates.Done, 17, 17)]
+    [InlineData(KeyMoveStates.Copying, 17, 17)]
+    public async Task Only_the_sweep_requests_larger_pages_by_default(string stage, int? count, int expected)
+    {
+        using var views = Views(out _, out _);
+        var sides = ScanningSides(views, out var counts);
+        var clock = new ManualTimeProvider();
+        var caps = new SideCapabilities([], ScanMode.PerShard, false, [], []);
+        var placement = new MovePlacement(views, Group, Library, caps, caps, dstCluster: false);
+        var options = new InstanceMoverOptions(new InstancePromotionOptions(TimeSpan.FromHours(1), TimeSpan.FromSeconds(5)));
+        if (count.HasValue)
+        {
+            options = options with { ScanCount = count.Value };
+        }
+
+        var memory = new PrimaryMemory(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0), 0, 0);
+        var guard = new InstanceHeadroomGuard((_, _) => Task.FromResult<IReadOnlyList<PrimaryMemory>>([memory]), options, clock);
+        var state = new StateRecord(stage, MoverPasses.Forward, 1, Nonce, true, 1, string.Empty, 1, string.Empty, string.Empty, Nonce, string.Empty, string.Empty, string.Empty);
+        var mover = new InstanceMover(
+            Group,
+            placement.Witnesses(sides.Generations, clock),
+            sides,
+            [new MoveScan(AllKeys, KeyMoveKind.String)],
+            _ => Task.FromResult<StateRecord?>(state),
+            guard,
+            options);
+
+        await mover.RunOnceAsync(TestContext.Current.CancellationToken);
+
+        counts.Should().Equal(expected);
+    }
+
     [Fact]
     public void Owned_keys_round_trip_byte_for_byte_with_the_logical_name_intact()
     {

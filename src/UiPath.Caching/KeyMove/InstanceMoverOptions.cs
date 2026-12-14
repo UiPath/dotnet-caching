@@ -3,8 +3,8 @@ namespace UiPath.Caching.KeyMove;
 /// <summary>The settings of the mover over two instances and of its headroom guard.</summary>
 internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
 {
-    /// <summary>COUNT of one SCAN call; one call is one step.</summary>
-    public int ScanCount { get; init; } = 500;
+    /// <summary>Overrides the SCAN count for both copy and sweep steps.</summary>
+    public int? ScanCount { get; init; }
 
     /// <summary>How long one memory reading stands before the guard reads again, unless a primary is within one reserve of the pause.</summary>
     public TimeSpan HeadroomInterval { get; init; } = TimeSpan.FromSeconds(10);
@@ -36,7 +36,11 @@ internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
     internal void Validate()
     {
         ArgumentNullException.ThrowIfNull(Promotion);
-        ArgumentOutOfRangeException.ThrowIfLessThan(ScanCount, 1);
+        if (ScanCount is { } count)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(count, 1, nameof(ScanCount));
+        }
+
         ArgumentOutOfRangeException.ThrowIfLessThan(UnavailableAlertSteps, 1);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(HeadroomInterval, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfNegative(HeadroomReserveBytes);
