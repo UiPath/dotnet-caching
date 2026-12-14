@@ -6,10 +6,14 @@ using UiPath.Caching.Telemetry;
 namespace UiPath.Caching.OpenTelemetry;
 
 /// <summary>An <see cref="ICachingTelemetryProvider"/> backed by <see cref="System.Diagnostics.ActivitySource"/> and <see cref="System.Diagnostics.Metrics.Meter"/>; subscribe to <see cref="ActivitySourceName"/> and <see cref="MeterName"/> in your OpenTelemetry pipeline.</summary>
-public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IDisposable, ITelemetryListening
+public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObservableTelemetryProvider, IDisposable, ITelemetryListening
 {
     public const string ActivitySourceName = "UiPath.Caching";
     public const string MeterName = "UiPath.Caching";
+
+    private const string MetricNameTag = "metric.name";
+    private const string GaugeInstrumentName = "uipath.caching.gauge";
+    private const string CounterInstrumentName = "uipath.caching.counter";
 
     private static readonly object True = true;
     private static readonly object False = false;
@@ -21,12 +25,16 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IDispo
     private readonly Histogram<double> _metric;
     private readonly Counter<long> _events;
     private readonly Counter<long> _exceptions;
+    private readonly Lock _registrationsLock = new();
+    private Registration[] _registrations = [];
 
     public CachingTelemetryProvider()
     {
         _metric = _meter.CreateHistogram<double>("uipath.caching.metric");
         _events = _meter.CreateCounter<long>("uipath.caching.event");
         _exceptions = _meter.CreateCounter<long>("uipath.caching.exception");
+        _meter.CreateObservableGauge(GaugeInstrumentName, ObserveGauges);
+        _meter.CreateObservableCounter(CounterInstrumentName, ObserveCounters);
     }
 
     public bool IsListening => _metric.Enabled || _events.Enabled || _exceptions.Enabled || _activitySource.HasListeners();
@@ -38,7 +46,7 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IDispo
             return;
         }
 
-        var tags = new TagList { { "metric.name", name } };
+        var tags = new TagList { { MetricNameTag, name } };
         foreach (var p in properties)
         {
             tags.Add(p.Key, p.Value);
@@ -65,7 +73,7 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IDispo
 
         foreach (var m in metrics)
         {
-            _metric.Record(m.Value, new TagList { { "metric.name", m.Key }, { "event.name", eventName } });
+            _metric.Record(m.Value, new TagList { { MetricNameTag, m.Key }, { "event.name", eventName } });
         }
     }
 
@@ -124,9 +132,116 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IDispo
         }
     }
 
+    public IDisposable RegisterObservableGauge(string name, Func<double?> read, TelemetryTags<string> tags = default) =>
+        Register(new Registration(this, name, read, null, ToTagArray(tags)));
+
+    public IDisposable RegisterObservableCounter(string name, Func<long?> read, TelemetryTags<string> tags = default) =>
+        Register(new Registration(this, name, null, read, ToTagArray(tags)));
+
     public void Dispose()
     {
+        lock (_registrationsLock)
+        {
+            _registrations = [];
+        }
+
         _meter.Dispose();
         _activitySource.Dispose();
+    }
+
+    private static KeyValuePair<string, object?>[] ToTagArray(TelemetryTags<string> tags)
+    {
+        var array = new KeyValuePair<string, object?>[tags.Count + 1];
+        var i = 1;
+        foreach (var tag in tags)
+        {
+            array[i++] = new KeyValuePair<string, object?>(tag.Key, tag.Value);
+        }
+
+        return array;
+    }
+
+    private Registration Register(Registration registration)
+    {
+        lock (_registrationsLock)
+        {
+            _registrations = [.. _registrations, registration];
+        }
+
+        return registration;
+    }
+
+    private void Unregister(Registration registration)
+    {
+        lock (_registrationsLock)
+        {
+            _registrations = [.. _registrations.Where(r => !ReferenceEquals(r, registration))];
+        }
+    }
+
+    private IEnumerable<Measurement<double>> ObserveGauges()
+    {
+        foreach (var registration in Volatile.Read(ref _registrations))
+        {
+            if (registration.ReadGauge() is { } value)
+            {
+                yield return new Measurement<double>(value, registration.Tags);
+            }
+        }
+    }
+
+    private IEnumerable<Measurement<long>> ObserveCounters()
+    {
+        foreach (var registration in Volatile.Read(ref _registrations))
+        {
+            if (registration.ReadCounter() is { } value)
+            {
+                yield return new Measurement<long>(value, registration.Tags);
+            }
+        }
+    }
+
+    private sealed class Registration : IDisposable
+    {
+        private readonly CachingTelemetryProvider _owner;
+        private readonly Func<double?>? _gauge;
+        private readonly Func<long?>? _counter;
+
+        public Registration(CachingTelemetryProvider owner, string name, Func<double?>? gauge, Func<long?>? counter, KeyValuePair<string, object?>[] tags)
+        {
+            _owner = owner;
+            _gauge = gauge;
+            _counter = counter;
+            tags[0] = new KeyValuePair<string, object?>(MetricNameTag, name);
+            Tags = tags;
+        }
+
+        public KeyValuePair<string, object?>[] Tags { get; }
+
+        public double? ReadGauge()
+        {
+            try
+            {
+                return _gauge?.Invoke();
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        public long? ReadCounter()
+        {
+            try
+            {
+                return _counter?.Invoke();
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        public void Dispose() => _owner.Unregister(this);
     }
 }
