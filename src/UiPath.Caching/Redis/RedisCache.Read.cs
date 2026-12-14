@@ -596,7 +596,7 @@ internal sealed partial class RedisCache
             return GetDefaultValues<T>(keys);
         }
         var operation = StartOperation<T>(nameof(GetAsyncInternal));
-        var reads = InitReads(redisKeys);
+        var reads = operation.IsEnabled ? InitReads(redisKeys) : null;
         List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys = null;
         try
         {
@@ -630,7 +630,7 @@ internal sealed partial class RedisCache
                 {
                     var i = positions[k];
                     var (found, obj) = InterpretBatchRead<T, TFormat>(redisKeys[i], judged[k], KeyLife.Judged, format, ref unreadableKeys, out _);
-                    reads[i].Hit = found;
+                    reads?[i].Hit = found;
                     retValues[i] = new KeyValuePair<CacheKey, T?>(keys[i], obj);
                 }
             }
@@ -647,11 +647,17 @@ internal sealed partial class RedisCache
             operation.Stop();
             LogRedisCacheException(ex);
             retValues = GetDefaultValues<T>(keys);
-            reads = InitReads(redisKeys);
+            if (reads is not null)
+            {
+                reads = InitReads(redisKeys);
+            }
         }
         finally
         {
-            TrackPerKey(operation, reads);
+            if (reads is not null)
+            {
+                TrackPerKey(operation, reads);
+            }
         }
 
         if (unreadableKeys is not null)
@@ -662,7 +668,7 @@ internal sealed partial class RedisCache
         return retValues;
     }
 
-    private List<int>? RecordValueGroups<T, TFormat>(CacheKey[] keys, RedisKey[] redisKeys, int[][] groups, RedisValue[][] groupValues, (RedisKey Key, bool Hit)[] reads, KeyValuePair<CacheKey, T?>[] retValues, TFormat format, ref List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys)
+    private List<int>? RecordValueGroups<T, TFormat>(CacheKey[] keys, RedisKey[] redisKeys, int[][] groups, RedisValue[][] groupValues, (RedisKey Key, bool Hit)[]? reads, KeyValuePair<CacheKey, T?>[] retValues, TFormat format, ref List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys)
         where TFormat : struct, IValueFormat
     {
         List<int>? again = null;
@@ -679,7 +685,7 @@ internal sealed partial class RedisCache
             {
                 var i = group[j];
                 var (found, obj) = InterpretBatchRead<T, TFormat>(redisKeys[i], values[j], KeyLife.Unknown, format, ref unreadableKeys, out var frame);
-                reads[i].Hit = found;
+                reads?[i].Hit = found;
                 retValues[i] = new KeyValuePair<CacheKey, T?>(keys[i], obj);
                 if (frame.ReadAgain)
                 {
