@@ -1,3 +1,4 @@
+using System.Threading.Tasks.Sources;
 using Microsoft.Extensions.Logging.Abstractions;
 using Polly;
 using Polly.Timeout;
@@ -332,6 +333,132 @@ public class ResiliencePipelineWrapperTests(ITestContextAccessor testContextAcce
         }
     }
 
+    [Fact]
+    public async Task The_read_pipeline_races_a_pending_value_task_without_task_wrapping_allocations()
+    {
+        var readSut = CreateTimedSut(ResiliencePipelineNames.Read, requestTimeout: TimeSpan.FromMinutes(5));
+        var writeSut = CreateTimedSut(ResiliencePipelineNames.Write, requestTimeout: TimeSpan.FromMinutes(5));
+        var source = new ReusableValueTaskSource<int>();
+
+        var writeBytes = await MeasureMinBytesAsync(writeSut, source);
+        var readBytes = await MeasureMinBytesAsync(readSut, source);
+        var raceBytes = await MeasureDirectRaceMinBytesAsync(source);
+
+        // Polly's per-call timeout token allocates its registration table (176 B) on first registration; the race itself must allocate 0 B.
+        raceBytes.Should().Be(0);
+        (readBytes - writeBytes).Should().BeLessThanOrEqualTo(192, "abandonment should pool its cancellation race rather than wrapping every read in AsTask and WaitAsync");
+    }
+
+    [Fact]
+    public async Task An_abandoned_read_observes_a_late_fault_without_affecting_subsequent_reads()
+    {
+        var sut = CreateTimedSut(ResiliencePipelineNames.Read);
+        var abandoned = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fault = new InvalidOperationException("late read failure");
+        var unobserved = 0;
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
+        {
+            if (args.Exception.InnerExceptions.Contains(fault))
+            {
+                Interlocked.Increment(ref unobserved);
+                args.SetObserved();
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            var timedOut = sut.ExecuteAsync(_ => new ValueTask<int>(abandoned.Task), 0, testContextAccessor.Current.CancellationToken).AsTask();
+            _clock.Advance(PipelineTimeout);
+            var act = async () => await timedOut;
+            await act.Should().ThrowAsync<TimeoutRejectedException>();
+
+            var source = new ReusableValueTaskSource<int>();
+            var next = sut.ExecuteAsync(_ => source.Pending(), 0, testContextAccessor.Current.CancellationToken);
+            source.Complete(42);
+            (await next).Should().Be(42);
+
+            abandoned.SetException(fault);
+            ForceFinalizers();
+
+            Volatile.Read(ref unobserved).Should().Be(0);
+            var afterFault = sut.ExecuteAsync(_ => source.Pending(), 0, testContextAccessor.Current.CancellationToken);
+            source.Complete(99);
+            (await afterFault).Should().Be(99);
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+    }
+
+    private static void ForceFinalizers()
+    {
+        for (var i = 0; i < 2; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+    }
+
+    private static async Task<long> MeasureMinBytesAsync(ResiliencePipelineWrapper sut, ReusableValueTaskSource<int> source)
+    {
+        var callback = (CancellationToken _) => source.Pending();
+        for (var warmup = 0; warmup < 20; warmup++)
+        {
+            var warm = sut.ExecuteAsync(callback, 0, CancellationToken.None);
+            source.Complete(warmup);
+            (await warm).Should().Be(warmup);
+        }
+
+        var minBytes = long.MaxValue;
+        for (var i = 0; i < 100; i++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var pending = sut.ExecuteAsync(callback, 0, CancellationToken.None);
+            var wasPending = !pending.IsCompleted;
+            source.Complete(i);
+            var value = await pending;
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            wasPending.Should().BeTrue();
+            value.Should().Be(i);
+            source.Reset();
+            minBytes = Math.Min(minBytes, allocated);
+        }
+
+        return minBytes;
+    }
+
+    private static async Task<long> MeasureDirectRaceMinBytesAsync(ReusableValueTaskSource<int> source)
+    {
+        using var cts = new CancellationTokenSource();
+        using var anchor = cts.Token.Register(static () => { });
+        for (var warmup = 0; warmup < 20; warmup++)
+        {
+            var warm = CancellationRace<int>.Run(source.Pending(), cts.Token);
+            source.Complete(warmup);
+            (await warm).Should().Be(warmup);
+            source.Reset();
+        }
+
+        var minBytes = long.MaxValue;
+        for (var i = 0; i < 100; i++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var raced = CancellationRace<int>.Run(source.Pending(), cts.Token);
+            var wasPending = !raced.IsCompleted;
+            source.Complete(i);
+            var value = await raced;
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            wasPending.Should().BeTrue();
+            value.Should().Be(i);
+            source.Reset();
+            minBytes = Math.Min(minBytes, allocated);
+        }
+
+        return minBytes;
+    }
+
     private async Task<bool> RunCallback(ResiliencePipelineWrapper sut, bool timesOut = false)
     {
         var callback = new HeldCallback();
@@ -395,5 +522,40 @@ public class ResiliencePipelineWrapperTests(ITestContextAccessor testContextAcce
 #pragma warning restore S1172
 
         public void Release() => _release.TrySetResult();
+    }
+
+    private sealed class ReusableValueTaskSource<T> : IValueTaskSource<T>
+    {
+        private ManualResetValueTaskSourceCore<T> _core;
+        private bool _active;
+
+        public ValueTask<T> Pending()
+        {
+            if (_active)
+            {
+                _core.Reset();
+            }
+
+            _active = true;
+            return new ValueTask<T>(this, _core.Version);
+        }
+
+        public void Complete(T value) => _core.SetResult(value);
+
+        public void Reset()
+        {
+            if (_active)
+            {
+                _core.Reset();
+                _active = false;
+            }
+        }
+
+        public T GetResult(short token) => _core.GetResult(token);
+
+        public ValueTaskSourceStatus GetStatus(short token) => _core.GetStatus(token);
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
+            _core.OnCompleted(continuation, state, token, flags);
     }
 }
