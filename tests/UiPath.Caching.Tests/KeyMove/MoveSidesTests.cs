@@ -576,13 +576,9 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         using var dst = Substitute.For<IRedisConnector>();
         src.Database.Returns(oldServer.GetDatabase().WithKeyPrefix("{old}:"));
         dst.Database.Returns(newServer.GetDatabase());
-        var sourceOptions = new RedisCacheOptions { KeyPrefix = "{old}:" };
-        var destinationOptions = new RedisCacheOptions
-        {
-            InstanceMove = new InstanceMoveSpec(["g"], src, Substitute.For<IMigrationStageSource>()) { ClockRegressionBound = TimeSpan.Zero },
-        };
+        var move = new InstanceMoveSpec(["g"], src, Substitute.For<IMigrationStageSource>()) { ClockRegressionBound = TimeSpan.Zero };
 
-        using var views = await MoveViews.CreateAsync(dst, sourceOptions, destinationOptions, false, NullLogger.Instance, TestContext.Current.CancellationToken);
+        using var views = await MoveViews.CreateAsync(move, dst, new("{old}:", string.Empty), RedisReadFrom.Master, RedisReadFrom.Master, false, NullLogger.Instance, TestContext.Current.CancellationToken);
 
         views.SourcePrefixed.Should().BeSameAs(src.Database);
         views.SourceRaw.Should().BeSameAs(oldServer.GetDatabase());
@@ -621,13 +617,9 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         using var dst = Substitute.For<IRedisConnector>();
         src.Database.Returns(mux.GetDatabase().WithKeyPrefix("old:"));
         dst.Database.Returns(mux.GetDatabase());
-        var sourceOptions = new RedisCacheOptions { KeyPrefix = "old:" };
-        var destinationOptions = new RedisCacheOptions
-        {
-            InstanceMove = new InstanceMoveSpec(["g"], src, Substitute.For<IMigrationStageSource>()) { ClockRegressionBound = TimeSpan.Zero },
-        };
+        var move = new InstanceMoveSpec(["g"], src, Substitute.For<IMigrationStageSource>()) { ClockRegressionBound = TimeSpan.Zero };
 
-        await FluentActions.Awaiting(() => MoveViews.CreateAsync(dst, sourceOptions, destinationOptions, false, NullLogger.Instance, TestContext.Current.CancellationToken))
+        await FluentActions.Awaiting(() => MoveViews.CreateAsync(move, dst, new("old:", string.Empty), RedisReadFrom.Master, RedisReadFrom.Master, false, NullLogger.Instance, TestContext.Current.CancellationToken))
             .Should().ThrowAsync<InvalidOperationException>().WithMessage("*one hash tag and a colon, such as '{app}:'*it is 'old:'.");
     }
 

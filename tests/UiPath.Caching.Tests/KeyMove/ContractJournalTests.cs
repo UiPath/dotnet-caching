@@ -364,7 +364,6 @@ public sealed class ContractJournalTests(RedisContainerFixture fixture)
                     b.AddRedisConnection(o => o.ConnectionString = fixture.ConnectionString);
                     b.AddRedis(o =>
                     {
-                        o.InstanceMove = new InstanceMoveSpec([group], connector, stages) { ClockRegressionBound = TimeSpan.Zero };
                         o.FormatNegotiation.Mode = FormatNegotiationMode.Force;
                     });
                 },
