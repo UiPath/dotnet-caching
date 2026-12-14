@@ -311,7 +311,7 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
             scans++;
             kit.Kit.Time.Advance(InventoryMoverStatus.ReuseFor + TimeSpan.FromSeconds(10));
         };
-        var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time);
+        var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true));
 
         await status.DrainSettledAsync(kit.Group, state, Ct);
         kit.Kit.Time.Advance(TimeSpan.FromSeconds(2));
@@ -321,6 +321,130 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         await status.DrainSettledAsync(kit.Group, state, Ct);
 
         scans.Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData("fwd")]
+    [InlineData("rev")]
+    public async Task Before_the_mover_finished_its_pass_an_inventory_waits_four_times_as_long_as_it_took_so_the_scans_leave_the_server_to_the_mover(string direction)
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
+        var state = Acknowledged(await kit.StateAsync(), KeyMoveStates.Copying, direction);
+        await kit.SetAsync(direction == "fwd" ? MoveSide.InPlace : MoveSide.Standard, "b", "k1");
+        var took = InventoryMoverStatus.ReuseFor + TimeSpan.FromSeconds(10);
+        var scans = 0;
+        kit.Space.OnOwnerOf = _ =>
+        {
+            scans++;
+            kit.Kit.Time.Advance(took);
+        };
+        var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(false));
+
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+        kit.Kit.Time.Advance(InventoryMoverStatus.ReuseFor + TimeSpan.FromSeconds(2));
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+        scans.Should().Be(1, "while the mover copies, a scan of 40 s is not run again 30 s after its end");
+        kit.Kit.Time.Advance((took * 4) - InventoryMoverStatus.ReuseFor - TimeSpan.FromSeconds(3));
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+        scans.Should().Be(1, "nor a second before four times its length has passed");
+        kit.Kit.Time.Advance(TimeSpan.FromSeconds(1));
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+
+        scans.Should().Be(2, "the canary is still watched while the mover copies");
+    }
+
+    [Theory]
+    [InlineData("fwd")]
+    [InlineData("rev")]
+    public async Task In_copied_an_inventory_is_run_again_thirty_seconds_after_its_end_however_long_it_took_as_the_close_reads_it(string direction)
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
+        var state = Acknowledged(await kit.StateAsync(), KeyMoveStates.Copied, direction);
+        await kit.SetAsync(direction == "fwd" ? MoveSide.InPlace : MoveSide.Standard, "b", "k1");
+        var scans = 0;
+        kit.Space.OnOwnerOf = _ =>
+        {
+            scans++;
+            kit.Kit.Time.Advance(InventoryMoverStatus.ReuseFor + TimeSpan.FromSeconds(10));
+        };
+        var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(false));
+
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+        kit.Kit.Time.Advance(InventoryMoverStatus.ReuseFor - TimeSpan.FromSeconds(1));
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+        scans.Should().Be(1);
+        kit.Kit.Time.Advance(TimeSpan.FromSeconds(1));
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+
+        scans.Should().Be(2, "no mover pass competes after copying, and the close reads this scan");
+    }
+
+    [Fact]
+    public async Task Before_the_pass_the_wait_after_a_long_inventory_ends_after_five_minutes_so_a_canary_write_is_seen_within_them()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
+        var state = Acknowledged(await kit.StateAsync(), KeyMoveStates.Copying, "rev");
+        await kit.SetAsync(MoveSide.Standard, "b", "k1");
+        var scans = 0;
+        kit.Space.OnOwnerOf = _ =>
+        {
+            scans++;
+            kit.Kit.Time.Advance(TimeSpan.FromSeconds(100));
+        };
+        var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(false));
+
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+        kit.Kit.Time.Advance(TimeSpan.FromSeconds(299));
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+        scans.Should().Be(1);
+        kit.Kit.Time.Advance(TimeSpan.FromSeconds(1));
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+
+        scans.Should().Be(2, "a scan of 100 s waits 5 minutes, not four times its length");
+    }
+
+    [Fact]
+    public async Task A_new_state_id_rescans_at_once_though_a_long_scan_spaced_the_last_one()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
+        var state = Acknowledged(await kit.StateAsync(), KeyMoveStates.Copying, "rev");
+        await kit.SetAsync(MoveSide.Standard, "b", "k1");
+        var scans = 0;
+        kit.Space.OnOwnerOf = _ =>
+        {
+            scans++;
+            kit.Kit.Time.Advance(InventoryMoverStatus.ReuseFor + TimeSpan.FromSeconds(10));
+        };
+        var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(false));
+
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+        kit.Kit.Time.Advance(TimeSpan.FromSeconds(1));
+        await status.DrainSettledAsync(kit.Group, state with { Id = "next", AllAck = "next" }, Ct);
+
+        scans.Should().Be(2, "a scan of another state is no evidence, however long the spacing after it");
+    }
+
+    [Fact]
+    public async Task The_residue_read_runs_the_inventory_again_thirty_seconds_after_its_end_while_the_drain_check_waits_longer()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, useScripts: true);
+        var state = Acknowledged(await kit.StateAsync(), KeyMoveStates.Copying, "rev");
+        await kit.SetAsync(MoveSide.Standard, "b", "k1");
+        var scans = 0;
+        kit.Space.OnOwnerOf = _ =>
+        {
+            scans++;
+            kit.Kit.Time.Advance(InventoryMoverStatus.ReuseFor + TimeSpan.FromSeconds(10));
+        };
+        var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(false));
+
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+        kit.Kit.Time.Advance(InventoryMoverStatus.ReuseFor);
+        await status.DrainSettledAsync(kit.Group, state, Ct);
+        scans.Should().Be(1, "the drain check spaces the scan of 40 s while the mover copies");
+        await status.ResidueSettledAsync(kit.Group, state, Ct);
+
+        scans.Should().Be(2, "the residue read keeps the 30 s window");
     }
 
     [Fact]
@@ -549,6 +673,9 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
         await kit.SetAsync(MoveSide.InPlace, "a", "k1");
         return await kit.StateAsync();
     }
+
+    private static StateRecord Acknowledged(StateRecord state, string at, string direction) =>
+        state with { State = at, Direction = direction, AllAck = state.Id, Values = new Dictionary<string, string> { [StateFields.T3At] = "1" } };
 
     private sealed class DropsAtLength(System.Collections.Concurrent.ConcurrentBag<long> seen) : IValueClassifier
     {
