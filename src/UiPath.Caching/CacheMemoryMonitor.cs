@@ -4,7 +4,16 @@ namespace UiPath.Caching;
 
 internal sealed class CacheMemoryMonitor : IDisposable
 {
+    private const string NameTag = "name";
+    private const string CurrentEstimatedSizeSuffix = ".CurrentEstimatedSize";
+    private const string TotalHitsSuffix = ".TotalHits";
+    private const string TotalMissesSuffix = ".TotalMisses";
+
     private readonly string _name;
+    private readonly string _currentEstimatedSizeMetric;
+    private readonly string _totalHitsMetric;
+    private readonly string _totalMissesMetric;
+    private readonly KeyValuePair<string, string>[] _tags;
     private readonly MemoryCache _memoryCache;
     private readonly ICachingTelemetryProvider _telemetryProvider;
     private readonly PeriodicTimer _timer;
@@ -18,6 +27,10 @@ internal sealed class CacheMemoryMonitor : IDisposable
         ICachingTelemetryProvider telemetryProvider)
     {
         _name = name;
+        _currentEstimatedSizeMetric = name + CurrentEstimatedSizeSuffix;
+        _totalHitsMetric = name + TotalHitsSuffix;
+        _totalMissesMetric = name + TotalMissesSuffix;
+        _tags = [new(NameTag, name)];
         _memoryCache = memoryCache;
         _telemetryProvider = telemetryProvider;
         _timer = new PeriodicTimer(statisticsFlushInterval);
@@ -52,10 +65,10 @@ internal sealed class CacheMemoryMonitor : IDisposable
             }
 
             // The statistics are values, not tags: as tags every flush starts a new metric series.
-            _telemetryProvider.TrackMetric(_name, currentStats.CurrentEntryCount, [new("name", _name)]);
-            _telemetryProvider.TrackMetric($"{_name}.CurrentEstimatedSize", currentStats.CurrentEstimatedSize.GetValueOrDefault(), [new("name", _name)]);
-            _telemetryProvider.TrackMetric($"{_name}.TotalHits", currentStats.TotalHits, [new("name", _name)]);
-            _telemetryProvider.TrackMetric($"{_name}.TotalMisses", currentStats.TotalMisses, [new("name", _name)]);
+            _telemetryProvider.TrackMetric(_name, currentStats.CurrentEntryCount, _tags);
+            _telemetryProvider.TrackMetric(_currentEstimatedSizeMetric, currentStats.CurrentEstimatedSize.GetValueOrDefault(), _tags);
+            _telemetryProvider.TrackMetric(_totalHitsMetric, currentStats.TotalHits, _tags);
+            _telemetryProvider.TrackMetric(_totalMissesMetric, currentStats.TotalMisses, _tags);
         }
     }
 }
