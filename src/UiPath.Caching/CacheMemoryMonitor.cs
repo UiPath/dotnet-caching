@@ -22,7 +22,7 @@ internal sealed class CacheMemoryMonitor : IDisposable
     private readonly TimeProvider _clock;
     private readonly PeriodicTimer? _timer;
     private readonly CancellationTokenSource? _cancellationTokenSource;
-    private readonly IDisposable[] _registrations = [];
+    private readonly List<IDisposable> _registrations = [];
     private readonly Lock _statisticsLock = new();
     private MemoryCacheStatistics? _cachedStatistics;
     private long _cachedAt;
@@ -58,13 +58,19 @@ internal sealed class CacheMemoryMonitor : IDisposable
 
         if (ObservableTelemetry.TryGet(telemetryProvider, out var observable))
         {
-            _registrations =
-            [
-                observable.RegisterObservableGauge(_name, () => Read()?.CurrentEntryCount, _tags),
-                observable.RegisterObservableGauge(_sizeName, () => Read()?.CurrentEstimatedSize, _tags),
-                observable.RegisterObservableCounter(_hitsName, () => Read()?.TotalHits, _tags),
-                observable.RegisterObservableCounter(_missesName, () => Read()?.TotalMisses, _tags),
-            ];
+            try
+            {
+                _registrations.Add(observable.RegisterObservableGauge(_name, () => Read()?.CurrentEntryCount, _tags));
+                _registrations.Add(observable.RegisterObservableGauge(_sizeName, () => Read()?.CurrentEstimatedSize, _tags));
+                _registrations.Add(observable.RegisterObservableCounter(_hitsName, () => Read()?.TotalHits, _tags));
+                _registrations.Add(observable.RegisterObservableCounter(_missesName, () => Read()?.TotalMisses, _tags));
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                DisposeAll(_registrations);
+                throw;
+            }
+
             MonitorTask = Task.CompletedTask;
             return;
         }
@@ -84,10 +90,7 @@ internal sealed class CacheMemoryMonitor : IDisposable
             return;
         }
         _disposed = true;
-        foreach (var registration in _registrations)
-        {
-            registration.Dispose();
-        }
+        DisposeAll(_registrations);
         _cancellationTokenSource?.Cancel();
         _cancellationTokenSource?.Dispose();
         _timer?.Dispose();
@@ -95,6 +98,21 @@ internal sealed class CacheMemoryMonitor : IDisposable
 
     // A total below its baseline means the statistics were reset, so the new total is the change.
     private static long Delta(long total, long baseline) => total < baseline ? total : total - baseline;
+
+    private static void DisposeAll(List<IDisposable> registrations)
+    {
+        foreach (var registration in registrations)
+        {
+            try
+            {
+                registration.Dispose();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // The remaining registrations are still disposed.
+            }
+        }
+    }
 
     private MemoryCacheStatistics? Read()
     {
