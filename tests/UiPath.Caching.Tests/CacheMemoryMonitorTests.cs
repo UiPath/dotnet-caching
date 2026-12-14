@@ -153,18 +153,45 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_lower_total_counts_as_a_reset()
+    public async Task A_temporary_drop_in_the_totals_is_not_counted()
     {
-        var stats = new MemoryCacheStatistics { TotalHits = 10 };
+        var stats = new MemoryCacheStatistics { TotalHits = 100 };
         using var sut = StartPush(() => stats);
         await _clock.WhenTimersCreatedAsync(0);
 
         await FlushAsync(sut);
-        stats = new MemoryCacheStatistics { TotalHits = 4 };
+        stats = new MemoryCacheStatistics { TotalHits = 60 };
+        await FlushAsync(sut);
+        stats = new MemoryCacheStatistics { TotalHits = 100 };
+        await FlushAsync(sut);
+        stats = new MemoryCacheStatistics { TotalHits = 103 };
         await FlushAsync(sut);
 
-        _telemetryProvider.Received().TrackMetric($"{_statsMetricName}.TotalHits", 10, Arg.Any<TelemetryTags<string>>());
-        _telemetryProvider.Received().TrackMetric($"{_statsMetricName}.TotalHits", 4, Arg.Any<TelemetryTags<string>>());
+        var hitsName = $"{_statsMetricName}.TotalHits";
+        var sent = _telemetryProvider.ReceivedCalls()
+            .Where(c => c.GetMethodInfo().Name == nameof(ICachingTelemetryProvider.TrackMetric) && (string)c.GetArguments()[0]! == hitsName)
+            .Select(c => (double)c.GetArguments()[1]!);
+        sent.Should().Equal(100, 0, 0, 3);
+    }
+
+    [Fact]
+    public void The_observed_counters_never_go_down()
+    {
+        var totals = new Queue<long>([100, 60, 100]);
+        var observed = Observe(() => new MemoryCacheStatistics { TotalHits = totals.Peek(), TotalMisses = totals.Peek() });
+        var hits = new List<long?>();
+        var misses = new List<long?>();
+
+        for (var i = 0; i < 3; i++)
+        {
+            hits.Add(observed.Hits());
+            misses.Add(observed.Misses());
+            totals.Dequeue();
+            _clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        hits.Should().Equal(100, 100, 100);
+        misses.Should().Equal(100, 100, 100);
     }
 
     [Fact]

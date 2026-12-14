@@ -1,5 +1,8 @@
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Primitives;
+using NSubstitute.ExceptionExtensions;
 using UiPath.Caching;
+using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Tests;
 
@@ -101,6 +104,24 @@ public class InMemoryCacheProviderTests(ITestContextAccessor testContextAccessor
         }
     }
 
+
+    [Fact]
+    public void A_cache_that_fails_to_construct_leaves_no_statistics_registered()
+    {
+        _options.BroadcastEnable = true;
+        _options.TrackStatistics = true;
+        using var memoryCache = new MemoryCache(Options.Create(new MemoryCacheOptions { TrackStatistics = true }));
+        _fixture.Freeze<IMemoryCacheFactory>().Get(Arg.Any<IMemoryCacheOptions>()).Returns(memoryCache);
+        var observable = Substitute.For<ICachingTelemetryProvider, IObservableTelemetryProvider>();
+        _fixture.Inject(observable);
+        _fixture.Freeze<ITopicFactory>().Get(Arg.Any<string?>()).Throws(new InvalidOperationException("boom"));
+
+        var act = () => Sut.CreateCache();
+
+        act.Should().Throw<InvalidOperationException>();
+        ((IObservableTelemetryProvider)observable).DidNotReceiveWithAnyArgs().RegisterObservableGauge(default!, default!, default);
+        ((IObservableTelemetryProvider)observable).DidNotReceiveWithAnyArgs().RegisterObservableCounter(default!, default!, default);
+    }
 
     [Fact]
     public void Dispose_can_be_called()

@@ -144,6 +144,11 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObser
         lock (_registrationsLock)
         {
             _disposed = true;
+            foreach (var registration in _registrations)
+            {
+                registration.Stop();
+            }
+
             _registrations = [];
         }
 
@@ -261,6 +266,8 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObser
                 return null;
             }
         }
+
+        public void Stop() => _disposed = true;
 
         public void Dispose()
         {
