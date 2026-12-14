@@ -89,6 +89,7 @@ internal sealed partial class KeyMoveNode
         var options = new InstanceMoverOptions(new InstancePromotionOptions(InstanceWriter.FenceLife, CaptureToSnapshotMax, moving.EffectChanges) { MaxHashFields = HashCap(group) })
         {
             Report = Report,
+            KeyConcurrency = InstanceKeyConcurrency ?? InstanceMoverOptions.DefaultKeyConcurrency,
             Ownership = OwnershipOf(group),
             CacheOf = CacheOf(group),
             Moved = cache => CountMoved?.Invoke(cache, group),

@@ -10,6 +10,9 @@ internal sealed partial class KeyMoveNode
     /// <summary>The rate the instance movers keep, set by the router before the node starts; null moves at the speed of the server.</summary>
     internal IMovePace? InstancePace { get; set; }
 
+    /// <summary>How many keys of a scan page the instance movers promote at once; null keeps the default of the mover's options.</summary>
+    internal int? InstanceKeyConcurrency { get; set; }
+
     /// <summary>The gate inputs of an instance move; null before the node is started, outside an instance move or without adverts.</summary>
     internal InstanceGateInputs? GateInputs => _wiring?.Gates;
 
