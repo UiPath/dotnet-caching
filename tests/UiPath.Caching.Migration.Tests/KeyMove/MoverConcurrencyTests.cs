@@ -8,6 +8,9 @@ public sealed class MoverConcurrencyTests(RedisFixture fixture)
     // Yields given to a probe that waits for the others to arrive, so a dry run that never overlaps its probes fails the assertion instead of waiting; the first probe to run out lets all the others pass.
     private const int ArrivalYields = 3_000_000;
 
+    // A SCAN count far above the keys of the shared test database, so the 12 keys of the test arrive in one page and can overlap.
+    private const int WholeDatabaseScanCount = 10_000_000;
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
@@ -20,7 +23,7 @@ public sealed class MoverConcurrencyTests(RedisFixture fixture)
         var meeting = new Meeting(4);
         var probing = new ProbingTarget(kit.Target, meeting);
         var targets = new Dictionary<string, IMoveTarget> { [kit.Kit.Cid] = probing };
-        var options = MoverKit.Quick with { ProbeConcurrency = width };
+        var options = MoverKit.Quick with { ProbeConcurrency = width, ScanCount = WholeDatabaseScanCount };
 
         var report = await new DryRunner(kit.Kit.Group, kit.Kit.Plane, kit.Space, targets, kit.Units, string.Empty, NoLimit.Instance, kit.Kit.Clock, options, new DryRunOptions { DecodeCap = 2, SampleEvery = 3 }).RunAsync(Ct);
 
