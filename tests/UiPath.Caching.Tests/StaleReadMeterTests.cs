@@ -9,7 +9,7 @@ public class StaleReadMeterTests
 
     private readonly ManualTimeProvider _clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
     private readonly RecordingTelemetryProvider _telemetry = new();
-    private readonly FailSafeLifetimeWarningTests.WarningLogger _logger = new();
+    private readonly WarningLogger _logger = new();
     private readonly StaleReadMeter _meter;
 
     public StaleReadMeterTests() => _meter = new StaleReadMeter("orders", _telemetry, _clock, _logger);

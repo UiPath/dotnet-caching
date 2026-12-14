@@ -26,7 +26,7 @@
     <Compile Include="..\UiPath.Caching.Tests\KeyMove\TwoServerFixture.cs" Link="Support\TwoServers\TwoServerFixture.cs" />
     <Compile Include="..\UiPath.Caching.Tests\KeyMove\TwoServersCollection.cs" Link="Support\TwoServers\TwoServersCollection.cs" />
     <Compile Include="..\UiPath.Caching.Tests\KeyMove\ScriptedGenerations.cs" Link="Support\TwoServers\ScriptedGenerations.cs" />
-    <Compile Include="..\UiPath.Caching.Tests\KeyMove\InterceptingProxy.cs" Link="Support\TwoServers\InterceptingProxy.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Redis\InterceptingProxy.cs" Link="Support\TwoServers\InterceptingProxy.cs" />
     <Compile Include="..\UiPath.Caching.Tests\KeyMove\FakeRoles.cs" Link="Support\TwoServers\FakeRoles.cs" />
     <Compile Include="..\UiPath.Caching.Tests\KeyMove\ReplicaWaitHook.cs" Link="Support\TwoServers\ReplicaWaitHook.cs" />
     <Compile Include="..\UiPath.Caching.Tests\KeyMove\FakeKeySpace.cs" Link="Support\TwoServers\FakeKeySpace.cs" />

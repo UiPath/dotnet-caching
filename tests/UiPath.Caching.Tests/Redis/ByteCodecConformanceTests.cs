@@ -3,9 +3,8 @@ using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.MessagePack;
-using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Tests.Redis;
 
 // The byte codec seam of the Redis cache against the cache's own write and read, on the bytes a raw GET sees.
 [Collection("RedisIntegration")]

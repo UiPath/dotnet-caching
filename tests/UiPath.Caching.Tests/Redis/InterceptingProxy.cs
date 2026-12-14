@@ -1,6 +1,6 @@
 using System.Reflection;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Tests.Redis;
 
 // Forwards every call of an interface to a target, unless the interceptor answers it first.
 public class InterceptingProxy : DispatchProxy

@@ -2,7 +2,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Policies;
-using UiPath.Caching.Tests.KeyMove;
 using UiPath.Caching.Tests.Telemetry;
 
 namespace UiPath.Caching.Tests.Redis;

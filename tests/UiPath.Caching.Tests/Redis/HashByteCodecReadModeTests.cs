@@ -1,8 +1,7 @@
 using StackExchange.Redis;
 using UiPath.Caching.Serialization;
-using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Tests.Redis;
 
 // A decode of hash fields through the byte seam is not a read of a key: it queues no rewrite and, when quiet, logs and counts nothing.
 [Collection("RedisIntegration")]

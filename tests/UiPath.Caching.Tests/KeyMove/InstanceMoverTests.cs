@@ -2,6 +2,7 @@ using System.Net;
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.KeyMove;
 

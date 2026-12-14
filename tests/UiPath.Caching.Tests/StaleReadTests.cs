@@ -76,7 +76,7 @@ public sealed class StaleReadTests : IDisposable
     [InlineData(true)]
     public async Task Without_the_option_an_expired_value_is_a_miss(bool optionWithoutFailSafe)
     {
-        var logger = new FailSafeLifetimeWarningTests.WarningLogger();
+        var logger = new WarningLogger();
         using var cache = Build(logger);
         (await cache.GetOrAddAsync(Key, Producing("v1"), Lifetime, FailSafe, Ct)).Should().Be("v1");
         _clock.Advance(Lifetime * 2);
@@ -107,7 +107,7 @@ public sealed class StaleReadTests : IDisposable
     [Fact]
     public async Task A_policy_that_turned_fail_safe_off_reads_without_a_warning()
     {
-        var logger = new FailSafeLifetimeWarningTests.WarningLogger();
+        var logger = new WarningLogger();
         using var cache = Build(logger);
         (await cache.GetOrAddAsync(Key, Producing("v1"), Lifetime, FailSafe, Ct)).Should().Be("v1");
         _clock.Advance(Lifetime * 2);
@@ -205,7 +205,7 @@ public sealed class StaleReadTests : IDisposable
     [Fact]
     public async Task A_read_that_skips_the_local_probe_returns_it_too()
     {
-        using var cache = Build(new FailSafeLifetimeWarningTests.WarningLogger());
+        using var cache = Build(new WarningLogger());
         (await cache.GetOrAddAsync(Key, Producing("v1"), Lifetime, StaleReads, Ct)).Should().Be("v1");
         _clock.Advance(Lifetime * 2);
 

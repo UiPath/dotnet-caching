@@ -578,14 +578,14 @@ public sealed class InstanceMoveStageChangeReadTests(TwoServerFixture fixture)
     }
 
     // Counts the control id reads a commit check sends.
-    private static IDatabase CountingChecks(IDatabase database, Action counted) => UiPath.Caching.Tests.KeyMove.InterceptingProxy.Wrap(database, (method, args) =>
+    private static IDatabase CountingChecks(IDatabase database, Action counted) => UiPath.Caching.Tests.Redis.InterceptingProxy.Wrap(database, (method, args) =>
     {
         if (method.Name == nameof(IDatabase.HashGetAsync) && args.Length == 3 && args[1] is RedisValue)
         {
             counted();
         }
 
-        return UiPath.Caching.Tests.KeyMove.InterceptingProxy.Proceed;
+        return UiPath.Caching.Tests.Redis.InterceptingProxy.Proceed;
     });
 
     private static Task<bool> TakeAsync(InstanceMoveRig rig, RecordSide side, string id) =>

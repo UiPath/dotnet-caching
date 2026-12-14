@@ -2,6 +2,7 @@ using System.Net;
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.KeyMove;
+using InterceptingProxy = UiPath.Caching.Tests.Redis.InterceptingProxy;
 
 namespace UiPath.Caching.Tests.KeyMove;
 

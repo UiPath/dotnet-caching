@@ -1,8 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
-using UiPath.Caching.Tests.Redis;
+using UiPath.Caching;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Tests.Redis;
 
 // The plain library path of a hash against a real server, bare and layered: what a snapshot finds, and that a write, delete and refresh store what the library's own do.
 [Collection("RedisIntegration")]
@@ -453,7 +453,7 @@ public sealed class HashMigrationCacheIntegrationTests(RedisContainerFixture fix
     public async Task A_string_met_by_a_chunked_merge_is_refused_with_its_contents_and_lifetime_untouched_and_the_outcome_says_whether_a_chunk_landed(bool scripts, string when)
     {
         using var harness = Harness(layered: false);
-        var cache = (global::UiPath.Caching.Redis.RedisHashCache)harness.Hashes();
+        var cache = (RedisHashCache)harness.Hashes();
         cache.ChunkScriptsEnabled = scripts;
         var migration = Migration(cache);
         await using var raw = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
@@ -497,7 +497,7 @@ public sealed class HashMigrationCacheIntegrationTests(RedisContainerFixture fix
     public async Task A_chunked_merge_into_an_absent_key_or_a_hash_lands_every_chunk_with_the_expiry_by_script_and_by_transaction(bool scripts)
     {
         using var harness = Harness(layered: false);
-        var cache = (global::UiPath.Caching.Redis.RedisHashCache)harness.Hashes();
+        var cache = (RedisHashCache)harness.Hashes();
         cache.ChunkScriptsEnabled = scripts;
         var migration = Migration(cache);
         await using var raw = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);

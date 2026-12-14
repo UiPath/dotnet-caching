@@ -27,7 +27,7 @@ public class InMemoryCacheProviderTests(ITestContextAccessor testContextAccessor
     [InlineData(false)]
     public void A_cache_without_a_size_limit_warns_for_a_fail_safe_policy(bool limited)
     {
-        var logger = new FailSafeLifetimeWarningTests.WarningLogger();
+        var logger = new WarningLogger();
         _fixture.Freeze<Microsoft.Extensions.Logging.ILoggerFactory>().CreateLogger("InMemory").Returns(logger);
         _options.Enabled = true;
         _options.LocalMaxExpiration = TimeSpan.FromHours(1);
