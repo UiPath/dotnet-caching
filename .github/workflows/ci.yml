@@ -272,6 +272,19 @@ jobs:
       - name: Pack
         run: dotnet pack UiPath.Caching.slnx -c Release --no-build -o packages
 
+      # The pin rides on a private NuGet pack target, so a newer SDK could drop it without an error.
+      - name: Check the Migration package pins its library packages
+        run: |
+          nuspec=$(unzip -p packages/UiPath.Caching.Migration.[0-9]*.nupkg '*.nuspec')
+          for id in UiPath.Caching UiPath.Caching.Queue; do
+            pinned=$(grep -cE "<dependency id=\"$id\" version=\"\[[^],]+\]\"" <<<"$nuspec" || true)
+            all=$(grep -c "<dependency id=\"$id\" " <<<"$nuspec" || true)
+            if [ "$all" -eq 0 ] || [ "$pinned" -ne "$all" ]; then
+              echo "::error::UiPath.Caching.Migration must depend on exactly one version of $id ($pinned of $all dependencies pinned)"
+              exit 1
+            fi
+          done
+
   # net11.0 runs on its own runner, in parallel with build-linux, without coverage (Sonar reads net10.0's).
   build-linux-net11:
     name: build-linux (.NET 11)

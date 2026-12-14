@@ -21,12 +21,6 @@ public static partial class RouterServiceCollectionExtensions
     private const string ReplayLimitSetting = "Redis:DisconnectedWriteReplayLimit";
     private static readonly CompositeFormat StepIntervalNotBelowReuse = CompositeFormat.Parse("{0}:StepInterval ({1}) must be below the inventory reuse window ({2}), or every step finds its inventory stale and scans again.");
 
-    /// <summary>How long a removal of a cut-over group's key leaves its stamped tombstone, and so the longest outage whose writes a replay may still send (less the command timeout).</summary>
-    private static readonly TimeSpan LibraryReplayGrace = TimeSpan.FromMinutes(10);
-
-    /// <summary>Frames only the writes of a group that writes the library's own format: the others stay in the source's bytes.</summary>
-    private static readonly LibraryFrameRule LibraryFrames = new(static policy => policy?.Serializer?.Write is { } write && WriteFormats.WantsMessagePack(write), LibraryReplayGrace);
-
     /// <summary>Routes the registered caches between the application source and a Redis-only library stack on the application own connector. <c>AddCaching</c> with <c>AddRedisConnection</c> must be registered too.</summary>
     public static IServiceCollection AddCachingRouter(
         this IServiceCollection services,
@@ -37,62 +31,10 @@ public static partial class RouterServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(configure);
-        var builder = new RouterBuilder();
-        configure(builder);
-        _ = builder.LibraryPredicate ?? throw new InvalidOperationException("The router needs UseLibraryWhen: the predicate that picks the path of a group.");
-        if (builder.Registrations.Count == 0)
-        {
-            throw new InvalidOperationException("The router has no registered cache.");
-        }
 
-        if (builder.Bridge is not null && builder.Envelope is null)
-        {
-            throw new InvalidOperationException("UseChannelBridge needs UseEnvelope: the bridge carries the older client's invalidations, and without an envelope the in-place keys hold the library's own format.");
-        }
-
-        if (builder.WriteFormatPredicate is not null && builder.CutoverPredicate is null)
-        {
-            throw new InvalidOperationException("UseWriteFormatWhen needs UseCutoverWhen. A group writes MessagePack only after cutover and a recorded switch.");
-        }
-
-        if (builder.WriteFormatPredicate is not null && builder.ValueSerializers is null)
-        {
-            throw new InvalidOperationException("UseWriteFormatWhen needs UseValueSerializers: the router's stack must register the format its groups write.");
-        }
-
-        builder.BuildKeyMove();
-        if (builder.KeyMove is { Groups.Count: > 0 })
-        {
-            // The mover scans the application's connection, the one the key move node runs on.
-            services.TryAddSingleton<IScanUnits>(root => new MultiplexerScanUnits(() => root.GetRequiredService<IRedisConnector>().Database.Multiplexer));
-            services.AddMoverRate(configuration.GetSection(sectionName).GetSection(KeyMoveSection).GetSection(MoverSection));
-        }
-
-        if (builder.InstanceMove is not null)
-        {
-            InstanceMovePauseOptions.Register(services, configuration.GetSection(sectionName).GetSection(KeyMoveSection).GetSection(PauseSection));
-        }
-
-        var processId = builder.NodeIdentity ?? $"{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}";
-        var gate = builder.CutoverPredicate is null ? null : new CutoverFormatGate();
-        RegisterLibraryStack(services, configuration, sectionName, builder, processId, gate);
-
-        var section = configuration.GetSection(sectionName);
-        var streams = builder.InstanceMove is { } instanceMove ? InstanceStreamsOf(instanceMove, builder, section) : null;
-        if (streams is not null)
-        {
-            // The application's stream maintainer, the one on the router's own connection, leaves the streams of a moving group alone; the stacks on a shared connection run none.
-            services.PostConfigure<RedisStreamsTopicOptions>(options => options.GroupHold = streams.Hold);
-        }
-
-        services.AddSingleton<IRouter>(root => CreateRouter(root, builder, processId, gate, section, streams));
-        if (builder.KeyMove is { Groups.Count: > 0 } keyMove)
-        {
-            services.AddSingleton<IKeyMoveOperations>(root => new KeyMoveOperations((Router)root.GetRequiredService<IRouter>(), keyMove));
-        }
-
-        services.AddHostedService<RouterHostedService>();
-        return services;
+        // The check runs before the JIT compiles a method that names an internal type of another package version.
+        LibraryVersions.Verify();
+        return AddCachingRouterCore(services, configuration, configure, sectionName);
     }
 
     /// <summary>The envelope in the stack's container, marked header-free so the stack reads it beside a registered format.</summary>
@@ -211,7 +153,7 @@ public static partial class RouterServiceCollectionExtensions
         options.DisconnectedWriteReplayLimit = replayLimit;
         if (replayLimit > 0 && groupsCanCutOver)
         {
-            options.LibraryFrames = LibraryFrames;
+            options.LibraryFrames = LibraryFraming.Rule;
         }
     }
 
@@ -305,6 +247,67 @@ public static partial class RouterServiceCollectionExtensions
         var memoryOnly = providers.Exists(provider => provider is InMemoryCacheProvider { Enabled: true } or FlavorAliasProvider { Name: KnownCacheProviderNames.InMemory, BaseEnabled: true });
         var cache = root.GetService<IOptions<CacheOptions>>()?.Value ?? new CacheOptions();
         return ServingOptions(root, providers).All(options => InstanceMoveHost.ClearsOnGap(layered, memoryOnly, options, cache));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IServiceCollection AddCachingRouterCore(IServiceCollection services, IConfiguration configuration, Action<RouterBuilder> configure, string sectionName)
+    {
+        var builder = new RouterBuilder();
+        configure(builder);
+        _ = builder.LibraryPredicate ?? throw new InvalidOperationException("The router needs UseLibraryWhen: the predicate that picks the path of a group.");
+        if (builder.Registrations.Count == 0)
+        {
+            throw new InvalidOperationException("The router has no registered cache.");
+        }
+
+        if (builder.Bridge is not null && builder.Envelope is null)
+        {
+            throw new InvalidOperationException("UseChannelBridge needs UseEnvelope: the bridge carries the older client's invalidations, and without an envelope the in-place keys hold the library's own format.");
+        }
+
+        if (builder.WriteFormatPredicate is not null && builder.CutoverPredicate is null)
+        {
+            throw new InvalidOperationException("UseWriteFormatWhen needs UseCutoverWhen. A group writes MessagePack only after cutover and a recorded switch.");
+        }
+
+        if (builder.WriteFormatPredicate is not null && builder.ValueSerializers is null)
+        {
+            throw new InvalidOperationException("UseWriteFormatWhen needs UseValueSerializers: the router's stack must register the format its groups write.");
+        }
+
+        builder.BuildKeyMove();
+        if (builder.KeyMove is { Groups.Count: > 0 })
+        {
+            // The mover scans the application's connection, the one the key move node runs on.
+            services.TryAddSingleton<IScanUnits>(root => new MultiplexerScanUnits(() => root.GetRequiredService<IRedisConnector>().Database.Multiplexer));
+            services.AddMoverRate(configuration.GetSection(sectionName).GetSection(KeyMoveSection).GetSection(MoverSection));
+        }
+
+        if (builder.InstanceMove is not null)
+        {
+            InstanceMovePauseOptions.Register(services, configuration.GetSection(sectionName).GetSection(KeyMoveSection).GetSection(PauseSection));
+        }
+
+        var processId = builder.NodeIdentity ?? $"{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}";
+        var gate = builder.CutoverPredicate is null ? null : new CutoverFormatGate();
+        RegisterLibraryStack(services, configuration, sectionName, builder, processId, gate);
+
+        var section = configuration.GetSection(sectionName);
+        var streams = builder.InstanceMove is { } instanceMove ? InstanceStreamsOf(instanceMove, builder, section) : null;
+        if (streams is not null)
+        {
+            // The application's stream maintainer, the one on the router's own connection, leaves the streams of a moving group alone; the stacks on a shared connection run none.
+            services.PostConfigure<RedisStreamsTopicOptions>(options => options.GroupHold = streams.Hold);
+        }
+
+        services.AddSingleton<IRouter>(root => CreateRouter(root, builder, processId, gate, section, streams));
+        if (builder.KeyMove is { Groups.Count: > 0 } keyMove)
+        {
+            services.AddSingleton<IKeyMoveOperations>(root => new KeyMoveOperations((Router)root.GetRequiredService<IRouter>(), keyMove));
+        }
+
+        services.AddHostedService<RouterHostedService>();
+        return services;
     }
 
     // The options of every layered instance that can serve: the plain one when the alias does not delegate, and each enabled flavor, whose section may override the base.
@@ -952,4 +955,14 @@ public static partial class RouterServiceCollectionExtensions
     private sealed record StartedMove(IKeyMovePlane? Plane, MoveTargets? Movers, DryRunService? DryRuns, InstanceMoveHost? Instances);
 
     private sealed record InPlaceMove(IKeyMovePlane Plane, MoveTargets Movers, DryRunService DryRuns);
+
+    /// <summary>Holds the frame rule apart, so the extension class initializer names no internal type of the library package.</summary>
+    private static class LibraryFraming
+    {
+        /// <summary>How long a removal of a cut-over group's key leaves its stamped tombstone, and so the longest outage whose writes a replay may still send (less the command timeout).</summary>
+        private static readonly TimeSpan ReplayGrace = TimeSpan.FromMinutes(10);
+
+        /// <summary>Frames only the writes of a group that writes the library's own format: the others stay in the source's bytes.</summary>
+        public static LibraryFrameRule Rule { get; } = new(static policy => policy?.Serializer?.Write is { } write && WriteFormats.WantsMessagePack(write), ReplayGrace);
+    }
 }

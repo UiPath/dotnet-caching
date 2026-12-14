@@ -18,4 +18,13 @@
     <ProjectReference Include="..\UiPath.Caching\UiPath.Caching.csproj" />
     <ProjectReference Include="..\UiPath.Caching.Queue\UiPath.Caching.Queue.csproj" />
   </ItemGroup>
+
+  <!-- The router calls internals of the packages it references, so its package depends on exactly their version. -->
+  <Target Name="PinLibraryDependencyVersions" AfterTargets="_GetProjectReferenceVersions">
+    <ItemGroup>
+      <_ProjectReferencesWithVersions>
+        <ProjectVersion>[%(ProjectVersion)]</ProjectVersion>
+      </_ProjectReferencesWithVersions>
+    </ItemGroup>
+  </Target>
 </Project>
