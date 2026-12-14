@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project>
+  <!-- Packed XML docs keep only the members visible outside the assembly, written without indentation.
+       PublicXmlDocs=false keeps the compiler's full file. -->
+  <PropertyGroup>
+    <_PublicXmlDocsStamp>$(IntermediateOutputPath)$(TargetName).publicxmldocs.stamp</_PublicXmlDocsStamp>
+    <!-- The SDK ships these for its own tasks; the running MSBuild already has newer copies loaded. -->
+    <_PublicXmlDocsToolsDir>$(MSBuildSDKsPath)/Microsoft.NET.Sdk/tools/net472/</_PublicXmlDocsToolsDir>
+  </PropertyGroup>
+
+  <UsingTask TaskName="TrimXmlDocsToPublic" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <Task>
+      <Reference Include="$(_PublicXmlDocsToolsDir)System.Reflection.Metadata.dll" />
+      <Reference Include="$(_PublicXmlDocsToolsDir)System.Collections.Immutable.dll" />
+      <Code Type="Class" Language="cs" Source="$(MSBuildThisFileDirectory)TrimXmlDocsToPublic.cs" />
+    </Task>
+  </UsingTask>
+
+  <!-- The trim rewrites the compiler's file; deleting it makes CoreCompile write the full one again. -->
+  <Target Name="UntrimXmlDocs" BeforeTargets="CoreCompile" Condition="'$(PublicXmlDocs)' == 'false' and Exists('$(_PublicXmlDocsStamp)')">
+    <Delete Files="@(DocFileItem);$(_PublicXmlDocsStamp)" />
+  </Target>
+
+  <Target Name="TrimXmlDocsToPublic"
+          AfterTargets="CoreCompile"
+          Condition="'$(PublicXmlDocs)' != 'false' and '$(DesignTimeBuild)' != 'true' and '$(IsPackable)' != 'false' and '$(GenerateDocumentationFile)' == 'true' and '$(TargetFramework)' != '' and '@(DocFileItem)' != ''"
+          Inputs="@(IntermediateAssembly);@(DocFileItem);$(MSBuildThisFileFullPath);$(MSBuildThisFileDirectory)TrimXmlDocsToPublic.cs"
+          Outputs="$(_PublicXmlDocsStamp)">
+    <TrimXmlDocsToPublic AssemblyPath="@(IntermediateAssembly->'%(FullPath)')" DocumentationPath="@(DocFileItem->'%(FullPath)')" />
+    <Touch Files="$(_PublicXmlDocsStamp)" AlwaysCreate="true" />
+    <ItemGroup>
+      <FileWrites Include="$(_PublicXmlDocsStamp)" />
+    </ItemGroup>
+  </Target>
+</Project>
