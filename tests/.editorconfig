@@ -28,7 +28,7 @@ dotnet_diagnostic.RS0030.severity = none
 dotnet_diagnostic.RS0030.severity = none
 
 # The leader's lease must expire on Redis before another node can acquire it.
-[UiPath.Caching.Tests/KeyMove/LeaderLeaseTests.cs]
+[UiPath.Caching.Migration.Tests/LibraryTests/KeyMove/LeaderLeaseTests.cs]
 dotnet_diagnostic.RS0030.severity = none
 
 # Redis must expire the cached value before the fallback or generator runs.

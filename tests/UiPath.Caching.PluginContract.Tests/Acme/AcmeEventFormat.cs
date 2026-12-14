@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
-using UiPath.Caching.Broadcast;
 
 namespace UiPath.Caching.PluginContract.Tests.Acme;
 

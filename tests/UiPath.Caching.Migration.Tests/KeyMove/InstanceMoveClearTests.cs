@@ -1,7 +1,6 @@
 using System.Reflection;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
-using UiPath.Caching.Broadcast;
 using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;

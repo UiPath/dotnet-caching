@@ -1,7 +1,5 @@
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Options;
-using UiPath.Caching.Broadcast;
 
 namespace UiPath.Caching.Migration.Tests.Support;
 

@@ -1,7 +1,5 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
-using UiPath.Caching.Broadcast;
 using UiPath.Caching.FeatureFlags;
 
 namespace UiPath.Caching.Migration.Tests.Support;

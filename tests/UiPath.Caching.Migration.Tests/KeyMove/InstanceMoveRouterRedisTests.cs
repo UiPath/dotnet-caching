@@ -3,14 +3,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using StackExchange.Redis;
-using UiPath.Caching.Broadcast;
-using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Tests.KeyMove;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -156,14 +153,14 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         var router = (Router)provider.GetRequiredService<IRouter>();
         var tag = $"{{s{_id}}}:";
         var connects = 0;
-        var source = Support.InterceptingProxy.Wrap<IRedisConnector>(new PrefixingConnector(_src!, tag), (method, _) =>
+        var source = InterceptingProxy.Wrap<IRedisConnector>(new PrefixingConnector(_src!, tag), (method, _) =>
         {
             if (method.Name == nameof(IRedisConnector.ConnectAsync))
             {
                 connects++;
             }
 
-            return Support.InterceptingProxy.Proceed;
+            return InterceptingProxy.Proceed;
         });
         var move = _move! with { Source = source };
         var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, move, provider.GetRequiredService<IRedisConnector>(), "imr" + _id);
@@ -480,18 +477,18 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         var router = (Router)provider.GetRequiredService<IRouter>();
         var real = new PrefixingConnector(_dst!, $"d{_id}:");
         var configurationReads = 0;
-        var server = Support.InterceptingProxy.Wrap(_dst!.GetServer(_dst.GetEndPoints()[0]), (method, _) => method.Name == "get_ServerType" ? ServerType.Cluster : Support.InterceptingProxy.Proceed);
-        var mux = Support.InterceptingProxy.Wrap<IConnectionMultiplexer>(_dst, (method, _) =>
+        var server = InterceptingProxy.Wrap(_dst!.GetServer(_dst.GetEndPoints()[0]), (method, _) => method.Name == "get_ServerType" ? ServerType.Cluster : InterceptingProxy.Proceed);
+        var mux = InterceptingProxy.Wrap<IConnectionMultiplexer>(_dst, (method, _) =>
         {
             if (method.Name == "get_Configuration")
             {
                 configurationReads++;
             }
 
-            return method.Name == nameof(IConnectionMultiplexer.GetServers) ? new[] { server } : Support.InterceptingProxy.Proceed;
+            return method.Name == nameof(IConnectionMultiplexer.GetServers) ? new[] { server } : InterceptingProxy.Proceed;
         });
-        var database = Support.InterceptingProxy.Wrap(real.Database, (method, _) => method.Name == "get_Multiplexer" ? mux : Support.InterceptingProxy.Proceed);
-        var destination = Support.InterceptingProxy.Wrap<IRedisConnector>(real, (method, _) => method.Name == "get_Database" ? database : Support.InterceptingProxy.Proceed);
+        var database = InterceptingProxy.Wrap(real.Database, (method, _) => method.Name == "get_Multiplexer" ? mux : InterceptingProxy.Proceed);
+        var destination = InterceptingProxy.Wrap<IRedisConnector>(real, (method, _) => method.Name == "get_Database" ? database : InterceptingProxy.Proceed);
         var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, TaggedSource(), destination, "imr" + _id);
 
         var open = () => InstanceMoveHost.OpenAsync(options, router.KeyMove!, router.InstanceListening!, new ManualTimeProvider(DateTimeOffset.UnixEpoch), Ct);

@@ -348,8 +348,9 @@ dotnet_analyzer_diagnostic.category-StyleCop.CSharp.OrderingRules.severity = war
 
 # Public namespaces that no folder can match without breaking callers: the queue options, the Azure
 # builder extensions in the shared Config namespace, the hosting namespace service defaults use, and
-# key move, which keeps UiPath.Caching.KeyMove inside the Migration package.
-[{src/UiPath.Caching.Queue/Config/*.cs,src/UiPath.Caching.Azure/AzureCachingBuilderExtensions.cs,samples/UiPath.Caching.Sample.ServiceDefaults/Extensions.cs,src/UiPath.Caching.Migration/KeyMove/**.cs}]
+# key move, which keeps UiPath.Caching.KeyMove inside the Migration package, and its library tests,
+# which keep UiPath.Caching.Tests.KeyMove inside the Migration tests.
+[{src/UiPath.Caching.Queue/Config/*.cs,src/UiPath.Caching.Azure/AzureCachingBuilderExtensions.cs,samples/UiPath.Caching.Sample.ServiceDefaults/Extensions.cs,src/UiPath.Caching.Migration/KeyMove/**.cs,tests/UiPath.Caching.Migration.Tests/LibraryTests/KeyMove/**.cs}]
 dotnet_style_namespace_match_folder = false
 
 [src/**.cs]

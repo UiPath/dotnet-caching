@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Options;
-
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
 // The retained options only move forward: a reader that read older options cannot store them over the snapshot of a newer read.
