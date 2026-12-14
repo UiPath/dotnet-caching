@@ -11,7 +11,7 @@ public sealed class RedisReadAllocationTests(RedisContainerFixture fixture)
     private const string ReleaseOnly = "Allocation pins require a 64-bit Release build.";
     private const string Profiling = "CORECLR_ENABLE_PROFILING";
     private const string ProfilerAttached = "A profiler changes allocation counts.";
-    // Minimum calling-thread bytes before the Redis read suspends, excluding the reply and its decoding.
+
     private const int Attempts = 64;
     private const int BatchSize = 32;
 
@@ -27,9 +27,14 @@ public sealed class RedisReadAllocationTests(RedisContainerFixture fixture)
         bytes.Should().BeLessThanOrEqualTo(880);
     }
 
+    // A wide value makes the discarded result alone exceed this budget even with telemetry off.
     [Fact]
-    public Task A_batch_read_allocates_one_result_buffer() => CheckBatchAsync<Guid?>(2_800);
+    public Task A_batch_read_allocates_one_result_buffer() => CheckBatchAsync<(Guid, Guid)?>(2_800);
 
+    [Fact]
+    public Task A_batch_without_telemetry_skips_per_key_tracking() => CheckBatchAsync<string>(2_304);
+
+    // Count only the calling thread before suspension, excluding the reply and its decoding.
     private static async Task<long> SuspendedBytesAsync<T>(Func<ValueTask<T>> read, Action<T> verify)
     {
         var fewest = long.MaxValue;
