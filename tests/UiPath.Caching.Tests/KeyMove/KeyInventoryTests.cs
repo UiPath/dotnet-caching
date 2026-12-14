@@ -9,6 +9,8 @@ namespace UiPath.Caching.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public class KeyInventoryTests(RedisContainerFixture fixture)
 {
+    private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -361,12 +363,22 @@ public class KeyInventoryTests(RedisContainerFixture fixture)
             scans++;
             kit.Kit.Time.Advance(TimeSpan.FromMinutes(60));
         };
-        var status = new InventoryMoverStatus(kit.Inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true), TimeSpan.FromSeconds(30));
+
+        // A scan's key reads wait until the drain that started it has returned, so no scan can finish inside that drain and be read by it.
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = InterceptingProxy.Wrap(kit.Kit.Db, (method, args) => method.Name != nameof(IDatabase.KeyTypeAsync)
+            ? InterceptingProxy.Proceed
+            : hold.Task.ContinueWith(_ => kit.Kit.Db.KeyTypeAsync((RedisKey)args[0]!, (CommandFlags)args[1]!), TaskScheduler.Default).Unwrap());
+        var inventory = new KeyInventory(kit.Scanner, kit.Space, kit.Kit.Store, held, kit.Prefix, kit.Kit.Time);
+        var status = new InventoryMoverStatus(inventory, kit.Kit.Time, (_, _, _) => Task.FromResult(true), TimeSpan.FromSeconds(30));
 
         (await status.DrainAsync(kit.Group, state, Ct)).Should().BeNull("no scan has finished");
-        await status.Flight(kit.Group);
+        hold.SetResult();
+        await status.Flight(kit.Group).WaitAsync(WaitBound, Ct);
+        hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeFalse("the scan began inside the replica lag window");
-        await status.Flight(kit.Group);
+        hold.SetResult();
+        await status.Flight(kit.Group).WaitAsync(WaitBound, Ct);
         (await status.DrainAsync(kit.Group, state, Ct))!.Passed.Should().BeTrue();
         scans.Should().Be(2);
     }
