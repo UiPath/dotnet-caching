@@ -86,7 +86,9 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         var store = new StateStore(kit.RawDst, names, new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version), null!, kit.Time);
         var fence = new LeaseFence(names.Lead(kit.Group).ToString() + ":test", "leader");
         await kit.RawDst.StringSetAsync(fence.Key, fence.Token);
-        var node = Node(kit);
+        // A counter of the row's own: the kit's follows every client event on its multiplexers, and a stray one voids the pass.
+        using var changes = new ConnectionChanges(Array.Empty<IConnectionMultiplexer>());
+        var node = Node(kit, changes: changes);
         using var connector = Connector(kit);
         await node.StartAsync(connector, string.Empty, null, null, Ct);
         try
