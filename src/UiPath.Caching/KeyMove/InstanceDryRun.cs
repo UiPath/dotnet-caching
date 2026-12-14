@@ -11,7 +11,7 @@ internal sealed class InstanceDryRun(
     TimeProvider time,
     TimeSpan life,
     TimeSpan pace,
-    int count = 500,
+    int count = 2_000,
     int maxHashFields = InstancePromotionOptions.DefaultMaxHashFields,
     Func<string, Func<string, string>>? cacheOf = null)
 {
