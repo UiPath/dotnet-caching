@@ -147,27 +147,10 @@ UiPath.Caching.Redis.RedisCacheOptions.KeyFormat.set -> void
 UiPath.Caching.Redis.RedisKeyFormat.CreateStrategy(string! app, string! keyspace) -> UiPath.Caching.Redis.IRedisKeyStrategy!
 override UiPath.Caching.Redis.RedisKeyFormat.Equals(object? obj) -> bool
 override UiPath.Caching.Redis.RedisKeyFormat.GetHashCode() -> int
-UiPath.Caching.KeyMove.IMigrationStageSource
-UiPath.Caching.KeyMove.IMigrationStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
-UiPath.Caching.KeyMove.IntFlagStageSource
-UiPath.Caching.KeyMove.IntFlagStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
-UiPath.Caching.KeyMove.IntFlagStageSource.IntFlagStageSource(System.Func<string!, int, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<int>>! getInt) -> void
-const UiPath.Caching.KeyMove.IntFlagStageSource.Sentinel = -1 -> int
-UiPath.Caching.KeyMove.ContractResumeResult
-UiPath.Caching.KeyMove.ContractResumeResult.Detail.get -> string?
-UiPath.Caching.KeyMove.ContractResumeResult.PendingKeys.get -> System.Collections.Generic.IReadOnlyList<string!>!
-UiPath.Caching.KeyMove.ContractResumeResult.Resumed.get -> bool
-UiPath.Caching.KeyMove.KeyMoveAlert
-UiPath.Caching.KeyMove.KeyMoveAlert.Code.get -> string!
-UiPath.Caching.KeyMove.KeyMoveAlert.Detail.get -> string!
-UiPath.Caching.KeyMove.KeyMoveAlert.Group.get -> string!
 UiPath.Caching.Broadcast.Redis.RedisPubSubTopic<T>.RedisPubSubTopic(UiPath.Caching.Broadcast.TopicKey topicKey, System.Uri! sourceUri, UiPath.Caching.IConnectionState! connectionState, UiPath.Caching.Redis.IRedisConnector! redis, UiPath.Caching.Broadcast.Redis.IRedisChannelStrategy! redisChannelStrategy, System.Func<UiPath.Caching.Broadcast.IEventSubject<T>!>! subjectFactory, UiPath.Caching.Broadcast.IEventFormatterProxy<T>! formatter, UiPath.Caching.Policies.IResiliencePipelineProvider! resiliencePipelineProvider, UiPath.Caching.Broadcast.Redis.RedisPubSubTopicOptions! options, Microsoft.Extensions.Logging.ILogger<UiPath.Caching.Broadcast.Redis.RedisPubSubTopic<T>!>! logger, System.TimeProvider! clock, System.Threading.CancellationToken stopToken) -> void
 UiPath.Caching.Broadcast.Redis.RedisPubSubTopicProvider.RedisPubSubTopicProvider(Microsoft.Extensions.Options.IOptions<UiPath.Caching.Broadcast.Redis.RedisPubSubTopicOptions!>! optionsAccessor, Microsoft.Extensions.Options.IOptions<UiPath.Caching.CacheOptions!>! cacheOptionsAccessor, UiPath.Caching.Broadcast.PerTopicOptionsRegistry<UiPath.Caching.Broadcast.Redis.RedisPubSubTopicOptions!>! registry, UiPath.Caching.Redis.IRedisConnector! redis, UiPath.Caching.Broadcast.IEventFormatterProxy<UiPath.Caching.Broadcast.ICacheEvent!>! formatter, UiPath.Caching.Policies.IResiliencePipelineProvider! resiliencePipelineProvider, UiPath.Caching.Telemetry.ICachingTelemetryProvider! telemetryProvider, UiPath.Caching.Redis.IRedisProfiler! redisProfiler, Microsoft.Extensions.Logging.ILoggerFactory! loggerFactory, System.TimeProvider! clock) -> void
 UiPath.Caching.Broadcast.Redis.RedisStreamsTopic<T>.RedisStreamsTopic(UiPath.Caching.Broadcast.TopicKey topicKey, UiPath.Caching.IConnectionState! connectionState, UiPath.Caching.Redis.IRedisConnector! redis, System.Func<UiPath.Caching.Broadcast.IEventSubject<T>!>! subjectFactory, UiPath.Caching.Broadcast.IEventFormatterProxy<T>! formatter, UiPath.Caching.Policies.IResiliencePipelineProvider! resiliencePipelineProvider, UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions! streamOptions, UiPath.Caching.CacheOptions! cacheOptions, Microsoft.Extensions.Logging.ILogger<UiPath.Caching.Broadcast.Redis.RedisStreamsTopic<T>!>! logger, UiPath.Caching.Telemetry.ICachingTelemetryProvider! cachingTelemetryProvider, UiPath.Caching.Redis.IRedisProfiler! redisProfiler, System.TimeProvider! clock, System.Threading.CancellationToken stopToken) -> void
 UiPath.Caching.Broadcast.Redis.RedisStreamsTopicProvider.RedisStreamsTopicProvider(Microsoft.Extensions.Options.IOptions<UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions!>! redisStreamsTopicOptionsAccessor, Microsoft.Extensions.Options.IOptions<UiPath.Caching.CacheOptions!>! cacheOptionsAccessor, UiPath.Caching.Broadcast.PerTopicOptionsRegistry<UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions!>! registry, UiPath.Caching.Redis.IRedisConnector! redis, UiPath.Caching.Broadcast.IEventFormatterProxy<UiPath.Caching.Broadcast.ICacheEvent!>! formatter, UiPath.Caching.Policies.IResiliencePipelineProvider! resiliencePipelineProvider, Microsoft.Extensions.Logging.ILoggerFactory! loggerFactory, UiPath.Caching.Telemetry.ICachingTelemetryProvider! cachingTelemetryProvider, UiPath.Caching.Redis.IRedisProfiler! redisProfiler, System.TimeProvider! clock) -> void
-UiPath.Caching.KeyMove.StringFlagStageSource
-UiPath.Caching.KeyMove.StringFlagStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
-UiPath.Caching.KeyMove.StringFlagStageSource.StringFlagStageSource(System.Func<string!, string!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<string?>>! getString) -> void
 *REMOVED*UiPath.Caching.Redis.IProfilingSessionCommandReader
 *REMOVED*UiPath.Caching.Redis.IProfilingSessionCommandReader.Get(StackExchange.Redis.Profiling.ProfilingSession? session) -> UiPath.Caching.Redis.ProfileInfo!
 *REMOVED*UiPath.Caching.Redis.ProfileInfo

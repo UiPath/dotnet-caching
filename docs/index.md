@@ -14,7 +14,7 @@ UiPath's internal multilayer caching library. L1 in-memory + L2 Redis, cross-nod
 | `UiPath.Caching.Azure` | Microsoft Entra ID authentication for Azure Managed Redis / Azure Cache for Redis. |
 | `UiPath.Caching.Queue` | Set ("queue") caches on Redis sets — `ISetCache` / `ISetCache<T>`. |
 | `UiPath.Caching.MessagePack` | MessagePack value serializer with LZ4 compression above a size threshold. |
-| `UiPath.Caching.Migration` | Moves cache groups between an existing Redis client and the library on one shared local tier. |
+| `UiPath.Caching.Migration` | Moves cache groups between an existing Redis client and the library on one shared local tier, and moves their keys to the library's standard keys. |
 
 ## Pick your path
 

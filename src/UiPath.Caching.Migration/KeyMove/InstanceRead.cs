@@ -25,8 +25,11 @@ internal enum InstanceRead
     /// <summary>This side's token set and checkpoint token set.</summary>
     Tokens = 16,
 
+    /// <summary>Both sets of witnesses this side holds of its peer.</summary>
+    PeerWitnesses = 32,
+
     /// <summary>The token sets and both sets of witnesses this side holds of its peer.</summary>
-    Witnesses = 32 | Tokens,
+    Witnesses = PeerWitnesses | Tokens,
 
     /// <summary>Everything SNAP compares and publishes.</summary>
     Snapshot = Value | Life | Fence | Marker | Witnesses,
