@@ -114,10 +114,19 @@ internal sealed partial class InstanceWitness(
             return false;
         }
 
-        if (!holdsLease() ||
-            !await SettleDirectionAsync(group, dst.Key, RecordSide.Dst, id, logical, pair.Src.Key, cancellationToken).ConfigureAwait(false) ||
-            !holdsLease() ||
-            !await SettleDirectionAsync(group, src.Key, RecordSide.Src, id, logical, pair.Dst.Key, cancellationToken).ConfigureAwait(false))
+        if (!holdsLease())
+        {
+            return false;
+        }
+
+        var settleDst = pair.Src.Key.Tokens.Length == pair.Dst.Key.PeerWitnesses.Length
+            ? Task.FromResult(true)
+            : SettleDirectionAsync(group, dst.Key, RecordSide.Dst, id, logical, pair.Src.Key, cancellationToken);
+        var settleSrc = pair.Dst.Key.Tokens.Length == pair.Src.Key.PeerWitnesses.Length
+            ? Task.FromResult(true)
+            : SettleDirectionAsync(group, src.Key, RecordSide.Src, id, logical, pair.Dst.Key, cancellationToken);
+        await Task.WhenAll(settleDst, settleSrc).ConfigureAwait(false);
+        if (!await settleDst.ConfigureAwait(false) || !await settleSrc.ConfigureAwait(false) || !holdsLease())
         {
             return false;
         }

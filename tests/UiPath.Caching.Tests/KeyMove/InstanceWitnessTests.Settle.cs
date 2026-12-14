@@ -80,6 +80,103 @@ public sealed partial class InstanceWitnessTests
         (await witness.SettleAsync(kit.Group, state.Id, () => true, Ct)).Should().BeFalse();
     }
 
+    [Fact]
+    public async Task Settle_skips_peer_witness_writes_when_both_sides_already_cover_each_other()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        var state = (await kit.ReadStateAsync())!;
+        var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
+        string[] srcKeys = [kit.LibraryPrefix + "covered-src-0", kit.LibraryPrefix + "covered-src-1"];
+        string[] dstKeys = [kit.LibraryPrefix + "covered-dst-0", kit.LibraryPrefix + "covered-dst-1"];
+        foreach (var key in srcKeys)
+        {
+            (await EffectAsync(witness, kit, state.Id, key, RecordSide.Src, RedisValue.Null, "src-v")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
+        }
+
+        foreach (var key in dstKeys)
+        {
+            (await EffectAsync(witness, kit, state.Id, key, RecordSide.Dst, RedisValue.Null, "dst-v")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
+        }
+
+        var witnessWrites = 0;
+        var observed = WithDatabases(kit, CountWitnessWrites(kit.RawSrc), CountWitnessWrites(kit.RawDst));
+
+        (await observed.SettleAsync(kit.Group, state.Id, () => true, Ct)).Should().BeTrue();
+        witnessWrites.Should().Be(0, "every token is already present in its peer witness set");
+
+        IDatabase CountWitnessWrites(IDatabase database) => InterceptingProxy.Wrap(database, (method, args) =>
+        {
+            if (method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args[0] is string script && script.Contains("track_added", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref witnessWrites);
+            }
+
+            return InterceptingProxy.Proceed;
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Completing_a_pass_retires_each_slot_batch_in_one_operation_per_side(bool scripts)
+    {
+        InstanceWitness.DefaultDedupeLimit.Should().BeGreaterThanOrEqualTo(1_000_000);
+        await using var kit = await OpenAsync(scripts);
+        var state = (await kit.ReadStateAsync())!;
+        var keys = Enumerable.Range(0, 40).Select(i => kit.LibraryPrefix + "retire-batch-" + i).ToArray();
+        var witness = kit.Placement.Witnesses(kit.Generations, kit.Time);
+        foreach (var key in keys)
+        {
+            (await EffectAsync(witness, kit, state.Id, key, RecordSide.Dst, RedisValue.Null, "v")).Outcome.Should().Be(CheckedMoveOutcome.Applied);
+        }
+
+        var srcRetires = 0;
+        var dstRetires = 0;
+        var observed = WithDatabases(
+            kit,
+            CountRetires(kit.RawSrc, () => Interlocked.Increment(ref srcRetires)),
+            CountRetires(kit.RawDst, () => Interlocked.Increment(ref dstRetires)));
+
+        (await observed.CompleteAsync(kit.Group, state.Id, () => true, Ct)).Should().BeTrue();
+
+        srcRetires.Should().Be(2, "40 keys in one control slot retire in two batches of at most 32");
+        dstRetires.Should().Be(2, "40 keys in one control slot retire in two batches of at most 32");
+        foreach (var key in keys)
+        {
+            (await kit.RawSrc.KeyExistsAsync(EvidenceKeys(kit, RecordSide.Src, key))).Should().Be(0);
+            (await kit.RawDst.KeyExistsAsync(EvidenceKeys(kit, RecordSide.Dst, key))).Should().Be(0);
+        }
+
+        IDatabase CountRetires(IDatabase database, Action count) => InterceptingProxy.Wrap(database, (method, args) =>
+        {
+            if (scripts && method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args[0] is string script && script.Contains("-- retire witness", StringComparison.Ordinal))
+            {
+                count();
+            }
+            else if (!scripts && method.Name == nameof(IDatabase.CreateTransaction))
+            {
+                return CountTransactionDelete(database.CreateTransaction(), count);
+            }
+
+            return InterceptingProxy.Proceed;
+        });
+
+        static ITransaction CountTransactionDelete(ITransaction transaction, Action count)
+        {
+            var retiring = false;
+            return InterceptingProxy.Wrap(transaction, (method, _) =>
+            {
+                retiring |= method.Name == nameof(ITransaction.SetRemoveAsync);
+                if (retiring && method.Name == nameof(ITransaction.ExecuteAsync))
+                {
+                    count();
+                }
+
+                return InterceptingProxy.Proceed;
+            });
+        }
+    }
+
     private static MovePlacement ClusterPlacement(TwoServerKit kit, bool srcCluster, bool dstCluster) =>
         new(kit.Views, TwoServerKit.App, kit.LibraryPrefix, kit.SrcCapabilities, kit.DstCapabilities, dstCluster, srcCluster);
 

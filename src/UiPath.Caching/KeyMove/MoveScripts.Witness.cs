@@ -120,6 +120,16 @@ internal sealed partial class MoveScripts
         return 1
         """;
 
+    private const string RetireWitnessBatchScript = ControlLiveLua + """
+        -- retire witness batch
+        local control = live(KEYS[1], ARGV[1])
+        if control == 'fenced' then return exit_fenced end
+        if control ~= 'live' then return 0 end
+        redis.call('DEL', unpack(KEYS, 3))
+        redis.call('SREM', KEYS[2], unpack(ARGV, 2))
+        return 1
+        """;
+
     private const string MarkSettledScript = ControlLiveLua + $$"""
         -- mark settled
         local control = live(KEYS[1], ARGV[1])
@@ -379,6 +389,34 @@ internal sealed partial class MoveScripts
         transaction.AddCondition(Condition.HashEqual(control, StateFields.Id, id));
         RequireUnfenced(transaction, control);
         return await ExecuteAllAsync(transaction, [transaction.KeyDeleteAsync(remove, Master), transaction.SetRemoveAsync(index.Key, index.Member, Master)]).ConfigureAwait(false);
+    }
+
+    /// <summary>Deletes one side's evidence and index entries for a batch of keys in one control slot, while the control identity still holds.</summary>
+    internal async Task<bool> RetireWitnessBatchAsync(RedisKey control, RedisKey index, string id, RedisValue[] members, RedisKey[] remove)
+    {
+        if (members.Length == 0)
+        {
+            return true;
+        }
+
+        for (var i = 0; i < members.Length; i++)
+        {
+            if (members[i].IsNullOrEmpty)
+            {
+                throw new ArgumentException("A witness index entry needs the name of the key it indexes.", nameof(members));
+            }
+        }
+
+        var reply = await EvaluateAsync(RetireWitnessBatchScript, [control, index, .. remove], [id, .. members]).ConfigureAwait(false);
+        if (reply is not null)
+        {
+            return (long)reply == Written;
+        }
+
+        var transaction = _db.CreateTransaction();
+        transaction.AddCondition(Condition.HashEqual(control, StateFields.Id, id));
+        RequireUnfenced(transaction, control);
+        return await ExecuteAllAsync(transaction, [transaction.KeyDeleteAsync(remove, Master), transaction.SetRemoveAsync(index, members, Master)]).ConfigureAwait(false);
     }
 
     /// <summary>Deletes the peer-witness set and marks the checkpoint retired, or with <paramref name="tokens"/> deletes the token set.</summary>
