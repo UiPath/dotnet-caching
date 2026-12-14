@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Options;
-
 namespace UiPath.Caching.Migration;
 
 /// <summary>Checks <see cref="KeyMoveMoverOptions"/> at startup and at each reload.</summary>

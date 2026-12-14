@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.Migration;
 
 /// <summary>An in-place source that can move its own Redis layout. The application supplies trusted Lua for the storage operations.</summary>

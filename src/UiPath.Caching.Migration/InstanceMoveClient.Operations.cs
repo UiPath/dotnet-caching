@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.Migration;
 
 // The conditional writes, the fill, the refresh and the life reads. They run on the plain path of the side that holds the cache, which is the source before the move

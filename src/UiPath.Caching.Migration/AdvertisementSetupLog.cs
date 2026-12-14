@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Logging;
-
 namespace UiPath.Caching.Migration;
 
 internal static partial class AdvertisementSetupLog

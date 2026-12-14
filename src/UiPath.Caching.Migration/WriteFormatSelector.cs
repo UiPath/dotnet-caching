@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging;
 using UiPath.Caching.FeatureFlags;
 using UiPath.Caching.KeyMove;
 

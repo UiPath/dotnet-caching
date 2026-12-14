@@ -1,5 +1,3 @@
-using UiPath.Caching.Broadcast;
-
 namespace UiPath.Caching.Migration;
 
 internal readonly struct RouterEntryOptions(string key, TopicKey topic, DateTimeOffset expiration) : ICacheEntryOptions

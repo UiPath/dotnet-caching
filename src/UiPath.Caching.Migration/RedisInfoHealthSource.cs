@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Options;
 using UiPath.Caching.KeyMove;
 
 namespace UiPath.Caching.Migration;

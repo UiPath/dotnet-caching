@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Options;
-
 namespace UiPath.Caching.Migration;
 
 /// <summary>An <see cref="IOptionsMonitor{TOptions}"/> over one value that never changes.</summary>

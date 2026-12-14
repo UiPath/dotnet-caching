@@ -1,5 +1,4 @@
 using System.Globalization;
-using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Policies;
 using UiPath.Caching.Telemetry;
