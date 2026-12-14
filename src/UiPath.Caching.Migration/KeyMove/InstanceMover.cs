@@ -17,6 +17,7 @@ internal sealed class InstanceMover
     internal const string HashRefusedAlert = "instance_hash_refused";
     private const string InstanceRunner = "instance";
     private const string PaceUnitPrefix = "instance:";
+    private const int PageConcurrency = 16;
 
     private readonly string _group;
     private readonly InstanceWitness _witness;
@@ -313,6 +314,8 @@ internal sealed class InstanceMover
         // The delete-only sweep can cover more of the keyspace per step without increasing the copy guard's exposure.
         var count = _options.ScanCount ?? (state.State == KeyMoveStates.Done ? InstanceMoverOptions.SweepScanCount : InstanceMoverOptions.CopyScanCount);
         var page = await view.ScanPageAsync(pass.Units[pass.Unit], scan, pass.Cursor, count, cancellationToken).ConfigureAwait(false);
+        var candidates = new List<string>(page.Keys.Length);
+        HashSet<string>? seen = null;
         foreach (var key in page.Keys)
         {
             if (!view.TryGetOwnedLogicalKey(key, out var logical) || Skips(pass, logical))
@@ -320,22 +323,31 @@ internal sealed class InstanceMover
                 continue;
             }
 
-            // Asked before each key, so the bytes copied between two readings stay within one page, and within one key near the limit.
+            if ((seen ??= [with(StringComparer.Ordinal)]).Add(logical))
+            {
+                candidates.Add(logical);
+            }
+        }
+
+        var index = 0;
+        while (index < candidates.Count)
+        {
+            // Asked before each chunk, and before each key near the limit, so the bytes copied between two readings stay within one page and within one key near the limit.
             // A pause keeps the cursor: the page is scanned again, and a key promoted twice is promoted once.
             if (await PauseReasonAsync(state, cancellationToken).ConfigureAwait(false) is { } paused)
             {
                 return InstanceMoverStep.Waiting(paused);
             }
 
-            if (_pace is { } pace && await PaceAsync(pace, state, keys: 1, cancellationToken).ConfigureAwait(false) is { } stopped)
-            {
-                return stopped;
-            }
-
-            if (await MoveKeyAsync(pass, state, scan, logical, cancellationToken).ConfigureAwait(false) is { } stop)
+            var width = state.State != KeyMoveStates.Done && _headroom.IsNearReserve(Target(state))
+                ? 1
+                : Math.Min(PageConcurrency, candidates.Count - index);
+            if (await MoveChunkAsync(pass, state, scan, candidates, index, width, cancellationToken).ConfigureAwait(false) is { } stop)
             {
                 return stop;
             }
+
+            index += width;
         }
 
         pass.Advance(page.Cursor, _scans.Length);
@@ -355,50 +367,85 @@ internal sealed class InstanceMover
     }
 
     // Null goes on with the page. Strings and hashes move; a key of another kind in the plan stays and fails the pass.
-    private async Task<InstanceMoverStep?> MoveKeyAsync(Pass pass, StateRecord state, MoveScan scan, string logical, CancellationToken cancellationToken)
+    private async Task<InstanceMoverStep?> MoveChunkAsync(
+        Pass pass, StateRecord state, MoveScan scan, List<string> candidates, int start, int count, CancellationToken cancellationToken)
     {
         if (scan.Kind is not { } kind || kind is not (KeyMoveKind.String or KeyMoveKind.Hash))
         {
-            Fail(pass);
+            for (var i = 0; i < count; i++)
+            {
+                Fail(pass);
+            }
+
             return null;
         }
 
-        _pace?.Rate.Begin(_paceUnit);
-        var started = _pace?.Time.GetTimestamp() ?? 0;
-        var outcome = state.State == KeyMoveStates.Done
-            ? await _witness.SweepAsync(_group, logical, kind, state, _promotion, cancellationToken).ConfigureAwait(false)
-            : await _witness.PromoteAsync(_group, logical, kind, state, _promotion, cancellationToken).ConfigureAwait(false);
-        var result = Classify(outcome);
-        if (_pace is { } pace)
+        // The rate is charged before each key starts, so the keys of a chunk start at the pace of the rate and run together.
+        var started = new List<Task<InstancePromotionOutcome>>(count);
+        InstanceMoverStep? paced = null;
+        for (var i = 0; i < count; i++)
         {
-            pace.Rate.Observed(_paceUnit, result == KeyResult.Moved, pace.Time.GetElapsedTime(started));
+            if (_pace is { } pace && await PaceAsync(pace, state, keys: 1, cancellationToken).ConfigureAwait(false) is { } stopped)
+            {
+                paced = stopped;
+                break;
+            }
+
+            started.Add(DispatchKeyAsync(state, kind, candidates[start + i], cancellationToken));
         }
 
-        switch (result)
+        var outcomes = await Task.WhenAll(started).ConfigureAwait(false);
+
+        for (var i = 0; i < outcomes.Length; i++)
         {
-            case KeyResult.Moved:
-                pass.Moved++;
-                Certificate = null;
-                Count(state, logical, moved: true);
-                break;
-            case KeyResult.Settled:
-                break;
-            case KeyResult.Held:
-                return InstanceMoverStep.Waiting(HeldWait);
-            case KeyResult.Rolled:
-                _sides.Rolls.Report(_group, logical, outcome == InstancePromotionOutcome.SourceRolled ? pass.Side : Other(pass.Side));
-                Fail(pass);
-                Count(state, logical, moved: false);
-                break;
-            default:
-                pass.Differs += outcome == InstancePromotionOutcome.TargetDiffers ? 1 : 0;
-                pass.HashRefused += outcome is InstancePromotionOutcome.HashTooLarge or InstancePromotionOutcome.HashFieldTtl ? 1 : 0;
-                Fail(pass);
-                Count(state, logical, moved: false);
-                break;
+            var logical = candidates[start + i];
+            var outcome = outcomes[i];
+            switch (Classify(outcome))
+            {
+                case KeyResult.Moved:
+                    pass.Moved++;
+                    Certificate = null;
+                    Count(state, logical, moved: true);
+                    break;
+                case KeyResult.Settled:
+                    break;
+                case KeyResult.Held:
+                    return InstanceMoverStep.Waiting(HeldWait);
+                case KeyResult.Rolled:
+                    _sides.Rolls.Report(_group, logical, outcome == InstancePromotionOutcome.SourceRolled ? pass.Side : Other(pass.Side));
+                    Fail(pass);
+                    Count(state, logical, moved: false);
+                    break;
+                default:
+                    pass.Differs += outcome == InstancePromotionOutcome.TargetDiffers ? 1 : 0;
+                    pass.HashRefused += outcome is InstancePromotionOutcome.HashTooLarge or InstancePromotionOutcome.HashFieldTtl ? 1 : 0;
+                    Fail(pass);
+                    Count(state, logical, moved: false);
+                    break;
+            }
+        }
+
+        if (paced is not null)
+        {
+            return paced;
         }
 
         return RestartReason(pass) is { } why ? await RestartAsync(pass, state, why, cancellationToken).ConfigureAwait(false) : null;
+    }
+
+    private async Task<InstancePromotionOutcome> DispatchKeyAsync(StateRecord state, KeyMoveKind kind, string logical, CancellationToken cancellationToken)
+    {
+        _pace?.Rate.Begin(_paceUnit);
+        var began = _pace?.Time.GetTimestamp() ?? 0;
+        var outcome = state.State == KeyMoveStates.Done
+            ? await _witness.SweepAsync(_group, logical, kind, state, _promotion, cancellationToken).ConfigureAwait(false)
+            : await _witness.PromoteAsync(_group, logical, kind, state, _promotion, cancellationToken).ConfigureAwait(false);
+        if (_pace is { } pace)
+        {
+            pace.Rate.Observed(_paceUnit, Classify(outcome) == KeyResult.Moved, pace.Time.GetElapsedTime(began));
+        }
+
+        return outcome;
     }
 
     // A destination that holds another value keeps both copies, so the drain waits until an operator acts; the alert is raised once per run of such passes.

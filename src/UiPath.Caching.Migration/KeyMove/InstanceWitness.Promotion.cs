@@ -165,12 +165,22 @@ internal sealed partial class InstanceWitness
 
         // EXIST confirms the value the delete would leave as the only copy. A destination that holds a delete has no value to confirm.
         var retires = code == MoveScripts.DestinationDeleted;
-        if (!retires && !await scripts(unit.Target).ExistsAsync(target.Key.Effect.Data).WaitAsync(cancellationToken).ConfigureAwait(false))
+        if (!retires)
         {
-            return InstancePromotionOutcome.TargetGone;
-        }
+            var existsTask = scripts(unit.Target).ExistsAsync(target.Key.Effect.Data);
+            var heldTask = HeldAsync(unit.Group, cancellationToken);
+            await Task.WhenAll(existsTask.WaitAsync(cancellationToken), heldTask).ConfigureAwait(false);
+            if (!await existsTask.ConfigureAwait(false))
+            {
+                return InstancePromotionOutcome.TargetGone;
+            }
 
-        if (await HeldAsync(unit.Group, cancellationToken).ConfigureAwait(false))
+            if (await heldTask.ConfigureAwait(false))
+            {
+                return InstancePromotionOutcome.Held;
+            }
+        }
+        else if (await HeldAsync(unit.Group, cancellationToken).ConfigureAwait(false))
         {
             return InstancePromotionOutcome.Held;
         }

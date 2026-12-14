@@ -12,6 +12,9 @@ internal sealed class InstanceHeadroomGuard(Func<RecordSide, CancellationToken, 
 
     private readonly Reading[] _sides = [new(), new()];
 
+    /// <summary>Whether the last reading of <paramref name="side"/> stood within one reserve of the pause threshold.</summary>
+    public bool IsNearReserve(RecordSide side) => _sides[(int)side].Near;
+
     /// <summary>Null while the copy that writes to <paramref name="side"/> may go on, else <see cref="LowHeadroom"/> or <see cref="UnknownHeadroom"/>.</summary>
     public async Task<string?> PauseReasonAsync(RecordSide side, CancellationToken cancellationToken)
     {
