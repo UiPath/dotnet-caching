@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Telemetry;
+using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests;
 
@@ -31,5 +32,19 @@ public class TrackStatisticsDefaultTests
 
         monitor.Should().NotBeOfType<CacheMemoryMonitor>();
         ((MemoryCache)cache).GetCurrentStatistics().Should().BeNull();
+    }
+
+    [Fact]
+    public void An_enabled_cache_observes_its_statistics_named_for_its_type_and_tagged_with_its_cache_name()
+    {
+        var observable = Substitute.For<ICachingTelemetryProvider, IObservableTelemetryProvider>();
+        var instruments = (IObservableTelemetryProvider)observable;
+        var options = new InMemoryCacheOptions { TrackStatistics = true };
+
+        using var cache = InMemoryMultilayer.Cache(options, telemetry: observable);
+
+        TelemetryTags<string> tags = [new("name", nameof(MultilayerCache)), new("provider", KnownCacheProviderNames.InMemory)];
+        instruments.Received(1).RegisterObservableGauge(nameof(MultilayerCache), Arg.Any<Func<double?>>(), tags);
+        instruments.Received(1).RegisterObservableCounter($"{nameof(MultilayerCache)}.TotalHits", Arg.Any<Func<long?>>(), tags);
     }
 }

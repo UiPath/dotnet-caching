@@ -1,5 +1,5 @@
 using Microsoft.Extensions.Caching.Memory;
-using Microsoft.Extensions.Internal;
+using NSubstitute.ExceptionExtensions;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Tests;
@@ -95,7 +95,7 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
         withoutLimit.Hits().Should().Be(4);
         withoutLimit.Misses().Should().Be(5);
 
-        using var limited = new MemoryCache(Options.Create(new MemoryCacheOptions { TrackStatistics = true, SizeLimit = 100, Clock = new SystemClock() }));
+        using var limited = new MemoryCache(Options.Create(new MemoryCacheOptions { TrackStatistics = true, SizeLimit = 100, Clock = new MemoryCacheFactory.SystemClockAdapter(_clock) }));
         var withLimit = Observe(limited.GetCurrentStatistics);
         withLimit.Size().Should().Be(0);
     }
@@ -171,7 +171,8 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
     public async Task A_throwing_provider_does_not_stop_the_flush_or_lose_a_delta()
     {
         var hitsName = $"{_statsMetricName}.TotalHits";
-        var stats = new MemoryCacheStatistics { TotalHits = 3 };
+        var missesName = $"{_statsMetricName}.TotalMisses";
+        var stats = new MemoryCacheStatistics { TotalHits = 3, TotalMisses = 2 };
         var thrown = false;
         _telemetryProvider.When(p => p.TrackMetric(hitsName, Arg.Any<double>(), Arg.Any<TelemetryTags<string>>())).Do(_ =>
         {
@@ -185,12 +186,16 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
         await _clock.WhenTimersCreatedAsync(0);
 
         await FlushAsync(sut);
-        stats = new MemoryCacheStatistics { TotalHits = 5 };
+        stats = new MemoryCacheStatistics { TotalHits = 5, TotalMisses = 7 };
         await FlushAsync(sut);
 
         _telemetryProvider.Received(1).TrackMetric(hitsName, 3, Arg.Any<TelemetryTags<string>>());
         _telemetryProvider.Received(1).TrackMetric(hitsName, 5, Arg.Any<TelemetryTags<string>>());
-        _telemetryProvider.Received(2).TrackMetric($"{_statsMetricName}.TotalMisses", Arg.Any<double>(), Arg.Any<TelemetryTags<string>>());
+        Received.InOrder(() =>
+        {
+            _telemetryProvider.TrackMetric(missesName, 2, Arg.Any<TelemetryTags<string>>());
+            _telemetryProvider.TrackMetric(missesName, 5, Arg.Any<TelemetryTags<string>>());
+        });
     }
 
     [Fact]
@@ -211,6 +216,69 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
         tagSets.Should().BeEquivalentTo([$"name={_statsMetricName},provider=first", $"name={_statsMetricName},provider=second"]);
     }
 
+    [Fact]
+    public void Each_registration_handle_is_disposed_once_when_the_monitor_is_disposed()
+    {
+        var (observable, handles) = ObservableWithHandles();
+        var sut = new CacheMemoryMonitor(_statsMetricName, _providerName, _statisticsFlushInterval, _memoryCache, observable, _clock);
+
+        sut.Dispose();
+        sut.Dispose();
+
+        handles.Should().HaveCount(4);
+        foreach (var handle in handles)
+        {
+            handle.Received(1).Dispose();
+        }
+    }
+
+    [Fact]
+    public void A_failing_registration_disposes_the_handles_already_registered_and_rethrows()
+    {
+        var (observable, handles) = ObservableWithHandles();
+        var instruments = (IObservableTelemetryProvider)observable;
+        instruments.RegisterObservableCounter($"{_statsMetricName}.TotalHits", Arg.Any<Func<long?>>(), Arg.Any<TelemetryTags<string>>())
+            .Throws(new InvalidOperationException("boom"));
+        handles.Clear();
+
+        var act = () => new CacheMemoryMonitor(_statsMetricName, _providerName, _statisticsFlushInterval, _memoryCache, observable, _clock);
+
+        act.Should().Throw<InvalidOperationException>();
+        handles.Should().HaveCount(2);
+        foreach (var handle in handles)
+        {
+            handle.Received(1).Dispose();
+        }
+    }
+
+    [Fact]
+    public void A_handle_that_throws_on_dispose_does_not_keep_the_others_alive()
+    {
+        var (observable, handles) = ObservableWithHandles();
+        var sut = new CacheMemoryMonitor(_statsMetricName, _providerName, _statisticsFlushInterval, _memoryCache, observable, _clock);
+        handles[1].When(h => h.Dispose()).Throw(new InvalidOperationException("boom"));
+
+        var act = sut.Dispose;
+
+        act.Should().NotThrow();
+        foreach (var handle in handles)
+        {
+            handle.Received(1).Dispose();
+        }
+    }
+
+    [Fact]
+    public void An_out_of_memory_error_from_a_handle_dispose_surfaces()
+    {
+        var (observable, handles) = ObservableWithHandles();
+        var sut = new CacheMemoryMonitor(_statsMetricName, _providerName, _statisticsFlushInterval, _memoryCache, observable, _clock);
+        handles[0].When(h => h.Dispose()).Throw(new OutOfMemoryException());
+
+        var act = sut.Dispose;
+
+        act.Should().Throw<OutOfMemoryException>();
+    }
+
     public ValueTask DisposeAsync()
     {
         GC.SuppressFinalize(this);
@@ -227,9 +295,28 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
         {
             TrackStatistics = true,
             TrackLinkedCacheEntries = true,
-            Clock = new SystemClock(),
+            Clock = new MemoryCacheFactory.SystemClockAdapter(_clock),
         }));
         return ValueTask.CompletedTask;
+    }
+
+    private static (ICachingTelemetryProvider Provider, List<IDisposable> Handles) ObservableWithHandles()
+    {
+        var observable = Substitute.For<ICachingTelemetryProvider, IObservableTelemetryProvider>();
+        var instruments = (IObservableTelemetryProvider)observable;
+        var handles = new List<IDisposable>();
+        instruments.RegisterObservableGauge(Arg.Any<string>(), Arg.Any<Func<double?>>(), Arg.Any<TelemetryTags<string>>())
+            .Returns(_ => NewHandle(handles));
+        instruments.RegisterObservableCounter(Arg.Any<string>(), Arg.Any<Func<long?>>(), Arg.Any<TelemetryTags<string>>())
+            .Returns(_ => NewHandle(handles));
+        return (observable, handles);
+    }
+
+    private static IDisposable NewHandle(List<IDisposable> handles)
+    {
+        var handle = Substitute.For<IDisposable>();
+        handles.Add(handle);
+        return handle;
     }
 
     private ObservedStatistics Observe(MemoryCacheStatistics stats) => Observe(() => stats);
@@ -269,17 +356,19 @@ public class CacheMemoryMonitorTests : IAsyncLifetime
 
     private async Task FlushAsync(CacheMemoryMonitor sut)
     {
-        var before = _telemetryProvider.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(ICachingTelemetryProvider.TrackMetric));
+        var before = TrackMetricCalls();
         _clock.Advance(_statisticsFlushInterval);
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        cts.CancelAfter(Bound);
-        while (_telemetryProvider.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(ICachingTelemetryProvider.TrackMetric)) < before + 3)
+        using var hangGuard = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        hangGuard.CancelAfter(Bound);
+        while (TrackMetricCalls() < before + 3)
         {
             await Task.Yield();
-            cts.Token.ThrowIfCancellationRequested();
+            hangGuard.Token.ThrowIfCancellationRequested();
         }
         GC.KeepAlive(sut);
     }
+
+    private int TrackMetricCalls() => _telemetryProvider.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(ICachingTelemetryProvider.TrackMetric));
 
     private sealed record ObservedStatistics(Func<double?> Count, Func<double?> Size, Func<long?> Hits, Func<long?> Misses);
 }
