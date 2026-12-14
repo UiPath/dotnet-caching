@@ -12,9 +12,13 @@ internal sealed class InstanceInventoryReader(
     Func<IEnumerable<IServer>>? dependencyServers = null,
     string? destinationClaimKey = null,
     IReadOnlySet<string>? receivingStreamKeys = null,
-    int hashCap = 0)
+    int hashCap = 0,
+    int pageSize = InstanceInventoryReader.DefaultPageSize)
 {
-    private const int PageSize = 1_024;
+    /// <summary>The COUNT of one inventory SCAN call; the pace is charged once per page.</summary>
+    internal const int DefaultPageSize = 2_048;
+
+    private readonly int _pageSize = pageSize > 0 ? pageSize : throw new ArgumentOutOfRangeException(nameof(pageSize), pageSize, "The page size must be at least 1.");
     private readonly InstanceInventoryCache _cache = new(time);
 
     public TimeProvider TimeProvider { get; } = time;
@@ -321,7 +325,7 @@ internal sealed class InstanceInventoryReader(
         do
         {
             await scanner.PaceAsync(cursor, cancellationToken).ConfigureAwait(false);
-            var response = await SideScan.ReadAsync(primary, database, cursor, "*", PageSize, null).WaitAsync(cancellationToken).ConfigureAwait(false);
+            var response = await SideScan.ReadAsync(primary, database, cursor, "*", _pageSize, null).WaitAsync(cancellationToken).ConfigureAwait(false);
             (cursor, var keys) = ParsePage(response);
             // The TYPE commands of a page are pipelined, so a page costs one round trip. A key that vanished before its TYPE reads "none" and is skipped.
             var types = await Task.WhenAll(keys.Select(key => ReadTypeAsync(primary, database, key))).WaitAsync(cancellationToken).ConfigureAwait(false);

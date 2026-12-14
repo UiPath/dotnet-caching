@@ -15,13 +15,27 @@ public sealed class InstanceInventoryReaderEvidenceTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task Inventory_requests_one_paced_page_per_1024_keys()
+    public async Task Inventory_requests_one_paced_page_per_2048_keys_unless_the_page_size_is_set()
     {
         var primary = new ScriptedPrimary(First);
 
         await ReadAsync(primary);
 
-        primary.ScanCountHint.Should().Be(1_024);
+        primary.ScanCountHint.Should().Be(2_048);
+
+        var smaller = new ScriptedPrimary(First);
+
+        await Reader([smaller], RecordSide.Src, out _, pageSize: 17).ReadAsync(Budget, Ct);
+
+        smaller.ScanCountHint.Should().Be(17);
+    }
+
+    [Fact]
+    public void An_inventory_page_size_below_one_is_refused()
+    {
+        var create = () => Reader([new ScriptedPrimary(First)], RecordSide.Src, out _, pageSize: 0);
+
+        create.Should().Throw<ArgumentOutOfRangeException>();
     }
 
     [Fact]
@@ -353,7 +367,7 @@ public sealed class InstanceInventoryReaderEvidenceTests
 
     private static InstanceInventoryReader Reader(ScriptedPrimary primary, RecordSide role, out IDatabase raw) => Reader([primary], role, out raw);
 
-    private static InstanceInventoryReader Reader(ScriptedPrimary[] primaries, RecordSide role, out IDatabase raw, InstanceKeyRegistration? registration = null, int hashCap = 0)
+    private static InstanceInventoryReader Reader(ScriptedPrimary[] primaries, RecordSide role, out IDatabase raw, InstanceKeyRegistration? registration = null, int hashCap = 0, int pageSize = InstanceInventoryReader.DefaultPageSize)
     {
         var source = Substitute.For<IDatabase>();
         var sourceMux = Substitute.For<IConnectionMultiplexer>();
@@ -370,6 +384,6 @@ public sealed class InstanceInventoryReaderEvidenceTests
         var topology = new ScriptedTopology(primaries);
         var time = new ManualTimeProvider();
         var scanner = new MasterScanner(() => primaries.Select(primary => primary.Server), topology, 0, string.Empty, time, TimeSpan.Zero, attempts: 1);
-        return new InstanceInventoryReader(scanner, side, raw, registration ?? new InstanceKeyRegistration((_, _) => null), time, dependencyServers: () => [], hashCap: hashCap);
+        return new InstanceInventoryReader(scanner, side, raw, registration ?? new InstanceKeyRegistration((_, _) => null), time, dependencyServers: () => [], hashCap: hashCap, pageSize: pageSize);
     }
 }

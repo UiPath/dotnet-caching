@@ -11,10 +11,13 @@ internal sealed class InstanceDryRun(
     TimeProvider time,
     TimeSpan life,
     TimeSpan pace,
-    int count = 2_000,
+    int count = InstanceDryRun.DefaultScanCount,
     int maxHashFields = InstancePromotionOptions.DefaultMaxHashFields,
     Func<string, Func<string, string>>? cacheOf = null)
 {
+    /// <summary>COUNT of one dry-run SCAN call; the pace is charged once per page.</summary>
+    internal const int DefaultScanCount = 2_000;
+
     internal const string MovableClass = "movable";
     internal const string AmbiguousClass = "ambiguous";
     internal const string RefusedHashClass = "hash";
