@@ -17,7 +17,6 @@ internal sealed class InstanceMover
     internal const string HashRefusedAlert = "instance_hash_refused";
     private const string InstanceRunner = "instance";
     private const string PaceUnitPrefix = "instance:";
-    private const int PageConcurrency = 16;
 
     private readonly string _group;
     private readonly InstanceWitness _witness;
@@ -341,7 +340,7 @@ internal sealed class InstanceMover
 
             var width = state.State != KeyMoveStates.Done && _headroom.IsNearReserve(Target(state))
                 ? 1
-                : Math.Min(PageConcurrency, candidates.Count - index);
+                : Math.Min(_options.KeyConcurrency, candidates.Count - index);
             if (await MoveChunkAsync(pass, state, scan, candidates, index, width, cancellationToken).ConfigureAwait(false) is { } stop)
             {
                 return stop;

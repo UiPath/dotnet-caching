@@ -107,7 +107,7 @@ public sealed partial class InstanceMoverTests
             return InterceptingProxy.Proceed;
         });
 
-        var run = Run(kit, dst: observedDst, headroom: _ => Roomy, scanCount: 100);
+        var run = Run(kit, dst: observedDst, headroom: _ => Roomy, scanCount: 100, keyConcurrency: 4);
         var single = kit.LibraryPrefix + "single";
         await kit.RawSrc.StringSetAsync(single, "v-single");
         var outcome = await run.Witnesses.PromoteAsync(kit.Group, single, state, new InstancePromotionOptions(TimeSpan.FromHours(1), TimeSpan.FromSeconds(5), kit.Views.Changes), Ct);
