@@ -7,6 +7,10 @@ internal sealed class InventoryMoverStatus(KeyInventory inventory, TimeProvider 
 {
     public static readonly TimeSpan ReuseFor = TimeSpan.FromSeconds(30);
 
+    private const int SpacingPerScanTime = 4;
+
+    private static readonly TimeSpan LongestSpacing = TimeSpan.FromMinutes(5);
+
     private readonly ConcurrentDictionary<string, InventoryScan> _recent = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ScanFlight> _flights = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string Group, string Direction, string StateId), (string Evidence, long At)> _cleanSince = new();
@@ -39,7 +43,7 @@ internal sealed class InventoryMoverStatus(KeyInventory inventory, TimeProvider 
         InventoryScan? scan;
         try
         {
-            scan = await LatestAsync(group, state, confirmAt, drain: true, cancellationToken).ConfigureAwait(false);
+            scan = await LatestAsync(group, state, confirmAt, drain: true, spaced: !moverPassed && state.State == KeyMoveStates.Copying, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
@@ -67,7 +71,7 @@ internal sealed class InventoryMoverStatus(KeyInventory inventory, TimeProvider 
     {
         try
         {
-            return (await LatestAsync(group, state, null, drain: false, cancellationToken).ConfigureAwait(false))?.Result?.Residue;
+            return (await LatestAsync(group, state, null, drain: false, spaced: false, cancellationToken).ConfigureAwait(false))?.Result?.Residue;
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
@@ -112,7 +116,7 @@ internal sealed class InventoryMoverStatus(KeyInventory inventory, TimeProvider 
     }
 
     // The last finished inventory of this state, never waiting for one in flight; a new one starts when the held one is due.
-    private async Task<InventoryScan?> LatestAsync(string group, StateRecord state, long? confirmAt, bool drain, CancellationToken cancellationToken)
+    private async Task<InventoryScan?> LatestAsync(string group, StateRecord state, long? confirmAt, bool drain, bool spaced, CancellationToken cancellationToken)
     {
         var key = (state.Direction, state.Id, state.S3AckedAt);
         if (_flights.TryGetValue(group, out var running) && !SameState(running.Key, key))
@@ -123,7 +127,7 @@ internal sealed class InventoryMoverStatus(KeyInventory inventory, TimeProvider 
 
         var taken = await TakeFinishedAsync(group, cancellationToken).ConfigureAwait(false);
         var held = await HeldAsync(group, key, drain, taken, cancellationToken).ConfigureAwait(false);
-        if (!_flights.ContainsKey(group) && IsDue(held, confirmAt))
+        if (!_flights.ContainsKey(group) && IsDue(held, confirmAt, spaced))
         {
             _flights[group] = Start(group, state, key, cancellationToken);
             taken = await TakeFinishedAsync(group, cancellationToken).ConfigureAwait(false);
@@ -171,9 +175,17 @@ internal sealed class InventoryMoverStatus(KeyInventory inventory, TimeProvider 
         }
     }
 
-    // While a confirmation is pending, the held inventory stays until a scan begun now can confirm; otherwise it lasts ReuseFor from its end.
-    private bool IsDue(InventoryScan? held, long? confirmAt) => held is not { } scan
-        || (confirmAt is { } at && scan.At < at ? time.GetTimestamp() >= at : time.GetElapsedTime(scan.Done) >= ReuseFor);
+    // While a confirmation is pending, the held inventory stays until a scan begun now can confirm; otherwise it lasts ReuseAfter from its end.
+    private bool IsDue(InventoryScan? held, long? confirmAt, bool spaced) => held is not { } scan
+        || (confirmAt is { } at && scan.At < at ? time.GetTimestamp() >= at : time.GetElapsedTime(scan.Done) >= ReuseAfter(scan, spaced));
+
+    // In copying before the pass, an inventory also lasts four times as long as it took, at most five minutes, so a canary write is seen at most five minutes later than before.
+    private TimeSpan ReuseAfter(InventoryScan scan, bool spaced)
+    {
+        var spacing = spaced ? time.GetElapsedTime(scan.At, scan.Done) * SpacingPerScanTime : TimeSpan.Zero;
+        spacing = spacing < LongestSpacing ? spacing : LongestSpacing;
+        return spacing > ReuseFor ? spacing : ReuseFor;
+    }
 
     private ScanFlight Start(string group, StateRecord state, (string, string, long?) key, CancellationToken cancellationToken)
     {
