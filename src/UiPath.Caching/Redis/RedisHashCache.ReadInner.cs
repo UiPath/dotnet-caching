@@ -4,6 +4,51 @@ namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisHashCache
 {
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private static async ValueTask<bool> ReadHashEntryOnceAsync(RedisHashCache self, RedisKey key, HashEntryReadSlot read, bool atomic)
+    {
+        if (atomic)
+        {
+            var transaction = self.Database.CreateTransaction();
+            var snapshotEntries = transaction.HashGetAllAsync(key, CommandFlags.DemandMaster);
+            var snapshotTimeToLive = transaction.KeyTimeToLiveAsync(key, CommandFlags.DemandMaster);
+            if (!await transaction.ExecuteAsync(CommandFlags.DemandMaster).ConfigureAwait(false))
+            {
+                throw new InvalidOperationException("The read transaction was not committed");
+            }
+
+            read.TrySet(await snapshotEntries.ConfigureAwait(false), self.Clock.ToDateTimeOffset(await snapshotTimeToLive.ConfigureAwait(false)));
+            return true;
+        }
+
+        if (await self.TryReadScriptAsync(ReadWithExpirationScript, [key], self._logReadScriptUnavailable, self._pagedReadLimitArg).ConfigureAwait(false) is { } reply)
+        {
+            var (scriptEntries, scriptExpiration) = await self.ParseReplyAsync(key, reply).ConfigureAwait(false);
+            read.TrySet(scriptEntries, scriptExpiration);
+            return true;
+        }
+
+        // An HGETALL with a PTTL in one round trip. Not atomic: a key that expires between them reads as fields without a TTL.
+        var flags = self.ReadFlagsFor(key);
+        var hashEntriesTask = self.Database.HashGetAllAsync(key, flags);
+        var expireTimeToLiveTask = self.Database.KeyTimeToLiveAsync(key, flags);
+        try
+        {
+            var entries = await hashEntriesTask.ConfigureAwait(false);
+            var expiration = self.Clock.ToDateTimeOffset(await expireTimeToLiveTask.ConfigureAwait(false));
+            read.TrySet(entries, expiration);
+        }
+        catch
+        {
+            hashEntriesTask.Forget();
+            expireTimeToLiveTask.Forget();
+            throw;
+        }
+
+        return true;
+    }
+
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<T?> GetInnerAsync<T, TFormat>(CacheKey cacheKey, string field, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
@@ -55,6 +100,7 @@ internal sealed partial class RedisHashCache
         return ret;
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<IDictionary<string, T?>> GetInnerAsync<T, TFormat>(CacheKey cacheKey, string[] fields, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
@@ -125,6 +171,7 @@ internal sealed partial class RedisHashCache
         return ret;
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<IDictionary<string, T?>> GetInnerAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
@@ -186,6 +233,7 @@ internal sealed partial class RedisHashCache
         return format.Sniff ? GetInnerWithFoundAsync<T, ValueFormat>(cacheKey, format, token) : GetInnerWithFoundAsync<T, PlainFormat>(cacheKey, default, token);
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<(bool Found, IDictionary<string, T?> Values, bool RequiresKeyReplace)> GetInnerWithFoundAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
@@ -291,15 +339,16 @@ internal sealed partial class RedisHashCache
             token).ConfigureAwait(false);
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<ICacheEntry<IDictionary<string, T?>>> GetInnerCacheEntryAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token, bool atomic = false)
         where TFormat : struct, IValueFormat
     {
-        var ret = Default<T>();
-        if(!IsConnected)
+        if (!IsConnected)
         {
-            return atomic ? throw new InvalidOperationException("The cache is not connected") : ret;
+            return atomic ? throw new InvalidOperationException("The cache is not connected") : Default<T>();
         }
 
+        ICacheEntry<IDictionary<string, T?>>? ret = null;
         var redisKey = ToRedisKey(cacheKey, token);
         var operation = StartOperation<T>(nameof(GetInnerCacheEntryAsync));
         try
@@ -319,70 +368,34 @@ internal sealed partial class RedisHashCache
         }
         finally
         {
-            TrackRead(operation, ret.Found, redisKey);
+            TrackRead(operation, ret?.Found == true, redisKey);
         }
 
-        return ret;
+        return ret ?? Default<T>();
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<ICacheEntry<IDictionary<string, T?>>> GetCacheEntryForKeyAsync<T, TFormat>(RedisKey redisKey, TFormat format, CancellationToken token, bool atomic = false)
         where TFormat : struct, IValueFormat
     {
         token.ThrowIfCancellationRequested();
-        // Per attempt, since a retry cannot re-run a drained transaction; boxed so the pipeline stays bool.
-        var read = new StrongBox<StrongBox<(HashEntry[] Entries, DateTimeOffset? Expiration)>?>();
-        var committed = await _read.ExecuteAsync(static async (s, token) =>
+        // Per attempt, since a retry cannot re-run a drained transaction; one holder so the pipeline stays bool.
+        var read = new HashEntryReadSlot();
+        var committed = await _read.ExecuteAsync(static (s, token) =>
         {
             token.ThrowIfCancellationRequested();
-            if (s.Atomic)
-            {
-                var transaction = s.Self.Database.CreateTransaction();
-                var snapshotEntries = transaction.HashGetAllAsync(s.Key, CommandFlags.DemandMaster);
-                var snapshotTimeToLive = transaction.KeyTimeToLiveAsync(s.Key, CommandFlags.DemandMaster);
-                if (!await transaction.ExecuteAsync(CommandFlags.DemandMaster).ConfigureAwait(false))
-                {
-                    throw new InvalidOperationException("The read transaction was not committed");
-                }
-
-                Interlocked.CompareExchange(ref s.Read.Value, new((await snapshotEntries.ConfigureAwait(false), s.Self.Clock.ToDateTimeOffset(await snapshotTimeToLive.ConfigureAwait(false)))), null);
-                return true;
-            }
-
-            if (await s.Self.TryReadScriptAsync(ReadWithExpirationScript, [s.Key], s.Self._logReadScriptUnavailable, [(long)s.Self._fieldBatchSize * PagedReadFactor]).ConfigureAwait(false) is { } reply)
-            {
-                Interlocked.CompareExchange(ref s.Read.Value, new(await s.Self.ParseReplyAsync(s.Key, reply).ConfigureAwait(false)), null);
-                return true;
-            }
-
-            // An HGETALL with a PTTL in one round trip. Not atomic: a key that expires between them reads as fields without a TTL.
-            var flags = s.Self.ReadFlagsFor(s.Key);
-            var hashEntriesTask = s.Self.Database.HashGetAllAsync(s.Key, flags);
-            var expireTimeToLiveTask = s.Self.Database.KeyTimeToLiveAsync(s.Key, flags);
-            try
-            {
-                var entries = await hashEntriesTask.ConfigureAwait(false);
-                var expiration = s.Self.Clock.ToDateTimeOffset(await expireTimeToLiveTask.ConfigureAwait(false));
-                Interlocked.CompareExchange(ref s.Read.Value, new((entries, expiration)), null);
-            }
-            catch
-            {
-                hashEntriesTask.Forget();
-                expireTimeToLiveTask.Forget();
-                throw;
-            }
-
-            return true;
+            return ReadHashEntryOnceAsync(s.Self, s.Key, s.Read, s.Atomic);
         },
         (Self: this, Key: redisKey, Read: read, Atomic: atomic),
         default,
         token).ConfigureAwait(false);
-        if (!committed || read.Value is not { } result)
+        if (!committed || !read.TryGet(out var entries, out var expiration))
         {
             throw new InvalidOperationException("Unable to read from redis");
         }
 
         var unreadable = 0;
-        var entry = ParseCacheEntry<T>(redisKey, result.Value.Entries, result.Value.Expiration, format.Readable, ref unreadable, out var tagged);
+        var entry = ParseCacheEntry<T>(redisKey, entries, expiration, format.Readable, ref unreadable, out var tagged);
         if (!tagged)
         {
             TrackUnreadableRead(unreadable);
@@ -390,5 +403,36 @@ internal sealed partial class RedisHashCache
 
         // The layered fill must replace the whole hash when it cannot read the stored contents.
         return tagged || unreadable != 0 ? new UnreadableEntry<IDictionary<string, T?>>(entry) : entry;
+    }
+
+    private sealed class HashEntryReadSlot
+    {
+        private int _state;
+        private HashEntry[]? _entries;
+        private DateTimeOffset? _expiration;
+
+        public void TrySet(HashEntry[] entries, DateTimeOffset? expiration)
+        {
+            if (Interlocked.CompareExchange(ref _state, 1, 0) == 0)
+            {
+                _entries = entries;
+                _expiration = expiration;
+                Volatile.Write(ref _state, 2);
+            }
+        }
+
+        public bool TryGet([NotNullWhen(true)] out HashEntry[]? entries, out DateTimeOffset? expiration)
+        {
+            if (Volatile.Read(ref _state) == 2)
+            {
+                entries = _entries!;
+                expiration = _expiration;
+                return true;
+            }
+
+            entries = null;
+            expiration = null;
+            return false;
+        }
     }
 }

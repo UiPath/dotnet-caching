@@ -22,7 +22,10 @@ internal sealed partial class MultilayerCache
         }
 
         var options = _entryBuilder.BuildEntryOptions<T>(cacheKey, _clock.ToDateTimeOffset(_multiLayerCacheOptions.DefaultExpiration), token);
-        return _sharedInner && ServesStaleReads(policy) ? GetInnerOrStaleAsync<T>(options, policy) : GetInnerAsync<T>(options, policy);
+        var checkLocal = probe != LocalProbe.Miss;
+        return _sharedInner && ServesStaleReads(policy)
+            ? GetInnerOrStaleAsync<T>(options, policy, checkLocal)
+            : GetInnerAsync<T>(options, policy, checkLocal);
     }
 
     public ValueTask<T?> GetAsync<T>(Span<char> cacheKey, CachePolicy? policy, CancellationToken token = default)
@@ -61,7 +64,7 @@ internal sealed partial class MultilayerCache
             return new ValueTask<ICacheEntry<T?>>(effective.FailSafeAllowStaleReads == true && ReadKept<T>(cacheKey, effective) is { } kept ? kept : NullCache.NullCacheEntry<T?>.Instance);
         }
 
-        return GetCacheEntryMissAsync<T>(cacheKey, policy, token);
+        return GetCacheEntryMissAsync<T>(cacheKey, policy, token, checkLocal: probe != LocalProbe.Miss);
     }
 
     public ValueTask<ICacheEntry<T?>> GetCacheEntryAsync<T>(Span<char> cacheKey, CachePolicy? policy, CancellationToken token = default)
@@ -247,9 +250,10 @@ internal sealed partial class MultilayerCache
         return count == results.Length ? results : results[..count];
     }
 
-    private async ValueTask<T?> GetInnerAsync<T>(CacheEntryOptions options, CachePolicy policy)
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<T?> GetInnerAsync<T>(CacheEntryOptions options, CachePolicy policy, bool checkLocal = true)
     {
-        if (_memoryCache.TryGetValue<ICacheEntry<T>>(options.CacheKey.Name, out var entry) && Live(entry))
+        if (checkLocal && _memoryCache.TryGetValue<ICacheEntry<T>>(options.CacheKey.Name, out var entry) && Live(entry))
         {
             LogFoundLocal(Logged(options, typeof(T)));
             if(_connectionState.IsConnected)
@@ -280,16 +284,17 @@ internal sealed partial class MultilayerCache
         return !_sharedInner && policy.FailSafeAllowStaleReads == true && ReadKept<T>(options.CallerKey, policy) is { } kept ? kept.Value : default;
     }
 
-    private async ValueTask<ICacheEntry<T?>> GetCacheEntryMissAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token)
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<ICacheEntry<T?>> GetCacheEntryMissAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token, bool checkLocal = true)
     {
         policy ??= _defaultPolicy;
         var options = _entryBuilder.BuildEntryOptions<T>(cacheKey, _clock.ToDateTimeOffset(_multiLayerCacheOptions.DefaultExpiration), token);
         if (_sharedInner && ServesStaleReads(policy))
         {
-            return await GetCacheEntryInnerOrStaleAsync<T>(options, policy).ConfigureAwait(false);
+            return await GetCacheEntryInnerOrStaleAsync<T>(options, policy, checkLocal).ConfigureAwait(false);
         }
 
-        var entry = await GetCacheEntryInnerAsync<T>(options, policy).ConfigureAwait(false);
+        var entry = await GetCacheEntryInnerAsync<T>(options, policy, checkLocal).ConfigureAwait(false);
         if (!entry.Found && !_sharedInner && policy.FailSafeAllowStaleReads == true && ReadKept<T>(cacheKey, policy) is { } kept)
         {
             return kept;
@@ -371,9 +376,10 @@ internal sealed partial class MultilayerCache
         return results;
     }
 
-    private async ValueTask<ICacheEntry<T?>> GetCacheEntryInnerAsync<T>(CacheEntryOptions options, CachePolicy policy)
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<ICacheEntry<T?>> GetCacheEntryInnerAsync<T>(CacheEntryOptions options, CachePolicy policy, bool checkLocal = true)
     {
-        if (_memoryCache.TryGetValue<ICacheEntry<T?>>(options.CacheKey.Name, out var entry) && Live(entry))
+        if (checkLocal && _memoryCache.TryGetValue<ICacheEntry<T?>>(options.CacheKey.Name, out var entry) && Live(entry))
         {
             LogFoundLocal(Logged(options, typeof(T)));
             if (_connectionState.IsConnected || _useLocalOnlyWhenDisconnected)

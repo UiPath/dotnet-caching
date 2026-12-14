@@ -94,10 +94,11 @@ internal sealed partial class MultilayerCache
         return new StaleReadEntry<T>(EntryValidators.PublicEntry(kept), value.LocalDeadline);
     }
 
-    /// <summary>The twin of <see cref="GetInnerAsync{T}(CacheEntryOptions, CachePolicy)"/> for a read that may return the confirmed expired copy. It never asks the kept values.</summary>
-    private async ValueTask<T?> GetInnerOrStaleAsync<T>(CacheEntryOptions options, CachePolicy policy)
+    /// <summary>The twin of <see cref="GetInnerAsync{T}(CacheEntryOptions, CachePolicy, bool)"/> for a read that may return the confirmed expired copy. It never asks the kept values.</summary>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<T?> GetInnerOrStaleAsync<T>(CacheEntryOptions options, CachePolicy policy, bool checkLocal = true)
     {
-        var entry = await GetCacheEntryInnerAsync<T>(options, policy).ConfigureAwait(false);
+        var entry = await GetCacheEntryInnerAsync<T>(options, policy, checkLocal).ConfigureAwait(false);
         if (entry.Found)
         {
             return entry.Value;
@@ -106,10 +107,11 @@ internal sealed partial class MultilayerCache
         return ServedCopy<T>(entry, policy) is { } stale ? stale.Value : default;
     }
 
-    /// <summary>The twin of <see cref="GetCacheEntryInnerAsync{T}(CacheEntryOptions, CachePolicy)"/> for a read that may return the confirmed expired copy, as a public entry.</summary>
-    private async ValueTask<ICacheEntry<T?>> GetCacheEntryInnerOrStaleAsync<T>(CacheEntryOptions options, CachePolicy policy)
+    /// <summary>The twin of <see cref="GetCacheEntryInnerAsync{T}(CacheEntryOptions, CachePolicy, bool)"/> for a read that may return the confirmed expired copy, as a public entry.</summary>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<ICacheEntry<T?>> GetCacheEntryInnerOrStaleAsync<T>(CacheEntryOptions options, CachePolicy policy, bool checkLocal = true)
     {
-        var entry = await GetCacheEntryInnerAsync<T>(options, policy).ConfigureAwait(false);
+        var entry = await GetCacheEntryInnerAsync<T>(options, policy, checkLocal).ConfigureAwait(false);
         return ServedCopy<T>(entry, policy) ?? PublicMiss(entry);
     }
 

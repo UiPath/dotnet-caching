@@ -5,22 +5,17 @@ namespace UiPath.Caching;
 internal sealed partial class MultilayerHashCache
 {
     [OverloadResolutionPriority(1)]
-    public async ValueTask<T?> GetItemAsync<T>(CacheKey cacheKey, string field, CachePolicy? policy, CancellationToken token = default)
+    public ValueTask<T?> GetItemAsync<T>(CacheKey cacheKey, string field, CachePolicy? policy, CancellationToken token = default)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
-        if (!token.IsCancellationRequested && TryGetLocal<T>(cacheKey, out var local) && TryGetItem(local, field, out var item))
+        ICacheEntry<IDictionary<string, T?>>? local = null;
+        var probe = token.IsCancellationRequested ? LocalProbe.Unavailable : ProbeLocal<T>(cacheKey, out local);
+        if (probe == LocalProbe.Hit && TryGetItem(local!, field, out var item))
         {
-            return item;
+            return new ValueTask<T?>(item);
         }
 
-        policy ??= _defaultPolicy;
-        var cacheEntry = await GetCacheEntryAsync<T>(_entryBuilder.BuildEntryOptions<T>(cacheKey, [field], default, token: token), policy);
-        if (cacheEntry.Value == null)
-        {
-            return default;
-        }
-
-        return cacheEntry.Value.TryGetValue(field, out var value) ? value : default;
+        return GetItemMissAsync<T>(cacheKey, field, policy, localMissed: probe == LocalProbe.Miss, token);
     }
 
     public ValueTask<T?> GetItemAsync<T>(Span<char> cacheKey, string field, CachePolicy? policy, CancellationToken token = default)
@@ -40,13 +35,15 @@ internal sealed partial class MultilayerHashCache
     public async ValueTask<IDictionary<string, T?>> GetAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
-        if (!token.IsCancellationRequested && TryGetLocal<T>(cacheKey, out var local))
+        ICacheEntry<IDictionary<string, T?>>? local = null;
+        var probe = token.IsCancellationRequested ? LocalProbe.Unavailable : ProbeLocal<T>(cacheKey, out local);
+        if (probe == LocalProbe.Hit)
         {
-            return local.Value ?? Empty<T>();
+            return local!.Value ?? Empty<T>();
         }
 
         policy ??= _defaultPolicy;
-        var cacheEntry = await GetCacheEntryAsync<T>(_entryBuilder.BuildEntryOptions<T>(cacheKey, token), policy);
+        var cacheEntry = await GetCacheEntryAsync<T>(_entryBuilder.BuildEntryOptions<T>(cacheKey, token), policy, localMissed: probe == LocalProbe.Miss).ConfigureAwait(false);
         return cacheEntry.Value ?? Empty<T>();
     }
 
@@ -86,13 +83,15 @@ internal sealed partial class MultilayerHashCache
     public ValueTask<ICacheEntry<IDictionary<string, T?>>> GetCacheEntryAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
-        if (!token.IsCancellationRequested && TryGetLocal<T>(cacheKey, out var local))
+        ICacheEntry<IDictionary<string, T?>>? local = null;
+        var probe = token.IsCancellationRequested ? LocalProbe.Unavailable : ProbeLocal<T>(cacheKey, out local);
+        if (probe == LocalProbe.Hit)
         {
-            return new ValueTask<ICacheEntry<IDictionary<string, T?>>>(local);
+            return new ValueTask<ICacheEntry<IDictionary<string, T?>>>(local!);
         }
 
         policy ??= _defaultPolicy;
-        return GetCacheEntryAsync<T>(_entryBuilder.BuildEntryOptions<T>(cacheKey, token), policy);
+        return GetCacheEntryAsync<T>(_entryBuilder.BuildEntryOptions<T>(cacheKey, token), policy, localMissed: probe == LocalProbe.Miss);
     }
 
     public ValueTask<ICacheEntry<IDictionary<string, T?>>> GetCacheEntryAsync<T>(Span<char> cacheKey, CachePolicy? policy, CancellationToken token = default)
@@ -107,6 +106,47 @@ internal sealed partial class MultilayerHashCache
         return GetCacheEntryAsync<T>(new CacheKey(cacheKey), policy, token);
     }
 
+    private static bool TryGetOrdinalField<T>(IDictionary<string, T?>? values, string field, out T? value)
+    {
+        ArgumentNullException.ThrowIfNull(field);
+        if (values is null)
+        {
+            value = default;
+            return false;
+        }
+
+        if (values is Dictionary<string, T?> dict && ReferenceEquals(dict.Comparer, EqualityComparer<string>.Default))
+        {
+            return dict.TryGetValue(field, out value);
+        }
+
+        if (values is ImmutableDictionary<string, T?> immutable && ReferenceEquals(immutable.KeyComparer, EqualityComparer<string>.Default))
+        {
+            return immutable.TryGetValue(field, out value);
+        }
+
+        foreach (var pair in values)
+        {
+            if (string.Equals(pair.Key, field, StringComparison.Ordinal))
+            {
+                value = pair.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<T?> GetItemMissAsync<T>(CacheKey cacheKey, string field, CachePolicy? policy, bool localMissed, CancellationToken token)
+    {
+        policy ??= _defaultPolicy;
+        var cacheEntry = await GetCacheEntryAsync<T>(_entryBuilder.BuildEntryOptions<T>(cacheKey, token), policy, localMissed).ConfigureAwait(false);
+        return TryGetOrdinalField(cacheEntry.Value, field, out var value) ? value : default;
+    }
+
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<ICacheEntry<IDictionary<string, T?>>> GetCacheEntryAsync<T>(InternalHashCacheEntryOptions options, CachePolicy policy, bool localMissed = false)
     {
         if (!localMissed && _memoryCache.TryGetValue<ICacheEntry<IDictionary<string, T?>>>(options.CacheKey.Name, out var cacheEntry) && !Foreign(cacheEntry))

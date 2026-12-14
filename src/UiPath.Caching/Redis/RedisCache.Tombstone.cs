@@ -386,9 +386,9 @@ internal sealed partial class RedisCache : IFencedFillTier
             }
 
             // Value and TTL in one transaction, so a frame with a window, expired or not, is told from unreadable bytes.
-            var read = new StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?>();
+            var read = new EntryReadSlot();
             await ReadOnceAsync(this, redisKey, read, atomic: true).ConfigureAwait(false);
-            var (held, expiration) = read.Value!.Value;
+            read.TryGet(out var held, out var expiration);
             if (held.IsNull || TombstoneValue.Is(held))
             {
                 return UnreadableReplace.Changed;

@@ -33,6 +33,7 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
     private readonly CacheOptions _cacheOptions;
     private readonly bool _auditLargeValues;
     private readonly int _fieldBatchSize;
+    private readonly RedisValue[] _pagedReadLimitArg;
     private ValueFormatResolver _formats;
 
     public RedisHashCache(
@@ -62,6 +63,7 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
         _redisKeyStrategy = RedisKeyStrategies.Resolve(redisCacheOptions, _cacheOptions, GetType());
         CachesNulls = redisCacheOptions.CacheNullValues;
         _fieldBatchSize = Math.Max(1, redisCacheOptions.HashFieldBatchSize);
+        _pagedReadLimitArg = [(long)_fieldBatchSize * PagedReadFactor];
         _auditLargeValues = _cacheOptions.AuditEnabled && _cacheOptions.LargeValueThreshold > 0;
     }
 
