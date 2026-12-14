@@ -88,8 +88,9 @@ apps=() plans=() ports=() names=() projects=() frameworks=()
 for project in tests/*/*.csproj; do
   module=$(basename "$project" .csproj)
   case "$module" in
-    UiPath.Caching.Tests) shards=4; seconds=480 ;;
-    UiPath.Caching.Migration.Tests) shards=2; seconds=222 ;;
+    # Summed shard wall time of main run 49386727752 (net10.0), with the key move classes' measured share moved to Migration.
+    UiPath.Caching.Tests) shards=3; seconds=836 ;;
+    UiPath.Caching.Migration.Tests) shards=3; seconds=1428 ;;
     *) shards=1; seconds=0 ;;
   esac
   for tfm in "${tfms[@]}"; do

@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.Config;
-using UiPath.Caching.Redis;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests;
 

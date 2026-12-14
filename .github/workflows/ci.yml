@@ -127,16 +127,15 @@ jobs:
         env:
           RUN_REDIS_INTEGRATION_TESTS: '1'
         run: |
-          core=""
-          for c in KeyMove.MoveScriptsClusterTests KeyMove.KeyedPartialClusterTests KeyMove.GenerationClusterTests KeyMove.GroupDataOpsClusterTests \
-                   KeyMove.StateClusterTests KeyMove.StateBarrierProofTests KeyMove.ClaimStoreTests KeyMove.ClearSweepTests KeyMove.KeyMoveSweepTests \
-                   KeyMove.MovePlacementTests KeyMove.PreflightTests KeyMove.RegisteredKeySpaceDataTests KeyMove.StageCommandsTests \
-                   KeyMove.StateReviewFixesTests Redis.RedisConnectorSelectProbeTests; do
-            core="$core -class UiPath.Caching.Tests.$c"
+          library=""
+          for c in MoveScriptsClusterTests KeyedPartialClusterTests GenerationClusterTests GroupDataOpsClusterTests \
+                   StateClusterTests StateBarrierProofTests ClaimStoreTests ClearSweepTests KeyMoveSweepTests \
+                   MovePlacementTests PreflightTests RegisteredKeySpaceDataTests StageCommandsTests StateReviewFixesTests; do
+            library="$library -class UiPath.Caching.Tests.KeyMove.$c"
           done
+          ./tests/UiPath.Caching.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Tests -class UiPath.Caching.Tests.Redis.RedisConnectorSelectProbeTests
           # shellcheck disable=SC2086 # one argument per word
-          ./tests/UiPath.Caching.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Tests $core
-          ./tests/UiPath.Caching.Migration.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Migration.Tests \
+          ./tests/UiPath.Caching.Migration.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Migration.Tests $library \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveHashClusterTests -class UiPath.Caching.Migration.Tests.KeyMove.MoverLeaseTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveBatchClusterTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveInterleavingTests \

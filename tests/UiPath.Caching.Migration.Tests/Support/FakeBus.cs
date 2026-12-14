@@ -1,5 +1,3 @@
-using UiPath.Caching.Broadcast;
-
 namespace UiPath.Caching.Migration.Tests.Support;
 
 /// <summary>An in-process event bus: each node sees every event the other nodes publish, as the real topics do.</summary>

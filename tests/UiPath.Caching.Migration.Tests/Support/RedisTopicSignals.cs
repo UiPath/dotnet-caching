@@ -1,8 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
-using UiPath.Caching.Broadcast;
-using UiPath.Caching.Broadcast.Redis;
-using UiPath.Caching.Redis;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests.Support;
 

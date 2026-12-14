@@ -48,6 +48,7 @@ internal sealed class OperationSignals
         return proxy;
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1852", Justification = "DispatchProxy.Create rejects a sealed proxy type.")]
     public class ObservedCalls : DispatchProxy
     {
         internal object Target { get; set; } = null!;

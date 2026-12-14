@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- The router is built on public API only; its tests reach the router's own internals and the library's public API. -->
+  <!-- The tests reach the internals of the Migration package and of the library. -->
   <PropertyGroup>
     <TargetFrameworks>$(TargetFrameworks)</TargetFrameworks>
     <OutputType>Exe</OutputType>
@@ -15,22 +15,31 @@
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
     <PackageReference Include="Microsoft.Testing.Extensions.HangDump" />
     <PackageReference Include="AwesomeAssertions" />
+    <PackageReference Include="NSubstitute" />
+    <PackageReference Include="NSubstitute.Analyzers.CSharp">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
     <PackageReference Include="Microsoft.Extensions.Hosting" />
   </ItemGroup>
 
-  <!-- The two-server kit of the instance move tests and the manual clock, shared with the library tests. -->
+  <!-- Test support shared with the library tests. -->
   <ItemGroup>
     <Compile Include="..\UiPath.Caching.Tests\ManualTimeProvider.cs" Link="Support\Shared\ManualTimeProvider.cs" />
     <Compile Include="..\UiPath.Caching.Tests\Fakes\TestSignal.cs" Link="Support\Shared\TestSignal.cs" />
-    <Compile Include="..\UiPath.Caching.Tests\KeyMove\TwoServerKit.cs" Link="Support\TwoServers\TwoServerKit.cs" />
-    <Compile Include="..\UiPath.Caching.Tests\KeyMove\TwoServerFixture.cs" Link="Support\TwoServers\TwoServerFixture.cs" />
-    <Compile Include="..\UiPath.Caching.Tests\KeyMove\TwoServersCollection.cs" Link="Support\TwoServers\TwoServersCollection.cs" />
-    <Compile Include="..\UiPath.Caching.Tests\KeyMove\ScriptedGenerations.cs" Link="Support\TwoServers\ScriptedGenerations.cs" />
-    <Compile Include="..\UiPath.Caching.Tests\Redis\InterceptingProxy.cs" Link="Support\TwoServers\InterceptingProxy.cs" />
-    <Compile Include="..\UiPath.Caching.Tests\KeyMove\FakeRoles.cs" Link="Support\TwoServers\FakeRoles.cs" />
-    <Compile Include="..\UiPath.Caching.Tests\KeyMove\ReplicaWaitHook.cs" Link="Support\TwoServers\ReplicaWaitHook.cs" />
-    <Compile Include="..\UiPath.Caching.Tests\KeyMove\FakeKeySpace.cs" Link="Support\TwoServers\FakeKeySpace.cs" />
-    <Compile Include="..\UiPath.Caching.Tests\KeyMove\ProgressReader.cs" Link="Support\TwoServers\ProgressReader.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Fakes\AsyncTestSignal.cs" Link="Support\Shared\AsyncTestSignal.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Redis\InterceptingProxy.cs" Link="Support\Shared\InterceptingProxy.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Redis\RedisContainerFixture.cs" Link="Support\Shared\RedisContainerFixture.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Redis\RedisAllocationCollection.cs" Link="Support\Shared\RedisAllocationCollection.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Telemetry\RecordingTelemetryProvider.cs" Link="Support\Shared\RecordingTelemetryProvider.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Redis\RedisTestKeys.cs" Link="Support\Shared\RedisTestKeys.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Redis\RedisConsumerClock.cs" Link="Support\Shared\RedisConsumerClock.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Redis\SettledConnections.cs" Link="Support\Shared\SettledConnections.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Fakes\Forwarding.cs" Link="Support\Shared\Forwarding.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\WarningLogger.cs" Link="Support\Shared\WarningLogger.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\KeepRunningTestsReachable.cs" Link="Support\Shared\KeepRunningTestsReachable.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\ThreadPoolFloor.cs" Link="Support\Shared\ThreadPoolFloor.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Broadcast\OperationSignals.cs" Link="Support\Shared\OperationSignals.cs" />
     <Compile Include="..\UiPath.Caching.Tests\PublicXmlDocs.cs" Link="Support\PublicXmlDocs.cs" />
   </ItemGroup>
 

@@ -1,4 +1,4 @@
-using UiPath.Caching.Redis;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests;
 

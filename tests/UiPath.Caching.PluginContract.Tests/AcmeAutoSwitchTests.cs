@@ -1,7 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
-using UiPath.Caching.Broadcast;
 using UiPath.Caching.PluginContract.Tests.Support;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.PluginContract.Tests;
 

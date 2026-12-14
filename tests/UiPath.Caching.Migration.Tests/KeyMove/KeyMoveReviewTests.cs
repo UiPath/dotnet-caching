@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using UiPath.Caching.Broadcast;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration.Tests.KeyMove.Harness;
 

@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging.Abstractions;
-using UiPath.Caching.Broadcast;
 
 namespace UiPath.Caching.Migration.Tests;
 

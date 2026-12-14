@@ -1,10 +1,8 @@
 #if !NET11_0_OR_GREATER
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using UiPath.Caching.Config;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Sample.MoveSample;
 
 namespace UiPath.Caching.Migration.Tests;

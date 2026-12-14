@@ -6,6 +6,7 @@ using StackExchange.Redis.Maintenance;
 namespace UiPath.Caching.Tests.Fakes;
 
 /// <summary>A proxy that forwards every call to a real <typeparamref name="T"/>, after a test has looked at it, answered it or changed the reply.</summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1852", Justification = "DispatchProxy.Create rejects a sealed proxy type.")]
 internal class Forwarding<T> : DispatchProxy
     where T : class
 {

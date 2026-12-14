@@ -2,11 +2,9 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using UiPath.Caching.Broadcast;
 using UiPath.Caching.CloudEvents;
 using UiPath.Caching.Config;
 using UiPath.Caching.PluginContract.Tests.Support;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.PluginContract.Tests;
 
