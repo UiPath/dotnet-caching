@@ -16,6 +16,7 @@ internal sealed class StreamStatistics : IDisposable
     private readonly Dictionary<RedisKey, StreamEntry> _streams = [];
     private readonly Lock _gate = new();
     private volatile bool _stopped;
+    private volatile bool _leaseEnded;
 
     public StreamStatistics(ICachingTelemetryProvider telemetryProvider, TimeProvider clock, TimeSpan period)
     {
@@ -32,9 +33,15 @@ internal sealed class StreamStatistics : IDisposable
             return;
         }
 
+        var live = _clock.GetTimestamp() < snapshot.LeaseEnds;
         if (_observable is null)
         {
-            Push(snapshot);
+            if (live)
+            {
+                _leaseEnded = false;
+                Push(snapshot);
+            }
+
             return;
         }
 
@@ -45,16 +52,25 @@ internal sealed class StreamStatistics : IDisposable
                 return;
             }
 
+            if (live)
+            {
+                _leaseEnded = false;
+            }
+
             if (!_streams.TryGetValue(snapshot.Stream, out var entry))
             {
                 entry = RegisterStream(snapshot.Stream, _observable);
                 _streams.Add(snapshot.Stream, entry);
             }
 
-            Reconcile(entry, snapshot, _observable);
-            Volatile.Write(ref entry.Snapshot, snapshot);
+            var published = new PublishedSnapshot(snapshot);
+            Reconcile(entry, published, _observable);
+            Volatile.Write(ref entry.Published, published);
         }
     }
+
+    /// <summary>Stops every reading at once; a later publish with a live lease reopens them.</summary>
+    public void EndLease() => _leaseEnded = true;
 
     public void Remove(RedisKey stream)
     {
@@ -126,20 +142,6 @@ internal sealed class StreamStatistics : IDisposable
 
     private static TelemetryTags<string> GroupTags(RedisKey stream, string group) => [new(StreamTag, stream.ToString()), new(GroupTag, group)];
 
-    private static GroupSnapshot? Find(StreamSnapshot snapshot, string group)
-    {
-        var groups = snapshot.Groups;
-        for (var i = 0; i < groups.Count; i++)
-        {
-            if (string.Equals(groups[i].Name, group, StringComparison.Ordinal))
-            {
-                return groups[i];
-            }
-        }
-
-        return null;
-    }
-
     private static double AgeSeconds(DateTimeOffset lastDelivered, DateTimeOffset now) => Math.Max(0, (now - lastDelivered).TotalSeconds);
 
     private StreamEntry RegisterStream(RedisKey stream, IObservableTelemetryProvider observable)
@@ -162,9 +164,10 @@ internal sealed class StreamStatistics : IDisposable
         return entry;
     }
 
-    private void Reconcile(StreamEntry entry, StreamSnapshot snapshot, IObservableTelemetryProvider observable)
+    private void Reconcile(StreamEntry entry, PublishedSnapshot published, IObservableTelemetryProvider observable)
     {
-        foreach (var departed in entry.Groups.Keys.Where(name => Find(snapshot, name) is null).ToList())
+        var snapshot = published.Snapshot;
+        foreach (var departed in entry.Groups.Keys.Where(name => !published.ByName.ContainsKey(name)).ToList())
         {
             entry.Groups.Remove(departed, out var handles);
             DisposeAll(handles!);
@@ -203,25 +206,22 @@ internal sealed class StreamStatistics : IDisposable
         return handles;
     }
 
-    private StreamSnapshot? Fresh(StreamEntry entry, DateTimeOffset now)
+    private PublishedSnapshot? Fresh(StreamEntry entry, long now)
     {
-        if (_stopped)
+        if (_stopped || _leaseEnded)
         {
             return null;
         }
 
-        var snapshot = Volatile.Read(ref entry.Snapshot);
-        return snapshot is not null && now < snapshot.LeaseEnds && now - snapshot.SampledAt <= _maxAge ? snapshot : null;
+        var published = Volatile.Read(ref entry.Published);
+        return published is not null && now < published.Snapshot.LeaseEnds && _clock.GetElapsedTime(published.Snapshot.SampledAt, now) <= _maxAge ? published : null;
     }
 
     private double? ReadStream(StreamEntry entry, Func<StreamSnapshot, double> select) =>
-        Fresh(entry, _clock.GetUtcNow()) is { } snapshot ? select(snapshot) : null;
+        Fresh(entry, _clock.GetTimestamp()) is { } published ? select(published.Snapshot) : null;
 
-    private double? ReadGroup(StreamEntry entry, string group, Func<GroupSnapshot, DateTimeOffset, double?> select)
-    {
-        var now = _clock.GetUtcNow();
-        return Fresh(entry, now) is { } snapshot && Find(snapshot, group) is { } found ? select(found, now) : null;
-    }
+    private double? ReadGroup(StreamEntry entry, string group, Func<GroupSnapshot, DateTimeOffset, double?> select) =>
+        Fresh(entry, _clock.GetTimestamp()) is { } published && published.ByName.TryGetValue(group, out var found) ? select(found, _clock.GetUtcNow()) : null;
 
     private void Push(StreamSnapshot snapshot)
     {
@@ -275,9 +275,26 @@ internal sealed class StreamStatistics : IDisposable
         }
     }
 
+    private sealed class PublishedSnapshot
+    {
+        public PublishedSnapshot(StreamSnapshot snapshot)
+        {
+            Snapshot = snapshot;
+            ByName = new Dictionary<string, GroupSnapshot>(snapshot.Groups.Count, StringComparer.Ordinal);
+            foreach (var group in snapshot.Groups)
+            {
+                ByName[group.Name] = group;
+            }
+        }
+
+        public StreamSnapshot Snapshot { get; }
+
+        public Dictionary<string, GroupSnapshot> ByName { get; }
+    }
+
     private sealed class StreamEntry
     {
-        public StreamSnapshot? Snapshot;
+        public PublishedSnapshot? Published;
 
         public List<IDisposable> Registrations { get; } = [];
 

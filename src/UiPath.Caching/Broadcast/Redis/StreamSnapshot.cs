@@ -7,5 +7,5 @@ internal sealed record StreamSnapshot(
     long RadixTreeKeys,
     long RadixTreeNodes,
     IReadOnlyList<GroupSnapshot> Groups,
-    DateTimeOffset SampledAt,
-    DateTimeOffset LeaseEnds);
+    long SampledAt,
+    long LeaseEnds);

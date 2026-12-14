@@ -6,7 +6,10 @@ public static class Metrics
     public const string Prefix = "Caching.Stats.";
     public const string Stream = Prefix + "Stream";
     public const string StreamGroup = Prefix + "StreamGroup";
+#pragma warning disable S1133 // removing an [Obsolete] public member is a breaking change for consumers
+    [Obsolete("No longer sent. Use StreamGroupConsumersMaxIdle and StreamGroupConsumersPending.")]
     public const string StreamConsumer = Prefix + "StreamConsumer";
+#pragma warning restore S1133
     public const string StreamLength = Stream + ".Length";
     public const string StreamConsumerGroupCount = Stream + ".ConsumerGroupCount";
     public const string StreamRadixTreeKeys = Stream + ".RadixTreeKeys";
