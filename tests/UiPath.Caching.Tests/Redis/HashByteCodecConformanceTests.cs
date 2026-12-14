@@ -3,10 +3,9 @@ using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.MessagePack;
-using UiPath.Caching.Tests.Redis;
-using Doc = UiPath.Caching.Tests.KeyMove.ByteCodecConformanceTests.Doc;
+using Doc = UiPath.Caching.Tests.Redis.ByteCodecConformanceTests.Doc;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Tests.Redis;
 
 // The hash byte seam of the Redis hash cache against the cache's own write and read, on the fields a raw HGETALL sees.
 [Collection("RedisIntegration")]

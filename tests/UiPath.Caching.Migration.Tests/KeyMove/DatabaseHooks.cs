@@ -1,6 +1,6 @@
 using System.Reflection;
 using StackExchange.Redis;
-using InterceptingProxy = UiPath.Caching.Tests.KeyMove.InterceptingProxy;
+using InterceptingProxy = UiPath.Caching.Tests.Redis.InterceptingProxy;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 

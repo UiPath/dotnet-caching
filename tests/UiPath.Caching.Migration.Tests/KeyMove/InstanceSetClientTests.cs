@@ -192,14 +192,14 @@ public sealed class InstanceSetClientTests(TwoServerFixture fixture)
     {
         var target = reverse ? RecordSide.Src : RecordSide.Dst;
         var attempts = 0;
-        await using var kit = await InstanceSetKit.OpenAsync(fixture, reverse, (side, db) => side != target ? db : UiPath.Caching.Tests.KeyMove.InterceptingProxy.Wrap(db, (method, _) =>
+        await using var kit = await InstanceSetKit.OpenAsync(fixture, reverse, (side, db) => side != target ? db : UiPath.Caching.Tests.Redis.InterceptingProxy.Wrap(db, (method, _) =>
         {
             if (method.Name == nameof(IDatabase.ScriptEvaluateAsync))
             {
                 Interlocked.Increment(ref attempts);
             }
 
-            return UiPath.Caching.Tests.KeyMove.InterceptingProxy.Proceed;
+            return UiPath.Caching.Tests.Redis.InterceptingProxy.Proceed;
         }));
         var control = kit.Rig.Kit.Placement.Names(kit.Target).ControlFor(kit.Rig.Kit.Group, kit.SetKey);
         await kit.Db(kit.Target).HashSetAsync(control, MoveScripts.ExitFenceEpochField, kit.State.Ep + 1);

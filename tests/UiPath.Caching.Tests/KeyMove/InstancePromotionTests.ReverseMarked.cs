@@ -1,6 +1,7 @@
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
 using UiPath.Caching.KeyMove;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.KeyMove;
 
@@ -330,7 +331,7 @@ public sealed partial class InstancePromotionTests
         var (l, n) = (Records(kit, RecordSide.Src, logical), Records(kit, RecordSide.Dst, logical));
         await kit.RawDst.StringSetAsync(n.Effect.Data, "v1");
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        var warnings = new FailSafeLifetimeWarningTests.WarningLogger();
+        var warnings = new WarningLogger();
         var counted = new List<long>();
         using var listener = CountMarkerCleanupFailures(kit.Group, counted);
 
