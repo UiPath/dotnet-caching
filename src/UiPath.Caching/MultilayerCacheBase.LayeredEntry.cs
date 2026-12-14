@@ -234,6 +234,7 @@ public abstract partial class MultilayerCacheBase
                 : FetchThroughRunAsync(options, policy);
 
         /// <summary>As <see cref="FetchAndKeepAsync"/>, run by the reader that started the read, which ends the run itself before its own task completes: out of the table and settled for the readers that joined.</summary>
+        [AsyncMethodBuilder(typeof(Pooled<>))]
         private async ValueTask<ICacheEntry<TValue>> FetchAndEndAsync(TOptions options, CachePolicy policy, IInFlightEnd<object?> run)
         {
             ICacheEntry<TValue> fetched;
@@ -259,6 +260,7 @@ public abstract partial class MultilayerCacheBase
         }
 
         /// <summary>The shared read through its run: a reader that can cancel starts it, and any reader that finds one in progress joins it.</summary>
+        [AsyncMethodBuilder(typeof(Pooled<>))]
         private async ValueTask<ICacheEntry<TValue>> FetchThroughRunAsync(TOptions options, CachePolicy policy) =>
             (ICacheEntry<TValue>)(await cache._innerReads.RunAsync(
                 SharedReadKey(options, shape.EntryType, policy),

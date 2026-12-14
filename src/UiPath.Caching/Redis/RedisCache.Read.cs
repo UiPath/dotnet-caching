@@ -167,7 +167,7 @@ internal sealed partial class RedisCache
 
     /// <summary>One attempt at the read: the snapshot transaction, the script, or a GET with a PTTL.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
-    private static async ValueTask<bool> ReadOnceAsync(RedisCache self, RedisKey key, StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?> read, bool atomic)
+    private static async ValueTask<bool> ReadOnceAsync(RedisCache self, RedisKey key, EntryReadSlot read, bool atomic)
     {
         if (atomic)
         {
@@ -179,13 +179,14 @@ internal sealed partial class RedisCache
                 throw new InvalidOperationException("The read transaction was not committed");
             }
 
-            Interlocked.CompareExchange(ref read.Value, new((await snapshotValue.ConfigureAwait(false), self.Clock.ToDateTimeOffset(await snapshotTimeToLive.ConfigureAwait(false)))), null);
+            read.TrySet(await snapshotValue.ConfigureAwait(false), self.Clock.ToDateTimeOffset(await snapshotTimeToLive.ConfigureAwait(false)));
             return true;
         }
 
         if (await self.TryReadScriptAsync(ReadWithExpirationScript, [key], self._logReadScriptUnavailable).ConfigureAwait(false) is { } reply)
         {
-            Interlocked.CompareExchange(ref read.Value, new(ReadReply(reply, self.Clock)), null);
+            var (scriptValue, scriptExpiration) = ReadReply(reply, self.Clock);
+            read.TrySet(scriptValue, scriptExpiration);
             return true;
         }
 
@@ -197,7 +198,7 @@ internal sealed partial class RedisCache
         {
             var value = await valueTask.ConfigureAwait(false);
             var expiration = self.Clock.ToDateTimeOffset(await timeToLiveTask.ConfigureAwait(false));
-            Interlocked.CompareExchange(ref read.Value, new((value, expiration)), null);
+            read.TrySet(value, expiration);
             return true;
         }
         catch
@@ -476,6 +477,7 @@ internal sealed partial class RedisCache
     }
 
     // GenerateAndStoreAsync carries an inlined copy of this read; a change to one goes in both.
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<(bool Found, T? Value, bool Windowed)> ReadGetOrAddProbeAsync<T, TFormat>(RedisKey redisKey, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
@@ -527,6 +529,7 @@ internal sealed partial class RedisCache
         return (found, deserialized, windowed);
     }
 
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<T?> GetAsync<T, TFormat>(RedisKey redisKey, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
@@ -729,6 +732,7 @@ internal sealed partial class RedisCache
         unreadable == 0 ? default : RemoveUnreadableAsync<T>(key, value, unreadable, token);
 
     /// <summary>The entry read starting with a plain value and TTL pair, or with <paramref name="oneGet"/> a GET that a deadline frame answers alone.</summary>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S2436:Types and methods should not have too many generic parameters", Justification = "The struct format and result shape keep the shared Redis read free of boxing and virtual dispatch. The entry value and shaped result types are separate type parameters.")]
     private async ValueTask<TResult> GetCacheEntryReadAsync<T, TFormat, TShape, TResult>(CacheKey cacheKey, TFormat format, string methodName, CancellationToken token, bool oneGet = false)
         where TFormat : struct, IValueFormat
@@ -765,26 +769,24 @@ internal sealed partial class RedisCache
             }
             else
             {
-                // Per attempt; boxed so the pipeline stays bool.
-                var read = new StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?>();
-                var committed = await _read.ExecuteAsync(static async (s, token) =>
+                // Per attempt; one holder so the pipeline stays bool without allocating an inner box.
+                var read = new EntryReadSlot();
+                var committed = await _read.ExecuteAsync(static (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
-                    await ReadOnceAsync(s.Self, s.Key, s.Read, atomic: false).ConfigureAwait(false);
-                    return true;
+                    return ReadOnceAsync(s.Self, s.Key, s.Read, atomic: false);
                 },
                 (Self: this, Key: redisKey, Read: read),
                 default,
                 token).ConfigureAwait(false);
 
-                if (!committed || read.Value is not { } result)
+                if (!committed || !read.TryGet(out value, out expiration))
                 {
                     // The pipeline gave its default: an open circuit refused the read.
                     ret = UnconfirmedMiss<T>.Instance;
                     return TShape.Of(ret, fromRead: true, expired: false, redisKey, operation);
                 }
 
-                (value, expiration) = result.Value;
                 life = KeyLife.Late(expiration);
             }
 
@@ -1005,7 +1007,7 @@ internal sealed partial class RedisCache
             var anchoredOnly = format.Frame.Window > TimeSpan.Zero;
             if (!anchoredOnly)
             {
-                var read = new StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?>();
+                var read = new EntryReadSlot();
                 var committed = await _read.ExecuteAsync(static (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
@@ -1015,13 +1017,11 @@ internal sealed partial class RedisCache
                 default,
                 token).ConfigureAwait(false);
 
-                if (!committed || read.Value is not { } result)
+                if (!committed || !read.TryGet(out value, out var expiration))
                 {
                     operation.Stop();
                     return default;
                 }
-
-                (value, var expiration) = result.Value;
                 snapshot = InterpretSnapshot<T, TFormat>(redisKey, value, KeyLife.Late(expiration), Clock.ToDateTimeOffset(expiration), format, out var frame);
                 anchoredOnly = frame.ReadAgain;
             }
@@ -1384,4 +1384,35 @@ internal sealed partial class RedisCache
     /// <summary>Every key as a miss, except those already marked unconfirmed: a later failure does not confirm them.</summary>
     private KeyValuePair<CacheKey, ICacheEntry<T?>>[] GetDefaultEntriesKeepingUnconfirmed<T>(KeyValuePair<CacheKey, ICacheEntry<T?>>[] entries) =>
         Array.ConvertAll(entries, e => e.Value is IUnconfirmedMiss ? e : new KeyValuePair<CacheKey, ICacheEntry<T?>>(e.Key, DefaultEntry<T>()));
+
+    private sealed class EntryReadSlot
+    {
+        private int _state;
+        private RedisValue _value;
+        private DateTimeOffset? _expiration;
+
+        public void TrySet(RedisValue value, DateTimeOffset? expiration)
+        {
+            if (Interlocked.CompareExchange(ref _state, 1, 0) == 0)
+            {
+                _value = value;
+                _expiration = expiration;
+                Volatile.Write(ref _state, 2);
+            }
+        }
+
+        public bool TryGet(out RedisValue value, out DateTimeOffset? expiration)
+        {
+            if (Volatile.Read(ref _state) == 2)
+            {
+                value = _value;
+                expiration = _expiration;
+                return true;
+            }
+
+            value = default;
+            expiration = null;
+            return false;
+        }
+    }
 }

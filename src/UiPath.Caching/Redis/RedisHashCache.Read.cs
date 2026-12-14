@@ -84,44 +84,78 @@ internal sealed partial class RedisHashCache
         return (entries, ToExpiration((long)parts[1]));
     }
 
-    private async ValueTask<T?> GetItemCoreAsync<T, TFormat>(CacheKey cacheKey, string field, TFormat format, CancellationToken token)
+    private ValueTask<T?> GetItemCoreAsync<T, TFormat>(CacheKey cacheKey, string field, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
-        NotCacheableException.ThrowIfNotCacheable<T>();
-        HashFields.ValidateFieldForRead(field);
-        return await GetInnerAsync<T?, TFormat>(cacheKey, field, format, token);
+        try
+        {
+            NotCacheableException.ThrowIfNotCacheable<T>();
+            HashFields.ValidateFieldForRead(field);
+        }
+        catch (Exception ex)
+        {
+            return ValueTask.FromException<T?>(ex);
+        }
+
+        return GetInnerAsync<T?, TFormat>(cacheKey, field, format, token);
     }
 
-    private async ValueTask<IDictionary<string, T?>> GetCoreAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
+    private ValueTask<IDictionary<string, T?>> GetCoreAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
-        NotCacheableException.ThrowIfNotCacheable<T>();
-        return await GetInnerAsync<T?, TFormat>(cacheKey, format, token);
+        try
+        {
+            NotCacheableException.ThrowIfNotCacheable<T>();
+        }
+        catch (Exception ex)
+        {
+            return ValueTask.FromException<IDictionary<string, T?>>(ex);
+        }
+
+        return GetInnerAsync<T?, TFormat>(cacheKey, format, token);
     }
 
-    private async ValueTask<IDictionary<string, T?>> GetFieldsCoreAsync<T, TFormat>(CacheKey cacheKey, string[] fields, TFormat format, CancellationToken token)
+    private ValueTask<IDictionary<string, T?>> GetFieldsCoreAsync<T, TFormat>(CacheKey cacheKey, string[] fields, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
-        NotCacheableException.ThrowIfNotCacheable<T>();
-        return await GetInnerAsync<T?, TFormat>(cacheKey, fields, format, token);
+        try
+        {
+            NotCacheableException.ThrowIfNotCacheable<T>();
+        }
+        catch (Exception ex)
+        {
+            return ValueTask.FromException<IDictionary<string, T?>>(ex);
+        }
+
+        return GetInnerAsync<T?, TFormat>(cacheKey, fields, format, token);
     }
 
-    private async ValueTask<ICacheEntry<IDictionary<string, T?>>> GetCacheEntryCoreAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
+    private ValueTask<ICacheEntry<IDictionary<string, T?>>> GetCacheEntryCoreAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
     {
-        NotCacheableException.ThrowIfNotCacheable<T>();
-        return await GetInnerCacheEntryAsync<T?, TFormat>(cacheKey, format, token);
+        try
+        {
+            NotCacheableException.ThrowIfNotCacheable<T>();
+        }
+        catch (Exception ex)
+        {
+            return ValueTask.FromException<ICacheEntry<IDictionary<string, T?>>>(ex);
+        }
+
+        return GetInnerCacheEntryAsync<T?, TFormat>(cacheKey, format, token);
     }
 
     /// <summary>The hash, or its length when it is too large for one command.</summary>
-    private async ValueTask<(HashEntry[] Entries, DateTimeOffset? Expiration)> ParseReplyAsync(RedisKey redisKey, RedisResult reply)
+    private ValueTask<(HashEntry[] Entries, DateTimeOffset? Expiration)> ParseReplyAsync(RedisKey redisKey, RedisResult reply)
     {
         var parts = ((RedisResult[]?)reply)!;
-        if (parts[0].Resp2Type != ResultType.Integer)
-        {
-            return ReadReply(reply);
-        }
+        return parts[0].Resp2Type != ResultType.Integer
+            ? new ValueTask<(HashEntry[] Entries, DateTimeOffset? Expiration)>(ReadReply(reply))
+            : ParsePagedReplyAsync(redisKey, parts);
+    }
 
+    private async ValueTask<(HashEntry[] Entries, DateTimeOffset? Expiration)> ParsePagedReplyAsync(RedisKey redisKey, RedisResult[] parts)
+    {
         // The time left is taken on receipt, before the pages.
         var expiration = ToExpiration((long)parts[1]);
 
@@ -140,9 +174,10 @@ internal sealed partial class RedisHashCache
     }
 
     /// <summary>One HGETALL, or where scripts run, the script that pages a large hash.</summary>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<HashEntry[]> ReadAllEntriesAsync(RedisKey redisKey)
     {
-        if (await TryReadScriptAsync(ReadWithExpirationScript, [redisKey], _logReadScriptUnavailable, [(long)_fieldBatchSize * PagedReadFactor]).ConfigureAwait(false) is { } reply)
+        if (await TryReadScriptAsync(ReadWithExpirationScript, [redisKey], _logReadScriptUnavailable, _pagedReadLimitArg).ConfigureAwait(false) is { } reply)
         {
             return (await ParseReplyAsync(redisKey, reply).ConfigureAwait(false)).Entries;
         }

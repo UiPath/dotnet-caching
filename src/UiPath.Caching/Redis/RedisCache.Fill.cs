@@ -95,9 +95,9 @@ internal sealed partial class RedisCache
 
     private static async ValueTask<FillRaw?> ReadPlainWinnerAsync(RedisCache self, RedisKey key)
     {
-        var read = new StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?>();
+        var read = new EntryReadSlot();
         await ReadOnceAsync(self, key, read, atomic: true).ConfigureAwait(false);
-        var (value, deadline) = read.Value!.Value;
+        read.TryGet(out var value, out var deadline);
         // Gone again since the NX lost: the caller tries once more.
         if (value.IsNull)
         {
@@ -737,23 +737,21 @@ internal sealed partial class RedisCache
 
     private async ValueTask<(RedisValue Value, DateTimeOffset Expiration)?> ReadSnapshotRawAsync(RedisKey redisKey, CancellationToken token)
     {
-        var read = new StrongBox<StrongBox<(RedisValue Value, DateTimeOffset? Expiration)>?>();
-        var committed = await _read.ExecuteAsync(static async (s, token) =>
+        var read = new EntryReadSlot();
+        var committed = await _read.ExecuteAsync(static (s, token) =>
         {
             token.ThrowIfCancellationRequested();
-            await ReadOnceAsync(s.Self, s.Key, s.Read, atomic: true).ConfigureAwait(false);
-            return true;
+            return ReadOnceAsync(s.Self, s.Key, s.Read, atomic: true);
         },
         (Self: this, Key: redisKey, Read: read),
         false,
         token).ConfigureAwait(false);
 
-        if (!committed || read.Value is not { } result)
+        if (!committed || !read.TryGet(out var value, out var expiration))
         {
             return null;
         }
 
-        var (value, expiration) = result.Value;
         return (value, Clock.ToDateTimeOffset(expiration));
     }
 
