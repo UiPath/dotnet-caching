@@ -16,6 +16,7 @@ internal sealed class InstanceMover
     internal const string TargetDiffersAlert = "instance_target_differs";
     internal const string HashRefusedAlert = "instance_hash_refused";
     private const string InstanceRunner = "instance";
+    private const string PaceUnitPrefix = "instance:";
 
     private readonly string _group;
     private readonly InstanceWitness _witness;
@@ -25,7 +26,11 @@ internal sealed class InstanceMover
     private readonly InstanceHeadroomGuard _headroom;
     private readonly InstanceMoverOptions _options;
     private readonly KeyProgress _progress;
+    private readonly InstancePromotionOptions _promotion;
+    private readonly InstanceMoverPace? _pace;
+    private readonly string _paceUnit;
     private Pass? _pass;
+    private bool _paid;
     private int _unavailable;
     private bool _differing;
     private bool _hashRefusing;
@@ -51,6 +56,9 @@ internal sealed class InstanceMover
         _headroom = headroom ?? throw new ArgumentNullException(nameof(headroom));
         _options = options;
         _progress = new KeyProgress(group, InstanceRunner);
+        _pace = options.Pace;
+        _paceUnit = PaceUnitPrefix + group;
+        _promotion = _pace is { } pace ? options.Promotion with { Published = bytes => pace.Rate.Owe(_paceUnit, bytes) } : options.Promotion;
         ScanPlan = MoveScan.HashOf(_scans);
     }
 
@@ -158,9 +166,78 @@ internal sealed class InstanceMover
         return pass.Ended || _scans.Length == 0 ? await EndAsync(pass, state, cancellationToken).ConfigureAwait(false) : await PageAsync(pass, state, cancellationToken).ConfigureAwait(false);
     }
 
-    // The sweep only deletes, so it never waits for room.
-    private Task<string?> PauseReasonAsync(StateRecord state, CancellationToken cancellationToken) =>
-        state.State == KeyMoveStates.Done ? Task.FromResult<string?>(null) : _headroom.PauseReasonAsync(Target(state), cancellationToken);
+    // The rate's health reading moves its pace but never holds the mover; the sweep only deletes, so it never waits for room.
+    private async Task<string?> PauseReasonAsync(StateRecord state, CancellationToken cancellationToken)
+    {
+        if (_pace is { } pace)
+        {
+            await pace.Rate.EvaluateAsync(_paceUnit, cancellationToken).ConfigureAwait(false);
+        }
+
+        return state.State == KeyMoveStates.Done ? null : await _headroom.PauseReasonAsync(Target(state), cancellationToken).ConfigureAwait(false);
+    }
+
+    // Charges the keys and the bytes published since the last charge, then waits it out; what is left is asked of the rate after each slice, so a reload moves the end.
+    // A delay waits whole milliseconds and sets no timer under one, so the loop ends below one millisecond and the rate carries the rest into the next reservation.
+    // A wait of more than one slice is checked after each slice; a shorter one reads no state. A stop keeps the reservation, so the next step waits out what is left of it.
+    private async Task<InstanceMoverStep?> PaceAsync(InstanceMoverPace pace, StateRecord state, int keys, CancellationToken cancellationToken)
+    {
+        TimeSpan delay;
+        if (_paid)
+        {
+            delay = pace.Rate.Remaining(_paceUnit) ?? TimeSpan.Zero;
+        }
+        else
+        {
+            var bytes = pace.Rate.TakeDebt(_paceUnit);
+            if (keys == 0 && bytes == 0)
+            {
+                return null;
+            }
+
+            delay = pace.Rate.Reserve(_paceUnit, keys, bytes);
+        }
+
+        _paid = true;
+        var sliced = false;
+        while (delay.Ticks >= TimeSpan.TicksPerMillisecond)
+        {
+            var full = delay >= pace.Slice;
+            var slice = full ? pace.Slice : delay;
+            await Task.Delay(slice, pace.Time, cancellationToken).ConfigureAwait(false);
+            delay = pace.Rate.Remaining(_paceUnit) ?? delay - slice;
+            sliced |= full;
+            if (sliced && await RecheckAsync(pace, state, cancellationToken).ConfigureAwait(false) is { } stop)
+            {
+                return stop;
+            }
+        }
+
+        _paid = false;
+        return null;
+    }
+
+    // A long wait stops on a lost lease, a new state, a hold or low headroom, as the checks before a key would; the cursor stays.
+    private async Task<InstanceMoverStep?> RecheckAsync(InstanceMoverPace pace, StateRecord state, CancellationToken cancellationToken)
+    {
+        if (pace.Leads is { } leads && !leads())
+        {
+            return InstanceMoverStep.Moving;
+        }
+
+        var now = await _readState(cancellationToken).ConfigureAwait(false);
+        if (!IsMovingState(now) || now.Id != state.Id)
+        {
+            return InstanceMoverStep.Moving;
+        }
+
+        if (now.HoldOp.Length != 0 || now.HoldAuto.Length != 0)
+        {
+            return InstanceMoverStep.Waiting(HeldWait);
+        }
+
+        return await PauseReasonAsync(now, cancellationToken).ConfigureAwait(false) is { } paused ? InstanceMoverStep.Waiting(paused) : null;
+    }
 
     private void Drop()
     {
@@ -248,6 +325,11 @@ internal sealed class InstanceMover
                 return InstanceMoverStep.Waiting(paused);
             }
 
+            if (_pace is { } pace && await PaceAsync(pace, state, keys: 1, cancellationToken).ConfigureAwait(false) is { } stopped)
+            {
+                return stopped;
+            }
+
             if (await MoveKeyAsync(pass, state, scan, logical, cancellationToken).ConfigureAwait(false) is { } stop)
             {
                 return stop;
@@ -279,10 +361,17 @@ internal sealed class InstanceMover
             return null;
         }
 
+        var started = _pace?.Time.GetTimestamp() ?? 0;
         var outcome = state.State == KeyMoveStates.Done
-            ? await _witness.SweepAsync(_group, logical, kind, state, _options.Promotion, cancellationToken).ConfigureAwait(false)
-            : await _witness.PromoteAsync(_group, logical, kind, state, _options.Promotion, cancellationToken).ConfigureAwait(false);
-        switch (Classify(outcome))
+            ? await _witness.SweepAsync(_group, logical, kind, state, _promotion, cancellationToken).ConfigureAwait(false)
+            : await _witness.PromoteAsync(_group, logical, kind, state, _promotion, cancellationToken).ConfigureAwait(false);
+        var result = Classify(outcome);
+        if (_pace is { } pace)
+        {
+            pace.Rate.Observed(_paceUnit, result == KeyResult.Moved, pace.Time.GetElapsedTime(started));
+        }
+
+        switch (result)
         {
             case KeyResult.Moved:
                 pass.Moved++;
@@ -366,6 +455,12 @@ internal sealed class InstanceMover
 
     private async Task<InstanceMoverStep> EndAsync(Pass pass, StateRecord state, CancellationToken cancellationToken)
     {
+        // The bytes of the last values published are paid before the pass ends, so a drain leaves none of them off the rate.
+        if (_pace is { } pace && await PaceAsync(pace, state, keys: 0, cancellationToken).ConfigureAwait(false) is { } stopped)
+        {
+            return stopped;
+        }
+
         if (await _sides.Generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is not { } now)
         {
             return InstanceMoverStep.Waiting(GenerationWait);

@@ -7,6 +7,9 @@ internal sealed partial class KeyMoveNode
     /// <summary>The parts of an instance move, set by its host before the node starts; null runs the node on the router's own connection only.</summary>
     internal InstanceNodeParts? InstanceParts { get; set; }
 
+    /// <summary>The rate the instance movers keep, set by the router before the node starts; null moves at the speed of the server.</summary>
+    internal IMovePace? InstancePace { get; set; }
+
     /// <summary>The gate inputs of an instance move; null before the node is started, outside an instance move or without adverts.</summary>
     internal InstanceGateInputs? GateInputs => _wiring?.Gates;
 

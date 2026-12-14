@@ -237,6 +237,8 @@ public sealed class MoverSweepTests(RedisFixture fixture)
 
         public ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken) => ValueTask.FromResult<string?>(null);
 
+        public ValueTask EvaluateAsync(string unit, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
         public string? PauseDetail(string unit) => null;
 
         public void Owe(string unit, long bytes)

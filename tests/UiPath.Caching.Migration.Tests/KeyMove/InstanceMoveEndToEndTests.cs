@@ -271,6 +271,23 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task The_router_paces_the_instance_mover_with_its_mover_rate_so_each_key_waits_out_the_node_cap()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { GlobalKeysPerSecond = 0.8 });
+        var history = new InstanceMoveHistory();
+        await history.SetAsync(fleet.Cache(0), "items:a", new Item("v1"), "S0", Ct);
+        await history.SetAsync(fleet.Cache(0), "items:b", new Item("v1"), "S0", Ct);
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        await fleet.AdvanceAsync(KeyMoveStates.Copying);
+
+        var waits = await fleet.StepMoverPassTimedAsync();
+
+        var key = TimeSpan.FromSeconds(1.25);
+        waits.Should().Equal([key, key], "a key costs 1.25 s under a node cap of 0.8 keys a second");
+    }
+
+    [Fact]
     public async Task A_node_that_cannot_be_admitted_under_the_state_it_read_reads_the_state_at_most_once_a_poll()
     {
         await using var fleet = await InstanceMoveFleet.StartAsync(fixture);

@@ -76,6 +76,44 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public void A_pace_slice_under_one_millisecond_is_refused_since_its_delay_would_set_no_timer()
+    {
+        var options = new InstanceMoverOptions(new InstancePromotionOptions(InstanceWriter.FenceLife, TimeSpan.FromMilliseconds(500)))
+        {
+            Pace = new InstanceMoverPace(new RecordingPace(), new ManualTimeProvider(DateTimeOffset.UnixEpoch), TimeSpan.FromTicks(TimeSpan.TicksPerMillisecond - 1)),
+        };
+
+        options.Invoking(o => o.Validate()).Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public async Task The_mover_of_an_instance_node_reserves_each_key_and_the_bytes_of_the_value_before_it_against_the_node_pace()
+    {
+        await using var kit = await CopyingAsync();
+        await AcknowledgeAsync(kit);
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:k1"), "v1");
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:k2"), "v2");
+        var pace = new RecordingPace();
+        var node = Node(kit);
+        node.InstancePace = pace;
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+
+            await StepUntilAsync(node, kit, InstanceMoverStepKind.Drained);
+
+            pace.Reserved.Should().Equal(("instance:" + kit.Group, 1, 0L), ("instance:" + kit.Group, 1, 2L), ("instance:" + kit.Group, 0, 2L));
+            pace.Moved.Should().Be(2);
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task The_leader_dry_run_of_an_instance_node_reports_the_movable_keys_by_cache()
     {
         await using var kit = await CopyingAsync();
@@ -957,6 +995,39 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         {
             await kit.DisposeAsync();
             throw;
+        }
+    }
+
+    // Answers every reservation at once and records it.
+    private sealed class RecordingPace : IMovePace
+    {
+        private int _moved;
+        private long _owed;
+
+        public System.Collections.Concurrent.ConcurrentQueue<(string Unit, int Keys, long Bytes)> Reserved { get; } = new();
+
+        public int Moved => Volatile.Read(ref _moved);
+
+        public ValueTask EvaluateAsync(string unit, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+        public void Owe(string unit, long bytes) => Interlocked.Add(ref _owed, bytes);
+
+        public long TakeDebt(string unit) => Interlocked.Exchange(ref _owed, 0);
+
+        public TimeSpan Reserve(string unit, int keys, long bytes)
+        {
+            Reserved.Enqueue((unit, keys, bytes));
+            return TimeSpan.Zero;
+        }
+
+        public TimeSpan? Remaining(string unit) => TimeSpan.Zero;
+
+        public void Observed(string unit, bool moved, TimeSpan elapsed)
+        {
+            if (moved)
+            {
+                Interlocked.Increment(ref _moved);
+            }
         }
     }
 }

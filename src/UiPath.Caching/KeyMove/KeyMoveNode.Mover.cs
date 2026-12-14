@@ -92,6 +92,7 @@ internal sealed partial class KeyMoveNode
             Ownership = OwnershipOf(group),
             CacheOf = CacheOf(group),
             Moved = cache => CountMoved?.Invoke(cache, group),
+            Pace = InstancePace is { } pace ? new InstanceMoverPace(pace, _time, Setup.State.PollInterval, () => HoldsLease(group)) : null,
         };
         var guard = new InstanceHeadroomGuard((side, cancellationToken) => HeadroomAsync(parts.Connections, side, cancellationToken), options, _time);
         var mover = new InstanceMover(group, moving.Witness, moving.Sides, ScansOf(group), ReadAsync, guard, options);
