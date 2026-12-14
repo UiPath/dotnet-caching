@@ -1481,6 +1481,39 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         await _database.Received(1).ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>());
     }
 
+    [Fact]
+    public async Task GetCacheEntry_keeps_the_read_script_when_the_acl_refuses_only_the_key_v7()
+    {
+        _version = new(7, 0);
+        _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>())
+            .ThrowsAsync(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM No permissions to access a key"));
+
+        _ = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+        _ = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        await _database.Received(2).ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>());
+        await _database.DidNotReceive().StringGetAsync(_redisKey, Arg.Any<CommandFlags>());
+    }
+
+    [Fact]
+    public async Task GetCacheEntry_keeps_the_read_script_when_the_acl_refuses_only_the_key_after_a_script_worked_v7()
+    {
+        _version = new(7, 0);
+        var keyRefused = new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM No permissions to access a key");
+        _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>())
+            .Returns(
+                _ => Task.FromResult(RedisResult.Create(RedisValue.Null)),
+                _ => Task.FromException<RedisResult>(keyRefused),
+                _ => Task.FromResult(RedisResult.Create(RedisValue.Null)));
+
+        _ = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+        _ = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+        _ = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        await _database.Received(3).ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>());
+        await _database.DidNotReceive().StringGetAsync(_redisKey, Arg.Any<CommandFlags>());
+    }
+
     /// <summary>The server's deadline is on the server's clock, so a v7 server is asked for the time left, as any other is.</summary>
     [Fact]
     public async Task ExpireTime_on_a_v7_server_is_the_TTL_added_to_the_node_clock_not_the_server_deadline()
@@ -1577,18 +1610,13 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         third.Value.Should().Be(expectedValue);
     }
 
-    [Theory]
-    [InlineData("ERR unsupported by this proxy")]
-    [InlineData("timeout")]
-    public async Task GetCacheEntry_falls_back_to_the_pair_for_good_when_the_first_script_fails_for_any_reason_v7(string failure)
+    [Fact]
+    public async Task GetCacheEntry_falls_back_to_the_pair_for_good_when_the_server_replies_to_the_first_script_with_an_error_v7()
     {
         _version = new(7, 0);
         var expectedValue = _fixture.Create<string>();
-        Exception error = failure == "timeout"
-            ? new RedisTimeoutException(CommandFlags.None, "timed out", CommandStatus.Sent)
-            : new RedisServerException(RedisErrorKind.None, CommandFlags.None, failure);
         _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>())
-            .ThrowsAsync(error);
+            .ThrowsAsync(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR unsupported by this proxy"));
         _database.StringGetAsync(_redisKey, CommandFlags.PreferMaster).Returns(_serializer.Serialize(expectedValue));
         _database.KeyTimeToLiveAsync(_redisKey, CommandFlags.PreferMaster).Returns(TimeSpan.FromMinutes(5));
 
@@ -1598,6 +1626,39 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         first.Value.Should().Be(expectedValue);
         second.Value.Should().Be(expectedValue);
         await _database.Received(1).ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>());
+    }
+
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("connection")]
+    [InlineData("disposed")]
+    [InlineData("LOADING Redis is loading the dataset in memory")]
+    [InlineData("BUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE.")]
+    [InlineData("MASTERDOWN Link with MASTER is down and replica-serve-stale-data is set to 'no'.")]
+    [InlineData("TRYAGAIN Multiple keys request during rehashing of slot")]
+    [InlineData("CLUSTERDOWN The cluster is down")]
+    public async Task GetCacheEntry_keeps_scripts_when_the_first_script_gets_no_reply_or_a_transient_one_v7(string failure)
+    {
+        _version = new(7, 0);
+        var expectedValue = _fixture.Create<string>();
+        var hit = RedisResult.Create([RedisResult.Create((RedisValue)_serializer.Serialize(expectedValue)), RedisResult.Create((RedisValue)(-1))]);
+        Exception error = failure switch
+        {
+            "timeout" => new RedisTimeoutException(CommandFlags.None, "timed out", CommandStatus.Sent),
+            "connection" => new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost"),
+            "disposed" => new ObjectDisposedException("multiplexer"),
+            _ => new RedisServerException(RedisErrorKind.None, CommandFlags.None, failure),
+        };
+        _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>())
+            .Returns(Task.FromException<RedisResult>(error), Task.FromResult(hit));
+
+        var first = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+        var second = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        first.Found.Should().BeFalse();
+        second.Value.Should().Be(expectedValue);
+        await _database.Received(2).ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>());
+        await _database.DidNotReceive().StringGetAsync(_redisKey, Arg.Any<CommandFlags>());
     }
 
     [Fact]

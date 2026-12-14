@@ -129,6 +129,7 @@ Details: [second Redis connection recipe](docs/recipes/second-redis-connection.m
 - **Named cache policies** — per-`ICache<T>` settings keyed by `typeof(T).FullName` (TTLs, jitter, rehydration, lock profile). Inherits from `DefaultCachePolicy` with `null`-means-inherit semantics.
 - **L2 jitter** — `JitterMaxDuration` spreads cluster-wide expirations after bulk writes.
 - **Large-value auditing** — `AuditEnabled` + `LargeValueThreshold` log writes over a byte threshold.
+- **Start-up warm-up** — `Caching:StartupWarmUp` runs the read and miss paths once at host start, so the first request does not compile them. `Background` (default) runs after start, `BeforeReady` makes host start wait for it (at most 10 s, never fails the start), `Off` skips it.
 
 **Observability**
 - **`ICachingTelemetryProvider`** seam with struct tag bags (`TelemetryTags<T>`; allocation-free when telemetry is off, and mockable). An OpenTelemetry adapter (`ActivitySource` + `Meter`) ships as `UiPath.Caching.OpenTelemetry`; OpenTelemetry Redis instrumentation wires up via the `IConnectionMultiplexerFactory` hook (see the sample).

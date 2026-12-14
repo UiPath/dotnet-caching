@@ -20,7 +20,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     private bool? _supportsExpireTime;
     // Set once scripts turn out to be disabled or denied on this server; reads then send the value and TTL commands as a pair.
     private bool _noReadScript;
-    // Set by the first script that succeeds; until then any failure of a script turns scripts off.
+    // Set by the first script that succeeds; until then an error the server replies with turns scripts off (a timeout, a lost connection or a transient reply does not count).
     private bool _readScriptWorked;
     // Set when scripts are off, and for good once the server refuses the rewrite script; a rewrite then sends the transaction.
     private bool _noRewriteScript;
@@ -371,7 +371,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     /// <summary>Whether a read can fetch value and expiration in one script; otherwise it sends a <c>GET</c> with <c>PTTL</c>.</summary>
     private protected bool IsReadScriptAvailable() => SupportsExpireTime && !_noReadScript;
 
-    /// <summary>Runs a read-only script on Redis 7 and later when the server has not refused scripts. Null tells the caller to read with a <c>GET</c> and <c>PTTL</c>: scripts are off, or the server just refused one, which turns them off for good. Until one script has succeeded, any failure counts as a refusal, so a server or proxy that cannot run them never turns reads into misses; after that, only a refusal (unknown or not permitted) does, and other errors propagate to the read pipeline.</summary>
+    /// <summary>Runs a read-only script on Redis 7 and later when the server has not refused scripts. Null tells the caller to read with a <c>GET</c> and <c>PTTL</c>: scripts are off, or the server just refused one, which turns them off for good. Until one script has succeeded, any error the server replies with counts as a refusal, so a server or proxy that cannot run them never turns reads into misses; after that, only a refusal (unknown or not permitted) does. A timeout, a lost connection or a transient reply (loading, busy, failing over, cluster down) never does: it propagates to the read pipeline. A key the ACL refuses never turns them off: the pair would be refused the same key.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private protected async ValueTask<RedisResult?> TryReadScriptAsync(string script, RedisKey[] keys, Action<Exception> logUnavailable, RedisValue[]? values = null)
     {
@@ -386,7 +386,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
             _readScriptWorked = true;
             return reply;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException && (!_readScriptWorked || RedisUtils.IsUnsupportedCommand(ex) || RedisUtils.IsDenied(ex)))
+        catch (Exception ex) when (!RedisUtils.IsKeyDenied(ex) && ((!_readScriptWorked && RedisUtils.IsLastingServerError(ex)) || RedisUtils.IsUnsupportedCommand(ex) || RedisUtils.IsDenied(ex)))
         {
             _noReadScript = true;
             logUnavailable(ex);

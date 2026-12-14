@@ -89,6 +89,9 @@ public class CachingBuilder(IServiceCollection services, IConfiguration? configu
                 sp.GetRequiredService<ValueSerializerRegistry>(),
                 NegotiationMode(sp));
         });
+
+        // Last, so it runs after the start-up checks and probes registered before it.
+        Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, StartupWarmUp>());
     }
 
     // Without a connector there is no node list, and an unmarked custom proxy has no bytes to fall back to: the writer then writes what its policy says, as in Force.

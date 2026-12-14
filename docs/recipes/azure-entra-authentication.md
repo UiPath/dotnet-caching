@@ -85,13 +85,16 @@ user-assigned identity with custom options must be configured in code (as above)
 use `ManagedIdentityClientId` to select a user-assigned identity; do not also set `ManagedIdentityOptions`,
 which would take precedence and drop the client id.
 
-By default the connection is established lazily on first cache use. Set
-`RedisConnectionOptions.WarmUpOnStart = true` to kick it off at host startup instead (best-effort —
-it never fails startup), so the first cache call doesn't pay the connection cost.
+By default the start-up warm-up (`Caching:StartupWarmUp`, default `Background`) opens the connection
+at host startup, and acquires an Entra token then, to warm the read paths. With it off, the connection
+is established lazily on first cache use. Set `RedisConnectionOptions.WarmUpOnStart = true` to open it
+at host startup either way (best-effort — it never fails startup), so the first cache call doesn't pay
+the connection cost.
 
 Note that with `PlannedMaintenanceEnabled = true` (the default) the planned-maintenance hosted
 service opens its own multiplexer — and acquires an Entra token — at startup regardless of
-`WarmUpOnStart`. Set `PlannedMaintenanceEnabled = false` if you need startup to stay fully lazy.
+`WarmUpOnStart`. Set `PlannedMaintenanceEnabled = false` and `Caching:StartupWarmUp = Off`
+if you need startup to stay fully lazy.
 
 ## Notes
 

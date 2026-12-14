@@ -208,6 +208,8 @@ UiPath.Caching.CacheOptions.DisabledProviderFallback.get -> string?
 UiPath.Caching.CacheOptions.DisabledProviderFallback.set -> void
 UiPath.Caching.CacheOptions.KeyNamespace.get -> string!
 UiPath.Caching.CacheOptions.KeyNamespace.set -> void
+UiPath.Caching.CacheOptions.StartupWarmUp.get -> UiPath.Caching.StartupWarmUpMode
+UiPath.Caching.CacheOptions.StartupWarmUp.set -> void
 *REMOVED*UiPath.Caching.LockProfile.LocalLockEnabled.get -> bool?
 *REMOVED*UiPath.Caching.LockProfile.LocalLockEnabled.init -> void
 *REMOVED*UiPath.Caching.LockProfile.LocalLockTimeout.get -> System.TimeSpan?
@@ -368,3 +370,7 @@ const UiPath.Caching.KnownCacheProviderNames.InMemoryStreams = "InMemoryStreams"
 UiPath.Caching.Telemetry.IObservableTelemetryProvider
 UiPath.Caching.Telemetry.IObservableTelemetryProvider.RegisterObservableCounter(string! name, System.Func<long?>! read, UiPath.Caching.Telemetry.TelemetryTags<string!> tags = default(UiPath.Caching.Telemetry.TelemetryTags<string!>)) -> System.IDisposable!
 UiPath.Caching.Telemetry.IObservableTelemetryProvider.RegisterObservableGauge(string! name, System.Func<double?>! read, UiPath.Caching.Telemetry.TelemetryTags<string!> tags = default(UiPath.Caching.Telemetry.TelemetryTags<string!>)) -> System.IDisposable!
+UiPath.Caching.StartupWarmUpMode
+UiPath.Caching.StartupWarmUpMode.Background = 1 -> UiPath.Caching.StartupWarmUpMode
+UiPath.Caching.StartupWarmUpMode.BeforeReady = 2 -> UiPath.Caching.StartupWarmUpMode
+UiPath.Caching.StartupWarmUpMode.Off = 0 -> UiPath.Caching.StartupWarmUpMode

@@ -80,10 +80,10 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
     }
 
     [Fact]
-    public async Task A_first_fill_script_that_fails_for_any_reason_falls_back_to_set_nx_for_good()
+    public async Task A_first_fill_script_the_server_replies_to_with_an_error_falls_back_to_set_nx_for_good()
     {
         _options.ReadScriptsEnabled = true;
-        ScriptThrows(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "proxy cannot run scripts"));
+        ScriptThrows(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR unsupported by this proxy"));
         _database.StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), When.NotExists, CommandFlags.DemandMaster).Returns(true);
 
         var first = await Sut.TryFillAsync<string>("first", "a", _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
@@ -93,6 +93,37 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
         second.Outcome.Should().Be(FillOutcome.Added);
         await _database.Received(1).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
         await _database.Received(2).StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), When.NotExists, CommandFlags.DemandMaster);
+    }
+
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("connection")]
+    [InlineData("disposed")]
+    [InlineData("LOADING Redis is loading the dataset in memory")]
+    [InlineData("BUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE.")]
+    [InlineData("MASTERDOWN Link with MASTER is down and replica-serve-stale-data is set to 'no'.")]
+    [InlineData("TRYAGAIN Multiple keys request during rehashing of slot")]
+    [InlineData("CLUSTERDOWN The cluster is down")]
+    public async Task A_first_fill_script_that_gets_no_reply_or_a_transient_one_keeps_fill_scripts_on(string failure)
+    {
+        _options.ReadScriptsEnabled = true;
+        Exception error = failure switch
+        {
+            "timeout" => new RedisTimeoutException(CommandFlags.None, "timed out", CommandStatus.Sent),
+            "connection" => new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost"),
+            "disposed" => new ObjectDisposedException("multiplexer"),
+            _ => new RedisServerException(RedisErrorKind.None, CommandFlags.None, failure),
+        };
+        _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(Task.FromException<RedisResult>(error), Task.FromResult(NoReply));
+
+        var first = await Sut.TryFillAsync<string>("first", "a", _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
+        var second = await Sut.TryFillAsync<string>("second", "b", _now.AddMinutes(5), policy: null, testContextAccessor.Current.CancellationToken);
+
+        first.Outcome.Should().Be(FillOutcome.Failed);
+        second.Outcome.Should().Be(FillOutcome.Added);
+        await _database.Received(2).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
+        await _database.DidNotReceiveWithAnyArgs().StringSetAsync(default, default, (TimeSpan?)null, default, default);
     }
 
     [Fact]

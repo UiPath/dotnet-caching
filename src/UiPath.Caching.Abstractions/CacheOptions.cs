@@ -48,6 +48,8 @@ public class CacheOptions
 
     public bool ConnectionMonitorEnabled { get; set; } = true;
 
+    /// <summary>Runs the cache read and miss paths once at host start, on reserved keys, so the first request does not compile them. Sends only reads to Redis. A value the enum does not define turns it off.</summary>
+    public StartupWarmUpMode StartupWarmUp { get; set; } = StartupWarmUpMode.Background;
 
     /// <summary>Initial wait between distributed-lock acquire retries, doubled after each failed attempt up to <see cref="DistributedLockMaxPollInterval"/> with about ±20% jitter. Defaults to 50 ms; must be greater than zero and at most <c>IMultilayerCacheOptions.DistributedLockTimeout</c>, or backoff is neutralized.</summary>
     public TimeSpan DistributedLockPollInterval { get; set; } = TimeSpan.FromMilliseconds(50);

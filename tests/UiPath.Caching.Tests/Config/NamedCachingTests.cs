@@ -191,6 +191,15 @@ public class NamedCachingTests
     }
 
     [Fact]
+    public void Only_the_application_container_runs_the_start_up_warm_up()
+    {
+        using var root = Build();
+
+        root.GetServices<IHostedService>().OfType<StartupWarmUp>().Should().ContainSingle();
+        Child(root).GetServices<IHostedService>().OfType<StartupWarmUp>().Should().BeEmpty();
+    }
+
+    [Fact]
     public void A_service_the_stack_does_not_register_reads_as_absent()
     {
         // Planned maintenance is off in the base settings, so neither container registers one.
