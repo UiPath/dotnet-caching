@@ -1,3 +1,5 @@
+using System.Runtime.ExceptionServices;
+
 namespace UiPath.Caching.KeyMove;
 
 /// <summary>Moves one group's keys between the two instances of the copying state, one scan page per step: forward from the in-place keys on the source to the standard keys on the destination, in reverse back. A clean confirming pass that moved nothing is the drain certificate.</summary>
@@ -382,46 +384,54 @@ internal sealed class InstanceMover
         // The rate is charged before each key starts, so the keys of a chunk start at the pace of the rate and run together.
         var started = new List<Task<InstancePromotionOutcome>>(count);
         InstanceMoverStep? paced = null;
-        for (var i = 0; i < count; i++)
+        ExceptionDispatchInfo? failure = null;
+        try
         {
-            if (_pace is { } pace && await PaceAsync(pace, state, keys: 1, cancellationToken).ConfigureAwait(false) is { } stopped)
+            for (var i = 0; i < count; i++)
             {
-                paced = stopped;
-                break;
-            }
+                if (_pace is { } pace && await PaceAsync(pace, state, keys: 1, cancellationToken).ConfigureAwait(false) is { } stopped)
+                {
+                    paced = stopped;
+                    break;
+                }
 
-            started.Add(DispatchKeyAsync(state, kind, candidates[start + i], cancellationToken));
+                started.Add(DispatchKeyAsync(state, kind, candidates[start + i], cancellationToken));
+            }
+        }
+        catch (Exception ex)
+        {
+            // The keys already started are counted before the failure goes on.
+            failure = ExceptionDispatchInfo.Capture(ex);
         }
 
-        var outcomes = await Task.WhenAll(started).ConfigureAwait(false);
-
-        for (var i = 0; i < outcomes.Length; i++)
+        try
         {
-            var logical = candidates[start + i];
-            var outcome = outcomes[i];
-            switch (Classify(outcome))
+            await Task.WhenAll(started).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Every task is read below: the keys that were promoted are counted before the failure goes on.
+        }
+
+        // Every key of the chunk is counted, in the order of the page: a key already promoted when another one is held or fails must not be lost,
+        // or a confirming pass could end clean over keys it moved. The first stop and the first failure go on after the last key is counted.
+        InstanceMoverStep? stop = null;
+        for (var i = 0; i < started.Count; i++)
+        {
+            if (!started[i].IsCompletedSuccessfully)
             {
-                case KeyResult.Moved:
-                    pass.Moved++;
-                    Certificate = null;
-                    Count(state, logical, moved: true);
-                    break;
-                case KeyResult.Settled:
-                    break;
-                case KeyResult.Held:
-                    return InstanceMoverStep.Waiting(HeldWait);
-                case KeyResult.Rolled:
-                    _sides.Rolls.Report(_group, logical, outcome == InstancePromotionOutcome.SourceRolled ? pass.Side : Other(pass.Side));
-                    Fail(pass);
-                    Count(state, logical, moved: false);
-                    break;
-                default:
-                    pass.Differs += outcome == InstancePromotionOutcome.TargetDiffers ? 1 : 0;
-                    pass.HashRefused += outcome is InstancePromotionOutcome.HashTooLarge or InstancePromotionOutcome.HashFieldTtl ? 1 : 0;
-                    Fail(pass);
-                    Count(state, logical, moved: false);
-                    break;
+                failure ??= ExceptionDispatchInfo.Capture(started[i].Exception?.GetBaseException() ?? new OperationCanceledException(cancellationToken));
+                continue;
             }
+
+            var step = Apply(pass, state, candidates[start + i], started[i].Result);
+            stop ??= step;
+        }
+
+        failure?.Throw();
+        if (stop is not null)
+        {
+            return stop;
         }
 
         if (paced is not null)
@@ -430,6 +440,34 @@ internal sealed class InstanceMover
         }
 
         return RestartReason(pass) is { } why ? await RestartAsync(pass, state, why, cancellationToken).ConfigureAwait(false) : null;
+    }
+
+    // Counts the outcome of one key; a step to stop the page with, or null to go on.
+    private InstanceMoverStep? Apply(Pass pass, StateRecord state, string logical, InstancePromotionOutcome outcome)
+    {
+        switch (Classify(outcome))
+        {
+            case KeyResult.Moved:
+                pass.Moved++;
+                Certificate = null;
+                Count(state, logical, moved: true);
+                return null;
+            case KeyResult.Settled:
+                return null;
+            case KeyResult.Held:
+                return InstanceMoverStep.Waiting(HeldWait);
+            case KeyResult.Rolled:
+                _sides.Rolls.Report(_group, logical, outcome == InstancePromotionOutcome.SourceRolled ? pass.Side : Other(pass.Side));
+                Fail(pass);
+                Count(state, logical, moved: false);
+                return null;
+            default:
+                pass.Differs += outcome == InstancePromotionOutcome.TargetDiffers ? 1 : 0;
+                pass.HashRefused += outcome is InstancePromotionOutcome.HashTooLarge or InstancePromotionOutcome.HashFieldTtl ? 1 : 0;
+                Fail(pass);
+                Count(state, logical, moved: false);
+                return null;
+        }
     }
 
     private async Task<InstancePromotionOutcome> DispatchKeyAsync(StateRecord state, KeyMoveKind kind, string logical, CancellationToken cancellationToken)
