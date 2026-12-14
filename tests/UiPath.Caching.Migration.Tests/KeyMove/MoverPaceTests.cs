@@ -8,6 +8,8 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class MoverPaceTests(RedisFixture fixture)
 {
+    // The mover reads the state and pays once per scan batch, so a test that counts either seeds a database of its own, where a pass is one batch whatever other tests left.
+    private const int OwnDatabase = 7;
     private const string MovedField = "moved";
     private const string OomSkipField = "skipped:oom";
     private const string HealthMetric = RouterTelemetry.KeyMoveMoverHealth;
@@ -520,6 +522,66 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         {
             await host.StopAsync();
         }
+    }
+
+    [Fact]
+    public async Task A_pace_shorter_than_a_timer_is_carried_into_the_next_key_so_the_rate_holds_without_a_state_read_per_key()
+    {
+        const int Keys = 40;
+        const double KeysPerSecond = 4000;
+        await using var kit = await MoverKit.CreateAsync(fixture, database: OwnDatabase);
+        string[] keys = [.. Enumerable.Range(0, Keys).Select(i => $"k{i:D2}")];
+        await kit.SeedAsync(keys);
+        var reads = 0;
+        var spinning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rate = Fast(kit.Kit.Time, new MoveRateTests.FakeHealth(), o => (o.StartKeysPerSecond, o.MaxKeysPerSecond) = (KeysPerSecond, KeysPerSecond));
+        var host = kit.Host(
+            rate: rate,
+            readState: _ =>
+            {
+                if (Interlocked.Increment(ref reads) > Keys)
+                {
+                    spinning.TrySetResult();
+                }
+
+                return Task.FromResult<StateRecord?>(kit.State());
+            });
+        var paces = new List<TimeSpan>();
+        host.Start();
+        try
+        {
+            while (true)
+            {
+                var next = kit.Kit.Time.NextTimerAsync(Ct).AsTask();
+                if (await Task.WhenAny(next, spinning.Task) == spinning.Task)
+                {
+                    break;
+                }
+
+                var wait = await next;
+                if (wait == MoverKit.Quick.MoverPassInterval)
+                {
+                    break;
+                }
+
+                if (wait < MoverKit.Quick.MoverPollInterval)
+                {
+                    paces.Add(wait);
+                }
+
+                kit.Kit.Time.Advance(wait);
+            }
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+
+        reads.Should().BeLessThan(Keys / 2, "the state is read once per wait, not once per key");
+        (await kit.ProgressAsync())[MovedField].Should().Be(Keys);
+        paces.Should().OnlyContain(p => p >= TimeSpan.FromMilliseconds(1), "a wait shorter than a timer can keep ends at once and only repeats the checks");
+        paces.Should().OnlyContain(p => p < TimeSpan.FromMilliseconds(1) + TimeSpan.FromSeconds(1 / KeysPerSecond), "a unit runs at most 1 ms ahead of its rate");
+        paces.Aggregate(TimeSpan.Zero, (sum, p) => sum + p).Should().BeGreaterThanOrEqualTo(TimeSpan.FromSeconds((Keys - 4) / KeysPerSecond), "the keys not waited for are waited out by a later key");
     }
 
     [Fact]

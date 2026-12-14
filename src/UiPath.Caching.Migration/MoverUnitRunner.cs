@@ -13,6 +13,9 @@ internal sealed class MoverUnitRunner
     // A pace that has lasted more than this many polls is shown as a pause, so a unit that waits for minutes is not silent.
     private const int PacingReportedAfterSlices = 3;
 
+    // A shorter wait ends at once and only repeats the state checks; the rate carries it into the next reservation.
+    private static readonly TimeSpan ShortestWait = TimeSpan.FromMilliseconds(1);
+
     // The classes a pass accepts: a key in one of them is a settled answer, not a failure to move it.
     private static readonly HashSet<string> Accepted = ["expired", "too_large", "null_not_cached", "unreadable", Unmappable, "short_ttl", "duplicate", "ambiguous"];
 
@@ -432,7 +435,7 @@ internal sealed class MoverUnitRunner
     private async Task<bool> PaceAsync(PassKeys pass, TimeSpan delay, CancellationToken cancellationToken)
     {
         var slices = 0;
-        while (delay > TimeSpan.Zero)
+        while (delay >= ShortestWait)
         {
             var slice = delay < _options.MoverPollInterval ? delay : _options.MoverPollInterval;
             await Task.Delay(slice, _time, cancellationToken).ConfigureAwait(false);
@@ -444,7 +447,7 @@ internal sealed class MoverUnitRunner
 
             // The state is judged after every slice, the last one too, and the lease is renewed while the wait goes on or when a third of its life is spent.
             if (!await _stillAllowed(cancellationToken).ConfigureAwait(false)
-                || ((delay > TimeSpan.Zero || _time.GetElapsedTime(_renewedAt) >= _options.LeaseTtl / 3) && !await RenewAsync(pass.Data, pass.Lease, pass.LeaseMs).ConfigureAwait(false))
+                || ((delay >= ShortestWait || _time.GetElapsedTime(_renewedAt) >= _options.LeaseTtl / 3) && !await RenewAsync(pass.Data, pass.Lease, pass.LeaseMs).ConfigureAwait(false))
                 || !await WaitWhilePausedAsync(pass, cancellationToken).ConfigureAwait(false))
             {
                 return false;
