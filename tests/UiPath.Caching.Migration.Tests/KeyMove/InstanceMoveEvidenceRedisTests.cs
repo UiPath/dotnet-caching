@@ -1,7 +1,9 @@
+using System.Reflection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching.Broadcast;
+using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.KeyMove;
 using UiPath.Caching.Redis;
@@ -24,8 +26,17 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
     private const string ReadsBothPrefix = "im_sw=";
     private const string ReceivingGroupsPrefix = "im_sg=";
     private const string IdentityConflict = "identity_conflict";
+    private const string ReaderField = "_subscriber";
+    private const string FallbackStateField = "_state";
+    private const string ModeProperty = "Mode";
+    private const string InnerProperty = "Inner";
+    private const string IsConnectedProperty = "IsConnected";
+    private const int TopicLayers = 4;
+    private const BindingFlags Members = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan WaitBound = TimeSpan.FromSeconds(30);
+    private static readonly string[] ReaderInputs = ["_groupExists", "_consecutiveFailures", "_checkForGap"];
+    private static readonly string[] ConnectionInputs = ["_redis", "_connectionState"];
 
     private readonly string _id = Guid.NewGuid().ToString("N")[..8];
     private readonly List<ServiceProvider> _providers = [];
@@ -339,11 +350,47 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
             Check();
             await receiving.Task.WaitAsync(WaitBound, Ct);
         }
+        catch (TimeoutException ex)
+        {
+            throw new TimeoutException($"Cache '{cache}' did not receive on its destination within {WaitBound}. Its reader: {ReaderInputsOf(routed.DestinationTopic)}.", ex);
+        }
         finally
         {
             clock.TimersChanged -= Check;
         }
     }
+
+    // What holds the destination reader off its subscribed state, read by name from each topic layer down to the reader.
+    private static string ReaderInputsOf(ITopic<ICacheEvent>? topic)
+    {
+        var parts = new List<string>();
+        object? current = topic;
+        for (var layer = 0; current is not null && layer < TopicLayers; layer++)
+        {
+            var layerTopic = current;
+            parts.Add(layerTopic.GetType().Name);
+            if (layerTopic is StreamsFallbackTopic && Member(layerTopic, FallbackStateField) is { } state)
+            {
+                parts.Add($"mode={Member(state, ModeProperty)}");
+                current = Member(state, InnerProperty);
+            }
+            else if (Member(layerTopic, ReaderField) is { } reader)
+            {
+                parts.AddRange(ReaderInputs.Select(name => $"{name}={Member(reader, name)}"));
+                parts.AddRange(ConnectionInputs.Select(name => $"{name}.{IsConnectedProperty}={Member(Member(reader, name), IsConnectedProperty)}"));
+                break;
+            }
+            else
+            {
+                current = layerTopic.GetType().GetFields(Members).Select(field => field.GetValue(layerTopic)).OfType<ITopic<ICacheEvent>>().FirstOrDefault();
+            }
+        }
+
+        return string.Join(", ", parts);
+    }
+
+    private static object? Member(object? owner, string name) =>
+        owner?.GetType().GetField(name, Members)?.GetValue(owner) ?? owner?.GetType().GetProperty(name, Members)?.GetValue(owner);
 
     private static List<string> Tokens(Router router) => [.. router.Advertiser!.Current().Tokens];
 
