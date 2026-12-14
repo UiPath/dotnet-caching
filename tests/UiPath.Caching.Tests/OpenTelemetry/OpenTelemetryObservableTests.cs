@@ -66,6 +66,27 @@ public class OpenTelemetryObservableTests
     }
 
     [Fact]
+    public void A_provider_disposed_during_a_collection_stops_the_reads_of_that_pass()
+    {
+        var provider = new CachingTelemetryProvider();
+        var secondReads = 0;
+        using var first = provider.RegisterObservableGauge("first", () =>
+        {
+            provider.Dispose();
+            return 1;
+        });
+        using var second = provider.RegisterObservableGauge("second", () =>
+        {
+            secondReads++;
+            return 2;
+        });
+
+        Collect(GaugeName);
+
+        secondReads.Should().Be(0);
+    }
+
+    [Fact]
     public void Dispose_is_idempotent()
     {
         using var provider = new CachingTelemetryProvider();

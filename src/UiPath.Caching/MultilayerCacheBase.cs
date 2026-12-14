@@ -102,7 +102,6 @@ public abstract partial class MultilayerCacheBase : IDisposable
         Telemetry = telemetryProvider;
         _cacheEntryFactory = _multiLayerCacheOptions.EntryFactory ?? new CacheEntryFactory();
         _failSafeConfigured = _defaultPolicy.FailSafeEnabled == true || policyFactory.Keys.Any(key => policyFactory.Resolve(key)?.FailSafeEnabled == true);
-        _monitor = _memoryCache.Monitor(multiLayerCacheOptions, Telemetry, GetType().Name, cacheName, clock);
         _clock = clock;
         _systemClock = ReferenceEquals(clock, TimeProvider.System);
         var redisOptions = multiLayerCacheOptions as InMemoryRedisCacheOptions;
@@ -159,6 +158,8 @@ public abstract partial class MultilayerCacheBase : IDisposable
         {
             CreateStale();
         }
+
+        _monitor = _memoryCache.Monitor(multiLayerCacheOptions, Telemetry, GetType().Name, cacheName, clock);
     }
 
     public string Name { get; }

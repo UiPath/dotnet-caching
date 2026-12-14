@@ -28,7 +28,9 @@ internal sealed class CacheMemoryMonitor : IDisposable
     private long _cachedAt;
     private long _lastHits;
     private long _lastMisses;
-    private volatile bool _disposed;
+    private long _highHits;
+    private long _highMisses;
+    private int _disposeState;
 
     public CacheMemoryMonitor(string name,
         string provider,
@@ -62,8 +64,8 @@ internal sealed class CacheMemoryMonitor : IDisposable
             {
                 _registrations.Add(observable.RegisterObservableGauge(_name, () => Read()?.CurrentEntryCount, _tags));
                 _registrations.Add(observable.RegisterObservableGauge(_sizeName, () => Read()?.CurrentEstimatedSize, _tags));
-                _registrations.Add(observable.RegisterObservableCounter(_hitsName, () => Read()?.TotalHits, _tags));
-                _registrations.Add(observable.RegisterObservableCounter(_missesName, () => Read()?.TotalMisses, _tags));
+                _registrations.Add(observable.RegisterObservableCounter(_hitsName, () => ReadHits(), _tags));
+                _registrations.Add(observable.RegisterObservableCounter(_missesName, () => ReadMisses(), _tags));
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -83,21 +85,23 @@ internal sealed class CacheMemoryMonitor : IDisposable
 
     internal Task MonitorTask { get; }
 
+    private bool Disposed => Volatile.Read(ref _disposeState) != 0;
+
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposeState, 1) != 0)
         {
             return;
         }
-        _disposed = true;
+
         DisposeAll(_registrations);
         _cancellationTokenSource?.Cancel();
         _cancellationTokenSource?.Dispose();
         _timer?.Dispose();
     }
 
-    // A total below its baseline means the statistics were reset, so the new total is the change.
-    private static long Delta(long total, long baseline) => total < baseline ? total : total - baseline;
+    // The totals are monotonic: a lower one is a temporary dip while a thread's counts are folded in, so it counts as no change.
+    private static long Delta(long total, long baseline) => total < baseline ? 0 : total - baseline;
 
     private static void DisposeAll(List<IDisposable> registrations)
     {
@@ -114,9 +118,39 @@ internal sealed class CacheMemoryMonitor : IDisposable
         }
     }
 
+    private long? ReadHits()
+    {
+        var statistics = Read();
+        if (statistics is null)
+        {
+            return null;
+        }
+
+        lock (_statisticsLock)
+        {
+            _highHits = Math.Max(_highHits, statistics.TotalHits);
+            return _highHits;
+        }
+    }
+
+    private long? ReadMisses()
+    {
+        var statistics = Read();
+        if (statistics is null)
+        {
+            return null;
+        }
+
+        lock (_statisticsLock)
+        {
+            _highMisses = Math.Max(_highMisses, statistics.TotalMisses);
+            return _highMisses;
+        }
+    }
+
     private MemoryCacheStatistics? Read()
     {
-        if (_disposed)
+        if (Disposed)
         {
             return null;
         }
@@ -135,7 +169,7 @@ internal sealed class CacheMemoryMonitor : IDisposable
     private async Task StartMonitor()
     {
         // Disposing the timer in Dispose is what ends this loop, without an OperationCanceledException.
-        while (!_disposed && await _timer!.WaitForNextTickAsync(CancellationToken.None))
+        while (!Disposed && await _timer!.WaitForNextTickAsync(CancellationToken.None))
         {
             var currentStats = _readStatistics();
             if (currentStats == null)
@@ -151,11 +185,11 @@ internal sealed class CacheMemoryMonitor : IDisposable
             }
             if (Track(_hitsName, Delta(currentStats.TotalHits, _lastHits)))
             {
-                _lastHits = currentStats.TotalHits;
+                _lastHits = Math.Max(_lastHits, currentStats.TotalHits);
             }
             if (Track(_missesName, Delta(currentStats.TotalMisses, _lastMisses)))
             {
-                _lastMisses = currentStats.TotalMisses;
+                _lastMisses = Math.Max(_lastMisses, currentStats.TotalMisses);
             }
         }
     }
