@@ -79,7 +79,7 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObser
 
             foreach (var m in metrics)
             {
-                spanTags[m.Key] = m.Value;
+                spanTags.TryAdd(m.Key, m.Value);
             }
 
             activity.AddEvent(new ActivityEvent(eventName, tags: spanTags));
@@ -102,7 +102,7 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObser
         if (_exceptions.Enabled)
         {
             var tags = new TagList { { ExceptionTypeTag, type } };
-            AddBounded(ref tags, BoundedTags.ExceptionScope, properties);
+            AddBoundedForException(ref tags, properties);
             _exceptions.Add(1, tags);
         }
 
@@ -185,6 +185,18 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObser
         {
             var p = properties[i];
             if (BoundedTags.IsAllowed(eventName, p.Key))
+            {
+                tags.Add(p.Key, p.Value);
+            }
+        }
+    }
+
+    private static void AddBoundedForException(ref TagList tags, TelemetryTags<string> properties)
+    {
+        for (var i = 0; i < properties.Count; i++)
+        {
+            var p = properties[i];
+            if (BoundedTags.IsAllowedForException(p.Key))
             {
                 tags.Add(p.Key, p.Value);
             }
