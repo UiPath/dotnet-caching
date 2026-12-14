@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.Migration;
 
 /// <summary>One read of a hash on a primary: its stored fields and its remaining life in milliseconds (-1 for none), taken together.</summary>

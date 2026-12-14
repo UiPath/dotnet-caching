@@ -1,6 +1,5 @@
 using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
 

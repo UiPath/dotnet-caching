@@ -1,5 +1,3 @@
-using UiPath.Caching.Redis;
-
 namespace UiPath.Caching.Migration;
 
 /// <summary>Given to the router's stack before the router exists; closed until the router's cutover is attached.</summary>

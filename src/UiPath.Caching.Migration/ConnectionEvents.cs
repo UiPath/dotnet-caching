@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.Migration;
 
 /// <summary>Counts the connection restores and configuration changes of a multiplexer, so a promotion can tell that one happened since its capture.</summary>

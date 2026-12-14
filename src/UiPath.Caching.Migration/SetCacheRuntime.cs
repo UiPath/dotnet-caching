@@ -1,5 +1,4 @@
 using UiPath.Caching.Policies;
-using UiPath.Caching.Redis;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Migration;

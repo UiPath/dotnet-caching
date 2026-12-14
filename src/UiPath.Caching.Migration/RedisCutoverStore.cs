@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.Migration;
 
 /// <summary>The switch state and acknowledgement records in Redis, one cluster slot per application and group, changed by atomic scripts.</summary>

@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Options;
-
 namespace UiPath.Caching.Migration;
 
 /// <summary>An options monitor that keeps the last value that validated, so a bad reload changes nothing.</summary>

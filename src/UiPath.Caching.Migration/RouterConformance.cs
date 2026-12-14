@@ -1,7 +1,3 @@
-using Microsoft.Extensions.DependencyInjection;
-using StackExchange.Redis;
-using UiPath.Caching.Redis;
-
 namespace UiPath.Caching.Migration;
 
 /// <summary>The parity check an application runs in its CI, against a test Redis, for each registered cache: what the source writes the library reads, what the library writes the source reads, and both write the same bytes and the same deadline. Give samples for every cached shape, including default and empty values; the sample keys are written, read and deleted.</summary>

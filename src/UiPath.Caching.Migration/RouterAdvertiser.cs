@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Logging;
-
 namespace UiPath.Caching.Migration;
 
 /// <summary>Keeps the router's entry in the node hash: every interval, at once on a mode change, retried with backoff, never throwing to a caller.</summary>

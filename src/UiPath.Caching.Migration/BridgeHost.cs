@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Logging;
-
 namespace UiPath.Caching.Migration;
 
 /// <summary>The router's side of the bridge: no adapter failure reaches a caller or the host, at most <see cref="MaxPending"/> publishes are in flight, and a received message only evicts.</summary>

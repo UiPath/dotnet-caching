@@ -1,6 +1,4 @@
-using Microsoft.Extensions.Logging;
 using UiPath.Caching.FeatureFlags;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
 

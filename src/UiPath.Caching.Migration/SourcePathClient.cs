@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 namespace UiPath.Caching.Migration;
 
 internal sealed class SourcePathClient<T>(ISourceCache<T> source, TimeProvider clock, bool cacheNulls = false, CachePolicy? policy = null) : IPathClient<T>

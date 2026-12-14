@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 namespace UiPath.Caching.Migration;
 
 /// <summary>What a node shares between its caches for supersession markers: the cleanup queue and the write permits, whose limits are the node's.</summary>

@@ -1,5 +1,3 @@
-using StackExchange.Redis;
-
 namespace UiPath.Caching.Migration;
 
 /// <summary>The mover's side of one cache: the shared promotion run for a key found by scan, under its own admission unit, with the seam for a live supersession marker.</summary>

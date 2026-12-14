@@ -1,10 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Hosting;
-using StackExchange.Redis;
-using UiPath.Caching.Broadcast;
 using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.KeyMove;
-using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Migration;
 
