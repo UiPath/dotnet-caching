@@ -353,26 +353,41 @@ internal sealed partial class InstanceWitness
     }
 
     // Remembers up to a limit of keys so each is visited once; past it a key may be visited again, which is harmless because a visit is idempotent.
-    private sealed class VisitedKeys(int limit)
+    // A key is kept as 128 bits of its SHA-256, 16 bytes in place of the name, so a million keys take tens of megabytes; two keys share a digest with a probability that is negligible.
+    internal sealed class VisitedKeys(int limit)
     {
-        private readonly HashSet<string> _keys = [with(StringComparer.Ordinal)];
+        private const int DigestBytes = 32;
+        private readonly HashSet<KeyDigest> _keys = [];
         private readonly Lock _gate = new();
 
         public bool TryVisit(string key)
         {
+            var digest = KeyDigest.Of(key);
             lock (_gate)
             {
-                if (_keys.Contains(key))
+                if (_keys.Contains(digest))
                 {
                     return false;
                 }
 
                 if (_keys.Count < limit)
                 {
-                    _keys.Add(key);
+                    _keys.Add(digest);
                 }
 
                 return true;
+            }
+        }
+
+        private readonly record struct KeyDigest(ulong Low, ulong High)
+        {
+            public static KeyDigest Of(string key)
+            {
+                Span<byte> utf8 = key.Length <= 128 ? stackalloc byte[key.Length * 3] : new byte[System.Text.Encoding.UTF8.GetMaxByteCount(key.Length)];
+                var length = System.Text.Encoding.UTF8.GetBytes(key, utf8);
+                Span<byte> hash = stackalloc byte[DigestBytes];
+                System.Security.Cryptography.SHA256.HashData(utf8[..length], hash);
+                return new KeyDigest(BitConverter.ToUInt64(hash[..8]), BitConverter.ToUInt64(hash[8..16]));
             }
         }
     }
