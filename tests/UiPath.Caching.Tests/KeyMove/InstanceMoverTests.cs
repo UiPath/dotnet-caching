@@ -349,7 +349,8 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
         Func<string, InstanceKeyOwnership>? ownership = null,
         int maxHashFields = InstancePromotionOptions.DefaultMaxHashFields,
         Func<string, string>? cacheOf = null,
-        Action<string>? moved = null)
+        Action<string>? moved = null,
+        int keyConcurrency = 1)
     {
         var run = new MoverRun();
         var rolls = run.Rolls;
@@ -361,6 +362,7 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
         var options = new InstanceMoverOptions(new InstancePromotionOptions(TimeSpan.FromHours(1), TimeSpan.FromSeconds(5), kit.Views.Changes) { MaxHashFields = maxHashFields })
         {
             ScanCount = scanCount,
+            KeyConcurrency = keyConcurrency,
             UnavailableAlertSteps = 3,
             Report = (kind, detail) => run.Reports.Add((kind, detail)),
             Ownership = ownership,

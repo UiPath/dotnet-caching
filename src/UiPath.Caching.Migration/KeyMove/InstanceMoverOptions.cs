@@ -12,6 +12,9 @@ internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
     /// <summary>Overrides the SCAN count for both copy and sweep steps; null uses <see cref="CopyScanCount"/> for a copy and <see cref="SweepScanCount"/> for the sweep.</summary>
     public int? ScanCount { get; init; }
 
+    /// <summary>How many keys of one scan page are promoted at the same time while the target has headroom; one key at a time within one reserve of the pause threshold.</summary>
+    public int KeyConcurrency { get; init; } = 16;
+
     /// <summary>How long one memory reading stands before the guard reads again, unless a primary is within one reserve of the pause.</summary>
     public TimeSpan HeadroomInterval { get; init; } = TimeSpan.FromSeconds(10);
 
@@ -47,6 +50,7 @@ internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
             ArgumentOutOfRangeException.ThrowIfLessThan(ScanCount.Value, 1);
         }
 
+        ArgumentOutOfRangeException.ThrowIfLessThan(KeyConcurrency, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(UnavailableAlertSteps, 1);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(HeadroomInterval, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfNegative(HeadroomReserveBytes);
