@@ -80,6 +80,56 @@ public sealed partial class InstanceMoverTests
         moved.Should().Be(1, "the pause came between the two keys of the page");
     }
 
+    [Fact]
+    public async Task Far_from_the_limit_a_page_promotes_keys_concurrently_and_pipelines_target_checks()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        var state = await AcknowledgeAsync(kit);
+        var scriptsCounter = new ConcurrencyCounter();
+        var postPublishCounter = new ConcurrencyCounter();
+        var observedDst = InterceptingProxy.Wrap(kit.RawDst, (method, args) =>
+        {
+            if (method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args is [string script, RedisKey[] k, RedisValue[] v, CommandFlags f])
+            {
+                return scriptsCounter.TrackAsync(() => kit.RawDst.ScriptEvaluateAsync(script, k, v, f));
+            }
+
+            if (method.Name == nameof(IDatabase.KeyExistsAsync) && args is [RedisKey ek, CommandFlags ef])
+            {
+                return postPublishCounter.TrackAsync(() => kit.RawDst.KeyExistsAsync(ek, ef));
+            }
+
+            if (method.Name == nameof(IDatabase.HashGetAsync) && args is [RedisKey hk, RedisValue[] hf, CommandFlags hflags] && hk == kit.StateKey)
+            {
+                return postPublishCounter.TrackAsync(() => kit.RawDst.HashGetAsync(hk, hf, hflags));
+            }
+
+            return InterceptingProxy.Proceed;
+        });
+
+        var run = Run(kit, dst: observedDst, headroom: _ => Roomy, scanCount: 100);
+        var single = kit.LibraryPrefix + "single";
+        await kit.RawSrc.StringSetAsync(single, "v-single");
+        var outcome = await run.Witnesses.PromoteAsync(kit.Group, single, state, new InstancePromotionOptions(TimeSpan.FromHours(1), TimeSpan.FromSeconds(5), kit.Views.Changes), Ct);
+        outcome.Should().Be(InstancePromotionOutcome.Moved);
+        postPublishCounter.Peak.Should().Be(2, "target existence and state-hold reads after publish are dispatched concurrently");
+
+        var keys = Enumerable.Range(0, 4).Select(i => kit.LibraryPrefix + "parallel-" + i).ToArray();
+        foreach (var key in keys)
+        {
+            await kit.RawSrc.StringSetAsync(key, "v-" + key);
+        }
+
+        await run.UntilAsync(InstanceMoverStepKind.Drained);
+
+        scriptsCounter.Peak.Should().BeGreaterThan(1, "a roomy page dispatches multiple key promotions in flight");
+        foreach (var key in keys)
+        {
+            (await kit.RawDst.StringGetAsync(key)).Should().Be((RedisValue)("v-" + key));
+            (await kit.RawSrc.KeyExistsAsync(key)).Should().BeFalse();
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -258,5 +308,33 @@ public sealed partial class InstanceMoverTests
         }
 
         throw new InvalidOperationException($"Every step moved after {MaxSteps} steps.");
+    }
+
+    private sealed class ConcurrencyCounter
+    {
+        private int _inFlight;
+        private int _peak;
+
+        public int Peak => Volatile.Read(ref _peak);
+
+        public async Task<T> TrackAsync<T>(Func<Task<T>> call)
+        {
+            var active = Interlocked.Increment(ref _inFlight);
+            int current;
+            do
+            {
+                current = Volatile.Read(ref _peak);
+            }
+            while (active > current && Interlocked.CompareExchange(ref _peak, active, current) != current);
+            try
+            {
+                await Task.Yield();
+                return await call();
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _inFlight);
+            }
+        }
     }
 }
