@@ -5,6 +5,11 @@ namespace UiPath.Caching.Broadcast.Redis;
 /// <summary>The topic of a Streams provider that may have to leave Streams: it starts on Streams while <see cref="BroadcastCapability"/> probes, and a server without Streams moves it to the Pub/Sub fallback or switches it off. Its observers never move, so a switch costs them one <see cref="MissedEventsReason.Lost"/> and no resubscribing.</summary>
 internal sealed partial class StreamsFallbackTopic : ITopic<ICacheEvent>, ITopicSubscriptionState, IDetachableTopic<ICacheEvent>
 {
+    internal const string ReasonUnsupported = "unsupported";
+    internal const string ReasonRefused = "refused";
+    internal const string ReasonSwitchFailed = "switch_failed";
+    internal const string ReasonError = "error";
+
     // A publish may meet a refusal on Streams and another on the Pub/Sub it moves to: it follows both, ending where the topic is off.
     private const int MaxSwitches = 2;
 
@@ -305,15 +310,31 @@ internal sealed partial class StreamsFallbackTopic : ITopic<ICacheEvent>, ITopic
             return;
         }
 
-        var reason = switchFailed ? "the new transport could not be created" : _capability.Reason ?? "the server cannot run Streams";
+        var detail = switchFailed ? "the new transport could not be created" : _capability.Reason ?? "the server cannot run Streams";
         _telemetry.TryTrackEvent(
             Metrics.TransportChanged,
             [
                 new(Metrics.TopicName, TopicKey),
                 new(Metrics.TransportFrom, TransportName(from == Mode.Undecided ? Mode.Streams : from)),
                 new(Metrics.TransportTo, TransportName(to)),
-                new(Metrics.TransportReason, reason),
+                new(Metrics.TransportReason, ReasonCategory(switchFailed)),
+                new(Metrics.TransportReasonDetail, detail),
             ]);
+    }
+
+    private string ReasonCategory(bool switchFailed)
+    {
+        if (switchFailed)
+        {
+            return ReasonSwitchFailed;
+        }
+
+        if (_capability.PubSubIsRefused)
+        {
+            return ReasonRefused;
+        }
+
+        return _capability.State == StreamsState.Unsupported ? ReasonUnsupported : ReasonError;
     }
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Topic {TopicKey} broadcasts by {From} no longer: {To}")]

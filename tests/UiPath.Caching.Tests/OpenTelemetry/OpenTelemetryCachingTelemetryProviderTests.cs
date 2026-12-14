@@ -51,6 +51,90 @@ public class OpenTelemetryCachingTelemetryProviderTests
     }
 
     [Fact]
+    public void An_unbounded_event_property_is_kept_off_the_counter_and_put_on_the_span()
+    {
+        using var span = StartSpan(ActivitySamplingResult.AllDataAndRecorded);
+
+        var m = RecordDouble("uipath.caching.event", p => p.TrackEvent("Redis.HangDetected", [new("Now", "123"), new("LastWrite", "456")]));
+
+        m.Should().ContainSingle();
+        m[0].Tags.Should().Equal(new Dictionary<string, object?> { ["event.name"] = "Redis.HangDetected" });
+        var spanEvent = span.Activity.Events.Single();
+        spanEvent.Name.Should().Be("Redis.HangDetected");
+        spanEvent.Tags.Should().BeEquivalentTo(new Dictionary<string, object?> { ["Now"] = "123", ["LastWrite"] = "456" });
+    }
+
+    [Fact]
+    public void An_allowlisted_pair_stays_on_the_counter()
+    {
+        var m = RecordDouble("uipath.caching.event", p => p.TrackEvent(
+            "uipath.caching.fail_safe.served",
+            [new("cache.name", "orders"), new("reason", "error"), new("source", "redis"), new("cache.key", "k1"), new("CachingStack", "main")]));
+
+        m.Should().ContainSingle();
+        m[0].Tags.Should().Equal(new Dictionary<string, object?>
+        {
+            ["event.name"] = "uipath.caching.fail_safe.served",
+            ["cache.name"] = "orders",
+            ["reason"] = "error",
+            ["source"] = "redis",
+            ["CachingStack"] = "main",
+        });
+    }
+
+    [Fact]
+    public void A_key_is_allowed_per_event_and_an_unknown_event_keeps_only_the_stack()
+    {
+        var m = RecordDouble("uipath.caching.event", p =>
+        {
+            p.TrackEvent("uipath.caching.background_write.failed", [new("stage", "write"), new("TransportId", "1-0")]);
+            p.TrackEvent("uipath.caching.fail_safe.served", [new("stage", "write")]);
+            p.TrackEvent("application.event", [new("stage", "write"), new("CachingStack", "main")]);
+        });
+
+        m.Select(x => string.Join(',', x.Tags.Keys.Where(k => k != "event.name"))).Should().Equal("stage", string.Empty, "CachingStack");
+    }
+
+    [Fact]
+    public void No_span_event_is_built_when_the_activity_is_not_sampled()
+    {
+        using var span = StartSpan(ActivitySamplingResult.PropagationData);
+
+        span.Activity.IsAllDataRequested.Should().BeFalse();
+        RecordDouble("uipath.caching.event", p => p.TrackEvent("Redis.HangDetected", [new("Now", "123")]));
+
+        span.Activity.Events.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void An_exception_enriches_the_existing_exception_event()
+    {
+        using var span = StartSpan(ActivitySamplingResult.AllDataAndRecorded);
+        var failure = new InvalidOperationException("boom");
+
+        var m = RecordDouble("uipath.caching.exception", p => p.TrackException(failure, [new("operation", "distributedlock.acquire"), new("contended", "True"), new("key", "k1"), new("exception.message", "spoofed")]));
+
+        m.Should().ContainSingle();
+        m[0].Tags.Should().Equal(new Dictionary<string, object?>
+        {
+            ["exception.type"] = "System.InvalidOperationException",
+            ["operation"] = "distributedlock.acquire",
+            ["contended"] = "True",
+        });
+        var spanEvent = span.Activity.Events.Single();
+        spanEvent.Name.Should().Be("exception");
+        spanEvent.Tags.Should().BeEquivalentTo(new Dictionary<string, object?>
+        {
+            ["exception.type"] = "System.InvalidOperationException",
+            ["exception.message"] = "boom",
+            ["exception.stacktrace"] = failure.ToString(),
+            ["operation"] = "distributedlock.acquire",
+            ["contended"] = "True",
+            ["key"] = "k1",
+        });
+    }
+
+    [Fact]
     public void The_activity_source_and_every_meter_of_the_library_carry_its_version()
     {
         var expected = typeof(CachingTelemetryProvider).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
@@ -136,6 +220,8 @@ public class OpenTelemetryCachingTelemetryProviderTests
         var provider = services.BuildServiceProvider().GetRequiredService<ICachingTelemetryProvider>();
         provider.Should().BeOfType<NullTelemetryProvider>();
     }
+    private static SpanScope StartSpan(ActivitySamplingResult sampling) => new(sampling);
+
     private static List<(double Value, Dictionary<string, object?> Tags)> RecordDouble(string instrumentName, Action<CachingTelemetryProvider> act)
     {
         using var provider = new CachingTelemetryProvider();
@@ -173,5 +259,31 @@ public class OpenTelemetryCachingTelemetryProviderTests
         listener.Start();
         act(provider);
         return measurements;
+    }
+
+    private sealed class SpanScope : IDisposable
+    {
+        private readonly ActivitySource _source = new("UiPath.Caching.Tests.Bounded");
+        private readonly ActivityListener _listener;
+
+        public SpanScope(ActivitySamplingResult sampling)
+        {
+            _listener = new ActivityListener
+            {
+                ShouldListenTo = s => s.Name == _source.Name,
+                Sample = (ref _) => sampling,
+            };
+            ActivitySource.AddActivityListener(_listener);
+            Activity = _source.StartActivity("request")!;
+        }
+
+        public Activity Activity { get; }
+
+        public void Dispose()
+        {
+            Activity.Dispose();
+            _listener.Dispose();
+            _source.Dispose();
+        }
     }
 }
