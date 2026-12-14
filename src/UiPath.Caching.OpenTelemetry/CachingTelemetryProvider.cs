@@ -27,6 +27,7 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObser
     private readonly Counter<long> _exceptions;
     private readonly Lock _registrationsLock = new();
     private Registration[] _registrations = [];
+    private bool _disposed;
 
     public CachingTelemetryProvider()
     {
@@ -142,6 +143,7 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObser
     {
         lock (_registrationsLock)
         {
+            _disposed = true;
             _registrations = [];
         }
 
@@ -161,10 +163,15 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObser
         return array;
     }
 
-    private Registration Register(Registration registration)
+    private IDisposable Register(Registration registration)
     {
         lock (_registrationsLock)
         {
+            if (_disposed)
+            {
+                return Disposable.Empty;
+            }
+
             _registrations = [.. _registrations, registration];
         }
 
@@ -206,6 +213,7 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObser
         private readonly CachingTelemetryProvider _owner;
         private readonly Func<double?>? _gauge;
         private readonly Func<long?>? _counter;
+        private volatile bool _disposed;
 
         public Registration(CachingTelemetryProvider owner, string name, Func<double?>? gauge, Func<long?>? counter, KeyValuePair<string, object?>[] tags)
         {
@@ -220,11 +228,17 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObser
 
         public double? ReadGauge()
         {
+            if (_disposed)
+            {
+                return null;
+            }
+
             try
             {
                 return _gauge?.Invoke();
             }
-            catch (Exception)
+            // A failing read must not hide the other registrations.
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 return null;
             }
@@ -232,16 +246,26 @@ public sealed class CachingTelemetryProvider : ICachingTelemetryProvider, IObser
 
         public long? ReadCounter()
         {
+            if (_disposed)
+            {
+                return null;
+            }
+
             try
             {
                 return _counter?.Invoke();
             }
-            catch (Exception)
+            // A failing read must not hide the other registrations.
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 return null;
             }
         }
 
-        public void Dispose() => _owner.Unregister(this);
+        public void Dispose()
+        {
+            _disposed = true;
+            _owner.Unregister(this);
+        }
     }
 }
