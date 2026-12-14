@@ -49,7 +49,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     private NodeListStore? _nodeList;
     private Task<DepartedOwners?>? _departed;
     private bool _idleCountsAttempts;
-    private DateTimeOffset _leaseEnds;
+    private long _leaseEnds;
     private bool _scanIncomplete;
 
     public RedisStreamHealthMaintainer(
@@ -161,14 +161,14 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         bool ownsLock = false;
         try
         {
-            var leaseStart = _clock.GetUtcNow();
+            var leaseStart = _clock.GetTimestamp();
             ownsLock = await Database.LockTakeAsync(LockKey, _lockValue, _streamOptions.MaintainerCheckInterval, CommandFlags.DemandMaster).ConfigureAwait(false);
             if (!ownsLock)
             {
                 return;
             }
 
-            _leaseEnds = leaseStart + _streamOptions.MaintainerCheckInterval;
+            _leaseEnds = leaseStart + (long)(_streamOptions.MaintainerCheckInterval.TotalSeconds * _clock.TimestampFrequency);
             var minOffset = _clock.GetUtcNow().Subtract(_streamOptions.MaintainerTrimInterval);
 
             // Every primary, connected or not: one whose version cannot be read now may be older, and then absent owners are kept.
@@ -191,6 +191,8 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             LogRedisStreamMonitorError(ex);
             if (ownsLock)
             {
+                // Before the release, so no reading outlives the moment another node can take the lock.
+                _statistics.EndLease();
                 try
                 {
                     await Database.LockReleaseAsync(LockKey, _lockValue, CommandFlags.DemandMaster).ConfigureAwait(false);
@@ -263,6 +265,9 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
     private static List<IServer> ConnectedPrimaries(IConnectionMultiplexer? multiplexer) =>
         multiplexer is null ? [] : [.. ClusterServers.Nodes(multiplexer.GetServers()).Where(static server => !server.IsReplica && server.IsConnected)];
+
+    private static bool HasDisconnectedPrimary(IConnectionMultiplexer? multiplexer) =>
+        multiplexer is not null && ClusterServers.Nodes(multiplexer.GetServers()).Any(static server => !server.IsReplica && !server.IsConnected);
 
     private static void AddProp(List<KeyValuePair<string, string>> properties, string key, string? value)
     {
@@ -465,8 +470,8 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             var deleted = await Database.StreamDeleteConsumerGroupAsync(context.StreamKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
             if (deleted)
             {
-                await Database.HashDeleteAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
                 GroupDeleted(context, groupInfo.Name);
+                await Database.HashDeleteAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
                 LogGroupDeleted(groupInfo.Name, context.StreamKey, quarantinedAt.Value);
             }
 
@@ -512,8 +517,8 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         var deleted = await Database.StreamDeleteConsumerGroupAsync(context.StreamKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
         if (deleted)
         {
-            await Database.HashDeleteAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
             GroupDeleted(context, groupInfo.Name);
+            await Database.HashDeleteAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
             LogConsumerGroupDeleted(groupInfo.Name, context.StreamKey);
         }
     }
@@ -595,8 +600,8 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
         if (await DestroyIfIdleAsync(context.StreamKey, groupInfo.Name, reason).ConfigureAwait(false))
         {
-            await Database.HashDeleteAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
             GroupDeleted(context, groupInfo.Name);
+            await Database.HashDeleteAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
             LogDepartedGroupDeleted(groupInfo.Name, context.StreamKey, reason);
             var props = new List<KeyValuePair<string, string>>(2);
             AddProp(props, "Stream", context.StreamKey.ToString());
@@ -687,7 +692,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             groups.Add(new GroupSnapshot(groupInfo.Name, groupInfo.Lag, groupInfo.PendingMessageCount, groupInfo.EntriesRead, groupInfo.ConsumerCount, lastDelivered, consumersRead ? consumers.MaxIdleSeconds : null, consumersRead ? consumers.Pending : null));
         }
 
-        var sampledAt = _clock.GetUtcNow();
+        var sampledAt = _clock.GetTimestamp();
         var snapshot = new StreamSnapshot(context.StreamKey, streamInfo.Length, streamInfo.ConsumerGroupCount, streamInfo.RadixTreeKeys, streamInfo.RadixTreeNodes, groups, sampledAt, _leaseEnds);
         try
         {
@@ -711,6 +716,11 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         {
             // A connector written outside this library inherits the empty default, yet its multiplexer knows every shard.
             primaries = ConnectedPrimaries(Database.Multiplexer);
+        }
+
+        if (HasDisconnectedPrimary(Database.Multiplexer))
+        {
+            _scanIncomplete = true;
         }
 
         if (primaries.Count == 0)
