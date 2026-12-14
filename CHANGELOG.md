@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - **Dependency floors.** The `Microsoft.Extensions.*` floor for net10.0 rises from 10.0.13 to 10.0.16, and so does `Microsoft.Extensions.Logging.Abstractions` on every target. `UiPath.Caching.Azure` on net8.0 now takes `System.Text.Json` 10.0.16, so `Azure.Core` no longer brings in 10.0.3. 10.0.16 fixes GHSA-jhxf-6qff-p2jg and GHSA-mr7c-36pq-2g89.
 
+### Fixed
+
+- **The memory cache statistics no longer start a metric series per flush.** With `TrackStatistics` on, each flush sent `CurrentEntryCount`, `CurrentEstimatedSize`, `TotalHits` and `TotalMisses` as tags of the cache's metric, so an OpenTelemetry exporter made a new series every flush and could grow a Prometheus scrape past its body size limit. The metric now carries only the `name` tag and the entry count as its value, and the other three are their own metrics, `<name>.CurrentEstimatedSize`, `<name>.TotalHits` and `<name>.TotalMisses`. Update queries that read those tags.
+
 ## [3.1.4] - 2026-12-07
 
 - **Dependency floors.** `StackExchange.Redis` rises from 3.4.29 to 3.5.0. The others are unchanged from 3.1.3.
