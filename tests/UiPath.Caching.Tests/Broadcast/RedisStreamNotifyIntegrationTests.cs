@@ -16,6 +16,8 @@ namespace UiPath.Caching.Tests.Broadcast;
 [Trait("Category", "Integration")]
 public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixture) : IAsyncLifetime
 {
+    private const string EventDoorbellMissed = "cache.topic.doorbell_missed";
+    private const string EventDoorbellRecovered = "cache.topic.doorbell_recovered";
     private static readonly TimeSpan FarPoll = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(250);
     private readonly CacheOptions _cacheOptions = new() { Enabled = true, AppShortName = $"it{Guid.NewGuid():N}"[..10] };
@@ -307,7 +309,8 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
         published.Should().BeGreaterThanOrEqualTo(2, "one unannounced entry is not enough");
         log.Records.Should().Contain(r => r.Level == LogLevel.Warning && r.Message.Contains("with no doorbell"), "entries kept coming unannounced");
         topicB.DoorbellShortened.Should().BeTrue();
-        telemetry.Received(1).TrackEvent("cache.topic.doorbell_missed", Arg.Any<TelemetryTags<string>>(), Arg.Any<TelemetryTags<double>>());
+        // A subscription taken again mid-test ends the fallback and reports it recovered, so the next one is missed again.
+        EventCount(telemetry, EventDoorbellMissed).Should().Be(EventCount(telemetry, EventDoorbellRecovered) + 1, "each fallback is reported once");
 
         (await a.PublishAsync(Event("urn:a", "3"), TestContext.Current.CancellationToken)).Should().BeTrue();
 
@@ -471,6 +474,9 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
 
         return false;
     }
+
+    private static int EventCount(ICachingTelemetryProvider telemetry, string eventName) =>
+        telemetry.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(ICachingTelemetryProvider.TrackEvent) && Equals(c.GetArguments()[0], eventName));
 
     private async Task<RedisConnector> ConnectAsync(string connectionString, ProfilingSession? profile = null)
     {
