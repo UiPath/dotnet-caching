@@ -18,6 +18,8 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
 {
     private const string Group = "g1";
     private const string Section = "RouterCaching";
+    private const string NotificationsSetting = "notify-keyspace-events";
+    private const string GroupCreated = "xgroup-create";
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(3);
 
     // The routers of these rows advertise in the shared node list, which a later row on the same servers would read as other nodes.
@@ -518,11 +520,28 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         await dryRun.Should().ThrowAsync<InvalidOperationException>().WithMessage("*instance move*leader runs the dry run over the source*");
     }
 
-    [Fact]
+    [Fact(Timeout = 60000)]
     public async Task The_start_gate_counts_the_routers_own_records_on_a_destination_with_broadcast_streams_as_the_groups_own()
     {
-        var router = (Router)Router(new PrefixingConnector(_src!, $"{{s{_id}}}:")).GetRequiredService<IRouter>();
-        await RouterTestBase.WaitForLibraryAsync(router, Ct);
+        var provider = Router(new PrefixingConnector(_src!, $"{{s{_id}}}:"));
+        var server = _dst!.GetServer(_dst.GetEndPoints()[0]);
+        var notifications = (await server.ConfigGetAsync(NotificationsSetting)).Single().Value;
+        Router router;
+        await server.ConfigSetAsync(NotificationsSetting, notifications + "Kt");
+        try
+        {
+            // The group's reader makes the stream after the start, on its first read; the server's event is the row's signal.
+            var channel = $"__keyspace@{provider.GetRequiredService<IRedisConnector>().Database.Database}__:{StreamOf(provider, RouterServiceCollectionExtensions.StackName)}";
+            var stream = await _dst.GetSubscriber().SubscribeAsync(RedisChannel.Literal(channel));
+            router = (Router)provider.GetRequiredService<IRouter>();
+            await RouterTestBase.WaitForLibraryAsync(router, Ct);
+            (await stream.ReadAsync(TestContext.Current.CancellationToken)).Message.Should().Be(GroupCreated);
+        }
+        finally
+        {
+            await server.ConfigSetAsync(NotificationsSetting, notifications);
+        }
+
         var node = router.KeyMove!.InstanceParts!;
         var gates = node.Gates!;
         var acks = RedisCutoverStore.RecordNames(ScopeTokens.For("imrr" + _id), Group).Last();
@@ -599,10 +618,13 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         var other => throw new InvalidOperationException($"Unexpected endpoint {other}."),
     };
 
+    private static RedisKey StreamOf(IServiceProvider provider, string stack) =>
+        new PrefixStrategy(RedisKeyspaces.Streams, provider.GetRequiredKeyedService<IOptions<CacheOptions>>(stack).Value).GetRedisKey(RouterTopics.Of("items"));
+
     private static async Task<(RedisKey Stream, string Group)> StreamGroupAsync(IServiceProvider provider, string stack, ConnectionMultiplexer mux)
     {
         var options = provider.GetRequiredKeyedService<IOptions<CacheOptions>>(stack).Value;
-        var stream = new PrefixStrategy(RedisKeyspaces.Streams, options).GetRedisKey(RouterTopics.Of("items"));
+        var stream = StreamOf(provider, stack);
         var group = (options.SourceUri ?? CacheOptions.MachineUri).ToString().ToLowerInvariant();
         await mux.GetDatabase().ExecuteAsync("XGROUP", "CREATE", stream, group, "$", "MKSTREAM");
         (await GroupsAsync(mux, stream)).Should().Contain(group);
