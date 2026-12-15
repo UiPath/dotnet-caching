@@ -7,10 +7,10 @@ internal sealed record MoverOptions
     public int ScanCount { get; init; } = 500;
 
     /// <summary>How many keys of one batch a unit moves at the same time; the rate still decides how many keys start in a second.</summary>
-    public int KeyConcurrency { get; init; } = 16;
+    public int KeyConcurrency { get; init; } = 32;
 
     /// <summary>How many keys of one scan page a dry run probes at the same time; a probe only reads.</summary>
-    public int ProbeConcurrency { get; init; } = 32;
+    public int ProbeConcurrency { get; init; } = 128;
 
     /// <summary>How long a unit's lease lives without a renewal.</summary>
     public TimeSpan LeaseTtl { get; init; } = TimeSpan.FromSeconds(30);

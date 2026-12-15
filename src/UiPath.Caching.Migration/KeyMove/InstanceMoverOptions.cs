@@ -4,7 +4,7 @@ namespace UiPath.Caching.KeyMove;
 internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
 {
     /// <summary>The default of <see cref="KeyConcurrency"/>.</summary>
-    internal const int DefaultKeyConcurrency = 16;
+    internal const int DefaultKeyConcurrency = 64;
 
     /// <summary>COUNT of a copy step's SCAN call, which also sets how often the headroom guard is asked.</summary>
     internal const int CopyScanCount = 500;
