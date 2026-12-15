@@ -33,6 +33,15 @@ internal sealed class MoverLatency(TimeProvider time)
         }
     }
 
+    /// <summary>Forgets the samples taken so far, so the p99 is read only from samples taken after this call.</summary>
+    public void Forget()
+    {
+        lock (_gate)
+        {
+            (_next, _count) = (0, 0);
+        }
+    }
+
     /// <summary>The p99 of the samples within <paramref name="window"/>, or null while there are too few; older samples are forgotten.</summary>
     public TimeSpan? P99(TimeSpan window)
     {

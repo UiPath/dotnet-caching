@@ -15,6 +15,7 @@ public sealed class MoveRateTests
 
     private static readonly DateTimeOffset Noon = new(2026, 3, 4, 12, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan HangBound = TimeSpan.FromSeconds(10);
+    private static readonly NodeInfo QuietNode = new("u1", false, 1024, 0, "allkeys-lru", 0, 1, 100, null);
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -958,6 +959,44 @@ public sealed class MoveRateTests
         (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().BeNull("a timeout is a signal for the health source, not a pause of its own");
     }
 
+    [Fact]
+    public async Task One_slow_period_halves_the_rate_once_though_its_samples_stay_in_the_p99_window()
+    {
+        var time = new ManualTimeProvider(Noon);
+        var rate = AimdMoveRate.Compose(_ => Task.FromResult<IReadOnlyList<NodeInfo>>([QuietNode]), new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), time);
+        await rate.EvaluateAsync("u1", Ct);
+        Observe(rate, MoverLatency.MinSamples, TimeSpan.FromMilliseconds(400));
+        time.Advance(TimeSpan.FromSeconds(10));
+        await rate.EvaluateAsync("u1", Ct);
+        rate.RateOf("u1").KeysPerSecond.Should().Be(500, "the slow period is amber");
+
+        // The slow samples stay in the 60 second window while fewer fast ones arrive than would push them out of the p99; the first rise is due a minute after the halving.
+        for (var reading = 0; reading < 5; reading++)
+        {
+            Observe(rate, MoverLatency.MinSamples, TimeSpan.FromMilliseconds(2));
+            time.Advance(TimeSpan.FromSeconds(10));
+            await rate.EvaluateAsync("u1", Ct);
+        }
+
+        rate.RateOf("u1").KeysPerSecond.Should().Be(500, "the halving answered the slow period, so its samples are not judged again");
+    }
+
+    [Fact]
+    public async Task Slow_keys_that_go_on_after_a_halving_halve_the_rate_again_at_each_reading()
+    {
+        var time = new ManualTimeProvider(Noon);
+        var rate = AimdMoveRate.Compose(_ => Task.FromResult<IReadOnlyList<NodeInfo>>([QuietNode]), new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), time);
+        await rate.EvaluateAsync("u1", Ct);
+        for (var reading = 0; reading < 3; reading++)
+        {
+            Observe(rate, MoverLatency.MinSamples, TimeSpan.FromMilliseconds(400));
+            time.Advance(TimeSpan.FromSeconds(10));
+            await rate.EvaluateAsync("u1", Ct);
+        }
+
+        rate.RateOf("u1").KeysPerSecond.Should().Be(125, "each reading saw new slow keys");
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int DrainCompletedFailure()
     {
@@ -967,6 +1006,14 @@ public sealed class MoveRateTests
         core.AddWithoutRemoval(task);
         core.DrainAsync().IsCompletedSuccessfully.Should().BeTrue();
         return id;
+    }
+
+    private static void Observe(AimdMoveRate rate, int keys, TimeSpan elapsed)
+    {
+        for (var i = 0; i < keys; i++)
+        {
+            rate.Observed("u1", MoveResult.Done, elapsed);
+        }
     }
 
     private static List<Start> InSecond(List<Start> starts, int from) =>

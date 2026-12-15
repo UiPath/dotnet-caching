@@ -448,6 +448,12 @@ internal sealed class AimdMoveRate : IMoveRate
 
                 rate.Moved = false;
             }
+
+            // A halving answers every key timed before it, so the p99 is judged again only on keys timed after it, as the CPU and the timeouts are.
+            if (state == KeyMoveHealthState.Amber)
+            {
+                _latency?.Forget();
+            }
         }
     }
 
