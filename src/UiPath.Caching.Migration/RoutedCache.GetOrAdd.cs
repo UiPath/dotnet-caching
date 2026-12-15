@@ -4,8 +4,12 @@ namespace UiPath.Caching.Migration;
 
 internal sealed partial class RoutedCache<T>
 {
+    private ValueTask<T?> GetOrAddCoreAsync<TArg>(string key, TArg argument, Func<TArg, CancellationToken, Task<T?>>? plain, Func<TArg, CancellationToken, Task<GeneratedValue<T>>>? expiring, CacheExpiry expiry, CancellationToken cancellationToken) =>
+        GetOrAddCoreAsync(key, argument, plain, expiring, expiry, made: false, cancellationToken);
+
+    // A value that is already made is stored by the same fill; its generator has run, so the store takes no origin slot.
     [AsyncMethodBuilder(typeof(Pooled<>))]
-    private async ValueTask<T?> GetOrAddCoreAsync<TArg>(string key, TArg argument, Func<TArg, CancellationToken, Task<T?>>? plain, Func<TArg, CancellationToken, Task<GeneratedValue<T>>>? expiring, CacheExpiry expiry, CancellationToken cancellationToken)
+    private async ValueTask<T?> GetOrAddCoreAsync<TArg>(string key, TArg argument, Func<TArg, CancellationToken, Task<T?>>? plain, Func<TArg, CancellationToken, Task<GeneratedValue<T>>>? expiring, CacheExpiry expiry, bool made, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         if (plain is null && expiring is null)
@@ -20,11 +24,11 @@ internal sealed partial class RoutedCache<T>
             return hit;
         }
 
-        return await LoadSingleFlightAsync(key, local, route, argument, plain, expiring, expiry, cancellationToken).ConfigureAwait(false);
+        return await LoadSingleFlightAsync(key, local, route, argument, plain, expiring, expiry, made, cancellationToken).ConfigureAwait(false);
     }
 
     [AsyncMethodBuilder(typeof(Pooled<>))]
-    private async ValueTask<T?> LoadSingleFlightAsync<TArg>(string key, LocalKey local, Route route, TArg argument, Func<TArg, CancellationToken, Task<T?>>? plain, Func<TArg, CancellationToken, Task<GeneratedValue<T>>>? expiring, CacheExpiry expiry, CancellationToken cancellationToken)
+    private async ValueTask<T?> LoadSingleFlightAsync<TArg>(string key, LocalKey local, Route route, TArg argument, Func<TArg, CancellationToken, Task<T?>>? plain, Func<TArg, CancellationToken, Task<GeneratedValue<T>>>? expiring, CacheExpiry expiry, bool made, CancellationToken cancellationToken)
     {
         while (true)
         {
@@ -37,7 +41,7 @@ internal sealed partial class RoutedCache<T>
             {
                 if (lead)
                 {
-                    result = await LoadAsync(key, local, route, argument, plain, expiring, expiry, cancellationToken).ConfigureAwait(false);
+                    result = await LoadAsync(key, local, route, argument, plain, expiring, expiry, made, cancellationToken).ConfigureAwait(false);
                     _flights.TryRemove(new KeyValuePair<string, SharedLoad<LoadResult>>(key, mine));
                     load.SetResult(result);
                 }

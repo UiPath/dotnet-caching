@@ -1,13 +1,4 @@
-using System.Globalization;
-using System.Text;
-
 namespace UiPath.Caching.Migration;
-
-// Not in the generic type: each constructed type would parse its own copy (S2743).
-file static class HashGetOrAddFormats
-{
-    internal static readonly CompositeFormat TooManyOriginLoads = CompositeFormat.Parse("Too many origin loads are running for cache '{0}'.");
-}
 
 // The get-or-add forms of the routed hash cache: each fills the whole hash, never a field.
 internal sealed partial class RoutedHashCache<T>
@@ -105,19 +96,28 @@ internal sealed partial class RoutedHashCache<T>
             }
 
             RouterTelemetry.CountMiss(_registration.Name, _registration.Group, route);
-            using var origin = EnterOrigin(route);
+            using var origin = await OriginAdmission.EnterAsync(Client(route), _core, _registration.Name, _registration.Group, cancellationToken).ConfigureAwait(false);
             RouterTelemetry.CountFactoryRun(_registration.Name, _registration.Group, route);
             var made = await factory(cancellationToken).ConfigureAwait(false) ?? Empty();
 
-            // Nothing is stored for an empty hash: the path has no form that caches one.
-            if (made.Count == 0)
+            // Nothing is stored for an empty hash: the path has no form that caches one. Nothing is stored after a read with no answer either.
+            if (made.Count == 0 || existing.NoAnswer)
             {
                 return made;
             }
 
             HashFields.ValidateForWrite(made);
             var box = _library.KeepsStoredOnFill ? new HashFillBox<T>() : null;
-            await FillAsync(key, made, expiry, existing.Write, (generation, epoch), box, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await FillAsync(key, made, expiry, existing.Write, (generation, epoch), box, cancellationToken).ConfigureAwait(false);
+            }
+            catch (CacheUnavailableException)
+            {
+                // The store is closed to the fill: the caller keeps the hash its generator made.
+                RouterTelemetry.CountFillDropped(_registration.Name, _registration.Group, existing.Write);
+                return made;
+            }
 
             // A fill that lost leaves the stored hash, which is the one the call returns.
             return Winner(box) ?? made;
@@ -126,22 +126,6 @@ internal sealed partial class RoutedHashCache<T>
         {
             _keys.Release(key, state);
         }
-    }
-
-    // A client whose store cannot answer caps the origin loads that run in its place; one over the cap gets no answer.
-    private OriginHold EnterOrigin(Route route)
-    {
-        if (Client(route) is not IOriginCap cap)
-        {
-            return default;
-        }
-
-        if (!cap.TryEnterOrigin(out var counted))
-        {
-            throw new CacheUnavailableException(string.Format(CultureInfo.InvariantCulture, HashGetOrAddFormats.TooManyOriginLoads, _registration.Name));
-        }
-
-        return new OriginHold(counted ? cap : null);
     }
 
     private ValueTask<WriteOutcome> FillAsync(string key, IDictionary<string, T?> made, CacheExpiry expiry, Route route, (long Generation, long Epoch) mark, HashFillBox<T>? box, CancellationToken cancellationToken)

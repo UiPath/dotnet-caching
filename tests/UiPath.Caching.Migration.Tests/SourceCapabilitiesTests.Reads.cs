@@ -95,16 +95,8 @@ public sealed partial class SourceCapabilitiesTests
         source.ReadFailures["offline"] = SourceRead<Item>.Unavailable;
         CacheKey[] keys = ["offline"];
 
-        if (useLibrary)
-        {
-            await Assert.ThrowsAsync<CacheUnavailableException>(() => cache.GetAsync(keys, Ct).AsTask());
-            await Assert.ThrowsAsync<CacheUnavailableException>(() => cache.GetAsync("offline", Ct).AsTask());
-        }
-        else
-        {
-            (await cache.GetAsync(keys, Ct))[0].Value.Should().BeNull();
-            (await cache.GetAsync("offline", Ct)).Should().BeNull();
-        }
+        (await cache.GetAsync(keys, Ct))[0].Value.Should().BeNull();
+        (await cache.GetAsync("offline", Ct)).Should().BeNull();
     }
 
     [Fact]
@@ -417,16 +409,8 @@ public sealed partial class SourceCapabilitiesTests
             },
             Ct).AsTask();
 
-        if (useLibrary && unavailable)
-        {
-            await Assert.ThrowsAsync<CacheUnavailableException>(() => batch);
-            calls.Select(states => string.Join(",", states)).Should().Equal("2");
-        }
-        else
-        {
-            (await batch).Select(pair => pair.Value).Should().Equal(generated, generated);
-            calls.Select(states => string.Join(",", states)).Should().Equal("2", "1");
-        }
+        (await batch).Select(pair => pair.Value).Should().Equal(generated, generated);
+        calls.Select(states => string.Join(",", states)).Should().Equal("2", "1");
 
         source.BatchReads.Should().Be(2);
         source.Rows["foreign/hit"].Read.Value.Should().Be(stored);

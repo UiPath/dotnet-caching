@@ -46,6 +46,8 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
 
     public bool KeepsStoredOnFill => true;
 
+    public bool NoOrigin => _cache.NoOrigin;
+
     internal InstanceMoveCacheRequirements Requirements => _cache;
 
     // A read that finds the node behind the move, at a gate that lags its state or a witness under a newer identity, catches up once and reads again.
@@ -108,6 +110,8 @@ internal sealed partial class InstanceMoveClient<T> : IPathClient<T>, IOriginCap
         counted = breaker.TryEnterOrigin();
         return counted;
     }
+
+    public Task<bool> WaitOriginAsync(TimeSpan wait, CancellationToken cancellationToken) => _runtime.Breaker.WaitOriginAsync(wait, cancellationToken);
 
     public void ExitOrigin() => _runtime.Breaker.ExitOrigin();
 

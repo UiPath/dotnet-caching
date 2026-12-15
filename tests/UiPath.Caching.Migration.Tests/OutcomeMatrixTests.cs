@@ -4,7 +4,7 @@ public sealed class OutcomeMatrixTests : RouterTestBase
 {
     private const string Hit = "hit";
     private const string Miss = "miss";
-    private const string Throws = "throws";
+    private const string Unstored = "unstored";
 
     public static TheoryData<bool, ReadOutcome, ReadOutcome, string> Matrix()
     {
@@ -38,22 +38,18 @@ public sealed class OutcomeMatrixTests : RouterTestBase
             return Task.FromResult<Item?>(new Item("made"));
         }
 
-        var call = async () => await node.Cache.GetOrAddAsync("k", Factory, default, Ct);
+        var value = await node.Cache.GetOrAddAsync("k", Factory, default, Ct);
 
-        if (expected == Throws)
-        {
-            await call.Should().ThrowAsync<CacheUnavailableException>();
-            factoryRuns.Should().Be(0, "no answer from either client never runs the factory");
-            return;
-        }
-
-        var value = await call();
         value.Should().Be(expected == Hit ? new Item("stored") : new Item("made"));
         factoryRuns.Should().Be(expected == Hit ? 0 : 1);
+        if (expected == Unstored)
+        {
+            (node.LibraryBackend.Writes, node.SourceBackend.Writes).Should().Be((0, 0), "a value made after a read with no answer is not stored");
+        }
     }
 
     [Fact]
-    public async Task A_library_read_that_times_out_is_unavailable_and_never_runs_the_factory()
+    public async Task A_library_read_that_times_out_is_unavailable_and_the_factory_value_is_not_stored()
     {
         var store = new FakeMigrationCache { Read = (_, _) => throw new TimeoutException("redis timeout") };
         var node = NewNode(library: new LibraryPathClient<Item>(store, new FakeConnection(), key => key, TimeSpan.FromSeconds(1)));
@@ -65,10 +61,13 @@ public sealed class OutcomeMatrixTests : RouterTestBase
             return Task.FromResult<Item?>(new Item("made"));
         }
 
-        var call = async () => await node.Cache.GetOrAddAsync("k", Factory, default, Ct);
+        var value = await node.Cache.GetOrAddAsync("k", Factory, default, Ct);
 
-        await call.Should().ThrowAsync<CacheUnavailableException>();
-        factoryRuns.Should().Be(0);
+        value.Should().Be(new Item("made"));
+        factoryRuns.Should().Be(1);
+        node.SourceBackend.Writes.Should().Be(0);
+        store.WritePolicies.Should().BeEmpty();
+        store.CreatePolicies.Should().BeEmpty();
     }
 
     private static string Expected(bool library, ReadOutcome lib, ReadOutcome src)
@@ -96,7 +95,7 @@ public sealed class OutcomeMatrixTests : RouterTestBase
             {
                 ReadOutcome.Found => Hit,
                 ReadOutcome.Absent => Miss,
-                _ => Throws,
+                _ => Unstored,
             };
         }
 

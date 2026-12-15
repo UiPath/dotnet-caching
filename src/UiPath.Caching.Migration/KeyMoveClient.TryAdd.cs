@@ -4,8 +4,6 @@ namespace UiPath.Caching.Migration;
 
 internal sealed partial class KeyMoveClient<T>
 {
-    public static NotSupportedException Refused(string what) => new($"{what} has no checked form while the group's keys move; it is available again in the library's own formats.");
-
     ValueTask<TryAddResult<T>> IPathClient<T>.TryAddAsync(string key, T? value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         if (value is not null)
@@ -19,13 +17,29 @@ internal sealed partial class KeyMoveClient<T>
             : _plain.TryAddAsync(key, null, deadline, cancellationToken);
     }
 
-    /// <summary>The library's swap, refused while the keys move.</summary>
-    public ValueTask<SwapResult<T>> SetIfChangedAsync(string key, T? value, IEqualityComparer<T> comparer, DateTimeOffset? deadline, CancellationToken cancellationToken) =>
-        Moving ? throw Refused("A compare-and-swap") : _plain.SetIfChangedAsync(key, value, comparer, deadline, cancellationToken);
+    /// <summary>The library's swap. It has no checked form while the keys move, so nothing is sent and the swap reports that it failed.</summary>
+    public ValueTask<SwapResult<T>> SetIfChangedAsync(string key, T? value, IEqualityComparer<T> comparer, DateTimeOffset? deadline, CancellationToken cancellationToken)
+    {
+        if (!Moving)
+        {
+            return _plain.SetIfChangedAsync(key, value, comparer, deadline, cancellationToken);
+        }
 
-    /// <summary>A refresh runs where the key lives: through the library when no key move applies, and refused while the keys move.</summary>
-    public ValueTask<WriteResult> RefreshAsync(string key, CacheExpiry expiry, CancellationToken cancellationToken) =>
-        Moving ? throw Refused("A refresh") : _plain.RefreshAsync(key, expiry, cancellationToken);
+        RouterTelemetry.CountMove(RouterTelemetry.KeyMoveMemberRefused, _p.CacheId, _p.Group, RouterTelemetry.RefusedSetIfChanged);
+        return ValueTask.FromResult(new SwapResult<T>(default, WriteOutcome.NotSent));
+    }
+
+    /// <summary>A refresh runs where the key lives: through the library when no key move applies. It has no checked form while the keys move, so nothing is sent.</summary>
+    public ValueTask<WriteResult> RefreshAsync(string key, CacheExpiry expiry, CancellationToken cancellationToken)
+    {
+        if (!Moving)
+        {
+            return _plain.RefreshAsync(key, expiry, cancellationToken);
+        }
+
+        RouterTelemetry.CountMove(RouterTelemetry.KeyMoveMemberRefused, _p.CacheId, _p.Group, RouterTelemetry.RefusedRefresh);
+        return ValueTask.FromResult<WriteResult>(WriteOutcome.NotSent);
+    }
 
     /// <summary>The library's fill; while the keys move, the admitted fill of a managed state, and none where writes are plain.</summary>
     public async ValueTask<FillResult<T>> TryFillAsync(string key, T? value, DateTimeOffset? deadline, CancellationToken cancellationToken)

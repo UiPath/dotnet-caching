@@ -19,6 +19,9 @@ internal static class RouterTelemetry
     internal const string RouterUnreadable = "uipath.caching.router.unreadable";
     internal const string RouterPublishFailed = "uipath.caching.router.publish_failed";
     internal const string RouterPending = "uipath.caching.router.pending";
+    internal const string RouterFillDropped = "uipath.caching.router.fill_dropped";
+    internal const string RouterOriginOverCap = "uipath.caching.router.origin_over_cap";
+    internal const string RouterClientFault = "uipath.caching.router.client_fault";
     internal const string RouterModeChange = "uipath.caching.router.mode_change";
     internal const string RouterLeaveTimedOut = "uipath.caching.router.leave_timed_out";
     internal const string RouterCleanupTimedOut = "uipath.caching.router.cleanup_timed_out";
@@ -26,6 +29,10 @@ internal static class RouterTelemetry
     internal const string RouterBridge = "uipath.caching.router.bridge";
     internal const string RouterFormatSwitchHeld = "uipath.caching.router.format_switch_held";
     internal const string KeyMoveKeysSkipped = "uipath.caching.keymove.keys_skipped";
+    internal const string KeyMoveMemberRefused = "uipath.caching.keymove.member_refused";
+    internal const string RefusedRefresh = "refresh";
+    internal const string RefusedSetIfChanged = "set_if_changed";
+    internal const string RefusedHashMetadata = "hash_metadata";
     internal const string KeyMoveUnitsActive = "uipath.caching.keymove.units_active";
     internal const string KeyMoveLeaseTakeovers = "uipath.caching.keymove.lease_takeovers";
     internal const string KeyMoveMoverPaused = "uipath.caching.keymove.mover_paused";
@@ -74,6 +81,9 @@ internal static class RouterTelemetry
     private static readonly Counter<long> Unreadable = RouterMeter.CreateCounter<long>(RouterUnreadable);
     private static readonly Counter<long> PublishFailed = RouterMeter.CreateCounter<long>(RouterPublishFailed);
     private static readonly Counter<long> Pending = RouterMeter.CreateCounter<long>(RouterPending);
+    private static readonly Counter<long> FillDropped = RouterMeter.CreateCounter<long>(RouterFillDropped);
+    private static readonly Counter<long> OriginOverCap = RouterMeter.CreateCounter<long>(RouterOriginOverCap);
+    private static readonly Counter<long> ClientFault = RouterMeter.CreateCounter<long>(RouterClientFault);
     private static readonly Counter<long> ModeChange = RouterMeter.CreateCounter<long>(RouterModeChange);
     private static readonly Counter<long> LeaveTimedOut = RouterMeter.CreateCounter<long>(RouterLeaveTimedOut);
     private static readonly Counter<long> CleanupTimedOut = RouterMeter.CreateCounter<long>(RouterCleanupTimedOut);
@@ -98,6 +108,21 @@ internal static class RouterTelemetry
     public static void CountPublishFailed(string cache, string group, Route route) => Add(PublishFailed, cache, group, route.Path, route.Reason);
 
     public static void CountPending(string cache, string group, Route route) => Add(Pending, cache, group, route.Path, route.Reason);
+
+    /// <summary>A factory value that was returned and not stored, because the store is closed to the fill.</summary>
+    public static void CountFillDropped(string cache, string group, Route route) => Add(FillDropped, cache, group, route.Path, route.Reason);
+
+    /// <summary>A client step that threw: the read is answered as a miss, the write as not confirmed.</summary>
+    public static void CountClientFault(string cache, string group, Route route) => Add(ClientFault, cache, group, route.Path, route.Reason);
+
+    /// <summary>An origin load that ran over the cap, after it waited for a slot and none came free.</summary>
+    public static void CountOriginOverCap(string cache, string group)
+    {
+        if (OriginOverCap.Enabled)
+        {
+            OriginOverCap.Add(1, new TagList { { "cache", cache }, { "group", group } });
+        }
+    }
 
     public static void CountMoveWriteReleaseFailure() => MoveWriteReleaseFailed.Add(1);
 

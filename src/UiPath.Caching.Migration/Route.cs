@@ -11,6 +11,10 @@ internal readonly record struct Route(RoutePath Path, string Reason, bool Bypass
     public const string OtherClientUnreadable = "other_client_unreadable";
     public const string CutOver = "cutover";
     public const string CutoverStateUnknown = "cutover_state_unknown";
+    public const string RouterStopped = "router_stopped";
+
+    /// <summary>The call came after the router stopped: it counts nowhere, so it takes no lock and sends nothing.</summary>
+    public bool Stopped => ReferenceEquals(Reason, RouterStopped);
 
     public RoutePath Other => Path == RoutePath.Library ? RoutePath.Source : RoutePath.Library;
 }

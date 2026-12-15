@@ -90,6 +90,8 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
 
     private void Count(string counter) => RouterTelemetry.CountMove(counter, _p.CacheId, _p.Group);
 
+    private void CountRefusedMetadata() => RouterTelemetry.CountMove(RouterTelemetry.KeyMoveMemberRefused, _p.CacheId, _p.Group, RouterTelemetry.RefusedHashMetadata);
+
     private void ExhaustedStep(string key)
     {
         Count(RouterTelemetry.KeyMoveRetryExhausted);

@@ -45,9 +45,9 @@ internal sealed partial class KeyMoveHashClient<T>
         }
 
         ThrowIfNoOriginReverseWrite(plan.Mode);
-        if (metadata is not null)
+        if (RefreshMetadataRefused(metadata, plan))
         {
-            ThrowIfRefreshMetadataRefused(plan);
+            return WriteOutcome.NotSent;
         }
 
         var at = expiry.Deadline ?? (expiry.Relative is { } span ? _p.Clock.ToDateTimeOffset(span) : throw new ArgumentException("The router resolves the default life before a refresh.", nameof(expiry)));
@@ -106,9 +106,9 @@ internal sealed partial class KeyMoveHashClient<T>
 
     private async ValueTask<(WriteResult Result, bool Again)> RefreshOnceAsync(string key, long at, IDictionary<string, string?>? metadata, bool withOptions, KeyMovePlan plan, AdmittedUnit unit, CancellationToken cancellationToken)
     {
-        if (metadata is not null)
+        if (RefreshMetadataRefused(metadata, plan))
         {
-            ThrowIfRefreshMetadataRefused(plan);
+            return (WriteOutcome.NotSent, false);
         }
 
         var inPlace = LandsInPlace(plan.Mode);
@@ -257,12 +257,16 @@ internal sealed partial class KeyMoveHashClient<T>
     private ValueTask<WriteResult> PlainRefreshAsync(string key, CacheExpiry expiry, IDictionary<string, string?>? metadata, bool withOptions, CancellationToken cancellationToken) =>
         withOptions ? _p.Plain.RefreshAsync(key, expiry, metadata, cancellationToken) : _p.Plain.RefreshAsync(key, expiry, cancellationToken);
 
-    private void ThrowIfRefreshMetadataRefused(KeyMovePlan plan)
+    // The metadata field has no checked form for a refresh while the keys move: nothing is sent, and the refusal is counted.
+    private bool RefreshMetadataRefused(IDictionary<string, string?>? metadata, KeyMovePlan plan)
     {
-        if (plan.Mode is KeyMoveMode.Preparing or KeyMoveMode.Switching or KeyMoveMode.Copying or KeyMoveMode.Copied || KeyMovePlanning.IsReverseWrite(plan.Mode))
+        if (metadata is null || (plan.Mode is not (KeyMoveMode.Preparing or KeyMoveMode.Switching or KeyMoveMode.Copying or KeyMoveMode.Copied) && !KeyMovePlanning.IsReverseWrite(plan.Mode)))
         {
-            throw new NotSupportedException($"The hash cache '{_p.CacheId}' cannot refresh with metadata because the metadata field has no checked form for a refresh in state {plan.StageName}.");
+            return false;
         }
+
+        CountRefusedMetadata();
+        return true;
     }
 
     private async ValueTask<long> ExpireAsync(KeyMoveData data, string side, AdmittedUnit unit, long at, FenceBump? fence, HashMetadataClear clear = HashMetadataClear.Keep)

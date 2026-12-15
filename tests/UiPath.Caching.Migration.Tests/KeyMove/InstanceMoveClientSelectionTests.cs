@@ -7,6 +7,11 @@ public sealed class InstanceMoveClientSelectionTests : RouterTestBase
 {
     private const string Group = "g1";
 
+    private static readonly TimeSpan SourceTimeout = TimeSpan.FromSeconds(30);
+
+    // Longer than the wait for a slot: the breaker starts no probe and stays open while a load waits.
+    private static readonly TimeSpan OpenFor = TimeSpan.FromMinutes(5);
+
     [Fact]
     public void A_cache_whose_group_has_an_instance_move_runtime_runs_the_instance_move_client()
     {
@@ -85,35 +90,112 @@ public sealed class InstanceMoveClientSelectionTests : RouterTestBase
     }
 
     [Fact]
-    public async Task An_origin_load_while_the_source_breaker_is_open_takes_the_cap_and_one_over_it_runs_no_factory()
+    public async Task An_origin_load_while_the_source_breaker_is_open_takes_the_cap_and_one_over_it_waits_for_a_slot()
     {
-        var routed = Routed(version: false);
-        var breaker = new InstanceSourceBreaker(new InstanceSourceBreakerOptions { SrcDownBreaker = 1, SrcDownOriginCap = 1 }, Clock, _ => Task.CompletedTask);
-        var runtime = InstanceMoveRuntimeStub.Detached(Clock, source: breaker);
-        runtime.Current = Preparing();
-        routed.Prepare(Parts(new FakeMigrationCache()) with { InstanceMoves = _ => runtime }).Commit();
-        breaker.Failed();
-        var held = new TaskCompletionSource<Item?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var routed = OverTheCap(out _);
+        var held = new HeldLoad(routed, Ct);
         var runs = 0;
+        var first = held.StartAsync();
+        await held.Entered;
+        var timers = Clock.TimersCreated;
 
-        var first = LoadHeldAsync();
-        await entered.Task;
-        var second = () => routed.GetOrAddAsync("b", _ => { runs++; return Task.FromResult<Item?>(new Item("b")); }, cancellationToken: Ct).AsTask();
+        var second = routed.GetOrAddAsync("b", _ => { runs++; return Task.FromResult<Item?>(new Item("b")); }, cancellationToken: Ct).AsTask();
 
-        await second.Should().ThrowAsync<CacheUnavailableException>();
-        held.SetResult(new Item("a"));
+        // A load that does not wait ends at once. The first load ends before any assertion, so a failing row does not leave the second waiting.
+        await Task.WhenAny(second, Clock.WhenTimersCreatedAsync(timers));
+        var waited = !second.IsCompleted && runs == 0;
+        held.Release();
         (await first)!.Name.Should().Be("a");
-        (await routed.GetOrAddAsync("b", _ => Task.FromResult<Item?>(new Item("b")), cancellationToken: Ct))!.Name.Should().Be("b");
+        (await second)!.Name.Should().Be("b");
+        waited.Should().BeTrue("a load over the cap waits for a slot and runs no factory meanwhile");
         runs.Should().Be(1);
+    }
 
-        async Task<Item?> LoadHeldAsync() => await routed.GetOrAddAsync("a", HeldFactory, cancellationToken: Ct);
+    [Fact]
+    public async Task An_origin_load_that_gets_no_slot_within_the_source_timeout_runs_over_the_cap_and_is_counted()
+    {
+        using var meters = new MeterCollector("items");
+        var routed = OverTheCap(out _);
+        var held = new HeldLoad(routed, Ct);
+        var first = held.StartAsync();
+        await held.Entered;
+        var timers = Clock.TimersCreated;
 
-        Task<Item?> HeldFactory(CancellationToken token)
+        var second = routed.GetOrAddAsync("b", _ => Task.FromResult<Item?>(new Item("b")), cancellationToken: Ct).AsTask();
+
+        // A load that does not wait ends at once, and the count below fails the row.
+        await Task.WhenAny(second, Clock.WhenTimersCreatedAsync(timers));
+        Clock.Advance(SourceTimeout);
+
+        // The slot stays held until the second load ends: a slot freed while the timed out wait is still queued is handed to it.
+        var made = await second;
+        held.Release();
+        (await first)!.Name.Should().Be("a");
+        made!.Name.Should().Be("b");
+        meters.Count(RouterTelemetry.RouterOriginOverCap).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_caller_that_cancels_while_its_load_waits_for_a_slot_gets_its_cancellation_and_takes_no_slot()
+    {
+        using var meters = new MeterCollector("items");
+        var routed = OverTheCap(out var breaker);
+        var held = new HeldLoad(routed, Ct);
+        var runs = 0;
+        var first = held.StartAsync();
+        await held.Entered;
+        var timers = Clock.TimersCreated;
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var second = routed.GetOrAddAsync("b", _ => { runs++; return Task.FromResult<Item?>(new Item("b")); }, cancellationToken: caller.Token).AsTask();
+        await Task.WhenAny(second, Clock.WhenTimersCreatedAsync(timers));
+
+        // The wait ends with the timeout at the latest, so a wait that does not see the caller's token cannot leave the row waiting.
+        await caller.CancelAsync();
+        Clock.Advance(SourceTimeout);
+        var thrown = await Record.ExceptionAsync(() => second);
+        held.Release();
+        (await first)!.Name.Should().Be("a");
+
+        thrown.Should().BeAssignableTo<OperationCanceledException>("the caller cancelled: its load does not run over the cap");
+        runs.Should().Be(0);
+        meters.Count(RouterTelemetry.RouterOriginOverCap).Should().Be(0);
+        breaker.TryEnterOrigin().Should().BeTrue("the cancelled wait took no slot");
+        breaker.TryEnterOrigin().Should().BeFalse("the cap is one");
+        breaker.ExitOrigin();
+    }
+
+    [Fact]
+    public async Task A_batch_over_the_cap_waits_once_for_its_generator_and_stores_each_made_value_without_a_slot()
+    {
+        using var meters = new MeterCollector("items");
+        var routed = OverTheCap(out _);
+        var held = new HeldLoad(routed, Ct);
+        var generated = 0;
+        var first = held.StartAsync();
+        await held.Entered;
+        var timers = Clock.TimersCreated;
+
+        var batch = LoadBatchAsync();
+        await Task.WhenAny(batch, Clock.WhenTimersCreatedAsync(timers));
+        Clock.Advance(SourceTimeout);
+
+        // The breaker is still open, so a store that waits for a slot starts a second timer. The first load ends before any assertion, so a failing row does not leave the batch waiting.
+        await Task.WhenAny(batch, Clock.WhenTimersCreatedAsync(timers + 1));
+        var stored = batch.IsCompleted;
+        held.Release();
+        (await first)!.Name.Should().Be("a");
+        (await batch).Select(pair => pair.Value!.Name).Should().Equal("b", "c");
+        stored.Should().BeTrue("a value that is already made is stored without an origin slot");
+        generated.Should().Be(1);
+        meters.Count(RouterTelemetry.RouterOriginOverCap).Should().Be(1);
+
+        async Task<KeyValuePair<string, Item?>[]> LoadBatchAsync() =>
+            await ((ICache<Item>)routed).GetOrAddAsync([KeyValuePair.Create(new CacheKey("b"), "b"), KeyValuePair.Create(new CacheKey("c"), "c")], Generate, Ct);
+
+        Task<KeyValuePair<string, Item?>[]> Generate(string[] states, CancellationToken token)
         {
-            runs++;
-            entered.SetResult();
-            return held.Task;
+            generated++;
+            return Task.FromResult(states.Select(state => KeyValuePair.Create(state, (Item?)new Item(state))).ToArray());
         }
     }
 
@@ -155,6 +237,18 @@ public sealed class InstanceMoveClientSelectionTests : RouterTestBase
         return runtime;
     }
 
+    // A cache between two servers whose source is down, with room for one origin load.
+    private RoutedCache<Item> OverTheCap(out InstanceSourceBreaker breaker)
+    {
+        var routed = Routed(version: false);
+        breaker = new InstanceSourceBreaker(new InstanceSourceBreakerOptions { SrcDownBreaker = 1, SrcDownOriginCap = 1, SrcDownOpenFor = OpenFor }, Clock, _ => Task.CompletedTask);
+        var runtime = InstanceMoveRuntimeStub.Detached(Clock, source: breaker);
+        runtime.Current = Preparing();
+        routed.Prepare(Parts(new FakeMigrationCache()) with { InstanceMoves = _ => runtime }).Commit();
+        breaker.Failed();
+        return routed;
+    }
+
     private RoutedCache<Item> Routed(bool version, bool bound = true, bool moveManaged = false)
     {
         var format = new SegmentVersionFormat("l:", ":");
@@ -171,6 +265,27 @@ public sealed class InstanceMoveClientSelectionTests : RouterTestBase
         };
         var core = new RouterCore(Clock, TestSettings.Of(_ => true), NullLogger.Instance);
         return version ? new RoutedCache<Item>(core, registration, "v2", moveManaged) : new RoutedCache<Item>(core, registration, moveManaged: moveManaged);
+    }
+
+    // One origin load that holds its slot until it is released.
+    private sealed class HeldLoad(RoutedCache<Item> routed, CancellationToken token)
+    {
+        private readonly TaskCompletionSource<Item?> _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Entered => _entered.Task;
+
+        public async Task<Item?> StartAsync() =>
+            await routed.GetOrAddAsync(
+                "a",
+                _ =>
+                {
+                    _entered.SetResult();
+                    return _held.Task;
+                },
+                cancellationToken: token);
+
+        public void Release() => _held.SetResult(new Item("a"));
     }
 
     private sealed class Codecs : IByteCodecCache

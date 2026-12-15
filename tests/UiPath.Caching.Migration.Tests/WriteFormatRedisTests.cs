@@ -431,7 +431,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task After_the_switch_a_restart_a_throwing_setting_and_a_library_that_cannot_start_never_reach_the_source_and_never_miss()
+    public async Task After_the_switch_a_restart_a_throwing_setting_and_a_library_that_cannot_start_never_reach_the_source_and_only_the_dead_library_answers_from_the_factory()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         var first = NewNode("a", () => true, () => "messagepack");
@@ -463,11 +463,9 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
             return Task.FromResult<List<long>?>([]);
         }
 
-        var read = async () => await noLibrary.GetOrAddAsync("k", Factory, Ct);
-
-        await read.Should().ThrowAsync<CacheUnavailableException>();
+        (await noLibrary.GetOrAddAsync("k", Factory, Ct)).Should().BeEmpty("a read that got no answer runs the factory and returns its value");
         (await noLibrary.SetAsync("lost", value, Lifetime, Ct)).Should().BeFalse();
-        factoryRuns.Should().Be(0, "a switched group never runs the origin");
+        factoryRuns.Should().Be(1, "the factory runs once and nothing is stored");
         (await Db.KeyExistsAsync(RedisKeyOf("lost"))).Should().BeFalse();
         restarted.Calls.Should().Be(0);
         throwing.Calls.Should().Be(0);

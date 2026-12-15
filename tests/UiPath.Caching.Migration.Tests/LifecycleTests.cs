@@ -105,19 +105,17 @@ public sealed class LifecycleTests : RouterTestBase
         Store["k"].Should().Be(new Item("two"));
     }
     [Fact]
-    public async Task A_call_after_stop_fails_before_anything_is_sent()
+    public async Task A_call_after_stop_is_answered_from_no_client_and_a_clear_still_fails()
     {
         var node = NewNode();
         await node.StopAsync();
 
-        var get = async () => await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("v")), default, Ct);
-        var set = async () => await node.Cache.SetAsync("k", new Item("v"), default, Ct);
-        var remove = async () => await node.Cache.RemoveAsync("k", Ct);
         var clear = async () => await node.Cache.ClearAsync(Ct);
 
-        await get.Should().ThrowAsync<ObjectDisposedException>();
-        await set.Should().ThrowAsync<ObjectDisposedException>();
-        await remove.Should().ThrowAsync<ObjectDisposedException>();
+        (await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("v")), default, Ct)).Should().Be(new Item("v"));
+        (await node.Cache.TryGetAsync("k", Ct)).Should().BeNull();
+        (await node.Cache.SetAsync("k", new Item("v"), default, Ct)).Should().Be(WriteOutcome.NotSent);
+        (await node.Cache.RemoveAsync("k", Ct)).Should().Be(WriteOutcome.NotSent);
         await clear.Should().ThrowAsync<ObjectDisposedException>();
         node.LibraryBackend.Reads.Should().Be(0);
         node.LibraryBackend.Writes.Should().Be(0);

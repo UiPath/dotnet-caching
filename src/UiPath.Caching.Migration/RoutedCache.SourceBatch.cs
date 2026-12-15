@@ -80,6 +80,12 @@ internal sealed partial class RoutedCache<T>
     private static FillGuard RebaseSourceRetryGuard(FillGuard original, FillGuard current) =>
         original.Epoch == current.Epoch && KeyState.OnlyLocalWritesBetween(original.Generation, current.Generation) ? current : original;
 
+    private static bool CompleteEmptySourceWrite(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return true;
+    }
+
     private bool UsesSourceBatch(Route route) =>
         ReferenceEquals(Client(route), _source) || (!route.Hold && route.Path == RoutePath.Library &&
             _inPlaceSource is IKeyMoveSource<T> && _library is KeyMoveClient<T>);
@@ -239,11 +245,6 @@ internal sealed partial class RoutedCache<T>
         if (read.Kind != ReadOutcome.Absent)
         {
             CountFirstReadFailure(read.Kind, route);
-        }
-
-        if (read.Kind == ReadOutcome.Unavailable && route.Path == RoutePath.Library)
-        {
-            throw LibraryReadUnavailable();
         }
 
         RouterTelemetry.CountMiss(_registration.Name, _registration.Group, route);
@@ -548,7 +549,13 @@ internal sealed partial class RoutedCache<T>
         var mark = _core.Tier.Capture(local, _epoch);
         var fill = new FillBox<T> { ObservedStale = observation.Read.Stale };
         var guard = observation.Guard;
-        await WriteAsync(key, value, expiry, route, guard, asFill: true, fill, token).ConfigureAwait(false);
+        if (observation.Read.Kind == ReadOutcome.Unavailable && route.Path == RoutePath.Library)
+        {
+            // The library gave no answer for the key: the made value is returned and not stored.
+            return new SourceBatchRead(new PathRead<T>(ReadOutcome.Found, value, null), guard);
+        }
+
+        await FillAsync(key, value, expiry, route, guard, fill, token).ConfigureAwait(false);
         if (fill.GuardRejected)
         {
             return await ReadGuardedSourceFillAsync(key, local, value, state, token, countLocalHit: false).ConfigureAwait(false);
@@ -581,7 +588,7 @@ internal sealed partial class RoutedCache<T>
         {
             read = await ReadPathAsync(Client(current), key, pointRead: true, token).ConfigureAwait(false);
         }
-        catch (CacheUnavailableException)
+        catch (Exception ex) when (Unserved(ex, current, token))
         {
             read = PathRead<T>.Of(ReadOutcome.Unavailable);
         }
@@ -599,13 +606,6 @@ internal sealed partial class RoutedCache<T>
 
         // The guarded read is advisory. The candidate can still answer the caller.
         return new SourceBatchRead(new PathRead<T>(ReadOutcome.Found, candidate, null), guard);
-    }
-
-    private bool CompleteEmptySourceWrite(CancellationToken token)
-    {
-        _core.ThrowIfStopped();
-        token.ThrowIfCancellationRequested();
-        return true;
     }
 
     private async ValueTask<bool?> TrySourceBatchWriteAsync(KeyValuePair<string, T?>[] entries, DateTimeOffset? deadline, CancellationToken token)

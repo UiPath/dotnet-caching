@@ -219,6 +219,31 @@ Each control a move uses, in the order a group meets them. Live means a node pic
 
 Keep `UseKeyMove` and the code that reads the in-place keys registered while a step back is possible, that is, until the group is `Done` and swept.
 
+## What a call answers during a move
+
+While a group's keys move, no cache or hash cache call throws because of the move or of a store that cannot answer. A call answers as the library does on a store fault:
+
+- **Reads.** A read that got no answer is a miss: null, false, an empty hash or no expiry. It counts `uipath.caching.router.unavailable`.
+- **Read-through.** `GetOrAddAsync` runs the factory once and returns its value. After a read with no answer it stores nothing. A fill the store is closed to is dropped and counts `uipath.caching.router.fill_dropped`.
+- **Writes.** A write that is closed, refused or of unknown outcome returns false. `SetIfChangedAsync` reports `Failed` and `TryFillAsync` reports `Failed`. Check the result of a write whose value lives only in the cache.
+- **Members with no checked form.** On a string cache, `RefreshAsync` returns false and `SetIfChangedAsync` reports `Failed` from Preparing until the group is removed. On a hash cache, a write or refresh that carries metadata returns false where the in-place format cannot hold it. Each counts `uipath.caching.keymove.member_refused`, tagged `cache`, `group` and `reason` (`refresh`, `set_if_changed`, `hash_metadata`).
+- **After the router stops.** A read is a miss, `GetOrAddAsync` returns the factory's value and a write returns false.
+- **Unexpected client errors.** An error of a store step that the library did not expect is answered the same way: a read is a miss and a write is settled as unknown. It counts `uipath.caching.router.client_fault` and is logged at most once per 30 seconds.
+
+Still thrown: argument errors, the caller's own cancellation, whatever the caller's factory throws, `ClearAsync` during a move, `SetMetadataAsync`, and the members a source route refuses.
+
+A value the store did not take is kept in the local tier of a cache with an origin, up to its `LocalCap`, so the next call on that node does not run the factory again. A peer's write, a gap in the events and a local write that commits evict it, as for any local copy. The value is kept only while the cache is subscribed to peer events: without them no peer write could evict it, so the factory runs on each call until the subscription is back. A cache with no origin keeps none.
+
+During an instance move:
+
+- `TryAddAsync` returns false from Preparing to Copied. A caller that reads false as "another caller holds the claim" does not take the claim until the move is Done.
+- The fill of a miss is refused in Copying and Copied, so the local keep above is what stops the factory from running on every call.
+- While the source instance is down, at most 64 origin loads run at once per node, across the caches of the group. A load over the cap waits for a slot for up to the router's source timeout (`UseSourceTimeout`, 30 seconds by default), then runs and counts `uipath.caching.router.origin_over_cap`.
+
+A cache with no origin takes no write in Switching and in the reverse stages: the write returns false at once.
+
+Alert on `uipath.caching.router.unavailable`, `uipath.caching.router.fill_dropped` and `uipath.caching.router.client_fault`: they are the only sign of a store that cannot answer, now that no call throws.
+
 ## Values with a stale window
 
 A group whose caches write entry frames with a stale window (`FailSafeDistributedEnabled` on a policy, see [Fail-safe from the Redis copy](resilience.md#fail-safe-from-the-redis-copy)) moves them by their logical life.
@@ -234,6 +259,7 @@ A group whose caches write entry frames with a stale window (`FailSafeDistribute
 
 The meter `UiPath.Caching.KeyMove` has these counters:
 
+- `uipath.caching.keymove.member_refused`, tagged `cache`, `group` and `reason`, counts a call the move has no checked form for: `refresh`, `set_if_changed` or `hash_metadata`. The call returned false or `Failed`.
 - `uipath.caching.keymove.exception_operations`, tagged `group` and `operation`, counts abandon and forced reverse.
 - `uipath.caching.keymove.gate_overrides`, tagged `group` and `gate`, counts each node gate a forced reverse bypassed.
 - `uipath.caching.keymove.canary_keys`, tagged `group`: keys counted as written after the switch during a forward move. This metric is forward-only.

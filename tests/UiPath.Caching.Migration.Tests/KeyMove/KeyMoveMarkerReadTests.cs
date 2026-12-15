@@ -58,13 +58,15 @@ public sealed class KeyMoveMarkerReadTests(RedisFixture fixture)
     public async Task A_refresh_while_the_keys_move_is_refused_so_it_never_meets_a_marker()
     {
         await using var kit = await KeyMoveKit.CreateAsync(fixture, noOrigin: true);
+        using var meters = new MeterCollector(kit.Cid);
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S3");
         await kit.LeaveSupersededAsync("k", "v0");
 
-        var refresh = async () => await kit.Client.RefreshAsync("k", default, Ct);
+        var refresh = await kit.Client.RefreshAsync("k", default, Ct);
 
-        await refresh.Should().ThrowAsync<NotSupportedException>();
+        refresh.Outcome.Should().Be(WriteOutcome.NotSent);
+        meters.Count(RouterTelemetry.KeyMoveMemberRefused, "reason", RouterTelemetry.RefusedRefresh).Should().Be(1);
         (await kit.GetAsync(kit.L("k"))).Should().Be("v0");
         (await kit.MarkerAsync("k")).Should().NotBeNull();
     }

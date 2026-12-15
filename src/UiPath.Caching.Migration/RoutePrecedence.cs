@@ -10,6 +10,9 @@ internal static class RoutePrecedence
     /// <summary>No read of the switch state is recent enough to tell whether the group is switched: the call is not answered by either client.</summary>
     public static Route Unknown { get; } = new(RoutePath.Library, Route.CutoverStateUnknown, Tier: false, NoFallback: true, Hold: true);
 
+    /// <summary>The router has stopped: the call is not answered by either client, and nothing local is served.</summary>
+    public static Route Stopped { get; } = new(RoutePath.Library, Route.RouterStopped, Tier: false, NoFallback: true, Hold: true);
+
     /// <summary>The library, whatever the bypass and the group predicate say, and never the source.</summary>
     public static Route CutOver(bool tier) => new(RoutePath.Library, Route.CutOver, Tier: tier, NoFallback: true);
 

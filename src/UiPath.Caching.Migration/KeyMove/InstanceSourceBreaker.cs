@@ -13,10 +13,10 @@ internal sealed class InstanceSourceBreaker
     private readonly long[] _failures;
     private readonly TimeSpan _openFor;
     private readonly Lock _gate = new();
+    private readonly SemaphoreSlim _originSlots;
     private int _next;
     private int _count;
     private long _openUntil;
-    private int _origins;
     private volatile SourceBreakerState _state;
 
     internal InstanceSourceBreaker(InstanceSourceBreakerOptions options, TimeProvider time, Func<CancellationToken, Task> probe, Func<bool>? connected = null)
@@ -31,6 +31,7 @@ internal sealed class InstanceSourceBreaker
         _connected = connected;
         _openFor = options.SrcDownOpenFor;
         _failures = new long[options.SrcDownBreaker];
+        _originSlots = new SemaphoreSlim(options.SrcDownOriginCap);
     }
 
     internal SourceBreakerState State => _state;
@@ -94,19 +95,26 @@ internal sealed class InstanceSourceBreaker
     }
 
     /// <summary>Takes one origin load; false when <see cref="InstanceSourceBreakerOptions.SrcDownOriginCap"/> are running.</summary>
-    internal bool TryEnterOrigin()
+    internal bool TryEnterOrigin() => _originSlots.Wait(0, CancellationToken.None);
+
+    /// <summary>Waits up to <paramref name="wait"/> on the breaker's clock for an origin load to end; false when none ended.</summary>
+    internal async Task<bool> WaitOriginAsync(TimeSpan wait, CancellationToken cancellationToken)
     {
-        if (Interlocked.Increment(ref _origins) <= _options.SrcDownOriginCap)
+        using var budget = new CancellationTokenSource(wait, _time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(budget.Token, cancellationToken);
+        try
         {
+            await _originSlots.WaitAsync(linked.Token).ConfigureAwait(false);
             return true;
         }
-
-        Interlocked.Decrement(ref _origins);
-        return false;
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
     }
 
-    /// <summary>Ends an origin load that <see cref="TryEnterOrigin"/> admitted.</summary>
-    internal void ExitOrigin() => Interlocked.Decrement(ref _origins);
+    /// <summary>Ends an origin load that <see cref="TryEnterOrigin"/> or <see cref="WaitOriginAsync"/> admitted.</summary>
+    internal void ExitOrigin() => _originSlots.Release();
 
     private static bool StartsWithAny(string message, string[] codes)
     {

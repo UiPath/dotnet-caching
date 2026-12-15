@@ -8,7 +8,7 @@ internal sealed partial class RoutedCache<T>
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         using var admission = Admit(out var route);
         var deadline = Deadline(expiry);
-        TryAddResult<T> result = default;
+        var result = TryAddResult<T>.Failed(WriteOutcome.NotSent);
 
         // The create has no other client to fall back on, so a create that was not sent is the answer.
         var outcome = await MutateAsync(

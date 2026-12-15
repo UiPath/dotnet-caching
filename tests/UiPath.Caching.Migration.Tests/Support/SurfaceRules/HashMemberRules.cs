@@ -37,4 +37,15 @@ internal static class HashMemberRules
         ["SetMetadataAsync(CacheKey, IDictionary<String,String>, CancellationToken)"] = new(RuleClass.Backend, true, "Refused on every path: no checked form of a metadata-only write exists yet."),
         ["TimeToLiveAsync(CacheKey, CancellationToken)"] = new(RuleClass.Backend, true, "The library's expiry of the hash (a key move state answers from its holder's life); the time to live is the expiry less now, never below zero; the source reports none."),
     };
+
+    /// <summary>What a member answers when the keys move and its call got no answer: never an exception, but for the member that is refused on every path.</summary>
+    public static string NoAnswer(string member) => SurfaceResults.MemberName(member) switch
+    {
+        "Name" => SurfaceResults.Name,
+        "GetAsync" or "GetItemAsync" or "GetCacheEntryAsync" or "GetMetadataAsync" or "ExpireTimeAsync" or "TimeToLiveAsync" => SurfaceResults.Miss,
+        "GetOrAddAsync" => SurfaceResults.Made,
+        "ContainsAsync" or "SetAsync" or "RemoveAsync" or "RefreshAsync" => SurfaceResults.False,
+        "SetMetadataAsync" => SurfaceResults.Refused,
+        _ => throw new KeyNotFoundException(member),
+    };
 }

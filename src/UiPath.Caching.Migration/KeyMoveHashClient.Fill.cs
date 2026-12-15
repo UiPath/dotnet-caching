@@ -86,7 +86,10 @@ internal sealed partial class KeyMoveHashClient<T>
     private void ThrowIfFillRefused(IDictionary<string, string?>? metadata, KeyMovePlan plan)
     {
         ThrowIfNoOriginReverseWrite(plan.Mode);
-        ThrowIfMetadataRefused(metadata, plan);
+        if (MetadataRefused(metadata, plan))
+        {
+            throw Unavailable();
+        }
     }
 
     private void ThrowIfNoManagedWrite(KeyMoveMode mode)

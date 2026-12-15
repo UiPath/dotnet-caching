@@ -25,7 +25,10 @@ internal sealed partial class KeyMoveHashClient<T>
         }
 
         ThrowIfNoOriginReverseWrite(plan.Mode);
-        ThrowIfMetadataRefused(options.Metadata, plan);
+        if (MetadataRefused(options.Metadata, plan))
+        {
+            return ValueTask.FromResult<WriteResult>(WriteOutcome.NotSent);
+        }
 
         return WriteManagedAsync(key, options.Mode == HashCacheSetOption.KeyReplace ? HashWriteKind.Replace : HashWriteKind.Merge, fields, options, null, plan, null, cancellationToken);
     }
@@ -45,13 +48,16 @@ internal sealed partial class KeyMoveHashClient<T>
         return plan.Mode == KeyMoveMode.Plain ? _p.Plain.RemoveAsync(key, cancellationToken) : WriteManagedAsync(key, HashWriteKind.Delete, null, default, null, plan, standards, cancellationToken);
     }
 
-    // Where L is written, a format that has no field for metadata could not keep it: the write is refused before anything is stored.
-    internal void ThrowIfMetadataRefused(IDictionary<string, string?>? metadata, KeyMovePlan plan)
+    // Where L is written, a format that has no field for metadata could not keep it: the write is refused before anything is stored, and counted.
+    internal bool MetadataRefused(IDictionary<string, string?>? metadata, KeyMovePlan plan)
     {
-        if (metadata is not null && plan.Mode is KeyMoveMode.Preparing or KeyMoveMode.Switching or KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4 && !_p.InPlace.CarriesMetadata)
+        if (metadata is null || plan.Mode is not (KeyMoveMode.Preparing or KeyMoveMode.Switching or KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4) || _p.InPlace.CarriesMetadata)
         {
-            throw new NotSupportedException($"The hash cache '{_p.CacheId}' keeps its in-place hashes in a format that has no field for metadata, so a write that carries metadata cannot run in state {plan.StageName}.");
+            return false;
         }
+
+        CountRefusedMetadata();
+        return true;
     }
 
     /// <summary>The steps of a write form for a state, in the order they run; null where the cache is closed.</summary>
@@ -269,7 +275,11 @@ internal sealed partial class KeyMoveHashClient<T>
         }
 
         // The state can have changed under a wait or a new plan: the capability of L is judged again before anything is encoded or sent.
-        ThrowIfMetadataRefused(run.Options.Metadata, run.Plan);
+        if (MetadataRefused(run.Options.Metadata, run.Plan))
+        {
+            return Turn.Done(run.Applied ? Typed(WriteOutcome.Unknown) : WriteOutcome.NotSent);
+        }
+
         return await ProbeBeforeWriteAsync(run, cancellationToken).ConfigureAwait(false);
     }
 

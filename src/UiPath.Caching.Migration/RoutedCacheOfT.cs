@@ -300,13 +300,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         return await second.ConfigureAwait(false) && firstPublished;
     }
 
-    private static void ThrowIfNeitherClientAnswered(bool firstUnavailable, PathRead<T> second, string name)
-    {
-        if (firstUnavailable && second.Kind is ReadOutcome.Unreadable or ReadOutcome.Unavailable)
-        {
-            throw new CacheUnavailableException($"Neither client of cache '{name}' could answer.");
-        }
-    }
+    private static bool NeitherClientAnswered(bool firstUnavailable, PathRead<T> second) =>
+        firstUnavailable && second.Kind is ReadOutcome.Unreadable or ReadOutcome.Unavailable;
 
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<T?> TryGetCoreAsync(string key, bool allowStale, CancellationToken cancellationToken)
@@ -601,7 +596,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     }
 
     [AsyncMethodBuilder(typeof(Pooled<>))]
-    private async ValueTask<LoadResult> LoadAsync<TArg>(string key, LocalKey local, Route route, TArg argument, Func<TArg, CancellationToken, Task<T?>>? plain, Func<TArg, CancellationToken, Task<GeneratedValue<T>>>? expiring, CacheExpiry expiry, CancellationToken cancellationToken)
+    private async ValueTask<LoadResult> LoadAsync<TArg>(string key, LocalKey local, Route route, TArg argument, Func<TArg, CancellationToken, Task<T?>>? plain, Func<TArg, CancellationToken, Task<GeneratedValue<T>>>? expiring, CacheExpiry expiry, bool made, CancellationToken cancellationToken)
     {
         var state = _keys.Acquire(key);
         try
@@ -616,7 +611,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
 
             RouterTelemetry.CountMiss(_registration.Name, _registration.Group, route);
             RouterTelemetry.CountFactoryRun(_registration.Name, _registration.Group, route);
-            using var origin = EnterOrigin(existing.Write);
+            using var origin = made ? default : await OriginAdmission.EnterAsync(Client(existing.Write), _core, _registration.Name, _registration.Group, cancellationToken).ConfigureAwait(false);
             T? value;
             var storage = GeneratedStorage.Both;
             var guard = new FillGuard(generation, mark.Epoch);
@@ -655,16 +650,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
                 return default;
             }
 
-            // The key's lock and the write fence protect the fill guard through the send.
-            var box = _library.KeepsStoredOnFill || _inPlaceSource is not null ? new FillBox<T> { ObservedStale = existing.Stale } : null;
-            await WriteAsync(key, value, expiry, existing.Write, guard, asFill: true, box, cancellationToken).ConfigureAwait(false);
-
-            if (_inPlaceSource is not null && box is { GuardRejected: true })
-            {
-                return new((await ReadGuardedSourceFillAsync(key, local, value, state, cancellationToken).ConfigureAwait(false)).Read.Value);
-            }
-
-            return new(TryKeepFillWinner(local, mark, existing.Write.Tier, box, out var winner) ? winner : value);
+            return new(await StoreLoadedAsync(new LoadedKey(key, local, state, mark, guard), value, expiry, existing, cancellationToken).ConfigureAwait(false));
         }
         finally
         {
@@ -672,32 +658,54 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         }
     }
 
-    // A client whose store cannot answer caps the origin loads that run in its place; one over the cap gets no answer.
-    private OriginHold EnterOrigin(Route route)
+    // The made value goes to the store by a fill that never clobbers a newer value; the caller gets the winner of a lost fill, and otherwise what it made.
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<T?> StoreLoadedAsync(LoadedKey loaded, T value, CacheExpiry expiry, Loaded existing, CancellationToken cancellationToken)
     {
-        if (Client(route) is not IOriginCap cap)
+        var route = existing.Write;
+        if (existing.NoAnswer)
         {
-            return default;
+            // After a read with no answer nothing is written: the store may hold a value the read could not see.
+            return FillGuardChanged(loaded.State, loaded.Guard) ? value : KeepUnstored(loaded, route, value, expiry);
         }
 
-        if (!cap.TryEnterOrigin(out var counted))
+        // The key's lock and the write fence protect the fill guard through the send.
+        var box = _library.KeepsStoredOnFill || _inPlaceSource is not null ? new FillBox<T> { ObservedStale = existing.Stale } : null;
+        var sent = await FillAsync(loaded.Key, value, expiry, route, loaded.Guard, box, cancellationToken).ConfigureAwait(false);
+        if (_inPlaceSource is not null && box is { GuardRejected: true })
         {
-            throw new CacheUnavailableException($"Too many origin loads are running for cache '{_registration.Name}'.");
+            return (await ReadGuardedSourceFillAsync(loaded.Key, loaded.Local, value, loaded.State, cancellationToken).ConfigureAwait(false)).Read.Value;
         }
 
-        return new OriginHold(counted ? cap : null);
+        if (TryKeepFillWinner(loaded.Local, loaded.Mark, route.Tier, box, out var winner))
+        {
+            return winner;
+        }
+
+        return sent == WriteOutcome.NotSent && box is { GuardRejected: false, Lost: false } ? KeepUnstored(loaded, route, value, expiry) : value;
+    }
+
+    // While the keys move, a value the store did not take is kept in the local tier under the read's mark and up to the local cap, so the next call does not run the factory again. A cache with no origin keeps none: its value lives in the store alone. One that is not subscribed keeps none: no peer event would evict the copy.
+    private T KeepUnstored(LoadedKey loaded, Route route, T value, CacheExpiry expiry)
+    {
+        if (route.Tier && _library is { Moving: true, NoOrigin: false } && IsSubscribed && Deadline(expiry) is var deadline && (deadline is not { } at || at > _core.Clock.GetUtcNow()))
+        {
+            KeepStored(loaded.Local, loaded.Mark, value, deadline);
+        }
+
+        return value;
     }
 
     // The cap is chosen when the client is built: a cache whose client has none takes no admission and allocates nothing here.
-    private OriginHold EnterBatchOrigin()
+    private ValueTask<OriginHold> EnterBatchOriginAsync(CancellationToken cancellationToken)
     {
         if (_library is not IOriginCap)
         {
-            return default;
+            return new ValueTask<OriginHold>(default(OriginHold));
         }
 
         using var admission = Admit(out var route);
-        return EnterOrigin(route);
+        return OriginAdmission.EnterAsync(Client(route), _core, _registration.Name, _registration.Group, cancellationToken);
     }
 
     private bool TryKeepFillWinner(LocalKey local, FillMark mark, bool tier, FillBox<T>? fill, out T? winner)
@@ -723,14 +731,23 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         return true;
     }
 
-    /// <summary>A hit, filled into the local tier; null for a miss. Throws when the call has no answer and must not run the factory.</summary>
+    /// <summary>A hit, filled into the local tier; null for a miss. A call that got no answer says so, and what its factory makes is not stored.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<Loaded> ReadAsync(string key, LocalKey local, Route route, FillMark mark, bool pointRead, CancellationToken cancellationToken)
     {
         var name = _registration.Name;
         var group = _registration.Group;
         var readStart = _core.Clock.GetUtcNow();
-        var first = await ReadPathAsync(Client(route), key, pointRead, cancellationToken).ConfigureAwait(false);
+        PathRead<T> first;
+        try
+        {
+            first = await ReadPathAsync(Client(route), key, pointRead, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Faulted(ex, route, cancellationToken))
+        {
+            first = PathRead<T>.Of(ReadOutcome.Unavailable);
+        }
+
         if (first.Kind == ReadOutcome.Found)
         {
             return new Loaded(Hit(first, local, mark, readStart, route.Path, route.Reason, route.Tier && !first.Uncached), route, Found: true, Expiration: first.Expiration);
@@ -756,10 +773,19 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         // A group that has cut over has no other client: an answer that is not one, from the library, is no answer. The source is asked again whether it may be taken, as the state may have expired or changed since admission.
         if (route.NoFallback || !MayFallBack(route))
         {
-            return first.Kind == ReadOutcome.Unavailable ? throw LibraryReadUnavailable() : new Loaded(null, route);
+            return new Loaded(null, route, NoAnswer: first.Kind == ReadOutcome.Unavailable);
         }
 
-        var second = await ReadPathAsync(Client(route.Other), key, pointRead, cancellationToken).ConfigureAwait(false);
+        PathRead<T> second;
+        try
+        {
+            second = await ReadPathAsync(Client(route.Other), key, pointRead, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Faulted(ex, route, cancellationToken))
+        {
+            second = PathRead<T>.Of(ReadOutcome.Unavailable);
+        }
+
         var firstUnavailable = first.Kind == ReadOutcome.Unavailable;
         switch (second.Kind)
         {
@@ -773,14 +799,15 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
                 break;
         }
 
-        // The library could not answer and the source gave no answer either, or one that cannot be told from a miss: no factory run.
-        ThrowIfNeitherClientAnswered(firstUnavailable, second, name);
+        // The library could not answer and the source gave no answer either, or one that cannot be told from a miss.
+        if (NeitherClientAnswered(firstUnavailable, second))
+        {
+            return new Loaded(null, route, NoAnswer: true);
+        }
 
         // The library just failed, so what the factory makes goes to the source first; the library stays the fallback when the source refuses to send.
         return new Loaded(null, firstUnavailable && route.Path == RoutePath.Library && MayFallBack(route) ? new Route(RoutePath.Source, Route.OtherClientRead) : route, Stale: second.Stale);
     }
-
-    private CacheUnavailableException LibraryReadUnavailable() => new($"The library cannot answer for cache '{_registration.Name}'.");
 
     private void CountFirstReadFailure(ReadOutcome outcome, Route route)
     {
@@ -836,6 +863,21 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             var cap = _core.Clock.ToDateTimeOffset(_registration.LocalCap);
             var deadline = expiration is { } at && at < cap ? at : cap;
             _ = _core.Tier.TryFill(local, mark, _epoch, stored, deadline);
+        }
+    }
+
+    // A fill the store is closed to is dropped: the caller keeps the value its factory made.
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<WriteOutcome> FillAsync(string key, T value, CacheExpiry expiry, Route route, FillGuard guard, FillBox<T>? fill, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await WriteAsync(key, value, expiry, route, guard, asFill: true, fill, cancellationToken).ConfigureAwait(false);
+        }
+        catch (CacheUnavailableException)
+        {
+            RouterTelemetry.CountFillDropped(_registration.Name, _registration.Group, route);
+            return WriteOutcome.NotSent;
         }
     }
 
@@ -992,6 +1034,11 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     {
         // Before anything is sent: nothing to settle.
         cancellationToken.ThrowIfCancellationRequested();
+        if (route.Stopped)
+        {
+            return WriteOutcome.NotSent;
+        }
+
         var announcement = Interlocked.Exchange(ref _spareAnnouncement, null) ?? new Announcement();
         announcement.StoresValue = setDeadline is not null;
         try
@@ -1105,13 +1152,34 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         {
             return await command(client, arguments, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Cancelled in flight: the command may still land, for as long as its client says.
             Settle(key, client.SettleWithin is { } within ? WriteResult.UnknownWithin(within) : WriteOutcome.Unknown, route, state, announcement);
             throw;
         }
+        catch (Exception ex) when (Faulted(ex, route, cancellationToken))
+        {
+            // The command may have landed: the caller settles it as a write of unknown outcome.
+            return client.SettleWithin is { } within ? WriteResult.UnknownWithin(within) : WriteOutcome.Unknown;
+        }
     }
+
+    // A store fault of a client step is counted, logged and answered. The caller's own error or cancellation is thrown.
+    private bool Faulted(Exception exception, Route route, CancellationToken cancellationToken)
+    {
+        if (!ClientFaults.Answers(exception, cancellationToken))
+        {
+            return false;
+        }
+
+        RouterTelemetry.CountClientFault(_registration.Name, _registration.Group, route);
+        _core.LogClientFault(_registration.Name, exception);
+        return true;
+    }
+
+    private bool Unserved(Exception exception, Route route, CancellationToken cancellationToken) =>
+        exception is CacheUnavailableException || Faulted(exception, route, cancellationToken);
 
     /// <summary>Evict on this node and advance the mark; a write of unknown outcome stays off the local tier until it can no longer land, then does both again. The caller publishes once the key's lock is released.</summary>
     private void Settle(string key, WriteResult result, Route route, KeyState state, Announcement announcement)
@@ -1291,7 +1359,9 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
 
     private readonly record struct FillGuard(long Generation, long Epoch);
 
-    private readonly record struct Loaded(T? Value, Route Write, bool Found = false, SourceStaleCandidate<T>? Stale = null, DateTimeOffset? Expiration = null);
+    private readonly record struct LoadedKey(string Key, LocalKey Local, KeyState State, FillMark Mark, FillGuard Guard);
+
+    private readonly record struct Loaded(T? Value, Route Write, bool Found = false, SourceStaleCandidate<T>? Stale = null, DateTimeOffset? Expiration = null, bool NoAnswer = false);
 
     /// <summary>The topic a direct cache of the value type uses, and this cache's subscription to it.</summary>
     private sealed record DirectPeerTopic(TopicKey Key, ITopic<ICacheEvent> Handle, IDisposable Subscription);

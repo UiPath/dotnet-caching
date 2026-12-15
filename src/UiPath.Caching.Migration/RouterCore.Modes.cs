@@ -88,40 +88,21 @@ internal sealed partial class RouterCore
 
     private bool WantBypass => Volatile.Read(ref _requested) == 1 || Volatile.Read(ref _flagSeen) == 1 || !LibraryStarted;
 
-    /// <summary>Admits one operation and decides its path, or throws before anything is sent when the router is stopped.</summary>
+    /// <summary>Admits one operation and decides its path. After the stop the call is held: no client answers it and it counts nowhere.</summary>
     public Admission Admit(string group, out Route route)
     {
-        var admission = Admit();
+        if (!TryAdmit(out var admission))
+        {
+            route = RoutePrecedence.Stopped;
+            return default;
+        }
+
         route = RoutePrecedence.Resolve(admission.Mode == BypassIndex || !LibraryStarted, !LibraryStarted, ReadFlag(), Volatile.Read(ref _tierClosed) == 0, LibrarySetting, group);
         return admission;
     }
 
-    /// <summary>Admits an operation that has no path of its own, such as a clear.</summary>
-    public Admission Admit()
-    {
-        Interlocked.Increment(ref _active);
-        if (IsStopped)
-        {
-            ExitActive();
-            throw new ObjectDisposedException(nameof(IRouter));
-        }
-
-        // A call counts in the mode it started in; one that sees the mode change under it counts again, so a drain never misses it.
-        int mode;
-        while (true)
-        {
-            mode = Volatile.Read(ref _mode);
-            Interlocked.Increment(ref _calls[mode].Value);
-            if (Volatile.Read(ref _mode) == mode)
-            {
-                break;
-            }
-
-            LeaveMode(mode);
-        }
-
-        return new Admission(this, mode);
-    }
+    /// <summary>Admits an operation that has no path of its own, such as a clear, or throws before anything is sent when the router is stopped.</summary>
+    public Admission Admit() => TryAdmit(out var admission) ? admission : throw new ObjectDisposedException(nameof(IRouter));
 
     public void Exit(int mode)
     {
@@ -322,6 +303,34 @@ internal sealed partial class RouterCore
             BeginBypass();
             Run(ReconcileInBackground);
         }
+    }
+
+    private bool TryAdmit(out Admission admission)
+    {
+        Interlocked.Increment(ref _active);
+        if (IsStopped)
+        {
+            ExitActive();
+            admission = default;
+            return false;
+        }
+
+        // A call counts in the mode it started in; one that sees the mode change under it counts again, so a drain never misses it.
+        int mode;
+        while (true)
+        {
+            mode = Volatile.Read(ref _mode);
+            Interlocked.Increment(ref _calls[mode].Value);
+            if (Volatile.Read(ref _mode) == mode)
+            {
+                break;
+            }
+
+            LeaveMode(mode);
+        }
+
+        admission = new Admission(this, mode);
+        return true;
     }
 
     private void ExitActive()

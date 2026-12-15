@@ -1,4 +1,5 @@
 using UiPath.Caching.Migration.KeyMove;
+using UiPath.Caching.Migration.Tests.Support.SurfaceRules;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -7,6 +8,32 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class KeyMoveRouterTests(RedisFixture fixture)
 {
+    private const string Forward = "fwd";
+    private const string Reverse = "rev";
+
+    public static TheoryData<string, string, bool, bool> SurfaceStages
+    {
+        get
+        {
+            var rows = new TheoryData<string, string, bool, bool>();
+            foreach (var noOrigin in new[] { false, true })
+            {
+                foreach (var state in new[] { KeyMoveStates.Off, KeyMoveStates.Preparing, KeyMoveStates.Switching, KeyMoveStates.Copying, KeyMoveStates.Copied, KeyMoveStates.Done })
+                {
+                    rows.Add(state, Forward, false, noOrigin);
+                }
+
+                rows.Add(KeyMoveStates.Done, Forward, true, noOrigin);
+                foreach (var state in new[] { KeyMoveStates.Preparing, KeyMoveStates.Switching, KeyMoveStates.Copying, KeyMoveStates.Copied })
+                {
+                    rows.Add(state, Reverse, false, noOrigin);
+                }
+            }
+
+            return rows;
+        }
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     // The promotion runs inside the router's read, whose mark was taken before it. A write that lands during the promotion evicts the tier and moves the mark,
@@ -200,9 +227,8 @@ public sealed class KeyMoveRouterTests(RedisFixture fixture)
         (await cache.TimeToLiveAsync("k", Ct))!.Value.Should().BeGreaterThan(TimeSpan.FromMinutes(9));
         (await cache.ContainsAsync("t", Ct)).Should().BeTrue();
 
-        // A refresh has no checked form while the keys move.
-        var refresh = async () => await cache.RefreshAsync("k", TimeSpan.FromMinutes(1), Ct);
-        await refresh.Should().ThrowAsync<NotSupportedException>();
+        // A refresh has no checked form while the keys move: it sends nothing and answers false.
+        (await cache.RefreshAsync("k", TimeSpan.FromMinutes(1), Ct)).Should().BeFalse();
         (await cache.RemoveAsync("t", Ct)).Should().BeTrue();
         (await kit.ExistsAsync(kit.N("t"))).Should().BeFalse();
     }
@@ -249,8 +275,48 @@ public sealed class KeyMoveRouterTests(RedisFixture fixture)
         backend.Should().BeEmpty();
     }
 
+    [Theory]
+    [MemberData(nameof(SurfaceStages))]
+    public async Task Every_ICache_member_answers_without_an_exception_in_every_stage_of_a_move(string state, string direction, bool swept, bool noOrigin)
+    {
+        // The kit's own clock starts at the server's time: a marked write that is late by the server's clock is refused.
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, noOrigin: noOrigin);
+        var clock = kit.Time.Manual;
+        await using var node = NodeOf(kit, clock, new FakeBus(), TimeSpan.Zero);
+        await kit.PrepareAsync(SurfaceRun.Keys(CacheMemberCalls.Table.Count));
+        await kit.SetStateAsync(state, nPop: state is KeyMoveStates.Copying or KeyMoveStates.Copied or KeyMoveStates.Done ? 1 : 0, swept, direction);
+
+        var answers = await SurfaceRun.AnswersAsync(CacheMemberCalls.Table, (ICache<Item>)node.Cache, clock.GetUtcNow(), Ct);
+
+        answers.Split(' ').Should().Equal(SurfaceAnswers(state, direction, noOrigin).Split(' '));
+    }
+
     private static ManualTimeProvider NewClock() => new(new DateTimeOffset(2026, 11, 18, 12, 0, 0, TimeSpan.Zero));
 
     private static TestNode NodeOf(KeyMoveKit kit, ManualTimeProvider clock, FakeBus bus, TimeSpan? localCap = null) =>
         TestNode.Create(bus, clock, [], "kmr" + kit.Unique, library: kit.Client, localCap: localCap ?? TimeSpan.FromMinutes(1));
+
+    // What every member answers on a key nothing holds. Off is answered by the plain client, a stub here that takes every write.
+    // Writes are closed in the switch of a cache with no origin, in every reverse stage of one, and in a reverse switch of any cache.
+    private static string SurfaceAnswers(string state, string direction, bool noOrigin)
+    {
+        var off = state == KeyMoveStates.Off;
+        var closed = direction == Reverse ? noOrigin || state == KeyMoveStates.Switching : noOrigin && state == KeyMoveStates.Switching;
+        var write = SurfaceResults.Of(!closed);
+        return string.Join(
+            ' ',
+            "ContainsAsync=false",
+            "ExpireTimeAsync=miss",
+            "GetAsync=miss",
+            "GetOrAddAsync=made",
+            "GetOrAddWithExpirationAsync=made",
+            "Name=name",
+            $"RefreshAsync={SurfaceResults.Of(off)}",
+            $"RemoveAsync={write}",
+            $"SetAsync={write}",
+            $"SetIfChangedAsync={(off ? nameof(ChangeOutcome.Replaced) : SurfaceResults.Failed)}",
+            "TimeToLiveAsync=miss",
+            $"TryAddAsync={write}",
+            $"TryFillAsync={(closed ? SurfaceResults.Failed : nameof(FillOutcome.Added))}");
+    }
 }

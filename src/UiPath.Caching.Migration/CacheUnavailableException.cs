@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Migration;
 
-/// <summary>The library path could not answer and the source did not either, so the factory was not run.</summary>
+/// <summary>A Clear or a key move operation could not be carried out. A cache read or write never throws it: it answers a miss, the factory's value or false.</summary>
 public sealed class CacheUnavailableException : Exception
 {
     public CacheUnavailableException()

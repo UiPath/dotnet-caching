@@ -11,13 +11,13 @@ internal static class CacheMemberRules
 
     private const string GetOrAddWithExpirationRule = "As get-or-add, with the life taken from the generated value after the generator ran.";
 
-    private const string RefreshRule = "The library refreshes where the key lives; a group in a key move state has no checked refresh and refuses it; the source has none.";
+    private const string RefreshRule = "The library refreshes where the key lives; a group in a key move state has no checked refresh and answers false; the source has none.";
 
     private const string SetRule = "A routed write with the write forms of the state; true when it committed; a null value removes, as the library's set does.";
 
     private const string SetManyRule = "One routed write per key, together; true when every one committed.";
 
-    private const string SetIfChangedRule = "The library's atomic compare-and-swap (the exact bytes are compared by script or transaction); a key move state has no checked form of it and refuses it, and the source has none.";
+    private const string SetIfChangedRule = "The library's atomic compare-and-swap (the exact bytes are compared by script or transaction); a key move state has no checked form of it and reports Failed, and the source has none.";
 
     private const string TryAddRule = "A conditional create: the library's, or the key move forms; the source has none. As the library's, false for a null value and for a create that was not sent or has no known outcome.";
 
@@ -63,5 +63,16 @@ internal static class CacheMemberRules
         ["TryAddAsync(CacheKey, T, TimeSpan, CancellationToken)"] = new(RuleClass.Routed, true, TryAddRule),
         ["TryFillAsync(CacheKey, T, DateTimeOffset, CancellationToken)"] = new(RuleClass.Backend, true, TryFillRule),
         ["TryFillAsync(CacheKey, T, TimeSpan, CancellationToken)"] = new(RuleClass.Backend, true, TryFillRule),
+    };
+
+    /// <summary>What a member answers when the keys move and its call got no answer: never an exception.</summary>
+    public static string NoAnswer(string member) => SurfaceResults.MemberName(member) switch
+    {
+        "Name" => SurfaceResults.Name,
+        "GetAsync" or "ExpireTimeAsync" or "TimeToLiveAsync" => SurfaceResults.Miss,
+        "GetOrAddAsync" or "GetOrAddWithExpirationAsync" => SurfaceResults.Made,
+        "ContainsAsync" or "SetAsync" or "RemoveAsync" or "TryAddAsync" or "RefreshAsync" => SurfaceResults.False,
+        "SetIfChangedAsync" or "TryFillAsync" => SurfaceResults.Failed,
+        _ => throw new KeyNotFoundException(member),
     };
 }

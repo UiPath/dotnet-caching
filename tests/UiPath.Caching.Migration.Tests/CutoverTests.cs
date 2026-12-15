@@ -72,17 +72,17 @@ public sealed class CutoverTests : RouterTestBase
     }
 
     [Fact]
-    public async Task A_group_that_has_cut_over_whose_library_has_not_started_fails_unavailable_and_reaches_neither_the_source_nor_the_factory()
+    public async Task A_group_that_has_cut_over_whose_library_has_not_started_serves_the_factory_value_and_reaches_no_client()
     {
         var node = NewNode(cutoverWhen: _ => true, cutoverStore: _store, lazyLibraryAsync: _ => throw new InvalidOperationException("no library"));
         var made = 0;
 
-        var read = async () => await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("made" + made++)), default, Ct);
+        var read = await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("made" + made++)), default, Ct);
         var write = await node.Cache.SetAsync("k", new Item("v"), default, Ct);
 
-        await read.Should().ThrowAsync<CacheUnavailableException>();
+        read.Should().Be(new Item("made0"));
         write.Should().Be(WriteOutcome.NotSent);
-        made.Should().Be(0, "an unavailable answer is not a miss");
+        made.Should().Be(1, "a read with no answer runs the factory and stores nothing");
         node.SourceBackend.Reads.Should().Be(0);
         node.SourceBackend.Writes.Should().Be(0);
     }
@@ -171,7 +171,7 @@ public sealed class CutoverTests : RouterTestBase
     }
 
     [Fact]
-    public async Task Withdrawing_an_acknowledged_cutover_withdraws_it_at_once_and_fails_unavailable_until_a_read_shows_no_switch_was_recorded()
+    public async Task Withdrawing_an_acknowledged_cutover_withdraws_it_at_once_and_reads_miss_until_a_read_shows_no_switch_was_recorded()
     {
         var node = NewNode(useLibrary: _ => false, cutoverWhen: _ => _cutOver, cutoverStore: _store);
         var cutovers = node.Core.Cutovers!;
@@ -184,9 +184,8 @@ public sealed class CutoverTests : RouterTestBase
         node.EvaluateCutovers();
 
         Tokens(cutovers).Should().NotContain("cut=g");
-        var read = async () => await node.Cache.TryGetAsync("k", Ct);
-        await read.Should().ThrowAsync<CacheUnavailableException>();
-        node.SourceBackend.Reads.Should().Be(0);
+        (await node.Cache.TryGetAsync("k", Ct)).Should().BeNull();
+        (node.SourceBackend.Reads, node.LibraryBackend.Reads).Should().Be((0, 0));
 
         await cutovers.RefreshAsync(Ct);
         await node.Cache.TryGetAsync("k", Ct);
@@ -207,8 +206,8 @@ public sealed class CutoverTests : RouterTestBase
         _cutOver = false;
         node.EvaluateCutovers();
         _store.Set("g", SwitchRead.Switched);
-        var before = async () => await node.Cache.TryGetAsync("k", Ct);
-        await before.Should().ThrowAsync<CacheUnavailableException>();
+        (await node.Cache.TryGetAsync("k", Ct)).Should().BeNull();
+        node.LibraryBackend.Reads.Should().Be(0, "a held group asks no client");
         await cutovers.RefreshAsync(Ct);
         (await node.Cache.TryGetAsync("k", Ct)).Should().BeNull();
 
@@ -234,8 +233,8 @@ public sealed class CutoverTests : RouterTestBase
 
         await cutovers.RefreshAsync(Ct);
 
-        var read = async () => await node.Cache.TryGetAsync("k", Ct);
-        await read.Should().ThrowAsync<CacheUnavailableException>("the read may have run before a peer recorded the switch");
+        (await node.Cache.TryGetAsync("k", Ct)).Should().BeNull();
+        node.SourceBackend.Reads.Should().Be(0, "the read may have run before a peer recorded the switch");
         await cutovers.RefreshAsync(Ct);
         await node.Cache.TryGetAsync("k", Ct);
         node.SourceBackend.Reads.Should().Be(1);
@@ -257,8 +256,7 @@ public sealed class CutoverTests : RouterTestBase
         Clock.Advance(cutovers.StateValidity + TimeSpan.FromSeconds(1));
         release.SetResult();
 
-        var result = async () => await inFlight;
-        await result.Should().ThrowAsync<CacheUnavailableException>();
+        (await inFlight).Should().BeNull();
         node.SourceBackend.Reads.Should().Be(0, "the state read that let the call in is too old to let it take the source now");
     }
 
@@ -278,8 +276,7 @@ public sealed class CutoverTests : RouterTestBase
         await cutovers.RefreshAsync(Ct);
         release.SetResult();
 
-        var result = async () => await inFlight;
-        await result.Should().ThrowAsync<CacheUnavailableException>();
+        (await inFlight).Should().BeNull();
         node.SourceBackend.Reads.Should().Be(0);
     }
 
@@ -401,7 +398,6 @@ public sealed class CutoverTests : RouterTestBase
     public async Task A_write_made_after_a_factory_that_outlived_a_cutover_goes_to_the_library_and_not_the_source()
     {
         var node = NewNode(useLibrary: _ => false, cutoverWhen: _ => _cutOver, cutoverStore: _store);
-        var cutovers = node.Core.Cutovers!;
         await Settled(node);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource();
@@ -434,7 +430,7 @@ public sealed class CutoverTests : RouterTestBase
     }
 
     [Fact]
-    public async Task A_switched_group_goes_to_the_library_or_fails_when_the_predicate_throws_and_never_to_the_source()
+    public async Task A_switched_group_goes_to_the_library_when_the_predicate_throws_and_never_to_the_source()
     {
         _store.Set("g", SwitchRead.Switched);
         var node = NewNode(useLibrary: _ => throw new InvalidOperationException("flags down"), cutoverWhen: _ => false, cutoverStore: _store);
@@ -446,9 +442,9 @@ public sealed class CutoverTests : RouterTestBase
         node.LibraryBackend.Reads.Should().Be(1);
         node.SourceBackend.Reads.Should().Be(0);
         node.LibraryBackend.ReadOverride = ReadOutcome.Unavailable;
-        var failing = async () => await node.Cache.GetOrAddAsync("missing", _ => Task.FromResult<Item?>(new Item("made")), default, Ct);
-        await failing.Should().ThrowAsync<CacheUnavailableException>();
+        (await node.Cache.GetOrAddAsync("missing", _ => Task.FromResult<Item?>(new Item("made")), default, Ct)).Should().Be(new Item("made"));
         node.SourceBackend.Reads.Should().Be(0);
+        (node.SourceBackend.Writes, node.LibraryBackend.Writes).Should().Be((0, 0), "a value made after a read with no answer is not stored");
     }
 
     [Fact]
@@ -477,7 +473,7 @@ public sealed class CutoverTests : RouterTestBase
     }
 
     [Fact]
-    public async Task An_unknown_switch_state_fails_the_group_closed_until_a_read_succeeds()
+    public async Task An_unknown_switch_state_holds_the_group_off_both_clients_until_a_read_succeeds()
     {
         _store.Down = true;
         var node = NewNode(cutoverWhen: _ => false, cutoverStore: _store);
@@ -486,12 +482,12 @@ public sealed class CutoverTests : RouterTestBase
         (await cutovers.RefreshAsync(Ct)).Should().BeFalse();
         var made = 0;
 
-        var read = async () => await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("made" + made++)), default, Ct);
+        var read = await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("made" + made++)), default, Ct);
         var write = await node.Cache.SetAsync("k", new Item("v"), default, Ct);
 
-        await read.Should().ThrowAsync<CacheUnavailableException>();
+        read.Should().Be(new Item("made0"));
         write.Should().Be(WriteOutcome.NotSent);
-        (made, node.SourceBackend.Reads, node.LibraryBackend.Reads, node.SourceBackend.Writes, node.LibraryBackend.Writes).Should().Be((0, 0, 0, 0, 0));
+        (made, node.SourceBackend.Reads, node.LibraryBackend.Reads, node.SourceBackend.Writes, node.LibraryBackend.Writes).Should().Be((1, 0, 0, 0, 0));
 
         _store.Down = false;
         await cutovers.RefreshAsync(Ct);
@@ -500,7 +496,7 @@ public sealed class CutoverTests : RouterTestBase
     }
 
     [Fact]
-    public async Task A_switch_state_that_holds_an_unknown_value_fails_the_group_closed()
+    public async Task A_switch_state_that_holds_an_unknown_value_holds_the_group_off_both_clients()
     {
         _store.Set("g", SwitchRead.Unreadable);
         var node = NewNode(cutoverWhen: _ => false, cutoverStore: _store);
@@ -508,12 +504,12 @@ public sealed class CutoverTests : RouterTestBase
 
         (await node.Core.Cutovers!.RefreshAsync(Ct)).Should().BeFalse();
 
-        var read = async () => await node.Cache.TryGetAsync("k", Ct);
-        await read.Should().ThrowAsync<CacheUnavailableException>();
+        (await node.Cache.TryGetAsync("k", Ct)).Should().BeNull();
+        (node.SourceBackend.Reads, node.LibraryBackend.Reads).Should().Be((0, 0));
     }
 
     [Fact]
-    public async Task A_known_state_lets_a_group_before_cutover_run_through_a_short_outage_and_fails_it_closed_once_the_last_read_is_too_old()
+    public async Task A_known_state_lets_a_group_before_cutover_run_through_a_short_outage_and_holds_it_once_the_last_read_is_too_old()
     {
         var node = NewNode(cutoverWhen: _ => false, cutoverStore: _store);
         var cutovers = node.Core.Cutovers!;
@@ -529,8 +525,9 @@ public sealed class CutoverTests : RouterTestBase
             route.Reason.Should().Be("cutover_state_unknown");
         }
 
-        var read = async () => await node.Cache.TryGetAsync("k", Ct);
-        await read.Should().ThrowAsync<CacheUnavailableException>();
+        var reads = (node.SourceBackend.Reads, node.LibraryBackend.Reads);
+        (await node.Cache.TryGetAsync("k", Ct)).Should().BeNull();
+        (node.SourceBackend.Reads, node.LibraryBackend.Reads).Should().Be(reads, "a held group asks no client");
         _store.Down = false;
         await cutovers.RefreshAsync(Ct);
         (await node.Cache.TryGetAsync("k", Ct)).Should().BeNull();
@@ -598,8 +595,8 @@ public sealed class CutoverTests : RouterTestBase
 
         (await node.Core.Cutovers!.RefreshAsync(Ct)).Should().BeFalse();
 
-        var read = async () => await node.Cache.TryGetAsync("k", Ct);
-        await read.Should().ThrowAsync<CacheUnavailableException>();
+        (await node.Cache.TryGetAsync("k", Ct)).Should().BeNull();
+        (node.SourceBackend.Reads, node.LibraryBackend.Reads).Should().Be((0, 0));
     }
 
     [Fact]

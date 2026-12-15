@@ -18,7 +18,7 @@ internal sealed record InstanceSourceBreakerOptions
     /// <summary>How long the breaker stays open before one probe may close it.</summary>
     public TimeSpan SrcDownOpenFor { get; init; } = TimeSpan.FromSeconds(10);
 
-    /// <summary>The origin loads, per node and cache, that may run at once while the breaker is not closed; beyond it a miss is unavailable.</summary>
+    /// <summary>The origin loads, per node across the caches of the group, that may run at once while the breaker is not closed; beyond it a load waits for a slot.</summary>
     public int SrcDownOriginCap { get; init; } = 64;
 
     internal void Validate()
