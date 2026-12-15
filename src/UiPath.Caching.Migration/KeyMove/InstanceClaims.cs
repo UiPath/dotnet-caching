@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed record InstanceClaims(ClaimValue? Src, ClaimValue? Mirror, bool SrcMalformed, ClaimRecord? MirrorRecord)
 {

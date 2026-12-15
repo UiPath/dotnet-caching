@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The destination state fields and absolute Redis deadline checked by a gated mutation.</summary>
 internal sealed record InstanceGateWrite(long Deadline, HashEntry[]? CloseFields)

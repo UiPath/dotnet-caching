@@ -1,7 +1,7 @@
-using UiPath.Caching.KeyMove;
-using static UiPath.Caching.Tests.KeyMove.PlannerKit;
+using UiPath.Caching.Migration.KeyMove;
+using static UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.PlannerKit;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A transition at dur=0: completed or abandoned by where its sequence stands and what the flag asks.
 public class StepPlannerFlightTests

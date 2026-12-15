@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Lets one leader action per group run on this node: a driver step or a bootstrap, which share the node's lease token.</summary>
 internal sealed class GroupGate

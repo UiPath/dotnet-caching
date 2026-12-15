@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 internal sealed record ExploreResult(long States, double Schedules, long Terminals, long BlockedTerminals, bool Truncated, Violation? Violation, IReadOnlyList<string> Schedule)
 {

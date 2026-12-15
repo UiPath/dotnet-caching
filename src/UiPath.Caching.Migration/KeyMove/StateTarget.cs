@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What TRANSIT writes: the target state with its new identity and the last committed state; the optional fields are written only when given.</summary>
 internal sealed record StateTarget(

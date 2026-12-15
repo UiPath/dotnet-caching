@@ -1,9 +1,10 @@
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
+using InstanceWitness = UiPath.Caching.Migration.KeyMove.InstanceWitness;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The leader cleans the markers an orphan writer left in the two-copy states, on the marking side of either direction, once they outlive the orphan time.
 [Collection("TwoServers")]

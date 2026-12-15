@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>Two independent servers for the tests of an instance move: the old one (Src) and the new one (Dst). Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST (for example <c>127.0.0.1:16492</c> and <c>127.0.0.1:16491</c>); without them the tests skip.</summary>
 public sealed class TwoServerFixture

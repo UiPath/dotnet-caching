@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Names of a move's fences, control records and staging keys: logical names, physical slots, so each name lands in its data key's slot.</summary>
 internal sealed class MoveKeyNames

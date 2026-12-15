@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Reads the group's in-place format move that the source holds once it is done, swept and its claim closed.</summary>
 internal sealed class FinishedFormatMoveReader(MoveViews views, SideConnections conns, MovePlacement placement)

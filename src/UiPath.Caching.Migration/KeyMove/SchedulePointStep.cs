@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Names the Redis command that runs next, so a schedule point can reorder it.</summary>
 internal enum SchedulePointStep : byte

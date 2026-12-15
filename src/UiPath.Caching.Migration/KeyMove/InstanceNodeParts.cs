@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What the instance move host opened for the node: the placement and views over both instances, the host's own connections, their generations and each side's capabilities.</summary>
 internal sealed record InstanceNodeParts(

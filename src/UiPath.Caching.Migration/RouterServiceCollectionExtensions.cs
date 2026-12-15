@@ -4,7 +4,7 @@ using Microsoft.Extensions.Hosting;
 using UiPath.Caching.Broadcast.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.FeatureFlags;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Negotiation;
 
 namespace UiPath.Caching.Migration;

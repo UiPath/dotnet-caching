@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The leader's removal of markers that no writer will remove, in two modes (the orphans of a forward run, and the retiring generation in returning): an obsolete one goes by SMGC, and a current one whose writer is gone (it has stood for longer than a write can run) is helped, by the deletion of the superseded copy fenced by the marker's binding and then the removal of the exact marker.</summary>
 internal sealed class MarkerSweeper(IDatabase control, MoveScripts scripts, MoveKeyNames names, KeyMoveStateOptions options, TimeProvider time)

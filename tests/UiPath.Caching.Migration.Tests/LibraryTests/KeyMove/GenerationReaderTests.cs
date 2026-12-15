@@ -1,8 +1,8 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>The generation reader: run id and replication id of a master from INFO, and unknown, never unchanged, for anything it cannot show.</summary>
 [Collection("TwoServers")]

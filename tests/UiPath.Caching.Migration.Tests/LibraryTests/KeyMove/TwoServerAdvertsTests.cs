@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>The two servers' node hashes merge by node id, each advert aged on its own server's clock.</summary>
 public sealed class TwoServerAdvertsTests

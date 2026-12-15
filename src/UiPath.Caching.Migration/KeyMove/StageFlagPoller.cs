@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Polls the stage source on its own loop, every 2 seconds in off to copied and every 60 otherwise; a null or failed read keeps the last view and each call is bounded by one interval.</summary>
 internal sealed class StageFlagPoller(IMigrationStageSource source, Func<string, bool> isActive, KeyMoveStateOptions options, TimeProvider time)

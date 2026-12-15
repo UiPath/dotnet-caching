@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What a hash effect of an instance write does to the hash.</summary>
 internal enum InstanceHashOp

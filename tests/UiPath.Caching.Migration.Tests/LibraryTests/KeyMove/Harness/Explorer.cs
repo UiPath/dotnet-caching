@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // Visits every ordering of the actors' steps, and every alternative of a step, depth first with a visited set of world fingerprints.
 // Two orderings that reach the same world are one state (their futures are the same), so the search is exhaustive over orderings without running each one.

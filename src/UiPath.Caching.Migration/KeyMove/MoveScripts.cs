@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The scripts of a move, each refused unless the control record holds the caller's identity, with watched-transaction fallbacks for servers that refuse scripts.</summary>
 internal sealed partial class MoveScripts

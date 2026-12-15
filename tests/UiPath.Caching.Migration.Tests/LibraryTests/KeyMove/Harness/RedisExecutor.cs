@@ -1,8 +1,8 @@
 using System.Globalization;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // Runs the same conformance steps through MoveScripts against a real server, with the roles mapped to fresh keys.
 internal sealed class RedisExecutor(MoveTestEnvironment env, long now)

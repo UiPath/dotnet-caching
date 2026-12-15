@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Defers provisional version alerts until the scan result is accepted.</summary>
 internal sealed class VersionBlockerAlerts

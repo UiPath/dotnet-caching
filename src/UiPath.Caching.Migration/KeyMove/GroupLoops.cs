@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>One background loop per group, started together and stopped together.</summary>
 internal sealed class GroupLoops

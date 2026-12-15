@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The leader's automatic hold: failure holds, the failure limit, durable-tier holds and the long-hold alert.
 public sealed class InstanceMovePauseTests

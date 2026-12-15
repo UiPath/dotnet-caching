@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>A socket for an admitted WATCH transaction. It belongs to one primary and never reconnects or follows a redirect.</summary>
 internal sealed class RecoveryWatchConnection(IConnectionMultiplexer connection, IServer server) : IAsyncDisposable

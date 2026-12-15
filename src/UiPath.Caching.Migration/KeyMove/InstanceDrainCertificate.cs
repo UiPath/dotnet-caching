@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The proof that the moving side holds no key left to move: a clean confirming pass that moved nothing, after a clean pass, both begun after every node acknowledged the copying state. In the done state it proves the sweep: the source holds no in-place key left to delete.</summary>
 internal sealed record InstanceDrainCertificate(string Group, string StateId, long MoveId, string Direction, string ScanPlan, GenerationPair Generations, int Restarts)

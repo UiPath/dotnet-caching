@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The promotion's optional replica wait: its answer and its failures never stop the unit, since the witness still proves the effect.</summary>
 internal sealed class OptionalReplicaWait(Func<RecordSide, RedisKey, CancellationToken, Task> wait) : IReplicaWait

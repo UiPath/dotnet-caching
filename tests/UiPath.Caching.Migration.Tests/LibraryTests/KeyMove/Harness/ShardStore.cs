@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // One server slot: the master's keys, the before-images of its last write scripts (replica lag and failover read them), no clock of its own.
 internal sealed class ShardStore

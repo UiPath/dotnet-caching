@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed record AdmissionDecision(bool Admit, string? Alert = null, string Detail = "")
 {

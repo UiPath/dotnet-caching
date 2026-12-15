@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The tolerance of an instance move for failures of its servers; live, read on each leader pass.</summary>
 internal sealed record InstanceMovePauseSettings(

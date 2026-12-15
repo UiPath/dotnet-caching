@@ -1,4 +1,5 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
+using InstanceWitness = UiPath.Caching.Migration.KeyMove.InstanceWitness;
 
 namespace UiPath.Caching.Migration;
 

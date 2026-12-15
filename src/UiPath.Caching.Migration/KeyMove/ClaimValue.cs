@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>A parsed move value <c>status|token|descriptor|cert</c>, or the malformed marker.</summary>
 internal sealed record ClaimValue(string Status, string Token, string Descriptor, string Cert)

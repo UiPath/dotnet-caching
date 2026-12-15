@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>A sequence that runs a two-copy exit through its fences and settle, then commits it on confirmation.</summary>
 internal interface IStagedExitSequence

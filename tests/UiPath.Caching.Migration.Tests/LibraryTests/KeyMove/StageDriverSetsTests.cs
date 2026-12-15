@@ -1,7 +1,7 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The leader closes a group only when the old side of its set caches holds no set, or after it deleted what an approval covers.
 [Collection("RedisIntegration")]

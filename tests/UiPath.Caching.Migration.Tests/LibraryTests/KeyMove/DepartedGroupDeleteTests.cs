@@ -1,14 +1,14 @@
 using System.Globalization;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Negotiation;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Redis;
 using UiPath.Caching.Tests.Telemetry;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]

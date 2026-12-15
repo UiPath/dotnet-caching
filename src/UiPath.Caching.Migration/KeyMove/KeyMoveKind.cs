@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What a registered cache stores under each key, which decides how the inventory asks a key for its length.</summary>
 internal enum KeyMoveKind

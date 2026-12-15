@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Raised before an attempt of a fenced operation when its caller no longer owns the work, so the attempt is not sent.</summary>
 [SuppressMessage("csharpsquid", "S3871", Justification = "The exception is an internal ownership signal handled by the mover. Exposing it would add a public API.")]

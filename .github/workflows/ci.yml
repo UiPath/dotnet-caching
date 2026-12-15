@@ -131,7 +131,7 @@ jobs:
           for c in MoveScriptsClusterTests KeyedPartialClusterTests GenerationClusterTests GroupDataOpsClusterTests \
                    StateClusterTests StateBarrierProofTests ClaimStoreTests ClearSweepTests KeyMoveSweepTests \
                    MovePlacementTests PreflightTests RegisteredKeySpaceDataTests StageCommandsTests StateReviewFixesTests; do
-            library="$library -class UiPath.Caching.Tests.KeyMove.$c"
+            library="$library -class UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.$c"
           done
           ./tests/UiPath.Caching.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Tests -class UiPath.Caching.Tests.Redis.RedisConnectorSelectProbeTests
           # shellcheck disable=SC2086 # one argument per word

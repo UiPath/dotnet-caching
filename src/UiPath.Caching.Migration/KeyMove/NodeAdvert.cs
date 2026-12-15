@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<string> Tokens, long? PublishedAt = null)
 {

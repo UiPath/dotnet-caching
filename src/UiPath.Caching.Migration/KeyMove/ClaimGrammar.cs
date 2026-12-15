@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The claim record's grammar, byte for byte with the scripts' header: ASCII classes, whole-string anchors, lengths in UTF-8 bytes.</summary>
 internal static class ClaimGrammar

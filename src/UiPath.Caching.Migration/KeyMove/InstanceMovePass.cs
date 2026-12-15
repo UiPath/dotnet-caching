@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // The pause runs every leader pass with the state read in that pass. A new lease gets a fresh pause and fresh probes, seeded with the
 // generations the last pause stored in the state, or else with the admission generations, so a failover that caused the leader change still raises a hold.

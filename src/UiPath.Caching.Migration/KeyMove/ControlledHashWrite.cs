@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>A controlled hash write: the fields, how they land, and the version count the hash cache keeps.</summary>
 internal sealed record ControlledHashWrite(

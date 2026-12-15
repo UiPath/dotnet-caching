@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The parts of a started key move node that operator commands and the router use.</summary>
 internal sealed record KeyMoveRuntime(

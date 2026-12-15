@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What the host knows of an instance move's gates: the facts of the registrations and the configuration, and the source's own adverts.</summary>
 internal sealed record InstanceGateParts(

@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The verified control records and the unchanged generations bracketing that read.</summary>
 internal sealed record FinalVerification(IReadOnlyList<(RecordSide Side, RedisKey Key)> Records, GenerationPair Generations)

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The binding of a supersession marker is data of the control record (<c>bf</c> names the field, none means <c>id</c>), so another binding changes records and not scripts.</summary>
 internal static class MarkerBinding

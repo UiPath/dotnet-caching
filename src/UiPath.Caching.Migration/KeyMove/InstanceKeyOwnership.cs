@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>How an instance move of one group treats a key found under its scans.</summary>
 internal enum InstanceKeyOwnership

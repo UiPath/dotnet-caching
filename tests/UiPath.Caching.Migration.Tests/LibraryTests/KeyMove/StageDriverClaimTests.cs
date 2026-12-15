@@ -1,7 +1,7 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Tests taking the router group's move claim at the start, releasing it into off, and the operator abandoning a closed group from done, using a fake claim.
 [Collection("RedisIntegration")]

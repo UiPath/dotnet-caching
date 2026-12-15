@@ -2,6 +2,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Config;
+using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests;
 
@@ -318,11 +319,11 @@ public sealed class RegistrationTests(RedisFixture fixture)
     public void Key_move_server_facts_are_read_from_the_router_section_over_the_setup()
     {
         var config = Settings((ReplicasSetting, " 1 "), (PolicySetting, " volatile-lru "));
-        var setup = new UiPath.Caching.KeyMove.KeyMoveStateOptions { ExpectedReplicasPerMaster = 2, EvictionPolicy = "noeviction", MarkerLimit = 7 };
+        var setup = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 2, EvictionPolicy = "noeviction", MarkerLimit = 7 };
 
         var configured = RouterServiceCollectionExtensions.ReadKeyMoveState(setup, config.GetSection("Router"));
         var unset = RouterServiceCollectionExtensions.ReadKeyMoveState(setup, config.GetSection("Other"));
-        var defaults = RouterServiceCollectionExtensions.ReadKeyMoveState(new UiPath.Caching.KeyMove.KeyMoveStateOptions(), config.GetSection("Other"));
+        var defaults = RouterServiceCollectionExtensions.ReadKeyMoveState(new KeyMoveStateOptions(), config.GetSection("Other"));
 
         configured.ExpectedReplicasPerMaster.Should().Be(1);
         configured.ExpectedReplicasFromSettings.Should().BeTrue();
@@ -360,7 +361,7 @@ public sealed class RegistrationTests(RedisFixture fixture)
     {
         var config = Settings((ReplicasSetting, replicas), (PolicySetting, policy));
 
-        var read = () => RouterServiceCollectionExtensions.ReadKeyMoveState(new UiPath.Caching.KeyMove.KeyMoveStateOptions(), config.GetSection("Router"));
+        var read = () => RouterServiceCollectionExtensions.ReadKeyMoveState(new KeyMoveStateOptions(), config.GetSection("Router"));
 
         RegistrationValidator.KeyMoveViolations(config.GetSection("Router:KeyMove")).Should().ContainSingle().Which.Should().StartWith($"Router:KeyMove:{setting} must");
         read.Should().Throw<InvalidOperationException>().WithMessage($"Router:KeyMove:{setting} must*");
@@ -374,11 +375,11 @@ public sealed class RegistrationTests(RedisFixture fixture)
     {
         var config = Settings((SkewSetting, value));
 
-        var state = RouterServiceCollectionExtensions.ReadKeyMoveState(new UiPath.Caching.KeyMove.KeyMoveStateOptions(), config.GetSection("Router"));
+        var state = RouterServiceCollectionExtensions.ReadKeyMoveState(new KeyMoveStateOptions(), config.GetSection("Router"));
 
         state.ClockSkewBound.Should().Be(TimeSpan.FromMilliseconds(milliseconds));
         state.ClockSkewChecked.Should().Be(milliseconds > 0, "the infinite bound turns the server clock check off");
-        RouterServiceCollectionExtensions.ReadKeyMoveState(new UiPath.Caching.KeyMove.KeyMoveStateOptions(), Settings().GetSection("Router")).ClockSkewBound.Should().Be(TimeSpan.FromSeconds(2), "an unset bound keeps the default");
+        RouterServiceCollectionExtensions.ReadKeyMoveState(new KeyMoveStateOptions(), Settings().GetSection("Router")).ClockSkewBound.Should().Be(TimeSpan.FromSeconds(2), "an unset bound keeps the default");
     }
 
     [Theory]
@@ -390,7 +391,7 @@ public sealed class RegistrationTests(RedisFixture fixture)
     {
         var config = Settings((SkewSetting, value));
 
-        var read = () => RouterServiceCollectionExtensions.ReadKeyMoveState(new UiPath.Caching.KeyMove.KeyMoveStateOptions(), config.GetSection("Router"));
+        var read = () => RouterServiceCollectionExtensions.ReadKeyMoveState(new KeyMoveStateOptions(), config.GetSection("Router"));
 
         read.Should().Throw<InvalidOperationException>().WithMessage("Router:KeyMove:ClockSkewBound must*");
     }
@@ -400,7 +401,7 @@ public sealed class RegistrationTests(RedisFixture fixture)
     {
         var config = Settings((ReplicasSetting, "-1"), (PolicySetting, "lru"));
 
-        var read = () => RouterServiceCollectionExtensions.ReadKeyMoveState(new UiPath.Caching.KeyMove.KeyMoveStateOptions(), config.GetSection("Router"));
+        var read = () => RouterServiceCollectionExtensions.ReadKeyMoveState(new KeyMoveStateOptions(), config.GetSection("Router"));
 
         read.Should().Throw<InvalidOperationException>().WithMessage("*ExpectedReplicasPerMaster must*EvictionPolicy must*");
     }

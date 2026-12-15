@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The stage source: the sentinel -1, values outside 0 to 5, a failed or hung read, and the poll intervals.
 public class StageFlagPollerTests

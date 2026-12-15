@@ -1,7 +1,7 @@
-using UiPath.Caching.Tests.KeyMove.Harness;
-using static UiPath.Caching.Tests.KeyMove.Harness.Scenarios;
+using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
+using static UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness.Scenarios;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Checks of the harness itself: what a failover voids, when a promoter abandons, and what a call that gave up leaves behind.
 public class HarnessModelTests

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Witness-backed effects and reads for an instance move's two-copy states.</summary>
 internal sealed partial class InstanceWitness(

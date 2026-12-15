@@ -1,6 +1,6 @@
 using StackExchange.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Tells whether anything wrote a key: the key is WATCHed on this probe's own connection, and a later EXEC aborts when another connection wrote it,
 // even with the value it already held. Unlike a server-wide command count, other tests writing other keys never disturb it.

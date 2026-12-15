@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The dry-run report and the off identity it was issued for by the leader.</summary>
 internal sealed record DryRunStamp(DateTimeOffset At, long EstimatedBytes, string Summary, string? LeaderStateId = null)

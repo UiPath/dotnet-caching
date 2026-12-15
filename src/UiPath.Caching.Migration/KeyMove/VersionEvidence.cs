@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>One scan's primary version-set read and fresh adverts, with the anchors read between them.</summary>
 internal sealed class VersionEvidence(IReadOnlyDictionary<string, VersionEvidence.Cache> caches)

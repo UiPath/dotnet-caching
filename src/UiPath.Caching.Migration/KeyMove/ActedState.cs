@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed record ActedState(string State, string Direction, long Ep, string Id, int NPop, bool Swept)
 {

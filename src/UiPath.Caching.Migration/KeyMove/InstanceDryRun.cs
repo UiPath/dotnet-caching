@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The dry run of an instance group before its start: a pass over the source with the mover's scans, which writes nothing and stores the stamp the start gate reads. A key the mover would fail on counts as unsettled, so the start waits for it; the pass counts only when no instance changed while it ran.</summary>
 internal sealed class InstanceDryRun(

@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Exercises the driver’s marker guard after the claim hook, including on resume.
 internal sealed class MarkerProbeSequence(ITransitionSequence inner) : ITransitionSequence

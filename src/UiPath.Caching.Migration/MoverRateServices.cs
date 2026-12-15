@@ -1,5 +1,5 @@
 using Microsoft.Extensions.Primitives;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration;
 

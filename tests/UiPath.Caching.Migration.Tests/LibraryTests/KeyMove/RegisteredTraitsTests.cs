@@ -1,7 +1,7 @@
-using UiPath.Caching.KeyMove;
-using static UiPath.Caching.Tests.KeyMove.PlannerKit;
+using UiPath.Caching.Migration.KeyMove;
+using static UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.PlannerKit;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The registration traits as the driver reads them: NoOrigin takes the switching barrier, AcceptRefill opens the abandon from done, and the source life bounds the soak.
 public class RegisteredTraitsTests

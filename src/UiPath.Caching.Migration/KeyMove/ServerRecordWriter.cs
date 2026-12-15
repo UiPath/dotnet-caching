@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // Read back after an unconfirmed conditioned write to distinguish an applied transaction from a failed condition.
 internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities caps, string side, Func<RedisKey, Task<HashEntry[]>> readMaster, Func<LeaseFence, Task<bool>>? holdsFence = null)

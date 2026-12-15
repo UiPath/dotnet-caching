@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The retries, budget and timeout of a durable write's replica wait, and when a failing side stops taking durable writes.</summary>
 internal sealed record InstanceDurableWaitOptions

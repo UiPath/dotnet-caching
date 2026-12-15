@@ -1,9 +1,9 @@
 using System.Net;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>The per-attempt barrier of the claim steps over a fake server and database, so it runs without a replica.</summary>
 public sealed class ClaimBarrierTests

@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 internal sealed record WorldConfig(ImmutableArray<KeySpec> Keys, ModelFaults Faults)
 {

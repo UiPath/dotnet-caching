@@ -1,6 +1,7 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
+using ReservedKeys = UiPath.Caching.Migration.KeyMove.ReservedKeys;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The names the mover keeps: a unit's lease, cursor and pass record share a slot, and the progress hash sits with the group's state.
 public class MoverNamesTests

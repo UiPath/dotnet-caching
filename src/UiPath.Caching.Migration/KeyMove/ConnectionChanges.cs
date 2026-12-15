@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Counts connection failures, restores, internal errors and configuration changes on every multiplexer of a move.</summary>
 internal sealed class ConnectionChanges : IDisposable

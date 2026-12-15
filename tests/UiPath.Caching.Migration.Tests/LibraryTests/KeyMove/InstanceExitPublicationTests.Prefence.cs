@@ -1,7 +1,7 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The exit witness scan runs through the real sequence before the fences, and a failure after the first fence reaches the retry and the lift.
 public sealed partial class InstanceExitPublicationTests

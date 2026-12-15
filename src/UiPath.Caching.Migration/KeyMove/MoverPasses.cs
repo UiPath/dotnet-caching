@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Checks that every scan unit recorded a clean pass for the current identity, move and scan plan.</summary>
 internal sealed class MoverPasses(IScanUnits units, IDatabase database, MoveKeyNames names, IGroupKeySpace space, Func<string, CancellationToken, Task<StateRecord?>> readState)

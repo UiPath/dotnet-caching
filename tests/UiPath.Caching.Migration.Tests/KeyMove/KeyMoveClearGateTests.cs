@@ -1,5 +1,6 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
+using FencedKeys = UiPath.Caching.Migration.KeyMove.FencedKeys;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -414,7 +415,7 @@ public sealed class KeyMoveClearGateTests(RedisFixture fixture)
             TimeSpan.FromMilliseconds(10));
     }
 
-    private static async Task<(string Key, Capture Capture)> CapturedAsync(ClearKit ck, string key)
+    private static async Task<(string Key, Migration.KeyMove.Capture Capture)> CapturedAsync(ClearKit ck, string key)
     {
         var kit = ck.Kit;
         await kit.Db.StringSetAsync(kit.L(key), "old", Life);
@@ -424,7 +425,7 @@ public sealed class KeyMoveClearGateTests(RedisFixture fixture)
         return (key, capture);
     }
 
-    private static async Task<long> PublishAsync(ClearKit ck, (string Key, Capture Capture) captured)
+    private static async Task<long> PublishAsync(ClearKit ck, (string Key, Migration.KeyMove.Capture Capture) captured)
     {
         var kit = ck.Kit;
         var n = kit.N(captured.Key);

@@ -1,10 +1,11 @@
 using System.Collections.Concurrent;
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
+using ClusterLayout = UiPath.Caching.Migration.KeyMove.ClusterLayout;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Whole-server inventories need a stable set of populated databases during the read.
 [CollectionDefinition(Name, DisableParallelization = true)]

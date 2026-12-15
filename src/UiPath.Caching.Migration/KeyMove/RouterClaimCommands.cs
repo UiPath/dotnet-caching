@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The operator's claim commands on the router claim of an in-place move.</summary>
 internal sealed class RouterClaimCommands(ClaimOperator claims, ClaimStore store) : IClaimCommands

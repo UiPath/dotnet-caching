@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>Generations and baselines held in memory, with reads that can be made to fail or to change at a chosen read.</summary>
 internal sealed class FakeGenerations : IGenerationSource, IAdmissionBaselines

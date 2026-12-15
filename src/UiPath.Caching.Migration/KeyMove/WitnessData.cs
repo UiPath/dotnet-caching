@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What a witness sample reads of the data key besides its evidence.</summary>
 internal enum WitnessData

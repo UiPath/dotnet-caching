@@ -1,5 +1,5 @@
 using System.Globalization;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Policies;
 using UiPath.Caching.Telemetry;
 

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The writer programs of an instance move, one per state and cache kind, after WProg in Mv4.tla.</summary>
 internal enum InstanceWriteProgram

@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
-using UiPath.Caching.Tests.KeyMove.Harness;
+using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 public class OracleTests
 {

@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // A failure hold lifts after every rolled key is repaired and the quiet time passed; a durable hold lifts once the probe confirmed for the quiet time.
 // At the failure limit it stays until an operator resumes, seen as its own hold read gone with no clear of its own. Holds of other causes are never touched.

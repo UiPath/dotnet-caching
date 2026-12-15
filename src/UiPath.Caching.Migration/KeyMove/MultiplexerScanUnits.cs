@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The units of a connection: each primary with slots on a cluster (by node id), or the one standalone server (by endpoint).</summary>
 internal sealed class MultiplexerScanUnits(Func<IConnectionMultiplexer> multiplexer) : IScanUnits

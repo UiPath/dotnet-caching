@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // The condition plan and read-back predicate are used on servers that refuse scripts.
 internal sealed record RecordOp(

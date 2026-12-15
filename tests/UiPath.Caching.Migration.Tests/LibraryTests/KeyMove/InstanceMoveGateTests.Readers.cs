@@ -1,9 +1,10 @@
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
+using ClusterLayout = UiPath.Caching.Migration.KeyMove.ClusterLayout;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 public sealed partial class InstanceMoveGateTests
 {

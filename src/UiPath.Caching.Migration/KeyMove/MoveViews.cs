@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The connector views of an instance move: a prefixed view and a raw view of each instance.</summary>
 internal sealed class MoveViews : IDisposable

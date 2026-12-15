@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The operator's report on whether the source of an instance move may be stopped (<c>src_retired</c>): <c>lswept</c> and <c>rel</c> stored, every fresh advert retired from the source for the whole soak, a source inventory with no set and no stream key, and no dependency without another destination.</summary>
 internal sealed class InstanceDecommission

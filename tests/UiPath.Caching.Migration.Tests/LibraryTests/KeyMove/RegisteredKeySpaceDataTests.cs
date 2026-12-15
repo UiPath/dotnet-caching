@@ -1,7 +1,7 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The registered key map under the scans: the pattern starts with the connector prefix, the prefix is stripped before the key map and the predicate run, and only managed caches' keys are purged and counted.
 [Collection("RedisIntegration")]

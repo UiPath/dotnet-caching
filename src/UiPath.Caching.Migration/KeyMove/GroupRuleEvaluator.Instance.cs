@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // A durable Src record can establish a newer identity during a Dst outage only while the Dst holds no production data.
 internal static partial class GroupRuleEvaluator

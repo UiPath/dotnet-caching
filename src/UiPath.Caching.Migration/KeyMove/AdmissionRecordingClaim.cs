@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // Confirm the baselines before the pend. Advance a baseline only after proof in the new generation.
 internal sealed class AdmissionRecordingClaim(

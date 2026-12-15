@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>One unit of the mover's scan: a primary, or the server on a standalone deployment.</summary>
 internal sealed record ScanUnit(string Id, IServer Primary, IServer? Replica)

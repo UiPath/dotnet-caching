@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Throttles alerts by group, code and detail, or by group, code and scope for alerts that repeat per key, which then carry the count of the keys left out.</summary>
 internal sealed class ThrottledAlerts(Action<KeyMoveAlert>? inner, TimeProvider time, TimeSpan period)

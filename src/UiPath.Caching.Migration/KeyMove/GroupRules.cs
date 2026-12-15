@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What a node does for one group right now, from its snapshot, its last known state and the clock.</summary>
 internal sealed record GroupRules(

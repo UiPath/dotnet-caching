@@ -1,8 +1,8 @@
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The writer rule a promotion relies on, with the library's writer: every two-copy write and delete ends on the new side and replaces its fence.
 public sealed partial class InstancePromotionTests

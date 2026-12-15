@@ -1,7 +1,8 @@
 using System.Collections.Concurrent;
 using System.Net;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
+using ClusterLayout = UiPath.Caching.Migration.KeyMove.ClusterLayout;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 

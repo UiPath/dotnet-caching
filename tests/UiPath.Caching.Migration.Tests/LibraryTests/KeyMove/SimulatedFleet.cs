@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The node hash as the leader sees it: every node acknowledges whatever durable identity the stored state shows, unless the test says it does not.
 internal sealed class SimulatedFleet(StateStore store, string group) : IAdvertSource

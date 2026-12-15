@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The five claim scripts of the move, each the shared header and its body, as written there.</summary>
 internal static class ClaimScripts

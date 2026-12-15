@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What <c>RemoveGroup</c> checks before it removes a done group with a set cache.</summary>
 internal sealed record SetCacheCheck(

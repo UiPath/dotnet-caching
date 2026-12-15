@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The end of an in-place move as its durable state and committed control records show it, for the router claim's operator commands.</summary>
 internal sealed class RouterClaimEvidence(IRecordReader records, Func<string, CancellationToken, Task<StateRecord?>> readState) : IClaimEvidence

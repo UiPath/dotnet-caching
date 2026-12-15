@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The key move parts of one node: snapshot loop, flag poller, acknowledgements, leases, leader driver and control upkeep.</summary>
 internal sealed partial class KeyMoveNode

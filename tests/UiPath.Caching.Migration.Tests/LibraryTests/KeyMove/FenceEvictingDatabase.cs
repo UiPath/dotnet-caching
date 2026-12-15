@@ -2,7 +2,7 @@ using System.Reflection;
 using StackExchange.Redis;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A database whose first batches delete the key they were about to give a life, so the fence they read back is gone: an eviction between SET NX and GET.
 internal sealed class FenceEvictingDatabase

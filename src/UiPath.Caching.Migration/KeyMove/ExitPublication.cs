@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The two fence receipts of an exit and the side it keeps.</summary>
 internal sealed record ExitPublication(ExitReceipt Source, ExitReceipt Destination, RecordSide Kept)

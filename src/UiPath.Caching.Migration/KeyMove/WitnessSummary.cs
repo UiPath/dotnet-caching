@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Both sets of one copy as sizes and digests, enough to prove that the copy covers a peer whose evidence equals its own.</summary>
 internal readonly record struct WitnessSummary(long Tokens, WitnessDigest TokenDigest, long Peers, WitnessDigest PeerDigest)

@@ -1,9 +1,9 @@
 using System.Globalization;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
-using static UiPath.Caching.Tests.KeyMove.PlannerKit;
+using static UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.PlannerKit;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A Reassert from the records into each state takes the full field set and leaves the residue unknown, so the source fallback stays on.
 [Collection("RedisIntegration")]

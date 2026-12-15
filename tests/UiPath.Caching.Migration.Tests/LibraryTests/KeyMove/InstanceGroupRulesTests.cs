@@ -1,7 +1,7 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>The Dst availability table for an instance group, driven through the monitor with a reader whose Dst can go down.</summary>
 public sealed class InstanceGroupRulesTests

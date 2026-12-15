@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // Retry a combined read when either connection changes during it.
 internal sealed class InstanceRecordReader(ControlRecordReader src, ControlRecordReader dst, ConnectionChanges? changes = null) : IRecordReader

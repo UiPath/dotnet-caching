@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>A DURABLE write checked against its committed Dst control and the Dst generation in the same operation.</summary>
 internal sealed record BoundPublication(

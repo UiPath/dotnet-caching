@@ -1,7 +1,7 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
+using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 using UiPath.Caching.Telemetry;
-using UiPath.Caching.Tests.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 

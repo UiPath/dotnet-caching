@@ -1,7 +1,7 @@
 using StackExchange.Redis;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A database whose transactions are made to abort with every predicate still holding: before the first EXEC attempts, the key is WATCHed on the
 // connection the transaction uses, and another connection then writes it. The transaction's own WATCH comes later and keeps the first one's mark,

@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // X, one transition of the controller: EPSYNC and COMMIT on each server, DURABLE, then each node adopting the state; optionally a stale EPSYNC delivered late.
 internal sealed record TransitionActor(string Name, Identity Target, Identity Previous, ImmutableArray<int> AdoptNodes, bool StaleReplay = false, bool EvictControl = false) : Actor(Name, -1)

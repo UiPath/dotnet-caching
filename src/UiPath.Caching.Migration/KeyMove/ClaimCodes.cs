@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The Lua return values of the claim scripts, shared by the fallback; negative codes name why a step was refused.</summary>
 internal static class ClaimCodes

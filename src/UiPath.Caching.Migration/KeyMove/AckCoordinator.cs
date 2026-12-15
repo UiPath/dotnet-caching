@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Moves the gate to the identity the snapshot shows durable, and acknowledges it once every unit of an older identity completed or was re-admitted.</summary>
 internal sealed class AckCoordinator(GroupStateMonitor monitor, EpochGate gate, StageDriverOptions options, TimeProvider time, Func<string, ActedState, bool>? beforeAck = null)

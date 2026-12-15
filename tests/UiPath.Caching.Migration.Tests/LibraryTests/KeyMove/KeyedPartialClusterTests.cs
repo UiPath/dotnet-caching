@@ -1,8 +1,8 @@
 using System.Net;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>A keyed batch over two masters of a real cluster, in which one master commits and the other's conditions fail.</summary>
 public sealed class KeyedPartialClusterTests

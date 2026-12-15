@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The masters that failed a barrier and when, so the way back skips such a master's barrier at once.</summary>
 internal sealed class BarrierLedger(KeyMoveStateOptions options, TimeProvider time)

@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The settle record of a published exit, as its TRANSIT stored it.</summary>
 internal sealed record ExitSettleRecord(string Id, string CopiedId, long CopiedEp, long FenceEp, RecordSide Kept, string KeptGeneration, string SourceFenced, string DestinationFenced)

@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Control expectations for a recovery attempt. Checkpointed recovery also saves a proof of each eligible Dst predecessor.</summary>
 internal sealed record RecoveryAdmission(

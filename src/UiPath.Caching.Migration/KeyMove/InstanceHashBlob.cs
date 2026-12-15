@@ -1,6 +1,6 @@
 using System.Buffers.Text;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>A hash as one value, for the witness sample: its remaining life in milliseconds, then each field and value prefixed by its length, all followed by a colon.</summary>
 internal static class InstanceHashBlob

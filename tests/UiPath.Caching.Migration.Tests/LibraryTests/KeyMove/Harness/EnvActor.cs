@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // E (a tick of the virtual clock), V (an eviction) and F (a failover): one step with one alternative per option.
 internal sealed record EnvActor(string Name, string Kind, int Key, ImmutableArray<string> Options) : Actor(Name, -1)

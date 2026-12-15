@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The timings and hooks of an instance promotion unit.</summary>
 internal sealed record InstancePromotionOptions(

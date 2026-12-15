@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>A stored exception consent <c>appr:&lt;kind&gt;</c>, scoped to the current identity.</summary>
 internal sealed record Approval(string Kind, string Identity, string Evidence, string Operator, string Confirm)

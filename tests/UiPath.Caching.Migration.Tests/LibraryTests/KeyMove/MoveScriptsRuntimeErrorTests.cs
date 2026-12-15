@@ -1,7 +1,7 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A script form falls back to its transaction only when the server refused the EVAL: an error from inside a running script follows commands that may have applied, and reaches the caller as it is.
 public sealed class MoveScriptsRuntimeErrorTests

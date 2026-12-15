@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>One registered cache of a key move group: its traits and the key map of each side, in logical names with no connector prefix.</summary>
 internal sealed record KeyMoveCache(

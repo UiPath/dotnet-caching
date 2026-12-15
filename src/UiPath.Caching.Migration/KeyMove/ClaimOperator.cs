@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The operator's claim commands: <c>ReleaseClaim</c>, <c>CertifyClaim</c> and <c>RemoveGroup</c>.</summary>
 internal sealed class ClaimOperator(ClaimStore store, IClaimEvidence evidence)

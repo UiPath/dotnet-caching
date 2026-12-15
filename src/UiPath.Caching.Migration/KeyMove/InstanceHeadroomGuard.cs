@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Pauses the copy before the instance it writes to runs out of memory: every primary of that side must keep the reserve free and stay under the ceiling share of its limit. Forward it checks the destination; in reverse the source, so a full destination never pauses the reverse copy.</summary>
 internal sealed class InstanceHeadroomGuard(Func<RecordSide, CancellationToken, Task<IReadOnlyList<PrimaryMemory>>> read, InstanceMoverOptions options, TimeProvider time)

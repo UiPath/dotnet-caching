@@ -1,9 +1,9 @@
 using System.Globalization;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The transaction forms of the marker scripts with the record changed between what they read and what they commit.
 [Collection("RedisIntegration")]

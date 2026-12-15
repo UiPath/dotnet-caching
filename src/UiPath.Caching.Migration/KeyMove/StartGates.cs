@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Runs the Redis checks only after the checks against local evidence pass.</summary>
 internal static class StartGates

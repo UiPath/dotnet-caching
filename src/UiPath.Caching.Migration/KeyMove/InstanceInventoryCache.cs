@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Runs the gate's inventory scan off the gate, one at a time, and reuses scans and stable inventory refusals for the same generation and layout.</summary>
 internal sealed class InstanceInventoryCache(TimeProvider time)

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Retains distinct foreign source keys within a budget for their encoded names and entries.</summary>
 internal sealed class InstanceForeignSourceKeyListing(long limit)

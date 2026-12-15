@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>How much load the key-move mover may put on Redis, as an <see cref="IKeyMoveHealthSource"/> judges it.</summary>
 internal enum KeyMoveHealthState

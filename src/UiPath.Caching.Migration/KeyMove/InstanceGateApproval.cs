@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Short-lived evidence for one group, predecessor, move and target identity.</summary>
 internal sealed record InstanceGateApproval(

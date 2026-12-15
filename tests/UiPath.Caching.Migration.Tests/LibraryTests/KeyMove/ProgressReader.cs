@@ -1,7 +1,7 @@
 using System.Diagnostics.Metrics;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Records the key move meter's measurements whose tag matches, and observes its gauges on demand.
 internal sealed class ProgressReader : IDisposable

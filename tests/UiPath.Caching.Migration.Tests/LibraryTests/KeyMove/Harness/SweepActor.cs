@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // The done-state sweep of L: delete the residue, confirm on the master, wait for replication, store lswept, and let one node see it.
 internal sealed record SweepActor(string Name, int Node, int Key, int AdoptNode) : Actor(Name, Node)

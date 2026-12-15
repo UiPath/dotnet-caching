@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>One primary as a CLUSTER NODES view shows it.</summary>
 internal readonly record struct ObservedPrimary(string? NodeId, EndPoint? EndPoint, string? Raw, IReadOnlyList<SlotRange> Slots)

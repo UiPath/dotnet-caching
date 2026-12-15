@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Keys are "<side prefix><cache>:<name>" unless a test overrides their ownership.
 internal sealed class FakeKeySpace(string standardPrefix, string inPlacePrefix) : IGroupKeySpace

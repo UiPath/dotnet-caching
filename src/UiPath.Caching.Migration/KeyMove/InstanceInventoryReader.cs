@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Reads physical keys from every primary and preserves foreign source keys as raw bytes for the listing.</summary>
 internal sealed class InstanceInventoryReader(

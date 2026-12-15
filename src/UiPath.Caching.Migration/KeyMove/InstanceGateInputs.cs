@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // Each side reads with its own connections, adverts and inventory; the sides of a group are built once per source connection and capability probe, and keep their flag and membership history.
 /// <summary>The gate input of an instance move group for one leader pass.</summary>

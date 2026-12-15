@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Opens a dedicated connection per master without delaying the other masters.</summary>
 internal sealed class MasterChannels(IStateTopology topology) : IAsyncDisposable

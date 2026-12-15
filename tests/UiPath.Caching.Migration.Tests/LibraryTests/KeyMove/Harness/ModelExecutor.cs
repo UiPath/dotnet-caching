@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // Runs a conformance step against the model on one shard whose keys are named by role.
 internal sealed class ModelExecutor(long now)

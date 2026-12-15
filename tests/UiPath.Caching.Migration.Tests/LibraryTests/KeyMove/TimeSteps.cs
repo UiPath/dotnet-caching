@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 internal static class TimeSteps
 {

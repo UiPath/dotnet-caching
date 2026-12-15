@@ -1,8 +1,8 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A group in preparing over a real connection with managed caches a and b, a key space of unique prefixes, and the purge and inventory over them.
 internal sealed class DataOpsKit : IAsyncDisposable

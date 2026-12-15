@@ -1,6 +1,6 @@
-using UiPath.Caching.Tests.KeyMove.Harness;
+using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Unit tests against a model of the scripts on a fake store. Time is the explicit tick passed to each call; no assertion reads a clock.
 public class FenceAndControlModelTests

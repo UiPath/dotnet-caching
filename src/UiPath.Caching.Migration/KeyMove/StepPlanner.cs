@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The leader's step logic as a function of what it read: the next transition, a wait with its alert, and the side effects. It never advances without the flag.</summary>
 internal static partial class StepPlanner

@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed class ClaimReleaseEvidence(IRecordReader records, Func<string, CancellationToken, Task<StateRecord?>> readState)
 {

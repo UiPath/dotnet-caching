@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>A connection of its own to one master: the writes and the <c>WAIT</c> that confirms them travel on it, never on the application's connection, and a <see cref="ServerBarrier"/> over its databases is the only thing that waits.</summary>
 internal interface IMasterChannel : IAsyncDisposable

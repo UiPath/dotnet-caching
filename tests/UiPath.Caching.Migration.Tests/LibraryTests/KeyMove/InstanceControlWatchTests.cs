@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The flag the set client reads to skip the other instance's check: false until a sample shows both control records in one state, and false again when it fails or goes stale.
 public sealed class InstanceControlWatchTests

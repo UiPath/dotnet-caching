@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // Every move state publishes on both instances. A node listens on the destination from forward copying, once every node acknowledged a state
 // that publishes on both; only forward done publishes on the destination alone, once every node acknowledged copied and listens there.

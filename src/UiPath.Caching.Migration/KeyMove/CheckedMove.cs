@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Executes a checked string effect on one side and records a broken contract on the group's state side.</summary>
 internal sealed class CheckedMove(

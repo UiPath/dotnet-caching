@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // Records each key's mutations and reads in real time and checks the history for invariant violations.
 // Only the order of events matters, so the history is a list of events and two worlds with the same order are the same state.

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The token-fenced claim of a move group. Mutations belong to the lease holder.</summary>
 internal interface IMoveClaim

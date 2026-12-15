@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The replica wait of a durable write: WAIT 1 on the effect's connection, retried within the retries and the budget.</summary>
 internal sealed class InstanceDurableWait(Func<RecordSide, Func<RedisKey, long, Task<bool>>?> waitOnce, ConnectionChanges changes, InstanceDurableWaitOptions options, TimeProvider time)

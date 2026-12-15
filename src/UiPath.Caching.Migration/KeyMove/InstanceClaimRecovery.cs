@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // The Src field supplies mirror repair. A pending claim still owned by the acquisition token is left for that acquisition.
 internal sealed class InstanceClaimRecovery(

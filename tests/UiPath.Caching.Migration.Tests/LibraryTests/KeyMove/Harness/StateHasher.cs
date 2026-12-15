@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // Two 64-bit FNV-style accumulators: the 128-bit result identifies a world state in the explorer's visited set.
 internal sealed class StateHasher

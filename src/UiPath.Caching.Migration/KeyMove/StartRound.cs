@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The start gate's counts, read one after another: the standard count, the receiving set count, then the instance start scans.</summary>
 internal static class StartRound

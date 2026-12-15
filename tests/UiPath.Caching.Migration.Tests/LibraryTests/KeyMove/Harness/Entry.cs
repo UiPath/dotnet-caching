@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // A stored key: a string (Text) or a hash (Fields), with an absolute expiry on the virtual clock, or -1 for none.
 internal sealed class Entry

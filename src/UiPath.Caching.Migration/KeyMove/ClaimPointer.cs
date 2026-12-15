@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>A parsed pointer <c>group|token|toId|fromId</c>, the empty pointer, or the malformed marker.</summary>
 internal sealed record ClaimPointer(string Group, string Token, string ToId, string FromId)

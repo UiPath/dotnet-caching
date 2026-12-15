@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The leader's loop for each group: reads the state and the fresh adverts, asks the step logic for the next step, and runs it, checking the lease before every write.</summary>
 internal sealed partial class StageDriver(StageDriverServices services, StageDriverOptions options, KeyMoveStateOptions stateOptions, FlagViews flags, ViewStability stability, TimeProvider time)

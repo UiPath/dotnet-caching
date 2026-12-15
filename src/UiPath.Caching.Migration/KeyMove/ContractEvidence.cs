@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Data-side evidence needed to check an uncertain effect after a leader or process changes.</summary>
 internal sealed record ContractEvidence(

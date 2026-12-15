@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Each side's capabilities with the generations read before they were probed; null generations when they could not be read.</summary>
 internal sealed record CapabilitySnapshot(GenerationPair? Generations, SideCapabilities Source, SideCapabilities Destination)

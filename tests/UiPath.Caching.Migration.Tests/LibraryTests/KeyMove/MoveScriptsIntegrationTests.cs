@@ -1,6 +1,6 @@
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 [Collection("RedisIntegration")]
 [Trait("Category", "Integration")]

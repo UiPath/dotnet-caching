@@ -1,8 +1,8 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>WAIT against a real replica that stalls: set CLAIM_REPLICA_CONNECTION_STRING to the disposable replica of the test master.</summary>
 [Collection("RedisIntegration")]

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The shortest base-36 hash tag of each slot, first in length-then-alphabet order so every node picks the same; the table is built once.</summary>
 internal static class SlotTags

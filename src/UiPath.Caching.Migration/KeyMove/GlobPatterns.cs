@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>A static test of whether two scan patterns can match the same key.</summary>
 internal static class GlobPatterns

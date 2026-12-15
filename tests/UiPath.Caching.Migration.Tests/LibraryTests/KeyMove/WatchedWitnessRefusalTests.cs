@@ -1,6 +1,7 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
+using InstanceWitness = UiPath.Caching.Migration.KeyMove.InstanceWitness;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 public sealed class WatchedWitnessRefusalTests
 {

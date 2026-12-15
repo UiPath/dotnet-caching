@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>One primary of a <see cref="FakeSide"/>: its replicas and what its server answers or throws.</summary>
 internal sealed record FakePrimary(

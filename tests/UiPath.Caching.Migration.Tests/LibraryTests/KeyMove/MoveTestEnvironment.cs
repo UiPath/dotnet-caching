@@ -1,8 +1,8 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // One test's connection, scripts, a control record at epoch 1 under "id1" with an open gate for "c1", and the keys it made (deleted on dispose).
 internal sealed class MoveTestEnvironment : IAsyncDisposable

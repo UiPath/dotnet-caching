@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The server-side identity of the connection a command ran on: the client id, the server's run id and its replication id.</summary>
 internal readonly record struct ConnectionProof(long ClientId, string RunId, string ReplicationId)

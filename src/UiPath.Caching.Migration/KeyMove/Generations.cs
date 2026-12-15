@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The state-hash fields that carry a transition's change of the forward and retiring generations.</summary>
 internal static class Generations

@@ -1,4 +1,4 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.KeyMove.Harness;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
