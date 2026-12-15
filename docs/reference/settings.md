@@ -304,7 +304,7 @@ These settings belong under `KeyMove:Mover` in the section passed to `AddCaching
 | `KeyMove:Mover:MaxKeysPerSecond` | `10000` | At least `0.1`. The ceiling a unit ramps up to. |
 | `KeyMove:Mover:MaxBytesPerSecond` | `268435456` | At least `1024`. The byte ceiling a unit ramps up to. |
 | `KeyMove:Mover:IncreaseStep` | `0.1` | Finite, not negative. The fraction a unit's rate grows by at each increase. |
-| `KeyMove:Mover:IncreaseInterval` | `00:01:00` | Positive, at most 1 hour. Time between two increases while the unit moves keys and Redis stays healthy. |
+| `KeyMove:Mover:IncreaseInterval` | `00:00:10` | Positive, at most 1 hour. Time between two increases while the unit moves keys and Redis stays healthy. |
 | `KeyMove:Mover:GlobalKeysPerSecond` | `0`, no cap | `0`, or at least `0.1`. A cap across all units of the process. |
 | `KeyMove:Mover:GlobalBytesPerSecond` | `0`, no cap | `0`, or at least `1024`. A byte cap across all units of the process. |
 
