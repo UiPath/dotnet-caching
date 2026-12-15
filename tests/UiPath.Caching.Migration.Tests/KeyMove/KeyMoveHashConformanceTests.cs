@@ -468,7 +468,7 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
         entry.Value!.Keys.Should().BeEquivalentTo("a");
     }
 
-    // The configuration decides what a write that carries metadata does while preparing: with the older client's envelope L is that client's format and the write is refused with the cache named; without one it is a library format and the metadata is stored.
+    // The configuration decides what a write that carries metadata does while preparing: with the older client's envelope L is that client's format and the write is refused and counted; without one it is a library format and the metadata is stored.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -491,16 +491,19 @@ public sealed class KeyMoveHashConformanceTests(RedisFixture fixture) : IAsyncLi
         await kit.Kit.SetStateAsync("S1", nPop: 0);
         var options = new HashWriteOptions(HashCacheSetOption.KeyReplace, null, new Dictionary<string, string?> { ["owner"] = "me" });
 
-        var write = async () => await kit.Client.SetAsync("k", new Dictionary<string, Item?> { ["a"] = new("1") }, options, Ct);
+        using var meters = new MeterCollector(kit.Kit.Cid);
+
+        var written = await kit.Client.SetAsync("k", new Dictionary<string, Item?> { ["a"] = new("1") }, options, Ct);
 
         if (withEnvelope)
         {
-            (await write.Should().ThrowAsync<NotSupportedException>()).Which.Message.Should().Contain(kit.Kit.Cid);
+            written.Outcome.Should().Be(WriteOutcome.NotSent);
+            meters.Count(RouterTelemetry.KeyMoveMemberRefused, "reason", RouterTelemetry.RefusedHashMetadata).Should().Be(1);
             (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
         }
         else
         {
-            (await write()).Outcome.Should().Be(WriteOutcome.Committed);
+            written.Outcome.Should().Be(WriteOutcome.Committed);
             (await kit.AllFieldsAsync(kit.L("k"))).Keys.Should().Contain("_metadata_");
         }
     }

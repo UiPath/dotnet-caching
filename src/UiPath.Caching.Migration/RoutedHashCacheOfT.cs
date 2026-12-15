@@ -324,7 +324,7 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
     private DateTimeOffset? Deadline(CacheExpiry expiry) =>
         ExpiryDeadline.Of(expiry, _core.Clock, _registration.DefaultExpiry);
 
-    private readonly record struct Loaded(HashRead<T> Read, Route Write);
+    private readonly record struct Loaded(HashRead<T> Read, Route Write, bool NoAnswer = false);
 
     private sealed class LibraryAttachment(RoutedHashCache<T> owner, IHashPathClient<T> library, VersionClients<IHashPathClient<T>>? versions, IVersionSweep? sweep) : IRouterParticipant.IAttachment
     {

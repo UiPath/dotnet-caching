@@ -10,29 +10,27 @@ public sealed class CutoverHostTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task With_a_cutover_setting_and_no_reachable_redis_a_group_that_has_not_cut_over_fails_closed_and_the_host_still_starts()
+    public async Task With_a_cutover_setting_and_no_reachable_redis_a_group_that_has_not_cut_over_reads_a_miss_and_the_host_still_starts()
     {
         var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
         await using var provider = Build(source, "g", router => router.UseCutoverWhen(_ => false));
 
         var router = provider.GetRequiredService<IRouter>();
 
-        var read = async () => await router.Get<Item>("items").GetAsync("k", Ct);
-        await read.Should().ThrowAsync<CacheUnavailableException>();
+        (await router.Get<Item>("items").GetAsync("k", Ct)).Should().BeNull();
         source.Reads.Should().Be(0);
         await provider.DisposeAsync().AsTask().WaitAsync(Ct);
     }
 
     [Fact]
-    public async Task With_a_group_that_has_cut_over_and_no_library_the_call_fails_unavailable_and_never_reaches_the_source()
+    public async Task With_a_group_that_has_cut_over_and_no_library_the_call_serves_the_factory_value_and_never_reaches_the_source()
     {
         var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
         await using var provider = Build(source, "g", router => router.UseCutoverWhen(_ => true));
 
         var router = provider.GetRequiredService<IRouter>();
 
-        var read = async () => await router.Get<Item>("items").GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("made")), Ct);
-        await read.Should().ThrowAsync<CacheUnavailableException>();
+        (await router.Get<Item>("items").GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("made")), Ct)).Should().Be(new Item("made"));
         source.Reads.Should().Be(0);
         source.Writes.Should().Be(0);
         await provider.DisposeAsync().AsTask().WaitAsync(Ct);

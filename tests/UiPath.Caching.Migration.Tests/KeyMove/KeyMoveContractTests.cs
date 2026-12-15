@@ -151,8 +151,8 @@ public sealed class KeyMoveContractTests(RedisFixture fixture)
 
         client.PlainBatch.Should().BeNull();
         (await client.ContainsAsync("fill", Ct)).Should().BeNull();
-        await Assert.ThrowsAsync<NotSupportedException>(async () =>
-            await client.SetIfChangedAsync("fill", new Item("wrong"), EqualityComparer<Item>.Default, deadline, Ct));
+        var swap = await client.SetIfChangedAsync("fill", new Item("wrong"), EqualityComparer<Item>.Default, deadline, Ct);
+        swap.Write.Outcome.Should().Be(WriteOutcome.NotSent);
         (await client.TryAddAsync("null", null, deadline, Ct)).Failure.Outcome.Should().Be(WriteOutcome.NotSent);
         (await client.TryFillAsync("null", null, deadline, Ct)).Outcome.Should().Be(FillOutcome.Failed);
         (await client.TryFillAsync("null", new Item("expired"), kit.Clock.GetUtcNow().AddMinutes(-1), Ct)).Outcome.Should().Be(FillOutcome.Failed);

@@ -22,6 +22,9 @@ internal interface IPathClient<T>
     /// <summary>The group's keys are moving: the client runs key move forms.</summary>
     bool Moving => false;
 
+    /// <summary>The cache has no origin: a value lives in the store alone, so one the store did not take is kept nowhere.</summary>
+    bool NoOrigin => false;
+
     ValueTask<PathRead<T>> ReadAsync(string key, CancellationToken cancellationToken);
 
     ValueTask<WriteResult> SetAsync(string key, T value, DateTimeOffset? deadline, CancellationToken cancellationToken);

@@ -176,7 +176,7 @@ internal sealed partial class RoutedHashCache<T>
             var read = (await ReadAsync(key, null, route, token).ConfigureAwait(false)).Read;
             return read.Kind == ReadOutcome.Found || read.Stops;
         }
-        catch (CacheUnavailableException)
+        catch (Exception ex) when (Unserved(ex, route, token))
         {
             return false;
         }
@@ -189,7 +189,7 @@ internal sealed partial class RoutedHashCache<T>
         {
             return await Client(route).ExpireTimeAsync(key, token).ConfigureAwait(false);
         }
-        catch (CacheUnavailableException)
+        catch (Exception ex) when (Unserved(ex, route, token))
         {
             return null;
         }

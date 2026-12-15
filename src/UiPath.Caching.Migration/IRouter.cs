@@ -10,11 +10,11 @@ public interface IRouter
 
     RouterModeReason ModeReason { get; }
 
-    /// <summary>The routed cache as the library's own <see cref="ICache{T}"/>. A source route or in-place adapter refuses the public <c>ICache.TryAdd</c>, <c>TryFill</c>, <c>SetIfChanged</c>, <c>TimeToLive</c> and <c>ExpireTime</c>. In-place adapters support <c>Refresh</c> and use <see cref="ISourceCache{T}.TryAddAsync"/> for internal conditional creates. In-place batch <c>GetOrAdd</c> follows the point path for unreadable keys and for unavailable reads on the source route. Fills preserve valid unreadable rows. Other source routes and key moves refuse refresh, and key moves refuse <c>SetIfChanged</c>.</summary>
+    /// <summary>The routed cache as the library's own <see cref="ICache{T}"/>. A source route or in-place adapter refuses the public <c>ICache.TryAdd</c>, <c>TryFill</c>, <c>SetIfChanged</c>, <c>TimeToLive</c> and <c>ExpireTime</c>. In-place adapters support <c>Refresh</c> and use <see cref="ISourceCache{T}.TryAddAsync"/> for internal conditional creates. In-place batch <c>GetOrAdd</c> follows the point path for unreadable keys and for unavailable reads on the source route. Fills preserve valid unreadable rows. Other source routes refuse refresh. While a group's keys move, <c>Refresh</c> answers false and <c>SetIfChanged</c> reports <c>Failed</c>, and a call that gets no answer is a miss, the factory's value or false, never an exception.</summary>
     ICache<T> Get<T>(string cacheName)
         where T : class;
 
-    /// <summary>The routed hash cache as the library's own <see cref="IHashCache{T}"/>. A metadata write throws <see cref="NotSupportedException"/> on every path. While the source serves the group, <c>Refresh</c>, <c>TimeToLive</c> and <c>ExpireTime</c> throw it too, as the source has none, and a write that carries metadata is refused; every other member works on every path.</summary>
+    /// <summary>The routed hash cache as the library's own <see cref="IHashCache{T}"/>. A metadata write throws <see cref="NotSupportedException"/> on every path. While the source serves the group, <c>Refresh</c>, <c>TimeToLive</c> and <c>ExpireTime</c> throw it too, as the source has none, and a write that carries metadata is refused; every other member works on every path. While a group's keys move, a write or refresh whose metadata the in-place format cannot hold answers false.</summary>
     IHashCache<T> GetHash<T>(string cacheName)
         where T : class;
 

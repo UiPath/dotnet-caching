@@ -32,7 +32,12 @@ internal sealed partial class RouterCore
     /// <summary>Admits a call of a group that can cut over: a group the cutover applies to goes to the library and never the source; one that is not known to be unswitched is answered unavailable; any other keeps its usual path and is counted until it ends, so the cutover can tell when the old path has drained.</summary>
     public Admission Admit(GroupCutover cutover, string group, out Route route)
     {
-        var admission = Admit();
+        if (!TryAdmit(out var admission))
+        {
+            route = RoutePrecedence.Stopped;
+            return default;
+        }
+
         var flag = ReadFlag();
         var inBypass = admission.Mode == BypassIndex || !LibraryStarted;
         var tierOpen = Volatile.Read(ref _tierClosed) == 0;

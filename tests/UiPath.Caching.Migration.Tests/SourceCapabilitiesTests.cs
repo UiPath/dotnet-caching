@@ -740,7 +740,7 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         (await node.Router.Get<Item>(CacheName).RemoveAsync(keys, Ct)).Should().BeFalse();
 
         source.Rows.ContainsKey("foreign/first").Should().BeFalse();
-        node.Cache.PendingKeys().Select(entry => entry.Key).Should().BeEquivalentTo(["first", "second"]);
+        node.Cache.PendingKeys().Select(entry => entry.Key).Should().BeEquivalentTo("first", "second");
         node.IsLocal("first").Should().BeFalse();
         node.IsLocal("second").Should().BeFalse();
         Bus.Published.Should().Be(2);
@@ -866,7 +866,7 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Empty_batches_observe_cancellation_and_the_router_lifetime(bool inPlace)
+    public async Task Empty_batches_observe_cancellation_and_answer_after_the_stop(bool inPlace)
     {
         var node = inPlace
             ? await OpenAsync(new InPlaceSource())
@@ -886,9 +886,8 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         }
 
         await node.StartStop(Ct);
-        var stoppedSet = cache.SetAsync(sets, Ct).AsTask();
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => stoppedSet);
-        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await cache.RemoveAsync(removes, Ct));
+        (await cache.SetAsync(sets, Ct)).Should().BeTrue("an empty batch has nothing to send, stopped or not");
+        (await cache.RemoveAsync(removes, Ct)).Should().BeTrue();
     }
 
     [Fact]

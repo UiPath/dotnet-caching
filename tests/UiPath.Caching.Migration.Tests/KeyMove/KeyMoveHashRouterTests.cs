@@ -1,3 +1,6 @@
+using UiPath.Caching.Migration.KeyMove;
+using UiPath.Caching.Migration.Tests.Support.SurfaceRules;
+
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
 // A routed hash cache over the key move client: in each state of a short walk the router reads what the state before wrote, and every write lands where the state puts it.
@@ -5,6 +8,8 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class KeyMoveHashRouterTests(RedisFixture fixture)
 {
+    private const string Reverse = "rev";
+
     private static readonly TimeSpan Life = TimeSpan.FromMinutes(10);
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -79,9 +84,12 @@ public sealed class KeyMoveHashRouterTests(RedisFixture fixture)
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S1", nPop: 0);
 
-        var write = async () => await node.Surface.SetAsync("k", Items(("a", "1")), new HashCacheEntryOptions(Metadata: new Dictionary<string, string?> { ["m"] = "x" }), Ct);
+        using var meters = new MeterCollector(kit.Kit.Cid);
 
-        await write.Should().ThrowAsync<NotSupportedException>();
+        var written = await node.Surface.SetAsync("k", Items(("a", "1")), new HashCacheEntryOptions(Metadata: new Dictionary<string, string?> { ["m"] = "x" }), Ct);
+
+        written.Should().BeFalse();
+        meters.Count(RouterTelemetry.KeyMoveMemberRefused, "reason", RouterTelemetry.RefusedHashMetadata).Should().Be(1);
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
         node.Source.Writes.Should().Be(0);
     }
@@ -120,5 +128,49 @@ public sealed class KeyMoveHashRouterTests(RedisFixture fixture)
         (await kit.Db.KeyTimeToLiveAsync(side))!.Value.Should().BeCloseTo(TimeSpan.FromHours(4), TimeSpan.FromMinutes(1));
     }
 
+    [Theory]
+    [MemberData(nameof(KeyMoveRouterTests.SurfaceStages), MemberType = typeof(KeyMoveRouterTests))]
+    public async Task Every_IHashCache_member_answers_without_an_exception_in_every_stage_of_a_move(string state, string direction, bool swept, bool noOrigin)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: noOrigin);
+        var clock = kit.Kit.Time.Manual;
+        await using var node = HashTestNode.Create(clock, "kmh" + kit.Kit.Unique, library: kit.Client);
+        await kit.Kit.PrepareAsync(SurfaceRun.Keys(HashMemberCalls.Table.Count));
+        await kit.Kit.SetStateAsync(state, nPop: state is KeyMoveStates.Copying or KeyMoveStates.Copied or KeyMoveStates.Done ? 1 : 0, swept, direction);
+
+        var answers = await SurfaceRun.AnswersAsync(HashMemberCalls.Table, node.Surface, clock.GetUtcNow(), Ct);
+
+        answers.Split(' ').Should().Equal(SurfaceAnswers(state, direction, noOrigin).Split(' '));
+    }
+
     private static Dictionary<string, Item?> Items(params (string Field, string? Value)[] fields) => KeyMoveHashKit.Items(fields);
+
+    // What every member answers on a hash nothing holds. Off and Done hand a refresh without options to the plain client, a stub here that takes every write.
+    // Writes are closed in the switch of a cache with no origin, in every reverse stage of one, and in a reverse switch of any cache.
+    private static string SurfaceAnswers(string state, string direction, bool noOrigin)
+    {
+        var closed = direction == Reverse ? noOrigin || state == KeyMoveStates.Switching : noOrigin && state == KeyMoveStates.Switching;
+        var write = SurfaceResults.Of(!closed);
+        var refresh = state switch
+        {
+            KeyMoveStates.Off => SurfaceResults.True,
+            KeyMoveStates.Done => $"{SurfaceResults.False}|{SurfaceResults.True}",
+            _ => SurfaceResults.False,
+        };
+        return string.Join(
+            ' ',
+            "ContainsAsync=false",
+            "ExpireTimeAsync=miss",
+            "GetAsync=miss",
+            "GetCacheEntryAsync=miss",
+            "GetItemAsync=miss",
+            "GetMetadataAsync=miss",
+            "GetOrAddAsync=made",
+            "Name=name",
+            $"RefreshAsync={refresh}",
+            $"RemoveAsync={write}",
+            $"SetAsync={write}",
+            "SetMetadataAsync=refused",
+            "TimeToLiveAsync=miss");
+    }
 }

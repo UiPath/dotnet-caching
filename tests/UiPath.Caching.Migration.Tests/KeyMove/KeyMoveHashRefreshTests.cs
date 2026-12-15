@@ -198,24 +198,26 @@ public sealed class KeyMoveHashRefreshTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData(KeyMoveStates.Preparing, "preparing")]
-    [InlineData(KeyMoveStates.Switching, "switching")]
-    [InlineData(KeyMoveStates.Copying, "copying")]
-    [InlineData(KeyMoveStates.Copied, "copied")]
-    public async Task A_refresh_that_carries_metadata_is_refused_before_the_keys_have_moved_and_one_without_it_works(string state, string stageName)
+    [InlineData(KeyMoveStates.Preparing)]
+    [InlineData(KeyMoveStates.Switching)]
+    [InlineData(KeyMoveStates.Copying)]
+    [InlineData(KeyMoveStates.Copied)]
+    public async Task A_refresh_that_carries_metadata_is_refused_before_the_keys_have_moved_and_one_without_it_works(string state)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, nPop: state is KeyMoveStates.Preparing or KeyMoveStates.Switching ? 0 : 1);
         await kit.SetAsync(state is KeyMoveStates.Preparing or KeyMoveStates.Switching ? kit.L("k") : kit.N("k"), Original, TimeSpan.FromMinutes(1));
 
+        using var meters = new MeterCollector(kit.Kit.Cid);
         var emptyMetadata = new Dictionary<string, string?>();
         var ownerMetadata = new Dictionary<string, string?> { ["owner"] = "me" };
         foreach (var metadata in new[] { emptyMetadata, ownerMetadata })
         {
-            var refused = async () => await kit.Client.RefreshAsync("k", Hours(2), metadata, Ct);
-            (await refused.Should().ThrowAsync<NotSupportedException>()).Which.Message.Should().Contain(kit.Kit.Cid).And.Contain($"state {stageName}.");
+            (await kit.Client.RefreshAsync("k", Hours(2), metadata, Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
         }
+
+        meters.Count(RouterTelemetry.KeyMoveMemberRefused, "reason", RouterTelemetry.RefusedHashMetadata).Should().Be(2);
 
         (await kit.Client.RefreshAsync("k", Hours(2), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
     }

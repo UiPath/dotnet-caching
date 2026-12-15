@@ -184,8 +184,9 @@ public sealed class StopAndFenceTests : RouterTestBase
         await node.Time.WaitForTimerWhileRunningAsync(TimeSpan.FromSeconds(5), stop, Ct);
 
         stop.IsCompleted.Should().BeFalse("a call is still running");
-        var late = async () => await node.Cache.RemoveAsync("k", Ct);
-        await late.Should().ThrowAsync<ObjectDisposedException>();
+        var late = node.Cache.RemoveAsync("k", Ct).AsTask();
+        late.IsCompleted.Should().BeTrue("a call after the stop does not wait for the key");
+        (await late).Should().Be(WriteOutcome.NotSent, "a call after the stop sends nothing");
         release.SetResult();
         (await write).Should().Be(WriteOutcome.Committed);
         await stop;

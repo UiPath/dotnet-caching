@@ -20,17 +20,19 @@ public sealed class OutcomeTests : RouterTestBase
     }
 
     [Fact]
-    public async Task A_library_and_a_source_that_are_both_unavailable_fail_the_call_without_running_the_factory()
+    public async Task A_library_and_a_source_that_are_both_unavailable_serve_the_factory_value_and_store_nothing()
     {
         var node = NewNode();
         node.LibraryBackend.ReadOverride = ReadOutcome.Unavailable;
         node.SourceBackend.ReadOverride = ReadOutcome.Unavailable;
         var factory = new Factory();
 
-        var call = async () => await node.Cache.GetOrAddAsync("k", factory.RunAsync, default, Ct);
+        var value = await node.Cache.GetOrAddAsync("k", factory.RunAsync, default, Ct);
 
-        await call.Should().ThrowAsync<CacheUnavailableException>();
-        factory.Runs.Should().Be(0);
+        value.Should().NotBeNull();
+        factory.Runs.Should().Be(1);
+        (node.LibraryBackend.Writes, node.SourceBackend.Writes).Should().Be((0, 0));
+        (await node.Cache.TryGetAsync("k", Ct)).Should().BeNull("a read with no answer is a miss");
     }
 
     [Fact]

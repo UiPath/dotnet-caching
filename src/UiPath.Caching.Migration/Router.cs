@@ -87,7 +87,6 @@ internal sealed class Router : IRouter, IAsyncDisposable
     public ICache<T> Get<T>(string cacheName)
         where T : class
     {
-        Core.ThrowIfStopped();
         if (_excluded.TryGetValue(cacheName, out var reason))
         {
             throw new InvalidOperationException($"Cache '{cacheName}' is excluded from the router and stays on the application's own client: {reason}");
@@ -105,7 +104,6 @@ internal sealed class Router : IRouter, IAsyncDisposable
     public IHashCache<T> GetHash<T>(string cacheName)
         where T : class
     {
-        Core.ThrowIfStopped();
         if (!_caches.TryGetValue(cacheName, out var entry))
         {
             throw new KeyNotFoundException($"No cache named '{cacheName}' is registered with the router.");

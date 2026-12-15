@@ -166,9 +166,12 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
         await kit.SetAsync(kit.N("k"), Original);
         var metadata = new Dictionary<string, string?> { ["owner"] = "me" };
 
-        var refused = async () => await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("a", "1")), new HashWriteOptions(HashCacheSetOption.KeyReplace, null, metadata), Ct);
+        using var meters = new MeterCollector(kit.Kit.Cid);
 
-        (await refused.Should().ThrowAsync<NotSupportedException>()).Which.Message.Should().Contain(kit.Kit.Cid);
+        var refused = await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("a", "1")), new HashWriteOptions(HashCacheSetOption.KeyReplace, null, metadata), Ct);
+
+        refused.Outcome.Should().Be(WriteOutcome.NotSent);
+        meters.Count(RouterTelemetry.KeyMoveMemberRefused, "reason", RouterTelemetry.RefusedHashMetadata).Should().Be(1);
         (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(Original, "a refused write changes nothing");
     }
 
@@ -369,9 +372,9 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData(KeyMoveStates.Preparing, "returning")]
-    [InlineData(KeyMoveStates.Copying, "copying-back")]
-    public async Task A_reverse_refresh_that_carries_metadata_is_refused_without_changing_the_expiry(string state, string stageName)
+    [InlineData(KeyMoveStates.Preparing)]
+    [InlineData(KeyMoveStates.Copying)]
+    public async Task A_reverse_refresh_that_carries_metadata_is_refused_without_changing_the_expiry(string state)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
         await kit.Kit.PrepareAsync("k");
@@ -380,11 +383,13 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
         var deadline = kit.Kit.Clock.GetUtcNow().AddMinutes(1);
         await kit.SetAsync(key, Original, deadline);
 
-        var refresh = async () => await kit.Client.RefreshAsync("k", CacheExpiry.After(TimeSpan.FromMinutes(30)), new Dictionary<string, string?> { ["owner"] = "me" }, Ct);
+        using var meters = new MeterCollector(kit.Kit.Cid);
 
-        var refused = await refresh.Should().ThrowAsync<NotSupportedException>();
+        var refused = await kit.Client.RefreshAsync("k", CacheExpiry.After(TimeSpan.FromMinutes(30)), new Dictionary<string, string?> { ["owner"] = "me" }, Ct);
+
+        refused.Outcome.Should().Be(WriteOutcome.NotSent);
         await RedisFixture.AssertExpiryAsync(kit.Db, key, deadline);
-        refused.Which.Message.Should().Contain($"the metadata field has no checked form for a refresh in state {stageName}");
+        meters.Count(RouterTelemetry.KeyMoveMemberRefused, "reason", RouterTelemetry.RefusedHashMetadata).Should().Be(1);
     }
 
     [Theory]
@@ -413,21 +418,24 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S1", "rev", typeof(CacheUnavailableException))]
-    [InlineData("S3", "rev", typeof(CacheUnavailableException))]
-    [InlineData("S4", "rev", typeof(CacheUnavailableException))]
-    [InlineData("S1", "fwd", typeof(NotSupportedException))]
-    [InlineData("S2", "fwd", typeof(NotSupportedException))]
-    public async Task A_fill_with_metadata_is_refused_in_a_closed_reverse_cache_or_a_forward_format_without_metadata(string state, string direction, Type exceptionType)
+    [InlineData("S1", "rev", 0)]
+    [InlineData("S3", "rev", 0)]
+    [InlineData("S4", "rev", 0)]
+    [InlineData("S1", "fwd", 1)]
+    [InlineData("S2", "fwd", 1)]
+    public async Task A_fill_with_metadata_is_refused_in_a_closed_reverse_cache_or_a_forward_format_without_metadata(string state, string direction, int refusals)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: direction == "rev");
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, direction: direction);
         var options = new HashWriteOptions(HashCacheSetOption.KeyReplace, null, new Dictionary<string, string?> { ["owner"] = "me" });
 
+        using var meters = new MeterCollector(kit.Kit.Cid);
+
         var fill = async () => await kit.Client.FillAsync("k", KeyMoveHashKit.Items(("a", "1")), options, null, Ct);
 
-        (await fill.Should().ThrowAsync<Exception>()).Which.Should().BeOfType(exceptionType);
+        await fill.Should().ThrowAsync<CacheUnavailableException>();
+        meters.Count(RouterTelemetry.KeyMoveMemberRefused, "reason", RouterTelemetry.RefusedHashMetadata).Should().Be(refusals);
     }
 
     // The bump of a key delete is lost: the call is unknown and a retry waits for it, over the fence in force before it.

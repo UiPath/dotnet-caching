@@ -14,6 +14,7 @@ internal sealed partial class RouterCore(TimeProvider clock, PolledGroups<bool> 
     private readonly TaskCompletionSource _operationsDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _lastLoggedAt = long.MinValue;
     private long _lastVersionLoggedAt = long.MinValue;
+    private long _lastFaultLoggedAt = long.MinValue;
     private int _stopped;
     private int _active;
 
@@ -179,6 +180,15 @@ internal sealed partial class RouterCore(TimeProvider clock, PolledGroups<bool> 
         }
     }
 
+    /// <summary>Throttled like the publish failures, on a clock of its own.</summary>
+    public void LogClientFault(string cache, Exception exception)
+    {
+        if (Due(ref _lastFaultLoggedAt))
+        {
+            ClientFaultLog(exception, cache);
+        }
+    }
+
     public void LogNoVersionSet(string cache) => NoVersionSetLog(cache);
 
     public void LogRetriesInFlight(string cache, string keys) => RetriesInFlightLog(cache, keys);
@@ -229,6 +239,9 @@ internal sealed partial class RouterCore(TimeProvider clock, PolledGroups<bool> 
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "A delete of cache {Cache} did not commit on its version {Version}; that version may serve the old value, and the delete is retried until the cache's entry life ends.")]
     private partial void VersionDeleteFailedLog(string cache, string version);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A store command of cache {Cache} failed with an error the router did not expect; the read was answered as a miss or the write as not confirmed.")]
+    private partial void ClientFaultLog(Exception exception, string cache);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Cache {Cache} is versioned but in no key move group, so the durable version set is unavailable: its deletes and clears reach its own and its previous version only.")]
     private partial void NoVersionSetLog(string cache);

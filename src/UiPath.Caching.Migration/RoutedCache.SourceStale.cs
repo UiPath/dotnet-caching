@@ -214,9 +214,14 @@ internal sealed partial class RoutedCache<T>
                 return value;
             }
 
-            using var admission = _core.Admit();
+            using var admission = Admit(out var current);
+            if (current.Stopped)
+            {
+                return value;
+            }
+
             var fill = new FillBox<T> { ObservedStale = read.Candidate };
-            await WriteAsync(read.Key.Key, value, result.Expiry, read.Write, read.Guard, asFill: true, fill, _core.StopToken).ConfigureAwait(false);
+            await FillAsync(read.Key.Key, value, result.Expiry, read.Write, read.Guard, fill, _core.StopToken).ConfigureAwait(false);
             if (fill.GuardRejected)
             {
                 return (await ReadGuardedSourceFillAsync(read.Key.Key, read.Key, value, state, _core.StopToken).ConfigureAwait(false)).Read.Value;

@@ -346,10 +346,13 @@ public sealed class KeyMoveHashFillTests(RedisFixture fixture)
         await library.Kit.PrepareAsync("k");
         await library.Kit.SetStateAsync("S1", nPop: 0);
 
+        using var meters = new MeterCollector(plain.Kit.Cid);
+
         var refused = async () => await plain.Client.FillAsync("k", KeyMoveHashKit.Items(("a", "1")), new HashWriteOptions(HashCacheSetOption.KeyReplace, null, metadata), null, Ct);
         var stored = await library.Client.FillAsync("k", KeyMoveHashKit.Items(("a", "1")), new HashWriteOptions(HashCacheSetOption.KeyReplace, null, metadata), null, Ct);
 
-        (await refused.Should().ThrowAsync<NotSupportedException>()).Which.Message.Should().Contain(plain.Kit.Cid);
+        await refused.Should().ThrowAsync<CacheUnavailableException>();
+        meters.Count(RouterTelemetry.KeyMoveMemberRefused, "reason", RouterTelemetry.RefusedHashMetadata).Should().Be(1);
         (await plain.Kit.ExistsAsync(plain.L("k"))).Should().BeFalse("nothing is stored by a refused write");
         stored.Outcome.Should().Be(WriteOutcome.Committed);
         (await library.AllFieldsAsync(library.L("k"))).Keys.Should().Contain("_metadata_");

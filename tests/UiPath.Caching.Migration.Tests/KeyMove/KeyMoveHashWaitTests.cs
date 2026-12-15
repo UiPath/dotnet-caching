@@ -37,6 +37,7 @@ public sealed class KeyMoveHashWaitTests(RedisFixture fixture)
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, options: new KeyMoveOptions { AdmissionPoll = TimeSpan.FromMilliseconds(10) }, inPlace: new ItemHashCodec(false, systemFields: !envelope));
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, nPop: 0);
+        using var meters = new MeterCollector(kit.Kit.Cid);
         var open = kit.Kit.Plane.Rules;
         Dictionary<string, string?>? metadata = null;
         if (kind == "empty")
@@ -61,8 +62,16 @@ public sealed class KeyMoveHashWaitTests(RedisFixture fixture)
 
         if (envelope && metadata is not null)
         {
-            var thrown = await Assert.ThrowsAsync<NotSupportedException>(() => write);
-            thrown.Message.Should().Contain(kit.Kit.Cid);
+            if (operation == "set")
+            {
+                (await write).Outcome.Should().Be(WriteOutcome.NotSent);
+            }
+            else
+            {
+                await Assert.ThrowsAsync<CacheUnavailableException>(() => write);
+            }
+
+            meters.Count(RouterTelemetry.KeyMoveMemberRefused, "reason", RouterTelemetry.RefusedHashMetadata).Should().Be(1);
             (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse("nothing was stored");
             return;
         }

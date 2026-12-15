@@ -7,12 +7,23 @@ internal sealed partial class RoutedHashCache<T>
     private static Loaded Unanswered(HashRead<T> read, string[]? fields, Route route) =>
         new(fields is null ? HashRead<T>.Of(ReadOutcome.Absent) : read, route);
 
-    /// <summary>The hash as the active path reads it, falling back as the string path does; throws when the call has no answer and must not run a generator.</summary>
+    private static Loaded WithoutAnswer(Route route) => new(HashRead<T>.Of(ReadOutcome.Unavailable), route, NoAnswer: true);
+
+    /// <summary>The hash as the active path reads it, falling back as the string path does. A call that got no answer says so, and what its generator makes is not stored.</summary>
     private async Task<Loaded> ReadAsync(string key, string[]? fields, Route route, CancellationToken cancellationToken)
     {
         var name = _registration.Name;
         var group = _registration.Group;
-        var first = await Client(route).ReadAsync(key, fields, cancellationToken).ConfigureAwait(false);
+        HashRead<T> first;
+        try
+        {
+            first = await Client(route).ReadAsync(key, fields, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Faulted(ex, route, cancellationToken))
+        {
+            first = HashRead<T>.Of(ReadOutcome.Unavailable);
+        }
+
         if (first.Kind is ReadOutcome.Found or ReadOutcome.Absent)
         {
             return Answered(first, route);
@@ -39,7 +50,7 @@ internal sealed partial class RoutedHashCache<T>
 
         if (route.NoFallback || !MayFallBack(route))
         {
-            return first.Kind == ReadOutcome.Unavailable ? throw new CacheUnavailableException($"The library cannot answer after cutover for cache '{name}'.") : Unanswered(first, fields, route);
+            return first.Kind == ReadOutcome.Unavailable ? WithoutAnswer(route) : Unanswered(first, fields, route);
         }
 
         return await ReadOtherAsync(key, fields, route, first.Kind == ReadOutcome.Unavailable, cancellationToken).ConfigureAwait(false);
@@ -47,7 +58,16 @@ internal sealed partial class RoutedHashCache<T>
 
     private async Task<Loaded> ReadOtherAsync(string key, string[]? fields, Route route, bool firstUnavailable, CancellationToken cancellationToken)
     {
-        var second = await Client(route.Other).ReadAsync(key, fields, cancellationToken).ConfigureAwait(false);
+        HashRead<T> second;
+        try
+        {
+            second = await Client(route.Other).ReadAsync(key, fields, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Faulted(ex, route, cancellationToken))
+        {
+            second = HashRead<T>.Of(ReadOutcome.Unavailable);
+        }
+
         if (second.Kind == ReadOutcome.Found)
         {
             RouterTelemetry.CountRedisHit(_registration.Name, _registration.Group, route.Other, Route.OtherClientRead);
@@ -68,10 +88,10 @@ internal sealed partial class RoutedHashCache<T>
             RouterTelemetry.CountUnavailable(_registration.Name, _registration.Group, route.Other, Route.OtherClientRead);
         }
 
-        // The library could not answer and the source gave no answer either, or one that cannot be told from a miss: no generator run.
+        // The library could not answer and the source gave no answer either, or one that cannot be told from a miss.
         if (firstUnavailable && second.Kind is ReadOutcome.Unreadable or ReadOutcome.Unavailable)
         {
-            throw new CacheUnavailableException($"Neither client of cache '{_registration.Name}' could answer.");
+            return WithoutAnswer(route);
         }
 
         // The library just failed, so what the generator makes goes to the source first; the library stays the fallback when the source refuses to send.
@@ -93,6 +113,11 @@ internal sealed partial class RoutedHashCache<T>
     {
         // Before anything is sent: nothing to settle.
         cancellationToken.ThrowIfCancellationRequested();
+        if (route.Stopped)
+        {
+            return WriteOutcome.NotSent;
+        }
+
         await _fence.EnterWriteAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -148,13 +173,34 @@ internal sealed partial class RoutedHashCache<T>
         {
             return await command(client, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Cancelled in flight: the command may still land, for as long as its client says.
             Settle(key, client.SettleWithin is { } within ? WriteResult.UnknownWithin(within) : WriteOutcome.Unknown, route, client, state);
             throw;
         }
+        catch (Exception ex) when (Faulted(ex, route, cancellationToken))
+        {
+            // The command may have landed: the caller settles it as a write of unknown outcome.
+            return client.SettleWithin is { } within ? WriteResult.UnknownWithin(within) : WriteOutcome.Unknown;
+        }
     }
+
+    // A store fault of a client step is counted, logged and answered. The caller's own error or cancellation is thrown.
+    private bool Faulted(Exception exception, Route route, CancellationToken cancellationToken)
+    {
+        if (!ClientFaults.Answers(exception, cancellationToken))
+        {
+            return false;
+        }
+
+        RouterTelemetry.CountClientFault(_registration.Name, _registration.Group, route);
+        _core.LogClientFault(_registration.Name, exception);
+        return true;
+    }
+
+    private bool Unserved(Exception exception, Route route, CancellationToken cancellationToken) =>
+        exception is CacheUnavailableException || Faulted(exception, route, cancellationToken);
 
     /// <summary>A write of unknown outcome keeps the key pending until it can no longer land; any write that was sent ends the loads that began before it.</summary>
     private void Settle(string key, WriteResult result, Route route, IHashPathClient<T> client, KeyState state)

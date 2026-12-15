@@ -773,21 +773,22 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData(KeyMoveStates.Preparing, "fwd", "preparing")]
-    [InlineData(KeyMoveStates.Switching, "fwd", "switching")]
-    [InlineData(KeyMoveStates.Copying, "rev", "copying-back")]
-    [InlineData(KeyMoveStates.Copied, "rev", "copied-back")]
-    public async Task Metadata_is_refused_where_the_hash_is_kept_in_the_in_place_format_and_written_to_N_elsewhere(string state, string direction, string stageName)
+    [InlineData(KeyMoveStates.Preparing, "fwd")]
+    [InlineData(KeyMoveStates.Switching, "fwd")]
+    [InlineData(KeyMoveStates.Copying, "rev")]
+    [InlineData(KeyMoveStates.Copied, "rev")]
+    public async Task Metadata_is_refused_where_the_hash_is_kept_in_the_in_place_format_and_written_to_N_elsewhere(string state, string direction)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, standardNulls: true);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, direction: direction, nPop: state is KeyMoveStates.Preparing or KeyMoveStates.Switching ? 0 : 1);
         var metadata = new Dictionary<string, string?> { ["owner"] = "me" };
 
-        var refused = async () => await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("a", "1")), new HashWriteOptions(HashCacheSetOption.KeyReplace, null, metadata), Ct);
-        var refresh = async () => await kit.Client.RefreshAsync("k", CacheExpiry.After(TimeSpan.FromMinutes(1)), metadata, Ct);
-        (await refused.Should().ThrowAsync<NotSupportedException>()).Which.Message.Should().Contain(kit.Kit.Cid).And.Contain($"state {stageName}.");
-        (await refresh.Should().ThrowAsync<NotSupportedException>()).Which.Message.Should().Contain(kit.Kit.Cid).And.Contain($"state {stageName}.");
+        using var meters = new MeterCollector(kit.Kit.Cid);
+
+        (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("a", "1")), new HashWriteOptions(HashCacheSetOption.KeyReplace, null, metadata), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+        (await kit.Client.RefreshAsync("k", CacheExpiry.After(TimeSpan.FromMinutes(1)), metadata, Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+        meters.Count(RouterTelemetry.KeyMoveMemberRefused, "reason", RouterTelemetry.RefusedHashMetadata).Should().Be(2);
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse("a refused write stores nothing");
 
         await kit.Kit.SetStateAsync(KeyMoveStates.Copying);

@@ -892,7 +892,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         {
             await node.Time.WaitForTimerWhileRunningAsync(timeout, write, Ct);
             ((ManualTimeProvider)kit.Clock).Advance(timeout);
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => write);
+            (await write).Should().Be(WriteOutcome.Unknown, "the caller did not cancel: the write that timed out is answered as not confirmed");
             await kit.MoveGateAsync();
             kit.Gate.OlderUnits(kit.Group).Should().Be(1);
         }

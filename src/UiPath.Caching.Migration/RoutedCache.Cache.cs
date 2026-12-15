@@ -254,7 +254,7 @@ internal sealed partial class RoutedCache<T>
                     return present;
                 }
             }
-            catch (CacheUnavailableException)
+            catch (Exception ex) when (Unserved(ex, route, token))
             {
                 return false;
             }
@@ -337,7 +337,7 @@ internal sealed partial class RoutedCache<T>
             var left = await Client(route).TimeToLiveAsync(key, token).ConfigureAwait(false);
             return left is { } span && span < TimeSpan.Zero ? TimeSpan.Zero : left;
         }
-        catch (CacheUnavailableException)
+        catch (Exception ex) when (Unserved(ex, route, token))
         {
             return null;
         }
@@ -350,7 +350,7 @@ internal sealed partial class RoutedCache<T>
         {
             return await Client(route).ExpireTimeAsync(key, token).ConfigureAwait(false);
         }
-        catch (CacheUnavailableException)
+        catch (Exception ex) when (Unserved(ex, route, token))
         {
             return null;
         }
@@ -369,32 +369,40 @@ internal sealed partial class RoutedCache<T>
         {
             return await Client(route).TryFillAsync(key, value, Deadline(expiry), token).ConfigureAwait(false);
         }
-        catch (CacheUnavailableException)
+        catch (Exception ex) when (Unserved(ex, route, token))
         {
             return default;
         }
     }
 
-    // The swap is the library's own atomic one; a key move state and the source refuse it.
+    // The swap is the library's own atomic one. A key move state sends nothing and a held group cannot answer: both report a failed swap. The source refuses it.
     private async ValueTask<ChangeResult<T>> ChangeAsync(string key, T? value, IEqualityComparer<T> comparer, CacheExpiry expiry, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(comparer);
         using var admission = Admit(out var route);
         var deadline = Deadline(expiry);
         ChangeResult<T> result = default;
-        _ = await MutateAsync(
-            key,
-            route with { NoFallback = true },
-            async (client, ct) =>
-            {
-                var swap = await client.SetIfChangedAsync(key, value, comparer, deadline, ct).ConfigureAwait(false);
-                result = swap.Change;
-                return swap.Write;
-            },
-            deadline ?? DateTimeOffset.MaxValue,
-            null,
-            fill: null,
-            token).ConfigureAwait(false);
+        try
+        {
+            _ = await MutateAsync(
+                key,
+                route with { NoFallback = true },
+                async (client, ct) =>
+                {
+                    var swap = await client.SetIfChangedAsync(key, value, comparer, deadline, ct).ConfigureAwait(false);
+                    result = swap.Change;
+                    return swap.Write;
+                },
+                deadline ?? DateTimeOffset.MaxValue,
+                null,
+                fill: null,
+                token).ConfigureAwait(false);
+        }
+        catch (CacheUnavailableException)
+        {
+            return default;
+        }
+
         return result;
     }
 
@@ -632,7 +640,7 @@ internal sealed partial class RoutedCache<T>
         }
 
         KeyValuePair<TState, T?>[] made;
-        using (EnterBatchOrigin())
+        using (await EnterBatchOriginAsync(token).ConfigureAwait(false))
         {
             made = await generator([.. missing.Select(i => keyed[i].Value)], token).ConfigureAwait(false);
         }
@@ -646,7 +654,7 @@ internal sealed partial class RoutedCache<T>
         foreach (var i in missing)
         {
             byState.TryGetValue(keyed[i].Value, out var value);
-            var stored = value is null ? null : await GetOrAddCoreAsync(keyed[i].Key, value, static (item, _) => Task.FromResult<T?>(item), null, expiry, token).ConfigureAwait(false);
+            var stored = value is null ? null : await GetOrAddCoreAsync(keyed[i].Key, value, static (item, _) => Task.FromResult<T?>(item), null, expiry, made: true, token).ConfigureAwait(false);
             result[i] = new KeyValuePair<TState, T?>(keyed[i].Value, stored);
         }
 

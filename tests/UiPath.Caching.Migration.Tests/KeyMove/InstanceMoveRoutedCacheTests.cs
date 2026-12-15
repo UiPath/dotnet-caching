@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
+using UiPath.Caching.Migration.Tests.Support.SurfaceRules;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -11,6 +12,10 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
 {
     private const string First = "v1";
     private const string Newer = "newer";
+
+    // What every hash member answers on a hash nothing holds, in every stage.
+    private const string HashSurfaceAnswers =
+        "ContainsAsync=false ExpireTimeAsync=miss GetAsync=miss GetCacheEntryAsync=miss GetItemAsync=miss GetMetadataAsync=miss GetOrAddAsync=made Name=name RefreshAsync=false RemoveAsync=true SetAsync=true SetMetadataAsync=refused TimeToLiveAsync=miss";
 
     private static readonly TimeSpan Life = TimeSpan.FromSeconds(10);
 
@@ -31,6 +36,46 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
         { false, false, true, false, false },
         { true, true, true, false, true },
     };
+
+    public static TheoryData<string, bool, bool> SurfaceStages()
+    {
+        var rows = new TheoryData<string, bool, bool>();
+        foreach (var noOrigin in new[] { false, true })
+        {
+            foreach (var row in InstanceMoveClientTests.Stages)
+            {
+                rows.Add(row.Data.Item1, row.Data.Item2, noOrigin);
+            }
+        }
+
+        return rows;
+    }
+
+    [Theory]
+    [MemberData(nameof(SurfaceStages))]
+    public async Task Every_ICache_member_answers_without_an_exception_in_every_stage_of_a_move_between_two_servers(string stage, bool reverse, bool noOrigin)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
+        await rig.UseAsync(stage, reverse);
+        var routed = Routed(rig, Binding(rig, noOrigin));
+
+        var answers = await SurfaceRun.AnswersAsync(CacheMemberCalls.Table, (ICache<Item>)routed, Clock.GetUtcNow(), Ct);
+
+        answers.Split(' ').Should().Equal(SurfaceAnswers(stage, noOrigin).Split(' '));
+    }
+
+    [Theory]
+    [MemberData(nameof(InstanceMoveClientTests.Stages), MemberType = typeof(InstanceMoveClientTests))]
+    public async Task Every_IHashCache_member_answers_without_an_exception_in_every_stage_of_a_move_between_two_servers(string stage, bool reverse)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
+        await rig.UseAsync(stage, reverse);
+        var routed = RoutedHash(rig);
+
+        var answers = await SurfaceRun.AnswersAsync(HashMemberCalls.Table, (IHashCache<Item>)routed, Clock.GetUtcNow(), Ct);
+
+        answers.Split(' ').Should().Equal(HashSurfaceAnswers.Split(' '));
+    }
 
     [Theory]
     [MemberData(nameof(InstanceMoveClientTests.Stages), MemberType = typeof(InstanceMoveClientTests))]
@@ -186,7 +231,7 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
     }
 
     [Fact]
-    public async Task A_batch_factory_takes_the_origin_cap_while_the_source_is_down()
+    public async Task A_batch_factory_over_the_origin_cap_waits_for_a_slot_while_the_source_is_down()
     {
         var breaker = new InstanceSourceBreaker(new InstanceSourceBreakerOptions { SrcDownBreaker = 1, SrcDownOriginCap = 1 }, Clock, _ => Task.CompletedTask);
         await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: new InstanceMoveRig.RigOptions { Breaker = breaker });
@@ -195,31 +240,41 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
         breaker.Failed();
         var held = new TaskCompletionSource<KeyValuePair<string, Item?>[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var overlapped = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var runs = 0;
         var cache = (ICache<Item>)routed;
 
         var first = Load("a");
         await entered.Task.WaitAsync(Ct);
-        var second = () => Load("b");
+        var timers = Clock.TimersCreated;
+        var second = Load("b");
 
-        await second.Should().ThrowAsync<CacheUnavailableException>();
+        // The second load either waits for the slot, which starts a timer, or runs its factory while the first still holds the cap.
+        await Task.WhenAny(overlapped.Task, Clock.WhenTimersCreatedAsync(timers)).WaitAsync(Ct);
         held.SetResult([KeyValuePair.Create("a", (Item?)new Item("a"))]);
-        await first;
-        runs.Should().Be(1);
+        (await first).Single().Value.Should().Be(new Item("a"));
+        (await second).Single().Value.Should().Be(new Item("b"));
+        (await overlapped.Task).Should().BeFalse("a load over the cap runs no factory until a slot is free");
+        runs.Should().Be(2);
 
-        async Task Load(string key) =>
+        async Task<KeyValuePair<string, Item?>[]> Load(string key) =>
             await cache.GetOrAddAsync([KeyValuePair.Create(new CacheKey(key), key)], (states, _) => Held(states), Ct);
 
         Task<KeyValuePair<string, Item?>[]> Held(string[] states)
         {
-            runs++;
-            entered.TrySetResult();
-            return runs == 1 ? held.Task : Task.FromResult<KeyValuePair<string, Item?>[]>([KeyValuePair.Create(states[0], (Item?)new Item(states[0]))]);
+            if (Interlocked.Increment(ref runs) == 1)
+            {
+                entered.TrySetResult();
+                return held.Task;
+            }
+
+            overlapped.TrySetResult(!held.Task.IsCompleted);
+            return Task.FromResult<KeyValuePair<string, Item?>[]>([KeyValuePair.Create(states[0], (Item?)new Item(states[0]))]);
         }
     }
 
     [Fact]
-    public async Task A_hash_factory_takes_the_origin_cap_while_the_source_is_down()
+    public async Task A_hash_factory_over_the_origin_cap_waits_for_a_slot_while_the_source_is_down()
     {
         var breaker = new InstanceSourceBreaker(new InstanceSourceBreakerOptions { SrcDownBreaker = 1, SrcDownOriginCap = 1 }, Clock, _ => Task.CompletedTask);
         await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: new InstanceMoveRig.RigOptions { Breaker = breaker });
@@ -228,26 +283,57 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
         breaker.Failed();
         var held = new TaskCompletionSource<IDictionary<string, Item?>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var overlapped = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var runs = 0;
 
         var first = Load("a");
         await entered.Task.WaitAsync(Ct);
-        var second = await Record.ExceptionAsync(() => Load("b"));
+        var timers = Clock.TimersCreated;
+        var second = Load("b");
 
-        // The first load ends before any assertion, so a failing row does not leave it holding the router.
+        // The second load either waits for the slot, which starts a timer, or runs its factory while the first still holds the cap.
+        await Task.WhenAny(overlapped.Task, Clock.WhenTimersCreatedAsync(timers)).WaitAsync(Ct);
         held.SetResult(new Dictionary<string, Item?> { ["f"] = new Item("a") });
-        await first;
-        second.Should().BeOfType<CacheUnavailableException>();
-        runs.Should().Be(1);
+        (await first)["f"].Should().Be(new Item("a"));
+        (await second)["f"].Should().Be(new Item("b"));
+        (await overlapped.Task).Should().BeFalse("a load over the cap runs no factory until a slot is free");
+        runs.Should().Be(2);
 
-        async Task Load(string key) => await cache.GetOrAddAsync(new CacheKey(key), _ => Held(), Ct);
+        async Task<IDictionary<string, Item?>> Load(string key) => await cache.GetOrAddAsync(new CacheKey(key), _ => Held(), Ct);
 
         Task<IDictionary<string, Item?>> Held()
         {
-            runs++;
-            entered.TrySetResult();
-            return runs == 1 ? held.Task : Task.FromResult<IDictionary<string, Item?>>(new Dictionary<string, Item?> { ["f"] = new Item("b") });
+            if (Interlocked.Increment(ref runs) == 1)
+            {
+                entered.TrySetResult();
+                return held.Task;
+            }
+
+            overlapped.TrySetResult(!held.Task.IsCompleted);
+            return Task.FromResult<IDictionary<string, Item?>>(new Dictionary<string, Item?> { ["f"] = new Item("b") });
         }
+    }
+
+    // What every member answers on a key nothing holds. While the copy runs the conditional members have no checked form, and a cache with no origin that is not durable takes no write.
+    private static string SurfaceAnswers(string stage, bool noOrigin)
+    {
+        var moving = stage is not (KeyMoveStates.Off or KeyMoveStates.Done or InstanceMoveRig.DoneSwept);
+        var write = SurfaceResults.Of(!(moving && noOrigin));
+        return string.Join(
+            ' ',
+            "ContainsAsync=false",
+            "ExpireTimeAsync=miss",
+            "GetAsync=miss",
+            "GetOrAddAsync=made",
+            "GetOrAddWithExpirationAsync=made",
+            "Name=name",
+            "RefreshAsync=false",
+            $"RemoveAsync={write}",
+            $"SetAsync={write}",
+            $"SetIfChangedAsync={(moving ? SurfaceResults.Failed : nameof(ChangeOutcome.Filled))}",
+            "TimeToLiveAsync=miss",
+            $"TryAddAsync={SurfaceResults.Of(!moving)}",
+            $"TryFillAsync={(moving ? SurfaceResults.Failed : nameof(FillOutcome.Added))}");
     }
 
     private static KeyMoveBinding<Item> Binding(InstanceMoveRig rig, bool noOrigin) =>

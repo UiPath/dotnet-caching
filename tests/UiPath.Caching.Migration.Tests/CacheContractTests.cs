@@ -246,13 +246,15 @@ public sealed class CacheContractTests : RouterTestBase
         node.LibraryBackend.AfterRead = () => reads[Interlocked.Increment(ref started) - 1].Task;
         ICache<Item> cache = node.Cache;
         KeyValuePair<CacheKey, int>[] entries = [new("a", 1), new("b", 2), new("c", 3)];
-        var batch = cache.GetOrAddAsync(entries, static (_, _) => throw new InvalidOperationException("The read did not succeed."), Ct).AsTask();
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var batch = cache.GetOrAddAsync(entries, static (_, _) => throw new InvalidOperationException("The read did not succeed."), caller.Token).AsTask();
 
         try
         {
             started.Should().Be(reads.Length);
-            reads[0].SetCanceled(Ct);
-            reads[1].SetException(new IOException("The second read failed."));
+            await caller.CancelAsync();
+            reads[0].SetCanceled(caller.Token);
+            reads[1].SetException(new NotSupportedException("The second read failed."));
             batch.IsCompleted.Should().BeFalse();
         }
         finally
@@ -263,7 +265,7 @@ public sealed class CacheContractTests : RouterTestBase
             }
         }
 
-        var failure = await Assert.ThrowsAsync<IOException>(() => batch);
+        var failure = await Assert.ThrowsAsync<NotSupportedException>(() => batch);
         failure.Message.Should().Be("The second read failed.");
     }
 
@@ -392,15 +394,15 @@ public sealed class CacheContractTests : RouterTestBase
     }
 
     [Fact]
-    public async Task A_swap_cancelled_in_flight_is_settled_as_unknown_and_the_cancellation_propagates()
+    public async Task A_swap_that_ends_cancelled_without_the_callers_token_is_settled_as_unknown_and_reports_failed()
     {
         var node = NewNode(localCap: TimeSpan.FromMinutes(1), pendingWindow: TimeSpan.FromSeconds(30));
         ICache<Item> cache = node.Cache;
         node.LibraryBackend.SwapFails = new OperationCanceledException();
 
-        var swap = async () => await cache.SetIfChangedAsync("k", new Item("2"), EqualityComparer<Item>.Default, Life, Ct);
+        var swap = await cache.SetIfChangedAsync("k", new Item("2"), EqualityComparer<Item>.Default, Life, Ct);
 
-        await swap.Should().ThrowAsync<OperationCanceledException>();
+        swap.Outcome.Should().Be(ChangeOutcome.Failed);
         node.Cache.PendingKeyCount.Should().Be(1);
     }
 

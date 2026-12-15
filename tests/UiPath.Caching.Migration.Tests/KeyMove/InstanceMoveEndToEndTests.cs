@@ -93,7 +93,11 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { Enable = false });
         await fleet.LeaveFinishedFormatMoveAsync(new InstanceMoveFleet.FinishedFormatMove(claimStatus, Swept: swept));
         await fleet.ApplyAsync();
-        await fleet.Invoking(async _ => await fleet.Cache(1).GetAsync("items:a", Ct)).Should().ThrowAsync<CacheUnavailableException>();
+        using (var meters = new MeterCollector(InstanceMoveFleet.CacheName))
+        {
+            (await fleet.Cache(1).GetAsync("items:a", Ct)).Should().BeNull();
+            meters.Count(RouterTelemetry.RouterUnavailable).Should().BeGreaterThan(0, "the read got no answer: it did not find the key absent");
+        }
 
         await fleet.LeaveFinishedFormatMoveAsync(new InstanceMoveFleet.FinishedFormatMove());
         await fleet.ApplyAsync();
@@ -114,8 +118,10 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { Enable = false });
         await fleet.LeaveFinishedFormatMoveAsync(new InstanceMoveFleet.FinishedFormatMove(claimStatus, stateId, swept, controlState));
         await fleet.ApplyAsync();
+        using var meters = new MeterCollector(InstanceMoveFleet.CacheName);
 
-        await fleet.Invoking(async _ => await fleet.Cache(1).GetAsync("items:a", Ct)).Should().ThrowAsync<CacheUnavailableException>();
+        (await fleet.Cache(1).GetAsync("items:a", Ct)).Should().BeNull();
+        meters.Count(RouterTelemetry.RouterUnavailable).Should().BeGreaterThan(0, "the read got no answer: it did not find the key absent");
     }
 
     [Fact]
@@ -226,10 +232,10 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
             await fleet.StepLeaderAsync();
             state = await fleet.StateAsync();
             // Node 0 reads before it read the new state; node 1 reads only after, with its gate still behind, before the next ack tick.
-            await ReadAllAsync($"step {i} at {state.State}/{state.Durable}, view behind", 0);
+            await ReadAllAsync(fleet, history, $"step {i} at {state.State}/{state.Durable}, view behind", 0);
             await fleet.ReadStateAsync();
             fleet.Clock.Advance(BeforeAckTick);
-            await ReadAllAsync($"step {i} at {state.State}/{state.Durable}, view read, gate behind", 0, 1);
+            await ReadAllAsync(fleet, history, $"step {i} at {state.State}/{state.Durable}, view read, gate behind", 0, 1);
             if (fleet.SinceStateRead(1) < BeforeAckTick)
             {
                 seen.Add($"step {i}: a read whose gate was behind read the state");
@@ -240,8 +246,6 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
 
         seen.Should().BeEmpty(string.Join("\n", seen));
         history.Violations.Should().BeEmpty();
-
-        async Task ReadAllAsync(string when, params int[] nodes) => seen.AddRange(await UnansweredAsync(fleet, history, when, nodes));
     }
 
     [Fact]
@@ -263,10 +267,9 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         var held = await fleet.StorePendingAsync(KeyMoveStates.Copied, MoverPasses.Forward);
         await fleet.ReadStateAsync();
         fleet.Clock.Advance(TimeSpan.FromSeconds(1));
-        var unanswered = await UnansweredAsync(fleet, history, "pending S4", 0, 1);
+        await ReadAllAsync(fleet, history, "pending S4", 0, 1);
         await fleet.RestoreStateAsync(held);
 
-        unanswered.Should().BeEmpty(string.Join("\n", unanswered));
         history.Violations.Should().BeEmpty();
     }
 
@@ -308,7 +311,7 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
             fleet.Clock.Advance(wait);
             using (fleet.Clock.LimitTimestampReads(ClockReadsOfOneRead))
             {
-                await fleet.Invoking(_ => history.ReadAsync(fleet.Cache(1), key, "unheld", Ct)).Should().ThrowAsync<CacheUnavailableException>();
+                (await fleet.Cache(1).GetAsync(key, Ct)).Should().BeNull();
             }
 
             ages.Add(fleet.SinceStateRead(1));
@@ -423,26 +426,16 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         history.Violations.Should().BeEmpty();
     }
 
-    // Reads every key from the nodes and lists the reads the library could not answer.
-    private static async Task<List<string>> UnansweredAsync(InstanceMoveFleet fleet, InstanceMoveHistory history, string when, params int[] nodes)
+    // Reads every key from the nodes; a read the library could not answer is a miss, which the history lists as a violation.
+    private static async Task ReadAllAsync(InstanceMoveFleet fleet, InstanceMoveHistory history, string when, params int[] nodes)
     {
-        var unanswered = new List<string>();
         foreach (var key in history.Keys)
         {
             foreach (var node in nodes)
             {
-                try
-                {
-                    await history.ReadAsync(fleet.Cache(node), key, when, Ct);
-                }
-                catch (CacheUnavailableException ex)
-                {
-                    unanswered.Add($"{when} node {node} key {key}: {ex.Message}");
-                }
+                await history.ReadAsync(fleet.Cache(node), key, when, Ct);
             }
         }
-
-        return unanswered;
     }
 
     private static async Task SourceDrainedAsync(InstanceMoveFleet fleet) =>

@@ -439,7 +439,7 @@ public sealed class HashCacheContractTests : RouterTestBase
     }
 
     [Fact]
-    public async Task A_get_or_add_that_no_client_can_answer_throws_and_runs_no_generator()
+    public async Task A_get_or_add_that_no_client_can_answer_returns_the_generated_hash_and_stores_nothing()
     {
         var (node, library, source) = Node("library");
         library.ReadOverride = ReadOutcome.Unavailable;
@@ -452,10 +452,11 @@ public sealed class HashCacheContractTests : RouterTestBase
             return Task.FromResult<IDictionary<string, Item?>>(new Dictionary<string, Item?> { ["a"] = new Item("1") });
         }
 
-        var call = async () => await node.Surface.GetOrAddAsync("k", Generate, Ct);
+        var made = await node.Surface.GetOrAddAsync("k", Generate, Ct);
 
-        await call.Should().ThrowAsync<CacheUnavailableException>();
-        runs.Should().Be(0);
+        made.Should().ContainKey("a").WhoseValue.Should().Be(new Item("1"));
+        runs.Should().Be(1);
+        (library.Writes, source.Writes).Should().Be((0, 0));
     }
 
     [Fact]
@@ -533,15 +534,43 @@ public sealed class HashCacheContractTests : RouterTestBase
     }
 
     [Fact]
-    public async Task Disposing_the_cache_disposes_the_library_client_and_a_stopped_router_refuses_new_calls()
+    public async Task Disposing_the_cache_disposes_the_library_client_and_a_stopped_router_answers_new_calls_from_no_client()
     {
         var (node, library, _) = Node("library");
 
         await node.StopAsync();
 
         library.Disposed.Should().BeTrue();
-        var call = async () => await node.Surface.GetAsync("k", Ct);
-        await call.Should().ThrowAsync<ObjectDisposedException>();
+        var reads = library.Reads;
+        (await node.Surface.GetAsync("k", Ct)).Should().BeEmpty();
+        (await node.Surface.SetAsync("k", new Dictionary<string, Item?> { ["a"] = new Item("1") }, Ct)).Should().BeFalse();
+        (library.Reads, library.Writes).Should().Be((reads, 0));
+    }
+
+    [Fact]
+    public async Task A_call_after_the_stop_does_not_wait_for_a_key_that_a_running_call_holds()
+    {
+        var (node, library, _) = Node("library");
+        var inFlight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        library.InFlight = async _ =>
+        {
+            inFlight.TrySetResult();
+            await release.Task;
+        };
+        var running = node.Surface.RemoveAsync("k", Ct);
+        await inFlight.Task;
+
+        var stop = node.StopAsync();
+        var late = node.Surface.SetAsync("k", new Dictionary<string, Item?> { ["a"] = new Item("1") }, Ct);
+
+        late.IsCompleted.Should().BeTrue("a call after the stop does not wait for the key");
+        (await late).Should().BeFalse("a call after the stop sends nothing");
+        stop.IsCompleted.Should().BeFalse("a call is still running");
+        release.SetResult();
+        await running;
+        await stop.WaitAsync(Ct);
+        library.Writes.Should().Be(0);
     }
 
     [Theory]
