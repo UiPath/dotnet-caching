@@ -1,8 +1,8 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The coordinator driving the real sweep of N, with the lock lost during it and with a gate that cannot be closed on one slot of a cluster.
 [Collection("RedisIntegration")]

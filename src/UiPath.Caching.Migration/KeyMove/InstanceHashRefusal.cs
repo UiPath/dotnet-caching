@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Why a hash snapshot carries no fields.</summary>
 internal enum InstanceHashRefusal

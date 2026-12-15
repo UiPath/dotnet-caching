@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>State comes from the Dst. Control evidence can survive on the Src while the Dst is unavailable.</summary>
 internal sealed class TwoServerStateReader(StateStore dstStore, ControlSampler dstSampler, SrcRecordReader srcRecord, FinishedFormatMoveReader? finishedFormat = null) : IInstanceStateReader

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The operator's claim commands on the claim field a node's mode keeps for a group.</summary>
 internal interface IClaimCommands

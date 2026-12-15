@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // Compaction of a key's evidence: once a write's own effect on a side is proven, the proven tokens of earlier writes on that side detect no rollback
 // the newer token does not, so they leave the peer's witness set first and then the side's own token set.

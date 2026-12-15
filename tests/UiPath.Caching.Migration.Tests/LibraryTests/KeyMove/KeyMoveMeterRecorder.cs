@@ -1,7 +1,7 @@
 using System.Diagnostics.Metrics;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Records the measurements of one instrument of the key move meter, with their tags, for the group a test runs.
 internal sealed class KeyMoveMeterRecorder : IDisposable

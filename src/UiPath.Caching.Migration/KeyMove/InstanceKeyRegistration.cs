@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Final-format ownership and exact infrastructure names from the instance registrations.</summary>
 internal sealed record InstanceKeyRegistration(

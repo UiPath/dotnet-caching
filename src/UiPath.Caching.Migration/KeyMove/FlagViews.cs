@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The leader's reading of the <c>fl</c> views on its monotonic clock: how long a view stayed below the stage and how long every view stayed at a level.</summary>
 internal sealed class FlagViews(StageDriverOptions options, TimeProvider time)

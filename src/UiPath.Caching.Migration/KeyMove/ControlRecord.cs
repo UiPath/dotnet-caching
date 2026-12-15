@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What one transition writes into a control record: the target identity and state, the previous committed one, and a fresh open gate per cache.</summary>
 internal sealed record ControlRecord(

@@ -1,9 +1,9 @@
 using System.Net;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>The probe of what a WAIT proof needs on every master: CLIENT ID, INFO and a connection with allowAdmin.</summary>
 [Collection("RedisIntegration")]

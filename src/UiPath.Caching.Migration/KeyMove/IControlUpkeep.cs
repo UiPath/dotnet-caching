@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The upkeep of a group's control records: the in-place records of a key move, or the records on both instances of an instance move.</summary>
 internal interface IControlUpkeep

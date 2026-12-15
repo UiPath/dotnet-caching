@@ -1,7 +1,7 @@
 using StackExchange.Redis;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>A fake multiplexer that counts the handlers attached to its connection events.</summary>
 internal sealed class EventCountingMultiplexer

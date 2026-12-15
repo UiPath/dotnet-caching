@@ -1,8 +1,8 @@
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The writer when the caller cancels after a step landed, when a lifetime cannot be written, and when a program has no steps.
 public sealed partial class InstancePromotionTests

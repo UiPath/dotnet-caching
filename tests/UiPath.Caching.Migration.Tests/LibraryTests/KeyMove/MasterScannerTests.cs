@@ -1,9 +1,10 @@
 using System.Net;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
+using ClusterLayout = UiPath.Caching.Migration.KeyMove.ClusterLayout;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A scan of the masters is complete or it fails: every slot owned, every owner connected, and the slot map unchanged while it ran.
 [Collection("RedisIntegration")]

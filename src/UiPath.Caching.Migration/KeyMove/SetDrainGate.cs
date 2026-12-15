@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The drained side of a group's set caches: what it still holds, read from the masters, and its approved discard through SDELD.</summary>
 internal sealed class SetDrainGate(MasterScanner scanner, IDatabase control, MoveScripts scripts, MoveKeyNames names, IReadOnlyList<KeyMoveCache> caches, TimeProvider time, bool sidesOnInstances = false) : ISetDrain

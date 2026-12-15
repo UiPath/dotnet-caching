@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // One step of a conformance scenario, described once and run by the model and by the real scripts. Keys are roles: fence, dst, stg, ctl, src.
 internal sealed record ScriptCall(ScriptCallKind Kind)

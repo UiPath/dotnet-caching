@@ -1,9 +1,10 @@
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
+using UiPath.Caching.Tests;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A no-origin write in the reverse two-copy states writes the source first with its marker, so a crash never leaves neither copy; its marker is cleaned by the promoter and the sweeper.
 public sealed partial class InstancePromotionTests

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The gate's failures or its short-lived authorization for one transition.</summary>
 internal sealed record InstanceGateDecision(IReadOnlyList<GateFailure> Failures, InstanceGateApproval? Approval = null)

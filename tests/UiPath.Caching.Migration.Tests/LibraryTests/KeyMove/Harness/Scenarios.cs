@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // Starting worlds: a state of the group, the keys, and the actors that run against them. Node 0 and node 1 are the two application nodes.
 internal static class Scenarios

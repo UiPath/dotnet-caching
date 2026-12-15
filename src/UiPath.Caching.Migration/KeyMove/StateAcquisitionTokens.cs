@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // TRANSIT clears the token and uncertainty fields together when it binds the claim.
 internal sealed class StateAcquisitionTokens(MoveScripts scripts, IDatabase dst, Func<string, RedisKey> stateKey) : IAcquisitionTokens

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // After a Src generation change, a settled mirror must carry a off certificate for the baseline token.
 internal sealed class SrcAdmissionGate(Func<bool> registered, IGenerationSource generations, IAdmissionBaselines baselines, Func<CancellationToken, Task<ClaimRecord>> readMirror, Action<string, string, string>? alert = null)

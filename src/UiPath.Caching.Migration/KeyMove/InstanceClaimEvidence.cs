@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed class InstanceClaimEvidence(ClaimStore src, ClaimStore dst, IGenerationSource generations)
 {

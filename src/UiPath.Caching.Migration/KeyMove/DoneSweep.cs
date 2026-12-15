@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Collects the two sweep passes of the done stage and confirms their deletes before publishing the state marker.</summary>
 internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IDatabase database, MoveKeyNames names, IGroupKeySpace space, KeyMoveStateOptions options, TimeProvider time)

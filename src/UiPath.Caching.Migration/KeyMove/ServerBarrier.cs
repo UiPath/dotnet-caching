@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The barrier on the master that holds one owner key: it sends the writes and proves on the server that its WAIT ran on the connection that carried them.</summary>
 internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, TimeProvider clock, bool replicaFree)

@@ -1,8 +1,8 @@
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>The group's in-place format move, driven by the real leader loop over the source of a two-server kit, with the router claim and the done sweep as the application runs them.</summary>
 internal sealed class FormatMoveRun : IAsyncDisposable

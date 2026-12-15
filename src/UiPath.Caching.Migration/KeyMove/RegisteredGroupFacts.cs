@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The cache traits and claim registration for a key move group.</summary>
 internal sealed class RegisteredGroupFacts(

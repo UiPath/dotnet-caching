@@ -1,8 +1,8 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>A Src flush and its Rebuild, a Dst flush and Reassert, a claim that lost its OPEN, a cut in the middle of a transition on each server, and the repair of the mirror from the Src.</summary>
 [Collection("TwoServers")]

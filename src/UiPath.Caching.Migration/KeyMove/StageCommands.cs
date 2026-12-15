@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveKeyNames names, ISetDrain? sets = null)
 {

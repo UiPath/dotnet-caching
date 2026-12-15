@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The sweep of N for one cache: every standard key the cache owns, with its forward fence and its staging keys, unlinked in batches.</summary>
 internal sealed class KeyMoveSweep(MasterScanner scanner, IGroupKeySpace space, IDatabase database, MoveKeyNames names, int batchSize = 512)

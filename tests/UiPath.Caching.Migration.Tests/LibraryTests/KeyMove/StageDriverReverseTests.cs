@@ -1,7 +1,7 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The way back through the leader's loop: FlagLowerHold, the turn-back gates, the steps from returning to off, the step back from copied to copying, holds, and a raise during a reverse.
 [Collection("RedisIntegration")]

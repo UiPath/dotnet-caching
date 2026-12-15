@@ -1,9 +1,9 @@
 using System.Net;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>The batch form of the server barrier over a fake database, transaction and server: the single form's rules, for several transactions and one WAIT.</summary>
 public sealed class ServerBarrierManyTests

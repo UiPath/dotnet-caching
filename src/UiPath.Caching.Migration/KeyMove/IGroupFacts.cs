@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What the router registration and the app configuration say about a group, for the gates and the step logic.</summary>
 internal interface IGroupFacts

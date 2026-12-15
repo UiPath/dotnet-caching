@@ -1,8 +1,8 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Needs the replica of ReplicaBarrierTests: REDIS_REPLICA_CONNECTION_STRING, started with --enable-debug-command yes.
 [Collection("RedisIntegration")]

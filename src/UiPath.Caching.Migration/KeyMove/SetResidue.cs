@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The sets one side of a group's set caches still holds, with the member count of each, read from the masters.</summary>
 internal sealed class SetResidue

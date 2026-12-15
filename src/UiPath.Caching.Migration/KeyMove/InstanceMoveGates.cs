@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Checks instance-move evidence without taking a claim, writing either side or applying a transition.</summary>
 internal static partial class InstanceMoveGates

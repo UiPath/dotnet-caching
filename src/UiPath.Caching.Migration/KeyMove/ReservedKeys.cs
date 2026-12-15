@@ -1,6 +1,6 @@
 using System.Text.RegularExpressions;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The keys of the move itself (state, leases, control records, fences, staging), which no registration may own.</summary>
 internal static partial class ReservedKeys

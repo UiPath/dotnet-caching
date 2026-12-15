@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // A C# model of each key move script: the same argument order, return codes and check order as the Lua in MoveScripts*.cs.
 // A conformance test runs a shared table of scenarios against this model and against the real scripts.

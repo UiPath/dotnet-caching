@@ -1,9 +1,10 @@
 using System.Net;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
+using ClusterLayout = UiPath.Caching.Migration.KeyMove.ClusterLayout;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Every barrier of a transition (TRANSIT, CTLSYNC, CMTBEGIN, CTLCOMMIT, DURABLE; WAIT numbers 1 to 5 of a run on one master) confirms only a write its WAIT provably covered.
 // The WAIT is answered by a hook with 1, so a retry can only come from the proof: the connection killed, or the replication identity changed, between the write and the WAIT.

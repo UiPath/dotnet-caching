@@ -1,7 +1,7 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A forward exit runs on a gate approval of a few seconds. These tests move the kit's clock inside the publication, as a long witness scan or a slow call would.
 public sealed partial class InstanceExitPublicationTests

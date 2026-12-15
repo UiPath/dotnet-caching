@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>Reads that let a background inventory finish before they are repeated, as the next step would.</summary>
 internal static class BackgroundInventory

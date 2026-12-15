@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>One copy's identity, value and evidence: the member sets for a full sample, or the summary when a cheap sample is enough. The checkpoint sets are always in full.</summary>
 internal readonly record struct WitnessSample(RedisValue Id, RedisValue Value, WitnessSets Key, WitnessSets Checkpoints, WitnessSummary? Summary = null)

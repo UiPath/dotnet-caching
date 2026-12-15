@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Each advert is aged against its own server’s clock. Acknowledgements need fresh matching adverts on both sides.</summary>
 internal sealed class TwoServerAdverts(IAdvertSource src, IAdvertSource dst, TimeSpan fresh) : IAdvertSource

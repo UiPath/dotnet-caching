@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // Several actors run one after another as one actor, for a read that starts after the same client's write.
 internal sealed record SeqActor(string Name, int Node, Actor Current, ImmutableArray<Actor> Rest) : Actor(Name, Node)

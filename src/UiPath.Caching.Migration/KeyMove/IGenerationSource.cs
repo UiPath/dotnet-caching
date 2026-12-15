@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // An unreadable generation is unknown even if the connection counter did not change.
 internal interface IGenerationSource

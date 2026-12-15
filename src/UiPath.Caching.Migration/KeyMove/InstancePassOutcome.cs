@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What the pause of one leader pass did to the group's state.</summary>
 internal enum InstancePassOutcome

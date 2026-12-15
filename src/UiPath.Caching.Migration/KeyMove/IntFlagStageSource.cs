@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Adapts an int flag getter that returns its default on a failed evaluation: it is given the sentinel -1 as that default, and -1 and every value outside 0 to 5 become null.</summary>
 public sealed class IntFlagStageSource(Func<string, int, CancellationToken, ValueTask<int>> getInt) : IMigrationStageSource

@@ -3,11 +3,11 @@ using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>Side capabilities, views, barriers and connection counters of the instance move. Beyond the shared test server: MOVE_SIDES_MASTER and MOVE_SIDES_REPLICA (a master and its replica, the replica with the debug command enabled), MOVE_SIDES_LIMITED (a user without SCAN, ROLE, CONFIG, INFO and WAIT), MOVE_SIDES_NOMULTI (a user without MULTI and WATCH) and MOVE_SIDES_NOPEXPIREAT (a user without PEXPIREAT).</summary>
 [Collection("RedisIntegration")]

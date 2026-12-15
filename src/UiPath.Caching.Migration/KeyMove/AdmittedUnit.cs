@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>One admitted unit of work of a group: counted under the identity it was admitted under, until it completes or is re-admitted under a newer one.</summary>
 internal sealed class AdmittedUnit : IDisposable

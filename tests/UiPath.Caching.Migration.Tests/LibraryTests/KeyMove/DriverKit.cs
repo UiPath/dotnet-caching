@@ -1,7 +1,7 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The leader's loop over a real state store with a simulated fleet and the seams faked; time is the kit's manual clock.
 internal sealed class DriverKit : IAsyncDisposable

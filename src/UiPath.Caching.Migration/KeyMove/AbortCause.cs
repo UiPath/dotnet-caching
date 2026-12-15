@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What made the server discard a bound claim transaction, as far as the claim store can work around it.</summary>
 internal enum AbortCause

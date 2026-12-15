@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>One glob and the Redis value kind to scan for.</summary>
 internal readonly record struct MoveScan(string Pattern, KeyMoveKind? Kind)

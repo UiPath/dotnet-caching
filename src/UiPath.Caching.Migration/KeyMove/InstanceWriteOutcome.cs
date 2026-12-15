@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>How a write or delete of an instance move group ended.</summary>
 internal enum InstanceWriteOutcome

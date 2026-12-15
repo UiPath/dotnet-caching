@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // Models writers and deleters for one key, including their done-state forms. Each actor runs its commands in the order required by the node's snapshot state.
 // A script that answers -1 sends the unit back to re-read the state and start again under the new identity.

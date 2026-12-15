@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The retire gate, passed before the reverse leaves returning: a discovery pass over every slot's control record that finds no marker of the retiring generation. A pass resumes where the last attempt stopped, with an HSCAN cursor, and each attempt stops after <see cref="KeyMoveStateOptions.RetireDiscoveryBudget"/>; a slot whose record holds no more than its fixed fields is skipped by its length.</summary>
 internal sealed class RetireGate(IDatabase control, MoveKeyNames names, KeyMoveStateOptions options, TimeProvider time)

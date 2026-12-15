@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The verdict of an <see cref="IKeyMoveHealthSource"/>: a state and the reason for it.</summary>
 /// <remarks>Creates a verdict; <paramref name="reason"/> names the signal behind the state, or is empty.</remarks>

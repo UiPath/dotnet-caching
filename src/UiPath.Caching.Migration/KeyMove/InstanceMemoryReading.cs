@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed record InstanceMemoryReading(RecordSide Side, DateTimeOffset At, PrimaryMemory Memory, int ConnectedReplicas = 0, bool? AppendOnly = null)
 {

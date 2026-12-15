@@ -1,8 +1,8 @@
 using System.Globalization;
-using UiPath.Caching.KeyMove;
-using static UiPath.Caching.Tests.KeyMove.PlannerKit;
+using UiPath.Caching.Migration.KeyMove;
+using static UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.PlannerKit;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The forward steps from preparing to done and the step back from copied: the acknowledgement rules, the switching barrier for NoOrigin caches and the branch rules of the switch to copying.
 public class StepPlannerForwardTests

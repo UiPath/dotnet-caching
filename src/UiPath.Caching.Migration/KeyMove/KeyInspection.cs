@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal readonly record struct KeyInspection(IReadOnlyList<string> Owners, IReadOnlyList<KeyBlocker> Blockers, Func<TimeSpan?, KeyMapping>? MapOwner = null, string? Version = null, string? DeadVersionOf = null, string? ObsoleteStandardOf = null)
 {

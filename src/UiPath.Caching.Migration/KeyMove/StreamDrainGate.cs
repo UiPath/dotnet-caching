@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The leader step that retires the drained side of a stream and marks it, with the two approvals that resolve a stuck stream.</summary>
 internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time, Action<string, string>? report = null, TimeSpan? pendingAlert = null, TimeSpan? abandonIdle = null, Func<CancellationToken, Task<IReadOnlyCollection<string>?>>? departedNodes = null, StreamMoveHold? hold = null)

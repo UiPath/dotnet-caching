@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The streams of each instance move group, which the leader retires on their drained side before the close.</summary>
 internal sealed record InstanceStreamParts(

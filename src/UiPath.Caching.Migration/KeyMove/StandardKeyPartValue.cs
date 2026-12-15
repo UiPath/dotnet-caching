@@ -1,6 +1,6 @@
 using System.Buffers;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The rule every standard key part value follows, a version included: 1–64 characters from [A-Za-z0-9._-].</summary>
 internal static class StandardKeyPartValue

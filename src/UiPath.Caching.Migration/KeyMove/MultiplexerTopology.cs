@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed class MultiplexerTopology(
     IConnectionMultiplexer application,

@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Reads the clock of every connected server each round and alerts once when one is past the bound or cannot be read, and again after <see cref="ClearRounds"/> clean rounds; it changes nothing else.</summary>
 internal sealed class ClockSkewCheck(TimeSpan bound, TimeSpan readTimeout, TimeProvider time, Action<string, string> alert)

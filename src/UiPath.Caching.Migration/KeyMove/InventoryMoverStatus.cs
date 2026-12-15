@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What the leader reads from the inventory: the residue and the canary, with a successful drain requiring a finished mover pass.</summary>
 internal sealed class InventoryMoverStatus(KeyInventory inventory, TimeProvider time, Func<string, string, CancellationToken, Task<bool>>? moverFinishedPass = null, TimeSpan? confirmAfter = null, Func<string, string, CancellationToken, Task<string?>>? moverEvidence = null) : IMoverStatus

@@ -2,7 +2,7 @@ using System.Reflection;
 using StackExchange.Redis;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A database that runs an action right after the n-th call of one of its async methods has completed and before the caller sees the result: what the caller read is then stale by the action.
 internal static class InterleavedDatabase

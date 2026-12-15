@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The leader's repair of a gate left closed by a Clear whose node crashed.</summary>
 internal sealed class StuckGateReopener(ControlRecordReader records, MoveScripts controlScripts, IDatabase stateDatabase, MoveKeyNames names, KeyMoveStateOptions options, TimeProvider time)

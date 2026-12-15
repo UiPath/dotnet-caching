@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed record RecoveryControlIdentity(bool Present, string? Epoch, string? Id, string? Durable, string? Repair, string? Quarantine, string? Release)
 {

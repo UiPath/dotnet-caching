@@ -2,8 +2,8 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
 using UiPath.Caching.Migration;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Redis;
 
 namespace UiPath.Caching.Sample.MoveSample;

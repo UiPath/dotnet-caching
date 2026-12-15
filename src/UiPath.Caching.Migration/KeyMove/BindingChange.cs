@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What a transition does to the forward generation <c>fg</c> and the retiring one <c>rg</c> over a run.</summary>
 internal enum BindingChange

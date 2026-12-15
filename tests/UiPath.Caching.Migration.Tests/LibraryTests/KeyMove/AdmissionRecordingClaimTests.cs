@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>The admission baselines on two servers: the baselines the claim steps write, the gates that read them from any node, and the rule that an absent claim never records one.</summary>
 [Collection("TwoServers")]

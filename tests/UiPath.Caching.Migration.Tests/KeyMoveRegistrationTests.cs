@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests;
 

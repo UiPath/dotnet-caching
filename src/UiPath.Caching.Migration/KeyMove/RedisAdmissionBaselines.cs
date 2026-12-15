@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // Remove a baseline by its token so delayed cleanup cannot remove a newer acquisition’s baseline.
 internal sealed class RedisAdmissionBaselines(IDatabase dst, MoveKeyNames names, MoveScripts scripts) : IAdmissionBaselines

@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>For an instance group a sample above the state is identity_conflict only while the Dst read is fresh; after a failed Dst read it is a newer identity pending.</summary>
 public sealed class GroupTrackerInstanceTests

@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What one side of a move can do, as probed on each of its masters; each side picks script or fallback alone.</summary>
 internal sealed record SideCapabilities(

@@ -2,7 +2,7 @@ using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 

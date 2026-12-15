@@ -1,9 +1,9 @@
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The source steps and the room take of a server that refuses scripts: a transaction the server discards reaches the breaker when the source cannot serve, and the room script is judged like the others.
 public sealed partial class InstancePromotionTests

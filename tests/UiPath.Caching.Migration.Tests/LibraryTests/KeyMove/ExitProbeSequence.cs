@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Runs a single-server sequence as a staged exit: the publication leaves the exit pending, and the confirmation completes it.
 internal sealed class ExitProbeSequence(ITransitionSequence inner) : ITransitionSequence, IStagedExitSequence

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal readonly record struct ServerGeneration(string RunId, string ReplicationId)
 {

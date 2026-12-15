@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The control identity and snapshots a checked string effect depends on. Null values represent absent keys.</summary>
 internal readonly record struct CheckedMoveExpectation(string Id, RedisValue Fence, RedisValue Data, RedisValue Marker, long? Tokens = null, bool IdentityOnly = false, RedisValue[]? Members = null, bool Hash = false)

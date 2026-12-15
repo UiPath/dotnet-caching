@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What an instance promotion publishes, under which fence, and the replacement fence.</summary>
 internal readonly record struct InstancePublication(

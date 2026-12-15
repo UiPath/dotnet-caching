@@ -1,9 +1,9 @@
 using System.Collections.Concurrent;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The inventory of a hash cache judges a key by its field count, asked of the server and never read, in the same batches as the lives, and a droppable hash does not keep the drain from passing.
 [Collection("RedisIntegration")]

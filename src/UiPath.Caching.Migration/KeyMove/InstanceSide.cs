@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.Unicode;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>One instance's logical data view, physical scans and same-slot records.</summary>
 internal sealed class InstanceSide

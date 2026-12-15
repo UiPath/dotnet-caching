@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Reads control records on the masters: the one probe slot of a group, or a sample of four slots per master.</summary>
 internal sealed class ControlSampler(IDatabase controlDatabase, MoveKeyNames names, IStateTopology topology)

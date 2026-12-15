@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What the source's format move state says about a control record identity.</summary>
 internal enum FormatMoveCheck

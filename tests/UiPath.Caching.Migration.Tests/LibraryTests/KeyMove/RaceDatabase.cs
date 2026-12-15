@@ -2,7 +2,7 @@ using System.Reflection;
 using StackExchange.Redis;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A database that lets another actor act at a chosen point of a read: before the first call of a method, or after its first call completed and before the caller sees the result.
 internal static class RaceDatabase

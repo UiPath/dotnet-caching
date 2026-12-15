@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>How an instance promotion unit ended: only <see cref="InstancePromotionOutcome.Moved"/> and <see cref="InstancePromotionOutcome.MarkerCleaned"/> changed both copies; <see cref="InstancePromotionOutcome.SourceRetired"/> deleted the source copy and published nothing.</summary>
 internal enum InstancePromotionOutcome

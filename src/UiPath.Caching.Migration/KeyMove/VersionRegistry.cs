@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The durable version set and standard-key anchors of each versioned cache. The leader records and prunes versions, and every node stamps its own anchor and reads the sets and maps.</summary>
 internal sealed class VersionRegistry

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed record FlagVerdict(int Fresh, bool Missing, int? Min, int? Lowered, TimeSpan Confirmed)
 {

@@ -1,8 +1,8 @@
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Compaction of a key's tokens and peer witnesses by the writer, so a hot key keeps taking writes during a move.
 public sealed partial class InstancePromotionTests

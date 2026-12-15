@@ -1,6 +1,6 @@
-using UiPath.Caching.Tests.KeyMove.Harness;
+using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Each world passes with the specified protocol. With the weakness enabled, the harness reports the invariant it violates.
 public class NegativeControlTests

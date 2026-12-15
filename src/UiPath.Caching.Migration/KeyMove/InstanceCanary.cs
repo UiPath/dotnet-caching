@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The close canary of an instance group: in the forward copied state, a pass over the source for owned keys of the group, which the copy left none of. A key found there was written after the copy, so the close waits; the pass counts only when no instance changed while it ran.</summary>
 internal sealed class InstanceCanary(

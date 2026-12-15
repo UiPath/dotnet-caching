@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The monitor's reader of an instance move: the state with the store's contract overlay, and samples from both instances.</summary>
 internal sealed class InstanceMonitorReader(StateStore store, TwoServerStateReader samples) : IInstanceStateReader

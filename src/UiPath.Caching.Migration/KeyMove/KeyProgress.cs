@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The keys the passes of one mover runner found and did not move, per cache, for the keys-left gauge.</summary>
 internal sealed class KeyProgress(string group, string runner)

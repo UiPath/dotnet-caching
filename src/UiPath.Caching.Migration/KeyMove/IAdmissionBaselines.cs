@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // A failed read throws. Baseline replacements compare against the exact stored value.
 internal interface IAdmissionBaselines

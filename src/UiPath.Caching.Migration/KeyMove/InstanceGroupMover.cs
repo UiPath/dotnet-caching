@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The leader's mover and sweeper of one instance group, one step at a time; a node that stops leading drops the pass.</summary>
 internal sealed class InstanceGroupMover(string group, Func<(InstanceMover Mover, InstanceSweeper Sweeper)> build, Action<string, string>? report = null) : IDisposable

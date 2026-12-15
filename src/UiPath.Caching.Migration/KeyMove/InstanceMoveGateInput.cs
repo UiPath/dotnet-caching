@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Read-only start gate evidence gathered by the leader. The leader reads the current evidence before each authorization.</summary>
 internal sealed record InstanceMoveGateInput(

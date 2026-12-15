@@ -1,7 +1,8 @@
 using System.Reflection;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
+using InstanceWitness = UiPath.Caching.Migration.KeyMove.InstanceWitness;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 

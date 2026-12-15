@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Counts the admitted units of each group under their identity; a node acknowledges a new identity only when no unit is counted under an older one.</summary>
 internal sealed class EpochGate

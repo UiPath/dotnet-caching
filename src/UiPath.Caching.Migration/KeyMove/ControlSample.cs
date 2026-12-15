@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The identity and state one control record holds, and, for a sample, its slot, whether any record at its epoch is committed (<see cref="Durable"/>), and whether the records at that epoch disagree (<see cref="Conflicting"/>).</summary>
 internal sealed record ControlSample(long Ep, string Id, string State, string Direction, bool Durable, int Slot = -1, bool Conflicting = false, int NPop = -1, bool SrcHome = false, bool SrcDurable = false, bool HasWitnessRepairIdentity = false)

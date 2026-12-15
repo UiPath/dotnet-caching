@@ -1,7 +1,7 @@
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>A transaction that forwards every call to the real one, with <see cref="CommandFlags.FireAndForget"/> cleared, and keeps each task it returns, so the barrier observes every queued command itself.</summary>
 internal class TransactionRecorder : DispatchProxy

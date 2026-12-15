@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Keeps at most one read out per endpoint, so a server that does not answer is not asked again until it does.</summary>
 internal sealed class PendingReads

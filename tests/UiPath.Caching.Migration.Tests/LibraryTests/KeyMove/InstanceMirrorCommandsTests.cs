@@ -1,7 +1,7 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>The operator drops an instance move's destination mirror only after the source authority of the same move settled.</summary>
 [Collection("TwoServers")]

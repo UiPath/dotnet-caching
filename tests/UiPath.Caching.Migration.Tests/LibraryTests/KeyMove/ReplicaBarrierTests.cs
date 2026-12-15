@@ -1,8 +1,8 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Needs a replica of the server in REDIS_CONNECTION_STRING at REDIS_REPLICA_CONNECTION_STRING, started with --enable-debug-command yes so a test can stop it from acknowledging:
 // docker run -d --network host redis:7.4 redis-server --port 6391 --replicaof 127.0.0.1 6379 --enable-debug-command yes

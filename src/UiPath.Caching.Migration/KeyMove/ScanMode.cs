@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>How a server can be scanned: shard by shard, as one unit behind a proxy, or not at all.</summary>
 internal enum ScanMode

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>A script's code and the writes it makes, in order.</summary>
 internal sealed record ClaimDecision(long Code, IReadOnlyList<ClaimWrite> Writes)

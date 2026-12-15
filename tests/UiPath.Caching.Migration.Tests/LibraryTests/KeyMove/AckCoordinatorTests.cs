@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The node's acknowledgement: only for a durable identity, only after the older units drained, and withdrawn by the monitor's own rules.
 public class AckCoordinatorTests

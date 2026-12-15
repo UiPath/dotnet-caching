@@ -2,7 +2,7 @@ using System.Net;
 using StackExchange.Redis;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>A connector whose multiplexer can be replaced, also at the moment a handler subscribes to its reconnect event.</summary>
 internal sealed class ReconnectingConnector : IRedisConnector

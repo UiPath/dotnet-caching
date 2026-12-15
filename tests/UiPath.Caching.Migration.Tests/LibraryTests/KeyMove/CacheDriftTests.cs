@@ -1,8 +1,8 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
-using static UiPath.Caching.Tests.KeyMove.PlannerKit;
+using static UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.PlannerKit;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A cache outside the stored set is unmanaged on the node, and the leader brings it in by the repair only while preparing and switching.
 [Collection("RedisIntegration")]

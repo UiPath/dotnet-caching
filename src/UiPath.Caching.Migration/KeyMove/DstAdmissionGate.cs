@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // A replica that lost both the baseline and the mirror is indistinguishable from one with no move.
 internal sealed class DstAdmissionGate(IGenerationSource generations, IAdmissionBaselines baselines, Action<string, string, string>? alert = null)

@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The standard inventory of the start gate and the switch to copying, run off the step one at a time per group; the step reads the last one finished and never waits for a scan.</summary>
 internal sealed class StandardInventoryFlights(IGroupDataOps data, TimeProvider time)

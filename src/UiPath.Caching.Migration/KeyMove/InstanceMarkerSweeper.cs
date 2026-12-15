@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The leader's cleanup of the markers no writer will clear in the two-copy states of an instance move, one scan page of the marking side per step (the destination forward, the source in reverse). A marker that stood unchanged for the orphan time gets the writer's own cleanup.</summary>
 internal sealed class InstanceMarkerSweeper

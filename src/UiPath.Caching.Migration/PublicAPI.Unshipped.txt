@@ -222,8 +222,8 @@ UiPath.Caching.Migration.KeyMoveCacheRegistration.OwnsStandardKey.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.ParseInPlaceKey.get -> System.Func<string!, string?>!
 UiPath.Caching.Migration.KeyMoveCacheRegistration.ParseInPlaceKey.init -> void
 UiPath.Caching.Migration.KeyMoveCacheRegistration.KeyMoveCacheRegistration() -> void
-UiPath.Caching.Migration.RouterBuilder.UseKeyMove(UiPath.Caching.KeyMove.IMigrationStageSource! stageSource, System.Action<UiPath.Caching.Migration.KeyMoveBuilder!>! configure) -> UiPath.Caching.Migration.RouterBuilder!
-UiPath.Caching.Migration.KeyMoveBuilder.OnAlert(System.Action<UiPath.Caching.KeyMove.KeyMoveAlert!>! alert) -> UiPath.Caching.Migration.KeyMoveBuilder!
+UiPath.Caching.Migration.RouterBuilder.UseKeyMove(UiPath.Caching.Migration.KeyMove.IMigrationStageSource! stageSource, System.Action<UiPath.Caching.Migration.KeyMoveBuilder!>! configure) -> UiPath.Caching.Migration.RouterBuilder!
+UiPath.Caching.Migration.KeyMoveBuilder.OnAlert(System.Action<UiPath.Caching.Migration.KeyMove.KeyMoveAlert!>! alert) -> UiPath.Caching.Migration.KeyMoveBuilder!
 UiPath.Caching.Migration.KeyMoveBuilder.ExcludeKeyspace(string! pattern) -> UiPath.Caching.Migration.KeyMoveBuilder!
 UiPath.Caching.Migration.KeyMoveBuilder.UseMoveMinTtl(string! group, System.TimeSpan minTtl) -> UiPath.Caching.Migration.KeyMoveBuilder!
 UiPath.Caching.Migration.KeyMoveCacheRegistration.MoveMinTtl.get -> System.TimeSpan?
@@ -259,7 +259,7 @@ UiPath.Caching.Migration.IKeyMoveOperations.ApproveAsync(string! group, string! 
 UiPath.Caching.Migration.IKeyMoveOperations.GetStatusAsync(string! group, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMoveStatus?>!
 UiPath.Caching.Migration.IKeyMoveOperations.HoldAsync(string! group, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 UiPath.Caching.Migration.IKeyMoveOperations.InitializeAsync(string! group, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
-UiPath.Caching.Migration.IKeyMoveOperations.ResumeAsync(string! group, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.KeyMove.ContractResumeResult!>!
+UiPath.Caching.Migration.IKeyMoveOperations.ResumeAsync(string! group, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMove.ContractResumeResult!>!
 UiPath.Caching.Migration.IKeyMoveOperations.RunDryRunAsync(string! group, bool reverse = false, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMoveDryRun!>!
 UiPath.Caching.Migration.IKeyMoveOperations.WaitUntilStartedAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 UiPath.Caching.Migration.KeyMoveApproval
@@ -478,7 +478,7 @@ UiPath.Caching.Migration.InstanceMoveOptions
 UiPath.Caching.Migration.InstanceMoveOptions.InstanceMoveOptions() -> void
 UiPath.Caching.Migration.InstanceMoveOptions.Source.get -> UiPath.Caching.Redis.IRedisConnector!
 UiPath.Caching.Migration.InstanceMoveOptions.Source.init -> void
-UiPath.Caching.Migration.InstanceMoveOptions.StageSource.get -> UiPath.Caching.KeyMove.IMigrationStageSource!
+UiPath.Caching.Migration.InstanceMoveOptions.StageSource.get -> UiPath.Caching.Migration.KeyMove.IMigrationStageSource!
 UiPath.Caching.Migration.InstanceMoveOptions.StageSource.init -> void
 UiPath.Caching.Migration.InstanceMoveOptions.Groups.get -> System.Collections.Generic.IReadOnlyList<string!>!
 UiPath.Caching.Migration.InstanceMoveOptions.Groups.init -> void
@@ -499,20 +499,20 @@ UiPath.Caching.Migration.KeyMoveEnableResult.Refused = 3 -> UiPath.Caching.Migra
 const UiPath.Caching.Migration.KeyMoveApprovalKinds.EnableInstanceMove = "enable_instance_move" -> string!
 const UiPath.Caching.Migration.KeyMoveApprovalKinds.ForceInitialize = "force_init" -> string!
 UiPath.Caching.Migration.IKeyMoveOperations.ForceInitializeAsync(string! group, string! confirm, string! operatorId, string! reason, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMoveEnableResult>!
-UiPath.Caching.KeyMove.IMigrationStageSource
-UiPath.Caching.KeyMove.IMigrationStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
-UiPath.Caching.KeyMove.IntFlagStageSource
-UiPath.Caching.KeyMove.IntFlagStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
-UiPath.Caching.KeyMove.IntFlagStageSource.IntFlagStageSource(System.Func<string!, int, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<int>>! getInt) -> void
-const UiPath.Caching.KeyMove.IntFlagStageSource.Sentinel = -1 -> int
-UiPath.Caching.KeyMove.ContractResumeResult
-UiPath.Caching.KeyMove.ContractResumeResult.Detail.get -> string?
-UiPath.Caching.KeyMove.ContractResumeResult.PendingKeys.get -> System.Collections.Generic.IReadOnlyList<string!>!
-UiPath.Caching.KeyMove.ContractResumeResult.Resumed.get -> bool
-UiPath.Caching.KeyMove.KeyMoveAlert
-UiPath.Caching.KeyMove.KeyMoveAlert.Code.get -> string!
-UiPath.Caching.KeyMove.KeyMoveAlert.Detail.get -> string!
-UiPath.Caching.KeyMove.KeyMoveAlert.Group.get -> string!
-UiPath.Caching.KeyMove.StringFlagStageSource
-UiPath.Caching.KeyMove.StringFlagStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
-UiPath.Caching.KeyMove.StringFlagStageSource.StringFlagStageSource(System.Func<string!, string!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<string?>>! getString) -> void
+UiPath.Caching.Migration.KeyMove.IMigrationStageSource
+UiPath.Caching.Migration.KeyMove.IMigrationStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
+UiPath.Caching.Migration.KeyMove.IntFlagStageSource
+UiPath.Caching.Migration.KeyMove.IntFlagStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
+UiPath.Caching.Migration.KeyMove.IntFlagStageSource.IntFlagStageSource(System.Func<string!, int, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<int>>! getInt) -> void
+const UiPath.Caching.Migration.KeyMove.IntFlagStageSource.Sentinel = -1 -> int
+UiPath.Caching.Migration.KeyMove.ContractResumeResult
+UiPath.Caching.Migration.KeyMove.ContractResumeResult.Detail.get -> string?
+UiPath.Caching.Migration.KeyMove.ContractResumeResult.PendingKeys.get -> System.Collections.Generic.IReadOnlyList<string!>!
+UiPath.Caching.Migration.KeyMove.ContractResumeResult.Resumed.get -> bool
+UiPath.Caching.Migration.KeyMove.KeyMoveAlert
+UiPath.Caching.Migration.KeyMove.KeyMoveAlert.Code.get -> string!
+UiPath.Caching.Migration.KeyMove.KeyMoveAlert.Detail.get -> string!
+UiPath.Caching.Migration.KeyMove.KeyMoveAlert.Group.get -> string!
+UiPath.Caching.Migration.KeyMove.StringFlagStageSource
+UiPath.Caching.Migration.KeyMove.StringFlagStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
+UiPath.Caching.Migration.KeyMove.StringFlagStageSource.StringFlagStageSource(System.Func<string!, string!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<string?>>! getString) -> void

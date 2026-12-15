@@ -1,7 +1,7 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>The recovery side of an instance move on two servers: the claim steps with their baselines, the claim recovery, the upkeep and the state recovery, over a <see cref="TwoServerKit"/>.</summary>
 internal sealed class InstanceRecoveryKit : IAsyncDisposable

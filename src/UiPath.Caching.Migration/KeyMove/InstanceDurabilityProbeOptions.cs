@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>How many primaries a durability probe reads at once, the WAIT timeout of each probe write and the life of the probe key.</summary>
 internal sealed record InstanceDurabilityProbeOptions

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The outcome of a write with the reason for anything but success.</summary>
 internal readonly record struct InstanceWriteResult(InstanceWriteOutcome Outcome, string? Reason = null)

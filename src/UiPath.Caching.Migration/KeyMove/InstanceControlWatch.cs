@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Samples the control records of a group on both instances, and says whether they agree on one move.</summary>
 internal sealed class InstanceControlWatch(string group, IInstanceStateReader reader, TimeProvider time, TimeSpan interval)

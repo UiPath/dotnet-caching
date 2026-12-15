@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What the group's control records and state show about its end, for the operator commands; the state store implements it.</summary>
 internal interface IClaimEvidence

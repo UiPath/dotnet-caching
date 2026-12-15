@@ -1,7 +1,7 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The replica wait of a durable write: bounded retries within a time budget, bound to the effect's connection, and a side known to fail.
 public sealed class InstanceDurableWaitTests : IDisposable

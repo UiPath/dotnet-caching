@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The cluster slot of a key, computed as the server does, so names can be chosen without a connection.</summary>
 internal static class HashSlot

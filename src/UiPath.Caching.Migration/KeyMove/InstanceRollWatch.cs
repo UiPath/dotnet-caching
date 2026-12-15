@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Counts the distinct keys seen rolled on each instance, per group, so a mover pass can tell a new rollback from a key that is still waiting for its repair.</summary>
 internal sealed class InstanceRollWatch

@@ -1,9 +1,10 @@
 using System.Net;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
+using ClusterLayout = UiPath.Caching.Migration.KeyMove.ClusterLayout;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A primary that answers INFO, CONFIG GET and the generation read from scripts, so a test can make any of them fail or change between reads.
 internal sealed class ScriptedPrimary

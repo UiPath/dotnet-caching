@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // A read of one key under the node's snapshot: forward or reverse read-through promotion, the union reads while preparing and from copied to done, or (Mover) the promotion alone.
 // Each plan uses a program counter to track progress through the read. The oracle checks the result when the read ends.

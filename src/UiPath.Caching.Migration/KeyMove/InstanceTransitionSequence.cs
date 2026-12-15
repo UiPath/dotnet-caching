@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // Rechecking both generations narrows the race before DURABLE. The two servers cannot perform the recheck and write atomically.
 internal sealed partial class InstanceTransitionSequence(

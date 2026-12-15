@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The hash effect of an instance write.</summary>
 internal sealed record InstanceHashEffect(InstanceHashOp Op, RedisValue[] Args)

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The reader a node's snapshot loop is built with before the connection exists; until it is attached every read fails, which the loop treats as no answer.</summary>
 internal sealed class DeferredStateReader : IInstanceStateReader

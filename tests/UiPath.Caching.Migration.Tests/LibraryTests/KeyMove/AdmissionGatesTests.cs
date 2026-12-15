@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>The generation gates of a pod on the Dst and of a pod on the Src, with the evidence rows of the model.</summary>
 public sealed class AdmissionGatesTests

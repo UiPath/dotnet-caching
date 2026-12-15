@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
@@ -269,7 +269,7 @@ internal sealed partial class RoutedCache<T>
     {
         private bool _releaseStarted;
 
-        public UiPath.Caching.KeyMove.AdmittedUnit? Move { get; set; }
+        public AdmittedUnit? Move { get; set; }
 
         public Task ReleaseAsync(Func<Task> release)
         {

@@ -1,9 +1,9 @@
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Compaction beside other writers, reads, promotions and repairs. The retire is two steps, so a sampler that holds an older sample must never report a retired token as a rollback.
 public sealed partial class InstancePromotionTests

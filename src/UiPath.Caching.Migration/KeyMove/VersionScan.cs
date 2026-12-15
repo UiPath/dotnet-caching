@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Version evidence tied to a scan. A confirming scan is discarded if its evidence changes during the scan.</summary>
 internal sealed class VersionScan(IGroupKeySpace space, string group)

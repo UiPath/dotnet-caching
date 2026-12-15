@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The settings of the mover over two instances and of its headroom guard.</summary>
 internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)

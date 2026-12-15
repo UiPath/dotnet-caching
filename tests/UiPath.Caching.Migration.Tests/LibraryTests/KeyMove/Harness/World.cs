@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // Two servers (the L side and the N side), a virtual clock, the controller's state, each node's snapshot of it, the actors and the oracle.
 internal sealed class World

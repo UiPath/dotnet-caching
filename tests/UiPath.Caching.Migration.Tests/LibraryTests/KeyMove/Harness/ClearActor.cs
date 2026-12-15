@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // Clearing one cache closes the gate on both servers, sweeps L and N, verifies the close, and reopens the gate with an expectation.
 internal sealed record ClearActor(string Name, int Node, string Cid) : Actor(Name, Node)

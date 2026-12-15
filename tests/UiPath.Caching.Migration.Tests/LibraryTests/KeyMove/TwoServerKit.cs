@@ -1,10 +1,10 @@
 using System.Net;
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using InterceptingProxy = UiPath.Caching.Tests.Redis.InterceptingProxy;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>What one test of an instance move needs on two servers: connections, views, placement, writers and the two-server sequence, with failures injected per side and step.</summary>
 internal sealed class TwoServerKit : IAsyncDisposable

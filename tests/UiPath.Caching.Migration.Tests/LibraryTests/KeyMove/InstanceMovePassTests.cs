@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // One leader pass on the state it read: a new leader compares with the generations stored in the state, or else with the baselines it could read.
 [Collection("TwoServers")]

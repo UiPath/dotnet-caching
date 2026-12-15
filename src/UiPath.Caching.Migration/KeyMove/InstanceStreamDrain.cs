@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Retires each stream of an instance group on its drained side, before the close; the step waits while one is not marked.</summary>
 internal sealed class InstanceStreamDrain(StreamDrainGate gate, Func<string, IReadOnlyList<string>> streamsOf)

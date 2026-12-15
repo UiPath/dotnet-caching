@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The drained side of a group's set caches, for the receiving-side checks and the approved discard.</summary>
 internal interface ISetDrain

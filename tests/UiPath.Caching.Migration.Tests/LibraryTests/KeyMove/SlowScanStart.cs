@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A pace that holds the first continuing page of each scan for a while on the test clock and counts the scans by their tokens.
 // It also tells when a count is parked on the clock, so a row moves the clock only while no count runs on real time.

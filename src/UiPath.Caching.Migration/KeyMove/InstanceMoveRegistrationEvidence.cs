@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Facts emitted by each node's instance-move registration.</summary>
 internal sealed record InstanceMoveRegistrationEvidence(bool UsesLibraryOnly, bool IndependentSlots)

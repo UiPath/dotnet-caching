@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The lease <c>mg:{g}:lead</c>: taken when free, renewed by its holder; a holder that cannot renew stops writing once the time it could rely on has run out.</summary>
 internal sealed class LeaderLease(MoveScripts initialScripts, RedisKey key, KeyMoveStateOptions options, TimeProvider time)

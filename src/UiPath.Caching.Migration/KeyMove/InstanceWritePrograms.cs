@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Chooses the writer program of a state.</summary>
 internal static class InstanceWritePrograms

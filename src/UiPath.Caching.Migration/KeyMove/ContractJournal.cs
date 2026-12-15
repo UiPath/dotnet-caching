@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Data-side write intents that survive a leader change independently of the group state.</summary>
 internal sealed class ContractJournal(Func<RecordSide, (IDatabase Database, MoveScripts Scripts, MoveKeyNames Names)> onSide, TimeProvider? time = null)

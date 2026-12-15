@@ -1,8 +1,8 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>The batch form of the server barrier against a real master and replica: set MOVE_SIDES_MASTER and MOVE_SIDES_REPLICA (the replica of that master).</summary>
 [Collection("RedisIntegration")]

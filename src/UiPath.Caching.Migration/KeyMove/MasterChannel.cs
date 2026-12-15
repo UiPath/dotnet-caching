@@ -1,7 +1,7 @@
 using System.Net;
 using StackExchange.Redis.KeyspaceIsolation;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed class MasterChannel : IMasterChannel
 {

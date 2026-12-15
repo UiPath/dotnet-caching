@@ -1,7 +1,7 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A replica wait a test answers itself; the connection never changes.
 internal sealed class ReplicaWaitHook(Func<RecordSide, RedisKey, CancellationToken, Task<bool>> confirm, Func<RecordSide, bool>? failing = null) : IReplicaWait

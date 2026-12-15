@@ -1,7 +1,7 @@
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>The real generation reader with a failover simulated per side: <see cref="Change"/> moves the generation for good, <see cref="Unknown"/> makes reads fail, and <see cref="Rewrite"/> scripts a read by count.</summary>
 internal sealed class ScriptedGenerations(IGenerationSource real) : IGenerationSource

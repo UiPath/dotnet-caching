@@ -1,6 +1,6 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Runs a hook once, after the driver's last check and before the publication: a hold that lands in that gap.
 internal sealed class HoldBeforeRunSequence(ITransitionSequence inner) : ITransitionSequence

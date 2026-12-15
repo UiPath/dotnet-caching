@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Tells the key-move mover how hard it may push Redis: it raises its rate on green, halves it on amber and pauses on red.</summary>
 internal interface IKeyMoveHealthSource

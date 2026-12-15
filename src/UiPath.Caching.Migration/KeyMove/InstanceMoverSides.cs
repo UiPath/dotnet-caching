@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The two instances as the mover sees them: their data views, their primaries, and the signals that show either one changed.</summary>
 internal sealed record InstanceMoverSides(

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The key mover's rate as an instance mover keeps it: one rate for the process, so the node's caps hold across both movers.</summary>
 internal interface IMovePace

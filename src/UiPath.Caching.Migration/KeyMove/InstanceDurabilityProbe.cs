@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // A primary that fails its checks gets no write. A lost lease, a new generation or a moved slot map keeps no proof.
 /// <summary>The lease holder's check that every primary of a side has a replica and a healthy append-only file and acknowledges a probe write.</summary>

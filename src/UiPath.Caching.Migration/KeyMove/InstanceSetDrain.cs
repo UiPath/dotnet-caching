@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The drained side of a group's set caches when the sides are two instances: the old side is on the source, the new side on the destination, and each gate runs on its own instance.</summary>
 internal sealed class InstanceSetDrain(SetDrainGate source, SetDrainGate destination) : ISetDrain

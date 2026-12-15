@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The two sides of the drain switch, as the drain scripts name them: the old side A and the new side B.</summary>
 internal static class DrainSides

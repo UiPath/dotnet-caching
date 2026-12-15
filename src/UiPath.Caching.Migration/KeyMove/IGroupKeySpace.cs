@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What the registered caches of a group say about their keys, in logical names with no connector prefix.</summary>
 internal interface IGroupKeySpace

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // One sequence of store commands. Each Step runs exactly one command (or one client decision) against the world, so the scheduler can interleave actors.
 // An actor is an immutable record: a step returns the next state, and the record's text is part of the world's fingerprint.

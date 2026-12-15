@@ -1,7 +1,7 @@
 using System.Net;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // States, adverts and inputs for the step logic, with every gate green unless a test changes it.
 internal static class PlannerKit

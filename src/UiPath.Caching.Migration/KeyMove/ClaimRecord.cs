@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The claim as admission reads it: every move field parsed, the current format pointer, and whether anything in the record is malformed.</summary>
 internal sealed class ClaimRecord

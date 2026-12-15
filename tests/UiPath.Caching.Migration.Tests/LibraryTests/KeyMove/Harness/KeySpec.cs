@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 internal sealed record KeySpec(string Name, string Cid, bool NoOrigin = false, bool Hash = false, bool Unmanaged = false, string? InitialL = null, string? InitialN = null, long Ttl = -1)
 {

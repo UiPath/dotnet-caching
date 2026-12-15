@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The source breaker of an instance move and the cap on origin loads while it is not closed. Restart settings.</summary>
 internal sealed record InstanceSourceBreakerOptions

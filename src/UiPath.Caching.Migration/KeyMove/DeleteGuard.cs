@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What a guarded delete checks on its guard record before it deletes.</summary>
 internal enum DeleteGuard

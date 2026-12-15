@@ -1,7 +1,7 @@
-using UiPath.Caching.Tests.KeyMove.Harness;
+using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The model of the scripts and the real scripts answer the same table of scenarios the same way and leave the same keys (lives within the time a call takes).
 [Collection("RedisIntegration")]

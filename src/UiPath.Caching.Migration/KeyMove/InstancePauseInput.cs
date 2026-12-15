@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What the leader read in one pass for <see cref="InstanceMovePause"/>.</summary>
 internal sealed record InstancePauseInput(

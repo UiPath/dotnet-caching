@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Foreign source key listing and capacity margin settings.</summary>
 internal sealed record InstanceMoveGateSettings(

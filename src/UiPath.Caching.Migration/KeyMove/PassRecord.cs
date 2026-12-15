@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The record of a unit's clean finished pass: the identity and move it ran under, when it ended, how many keys failed, the server it scanned, and the scan plan.</summary>
 internal static class PassRecord

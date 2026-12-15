@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The replica wait after an effect: a mark taken before the effect, and the wait that confirms it.</summary>
 internal interface IReplicaWait

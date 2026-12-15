@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed record PreflightResult(IReadOnlyList<PreflightFailure> Failures, IReadOnlyList<PrimaryMemory>? Memory = null)
 {

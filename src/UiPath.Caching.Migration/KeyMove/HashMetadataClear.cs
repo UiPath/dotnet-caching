@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What a refresh does to the metadata field of a hash.</summary>
 internal enum HashMetadataClear

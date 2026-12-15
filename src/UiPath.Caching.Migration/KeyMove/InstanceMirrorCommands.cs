@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // The recovery of an instance move settles its source authority itself; the operator only drops a destination mirror the authority left behind.
 /// <summary>The operator's claim commands on the destination mirror of an instance move.</summary>

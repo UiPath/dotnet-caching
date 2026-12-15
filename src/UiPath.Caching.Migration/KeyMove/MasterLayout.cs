@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed record MasterLayout(EndPoint Endpoint, IReadOnlyList<SlotRange> Slots, int ConfiguredReplicas)
 {

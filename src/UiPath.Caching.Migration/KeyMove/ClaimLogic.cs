@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The five claim scripts as C# predicates over one snapshot, statement for statement, returning the code and the writes in order.</summary>
 internal static class ClaimLogic

@@ -1,7 +1,7 @@
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // Reassert and Recreate hand on the generations of the committed record, and write the previous-generation fields with them so the abandon of a recovery that stopped before its commit restores them.
 [Collection("RedisIntegration")]

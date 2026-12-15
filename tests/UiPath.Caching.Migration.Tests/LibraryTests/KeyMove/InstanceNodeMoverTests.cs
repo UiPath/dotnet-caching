@@ -1,9 +1,10 @@
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
+using InstanceWitness = UiPath.Caching.Migration.KeyMove.InstanceWitness;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The leader of an instance group copies, sweeps and drains: the node runs the mover over the host's parts, and the driver reads its certificate.
 [Collection("TwoServers")]

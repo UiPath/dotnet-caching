@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What a host gives the key move node: its groups, the stage flag, what the registrations say about the groups, and the seams that belong to other changes.</summary>
 internal sealed record KeyMoveSetup(

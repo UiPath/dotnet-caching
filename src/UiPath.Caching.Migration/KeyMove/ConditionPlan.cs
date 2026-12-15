@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>A null write means the script would return the code without changing the record.</summary>
 internal sealed record ConditionPlan(long Code, IReadOnlyList<Condition> Conditions, Action<ITransaction>? Writes);

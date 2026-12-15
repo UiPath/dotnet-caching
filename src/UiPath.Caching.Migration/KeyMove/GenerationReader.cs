@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 // A generation covers the process and replication history of each primary.
 internal sealed class GenerationReader(Func<RecordSide, IConnectionMultiplexer> multiplexer, Func<ConnectionChanges?>? restores = null) : IGenerationSource

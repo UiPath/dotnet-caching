@@ -1,9 +1,9 @@
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The writer's default outcome, its breaker blame, its telemetry and its hold on a move that lost a witness or token; a promotion whose replica wait is cancelled.
 public sealed partial class InstancePromotionTests

@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>How long the advertised membership and freshness of a group has stayed the same, on the leader's monotonic clock: a node that joins or lapses restarts it.</summary>
 internal sealed class ViewStability(TimeProvider time)

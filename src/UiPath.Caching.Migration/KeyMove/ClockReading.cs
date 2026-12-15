@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>How far a server clock is from the node clock, and how sure that is: the offset to the middle of the round trip and half the trip.</summary>
 internal readonly record struct ClockReading(TimeSpan Offset, TimeSpan Uncertainty)

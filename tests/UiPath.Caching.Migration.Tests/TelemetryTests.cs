@@ -1,6 +1,6 @@
 using System.Diagnostics.Metrics;
 using System.Reflection;
-using UiPath.Caching.Tests.KeyMove;
+using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests;
 

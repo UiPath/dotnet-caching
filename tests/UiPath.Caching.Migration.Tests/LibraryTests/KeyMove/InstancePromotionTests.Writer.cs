@@ -1,8 +1,8 @@
 using AwesomeAssertions.Execution;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The writer programs of every state (WProg in Mv4.tla), each asserted by its end image on both instances and by a read of that state.
 public sealed partial class InstancePromotionTests

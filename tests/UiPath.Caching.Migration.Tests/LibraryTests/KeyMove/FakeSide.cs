@@ -1,10 +1,10 @@
 using System.Net;
 using System.Reflection;
 using StackExchange.Redis;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 /// <summary>A cluster-like side over fake primaries: slots split evenly between them, every command answered and the keys it touched recorded.</summary>
 internal sealed class FakeSide

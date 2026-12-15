@@ -1,7 +1,7 @@
-using UiPath.Caching.KeyMove;
-using static UiPath.Caching.Tests.KeyMove.PlannerKit;
+using UiPath.Caching.Migration.KeyMove;
+using static UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.PlannerKit;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // The receiving-side checks: a step that leaves a side behind waits until that side of the set caches holds no set, or deletes what an approval covers.
 public class StepPlannerSetsTests

@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Source dependencies for the operator's stop decision. Class and type counts include SCAN repeats.</summary>
 internal sealed record InstanceDependencyInventory(

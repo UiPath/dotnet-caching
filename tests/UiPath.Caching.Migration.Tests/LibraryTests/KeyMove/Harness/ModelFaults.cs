@@ -1,4 +1,4 @@
-namespace UiPath.Caching.Tests.KeyMove.Harness;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.Harness;
 
 // Each switch weakens the model in one way a negative control names; None is the specified protocol.
 internal sealed record ModelFaults

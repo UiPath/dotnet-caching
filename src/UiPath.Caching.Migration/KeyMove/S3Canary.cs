@@ -1,4 +1,4 @@
-namespace UiPath.Caching.KeyMove;
+namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The rule for a key that cannot have been written before copying.</summary>
 internal static class S3Canary

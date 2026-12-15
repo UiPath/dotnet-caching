@@ -1,9 +1,10 @@
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
+using InstanceWitness = UiPath.Caching.Migration.KeyMove.InstanceWitness;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A node given the parts of an instance move runs on both instances: its upkeep reads the records of each, and its claim is the instance move's.
 [Collection("TwoServers")]

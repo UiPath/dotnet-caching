@@ -1,6 +1,10 @@
 using System.Globalization;
 using System.Text;
-using UiPath.Caching.KeyMove;
+using UiPath.Caching.Migration.KeyMove;
+using GenerationPair = UiPath.Caching.Migration.KeyMove.GenerationPair;
+using IGroupKeySpace = UiPath.Caching.Migration.KeyMove.IGroupKeySpace;
+using InstanceMoverSides = UiPath.Caching.Migration.KeyMove.InstanceMoverSides;
+using RecordSide = UiPath.Caching.Migration.KeyMove.RecordSide;
 
 namespace UiPath.Caching.Migration;
 

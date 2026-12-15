@@ -1,7 +1,7 @@
 using System.Net;
 using StackExchange.Redis;
 
-namespace UiPath.Caching.Tests.KeyMove;
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 // A test that stalls its replica expects WAIT to block; with a second replica attached to the same master, WAIT 1 is answered by that one.
 internal static class ReplicaGuard
