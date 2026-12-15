@@ -31,9 +31,26 @@ public sealed class MoveRateTests
     }
 
     [Fact]
-    public async Task The_rate_rises_ten_percent_every_60_seconds_while_green_and_not_before()
+    public async Task By_default_the_rate_rises_ten_percent_at_each_green_reading_while_the_unit_moves()
     {
         var rig = new Rig();
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+
+        rig.Move("u1");
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.RateOf("u1").KeysPerSecond.Should().BeApproximately(110, 1e-9, "the rise and the reading share the 10 second interval");
+
+        rig.Move("u1");
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.RateOf("u1").KeysPerSecond.Should().BeApproximately(121, 1e-9);
+    }
+
+    [Fact]
+    public async Task The_rate_rises_ten_percent_every_60_seconds_while_green_and_not_before()
+    {
+        var rig = new Rig(o => o.IncreaseInterval = TimeSpan.FromSeconds(60));
         await rig.Rate.PauseReasonAsync("u1", Ct);
 
         for (var s = 10; s < 60; s += 10)
@@ -59,7 +76,7 @@ public sealed class MoveRateTests
     [Fact]
     public async Task Amber_halves_both_rates_at_each_reading_down_to_the_floor_and_restarts_the_increase_clock()
     {
-        var rig = new Rig();
+        var rig = new Rig(o => o.IncreaseInterval = TimeSpan.FromSeconds(60));
         await rig.Rate.PauseReasonAsync("u1", Ct);
         rig.Health.State = KeyMoveHealthState.Amber;
 
@@ -451,7 +468,7 @@ public sealed class MoveRateTests
     [Fact]
     public async Task A_unit_that_moved_nothing_since_the_last_reading_does_not_climb_and_one_that_moves_does()
     {
-        var rig = new Rig();
+        var rig = new Rig(o => o.IncreaseInterval = TimeSpan.FromSeconds(60));
         await rig.Rate.PauseReasonAsync("u1", Ct);
         for (var i = 0; i < 12; i++)
         {
@@ -963,7 +980,8 @@ public sealed class MoveRateTests
     public async Task One_slow_period_halves_the_rate_once_though_its_samples_stay_in_the_p99_window()
     {
         var time = new ManualTimeProvider(Noon);
-        var rate = AimdMoveRate.Compose(_ => Task.FromResult<IReadOnlyList<NodeInfo>>([QuietNode]), new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), time);
+        var slowRise = new KeyMoveMoverOptions { IncreaseInterval = TimeSpan.FromSeconds(60) };
+        var rate = AimdMoveRate.Compose(_ => Task.FromResult<IReadOnlyList<NodeInfo>>([QuietNode]), new StaticOptionsMonitor<KeyMoveMoverOptions>(slowRise), time);
         await rate.EvaluateAsync("u1", Ct);
         Observe(rate, MoverLatency.MinSamples, TimeSpan.FromMilliseconds(400));
         time.Advance(TimeSpan.FromSeconds(10));

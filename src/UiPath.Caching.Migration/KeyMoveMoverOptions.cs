@@ -30,7 +30,7 @@ internal sealed class KeyMoveMoverOptions
     /// <summary>The share of the rate added each <see cref="IncreaseInterval"/>; zero holds the rate.</summary>
     public double IncreaseStep { get; set; } = 0.10;
 
-    public TimeSpan IncreaseInterval { get; set; } = TimeSpan.FromSeconds(60);
+    public TimeSpan IncreaseInterval { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>How often the health and the memory rules are read; the rate is halved at most this often.</summary>
     public TimeSpan EvaluationInterval { get; set; } = TimeSpan.FromSeconds(10);
