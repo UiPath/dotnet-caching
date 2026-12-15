@@ -1,0 +1,855 @@
+UiPath.Caching.Config.ServiceCollectionExtensions	AddCaching
+UiPath.Caching.Config.NullConfigurationSection	.cctor	.ctor
+UiPath.Caching.CacheOptions	.ctor	.cctor
+redis	UiPath.Caching.CacheOptions	get_TelemetryEnabled	set_TelemetryEnabled	set_Enabled	set_BroadcastEnabled	set_ShardKeyEnabled	set_AuditEnabled	set_AppShortName	set_KeyCasing
+UiPath.Caching.CacheOptions	set_KeyNamespace	get_KeyCasing
+redis	UiPath.Caching.CacheOptions	get_DefaultCache	set_ConnectionMonitorEnabled	set_DefaultCache
+UiPath.Caching.Config.ServiceCollectionExtensions	SeedDefaultKeyCasing
+redis	UiPath.Caching.CacheOptions	set_DefaultTopic
+UiPath.Caching.CacheOptions	get_Enabled
+redis	UiPath.Caching.CacheOptions	set_SourceUri
+UiPath.Caching.CacheKey	set_DefaultCasing
+redis	UiPath.Caching.CacheOptions	set_Separator
+UiPath.Caching.CacheKey	.cctor
+redis	UiPath.Caching.CacheOptions	get_AppShortName
+UiPath.Caching.CacheKey	.ctor	get_DefaultCasing
+redis	UiPath.Caching.CacheOptions	set_LargeValueThreshold
+UiPath.Caching.Config.ServiceCollectionExtensions+<>c	.cctor
+redis	UiPath.Caching.CacheOptions	set_DistributedLockPollInterval
+UiPath.Caching.Config.ServiceCollectionExtensions+<>c	.ctor
+redis	UiPath.Caching.CacheOptions	set_DistributedLockMaxPollInterval	set_Policies
+UiPath.Caching.Config.ServiceCollectionExtensions	TryAddTimeProvider
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions	ReserveRedisKeyspace
+UiPath.Caching.Redis.ReservedRedisKeyspace	.ctor
+UiPath.Caching.Redis.Guard	NotNullOrWhiteSpace
+UiPath.Caching.Redis.ReservedRedisKeyspace	SingleSegment
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions	Reserve
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions+<>c__DisplayClass	.ctor
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions	ReservedRedisKeyspaces
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions+<ReservedRedisKeyspaces>d__	.ctor	System.Collections.Generic.IEnumerable<UiPath.Caching.Redis.IReservedRedisKeyspace>.GetEnumerator	MoveNext
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions+<>c	.cctor	.ctor	<ReservedRedisKeyspaces>b__
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions+<ReservedRedisKeyspaces>d__	<>m__Finally1	System.IDisposable.Dispose	System.Collections.Generic.IEnumerator<UiPath.Caching.Redis.IReservedRedisKeyspace>.get_Current
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions+<>c__DisplayClass	<Reserve>b__
+UiPath.Caching.Redis.ReservedRedisKeyspace	get_Keyspace
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions	Covers
+UiPath.Caching.Config.CachingBuilder	.ctor
+redis	UiPath.Caching.Config.RedisCollectionExtensions	AddRedisConnection
+redis	UiPath.Caching.Redis.RedisConnectionOptions	.ctor
+UiPath.Caching.Config.CachingBuilder	set_Enabled
+redis	UiPath.Caching.Redis.RedisConfigurationOptionsProvider	ValidateTimeouts
+redis	UiPath.Caching.Redis.RedisConnectionOptions	set_ConnectionString
+redis	UiPath.Caching.Redis.RedisConfigurationOptionsProvider	ResolveTimeouts
+UiPath.Caching.Config.InMemoryCollectionExtensions	AddMemory
+redis	UiPath.Caching.Redis.RedisConnectionOptions	get_ConnectTimeout
+redis	UiPath.Caching.Redis.RedisConfigurationOptionsProvider	ResolveTimeout
+redis	UiPath.Caching.Redis.RedisConnectionOptions	get_SyncTimeout	get_AsyncTimeout
+redis	UiPath.Caching.Config.StartupPrecompile	IncludeRedis	.cctor
+redis	UiPath.Caching.Redis.RedisConnectionOptions	get_ProfilerEnabled
+redis	UiPath.Caching.Config.RedisCollectionExtensions	AddRedisProfiler
+redis	UiPath.Caching.Config.RedisCollectionExtensions+<>c	.cctor
+UiPath.Caching.Config.CachingBuilder	get_Services
+redis	UiPath.Caching.Config.RedisCollectionExtensions+<>c	.ctor
+UiPath.Caching.CachePolicy	.cctor
+redis	UiPath.Caching.Config.RedisCollectionExtensions	AddRedisConfigurationOptionsProvider
+redis	UiPath.Caching.Redis.RedisConnectionOptions	get_PlannedMaintenanceEnabled
+redis	UiPath.Caching.Config.RedisCollectionExtensions	AddIRedisPlannedMaintenance
+UiPath.Caching.Config.NullConfigurationSection	GetSection
+redis	UiPath.Caching.Redis.RedisConnectionOptions	get_ConnectionMultiplexerFactoryType	get_WarmUpOnStart
+UiPath.Caching.Config.CachingBuilder	get_Configuration
+UiPath.Caching.Config.BroadcastFlavors	.cctor
+UiPath.Caching.Config.BroadcastFlavor	.ctor
+redis	UiPath.Caching.InMemoryRedisCacheOptions	set_SizeLimit
+UiPath.Caching.Config.CachingBuilder	get_Enabled
+UiPath.Caching.Config.NullConfigurationSection	get_Value
+UiPath.Caching.Config.BroadcastFlavor	get_Name
+redis	UiPath.Caching.InMemoryRedisCacheOptions	set_SizeProvider	set_LocalMaxExpiration	set_UseLocalOnlyWhenDisconnected
+redis	UiPath.Caching.Config.BroadcastExtensions	AddBroadcast
+UiPath.Caching.InMemoryCacheOptions	get_Enabled
+redis	UiPath.Caching.Config.BroadcastExtensions	AddRedisPubSub
+UiPath.Caching.InMemoryCacheOptions	get_LocalSingleFlightEnabled
+redis	UiPath.Caching.Config.BroadcastExtensions+<>c__DisplayClass	.ctor
+UiPath.Caching.Config.NullConfigurationSection	GetChildren
+redis	UiPath.Caching.Broadcast.Redis.RedisPubSubTopicOptions	.ctor
+UiPath.Caching.InMemoryCacheOptions	get_DistributedLockEnabled
+redis	UiPath.Caching.Config.BroadcastExtensions+<>c__DisplayClass	<AddRedisPubSub>b__
+UiPath.Caching.Config.RemovedConfigurationKeys	.cctor
+UiPath.Caching.InMemoryCacheOptions	get_LocalSingleFlightTimeout
+redis	UiPath.Caching.Broadcast.Redis.RedisPubSubTopicOptions	get_Enabled
+redis	UiPath.Caching.Config.BroadcastExtensions	AddRedisPubSubProvider
+redis	UiPath.Caching.Config.NullConfigurationSection	get_Item
+UiPath.Caching.Config.RemovedConfigurationKeys	ThrowIfPresent
+UiPath.Caching.InMemoryCacheOptions	get_DistributedLockTimeout
+redis	UiPath.Caching.Config.BroadcastExtensions+<>c	.cctor
+redis	UiPath.Caching.Config.RedisCollectionExtensions	AddRedis
+redis	UiPath.Caching.Config.BroadcastExtensions+<>c	.ctor
+UiPath.Caching.InMemoryCacheOptions	get_DistributedLockExpiry
+redis	UiPath.Caching.Redis.RedisCacheOptions	.ctor
+redis	UiPath.Caching.Config.BroadcastExtensions	AddRedisStreams
+UiPath.Caching.Config.RemovedConfigurationKeys+<>c	.cctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	.ctor
+redis	UiPath.Caching.Redis.RecentTouches	.cctor
+UiPath.Caching.Config.LockSettingsValidator	Validate
+redis	UiPath.Caching.Config.BroadcastExtensions+<>c__DisplayClass	<AddRedisStreams>b__
+redis	UiPath.Caching.Redis.FormatNegotiationOptions	.ctor
+UiPath.Caching.Config.RemovedConfigurationKeys+<>c	.ctor
+redis	UiPath.Caching.Config.ConfigurationBinding	Bind
+UiPath.Caching.Config.ServiceCollectionExtensions	TryAddMemoryCacheFactory
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_Enabled
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	Bind
+redis	UiPath.Caching.Config.InMemoryRedisCollectionExtensions	AddInMemoryRedis
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_Enabled
+redis	UiPath.Caching.InMemoryRedisCacheOptions	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_PollInterval
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_Enabled
+UiPath.Caching.Config.InMemoryCollectionExtensions+<>c	.cctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	.cctor
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_LocalSingleFlightEnabled	get_DistributedLockEnabled
+UiPath.Caching.Config.InMemoryCollectionExtensions+<>c	.ctor
+redis	UiPath.Caching.Redis.RedisCacheOptions	set_Enabled
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_LocalSingleFlightTimeout
+UiPath.Caching.InMemoryCacheOptions	set_BroadcastEnable
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_DistributedLockTimeout	get_DistributedLockExpiry
+redis	UiPath.Caching.Config.InMemoryRedisTimeoutValidator	.ctor
+UiPath.Caching.Config.BroadcastFlavors	AddEventServices
+redis	UiPath.Caching.Config.InMemoryRedisTimeoutValidator	Validate
+redis	UiPath.Caching.InMemoryRedisCacheOptions	set_Enabled	get_Timeout
+UiPath.Caching.Config.BroadcastFlavors+<>c	.cctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_MaintainerEnabled
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_RepeatInvalidationAfter
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	set_Enabled
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptionsValidator	ThrowIfInvalid
+UiPath.Caching.Config.BroadcastFlavors+<>c	.ctor
+redis	UiPath.Caching.Config.LockCollectionExtensions	AddRedisDistributedLock
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptionsValidator	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	set_MaxLength
+redis	UiPath.Caching.Config.InMemoryRedisCollectionExtensions+<>c	.cctor
+UiPath.Caching.Config.CachingBuilder	RegisterOnCompleteCallback
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptionsValidator	Validate
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_Limit
+redis	UiPath.Caching.Config.InMemoryRedisCollectionExtensions+<>c	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	set_Limit	get_StreamsUnsupported
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptionsValidator	.cctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	set_PollBatchSize	get_NotifyMinInterval	get_NotifiedPollInterval	set_AutoAck
+redis	UiPath.Caching.Config.BroadcastExtensions	AddRedisPubSubStandby
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	set_FieldName	set_PollInterval
+redis	UiPath.Caching.Config.NullConfigurationSection	get_Path
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	set_NotifiedPollInterval	set_ConsumerCapacity	set_FullMode	set_SlowObserverThreshold	get_TrackStatistics	set_TrackStatistics	set_MaintainerEnabled	set_MaintainerCheckInterval	get_MaintainerTrimInterval
+redis	UiPath.Caching.CacheOptions	get_KeyNamespace
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	set_MaintainerTrimInterval	get_MaintainerQuarantineInterval	set_MaintainerQuarantineInterval	set_ProfilerEnabled	set_EmitStreamReceivedEvent	set_NotifyEnabled	set_NotifyMinInterval	set_NotifyChannelName
+UiPath.Caching.Config.CachingBuilder	Complete
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	set_NotifyShardedPubSub
+UiPath.Caching.Config.BroadcastFlavors+<>c	<AddEventServices>b__
+UiPath.Caching.Config.CachingBuilder	ThrowIfLegacySerializerRegistered
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	set_StreamsUnsupported
+UiPath.Caching.Config.CachingBuilder+<>c	.cctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	set_UseStreamsOnQuirkServers
+UiPath.Caching.Config.CachingBuilder+<>c	.ctor	<ThrowIfLegacySerializerRegistered>b__	<Complete>b__
+UiPath.Caching.Policies.EmptyResiliencePipelineProvider	.cctor	.ctor
+UiPath.Caching.Broadcast.NullChangeTokenFactory	.cctor
+redis	UiPath.Caching.Redis.RedisConfigurationOptionsProvider	.ctor
+UiPath.Caching.Broadcast.NullChangeTokenFactory	.ctor
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	AddDistributedCache
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions+<>c__DisplayClass	.ctor
+UiPath.Caching.Broadcast.NullTopicFactory	.cctor
+redis	UiPath.Caching.Distributed.UiPathDistributedCacheOptions	.ctor
+UiPath.Caching.Broadcast.NullTopicFactory	.ctor
+redis	UiPath.Caching.Distributed.UiPathDistributedCacheOptions	set_CacheKeyStrategy	set_RedisKeyStrategyFactory
+UiPath.Caching.Telemetry.NullTelemetryProvider	.cctor
+redis	UiPath.Caching.Distributed.UiPathDistributedCacheOptions	set_AllowUnboundedEntries
+UiPath.Caching.Telemetry.NullTelemetryProvider	.ctor
+redis	UiPath.Caching.Distributed.UiPathDistributedCacheOptions	set_PolicyName
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	EnsureDifferentiatorIsNotBlank
+UiPath.Caching.Logging.NullKeyMaskingPolicy	.cctor
+redis	UiPath.Caching.Distributed.UiPathDistributedCacheOptions	get_RedisKeyDifferentiator
+redis	UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions	HasDistributedCacheRedisKeyspace
+UiPath.Caching.Logging.NullKeyMaskingPolicy	.ctor
+UiPath.Caching.Config.InMemoryCollectionExtensions+<>c__DisplayClass	.ctor
+redis	UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions+<>c	<HasDistributedCacheRedisKeyspace>b__
+redis	UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions	IsDistributedCache
+UiPath.Caching.Broadcast.NullCacheEventFactory	get_Instance
+redis	UiPath.Caching.Redis.ReservedRedisKeyspace	get_IsDistributedCache
+UiPath.Caching.InMemoryCacheOptions	.ctor
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	ResolveRedisKeyDifferentiator
+UiPath.Caching.Broadcast.NullCacheEventFactory	.cctor
+redis	UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions	ReserveDistributedCacheRedisKeyspace
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_ConnectionMonitorEnabled
+UiPath.Caching.Broadcast.NullCacheEventFactory+NullCacheEvent	.ctor
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	RegisterAdapter
+UiPath.Caching.Broadcast.NullCacheEventFactory	.ctor
+UiPath.Caching.Redis.NullRedisProfiler	.cctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_RedisStreamKeyStrategy
+UiPath.Caching.Redis.NullRedisProfiler	.ctor
+redis	UiPath.Caching.Config.RedisCollectionExtensions+<>c	<AddRedisConnection>b__
+redis	UiPath.Caching.CacheOptions	get_BroadcastEnabled
+UiPath.Caching.Locking.NullDistributedLock	.cctor
+redis	UiPath.Caching.Config.RedisCollectionExtensions+<>c	<AddRedisProfiler>b__
+redis	UiPath.Caching.Redis.ConnectionMultiplexerFactory	.ctor
+UiPath.Caching.Locking.NullDistributedLock	.ctor
+redis	UiPath.Caching.Redis.RedisConnector	.ctor
+UiPath.Caching.Config.StartupPrecompile	Start
+redis	UiPath.Caching.Redis.RedisConnector	CreateLazyConnection
+redis	UiPath.Caching.Redis.ClusterConfigurationReader	.cctor
+UiPath.Caching.CacheOptions	get_DistributedLockPollInterval
+UiPath.Caching.Config.StartupPrecompile	IsDisabledBySwitch
+redis	UiPath.Caching.Config.BroadcastExtensions+<>c	<AddRedisPubSub>b__
+redis	UiPath.Caching.Redis.ClusterConfigurationReader	.ctor
+redis	UiPath.Caching.Redis.RedisConnectionOptions	get_EnableHangDetection
+UiPath.Caching.Config.StartupPrecompile	ShouldStart
+UiPath.Caching.CacheOptions	get_DistributedLockMaxPollInterval
+redis	UiPath.Caching.Redis.RedisConnectionOptions	get_HangDetectionDueTime
+UiPath.Caching.CacheOptions	get_Separator
+redis	UiPath.Caching.Redis.RedisConnectionOptions	get_HangDetectionPeriod	get_StaleEndpointThreshold	get_StaleEndpointScanInterval
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_UseStreamsOnQuirkServers
+redis	UiPath.Caching.Redis.RedisConnectionOptions	get_EnableStaleEndpointDetection
+UiPath.Caching.Config.CacheOptionsLockValidator	.ctor
+UiPath.Caching.Redis.ReservedRedisKeyspaceValidator	.ctor
+redis	UiPath.Caching.Broadcast.CacheEventFormatter	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisPubSubTopicProvider	.ctor
+UiPath.Caching.Config.CacheKeyCasingSeeder	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisPubSubTopicOptions	get_ConnectionMonitorEnabled
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions+<>c__DisplayClass	<AddDistributedCache>b__
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	CreateHashCache	IsTierEnabled
+redis	UiPath.Caching.Broadcast.Redis.RedisTopicProviderBase	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisPubSubTopicOptions	get_RedisChannelStrategy
+redis	UiPath.Caching.Broadcast.Redis.PrefixStrategy	.ctor
+UiPath.Caching.CacheOptions	get_Policies
+UiPath.Caching.Config.InMemoryCollectionExtensions+<>c	<AddMemory>b__
+redis	UiPath.Caching.CacheOptions	get_DefaultTopic
+redis	UiPath.Caching.Config.BroadcastExtensions+<>c	<AddRedisStreams>b__
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicProvider	.ctor
+UiPath.Caching.Config.BroadcastFlavors	Find
+redis	UiPath.Caching.Broadcast.Redis.BroadcastCapability	For
+UiPath.Caching.Config.BroadcastFlavors+<>c__DisplayClass	.ctor
+redis	UiPath.Caching.Broadcast.Redis.BroadcastCapability	.cctor
+redis	UiPath.Caching.Broadcast.Redis.BroadcastCapability+<>c	.cctor
+UiPath.Caching.Config.BroadcastFlavors+<>c__DisplayClass	<Find>b__
+redis	UiPath.Caching.Broadcast.Redis.BroadcastCapability+<>c	.ctor
+UiPath.Caching.CacheOptions	get_DefaultCachePolicy
+redis	UiPath.Caching.Broadcast.Redis.BroadcastCapability+<>c	<For>b__
+redis	UiPath.Caching.Broadcast.Redis.BroadcastCapability	.ctor
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	CreateProvider
+UiPath.Caching.Config.BroadcastFlavors	CreateInMemory
+redis	UiPath.Caching.Broadcast.Redis.StreamsProbeSettings	For
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	RequireTierPrerequisites
+redis	UiPath.Caching.Broadcast.TopicKey	op_Implicit	.ctor
+UiPath.Caching.InMemoryCacheOptions	set_Topic
+redis	UiPath.Caching.Broadcast.Redis.PrefixStrategy	GetRedisKey
+redis	UiPath.Caching.Broadcast.TopicKey	get_Name
+UiPath.Caching.Config.CacheOptionsLockValidator	Validate
+redis	UiPath.Caching.Broadcast.Redis.PrefixStrategy	GetKey
+redis	UiPath.Caching.Config.PropagateCacheNullValuesFromMultilayer	.ctor
+redis	UiPath.Caching.Broadcast.Redis.StreamsProbeSettings	.ctor
+redis	UiPath.Caching.Broadcast.Redis.BroadcastCapability	Attach
+redis	UiPath.Caching.Broadcast.TopicFactory	.ctor
+UiPath.Caching.Redis.ReservedRedisKeyspaceValidator	Validate
+redis	UiPath.Caching.Broadcast.TopicFactory	AddProvider
+redis	UiPath.Caching.Broadcast.Redis.RedisPubSubTopicProvider	get_Name
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions	ValidatedFor
+redis	UiPath.Caching.SystemJsonByteSerializerProxy	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicProvider	get_Name
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions	Validated
+redis	UiPath.Caching.CacheOptions	get_ShardKeyEnabled
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions+<>c	<Validated>b__
+UiPath.Caching.Redis.ReservedRedisKeyspaceExtensions+<>c__DisplayClass	<ValidatedFor>b__
+UiPath.Caching.Config.CacheKeyCasingSeeder	Validate
+UiPath.Caching.Config.ServiceCollectionExtensions+<>c	<TryAddMemoryCacheFactory>b__
+UiPath.Caching.MemoryCacheFactory	.ctor
+UiPath.Caching.MemoryCacheFactory+SystemClockAdapter	.ctor
+redis	UiPath.Caching.Serialization.ValueReader	IsHeaderFree
+redis	UiPath.Caching.SystemJsonByteSerializerProxy	ExactOrNull
+redis	UiPath.Caching.Config.PropagateCacheNullValuesFromMultilayer	PostConfigure
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_CacheNullValues
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_FormatNegotiation
+redis	UiPath.Caching.Redis.FormatNegotiationOptions	get_Mode
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	CreateProviderCore	WithNeutralCacheKeyStrategy
+redis	UiPath.Caching.InMemoryRedisCacheOptions	ShallowCopy	set_CacheKeyStrategy	get_BroadcastEnable
+UiPath.Caching.Serialization.ValueSerializerRegistration	BuildRegistry
+UiPath.Caching.Serialization.ValueSerializerRegistration+<>c__DisplayClass	.ctor
+UiPath.Caching.Config.InMemoryCollectionExtensions+<>c__DisplayClass	<AddMemory>b__
+UiPath.Caching.Serialization.ValueSerializerRegistration+<>c	.cctor	.ctor
+UiPath.Caching.Serialization.ValueSerializerRegistry	.ctor
+UiPath.Caching.DisposedExtensions	ThrowIfDisposed
+UiPath.Caching.Config.CachingBuilder	NegotiationMode
+redis	UiPath.Caching.Broadcast.CacheEventFactory	.ctor
+redis	UiPath.Caching.Redis.RedisDistributedLock	.ctor
+redis	UiPath.Caching.CacheOptions	get_LargeValueThreshold	get_AuditEnabled
+UiPath.Caching.Config.DefaultCachePolicyFactory	.ctor
+redis	UiPath.Caching.Config.DefaultCachePolicyFactory	Resolve
+UiPath.Caching.Config.DefaultCachePolicyFactory	WithResolvedSerializer
+UiPath.Caching.Config.ServiceCollectionExtensions+<>c	<AddCaching>b__
+UiPath.Caching.Config.FlavorAliasProvider	.ctor
+redis	UiPath.Caching.Config.CachePolicyFactoryValidator+InheritedFailSafeSwitches	.ctor
+UiPath.Caching.Config.CachePolicyFactoryValidator	ValidatePolicies
+UiPath.Caching.Config.DefaultCachePolicyFactory	get_Default	get_Keys
+redis	UiPath.Caching.InMemoryRedisCacheProvider	.ctor
+UiPath.Caching.Config.BroadcastFlavor	get_Topic
+UiPath.Caching.CacheOptions	get_DisabledProviderFallback
+UiPath.Caching.Config.BroadcastFlavor	get_Alias
+UiPath.Caching.InMemoryCacheProvider	.ctor
+UiPath.Caching.Config.BroadcastFlavors	IsAvailable
+redis	UiPath.Caching.Config.AdapterPolicyFactory	.ctor
+UiPath.Caching.InMemoryCacheOptions	get_BroadcastEnable	get_Topic
+redis	UiPath.Caching.Negotiation.GatedFrameWrites	get_Never	.cctor
+redis	UiPath.Caching.Redis.RedisCacheProvider	.ctor
+redis	UiPath.Caching.Negotiation.GatedFrameWrites	.ctor
+redis	UiPath.Caching.Serialization.ValueSerializerRegistry	get_IsEmpty
+redis	UiPath.Caching.InMemoryRedisCacheProvider	get_Name
+redis	UiPath.Caching.Config.AdapterPolicyFactory	get_Default	.cctor
+redis	UiPath.Caching.SerializerPolicy	.ctor
+UiPath.Caching.InMemoryRedisCacheOptions	.cctor
+redis	UiPath.Caching.SerializerPolicy	set_Write	set_Read	set_MigrateOnRead
+redis	UiPath.Caching.InMemoryRedisCacheProvider	get_Enabled
+redis	UiPath.Caching.Config.AdapterPolicyFactory+Merged	.ctor	get_Policy
+redis	UiPath.Caching.Config.AdapterPolicyFactory	get_Keys
+redis	UiPath.Caching.Config.CachePolicyFactoryValidator+<>c__DisplayClass	<ValidateStaleReadsWithRedis>b__
+redis	UiPath.Caching.Config.AdapterPolicyFactory	Resolve
+UiPath.Caching.CachePolicy	.ctor
+redis	UiPath.Caching.InMemoryRedisCacheProvider	RunChecks
+UiPath.Caching.InMemoryCacheProvider	get_Name
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_LocalMaxExpiration
+redis	UiPath.Caching.InMemoryRedisCacheProvider	IsCap
+redis	UiPath.Caching.Config.FlavorAliasProvider+<>c__DisplayClass	<Select>b__
+UiPath.Caching.CacheOptions	get_SourceUri
+redis	UiPath.Caching.Config.CachePolicyFactoryValidator	ValidateDistributedFailSafeBroadcast	ValidateStaleReadsWithRedis
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_MaintainerCheckInterval
+redis	UiPath.Caching.Config.CachePolicyFactoryValidator+<>c__DisplayClass	.ctor
+redis	UiPath.Caching.Config.CachePolicyFactoryValidator	StaleReadsWithoutDistributed
+redis	UiPath.Caching.Redis.Guard	NotWhiteSpace
+redis	UiPath.Caching.Redis.RedisCacheProvider	get_Name
+UiPath.Caching.CacheFactory	.ctor
+UiPath.Caching.Logging.BaseNameMaskingPolicy	For
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_Topic
+UiPath.Caching.InMemoryCacheProvider	get_Enabled
+UiPath.Caching.CacheFactory	AddProvider
+redis	UiPath.Caching.InMemoryRedisCacheProvider	LogUncappedLocalTier
+redis	UiPath.Caching.SerializerPolicy	get_Write
+redis	UiPath.Caching.Redis.RedisCacheProvider	Create
+UiPath.Caching.Config.BroadcastFlavors	CreateInMemoryPlain
+redis	UiPath.Caching.Negotiation.FormatNegotiation	Create
+UiPath.Caching.InMemoryCacheProvider	UiPath.Caching.IStartupChecks.RunStartupChecks
+redis	UiPath.Caching.Config.AdapterPolicyFactory+Merged	get_Source
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_FramesInUse	get_EntryMetadataEnabled
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicProvider	get_Enabled
+UiPath.Caching.InMemoryCacheProvider	RunChecks
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_SizeLimit
+redis	UiPath.Caching.Redis.ConnectorKeyPrefix	For
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_LibraryFrames
+redis	UiPath.Caching.Redis.ConnectorKeyPrefix	.cctor
+redis	UiPath.Caching.Negotiation.FormatNegotiation	get_Inactive
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	EnsureBoundedWrites
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_KeyFormat
+UiPath.Caching.CacheOptions	get_ConnectionMonitorEnabled
+redis	UiPath.Caching.Redis.ConnectorKeyPrefix+<>c	.cctor
+redis	UiPath.Caching.Negotiation.FormatNegotiation	.cctor
+redis	UiPath.Caching.Distributed.UiPathDistributedCacheOptions	get_AllowUnboundedEntries
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_RedisKeyStrategyFactory
+UiPath.Caching.InMemoryCacheOptions	get_SizeLimit
+redis	UiPath.Caching.Redis.ConnectorKeyPrefix+<>c	.ctor
+redis	UiPath.Caching.Negotiation.FormatNegotiation	.ctor
+redis	UiPath.Caching.Distributed.UiPathDistributedCacheOptions	get_DefaultEntryExpiration
+redis	UiPath.Caching.Redis.DefaultRedisKeyStrategyFactory	.ctor
+UiPath.Caching.FailSafeLifetimeWarning	Log
+redis	UiPath.Caching.Redis.ConnectorKeyPrefix+<>c	<For>b__
+redis	UiPath.Caching.Negotiation.FormatNegotiation	get_Negotiator
+redis	UiPath.Caching.InMemoryRedisCacheProvider	CreateHashCache
+redis	UiPath.Caching.Redis.ConnectorKeyPrefix	.ctor
+UiPath.Caching.CachePolicy	set_LocalExpiration
+redis	UiPath.Caching.Config.RedisCollectionExtensions+<>c	<AddRedis>b__
+UiPath.Caching.FailSafeLifetimeWarning	CheckLocalPolicy
+redis	UiPath.Caching.InMemoryRedisCacheProvider	BuildHashCache
+redis	UiPath.Caching.Negotiation.FormatNegotiation	FrameWrites
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions+<>c__DisplayClass	<CreateProviderCore>b__
+redis	UiPath.Caching.Redis.DefaultRedisKeyStrategyFactory	Create
+redis	UiPath.Caching.Redis.RedisCacheProvider	get_Enabled
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	CreatePrivateRedisFactory	CreateRedisProvider
+redis	UiPath.Caching.Redis.PrefixRedisKeyStrategy	.ctor
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	WithDistributedKeyspace
+redis	UiPath.Caching.Config.InMemoryRedisCollectionExtensions+<>c	<AddInMemoryRedis>b__
+redis	UiPath.Caching.Redis.PrefixRedisKeyStrategy	get_Separator
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_MaintainerSearchPattern
+redis	UiPath.Caching.Config.InMemoryRedisCollectionExtensions+<>c__DisplayClass	.ctor
+redis	UiPath.Caching.Redis.PrefixRedisKeyStrategy	get_Prefix
+redis	UiPath.Caching.Config.BroadcastFlavors	CreateInMemoryRedis
+redis	UiPath.Caching.Distributed.UiPathDistributedCacheOptions	get_RedisKeyStrategyFactory
+redis	UiPath.Caching.InMemoryRedisCacheOptions	set_Topic
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	ResolveCacheKeyStrategy
+redis	UiPath.Caching.InMemoryRedisCacheOptions	set_BroadcastEnable
+redis	UiPath.Caching.Distributed.UiPathDistributedCacheOptions	get_CacheKeyStrategy
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	EnsureDifferentiatedKeyspace	ApplicationProbes
+redis	UiPath.Caching.Broadcast.TopicFactory	get_ProviderNames
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions+<ApplicationProbes>d__	.ctor
+redis	UiPath.Caching.Broadcast.TopicFactory+<>c	.cctor
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions+<ApplicationProbes>d__	System.Collections.Generic.IEnumerable<System.ValueTuple<System.String,StackExchange.Redis.RedisKey>>.GetEnumerator
+redis	UiPath.Caching.Broadcast.TopicFactory+<>c	.ctor
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions+<ApplicationProbes>d__	MoveNext
+redis	UiPath.Caching.Broadcast.TopicFactory+<>c	<get_ProviderNames>b__
+redis	UiPath.Caching.Broadcast.Redis.RedisPubSubTopicProvider	get_Enabled
+UiPath.Caching.CacheFactory	ValidatedFallback
+redis	UiPath.Caching.Config.ServiceCollectionExtensions+<>c__DisplayClass	.ctor
+redis	UiPath.Caching.Redis.RedisCacheProvider	<.ctor>b__
+UiPath.Caching.Config.FlavorAliasProvider	get_Name
+redis	UiPath.Caching.Redis.RedisKeyStrategies	Resolve
+redis	UiPath.Caching.Serialization.ValueSerializerRegistry	get_Empty	ValidateWriteNames
+UiPath.Caching.CacheFactory	GetProvider
+redis	UiPath.Caching.Serialization.ValueSerializerRegistry	.cctor
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions+<ApplicationProbes>d__	System.Collections.Generic.IEnumerator<System.ValueTuple<System.String,StackExchange.Redis.RedisKey>>.get_Current
+redis	UiPath.Caching.Serialization.ValueSerializerRegistry	WriteSerializerFor
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	TryProbe
+redis	UiPath.Caching.Redis.ReservedRedisKeyspace	get_Owner
+redis	UiPath.Caching.InMemoryRedisCacheProvider	<.ctor>b__
+UiPath.Caching.CachePolicy	set_DistributedExpiration
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions+<ApplicationProbes>d__	<>m__Finally1
+UiPath.Caching.Config.FlavorAliasProvider	Select
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions+<ApplicationProbes>d__	System.IDisposable.Dispose
+redis	UiPath.Caching.Redis.RedisCacheOptions	ShallowCopy
+UiPath.Caching.Config.FlavorAliasProvider+<>c__DisplayClass	.ctor
+redis	UiPath.Caching.Redis.FormatNegotiationOptions	Clone
+UiPath.Caching.Config.FlavorAliasProvider	Attach
+redis	UiPath.Caching.Redis.RedisCacheOptions	set_FormatNegotiation
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions+DistributedRedisKeyStrategyFactory	.ctor
+redis	UiPath.Caching.Redis.RedisCacheBase	.ctor
+redis	UiPath.Caching.Redis.RedisCacheOptions	set_RedisKeyStrategyFactory
+UiPath.Caching.Logging.AlwaysMaskKeyMaskingPolicy	.cctor
+UiPath.Caching.Config.FlavorAliasProvider	Start
+redis	UiPath.Caching.Redis.RedisCacheOptions	set_CacheKeyStrategy	set_AwaitRefresh
+UiPath.Caching.Logging.AlwaysMaskKeyMaskingPolicy	.ctor
+redis	UiPath.Caching.RawByteSerializerProxy	.ctor
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_KeyPrefix
+UiPath.Caching.Config.LockSettingsValidator	ValidateCross
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	AdapterPolicies
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_ConnectionMonitorEnabled	get_DefaultExpiration
+UiPath.Caching.InMemoryCacheProvider	CreateCache
+redis	UiPath.Caching.Redis.RedisCacheBase	get_DefaultPolicy
+redis	UiPath.Caching.CacheFactory	CreateHashCache
+redis	UiPath.Caching.Config.InMemoryRedisCollectionExtensions+<>c__DisplayClass	<AddInMemoryRedis>b__
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_KeyReadTelemetryEnabled
+UiPath.Caching.InMemoryCacheProvider	BuildCache
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_ReadScriptsEnabled
+redis	UiPath.Caching.Redis.RedisCacheProvider	CreateHashCache
+redis	UiPath.Caching.Config.BroadcastFlavors	OfTopic
+redis	UiPath.Caching.Redis.RedisCacheBase	get_Telemetry
+UiPath.Caching.NullCache	.cctor
+UiPath.Caching.KeyMasker	For
+redis	UiPath.Caching.Redis.RedisCacheProvider	BuildHashCache
+redis	UiPath.Caching.Config.BroadcastFlavors+<>c__DisplayClass	<OfTopic>b__
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_MasterReadWindow
+UiPath.Caching.Config.FlavorAliasProvider	get_Enabled
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_ReadFrom
+UiPath.Caching.Config.CachePolicyMerger	Merge
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_AwaitRefresh
+UiPath.Caching.NullCache	.ctor
+redis	UiPath.Caching.Serialization.ValueSerializerRegistry	TryResolve
+UiPath.Caching.KeyMasker	.ctor
+redis	UiPath.Caching.Redis.RedisHashCache	.ctor
+redis	UiPath.Caching.Policies.EmptyResiliencePipelineProvider	Get
+redis	UiPath.Caching.Policies.EmptyResiliencePipeline	.cctor
+UiPath.Caching.CacheFactory	CreateCache
+redis	UiPath.Caching.Policies.EmptyResiliencePipeline	.ctor
+redis	UiPath.Caching.Serialization.ValueFormatResolver	.ctor
+redis	UiPath.Caching.Serialization.ValueFormatResolver+ReadKeyComparer	get_Instance	.cctor	.ctor
+redis	UiPath.Caching.CacheFactory	FindProvider
+redis	UiPath.Caching.Redis.ConnectingPipeline	.ctor
+UiPath.Caching.InnerTier	get_None
+redis	UiPath.Caching.InMemoryRedisCacheProvider	UiPath.Caching.IStartupChecks.RunStartupChecks
+UiPath.Caching.InnerTier	.cctor
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_EntryFactory
+UiPath.Caching.NoInnerTier	.ctor
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_CacheNullValues
+redis	UiPath.Caching.CacheKey	get_Name
+UiPath.Caching.CachePolicy	get_DistributedExpiration
+UiPath.Caching.MultilayerCacheBase	.ctor
+UiPath.Caching.Config.FlavorAliasProvider	CreateCache
+UiPath.Caching.CachePolicy	set_LocalExpirationDisconnected
+redis	UiPath.Caching.Redis.PrefixRedisKeyStrategy	GetRedisKey
+UiPath.Caching.MultilayerCacheBase+<>c__DisplayClass	.ctor
+UiPath.Caching.Config.FlavorAliasProvider	Target
+redis	UiPath.Caching.Redis.PrefixRedisKeyStrategy	get_KeyPrefix
+UiPath.Caching.InnerTier	For
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions+DistributedRedisKeyStrategyFactory	Create
+redis	UiPath.Caching.Redis.RedisCacheProvider	CreateCache
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_HashFieldBatchSize
+redis	UiPath.Caching.Redis.RedisHashCache	set_ValueSerializers
+redis	UiPath.Caching.Redis.RedisCacheProvider	BuildCache
+redis	UiPath.Caching.Redis.RedisHashCache	get_EffectiveFormat	set_EffectiveFormat
+redis	UiPath.Caching.Config.CachePolicyFactoryValidator	ValidateDistributedFailSafe
+redis	UiPath.Caching.Redis.RedisHashCache	get_ValueSerializers
+redis	UiPath.Caching.FailSafeLifetimeWarning	LogRedisWindows
+redis	UiPath.Caching.Redis.RedisHashCache	set_Migration
+UiPath.Caching.CachePolicy	set_BackgroundDistributedWrite
+redis	UiPath.Caching.FailSafeLifetimeWarning	CheckWindow
+redis	UiPath.Caching.MultilayerHashCache	.ctor
+redis	UiPath.Caching.SharedInnerTier	.ctor
+UiPath.Caching.KeyMasker	.cctor
+redis	UiPath.Caching.MultilayerHashCache+<>c	.cctor
+UiPath.Caching.InnerTier	.ctor
+redis	UiPath.Caching.Redis.RedisCache	.ctor
+redis	UiPath.Caching.SharedInnerTier	VersionedFor
+redis	UiPath.Caching.MultilayerHashCache+<>c	.ctor
+UiPath.Caching.CachePolicy	get_LocalExpiration
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_PeerFieldUpdates
+redis	UiPath.Caching.MultilayerHashCache+<>c	<.ctor>b__
+redis	UiPath.Caching.SharedInnerTier	LimitsFor
+redis	UiPath.Caching.Redis.FrameScripts	.cctor
+UiPath.Caching.CachePolicy	get_LocalExpirationDisconnected
+redis	UiPath.Caching.Broadcast.TopicFactory	Get
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_PeerFieldUpdateMaxFields
+redis	UiPath.Caching.Redis.FrameScripts	BuildRefresh
+redis	UiPath.Caching.Config.RedisCollectionExtensions+<>c	<AddIRedisPlannedMaintenance>b__
+redis	UiPath.Caching.Broadcast.TopicFactory	GetProvider
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_PeerFieldUpdateMaxBytes
+UiPath.Caching.CachePolicy	get_LocalExpirationOnRead	set_Lock
+redis	UiPath.Caching.Redis.PeerFieldLimits	.ctor
+UiPath.Caching.InMemoryCacheOptions	get_LocalMaxExpiration
+redis	UiPath.Caching.FrameTiers	KeepsBounds
+UiPath.Caching.Config.CachePolicyFromMultilayerOptions	Build
+UiPath.Caching.Config.CachePolicyMerger	Combine
+UiPath.Caching.CachePolicy	set_RefreshLocalOnPeerWrite	get_LocalJitterMaxDuration
+redis	UiPath.Caching.Redis.RedisPlannedMaintenance	.ctor
+UiPath.Caching.InMemoryCacheOptions	get_LocalMaxExpirationDisconnected
+redis	UiPath.Caching.Redis.RedisPlannedMaintenance	.cctor
+redis	UiPath.Caching.InMemoryRedisCacheProvider	CreateCache
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_LocalMaxExpirationDisconnected
+redis	UiPath.Caching.Redis.RedisHashCache	get_KeepsBounds
+redis	UiPath.Caching.Redis.RedisPlannedMaintenance	RetentionTicks
+redis	UiPath.Caching.InMemoryRedisCacheProvider	BuildCache
+UiPath.Caching.CachePolicy	set_LocalExpirationOnRead
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_DefaultExpiration
+redis	UiPath.Caching.Config.ServiceCollectionExtensions+<>c__DisplayClass	<AddCaching>b__
+UiPath.Caching.MultilayerCache	.ctor
+UiPath.Caching.InMemoryCacheOptions	get_DefaultExpiration
+UiPath.Caching.CachePolicy	set_LocalJitterMaxDuration
+UiPath.Caching.LockProfile	.ctor
+UiPath.Caching.CachePolicy	get_RefreshLocalRetryWindow
+UiPath.Caching.LockProfile	set_LocalSingleFlightEnabled
+UiPath.Caching.CachePolicy	get_FactoryTimeout
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_RemoveUnreadable
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_DistributedLockSkipReread
+UiPath.Caching.LockProfile	set_LocalSingleFlightTimeout
+UiPath.Caching.CachePolicy	set_FactoryTimeout
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_FrameClock
+UiPath.Caching.CachePolicy	get_JitterMaxDuration
+redis	UiPath.Caching.Redis.RedisCache	TombstoneGraceOf
+UiPath.Caching.LockProfile	set_DistributedLockEnabled
+UiPath.Caching.CachePolicy	get_BackgroundDistributedWrite
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_RemoveTombstone
+UiPath.Caching.LockProfile	set_DistributedLockTimeout
+redis	UiPath.Caching.Redis.RedisCache	WriteStampOf
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_WriteStamp
+UiPath.Caching.LockProfile	set_DistributedLockExpiry
+UiPath.Caching.CachePolicy	get_RefreshLocalOnPeerWrite
+redis	UiPath.Caching.Redis.RedisCache	LibraryFramesOf
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_DisconnectedWriteReplayLimit
+UiPath.Caching.CachePolicy	get_Rehydrate
+UiPath.Caching.LockProfile	set_DistributedLockSkipReread
+UiPath.Caching.CachePolicy	set_RefreshLocalRetryWindow	get_Lock	set_JitterMaxDuration
+UiPath.Caching.MultilayerCacheBase+Defaults	.cctor
+UiPath.Caching.CachePolicy	get_RehydrateEnabled
+redis	UiPath.Caching.PrefixCacheKeyStrategy	.ctor
+UiPath.Caching.CachePolicy	set_RehydrateEnabled
+redis	UiPath.Caching.MultilayerCacheBase+<>c__DisplayClass	<.ctor>b__
+UiPath.Caching.InMemoryCacheOptions	get_DistributedLockSkipReread
+UiPath.Caching.CachePolicy	set_Rehydrate
+redis	UiPath.Caching.Redis.RedisCache	set_EntryMetadataEnabled	set_ValueSerializers
+UiPath.Caching.Config.CachePolicyMerger	MergeLock
+redis	UiPath.Caching.Redis.RedisCache	set_EffectiveFormat	set_Migration	set_FrameWrites
+UiPath.Caching.CachePolicy	get_FailSafeEnabled
+redis	UiPath.Caching.Redis.RedisCache	StartReplay
+UiPath.Caching.CachePolicy	get_FailSafeMaxStaleAge	get_FailSafeCooldown	get_FailSafeTimeout	set_FailSafeEnabled
+redis	UiPath.Caching.Broadcast.TopicSelectionValidator	.ctor
+UiPath.Caching.CachePolicy	get_FailSafeDistributedReadTimeout
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamHealthMaintainer	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamHealthMaintainer+<>c	.cctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_SlowObserverThreshold
+UiPath.Caching.CachePolicy	set_FailSafeMaxStaleAge
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamHealthMaintainer+<>c	.ctor
+redis	UiPath.Caching.Redis.RedisCache	get_KeepsBounds	UiPath.Caching.IStaleCopyTier.get_GivesStaleCopies
+UiPath.Caching.CachePolicy	get_FailSafeDistributedEnabled
+redis	UiPath.Caching.Redis.RedisCache	get_EntryMetadataEnabled
+UiPath.Caching.CachePolicy	set_FailSafeCooldown
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_GroupHold
+UiPath.Caching.CachePolicy	get_FailSafeDistributedMaxStaleAge
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamHealthMaintainer	set_GroupHold
+redis	UiPath.Caching.Broadcast.Redis.StreamStatistics	.ctor
+UiPath.Caching.CachePolicy	set_FailSafeTimeout	get_Serializer
+redis	UiPath.Caching.Telemetry.ObservableTelemetry	TryGet
+UiPath.Caching.CachePolicy	get_FailSafeAllowStaleReads
+redis	UiPath.Caching.Negotiation.FormatNegotiationService	.ctor
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_TrackStatistics
+redis	UiPath.Caching.Redis.RedisPlannedMaintenance	StartAsync
+UiPath.Caching.CachePolicy	set_FailSafeDistributedReadTimeout
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_CompactionPercentage
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_PollBatchSize
+redis	UiPath.Caching.Redis.RedisPlannedMaintenance	ProbeKeyFor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_FieldName
+redis	UiPath.Caching.Redis.RedisPlannedMaintenance	StrategyFor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_MaxLength
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_EntryFactory
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_PinnedKeyFormat
+UiPath.Caching.CachePolicy	set_FailSafeDistributedEnabled
+UiPath.Caching.LockProfile	get_LocalSingleFlightEnabled
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_AutoAck
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_BackgroundWriteDrainTimeout
+UiPath.Caching.LockProfile	get_DistributedLockEnabled
+UiPath.Caching.CachePolicy	set_FailSafeDistributedMaxStaleAge
+UiPath.Caching.LockProfile	get_LocalSingleFlightTimeout
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_MaxBackgroundWrites
+UiPath.Caching.Config.CachePolicyFactoryValidator	ValidatePolicy
+UiPath.Caching.LockProfile	get_DistributedLockTimeout
+UiPath.Caching.CachePolicy	set_Serializer
+redis	UiPath.Caching.Redis.RedisConnector	add_ServerMaintenance
+UiPath.Caching.CacheEntryFactory	.ctor
+UiPath.Caching.CachePolicy	set_FailSafeAllowStaleReads
+redis	UiPath.Caching.Broadcast.TopicSelectionValidator	StartAsync
+UiPath.Caching.LockProfile	get_DistributedLockExpiry
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_ProfilerEnabled
+redis	UiPath.Caching.Broadcast.TopicSelectionValidator	Validate
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_EmitStreamReceivedEvent
+UiPath.Caching.LockProfile	get_DistributedLockSkipReread
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_BatchChunkSize
+UiPath.Caching.Config.CachePolicyFactoryValidator	ValidateNonNegative
+UiPath.Caching.Config.CachePolicyMerger	MergeSerializer
+redis	UiPath.Caching.Broadcast.TopicSelectionValidator	ResolvesToDefault
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_BatchConcurrentChunks
+redis	UiPath.Caching.Broadcast.TopicSelectionValidator	Check
+UiPath.Caching.Config.CachePolicyFactoryValidator	ValidateFailSafeSwitches
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_BatchTopicInvalidationThreshold
+redis	UiPath.Caching.Broadcast.TopicSelectionValidator	AddAliasProblems
+UiPath.Caching.CachePolicy	get_WriteSerializer
+redis	UiPath.Caching.Config.FlavorAliasProvider	Problem
+UiPath.Caching.CachePolicy	set_WriteSerializer
+redis	UiPath.Caching.HashCacheEntryBuilder	.ctor
+redis	UiPath.Caching.TimeProviderExtensions	ToDateTimeOffset
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_NotifyChannelStrategy
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_ConnectionMonitorEnabled
+redis	UiPath.Caching.InnerTier	get_Versioned
+redis	UiPath.Caching.TimeProviderExtensions	ToExpiration
+redis	UiPath.Caching.HashLocalMemorySetter	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_NotifyShardedPubSub
+redis	UiPath.Caching.Broadcast.TopicSelectionValidator	AddNullValueMismatches
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_NotifyChannelName	get_ConsumerCapacity
+redis	UiPath.Caching.Broadcast.TopicSelectionValidator	IsEnabled
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_ConnectionMonitorPeriod
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_FullMode
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamHealthMaintainer	StartAsync
+redis	UiPath.Caching.Redis.ConnectionStateMonitor	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamHealthMaintainer	Initialize
+redis	UiPath.Caching.Redis.ConnectionStateMonitor	ResetIsConnected
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_NotifySubscriberTimeout
+redis	UiPath.Caching.HashLocalMemorySetter	set_PeerApply
+redis	UiPath.Caching.Negotiation.NodeListStore	KeyFor
+redis	UiPath.Caching.Redis.ConnectionStateMonitor+<>c__DisplayClass	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_NotifySubscriberDueTime
+redis	UiPath.Caching.Redis.LibraryKeyNames	NodeList
+redis	UiPath.Caching.Redis.RedisCacheBase	add_OnConnectionFailed
+redis	UiPath.Caching.Redis.KeyEscaping	EscapeBraces
+redis	UiPath.Caching.Redis.RedisConnector	add_OnConnectionFailed
+redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions	ResolvePolicy
+redis	UiPath.Caching.CacheKey	op_Implicit
+redis	UiPath.Caching.Redis.RedisCacheBase	add_OnConnectionRestored
+redis	UiPath.Caching.Distributed.UiPathDistributedCacheOptions	get_PolicyName
+redis	UiPath.Caching.Negotiation.NodeListStore	.ctor
+redis	UiPath.Caching.Redis.RedisConnector	add_OnConnectionRestored
+redis	UiPath.Caching.Distributed.UiPathDistributedCache	.ctor
+redis	UiPath.Caching.Redis.LibraryKeyNames	MaintainerLock
+redis	UiPath.Caching.Redis.RedisCacheBase	add_OnReconnected
+redis	UiPath.Caching.SerializerPolicy	get_Read
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamHealthMaintainer	set_LockKey
+redis	UiPath.Caching.Redis.RedisConnector	add_OnReconnected
+redis	UiPath.Caching.SerializerPolicy	get_MigrateOnRead
+redis	UiPath.Caching.Redis.LibraryKeyNames	QuarantineMarker
+redis	UiPath.Caching.Broadcast.Redis.RedisTopicProviderBase	add_OnConnectionFailed
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamHealthMaintainer	set_Task
+redis	UiPath.Caching.Broadcast.Redis.RedisTopicProviderBase	get_ConnectionState
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamHealthMaintainer	get_Task
+redis	UiPath.Caching.Broadcast.Redis.RedisTopicProviderBase	add_OnConnectionRestored
+redis	UiPath.Caching.TaskObservation	Forget
+redis	UiPath.Caching.Broadcast.Redis.RedisTopicProviderBase	add_OnReconnected
+redis	UiPath.Caching.TaskObservation+<>c	.cctor
+redis	UiPath.Caching.Redis.ConnectionStateMonitor	add_OnConnectionRestored
+redis	UiPath.Caching.TaskObservation+<>c	.ctor
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_UseLocalOnlyWhenDisconnected
+redis	UiPath.Caching.Negotiation.FormatNegotiationService	StartAsync
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_ClearLocalOnReconnect
+redis	UiPath.Caching.Negotiation.FormatNegotiation	get_IsActive
+redis	UiPath.Caching.MultilayerCacheBase+PeerRefresher	.ctor
+redis	UiPath.Caching.Negotiation.FormatNegotiation	get_Advertisement
+redis	UiPath.Caching.MultilayerCacheBase+PeerRefresher	.cctor
+redis	UiPath.Caching.PeerWriteGuard	.ctor
+UiPath.Caching.Config.CachePolicyFactoryValidator	ValidateAgainstEffectiveDefault
+redis	UiPath.Caching.PeerWriteGuard	Text
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_LockKeyStrategy
+UiPath.Caching.Config.CachePolicyFactoryValidator	Throw
+UiPath.Caching.DefaultCacheKeyStrategy	.ctor
+UiPath.Caching.MemoryCacheFactory	Get
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_CacheKeyStrategy	get_TopicKeyStrategy
+UiPath.Caching.MemoryCacheFactory+SystemClockAdapter	get_UtcNow
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_SizeProvider
+UiPath.Caching.MultilayerCacheBase	BoundedTimeout
+UiPath.Caching.InnerTier	get_Connection	get_IsShared
+UiPath.Caching.MultilayerCacheBase	GetConnectionMonitor
+UiPath.Caching.BackgroundWrites	.ctor
+UiPath.Caching.FillWatches	.ctor	CreateShards
+UiPath.Caching.FillWatches+Shard	.ctor
+UiPath.Caching.MultilayerCacheBase	set_BatchChunkSize	set_BatchConcurrentChunks
+redis	UiPath.Caching.FailSafeLifetimeWarning	RedisWindow
+redis	UiPath.Caching.Redis.RedisCache	UiPath.Caching.IFrameTier.get_ObservedClock
+UiPath.Caching.MultilayerCacheBase	set_BatchTopicInvalidationThreshold
+redis	UiPath.Caching.Redis.RedisCacheBase	get_Clock
+redis	UiPath.Caching.Redis.RedisCache	get_IsFenced
+UiPath.Caching.CacheEventPublisher	.ctor
+redis	UiPath.Caching.InMemoryRedisCacheOptions	get_DisconnectedWriteReplayLimit
+UiPath.Caching.MultilayerCacheBase	get_Telemetry
+redis	UiPath.Caching.CacheFactory	get_PolicyFactory
+UiPath.Caching.Locking.DefaultDistributedLockKeyStrategy	.ctor
+redis	UiPath.Caching.NotCacheableException	IsCacheable
+redis	UiPath.Caching.CacheKeyHandler	.ctor
+UiPath.Caching.RehydrationCoordinator	.ctor
+redis	UiPath.Caching.CacheKeyHandler	get_Written	get_Buffered
+UiPath.Caching.MemoryCacheExtensions	Monitor
+UiPath.Caching.Disposable	get_Empty
+redis	UiPath.Caching.MultilayerCache	get_TakesAnchor
+UiPath.Caching.Disposable+EmptyDisposable	.cctor
+redis	UiPath.Caching.Redis.RedisCache	UiPath.Caching.IAnchoredTier.get_TakesAnchor
+redis	UiPath.Caching.MultilayerCacheBase	CallerWrite
+UiPath.Caching.Disposable+EmptyDisposable	.ctor
+redis	UiPath.Caching.CacheExpiration	ThrowIfNotPositive
+redis	UiPath.Caching.MultilayerCache	Unanchored
+redis	UiPath.Caching.MemoryCacheSetter	get_Writes
+UiPath.Caching.Broadcast.DefaultTopicKeyStrategy	.ctor
+UiPath.Caching.MemoryCacheSetter	.ctor
+UiPath.Caching.InMemoryCacheOptions	get_TrackStatistics
+redis	UiPath.Caching.CacheKey	TryNormalize
+redis	UiPath.Caching.Redis.ConnectionStateMonitor	get_IsConnected
+redis	UiPath.Caching.CacheKey	IsLowerAscii
+redis	UiPath.Caching.Redis.ConnectionStateMonitor+<>c__DisplayClass	<ResetIsConnected>b__
+redis	UiPath.Caching.Telemetry.NullTelemetryProvider	TrackEvent
+redis	UiPath.Caching.CacheKey	get_Casing
+UiPath.Caching.InMemoryCacheOptions	get_CompactionPercentage
+redis	UiPath.Caching.Redis.ConnectionStateMonitor+<>c	.cctor
+UiPath.Caching.InnerTier	get_Shared
+redis	UiPath.Caching.Redis.ConnectionStateMonitor+<>c	.ctor	<ResetIsConnected>b__
+UiPath.Caching.MemoryCacheSetter	set_Invalidations
+redis	UiPath.Caching.Redis.RedisCacheBase	get_IsConnected
+UiPath.Caching.MemoryCacheSetter	set_RepeatInvalidation
+redis	UiPath.Caching.Redis.RedisConnector	get_IsConnected
+redis	UiPath.Caching.CacheEntryBuilder	get_KeyStrategy
+redis	UiPath.Caching.Broadcast.Redis.RedisTopicProviderBase	get_IsConnected
+UiPath.Caching.MemoryCacheSetter	set_PeerRefresh
+redis	UiPath.Caching.Redis.ConnectionStateMonitor	Accept
+redis	UiPath.Caching.CacheKey	get_IsNull
+redis	UiPath.Caching.Redis.ConnectionStateMonitor	TrackEvent
+UiPath.Caching.MemoryCacheSetter	set_PeerRefreshChanged
+UiPath.Caching.InMemoryCacheOptions	get_EntryFactory
+redis	UiPath.Caching.TelemetrySafeguards	TryTrackEvent
+UiPath.Caching.CacheEntryBuilder	.ctor
+UiPath.Caching.LocalMemorySetter	.ctor
+redis	UiPath.Caching.Broadcast.DefaultTopicKeyStrategy	GetTopicKey
+redis	UiPath.Caching.Broadcast.DefaultTopicKeyStrategy+<>c	.cctor	.ctor
+redis	UiPath.Caching.SpanKey	ComposesName
+redis	UiPath.Caching.Broadcast.DefaultTopicKeyStrategy+<>c	<GetTopicKey>b__
+redis	UiPath.Caching.CacheKey	Normalize
+redis	UiPath.Caching.TypeExtensions	GetCacheFriendlyTypeName	.cctor
+redis	UiPath.Caching.CacheEntryOptions	set_CacheKey	set_CallerKey	set_TopicKey	set_Token	set_Expiration
+UiPath.Caching.MemoryCacheSetter	set_TokenChanged
+redis	UiPath.Caching.StaleCopy	Wanted
+redis	UiPath.Caching.CacheEntryOptions	get_CacheKey	get_Token
+UiPath.Caching.MemoryCacheSetter	set_DropsOnRefreshEvent
+redis	UiPath.Caching.InFlightKey	.ctor
+redis	UiPath.Caching.MultilayerCache	ServesStaleReads
+UiPath.Caching.MemoryCacheSetter	set_RecordsLocalDeadline
+UiPath.Caching.DefaultCacheEntrySizeProvider	.ctor
+redis	UiPath.Caching.InFlightKey	Ticks	GetHashCode
+UiPath.Caching.MultilayerCache	StartReplay
+redis	UiPath.Caching.CacheEntryOptions	get_TopicKey
+redis	UiPath.Caching.MultilayerCacheBase	MarkInnerRead
+redis	UiPath.Caching.PeerWriteGuard	Watch
+redis	UiPath.Caching.Broadcast.TopicKey	GetHashCode	get_IsNull
+redis	UiPath.Caching.BackgroundWrites	Track	CountLocked
+redis	UiPath.Caching.BackgroundWrites+<>c	.cctor	.ctor	<CountLocked>b__
+UiPath.Caching.Broadcast.NullTopicFactory	Get
+redis	UiPath.Caching.TopicWatcher	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisTopicProviderBase	Create
+redis	UiPath.Caching.Broadcast.Redis.RedisTopicProviderBase+<>c	.cctor
+UiPath.Caching.Broadcast.NullTopicProvider	.cctor
+redis	UiPath.Caching.Broadcast.Redis.RedisTopicProviderBase+<>c	.ctor	<Create>b__
+UiPath.Caching.Broadcast.NullTopicProvider	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisTopicProviderBase+<>c__DisplayClass	.ctor	<Create>b__
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicProvider	CreateInternalTopic
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicProvider+<>c__DisplayClass	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicProvider	ResolveOptions	get_PubSubFallback
+UiPath.Caching.InMemoryCacheOptions	get_ConnectionMonitorEnabled
+redis	UiPath.Caching.Broadcast.Redis.RedisTopicProviderBase	get_LoggerFactory	get_Telemetry
+redis	UiPath.Caching.Broadcast.Redis.StreamsFallbackTopic	.ctor
+redis	UiPath.Caching.Broadcast.Redis.StreamsFallbackTopic+State	.cctor	.ctor
+redis	UiPath.Caching.Broadcast.Redis.StreamsProbeSettings	get_Action
+redis	UiPath.Caching.Broadcast.Redis.BroadcastCapability	add_Changed
+UiPath.Caching.Redis.NullConnectionStateMonitor	.cctor
+redis	UiPath.Caching.Broadcast.Redis.StreamsFallbackTopic	Wanted
+redis	UiPath.Caching.Broadcast.Redis.BroadcastCapability	get_State
+redis	UiPath.Caching.Broadcast.Redis.StreamsFallbackTopic	SwitchTo
+UiPath.Caching.Redis.NullConnectionStateMonitor	.ctor
+redis	UiPath.Caching.Broadcast.Redis.StreamsFallbackTopic+<>c__DisplayClass	.ctor
+redis	UiPath.Caching.Broadcast.Redis.StreamsFallbackTopic+State	get_Mode
+UiPath.Caching.Redis.NullConnectionStateMonitor	add_OnConnectionRestored
+redis	UiPath.Caching.Broadcast.Redis.StreamsFallbackTopic	ReasonCategory
+redis	UiPath.Caching.Broadcast.Redis.BroadcastCapability	get_PubSubIsRefused	get_Reason
+UiPath.Caching.InMemoryCacheOptions	get_UseLocalOnlyWhenDisconnected
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicProvider+<>c__DisplayClass	<CreateInternalTopic>b__
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicProvider	CreateStreamsTopic
+UiPath.Caching.InMemoryCacheOptions	get_ClearLocalOnReconnect
+redis	UiPath.Caching.Broadcast.Redis.RedisTopicProviderBase	get_Redis	get_Profiler
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicProvider+<>c__DisplayClass	<CreateStreamsTopic>b__
+UiPath.Caching.InMemoryCacheOptions	get_LockKeyStrategy
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_PollIntervalSet
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamContext	.ctor	get_SourceUri
+redis	UiPath.Caching.Broadcast.Redis.StreamSource	Of
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_EffectiveNotifiedPollInterval
+redis	UiPath.Caching.Broadcast.Redis.SignalingFetchWaiter	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_EffectiveNotifyMinInterval	get_NotifyEnabled
+redis	UiPath.Caching.Broadcast.Redis.StreamSuffixChannel	Create
+redis	UiPath.Caching.Broadcast.Redis.StreamSuffixChannelStrategy	.ctor
+redis	UiPath.Caching.Broadcast.Redis.StreamSuffixChannel	Resolve
+redis	UiPath.Caching.Broadcast.Redis.StreamSuffixChannelStrategy	GetRedisChannel
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamContext	get_ConsumerName
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamNotifyChannel	.ctor
+UiPath.Caching.InMemoryCacheOptions	get_CacheKeyStrategy
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamNotifyChannel+<>c__DisplayClass	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamNotifyChannel	.cctor
+redis	UiPath.Caching.Broadcast.ChannelHelper	CalculateBoundedCapacity
+redis	UiPath.Caching.Broadcast.DroppedEvents	.ctor
+UiPath.Caching.InMemoryCacheOptions	get_TopicKeyStrategy
+redis	UiPath.Caching.Broadcast.Redis.StreamConstants	.cctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamPort	.ctor
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamContext	get_Topic	get_EmitStreamReceivedEvent
+redis	UiPath.Caching.Broadcast.Redis.StreamsFallbackTopic+Bridge	.ctor
+redis	UiPath.Caching.Broadcast.Redis.SignalingFetchWaiter	Signal
+redis	UiPath.Caching.Broadcast.Redis.StreamsFallbackTopic+Bridge	Attach
+redis	UiPath.Caching.Broadcast.Redis.StreamsFallbackTopic+State	get_Bridge
+redis	UiPath.Caching.Broadcast.Redis.StreamsFallbackTopic	get_TopicKey	LogSwitched	TrackSwitched
+redis	UiPath.Caching.Broadcast.Redis.BroadcastCapability	Start
+redis	UiPath.Caching.Broadcast.Redis.BroadcastCapability+<>c__DisplayClass	.ctor
+UiPath.Caching.InMemoryCacheOptions	get_SizeProvider
+redis	UiPath.Caching.Broadcast.Redis.BroadcastCapability	WarnIfDifferent
+redis	UiPath.Caching.Broadcast.Redis.StreamsProbeSettings	get_ProbeKey
+redis	UiPath.Caching.Broadcast.Redis.StreamsFallbackTopic	Decide	get_OnDisposed	set_OnDisposed
+redis	UiPath.Caching.Broadcast.Redis.RedisTopicProviderBase	get_IsDisposed
+redis	UiPath.Caching.Broadcast.Redis.StreamsFallbackTopic	Subscribe
+redis	UiPath.Caching.TopicWatcher	get_Key	Attach
+redis	UiPath.Caching.BackgroundWrites	Mark	Stripe
+redis	UiPath.Caching.MultilayerCache	ForInnerRead
+redis	UiPath.Caching.Redis.RedisCache	ServesStaleReads	FormatFor
+redis	UiPath.Caching.Serialization.ValueFormatResolver	For	WriteSource	get_Reader
+redis	UiPath.Caching.Redis.RedisCache	FrameFor	FramesUnder
+redis	UiPath.Caching.Serialization.FrameSpec	get_Window
+redis	UiPath.Caching.Serialization.ValueFormat	get_Sniff	get_Readable
+redis	UiPath.Caching.Serialization.PlainFormat	get_Frame
+redis	UiPath.Caching.Redis.RedisCache	get_OneGetEntryRead	ToRedisKey	get_Name
+redis	UiPath.Caching.Telemetry.TelemetryScope	.ctor	.cctor
+redis	UiPath.Caching.TelemetrySafeguards	IsListening
+redis	UiPath.Caching.Telemetry.TelemetryScope+<>c	.cctor	.ctor
+redis	UiPath.Caching.Telemetry.NullTelemetryProvider	get_IsListening
+redis	UiPath.Caching.Telemetry.TelemetryScope+<>c	<.ctor>b__
+redis	UiPath.Caching.Telemetry.TelemetryScope+Target	.ctor
+redis	UiPath.Caching.Redis.RedisCache+EntryReadSlot	.ctor
+redis	UiPath.Caching.Redis.ConnectingPipeline	TryConnect
+redis	UiPath.Caching.CacheKeyHandler	Return

@@ -76,6 +76,11 @@ public static class ServiceCollectionExtensions
             };
             configure?.Invoke(builder);
             builder.Complete();
+            if (builder.Enabled)
+            {
+                StartupPrecompile.Start();
+            }
+
             return services;
         }
 

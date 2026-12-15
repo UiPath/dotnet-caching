@@ -5,7 +5,6 @@ namespace UiPath.Caching.Broadcast;
 public sealed class CacheEventFactory(IOptions<CacheOptions> optionsAccessor) : ICacheEventFactory
 {
     private readonly Uri? _sourceUri = optionsAccessor.Value.SourceUri ?? CacheOptions.MachineUri;
-    private readonly ImmutableHashSet<string> _knownEventTypes = typeof(KnownEventTypes).GetAllPublicConstantValues<string>().ToImmutableHashSet(StringComparer.OrdinalIgnoreCase);
 
     public ICacheEvent Create(string cacheName, string eventType, CacheEventData eventData, string? id = null)
     {
@@ -24,5 +23,11 @@ public sealed class CacheEventFactory(IOptions<CacheOptions> optionsAccessor) : 
     }
 
     public bool IsKnown(string? eventType) =>
-         !string.IsNullOrEmpty(eventType) && _knownEventTypes.Contains(eventType);
+         !string.IsNullOrEmpty(eventType) && KnownTypes.Set.Contains(eventType);
+
+    // Built on the first IsKnown rather than at host start: the reflection and the set cost start time.
+    private static class KnownTypes
+    {
+        internal static readonly ImmutableHashSet<string> Set = typeof(KnownEventTypes).GetAllPublicConstantValues<string>().ToImmutableHashSet(StringComparer.OrdinalIgnoreCase);
+    }
 }

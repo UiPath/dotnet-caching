@@ -106,6 +106,11 @@ public static class RedisCollectionExtensions
         private ICachingBuilder AddRedisConnection(RedisConnectionOptions redisConnectionOptions)
         {
             RedisConfigurationOptionsProvider.ValidateTimeouts(redisConnectionOptions);
+            if (builder.Enabled)
+            {
+                StartupPrecompile.IncludeRedis();
+            }
+
             builder
                 .AddRedisProfiler(redisConnectionOptions.ProfilerEnabled)
                 .AddIRedisPlannedMaintenance(redisConnectionOptions.PlannedMaintenanceEnabled);

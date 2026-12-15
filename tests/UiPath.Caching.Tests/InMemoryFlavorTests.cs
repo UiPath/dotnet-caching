@@ -110,6 +110,132 @@ public class InMemoryFlavorTests
         factory.CreateCache(KnownCacheProviderNames.InMemoryRedis).Should().NotBeSameAs(factory.CreateCache(Alias));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Without_configuration_each_flavor_takes_the_base_options_and_its_own_topic(bool? broadcast)
+    {
+        using var provider = BuildWithoutConfiguration(broadcast);
+        var options = provider.GetRequiredService<IOptionsMonitor<InMemoryCacheOptions>>();
+        var expectedBroadcast = broadcast ?? new InMemoryCacheOptions().BroadcastEnable;
+
+        foreach (var (name, topic) in new[] { (Streams, KnownTopicNames.RedisStreams), (PubSub, KnownTopicNames.RedisPubSub) })
+        {
+            var flavor = options.Get(name);
+            flavor.SizeLimit.Should().Be(100);
+            flavor.BroadcastEnable.Should().Be(expectedBroadcast);
+            flavor.Topic.Should().Be(topic);
+        }
+
+        provider.GetRequiredService<ICacheFactory>().ProviderNames.Should().Contain(expectedBroadcast ? [Streams, PubSub] : [Alias]);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Flavor_section_binding_is_registered_only_when_there_is_configuration(bool hasConfiguration, bool populated)
+    {
+        var services = new ServiceCollection();
+        var settings = populated ? new Dictionary<string, string?> { ["Caching:InMemoryPubSub:SizeLimit"] = "200" } : [];
+        var configuration = hasConfiguration ? new ConfigurationBuilder().AddInMemoryCollection(settings).Build() : null;
+        services.AddCaching(configuration?.GetSection("Caching"), builder => builder.AddMemory(o => o.SizeLimit = 100));
+
+        var flavorSetups = services
+            .Where(d => d.ServiceType == typeof(IConfigureOptions<InMemoryCacheOptions>))
+            .Select(d => d.ImplementationInstance)
+            .OfType<ConfigureNamedOptions<InMemoryCacheOptions>>()
+            .Select(s => s.Name)
+            .Where(name => name != Options.DefaultName);
+
+        string[] expected = hasConfiguration ? [Streams, PubSub] : [];
+        flavorSetups.Should().BeEquivalentTo(expected);
+        using var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<IOptionsMonitor<InMemoryCacheOptions>>().Get(PubSub).SizeLimit.Should().Be(populated ? 200 : 100);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void The_memory_providers_build_the_broadcast_factories_only_with_broadcast_on(bool? broadcast, bool built)
+    {
+        var services = new ServiceCollection();
+        var counts = CountBroadcastFactories(services);
+        services.AddCaching(builder => builder.AddMemory(o =>
+        {
+            if (broadcast is { } value)
+            {
+                o.BroadcastEnable = value;
+            }
+        }));
+        using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<ICacheFactory>().CreateCache(Alias).Should().NotBeNull();
+
+        counts[typeof(ITopicFactory)].Should().BePositive("resolving it fails a broadcast host with no Redis connection");
+        counts.Where(c => c.Key != typeof(ITopicFactory)).Should().AllSatisfy(c => (c.Value > 0).Should().Be(built, c.Key.Name));
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void The_layered_providers_build_the_broadcast_factories_only_with_broadcast_on(bool? broadcast, bool built)
+    {
+        var services = new ServiceCollection();
+        var counts = CountBroadcastFactories(services);
+        services.AddCaching(builder => builder.AddRedisConnection(o => o.ConnectionString = "localhost:1").AddRedis().AddInMemoryRedis(o =>
+        {
+            if (broadcast is { } value)
+            {
+                o.BroadcastEnable = value;
+            }
+        }));
+        using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<ICacheFactory>().ProviderNames.Should().Contain(KnownCacheProviderNames.InMemoryRedis);
+
+        counts.Where(c => c.Key != typeof(ITopicFactory)).Should().AllSatisfy(c => (c.Value > 0).Should().Be(built, c.Key.Name));
+    }
+
+    private static Dictionary<Type, int> CountBroadcastFactories(ServiceCollection services)
+    {
+        var counts = new Dictionary<Type, int> { [typeof(ICacheEventFactory)] = 0, [typeof(IChangeTokenFactory)] = 0, [typeof(ITopicFactory)] = 0 };
+        services.AddSingleton<ICacheEventFactory>(_ => Count<ICacheEventFactory>(counts, NullCacheEventFactory.Instance));
+        services.AddSingleton<IChangeTokenFactory>(_ => Count<IChangeTokenFactory>(counts, NullChangeTokenFactory.Instance));
+        services.AddSingleton<ITopicFactory>(_ => Count<ITopicFactory>(counts, NullTopicFactory.Instance));
+        return counts;
+    }
+
+    private static T Count<T>(Dictionary<Type, int> counts, T instance)
+    {
+        counts[typeof(T)]++;
+        return instance;
+    }
+
+    private static ServiceProvider BuildWithoutConfiguration(bool? broadcast)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddCaching(
+            builder =>
+            {
+                builder.AddRedisConnection(o => o.ConnectionString = "localhost:1").AddBroadcast();
+                builder.AddMemory(o =>
+                {
+                    o.SizeLimit = 100;
+                    if (broadcast is { } value)
+                    {
+                        o.BroadcastEnable = value;
+                    }
+                });
+            },
+            o => o.KeyNamespace = "app");
+        return services.BuildServiceProvider();
+    }
+
     private static ServiceProvider Build(Dictionary<string, string?> settings, bool withInMemoryRedis = false)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).AddInMemoryCollection(new Dictionary<string, string?> { ["Caching:KeyNamespace"] = "app" }).Build();

@@ -20,4 +20,7 @@
   <ItemGroup>
     <ProjectReference Include="..\UiPath.Caching.Abstractions\UiPath.Caching.Abstractions.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Config\StartupMethods.txt" LogicalName="UiPath.Caching.StartupMethods.txt" />
+  </ItemGroup>
 </Project>
