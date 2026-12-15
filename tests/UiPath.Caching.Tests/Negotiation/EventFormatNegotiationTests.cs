@@ -141,8 +141,8 @@ public class EventFormatNegotiationTests
             .Should().BeEquivalentTo(
             [
                 ("kind", "nodes", 1d),
-                ("kind", "channels", 2d),
-                ("kind", "short_channels", 2d),
+                ("kind", "unaccounted_subscriber_channels", 2d),
+                ("kind", "missing_subscriber_channels", 2d),
             ]);
     }
 
