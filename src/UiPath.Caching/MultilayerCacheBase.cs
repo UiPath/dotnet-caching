@@ -41,20 +41,6 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private const string FailSafeTagReason = "reason";
     private const string FailSafeTagSource = "source";
 
-    private static readonly CachePolicy HardcodedDefaults = new()
-    {
-        RefreshLocalOnPeerWrite = true,
-        Lock = new LockProfile
-        {
-            LocalSingleFlightEnabled = true,
-            DistributedLockEnabled = false,
-            LocalSingleFlightTimeout = TimeSpan.FromMilliseconds(500),
-            DistributedLockTimeout = TimeSpan.FromMilliseconds(500),
-            DistributedLockExpiry = TimeSpan.FromSeconds(5),
-            DistributedLockSkipReread = false,
-        },
-    };
-    private static readonly ConditionalWeakTable<CachePolicy, CachePolicy> FailSafeOff = [];
     private readonly PeerWriteGuard? _peerWrites;
     private readonly IDistributedLock _distributedLock;
     private readonly IDistributedLockKeyStrategy _lockKeyStrategy;
@@ -94,7 +80,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
         _multiLayerCacheOptions = multiLayerCacheOptions;
         _defaultPolicy = CachePolicyMerger.Merge(
             CachePolicyMerger.Merge(CachePolicyFromMultilayerOptions.Build(multiLayerCacheOptions), policyFactory.Default),
-            HardcodedDefaults);
+            Defaults.Policy);
         CachePolicyFactoryValidator.ValidateAgainstEffectiveDefault(policyFactory, cacheOptions.DistributedLockPollInterval, _defaultPolicy);
         _memoryCache = memoryCacheFactory.Get(memoryOptions);
         _memoryOptions = memoryOptions;
@@ -301,7 +287,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
     }
 
     private protected static CachePolicy WithoutFailSafe(CachePolicy policy) =>
-        policy.FailSafeEnabled != true ? policy : FailSafeOff.GetValue(policy, static p => CachePolicyMerger.Merge(new CachePolicy { FailSafeEnabled = false }, p));
+        policy.FailSafeEnabled != true ? policy : FailSafeOff.Table.GetValue(policy, static p => CachePolicyMerger.Merge(new CachePolicy { FailSafeEnabled = false }, p));
 
     /// <summary>A timeout a cancellation source takes: <c>CancelAfter</c> throws beyond <see cref="int.MaxValue"/> milliseconds, so a misconfigured <c>Lock.LocalSingleFlightTimeout</c> degrades to that.</summary>
     private protected static TimeSpan BoundedTimeout(TimeSpan timeout) =>
@@ -796,4 +782,27 @@ public abstract partial class MultilayerCacheBase : IDisposable
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "A background write in {Cache} could not extend the local entry.")]
     private partial void LogBackgroundWriteNotExtended(Exception exception, string cache);
+
+    // Out of the base type, whose static constructor builds every logger delegate: building a cache reads these at host start.
+    private static class Defaults
+    {
+        internal static readonly CachePolicy Policy = new()
+        {
+            RefreshLocalOnPeerWrite = true,
+            Lock = new LockProfile
+            {
+                LocalSingleFlightEnabled = true,
+                DistributedLockEnabled = false,
+                LocalSingleFlightTimeout = TimeSpan.FromMilliseconds(500),
+                DistributedLockTimeout = TimeSpan.FromMilliseconds(500),
+                DistributedLockExpiry = TimeSpan.FromSeconds(5),
+                DistributedLockSkipReread = false,
+            },
+        };
+    }
+
+    private static class FailSafeOff
+    {
+        internal static readonly ConditionalWeakTable<CachePolicy, CachePolicy> Table = [];
+    }
 }

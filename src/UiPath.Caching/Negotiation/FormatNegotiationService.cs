@@ -16,7 +16,8 @@ internal sealed partial class FormatNegotiationService(FormatNegotiation negotia
     private int _started;
     private int _left;
 
-    public async Task StartAsync(CancellationToken cancellationToken)
+    // Not async: a node that does not advertise returns without building the state machine, which costs a JIT at host start.
+    public Task StartAsync(CancellationToken cancellationToken)
     {
         if (!negotiation.IsActive)
         {
@@ -26,33 +27,16 @@ internal sealed partial class FormatNegotiationService(FormatNegotiation negotia
                 StartBlind();
             }
 
-            return;
+            return Task.CompletedTask;
         }
 
-        var options = negotiation.Options;
         if (!negotiation.HasTransport)
         {
             StartBlind();
-            return;
+            return Task.CompletedTask;
         }
 
-        negotiation.PubSub?.WhenConfirmed(AdvertiseConfirmed);
-        if (negotiation.Negotiator is { } negotiator)
-        {
-            negotiator.ViewReader = TickAsync;
-        }
-
-        using (var startup = new CancellationTokenSource(Budget, negotiation.Clock))
-        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(startup.Token, cancellationToken))
-        {
-            await TickAsync(linked.Token).ConfigureAwait(false);
-        }
-
-        // A node that only reads has no decision to make, so it never reads the node list.
-        _loops = negotiation.Negotiator is null
-            ? [Task.Run(() => Loop(options.AdvertiseInterval, AdvertiseAsync), CancellationToken.None)]
-            : [Task.Run(ScheduledLoop, CancellationToken.None)];
-        Volatile.Write(ref _started, 1);
+        return StartAdvertisingAsync(cancellationToken);
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
@@ -221,6 +205,28 @@ internal sealed partial class FormatNegotiationService(FormatNegotiation negotia
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "A format negotiation step failed; it runs again at the next tick.")]
     private static partial void LogStepFailedUntilTick(ILogger logger, Exception exception);
+
+    private async Task StartAdvertisingAsync(CancellationToken cancellationToken)
+    {
+        var options = negotiation.Options;
+        negotiation.PubSub?.WhenConfirmed(AdvertiseConfirmed);
+        if (negotiation.Negotiator is { } negotiator)
+        {
+            negotiator.ViewReader = TickAsync;
+        }
+
+        using (var startup = new CancellationTokenSource(Budget, negotiation.Clock))
+        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(startup.Token, cancellationToken))
+        {
+            await TickAsync(linked.Token).ConfigureAwait(false);
+        }
+
+        // A node that only reads has no decision to make, so it never reads the node list.
+        _loops = negotiation.Negotiator is null
+            ? [Task.Run(() => Loop(options.AdvertiseInterval, AdvertiseAsync), CancellationToken.None)]
+            : [Task.Run(ScheduledLoop, CancellationToken.None)];
+        Volatile.Write(ref _started, 1);
+    }
 
     private async Task TickCoreAsync(CancellationToken cancellationToken)
     {

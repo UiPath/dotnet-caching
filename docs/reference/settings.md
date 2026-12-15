@@ -38,6 +38,8 @@ Every binding-visible property on every shipped options class, with shipped defa
 
 *Code-only seams:* the default `ICacheFactory` and `ICachePolicyFactory` registrations are swapped via the fluent `builder.UseCacheFactory<T>()` / `builder.UseCachePolicyFactory<T>()` extensions (instance and `Func<IServiceProvider, T>` overloads also exist). Both are intentionally not bindable from JSON — `ConfigurationBinder` has no string → `Type` converter. See [how-to/extending.md](../how-to/extending.md#swapping-the-default-factories) for custom factory wiring.
 
+*Startup precompile:* with `Enabled` on, `AddCaching` starts one background thread that compiles the methods a host runs before it is ready, so host start finds most of them compiled. Methods that only a host with a Redis connection runs are left out without `AddRedisConnection`. The thread is not started on one core or on a runtime without a JIT, and it ends when the list ends. Turn it off with the AppContext switch `UiPath.Caching.DisableStartupPrecompile`: `<RuntimeHostConfigurationOption Include="UiPath.Caching.DisableStartupPrecompile" Value="true" />` in the app's project file, or `AppContext.SetSwitch` before `AddCaching`.
+
 ---
 
 ## Caching:Connections:Redis (RedisConnectionOptions)

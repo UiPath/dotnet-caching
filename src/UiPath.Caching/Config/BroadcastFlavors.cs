@@ -53,6 +53,12 @@ internal static class BroadcastFlavors
         foreach (var name in flavors.Select(flavor => flavor.Name))
         {
             var section = builder.Configuration.GetSection(name);
+            // No configuration: binding the null section sets nothing, and the binder costs host start.
+            if (section is NullConfigurationSection { Value: null })
+            {
+                continue;
+            }
+
             RemovedConfigurationKeys.ThrowIfPresent(section, RemovedConfigurationKeys.Multilayer);
             builder.Services.Configure<TOptions>(name, options => section.Bind(options));
         }
@@ -94,6 +100,7 @@ internal static class BroadcastFlavors
     internal static InMemoryCacheProvider CreateInMemoryPlain(IServiceProvider sp) =>
         CreateInMemory(sp, KnownCacheProviderNames.InMemory, KnownCacheProviderNames.InMemory, available: true, sp.GetRequiredService<IOptions<InMemoryCacheOptions>>());
 
+    // With broadcast off the provider drops the change token and event factories, so they are not built.
     private static InMemoryRedisCacheProvider CreateInMemoryRedis(IServiceProvider sp, string name, string baseName, bool available, IOptions<InMemoryRedisCacheOptions> options) =>
         new(
             name,
@@ -103,9 +110,9 @@ internal static class BroadcastFlavors
             sp.GetRequiredService<IOptions<CacheOptions>>(),
             sp.GetRequiredService<IMemoryCacheFactory>(),
             sp.GetRequiredService<Func<ICacheFactory>>(),
-            sp.GetRequiredService<IChangeTokenFactory>(),
+            options.Value.BroadcastEnable ? sp.GetRequiredService<IChangeTokenFactory>() : NullChangeTokenFactory.Instance,
             sp.GetRequiredService<ITopicFactory>(),
-            sp.GetRequiredService<ICacheEventFactory>(),
+            options.Value.BroadcastEnable ? sp.GetRequiredService<ICacheEventFactory>() : NullCacheEventFactory.Instance,
             sp.GetRequiredService<ICachingTelemetryProvider>(),
             sp.GetRequiredService<ILoggerFactory>(),
             sp.GetRequiredService<IDistributedLock>(),
@@ -113,6 +120,7 @@ internal static class BroadcastFlavors
             sp.GetRequiredService<TimeProvider>(),
             BaseNameMaskingPolicy.For(sp.GetService<IKeyMaskingPolicy>(), baseName));
 
+    // With broadcast off the provider drops the change token and event factories, so they are not built. The topic factory is still resolved: it fails a broadcast host with no Redis connection.
     private static InMemoryCacheProvider CreateInMemory(IServiceProvider sp, string name, string baseName, bool available, IOptions<InMemoryCacheOptions> options) =>
         new(
             name,
@@ -121,8 +129,8 @@ internal static class BroadcastFlavors
             options,
             sp.GetRequiredService<IOptions<CacheOptions>>(),
             sp.GetRequiredService<IMemoryCacheFactory>(),
-            sp.GetRequiredService<ICacheEventFactory>(),
-            sp.GetRequiredService<IChangeTokenFactory>(),
+            options.Value.BroadcastEnable ? sp.GetRequiredService<ICacheEventFactory>() : NullCacheEventFactory.Instance,
+            options.Value.BroadcastEnable ? sp.GetRequiredService<IChangeTokenFactory>() : NullChangeTokenFactory.Instance,
             sp.GetRequiredService<ITopicFactory>(),
             sp.GetRequiredService<ICachingTelemetryProvider>(),
             sp.GetRequiredService<ILoggerFactory>(),
