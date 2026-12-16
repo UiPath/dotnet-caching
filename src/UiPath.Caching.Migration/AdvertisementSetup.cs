@@ -42,7 +42,8 @@ internal sealed record AdvertisementSetup(
                     return connector.Database;
                 };
             var store = new RouterAdvertisementStore(database, RouterServiceCollectionExtensions.NodeListKey(new CacheOptions { Separator = cacheOptions.Separator }, new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance }));
-            var scope = ScopeTokens.For(cacheOptions.KeyNamespace);
+            // The router's section names the scope; without one the application's own KeyNamespace does, so its entry is still attributed.
+            var scope = ScopeTokens.For(cacheOptions.KeyNamespace) ?? ScopeTokens.For(root.GetService<IOptions<CacheOptions>>()?.Value.KeyNamespace);
 
             // A source database adds no prefix of its own, so the key carries it; the library's connection adds it itself.
             var prefix = builder.SourceDatabase is null ? string.Empty : redisOptions?.KeyPrefix ?? string.Empty;

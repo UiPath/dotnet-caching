@@ -108,6 +108,34 @@ public sealed class CutoverHostTests
     }
 
     [Fact]
+    public async Task A_cutover_setting_with_no_key_namespace_anywhere_fails_router_creation()
+    {
+        var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        var noNamespace = new Dictionary<string, string?> { ["Caching:KeyNamespace"] = null };
+        await using var provider = Build(source, "g", router => router.UseCutoverWhen(_ => false), noNamespace);
+
+        var create = () => provider.GetRequiredService<IRouter>();
+
+        create.Should().Throw<InvalidOperationException>().WithMessage("UseCutoverWhen needs a KeyNamespace*");
+    }
+
+    [Fact]
+    public async Task A_cutover_setting_takes_the_application_key_namespace_when_the_router_section_has_none()
+    {
+        var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        var noNamespace = new Dictionary<string, string?> { ["Caching:KeyNamespace"] = null };
+        await using var provider = Build(
+            source,
+            "g",
+            router => router.UseCutoverWhen(_ => false),
+            noNamespace,
+            services => services.Configure<CacheOptions>(options => options.KeyNamespace = "inCode"));
+
+        provider.GetRequiredService<IRouter>().Should().NotBeNull();
+        await provider.DisposeAsync().AsTask().WaitAsync(Ct);
+    }
+
+    [Fact]
     public void A_write_format_setting_without_a_cutover_setting_fails_router_registration()
     {
         var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
@@ -248,7 +276,7 @@ public sealed class CutoverHostTests
         }
     }
 
-    private static ServiceProvider Build(FakeBackend source, string group, Action<RouterBuilder> configure, Dictionary<string, string?>? extra = null)
+    private static ServiceProvider Build(FakeBackend source, string group, Action<RouterBuilder> configure, Dictionary<string, string?>? extra = null, Action<IServiceCollection>? services = null)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -265,9 +293,10 @@ public sealed class CutoverHostTests
         }
 
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-        var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
-        services.AddCaching(configuration, builder => builder.AddRedisConnection());
-        services.AddCachingRouter(
+        var collection = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        collection.AddCaching(configuration, builder => builder.AddRedisConnection());
+        services?.Invoke(collection);
+        collection.AddCachingRouter(
             configuration,
             router =>
             {
@@ -277,6 +306,6 @@ public sealed class CutoverHostTests
                     .UseEnvelope(new InPlaceEnvelopeProxy());
                 configure(router);
             });
-        return services.BuildServiceProvider();
+        return collection.BuildServiceProvider();
     }
 }
