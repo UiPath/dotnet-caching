@@ -141,36 +141,7 @@ internal sealed partial class MoveScripts
                 return (long)reply;
             }
 
-            async Task<long?> AttemptAsync()
-            {
-                var transaction = _db.CreateTransaction();
-                var queued = new List<Task>();
-                transaction.AddCondition(Condition.HashEqual(control, "id", id));
-                transaction.AddCondition(Condition.StringEqual(key, expected));
-                if (requiredTarget is { } required)
-                {
-                    transaction.AddCondition(Condition.KeyExists(required));
-                }
-                var deleted = transaction.KeyDeleteAsync(key, Master);
-                if (await ExecuteAllAsync(transaction, queued).ConfigureAwait(false))
-                {
-                    return await deleted.ConfigureAwait(false) ? 1 : 0;
-                }
-
-                if (!await HoldsIdentityAsync(control, id).ConfigureAwait(false))
-                {
-                    return IdentityMismatch;
-                }
-
-                if (requiredTarget is { } remaining && !await _db.KeyExistsAsync(remaining, Master).ConfigureAwait(false))
-                {
-                    return 0;
-                }
-
-                return await _db.StringGetAsync(key, Master).ConfigureAwait(false) == expected ? null : 0;
-            }
-
-            return await WatchedAsync(AttemptAsync, owned).ConfigureAwait(false);
+            return await WatchedAsync(() => CompareDeleteAttemptAsync(key, control, id, expected, requiredTarget), owned).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsWrongType(ex))
         {
@@ -207,6 +178,35 @@ internal sealed partial class MoveScripts
             // The script checks the identity before it touches the key; so does this.
             return await HoldsIdentityAsync(control, id).ConfigureAwait(false) ? 0 : IdentityMismatch;
         }
+    }
+
+    private async Task<long?> CompareDeleteAttemptAsync(RedisKey key, RedisKey control, string id, RedisValue expected, RedisKey? requiredTarget)
+    {
+        var transaction = _db.CreateTransaction();
+        var queued = new List<Task>();
+        transaction.AddCondition(Condition.HashEqual(control, "id", id));
+        transaction.AddCondition(Condition.StringEqual(key, expected));
+        if (requiredTarget is { } required)
+        {
+            transaction.AddCondition(Condition.KeyExists(required));
+        }
+        var deleted = transaction.KeyDeleteAsync(key, Master);
+        if (await ExecuteAllAsync(transaction, queued).ConfigureAwait(false))
+        {
+            return await deleted.ConfigureAwait(false) ? 1 : 0;
+        }
+
+        if (!await HoldsIdentityAsync(control, id).ConfigureAwait(false))
+        {
+            return IdentityMismatch;
+        }
+
+        if (requiredTarget is { } remaining && !await _db.KeyExistsAsync(remaining, Master).ConfigureAwait(false))
+        {
+            return 0;
+        }
+
+        return await _db.StringGetAsync(key, Master).ConfigureAwait(false) == expected ? null : 0;
     }
 
     private Task<long> SourceSetWatchedAsync(RedisKey key, RedisKey control, string id, RedisValue value, long px, bool onlyIfAbsent) =>

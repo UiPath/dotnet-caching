@@ -315,20 +315,7 @@ internal sealed class InstanceMover
         // The delete-only sweep can cover more of the keyspace per step without increasing the copy guard's exposure.
         var count = _options.ScanCount ?? (state.State == KeyMoveStates.Done ? InstanceMoverOptions.SweepScanCount : InstanceMoverOptions.CopyScanCount);
         var page = await view.ScanPageAsync(pass.Units[pass.Unit], scan, pass.Cursor, count, cancellationToken).ConfigureAwait(false);
-        var candidates = new List<string>(page.Keys.Length);
-        HashSet<string>? seen = null;
-        foreach (var key in page.Keys)
-        {
-            if (!view.TryGetOwnedLogicalKey(key, out var logical) || Skips(pass, logical))
-            {
-                continue;
-            }
-
-            if ((seen ??= [with(StringComparer.Ordinal)]).Add(logical))
-            {
-                candidates.Add(logical);
-            }
-        }
+        var candidates = Candidates(pass, view, page.Keys);
 
         var index = 0;
         while (index < candidates.Count)
@@ -353,6 +340,26 @@ internal sealed class InstanceMover
 
         pass.Advance(page.Cursor, _scans.Length);
         return pass.Ended ? await EndAsync(pass, state, cancellationToken).ConfigureAwait(false) : InstanceMoverStep.Moving;
+    }
+
+    private List<string> Candidates(Pass pass, InstanceSide view, RedisKey[] keys)
+    {
+        var candidates = new List<string>(keys.Length);
+        HashSet<string>? seen = null;
+        foreach (var key in keys)
+        {
+            if (!view.TryGetOwnedLogicalKey(key, out var logical) || Skips(pass, logical))
+            {
+                continue;
+            }
+
+            if ((seen ??= [with(StringComparer.Ordinal)]).Add(logical))
+            {
+                candidates.Add(logical);
+            }
+        }
+
+        return candidates;
     }
 
     // A key only other groups own is theirs to move. A key shared across groups is moved by none, so it fails the pass.
@@ -389,20 +396,10 @@ internal sealed class InstanceMover
         {
             for (var i = 0; i < count; i++)
             {
-                if (_pace is { } pace)
+                if (_pace is { } pace && await PaceKeyAsync(pace, state, i, cancellationToken).ConfigureAwait(false) is { } stopped)
                 {
-                    // The pause check before the chunk read the rate's health for its first key. The later keys read it here, as one key at a time would have,
-                    // so the rate rises and falls on the clock of the keys, not on the clock of the chunks.
-                    if (i > 0)
-                    {
-                        await pace.Rate.EvaluateAsync(_paceUnit, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    if (await PaceAsync(pace, state, keys: 1, cancellationToken).ConfigureAwait(false) is { } stopped)
-                    {
-                        paced = stopped;
-                        break;
-                    }
+                    paced = stopped;
+                    break;
                 }
 
                 started.Add(DispatchKeyAsync(state, kind, candidates[start + i], cancellationToken));
@@ -425,18 +422,7 @@ internal sealed class InstanceMover
 
         // Every key of the chunk is counted, in the order of the page: a key already promoted when another one is held or fails must not be lost,
         // or a confirming pass could end clean over keys it moved. The first stop and the first failure go on after the last key is counted.
-        InstanceMoverStep? stop = null;
-        for (var i = 0; i < started.Count; i++)
-        {
-            if (!started[i].IsCompletedSuccessfully)
-            {
-                failure ??= ExceptionDispatchInfo.Capture(started[i].Exception?.GetBaseException() ?? new OperationCanceledException(cancellationToken));
-                continue;
-            }
-
-            var step = Apply(pass, state, candidates[start + i], started[i].Result);
-            stop ??= step;
-        }
+        var stop = CountChunk(pass, state, candidates, start, started, ref failure, cancellationToken);
 
         failure?.Throw();
         if (stop is not null)
@@ -450,6 +436,43 @@ internal sealed class InstanceMover
         }
 
         return RestartReason(pass) is { } why ? await RestartAsync(pass, state, why, cancellationToken).ConfigureAwait(false) : null;
+    }
+
+    private async Task<InstanceMoverStep?> PaceKeyAsync(InstanceMoverPace pace, StateRecord state, int i, CancellationToken cancellationToken)
+    {
+        // The pause check before the chunk read the rate's health for its first key. The later keys read it here, as one key at a time would have,
+        // so the rate rises and falls on the clock of the keys, not on the clock of the chunks.
+        if (i > 0)
+        {
+            await pace.Rate.EvaluateAsync(_paceUnit, cancellationToken).ConfigureAwait(false);
+        }
+
+        return await PaceAsync(pace, state, keys: 1, cancellationToken).ConfigureAwait(false);
+    }
+
+    private InstanceMoverStep? CountChunk(
+        Pass pass,
+        StateRecord state,
+        List<string> candidates,
+        int start,
+        List<Task<InstancePromotionOutcome>> started,
+        ref ExceptionDispatchInfo? failure,
+        CancellationToken cancellationToken)
+    {
+        InstanceMoverStep? stop = null;
+        for (var i = 0; i < started.Count; i++)
+        {
+            if (!started[i].IsCompletedSuccessfully)
+            {
+                failure ??= ExceptionDispatchInfo.Capture(started[i].Exception?.GetBaseException() ?? new OperationCanceledException(cancellationToken));
+                continue;
+            }
+
+            var step = Apply(pass, state, candidates[start + i], started[i].Result);
+            stop ??= step;
+        }
+
+        return stop;
     }
 
     // Counts the outcome of one key; a step to stop the page with, or null to go on.
