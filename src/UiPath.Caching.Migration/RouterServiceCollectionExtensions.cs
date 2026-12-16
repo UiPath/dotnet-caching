@@ -604,7 +604,7 @@ public static partial class RouterServiceCollectionExtensions
         if (builder.CutoverPredicate is { } cutoverPredicate)
         {
             ValidateCutoverSetup(section, setup);
-            if (builder.SourceDatabase is null)
+            if (builder.SourceDatabase is null && builder.InstanceMove is null && builder.HasSource)
             {
                 LogCutoverWithoutSourceConnection(logger);
             }
@@ -961,7 +961,7 @@ public static partial class RouterServiceCollectionExtensions
     [LoggerMessage(Level = LogLevel.Information, Message = "Caching router library options: {Options}")]
     private static partial void LogLibraryOptions(ILogger logger, string options);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "A cutover setting is registered without UseSourceConnection, so the router's node entry is written over the library's connection. While the library is down the entry ages out and the cutover gate cannot count this node. Pass UseSourceConnection(() => sourceDatabase).")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A cutover setting is registered without UseSourceConnection, so the router's node entry is written over the application's Redis connection only. If that connection is lost for longer than the node's liveness window, the entry goes stale and other nodes stop counting this node. For a router that has a source client, pass UseSourceConnection(() => sourceDatabase).")]
     private static partial void LogCutoverWithoutSourceConnection(ILogger logger);
 
     /// <summary>The key move node the library starts with, and the listening of each instance move group.</summary>

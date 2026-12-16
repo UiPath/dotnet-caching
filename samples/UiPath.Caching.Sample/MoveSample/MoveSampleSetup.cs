@@ -112,6 +112,7 @@ public static class MoveSampleSetup
 
     private static void AddFormatMove(RouterBuilder router, MoveSampleState sample, IMigrationStageSource stages) =>
         router
+            .UseSourceConnection(() => sample.Source.GetDatabase())
             .UseEnvelope(new LegacyEnvelope())
             .Add(new RouterCacheRegistration<SampleItem> { Name = CacheName, Group = Group, Source = new LegacyItemCache(sample.Source, ConnectionPrefix), RedisKey = LegacyItemCache.RedisKey })
             .UseKeyMove(stages, moves => moves.UseLibraryKeyPrefix(LibraryPrefix).OnAlert(sample.Record).AddGroup(Group, listed: true).AddCache(MovedCache()));

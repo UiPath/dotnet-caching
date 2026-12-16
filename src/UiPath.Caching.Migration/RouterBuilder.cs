@@ -88,6 +88,9 @@ public sealed class RouterBuilder
 
     internal IReadOnlyDictionary<string, RoutedEntry> Routed => _routed;
 
+    /// <summary>Whether any registered cache keeps a source.</summary>
+    internal bool HasSource => _routed.Values.Any(entry => !entry.Sourceless);
+
     /// <summary>The groups with a cache registered with no source.</summary>
     internal IReadOnlyCollection<string> SourcelessGroups => _sourcelessGroups;
 
