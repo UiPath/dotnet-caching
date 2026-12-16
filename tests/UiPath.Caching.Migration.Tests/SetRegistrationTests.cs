@@ -110,6 +110,20 @@ public sealed class SetRegistrationTests : RouterTestBase
         bound.Library.Should().BeOfType<KeyMoveSetClient>("it is served plain only once the group is done");
     }
 
+    [Theory]
+    [InlineData("a@b")]
+    [InlineData("a=b")]
+    public void A_set_group_name_that_cannot_be_a_token_is_refused(string group)
+    {
+        var builder = new RouterBuilder();
+
+        builder.Invoking(b => b.AddSet(Set("queue", group: group))).Should().Throw<ArgumentException>().WithMessage("*'" + group + "'*");
+    }
+
+    [Fact]
+    public void A_set_group_name_with_dots_dashes_and_colons_is_accepted() =>
+        new RouterBuilder().AddSet(Set("queue", group: "tenant-1.folders:v2")).Should().NotBeNull();
+
     private static RouterSetCacheRegistration Unbuilt(string name, string group = "g") => new()
     {
         Name = name,
