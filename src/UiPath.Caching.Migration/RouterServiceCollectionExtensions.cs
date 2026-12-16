@@ -946,7 +946,6 @@ public static partial class RouterServiceCollectionExtensions
     [LoggerMessage(Level = LogLevel.Information, Message = "Caching router library options: {Options}")]
     private static partial void LogLibraryOptions(ILogger logger, string options);
 
-
     /// <summary>The key move node the library starts with, and the listening of each instance move group.</summary>
     private sealed record LibraryMove(KeyMoveNode? Node, Dictionary<string, InstanceListening>? Listening, InstanceHostGates? Gates, InstanceStreamParts? Streams = null);
 
