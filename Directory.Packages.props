@@ -6,8 +6,8 @@
     <AutoFixture>4.18.1</AutoFixture>
     <CloudEvents>2.9.0</CloudEvents>
     <!-- Each dependency floor in one place: the family ships in lockstep, and a bump has a single line to change. -->
-    <MEVersion10>10.0.15</MEVersion10>
-    <MEVersion11>11.0.0</MEVersion11>
+    <MEVersion10>10.0.16</MEVersion10>
+    <MEVersion11>11.0.1</MEVersion11>
   </PropertyGroup>
   <!-- Per-TFM dependency floors: keep both groups in sync ID-for-ID, each on its own major.
        Order matters. Dependabot does not evaluate the conditions, so it sees one version per ID and
@@ -79,7 +79,7 @@
     <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.12.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.CodeFix.Testing" Version="1.1.4" />
     <!-- CodeFix.Testing 1.1.4 brings 9.0.6, which has known vulnerabilities; 9.0.21 is the first patched 9.x. -->
-    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.14" />
+    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
     <!-- Public API surface tracking (src libraries only; wired in src/Directory.Build.props) -->
     <PackageVersion Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" />
     <!-- Test related packages -->
