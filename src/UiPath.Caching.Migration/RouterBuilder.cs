@@ -309,7 +309,7 @@ public sealed class RouterBuilder
         return this;
     }
 
-    /// <summary>The longest a source-path call runs, which bounds a mode change's waits; default 30 seconds.</summary>
+    /// <summary>The longest a source-path call runs, which bounds a mode change's waits; by default the source client's timeout (the larger of its sync and async timeouts, at most 30 seconds) with <see cref="UseSourceConnection"/>, else 30 seconds.</summary>
     public RouterBuilder UseSourceTimeout(TimeSpan timeout)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
