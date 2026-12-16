@@ -125,11 +125,11 @@ internal sealed partial class MultilayerHashCache
             return immutable.TryGetValue(field, out value);
         }
 
-        foreach (var pair in values)
+        foreach (var (name, candidate) in values)
         {
-            if (string.Equals(pair.Key, field, StringComparison.Ordinal))
+            if (string.Equals(name, field, StringComparison.Ordinal))
             {
-                value = pair.Value;
+                value = candidate;
                 return true;
             }
         }

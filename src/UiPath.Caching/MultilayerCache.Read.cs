@@ -168,6 +168,9 @@ internal sealed partial class MultilayerCache
         return default;
     }
 
+    private static KeyValuePair<CacheKey, T?>[] Trim<T>(KeyValuePair<CacheKey, T?>[] results, int count) =>
+        count == results.Length ? results : results[..count];
+
     /// <summary>The life left of a local entry; for an observed one, no longer than its freshness bound on the monotonic clock.</summary>
     private TimeSpan? LocalTimeToLive(ICacheEntry? entry)
     {
@@ -197,34 +200,22 @@ internal sealed partial class MultilayerCache
         List<CacheEntryOptions>? cacheEntriesToFetch = null;
         foreach (var option in options)
         {
-            if (_memoryCache.TryGetValue<ICacheEntry<T>>(option.CacheKey.Name, out var entry) && Live(entry))
-            {
-                LogFoundLocal(Logged(option, typeof(T)));
-                if (!_connectionState.IsConnected)
-                {
-                    if (!_useLocalOnlyWhenDisconnected)
-                    {
-                        LogReturningDefaultDisconnected(Logged(option, typeof(T)));
-                        RemoveLocal(option.CacheKey.Name);
-                        continue;
-                    }
-
-                    LogUsingPrimaryOnlyWhenDisconnected(Logged(option, typeof(T)));
-                }
-
-                MarkRead(entry);
-                results ??= new KeyValuePair<CacheKey, T?>[options.Length];
-                results[count++] = new(option.CacheKey, entry!.Value);
-            }
-            else
+            if (!TryReadLocal<T>(option, out var local))
             {
                 (cacheEntriesToFetch ??= []).Add(option);
+                continue;
+            }
+
+            if (local is not null)
+            {
+                results ??= new KeyValuePair<CacheKey, T?>[options.Length];
+                results[count++] = new(option.CacheKey, local.Value);
             }
         }
 
         if (cacheEntriesToFetch is null)
         {
-            return results is null ? [] : count == results.Length ? results : results[..count];
+            return results is null ? [] : Trim(results, count);
         }
 
         var keys = cacheEntriesToFetch.Select(c => c.CacheKey).ToArray();
@@ -247,7 +238,34 @@ internal sealed partial class MultilayerCache
             KeepInnerRead(cacheEntriesToFetch[i], marks?[i] ?? 0, entry, policy);
         }
 
-        return count == results.Length ? results : results[..count];
+        return Trim(results, count);
+    }
+
+    /// <summary>Whether the local layer settled the option: false to fetch it, true with a null entry when it was dropped.</summary>
+    private bool TryReadLocal<T>(CacheEntryOptions option, out ICacheEntry<T>? local)
+    {
+        local = null;
+        if (!_memoryCache.TryGetValue<ICacheEntry<T>>(option.CacheKey.Name, out var entry) || !Live(entry))
+        {
+            return false;
+        }
+
+        LogFoundLocal(Logged(option, typeof(T)));
+        if (!_connectionState.IsConnected)
+        {
+            if (!_useLocalOnlyWhenDisconnected)
+            {
+                LogReturningDefaultDisconnected(Logged(option, typeof(T)));
+                RemoveLocal(option.CacheKey.Name);
+                return true;
+            }
+
+            LogUsingPrimaryOnlyWhenDisconnected(Logged(option, typeof(T)));
+        }
+
+        MarkRead(entry);
+        local = entry;
+        return true;
     }
 
     [AsyncMethodBuilder(typeof(Pooled<>))]
