@@ -73,8 +73,8 @@ public static class NamedCachingCollectionExtensions
                 $"'{section.Path}:{NamedCachingContainer.ConnectionSection(NamedCachingContainer.PrimaryConnection)}'.");
         }
 
-        services.AddKeyedSingleton(name, (root, key) =>
-            NamedCachingContainer.Build((string)key!, root, section, configure, configureConnection, configureServices, sharePrimaryConnector));
+        services.AddKeyedSingleton(name, (root, _) =>
+            NamedCachingContainer.Build(name, root, section, configure, configureConnection, configureServices, sharePrimaryConnector));
         services.AddSingleton<IHostedService>(sp => new NamedCachingHostedService(name, sp));
         services.AddKeyedTransient(typeof(ICache<>), name, typeof(NamedCache<>));
         services.AddKeyedTransient(typeof(IHashCache<>), name, typeof(NamedHashCache<>));

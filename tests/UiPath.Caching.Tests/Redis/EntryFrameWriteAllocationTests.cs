@@ -121,8 +121,8 @@ public sealed class EntryFrameWriteAllocationTests(RedisContainerFixture fixture
     {
         var keys = Keys(value);
         var generated = Task.FromResult<string?>(value);
-        Func<CancellationToken, Task<string?>> generator = _ => generated;
-        return FewestPerCallAsync(PerRound(value), RoundsFor(value), i => cache.GetOrAddAsync(keys[i], generator, Ttl, null, Ct), i => cache.RemoveAsync<string>(keys[i], Ct));
+        Task<string?> Generator(CancellationToken _) => generated;
+        return FewestPerCallAsync(PerRound(value), RoundsFor(value), i => cache.GetOrAddAsync(keys[i], Generator, Ttl, null, Ct), i => cache.RemoveAsync<string>(keys[i], Ct));
     }
 
     private static CacheKey[] Keys(string value) =>

@@ -150,7 +150,7 @@ internal sealed partial class FormatNegotiation
                 policies,
                 new ValueReader(services.GetRequiredService<ISerializerProxy<byte[]>>(), registry),
                 library,
-                eventTokens: events?.ReadTokens,
+                eventTokens: events?.ReadTokens(),
                 entryMetadataEnabled: redisOptions.FramesInUse,
                 removalToken: removalToken),
             NodeId = (cacheOptions.SourceUri ?? CacheOptions.MachineUri).ToString().ToLowerInvariant(),

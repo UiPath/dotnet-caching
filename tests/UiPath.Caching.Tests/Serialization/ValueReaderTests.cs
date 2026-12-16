@@ -193,7 +193,7 @@ public class ValueReaderTests
         var outcome = sut.Read<JsonElement>(Encoding.UTF8.GetBytes(json));
 
         outcome.IsUnreadable.Should().BeFalse(because);
-        outcome.Value.GetRawText().Should().Be(JsonDocument.Parse(json).RootElement.GetRawText(), because);
+        outcome.Value.GetRawText().Should().Be(JsonElement.Parse(json).GetRawText(), because);
         fast.Deserialized.Should().Be(0, because);
     }
 

@@ -170,10 +170,8 @@ public sealed class DryRunTests(RedisFixture fixture)
     [InlineData("team:[ab]*", "team:a*")]
     [InlineData(@"team:\**", "team:other*")]
     [InlineData("team:exact", "team:exactly")]
-    public void Scan_plans_keep_patterns_without_a_covering_literal_prefix(string first, string second)
-    {
+    public void Scan_plans_keep_patterns_without_a_covering_literal_prefix(string first, string second) =>
         GlobPatterns.RemoveCovered([first, second]).Should().Equal(first, second);
-    }
 
     [Fact]
     public async Task A_hash_cache_key_is_counted_without_probing_its_value()

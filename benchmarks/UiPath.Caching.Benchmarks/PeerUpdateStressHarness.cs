@@ -93,7 +93,9 @@ internal static class PeerUpdateStressHarness
             lastOps = nowOps;
         }
 
-        await Task.WhenAny(Task.WhenAll(workers), Task.Delay(TimeSpan.FromSeconds(15)));
+        using var grace = new CancellationTokenSource();
+        await Task.WhenAny(Task.WhenAll(workers), Task.Delay(TimeSpan.FromSeconds(15), grace.Token));
+        await grace.CancelAsync();
         var stuckA = workers.Where((t, i) => i % 2 == 0 && !t.IsCompleted).Count();
         var stuckB = workers.Where((t, i) => i % 2 == 1 && !t.IsCompleted).Count();
         var stuck = stuckA + stuckB;

@@ -256,7 +256,7 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>A span-key call with a caller's expiration: the local probe, then the miss with the deadline and, where the tier takes it, its anchor.</summary>
-    private ValueTask<T?> GetOrAddAtAsync<T>(Span<char> cacheKey, Func<CancellationToken, Task<T?>> generator, (DateTimeOffset Expiration, TimeSpan Duration, WriteAnchor Anchor) write, CachePolicy? policy, CancellationToken token)
+    private ValueTask<T?> GetOrAddAtAsync<T>(ReadOnlySpan<char> cacheKey, Func<CancellationToken, Task<T?>> generator, (DateTimeOffset Expiration, TimeSpan Duration, WriteAnchor Anchor) write, CachePolicy? policy, CancellationToken token)
     {
         var seen = _localMemorySetter.Writes;
         var probe = ProbeGetOrAddLocal<T>(cacheKey, policy ?? _defaultPolicy, token, out var value);
@@ -275,7 +275,7 @@ internal sealed partial class MultilayerCache
             ? GetOrAddInternalAnchoredAsync(cacheKey, state, generator, write.Expiration, write.Anchor, write.Duration, policy ?? _defaultPolicy, _localMemorySetter.Writes, localMissed: false, token)
             : GetOrAddInternalAsync(cacheKey, state, generator, write.Expiration, write.Duration, rehydrateJitter: null, policy ?? _defaultPolicy, _localMemorySetter.Writes, localMissed: false, token);
 
-    private ValueTask<T?> GetOrAddAtAsync<T, TState>(Span<char> cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, (DateTimeOffset Expiration, TimeSpan Duration, WriteAnchor Anchor) write, CachePolicy? policy, CancellationToken token)
+    private ValueTask<T?> GetOrAddAtAsync<T, TState>(ReadOnlySpan<char> cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, (DateTimeOffset Expiration, TimeSpan Duration, WriteAnchor Anchor) write, CachePolicy? policy, CancellationToken token)
     {
         var seen = _localMemorySetter.Writes;
         var probe = ProbeGetOrAddLocal<T>(cacheKey, policy ?? _defaultPolicy, token, out var value);

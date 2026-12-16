@@ -243,7 +243,7 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>SNAP: the fields and evidence sets <paramref name="read"/> names, in one atomic read under the control identity; null when the identity refuses.</summary>
-    internal async Task<InstanceSnapshot?> InstanceSnapshotAsync(InstanceWitnessKeys keys, string id, InstanceRead read, int hashFields = 0)
+    internal async Task<InstanceSnapshot?> InstanceSnapshotAsync(InstanceWitnessKeys keys, string id, InstanceReads read, int hashFields = 0)
     {
         var effect = keys.Key.Effect;
         var sets = SnapshotSets(keys, read);
@@ -346,24 +346,24 @@ internal sealed partial class MoveScripts
     }
 
     // The evidence sets a snapshot reads: both sets of this side and of its checkpoint, the token sets alone, or none.
-    private static RedisKey[] SnapshotSets(InstanceWitnessKeys keys, InstanceRead read)
+    private static RedisKey[] SnapshotSets(InstanceWitnessKeys keys, InstanceReads read)
     {
         var local = keys.Key;
-        if (read.HasFlag(InstanceRead.Witnesses))
+        if (read.HasFlag(InstanceReads.Witnesses))
         {
             return [local.Effect.Tokens, local.PeerWitnesses, keys.Checkpoints.Tokens, keys.Checkpoints.PeerWitnesses];
         }
 
-        return read.HasFlag(InstanceRead.Tokens) ? [local.Effect.Tokens, keys.Checkpoints.Tokens] : [];
+        return read.HasFlag(InstanceReads.Tokens) ? [local.Effect.Tokens, keys.Checkpoints.Tokens] : [];
     }
 
     // The letters the snapshot script takes for the fields to read.
-    private static string SnapshotFields(InstanceRead read)
+    private static string SnapshotFields(InstanceReads read)
     {
         return string.Concat(
-            Letter(InstanceRead.Value, "v"), Letter(InstanceRead.Presence, "e"), Letter(InstanceRead.Life, "l"), Letter(InstanceRead.Fence, "f"), Letter(InstanceRead.Marker, "m"));
+            Letter(InstanceReads.Value, "v"), Letter(InstanceReads.Presence, "e"), Letter(InstanceReads.Life, "l"), Letter(InstanceReads.Fence, "f"), Letter(InstanceReads.Marker, "m"));
 
-        string Letter(InstanceRead field, string letter) => read.HasFlag(field) ? letter : string.Empty;
+        string Letter(InstanceReads field, string letter) => read.HasFlag(field) ? letter : string.Empty;
     }
 
     // A command of a watched snapshot, queued only when the snapshot reads its field.
@@ -516,21 +516,21 @@ internal sealed partial class MoveScripts
     }
 
     // SNAP without scripts: one transaction with the same reads as the script.
-    private async Task<InstanceSnapshot?> WatchedSnapshotAsync(CheckedMoveKeys effect, RedisKey[] sets, string id, InstanceRead read)
+    private async Task<InstanceSnapshot?> WatchedSnapshotAsync(CheckedMoveKeys effect, RedisKey[] sets, string id, InstanceReads read)
     {
         // The clock is read on both sides of the PTTL: the expiry they add up to counts only when both clock reads give one millisecond.
         var transaction = _db.CreateTransaction();
         var identity = transaction.HashGetAsync(effect.Control, StateFields.Id, Master);
-        var value = read.HasFlag(InstanceRead.Value) || !read.HasFlag(InstanceRead.Presence)
-            ? Queued(read.HasFlag(InstanceRead.Value), () => transaction.StringGetAsync(effect.Data, Master), RedisValue.Null)
+        var value = read.HasFlag(InstanceReads.Value) || !read.HasFlag(InstanceReads.Presence)
+            ? Queued(read.HasFlag(InstanceReads.Value), () => transaction.StringGetAsync(effect.Data, Master), RedisValue.Null)
             : PresenceAsync(transaction.KeyExistsAsync(effect.Data, Master));
-        var timed = read.HasFlag(InstanceRead.Life);
+        var timed = read.HasFlag(InstanceReads.Life);
         var clock = timed && !ExpiryTime ? transaction.ExecuteAsync("TIME", [], Master) : null;
         var life = Queued(timed, () => transaction.ExecuteAsync("PTTL", [effect.Data], Master), RedisResult.Create((RedisValue)AbsentLife));
         var again = clock is null ? null : transaction.ExecuteAsync("TIME", [], Master);
         var absolute = timed && ExpiryTime ? transaction.ExecuteAsync("PEXPIRETIME", [effect.Data], Master) : null;
-        var fence = Queued(read.HasFlag(InstanceRead.Fence), () => transaction.StringGetAsync(effect.Fence, Master), RedisValue.Null);
-        var marker = Queued(read.HasFlag(InstanceRead.Marker), () => transaction.StringGetAsync(effect.Marker, Master), RedisValue.Null);
+        var fence = Queued(read.HasFlag(InstanceReads.Fence), () => transaction.StringGetAsync(effect.Fence, Master), RedisValue.Null);
+        var marker = Queued(read.HasFlag(InstanceReads.Marker), () => transaction.StringGetAsync(effect.Marker, Master), RedisValue.Null);
         var members = Array.ConvertAll(sets, set => transaction.SetMembersAsync(set, Master));
         List<Task> queued = [identity, value, life, fence, marker, .. members];
         queued.AddRange(new Task?[] { clock, again, absolute }.OfType<Task>());

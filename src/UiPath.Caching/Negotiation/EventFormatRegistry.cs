@@ -11,9 +11,9 @@ internal sealed class EventFormatRegistry
 
     public EventFormat? Writer => _formats.Find(f => f.Write);
 
-    public IReadOnlyList<string> ReadTokens => [.. _formats.Select(f => NodeAdvertisement.Token(f.Id))];
-
     public string? WriteToken => Writer is { } writer ? NodeAdvertisement.Token(writer.Id) : null;
+
+    public IReadOnlyList<string> ReadTokens() => [.. _formats.Select(f => NodeAdvertisement.Token(f.Id))];
 
     /// <summary>Registers the format and returns it, or throws and registers nothing.</summary>
     public EventFormat Add(string name, int formatId, Func<IServiceProvider, IEventFormatterProxy<ICacheEvent>> factory, bool write)

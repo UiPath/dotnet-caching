@@ -121,7 +121,7 @@ public abstract partial class MultilayerCacheBase
         if (stripes is null)
         {
             Interlocked.CompareExchange(ref _staleMissUntil, new long[StaleMissStripes], null);
-            stripes = Volatile.Read(ref _staleMissUntil)!;
+            stripes = Volatile.Read(ref _staleMissUntil);
         }
 
         ref var slot = ref stripes[StaleMissStripe(name)];

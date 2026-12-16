@@ -170,7 +170,7 @@ public class EventFormatSeamTests
 
         advertisement.EventReads.Should().Equal("json", "02", "11");
         advertisement.Encode().Should().Contain("vr=json,02,03").And.Contain("er=json,02,11");
-        registry.ReadTokens.Should().Equal("02", "11");
+        registry.ReadTokens().Should().Equal("02", "11");
         registry.WriteToken.Should().Be("11");
     }
 
