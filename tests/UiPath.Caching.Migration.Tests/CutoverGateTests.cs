@@ -122,6 +122,22 @@ public sealed class CutoverGateTests
         cutovers.Hold().Should().Be(CutoverGateEvaluator.OwnEntryMissing);
     }
 
+    [Theory]
+    [InlineData("a+b")]
+    [InlineData("a@b")]
+    [InlineData("a=b")]
+    [InlineData("a{b")]
+    [InlineData("a}b")]
+    public void A_group_name_that_cannot_be_a_token_cannot_cut_over(string group)
+    {
+        var core = new RouterCore(_clock, TestSettings.Of(_ => false), NullLogger.Instance);
+        var cutovers = new CutoverCoordinator(core, TestSettings.Of(_ => true), _store, "app", TimeSpan.FromSeconds(15), MaxViewAge, NullLogger.Instance) { OwnField = "a#router" };
+
+        var cutOver = () => cutovers.GroupFor(group);
+
+        cutOver.Should().Throw<InvalidOperationException>().WithMessage("*'" + group + "'*", "a registration path that skips the builder's check still cannot put the name in a token");
+    }
+
     [Fact]
     public async Task A_group_whose_old_path_calls_have_not_drained_is_not_acknowledged_and_holds_the_gate()
     {
