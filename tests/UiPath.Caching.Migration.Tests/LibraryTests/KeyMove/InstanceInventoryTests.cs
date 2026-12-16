@@ -749,13 +749,17 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
     public async Task Instance_layout_refuses_a_stale_third_primary_without_transition_marks(bool closing)
     {
         await using var kit = await StateKit.ClusterAsync(useScripts: true);
-        var servers = kit.Mux.GetServers().Where(server => !server.IsReplica).ToArray();
+        // CLUSTER NODES needs admin. Without it the layout read opens a connection of its own, which the stale view below never reaches.
+        var adminOptions = ConfigurationOptions.Parse(string.Join(",", kit.Mux.GetEndPoints().Select(endpoint => endpoint.ToString())));
+        adminOptions.AllowAdmin = true;
+        await using var admin = await ConnectionMultiplexer.ConnectAsync(adminOptions);
+        var servers = admin.GetServers().Where(server => !server.IsReplica).ToArray();
         servers.Should().HaveCount(3);
         var staleReads = 0;
         var third = InterceptingProxy.Wrap(servers[2], (method, _) => method.Name == nameof(IServer.ClusterNodesAsync)
             ? ChangeThirdViewAsync()
             : InterceptingProxy.Proceed);
-        var mux = InterceptingProxy.Wrap<IConnectionMultiplexer>(kit.Mux, (method, _) => method.Name == nameof(IConnectionMultiplexer.GetServers)
+        var mux = InterceptingProxy.Wrap<IConnectionMultiplexer>(admin, (method, _) => method.Name == nameof(IConnectionMultiplexer.GetServers)
             ? new[] { servers[0], servers[1], third }
             : InterceptingProxy.Proceed);
         var topology = new MultiplexerTopology(mux, string.Empty, true, fixture.ServerVersion);

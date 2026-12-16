@@ -758,7 +758,9 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         }
 
         var leads = true;
-        var run = DryRun(kit, space, holdsLease: _ => Volatile.Read(ref leads), count: 1, pace: DryRunPace).ScanAsync(kit.Group, Ct);
+        // A counter of its own, so a stray client event on the kit's connections cannot void the pass before its first pace.
+        using var changes = new ConnectionChanges(Array.Empty<IConnectionMultiplexer>());
+        var run = DryRun(kit, space, MoverParts(kit, changes: changes).Sides, holdsLease: _ => Volatile.Read(ref leads), count: 1, pace: DryRunPace).ScanAsync(kit.Group, Ct);
         await kit.Time.WaitForTimerAsync(Ct);
         var waited = run.IsCompleted;
         Volatile.Write(ref leads, false);

@@ -10,13 +10,19 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 [Collection("RedisIntegration")]
 public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
 {
+    private const string ClusterReplicasVariable = "REDIS_CLUSTER_REPLICAS";
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
     public async Task A_live_cache_reaches_done_without_losing_data() => await MoveToDoneAsync(cluster: false);
 
     [Fact]
-    public async Task A_live_cache_moves_across_the_three_cluster_primaries() => await MoveToDoneAsync(cluster: true);
+    public async Task A_live_cache_moves_across_the_three_cluster_primaries()
+    {
+        Assert.SkipWhen(Environment.GetEnvironmentVariable(ClusterReplicasVariable) == "1", "The row moves a cluster whose masters have no replica, and the cluster of eng/keymove-kit.sh gives every master one.");
+        await MoveToDoneAsync(cluster: true);
+    }
 
     [Fact]
     public async Task Preparing_a_move_completes_inventory_after_a_topology_retry()

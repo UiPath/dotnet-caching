@@ -20,6 +20,7 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
     private const string OtherCache = "others";
     private const string Section = "RouterCaching";
     private const string NodeList = "caching:nodes";
+    private const string SourceUriPrefix = "urn:imev-";
     private const string ReadsBothPrefix = "im_sw=";
     private const string ReceivingGroupsPrefix = "im_sg=";
     private const string IdentityConflict = "identity_conflict";
@@ -57,6 +58,9 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
         _src = await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Src},allowAdmin=true");
         _dst = await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Dst},allowAdmin=true");
+
+        // A run that ended before its cleanup leaves its router in the node list, where it reads as stale and refuses a force init.
+        await ForgetNodesAsync(_dst, SourceUriPrefix);
     }
 
     public async ValueTask DisposeAsync()
@@ -403,6 +407,18 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
         ["Caching:DefaultTopic"] = KnownTopicNames.RedisStreams,
     };
 
+    private static async Task ForgetNodesAsync(ConnectionMultiplexer mux, string match)
+    {
+        var nodes = mux.GetDatabase();
+        foreach (var field in await nodes.HashKeysAsync(NodeList))
+        {
+            if (field.ToString().Contains(match, StringComparison.Ordinal))
+            {
+                await nodes.HashDeleteAsync(NodeList, field);
+            }
+        }
+    }
+
     // The first record is the enable's; each later one replaces the stage, and a volatile one carries the next identity, as a pending transition does.
     private async Task<string> ActAsync(Router router, string group, string stage, bool durable = true)
     {
@@ -430,7 +446,7 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
         var app = "imev" + _id;
         var settings = Connection(TwoServerFixture.Dst!, app);
         settings[$"{Section}:KeyNamespace"] = "imevr" + _id;
-        settings[$"{Section}:SourceUri"] = "urn:imev-" + _id;
+        settings[$"{Section}:SourceUri"] = SourceUriPrefix + _id;
         settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisStreams;
         settings[$"{Section}:Broadcast:RedisStreams:Enabled"] = "true";
         settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "false";
@@ -536,15 +552,7 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
             await mux.GetDatabase().KeyDeleteAsync(key);
         }
 
-        var nodes = mux.GetDatabase();
-        foreach (var field in await nodes.HashKeysAsync(NodeList))
-        {
-            if (field.ToString().Contains(_id, StringComparison.Ordinal))
-            {
-                await nodes.HashDeleteAsync(NodeList, field);
-            }
-        }
-
+        await ForgetNodesAsync(mux, _id);
         await mux.DisposeAsync();
     }
 }
