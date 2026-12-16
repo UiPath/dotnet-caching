@@ -10,7 +10,7 @@
 # DEBUG is enabled for the fault tests. "up" prints the variables the tests read, ready for eval.
 set -euo pipefail
 
-image=${KEYMOVE_KIT_IMAGE:-redis:7.4}
+image=${KEYMOVE_KIT_IMAGE:-public.ecr.aws/docker/library/redis:7.4}
 command=${1:-}
 topology=""
 base=""
