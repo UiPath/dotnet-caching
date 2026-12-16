@@ -14,8 +14,6 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
     private const string AckNotRecorded = "ack_not_recorded";
     private const string AckChanged = "ack_changed";
 
-    private static readonly char[] ForbiddenInGroup = ['+', '@', '=', '{', '}'];
-
     private readonly Dictionary<string, GroupCutover> _byName = [with(StringComparer.Ordinal)];
     private readonly HashSet<string> _failedPredicate = [];
     private readonly Lock _evaluating = new();
@@ -54,9 +52,9 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
 
     public GroupCutover GroupFor(string group)
     {
-        if (group.IndexOfAny(ForbiddenInGroup) >= 0)
+        if (!RouterGroupNames.IsValid(group))
         {
-            throw new InvalidOperationException($"Group '{group}' cannot cut over because its name contains one of + @ = {{ }}.");
+            throw new InvalidOperationException($"Group '{group}' cannot cut over because its name contains one of {RouterGroupNames.ForbiddenText}.");
         }
 
         lock (_byName)
