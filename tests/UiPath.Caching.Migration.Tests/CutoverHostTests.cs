@@ -49,15 +49,30 @@ public sealed class CutoverHostTests
         await provider.DisposeAsync().AsTask().WaitAsync(Ct);
     }
 
-    [Fact]
-    public async Task A_group_name_that_cannot_be_a_token_fails_router_creation_when_a_cutover_setting_is_registered()
+    [Theory]
+    [InlineData("a+b", true)]
+    [InlineData("a+b", false)]
+    [InlineData("a@b", false)]
+    [InlineData("a=b", false)]
+    [InlineData("a{b", false)]
+    [InlineData("a}b", false)]
+    public void A_group_name_that_cannot_be_a_token_fails_router_registration_with_or_without_a_cutover_setting(string group, bool cutover)
     {
         var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
-        await using var provider = Build(source, "a+b", router => router.UseCutoverWhen(_ => false));
 
-        var create = () => provider.GetRequiredService<IRouter>();
+        var create = () =>
+        {
+            using var provider = Build(source, group, router =>
+            {
+                if (cutover)
+                {
+                    router.UseCutoverWhen(_ => false);
+                }
+            });
+            provider.GetRequiredService<IRouter>();
+        };
 
-        create.Should().Throw<InvalidOperationException>().WithMessage("*a+b*");
+        create.Should().Throw<ArgumentException>().WithMessage("*'" + group + "'*");
     }
 
     [Fact]

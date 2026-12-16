@@ -103,6 +103,7 @@ public sealed class RouterBuilder
         ArgumentNullException.ThrowIfNull(registration);
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Name);
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Group);
+        RouterGroupNames.ThrowIfInvalid(registration.Group, nameof(registration));
         RequireSourceChoice(registration.WithoutSource, registration.Source is not null, registration.Name, nameof(registration));
         ArgumentOutOfRangeException.ThrowIfLessThan(registration.LocalCap, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(registration.PendingWindow, TimeSpan.Zero);
@@ -210,6 +211,7 @@ public sealed class RouterBuilder
         ArgumentNullException.ThrowIfNull(registration);
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Name);
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Group);
+        RouterGroupNames.ThrowIfInvalid(registration.Group, nameof(registration));
         RequireSourceChoice(registration.WithoutSource, registration.Source is not null, registration.Name, nameof(registration));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(registration.PendingWindow, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(registration.PendingWindow, LibrarySettleBound.Horizon);
