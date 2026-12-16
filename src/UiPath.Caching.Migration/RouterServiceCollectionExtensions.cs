@@ -592,7 +592,7 @@ public static partial class RouterServiceCollectionExtensions
     {
         if (builder.CutoverPredicate is { } cutoverPredicate)
         {
-            ValidateCutoverSetup(section, setup, logger);
+            ValidateCutoverSetup(section, setup);
 
             var moves = keyMove is { HasGroups: true } ? builder.KeyMove : null;
             var switchHold = keyMove is not null && moves is not null
@@ -626,7 +626,7 @@ public static partial class RouterServiceCollectionExtensions
         }
     }
 
-    private static void ValidateCutoverSetup(IConfigurationSection section, AdvertisementSetup? setup, ILogger logger)
+    private static void ValidateCutoverSetup(IConfigurationSection section, AdvertisementSetup? setup)
     {
         var negotiation = new FormatNegotiationOptions();
         section.GetSection("Redis:FormatNegotiation").Bind(negotiation);
@@ -648,7 +648,7 @@ public static partial class RouterServiceCollectionExtensions
 
         if (setup.Scope is null)
         {
-            LogCutoverWithoutNamespace(logger);
+            throw new InvalidOperationException("UseCutoverWhen needs a KeyNamespace, in the router's section or the application's CacheOptions. Without it the cutover gate cannot tell this application's nodes from those of other applications that share the node hash, so it would never open.");
         }
     }
     private static RouterAdvertiser CreateAdvertiser(AdvertisementSetup setup, RouterCore core, KeyMoveNode? keyMove, InstanceEvidenceTokens? instance, ILogger logger)
@@ -946,8 +946,6 @@ public static partial class RouterServiceCollectionExtensions
     [LoggerMessage(Level = LogLevel.Information, Message = "Caching router library options: {Options}")]
     private static partial void LogLibraryOptions(ILogger logger, string options);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "UseCutoverWhen is set but the application has no KeyNamespace, so the cutover gate cannot attribute nodes to this application and stays closed.")]
-    private static partial void LogCutoverWithoutNamespace(ILogger logger);
 
     /// <summary>The key move node the library starts with, and the listening of each instance move group.</summary>
     private sealed record LibraryMove(KeyMoveNode? Node, Dictionary<string, InstanceListening>? Listening, InstanceHostGates? Gates, InstanceStreamParts? Streams = null);
