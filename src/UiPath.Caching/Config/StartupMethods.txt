@@ -725,9 +725,7 @@ redis	UiPath.Caching.Redis.ConnectionStateMonitor+<>c__DisplayClass	<ResetIsConn
 redis	UiPath.Caching.Telemetry.NullTelemetryProvider	TrackEvent
 redis	UiPath.Caching.CacheKey	get_Casing
 UiPath.Caching.InMemoryCacheOptions	get_CompactionPercentage
-redis	UiPath.Caching.Redis.ConnectionStateMonitor+<>c	.cctor
 UiPath.Caching.InnerTier	get_Shared
-redis	UiPath.Caching.Redis.ConnectionStateMonitor+<>c	.ctor	<ResetIsConnected>b__
 UiPath.Caching.MemoryCacheSetter	set_Invalidations
 redis	UiPath.Caching.Redis.RedisCacheBase	get_IsConnected
 UiPath.Caching.MemoryCacheSetter	set_RepeatInvalidation
