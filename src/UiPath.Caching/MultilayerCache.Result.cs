@@ -97,7 +97,7 @@ internal sealed partial class MultilayerCache
             ? GetOrAddResultInternalAnchoredAsync(cacheKey, state, generator, write.Expiration, write.Anchor, write.Duration, policy, _localMemorySetter.Writes, localMissed: false, token)
             : GetOrAddResultInternalAsync(cacheKey, state, generator, write.Expiration, write.Duration, rehydrateJitter: null, policy, _localMemorySetter.Writes, localMissed: false, token);
 
-    private ValueTask<CacheResult<T>> GetOrAddResultAtAsync<T>(Span<char> cacheKey, Func<CancellationToken, Task<T?>> generator, (DateTimeOffset Expiration, TimeSpan Duration, WriteAnchor Anchor) write, CachePolicy policy, CancellationToken token)
+    private ValueTask<CacheResult<T>> GetOrAddResultAtAsync<T>(ReadOnlySpan<char> cacheKey, Func<CancellationToken, Task<T?>> generator, (DateTimeOffset Expiration, TimeSpan Duration, WriteAnchor Anchor) write, CachePolicy policy, CancellationToken token)
     {
         var seen = _localMemorySetter.Writes;
         var probe = ProbeGetOrAddLocalEntry<T>(cacheKey, policy, token, out var hit);
@@ -111,7 +111,7 @@ internal sealed partial class MultilayerCache
             : GetOrAddResultInternalAsync(new CacheKey(cacheKey), generator, write.Expiration, write.Duration, rehydrateJitter: null, policy, seen, probe == LocalProbe.Miss, token);
     }
 
-    private ValueTask<CacheResult<T>> GetOrAddResultAtAsync<T, TState>(Span<char> cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, (DateTimeOffset Expiration, TimeSpan Duration, WriteAnchor Anchor) write, CachePolicy policy, CancellationToken token)
+    private ValueTask<CacheResult<T>> GetOrAddResultAtAsync<T, TState>(ReadOnlySpan<char> cacheKey, TState state, Func<TState, CancellationToken, Task<T?>> generator, (DateTimeOffset Expiration, TimeSpan Duration, WriteAnchor Anchor) write, CachePolicy policy, CancellationToken token)
     {
         var seen = _localMemorySetter.Writes;
         var probe = ProbeGetOrAddLocalEntry<T>(cacheKey, policy, token, out var hit);

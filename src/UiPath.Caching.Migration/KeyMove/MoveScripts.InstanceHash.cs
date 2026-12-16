@@ -194,8 +194,8 @@ internal sealed partial class MoveScripts
         }
 
         var effect = keys.Key.Effect;
-        var sets = SnapshotSets(keys, InstanceRead.Snapshot);
-        var fields = SnapshotFields(InstanceRead.Snapshot & ~InstanceRead.Value) + HashLetter;
+        var sets = SnapshotSets(keys, InstanceReads.Snapshot);
+        var fields = SnapshotFields(InstanceReads.Snapshot & ~InstanceReads.Value) + HashLetter;
         var reply = await EvaluateAsync(
             InstanceSnapshotScript, [effect.Control, effect.Data, effect.Fence, effect.Marker, .. sets], [id, fields, ExpiryTime ? "1" : "0", maxFields, HashFieldTtl ? "1" : "0"])
             .ConfigureAwait(false);

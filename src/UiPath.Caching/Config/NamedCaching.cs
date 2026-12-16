@@ -15,7 +15,7 @@ internal sealed class NamedCaching(string name, IServiceCollection services) : I
         where TService : class
     {
         ArgumentNullException.ThrowIfNull(resolve);
-        services.AddKeyedSingleton(name, (sp, key) => resolve(NamedCachingContainer.Of(sp, (string)key!).Provider));
+        services.AddKeyedSingleton(name, (sp, _) => resolve(NamedCachingContainer.Of(sp, name).Provider));
         return this;
     }
 }

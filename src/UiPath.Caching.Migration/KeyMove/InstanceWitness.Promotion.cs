@@ -201,7 +201,7 @@ internal sealed partial class InstanceWitness
         var source = Keys(unit.Group, unit.Logical, unit.Source);
         if (!unit.Hash)
         {
-            return (await scripts(unit.Source).InstanceSnapshotAsync(source, unit.Id, InstanceRead.Snapshot).WaitAsync(cancellationToken).ConfigureAwait(false), null, null);
+            return (await scripts(unit.Source).InstanceSnapshotAsync(source, unit.Id, InstanceReads.Snapshot).WaitAsync(cancellationToken).ConfigureAwait(false), null, null);
         }
 
         var read = await scripts(unit.Source).InstanceHashSnapshotAsync(source, unit.Id, unit.Options.MaxHashFields).WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -227,7 +227,7 @@ internal sealed partial class InstanceWitness
         try
         {
             var keys = Keys(unit.Group, unit.Logical, unit.Target);
-            if (await scripts(unit.Target).InstanceSnapshotAsync(keys, unit.Id, InstanceRead.Marker).WaitAsync(cancellationToken).ConfigureAwait(false) is { Marker.IsNull: false } held)
+            if (await scripts(unit.Target).InstanceSnapshotAsync(keys, unit.Id, InstanceReads.Marker).WaitAsync(cancellationToken).ConfigureAwait(false) is { Marker.IsNull: false } held)
             {
                 _ = await CleanMarkerCoreAsync(unit.Marker, held.Marker, () => Abandons(unit), cancellationToken).ConfigureAwait(false);
             }
@@ -320,7 +320,7 @@ internal sealed partial class InstanceWitness
     private async Task<InstancePromotionOutcome> SourceMissAsync(PromotionUnit unit, WitnessSample peer, CancellationToken cancellationToken)
     {
         var source = Keys(unit.Group, unit.Logical, unit.Source);
-        if (await scripts(unit.Source).InstanceSnapshotAsync(source, unit.Id, InstanceRead.Tokens).WaitAsync(cancellationToken).ConfigureAwait(false) is not { } again)
+        if (await scripts(unit.Source).InstanceSnapshotAsync(source, unit.Id, InstanceReads.Tokens).WaitAsync(cancellationToken).ConfigureAwait(false) is not { } again)
         {
             return InstancePromotionOutcome.Refused;
         }
@@ -417,7 +417,7 @@ internal sealed partial class InstanceWitness
         var (group, logical, id, reverse, hashFields) = unit;
         var (holder, other) = reverse ? (RecordSide.Src, RecordSide.Dst) : (RecordSide.Dst, RecordSide.Src);
         var holderKeys = Keys(group, logical, holder);
-        if (await scripts(holder).InstanceSnapshotAsync(holderKeys, id, InstanceRead.Presence | InstanceRead.Marker).WaitAsync(cancellationToken).ConfigureAwait(false) is not { } held)
+        if (await scripts(holder).InstanceSnapshotAsync(holderKeys, id, InstanceReads.Presence | InstanceReads.Marker).WaitAsync(cancellationToken).ConfigureAwait(false) is not { } held)
         {
             return InstancePromotionOutcome.Refused;
         }
@@ -427,7 +427,7 @@ internal sealed partial class InstanceWitness
             return InstancePromotionOutcome.MarkerKept;
         }
 
-        if (await scripts(other).InstanceSnapshotAsync(Keys(group, logical, other), id, InstanceRead.Value | InstanceRead.Fence | InstanceRead.Marker, hashFields)
+        if (await scripts(other).InstanceSnapshotAsync(Keys(group, logical, other), id, InstanceReads.Value | InstanceReads.Fence | InstanceReads.Marker, hashFields)
             .WaitAsync(cancellationToken).ConfigureAwait(false) is not { } old || (hashFields > 0 && MoveScripts.IsOverLimit(old.Value)))
         {
             return InstancePromotionOutcome.Refused;
@@ -474,7 +474,7 @@ internal sealed partial class InstanceWitness
 
     // Whether the marker side holds the marker's own token: the effect of the write that set it, which a read ranks over the other copy.
     private async Task<bool> MarkedEffectAsync(InstanceWitnessKeys holderKeys, RecordSide holder, string id, RedisValue marker, CancellationToken cancellationToken) =>
-        await scripts(holder).InstanceSnapshotAsync(holderKeys, id, InstanceRead.Tokens).WaitAsync(cancellationToken).ConfigureAwait(false) is { } tokens &&
+        await scripts(holder).InstanceSnapshotAsync(holderKeys, id, InstanceReads.Tokens).WaitAsync(cancellationToken).ConfigureAwait(false) is { } tokens &&
         tokens.Sample.Key.Tokens.Contains(marker);
 
     // A hold placed after this read and before the delete is not seen: the model gates only the start of a unit, and this read narrows the window.

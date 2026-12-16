@@ -2,7 +2,7 @@ namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>What a snapshot reads under the control identity, so each comparison loads only what it compares.</summary>
 [Flags]
-internal enum InstanceRead
+internal enum InstanceReads
 {
     /// <summary>The identity alone.</summary>
     None = 0,

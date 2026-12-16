@@ -397,13 +397,13 @@ public class SpanKeyWriteTests
 
         public ValueTask<T?> GetOrAddWithExpirationAsync<T, TState>(Span<char> cacheKey, TState state, Func<TState, CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy? policy, CancellationToken token = default) => throw new NotSupportedException();
 
-        private ValueTask<TResult> Read<TResult>(Span<char> cacheKey, TResult result)
+        private ValueTask<TResult> Read<TResult>(ReadOnlySpan<char> cacheKey, TResult result)
         {
             SpanReadKeys.Add(cacheKey.ToString());
             return ValueTask.FromResult(result);
         }
 
-        private ValueTask<bool> Record(Span<char> cacheKey, CachePolicy? policy, object? expiration)
+        private ValueTask<bool> Record(ReadOnlySpan<char> cacheKey, CachePolicy? policy, object? expiration)
         {
             Calls.Add((cacheKey.ToString(), policy, expiration));
             return ValueTask.FromResult(true);
@@ -518,13 +518,13 @@ public class SpanKeyWriteTests
         {
         }
 
-        private ValueTask<TResult> Read<TResult>(Span<char> cacheKey, TResult result)
+        private ValueTask<TResult> Read<TResult>(ReadOnlySpan<char> cacheKey, TResult result)
         {
             SpanReadKeys.Add(cacheKey.ToString());
             return ValueTask.FromResult(result);
         }
 
-        private ValueTask<bool> Record(Span<char> cacheKey, CachePolicy? policy, object? expiration)
+        private ValueTask<bool> Record(ReadOnlySpan<char> cacheKey, CachePolicy? policy, object? expiration)
         {
             Calls.Add((cacheKey.ToString(), policy, expiration));
             return ValueTask.FromResult(true);

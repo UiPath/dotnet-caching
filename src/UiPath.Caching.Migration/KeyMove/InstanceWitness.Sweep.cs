@@ -44,7 +44,7 @@ internal sealed partial class InstanceWitness
     private async Task<InstancePromotionOutcome> SweepCoreAsync(PromotionUnit unit, CancellationToken cancellationToken)
     {
         var source = Keys(unit.Group, unit.Logical, RecordSide.Src);
-        var snapshot = await scripts(RecordSide.Src).InstanceSnapshotAsync(source, unit.Id, InstanceRead.Snapshot, unit.HashFields).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var snapshot = await scripts(RecordSide.Src).InstanceSnapshotAsync(source, unit.Id, InstanceReads.Snapshot, unit.HashFields).WaitAsync(cancellationToken).ConfigureAwait(false);
         var (stop, _) = await CheckSnapshotAsync(unit, Keys(unit.Group, unit.Logical, RecordSide.Dst), snapshot, cancellationToken).ConfigureAwait(false);
         if (stop is { } stopped)
         {

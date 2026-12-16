@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using StackExchange.Redis;
 using UiPath.Caching.Tests.Redis;
@@ -61,7 +62,7 @@ public class DoorbellPublishAfterFailoverTests(RedisContainerFixture fixture)
     {
         var stats = (string?)await server.ExecuteAsync("INFO", "commandstats") ?? string.Empty;
         var line = stats.Split('\n').FirstOrDefault(l => l.StartsWith("cmdstat_publish:", StringComparison.Ordinal));
-        return line is null ? 0 : long.Parse(line.Split("calls=")[1].Split(',')[0]);
+        return line is null ? 0 : long.Parse(line.Split("calls=")[1].Split(',')[0], CultureInfo.InvariantCulture);
     }
 
     // The writes of a primary reach its replica in order, so a write the replica acknowledged shows it follows.

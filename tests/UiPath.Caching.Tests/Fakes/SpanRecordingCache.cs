@@ -125,7 +125,7 @@ internal sealed class SpanRecordingCache : DictionaryCache, ISpanKeyCache
         return default;
     }
 
-    private void Record(string tag, Span<char> cacheKey)
+    private void Record(string tag, ReadOnlySpan<char> cacheKey)
     {
         if (RecordKeys)
         {
