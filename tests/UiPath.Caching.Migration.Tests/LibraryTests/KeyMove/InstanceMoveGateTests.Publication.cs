@@ -1,11 +1,14 @@
 using System.Threading.Channels;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 public sealed partial class InstanceMoveGateTests
 {
+    private const string TypeCommand = "TYPE";
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -162,7 +165,14 @@ public sealed partial class InstanceMoveGateTests
         var input = CopyInput(prior, resume ? pending : prior);
         var time = (ManualTimeProvider)input.Time;
         var topology = new MultiplexerTopology(mux, string.Empty, true, mux.GetServers()[0].Version);
-        var scanner = new MasterScanner(mux.GetServers, topology, db.Database, string.Empty, input.Time, TimeSpan.Zero, attempts: 1);
+        // A scan's type reads wait for the hold, so a scan that a gate read starts cannot finish inside that read and be taken by it.
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        hold.SetResult();
+        IEnumerable<IServer> Servers() => mux.GetServers().Select(server => InterceptingProxy.Wrap(server, (method, args) =>
+            method.Name == nameof(IServer.ExecuteAsync) && args is [int database, TypeCommand, ICollection<object> arguments, CommandFlags flags]
+                ? hold.Task.ContinueWith(_ => server.ExecuteAsync(database, TypeCommand, arguments, flags), TaskScheduler.Default).Unwrap()
+                : InterceptingProxy.Proceed));
+        var scanner = new MasterScanner(Servers, topology, db.Database, string.Empty, input.Time, TimeSpan.Zero, attempts: 1);
         var receivingStream = library + "stream";
         var unrelatedStream = library + "stream-unrelated";
         var claim = names.Claim("app");
@@ -195,7 +205,10 @@ public sealed partial class InstanceMoveGateTests
             eligible.Approval.Should().NotBeNull();
 
             await db.StreamAddAsync(unrelatedStream, "update", "value");
-            (await DecideAsync()).Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.destination_empty", InstanceInventoryCache.Pending), "the approval asks for a destination scan begun after it");
+            hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fenced = await DecideAsync();
+            hold.SetResult();
+            fenced.Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.destination_empty", InstanceInventoryCache.Pending), "the approval asks for a destination scan begun after it");
             var unrelated = await SettledAsync();
             unrelated.Approval.Should().BeNull();
             unrelated.Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.destination_empty", "standard_keys:1"));
