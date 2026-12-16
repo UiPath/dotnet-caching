@@ -479,7 +479,7 @@ public static partial class RouterServiceCollectionExtensions
         var core = new RouterCore(clock, new PolledGroups<bool>(builder.ListGroups(), builder.LibraryPredicate!, builder.LibraryPollInterval, clock), logger)
         {
             BypassFlag = builder.BypassFlag is { } flag ? new PolledFlag(flag, builder.BypassPollInterval, clock) : null,
-            SourceTimeout = builder.SourceTimeout ?? SourceClientTimeout.Of(builder.SourceDatabase, logger),
+            SourceTimeoutResolver = builder.SourceTimeout is { } explicitTimeout ? () => (explicitTimeout, SourceClientTimeout.FromBuilder) : () => SourceClientTimeout.Resolve(builder.SourceDatabase, logger),
             CleanupBound = builder.CleanupBound,
             SourceDatabase = builder.SourceDatabase is { } source ? _ => ValueTask.FromResult(source()) : SourceDatabaseAsync,
         };
@@ -523,7 +523,7 @@ public static partial class RouterServiceCollectionExtensions
 
             var router = new Router(core, builder.Registrations, builder.Excluded) { Advertiser = advertiser, Envelope = builder.Envelope, KeyMove = keyMove, InstanceListening = listening, InstanceStreams = streams, InstanceGates = gates };
 
-            RouterBanner.Log(logger, builder, processId);
+            RouterBanner.Log(logger, builder, processId, core);
             router.Start();
             return router;
         }

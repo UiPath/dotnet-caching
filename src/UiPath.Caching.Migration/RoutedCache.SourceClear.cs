@@ -58,15 +58,15 @@ internal sealed partial class RoutedCache<T>
 
     private async ValueTask<ISourceClearLease> EnterSourceClearAsync(IInPlaceSourceCache<T> source, ClearAdmission admission, CancellationToken cancellationToken)
     {
-        using var budget = new CancellationTokenSource(_core.SourceTimeout, _core.Clock);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, budget.Token);
-        var token = linked.Token;
         try
         {
-            await _fence.EnterClearAsync(token).ConfigureAwait(false);
+            await WithinAsync(_core.SourceTimeout, token => _fence.EnterClearAsync(token), cancellationToken).ConfigureAwait(false);
             try
             {
-                return await AcquireSourceClearAsync(source, admission, token).ConfigureAwait(false);
+                await WithinAsync(_core.PendingDeadline, token => WhenPendingSettledAsync().WaitAsync(token), cancellationToken).ConfigureAwait(false);
+                ISourceClearLease? lease = null;
+                await WithinAsync(_core.SourceTimeout, async token => lease = await AcquireSourceClearAsync(source, admission, token).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+                return lease!;
             }
             catch
             {
@@ -74,15 +74,29 @@ internal sealed partial class RoutedCache<T>
                 throw;
             }
         }
-        catch (OperationCanceledException ex) when (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (TimeoutException ex)
         {
             throw new TimeoutException($"The in-place source for cache '{_registration.Name}' did not drain writers or authorize clear in time.", ex);
         }
     }
 
+    // Each step has its own bound, so a pending write's longer window does not use up the time left to acquire the clear.
+    private async Task WithinAsync(TimeSpan bound, Func<CancellationToken, Task> step, CancellationToken cancellationToken)
+    {
+        using var budget = new CancellationTokenSource(bound, _core.Clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, budget.Token);
+        try
+        {
+            await step(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("A step of the source clear did not finish in its bound.", ex);
+        }
+    }
+
     private async ValueTask<ISourceClearLease> AcquireSourceClearAsync(IInPlaceSourceCache<T> source, ClearAdmission admission, CancellationToken token)
     {
-        await WhenPendingSettledAsync().WaitAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         var acquisition = Task.Run(async () => await source.AcquireClearAsync(token).ConfigureAwait(false), token);
         try

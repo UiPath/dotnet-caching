@@ -97,6 +97,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     public bool IsSubscribed =>
         Subscribed(Volatile.Read(ref _topicHandle)) && (_direct is not { } direct || Subscribed(direct.Handle)) && (_instanceChannel is not { } channel || Subscribed(channel.Handle));
 
+    public TimeSpan RegisteredPendingWindow => _registration.PendingWindow;
+
     public string Group => _registration.Group;
 
     public bool ReceivesOnDestination => _instanceChannel is { } channel && Subscribed(channel.Handle);

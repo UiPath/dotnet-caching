@@ -28,6 +28,8 @@ internal sealed class RoutedSetCache : IRouterParticipant, ISetCache
 
     public bool IsSubscribed => _library is not null;
 
+    public TimeSpan RegisteredPendingWindow => TimeSpan.Zero;
+
     public TopicKey? Topic => null;
 
     public string Name => _cache.Name;

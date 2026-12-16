@@ -238,7 +238,7 @@ During an instance move:
 
 - `TryAddAsync` returns false from Preparing to Copied. A caller that reads false as "another caller holds the claim" does not take the claim until the move is Done.
 - The fill of a miss is refused in Copying and Copied, so the local keep above is what stops the factory from running on every call.
-- While the source instance is down, at most 64 origin loads run at once per node, across the caches of the group. A load over the cap waits for a slot for up to the router's source timeout (`UseSourceTimeout`; by default 30 seconds, or the source client's timeout when it is shorter and `UseSourceConnection` is set), then runs and counts `uipath.caching.router.origin_over_cap`.
+- While the source instance is down, at most 64 origin loads run at once per node, across the caches of the group. A load over the cap waits for a slot for up to the router's source timeout (`UseSourceTimeout`; by default the source client's timeout with `UseSourceConnection`, at most 30 seconds, else 30 seconds), then runs and counts `uipath.caching.router.origin_over_cap`.
 
 A cache with no origin takes no write in Switching and in the reverse stages: the write returns false at once.
 
