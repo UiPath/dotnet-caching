@@ -44,6 +44,23 @@ public class ConnectionStateMonitorTests : IAsyncLifetime
     }
 
     [Fact]
+    public void A_state_that_throws_reads_as_not_connected_and_the_poll_keeps_running()
+    {
+        var throws = true;
+        _connectionStates[0].IsConnected.Returns(_ => throws ? throw new InvalidOperationException("The connection is not created yet.") : true);
+        _connectionStates[1].IsConnected.Returns(true);
+
+        Sut.IsConnected.Should().BeFalse();
+        var poll = () => _clock.Advance(TimeSpan.FromMilliseconds(100));
+        poll.Should().NotThrow("the poll runs on a timer, where an exception ends the process");
+        Sut.IsConnected.Should().BeFalse();
+
+        throws = false;
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
+        Sut.IsConnected.Should().BeTrue();
+    }
+
+    [Fact]
     public void Dispose_works_as_expected()
     {
         Action act = () => Sut.Dispose();

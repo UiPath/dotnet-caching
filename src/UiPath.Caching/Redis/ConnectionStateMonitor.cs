@@ -100,6 +100,22 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
         }
     }
 
+    /// <summary>
+    /// A state whose <see cref="IConnectionState.IsConnected"/> throws, such as a connector that cannot create its connection yet, reads as not connected:
+    /// the poll runs on a timer, where the exception would end the process.
+    /// </summary>
+    private static bool ReadsConnected(IConnectionState state)
+    {
+        try
+        {
+            return state.IsConnected;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
     private void InternalOnConnectionRestored(object? sender, EventArgs e)
     {
         TrackEvent(EventConnectionRestored);
@@ -152,7 +168,7 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
     {
         Lazy<bool> isConnected = null!;
         isConnected = new Lazy<bool>(() => {
-            var ret = Array.TrueForAll(_connectionStates, static x => x.IsConnected);
+            var ret = AllConnected();
             lock (_gate)
             {
                 // A replaced value may have been read before a restore that has since raised Recovered; marking it would raise it twice.
@@ -244,7 +260,7 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
     }
 
     /// <summary>The states themselves, read without evaluating the cached <see cref="IsConnected"/>, which would fix its value earlier than its readers expect.</summary>
-    private bool AllConnected() => Array.TrueForAll(_connectionStates, static x => x.IsConnected);
+    private bool AllConnected() => Array.TrueForAll(_connectionStates, ReadsConnected);
 
     /// <summary>Records a sample the monitor acts on, under the gate: only then does a restore stop being the outage's sole sign, so one read meanwhile is not lost.</summary>
     private void Accept(bool connected)
