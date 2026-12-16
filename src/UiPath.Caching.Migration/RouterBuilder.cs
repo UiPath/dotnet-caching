@@ -322,7 +322,7 @@ public sealed class RouterBuilder
         return this;
     }
 
-    /// <summary>Sets the live predicate that moves groups off the source path, polled in the background every 2 seconds unless set. A format write can record the switch once every node has cut over. Group names exclude <c>+ @ = { }</c>.</summary>
+    /// <summary>Sets the live predicate that moves groups off the source path, polled in the background every 2 seconds unless set. A format write can record the switch once every node has cut over.</summary>
     /// <remarks>A cutover may be turned off only before its switch is recorded, so a long interval lets a node keep acknowledging a cutover that was turned off. A read that fails keeps the last answer; a group never read stays as it was.</remarks>
     public RouterBuilder UseCutoverWhen(Func<string, CancellationToken, ValueTask<bool>> cutOver, TimeSpan? pollInterval = null)
     {
@@ -589,6 +589,7 @@ public sealed class RouterBuilder
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Name);
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Group);
+        RouterGroupNames.ThrowIfInvalid(registration.Group, nameof(registration));
         ArgumentNullException.ThrowIfNull(registration.RedisKey);
         if (_excluded.ContainsKey(registration.Name))
         {

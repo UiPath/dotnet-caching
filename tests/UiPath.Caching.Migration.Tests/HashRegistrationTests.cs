@@ -24,6 +24,17 @@ public sealed class HashRegistrationTests : RouterTestBase
     }
 
     [Theory]
+    [InlineData("a+b")]
+    [InlineData("a{b")]
+    public void A_hash_group_name_that_cannot_be_a_token_is_refused(string group)
+    {
+        var builder = new RouterBuilder();
+
+        builder.Invoking(b => b.AddHash(Hash("items", group: group))).Should().Throw<ArgumentException>().WithMessage("*'" + group + "'*");
+        builder.Registrations.Should().BeEmpty();
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(-1)]
     public void A_nonpositive_default_hash_lifetime_is_refused(int seconds)
