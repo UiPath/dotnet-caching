@@ -131,7 +131,30 @@ public sealed class CutoverHostTests
             noNamespace,
             services => services.Configure<CacheOptions>(options => options.KeyNamespace = "inCode"));
 
-        provider.GetRequiredService<IRouter>().Should().NotBeNull();
+        var router = (Router)provider.GetRequiredService<IRouter>();
+
+        router.Core.Cutovers!.Scope.Should().Be("incode", "the router entry and the cutover records take the application's namespace, lowercased");
+        provider.GetRequiredKeyedService<IOptions<CacheOptions>>(RouterServiceCollectionExtensions.StackName).Value.KeyNamespace
+            .Should().Be("inCode", "the library stack's streams need a namespace, or the library cannot start");
+        await provider.DisposeAsync().AsTask().WaitAsync(Ct);
+    }
+
+    [Fact]
+    public async Task A_key_namespace_in_the_router_section_wins_over_the_application_one()
+    {
+        var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        var section = new Dictionary<string, string?> { ["Caching:KeyNamespace"] = "Section" };
+        await using var provider = Build(
+            source,
+            "g",
+            router => router.UseCutoverWhen(_ => false),
+            section,
+            services => services.PostConfigure<CacheOptions>(options => options.KeyNamespace = "inCode"));
+
+        var router = (Router)provider.GetRequiredService<IRouter>();
+
+        router.Core.Cutovers!.Scope.Should().Be("section");
+        provider.GetRequiredKeyedService<IOptions<CacheOptions>>(RouterServiceCollectionExtensions.StackName).Value.KeyNamespace.Should().Be("Section");
         await provider.DisposeAsync().AsTask().WaitAsync(Ct);
     }
 

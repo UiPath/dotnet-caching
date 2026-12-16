@@ -136,6 +136,21 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_router_whose_application_sets_the_key_namespace_in_code_starts_the_library_and_reads_through_it()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var node = NewNode("incode", () => true, () => null, namespaceInCode: true);
+        var router = (Router)node.GetRequiredService<IRouter>();
+        await RouterTestBase.WaitForLibraryAsync(router, Ct);
+        var cache = Cache(node);
+
+        await cache.SetAsync("k", [907], Lifetime, Ct);
+
+        (await cache.GetAsync("k", Ct)).Should().Equal(907);
+        router.Core.Cutovers!.Scope.Should().Be(ScopeTokens.For(_app));
+    }
+
+    [Fact]
     public async Task After_a_removal_the_origin_runs_once_for_the_next_reads_and_the_value_it_made_is_kept()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
@@ -625,7 +640,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
 
     private string RedisKeyOf(string key) => $"n:{_cacheName},c:{key}";
 
-    private ServiceProvider NewNode(string name, Func<bool> cutOver, Func<string?> format, Func<bool>? useLibrary = null, bool deadLibrary = false, ISourceCache<List<long>>? source = null, Action<KeyMoveAlert>? moveAlert = null, TimeProvider? clock = null, bool includeHash = false, int replayLimit = 0, string? libraryEndpoint = null)
+    private ServiceProvider NewNode(string name, Func<bool> cutOver, Func<string?> format, Func<bool>? useLibrary = null, bool deadLibrary = false, ISourceCache<List<long>>? source = null, Action<KeyMoveAlert>? moveAlert = null, TimeProvider? clock = null, bool includeHash = false, int replayLimit = 0, string? libraryEndpoint = null, bool namespaceInCode = false)
     {
         if (clock is ManualTimeProvider manual)
         {
@@ -635,7 +650,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Caching:Redis:DisconnectedWriteReplayLimit"] = replayLimit > 0 ? replayLimit.ToString(CultureInfo.InvariantCulture) : null,
-            ["Caching:KeyNamespace"] = _app,
+            ["Caching:KeyNamespace"] = namespaceInCode ? null : _app,
             ["Caching:SourceUri"] = $"urn:router-{name}-{_app}",
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = deadLibrary ? "127.0.0.1:1" : $"{libraryEndpoint ?? fixture.ConnectionString},name=wf{name}",
@@ -659,6 +674,11 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
                 builder.AddRedis();
             }
         });
+        if (namespaceInCode)
+        {
+            services.Configure<CacheOptions>(options => options.KeyNamespace = _app);
+        }
+
         services.AddCachingRouter(
             configuration,
             router =>
