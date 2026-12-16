@@ -479,7 +479,7 @@ public static partial class RouterServiceCollectionExtensions
         var core = new RouterCore(clock, new PolledGroups<bool>(builder.ListGroups(), builder.LibraryPredicate!, builder.LibraryPollInterval, clock), logger)
         {
             BypassFlag = builder.BypassFlag is { } flag ? new PolledFlag(flag, builder.BypassPollInterval, clock) : null,
-            SourceTimeout = builder.SourceTimeout ?? TimeSpan.FromSeconds(30),
+            SourceTimeout = builder.SourceTimeout ?? SourceClientTimeout.Of(builder.SourceDatabase, logger),
             CleanupBound = builder.CleanupBound,
             SourceDatabase = builder.SourceDatabase is { } source ? _ => ValueTask.FromResult(source()) : SourceDatabaseAsync,
         };
