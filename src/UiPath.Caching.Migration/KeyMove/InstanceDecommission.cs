@@ -8,8 +8,8 @@ internal sealed class InstanceDecommission
     internal const string NoFreshAdvert = "no_fresh_advert";
     internal const string NotRetiredPrefix = "sx:";
     internal const string Soaking = "soak";
-    internal const string SetsLeft = "census_sets";
-    internal const string StreamsLeft = "census_streams";
+    internal const string SetsLeft = "inventory_sets";
+    internal const string StreamsLeft = "inventory_streams";
     internal const string DependencyPrefix = "dependency:";
 
     private readonly string _group;
@@ -38,10 +38,10 @@ internal sealed class InstanceDecommission
     public static TimeSpan DefaultObserveGap { get; } = TimeSpan.FromMinutes(1);
 
     /// <summary>Reads one round of evidence and reports what still holds the stop back; an empty list is <c>src_retired</c>.</summary>
-    public InstanceDecommissionReport Observe(StateRecord? state, IReadOnlyList<NodeAdvert> fresh, InstanceInventory census, IReadOnlyList<string> blocking)
+    public InstanceDecommissionReport Observe(StateRecord? state, IReadOnlyList<NodeAdvert> fresh, InstanceInventory inventory, IReadOnlyList<string> blocking)
     {
         ArgumentNullException.ThrowIfNull(fresh);
-        ArgumentNullException.ThrowIfNull(census);
+        ArgumentNullException.ThrowIfNull(inventory);
         ArgumentNullException.ThrowIfNull(blocking);
         var waiting = new List<string>();
         var retired = Retired(state, fresh, waiting);
@@ -51,12 +51,12 @@ internal sealed class InstanceDecommission
             waiting.Add(Soaking);
         }
 
-        if (census.Sets != 0)
+        if (inventory.Sets != 0)
         {
             waiting.Add(SetsLeft);
         }
 
-        if (census.Streams != 0)
+        if (inventory.Streams != 0)
         {
             waiting.Add(StreamsLeft);
         }

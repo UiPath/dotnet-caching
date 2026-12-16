@@ -140,12 +140,12 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     {
         var streams = ((Router)Router().GetRequiredService<IRouter>()).InstanceStreams!;
         var released = new StateRecord(KeyMoveStates.Done, MoverPasses.Forward, 5, "id-1", true, 1, string.Empty, 7, string.Empty, string.Empty, "id-1", Swept: "id-1", Claim: string.Empty, Release: "released");
-        var census = new InstanceInventory(0, 0, [], new Dictionary<int, long>(), []) { Streams = 1 };
+        var inventory = new InstanceInventory(0, 0, [], new Dictionary<int, long>(), []) { Streams = 1 };
         NodeAdvert[] retired = [new("a", TimeSpan.Zero, ["km", NodeAdvert.SourceRetired(Group)])];
 
         streams.KeysOf(Group).Should().NotBeEmpty().And.NotContain(key => key.Contains('@'), "the retire takes each cache's own topic, not the topics of its versions");
-        new InstanceDecommission(Group, InstanceDecommission.DefaultRetireSoak, new ManualTimeProvider(DateTimeOffset.UnixEpoch)).Observe(released, retired, census, [])
-            .Waiting.Should().Contain(InstanceDecommission.StreamsLeft, "a version stream left on the source keeps the census from being clean");
+        new InstanceDecommission(Group, InstanceDecommission.DefaultRetireSoak, new ManualTimeProvider(DateTimeOffset.UnixEpoch)).Observe(released, retired, inventory, [])
+            .Waiting.Should().Contain(InstanceDecommission.StreamsLeft, "a version stream left on the source keeps the inventory from being clean");
     }
 
     [Fact]
