@@ -1,72 +1,67 @@
 # Caching docs
 
-UiPath's internal multilayer caching library. L1 in-memory + L2 Redis, cross-node sync over Redis Streams or Pub/Sub, single-flight stampede protection, hydrating cache, jitter, and resilience policies — all behind a small, opinionated DI surface.
+UiPath Caching is a multilayer caching library for .NET. A local tier in each process sits in front of a distributed tier in Redis, and nodes tell each other when an entry changes.
 
-## Packages
+## Start here
 
-| Package | When you need it |
-|---|---|
-| `UiPath.Caching.Abstractions` | Always (transitive). |
-| `UiPath.Caching` | Always — Redis, InMemory, multilayer providers, Streams + Pub/Sub topics. |
-| `UiPath.Caching.Polly` | Resilience pipelines around cache ops. Recommended. |
-| `UiPath.Caching.CloudEvents` | CNCF CloudEvents wrapper around broadcast events. Recommended. |
-| `UiPath.Caching.OpenTelemetry` | OpenTelemetry wiring for `ICachingTelemetryProvider` (`ActivitySource` + `Meter` named `UiPath.Caching`). |
-| `UiPath.Caching.Azure` | Microsoft Entra ID authentication for Azure Managed Redis / Azure Cache for Redis. |
-| `UiPath.Caching.Queue` | Set ("queue") caches on Redis sets — `ISetCache` / `ISetCache<T>`. |
-| `UiPath.Caching.MessagePack` | MessagePack value serializer with LZ4 compression above a size threshold. |
-| `UiPath.Caching.Migration` | Moves cache groups between an existing Redis client and the library on one shared local tier, and moves their keys to the library's standard keys. |
+- [Quickstart](quickstart.md): install the packages, register the services and inject an `ICache<T>`.
+- [Concepts](concepts.md): providers, tiers, topics, locks, policies, serializers and telemetry.
 
-## Pick your path
+## How-to guides
 
-**I'm new.** → [quickstart.md](quickstart.md). Five minutes from `dotnet add package` to `ICache<MyDto>` injected.
+- [Choosing a `GetOrAddAsync` overload](how-to/choosing-a-get-or-add-overload.md): the lambda, delegate, state and interpolated-key forms, and what each costs.
+- [Resilience](how-to/resilience.md): single-flight, rehydration, jitter, named policies, the Polly pipelines and fail-safe.
+- [Broadcast](how-to/broadcast.md): cross-node invalidation over Redis Streams or Pub/Sub, and per-topic options.
+- [Hash cache](how-to/hash-cache.md): one entry with many fields, subset reads and metadata.
+- [Quiet fills](how-to/quiet-fills.md): `TryFillAsync` fills an absent key without an event, and `SetIfChangedAsync` skips the write and the event when the value is unchanged.
+- [Telemetry and strategies](how-to/telemetry-and-strategies.md): the OpenTelemetry adapter, Redis instrumentation, key masking and custom key strategies.
+- [Extending the library](how-to/extending.md): a custom cache provider, topic provider or serializer, and how to roll out a serializer change.
+- [Routing between an existing Redis client and the library](how-to/router.md): move a cache group between an existing Redis client and the library, and back.
+- [Operating a key move](how-to/key-move.md): move a routed group's keys to the library's standard keys.
 
-**I'm on 1.x and moving to 2.0.** → [upgrade-to-2.0.md](upgrade-to-2.0.md). Every source, test and configuration change in one checklist, and what does not change (stored entries).
+## Recipes
 
-**I'm building the mental model.** → [concepts.md](concepts.md). Architecture overview: providers, layers, topics, locks, policies, telemetry, and the two surfaces (`ICache<T>` vs `ICache`).
+Each recipe is a short pattern to copy.
 
-**I need to solve X.**
+Wiring:
 
-- Which `GetOrAddAsync` shape to call: lambda, delegate built once, state, span key; what each costs → [how-to/choosing-a-get-or-add-overload.md](how-to/choosing-a-get-or-add-overload.md).
-- Single-flight, hydrating cache, jitter, named policies, Polly → [how-to/resilience.md](how-to/resilience.md).
-- Cross-node sync, per-topic options, streams notify doorbell, sharded Pub/Sub → [how-to/broadcast.md](how-to/broadcast.md).
-- Per-field caching, side-channel metadata, bundled GET+TTL → [how-to/hash-cache.md](how-to/hash-cache.md).
-- OpenTelemetry adapter + Redis instrumentation, custom key/channel strategies → [how-to/telemetry-and-strategies.md](how-to/telemetry-and-strategies.md).
-- Writing without the event traffic of `SetAsync`: `TryFillAsync` and `SetIfChangedAsync` → [how-to/quiet-fills.md](how-to/quiet-fills.md).
-- Routing a cache group between an existing Redis client and the library → [how-to/router.md](how-to/router.md).
-- Adding a new cache provider, topic provider, or serializer → [how-to/extending.md](how-to/extending.md).
-- Set ("queue") caches: what they are, how they stay coherent → [concepts.md#set-caches](concepts.md#set-caches), [reference/settings.md#queue-caches-uipathcachingqueue](reference/settings.md#queue-caches-uipathcachingqueue).
-- Passwordless Azure Managed Redis → [recipes/azure-entra-authentication.md](recipes/azure-entra-authentication.md).
-- IAM authentication for AWS ElastiCache, MemoryDB and Google Memorystore → [recipes/cloud-iam-authentication.md](recipes/cloud-iam-authentication.md).
+- [Provider fallback](recipes/provider-fallback.md): the two-tier provider when Redis is on, the in-memory provider otherwise.
+- [Per-cache factory extension methods](recipes/factory-extension-methods.md): one typed cache per extension method on `ICacheFactory`.
+- [Second Redis connection](recipes/second-redis-connection.md): a complete second caching stack on another Redis server.
+- [Redis health check](recipes/redis-health-check.md): add `RedisHealthCheck` to the ASP.NET Core health probe.
 
-**I need a short pattern I can paste.** → [recipes/](recipes/):
+Reading and writing:
 
-- [configure-caching-extension.md](recipes/configure-caching-extension.md) — the universal DI wiring shape.
-- [provider-fallback.md](recipes/provider-fallback.md) — InMemoryRedis when Redis is on, InMemory otherwise.
-- [factory-extension-methods.md](recipes/factory-extension-methods.md) — typed `ICache<T>` via `ICacheFactory` extension methods.
-- [batch-get-or-add.md](recipes/batch-get-or-add.md) — one source round trip for N cache misses via multi-key `GetOrAddAsync`.
-- [conditional-add.md](recipes/conditional-add.md) — claim a key exactly once with `TryAddAsync` (Redis `SET … NX`).
-- [app-version-prefix.md](recipes/app-version-prefix.md) — auto-invalidate on deploy via assembly-version key prefix.
-- [mediatr-pipeline-behavior.md](recipes/mediatr-pipeline-behavior.md) — generic per-request cache as a MediatR behavior.
-- [hash-cache-with-metadata.md](recipes/hash-cache-with-metadata.md) — payload + freshness metadata side-by-side.
-- [custom-telemetry-provider.md](recipes/custom-telemetry-provider.md) — bridge `ICachingTelemetryProvider` to a host telemetry surface.
-- [opentelemetry-multiplexer-factory.md](recipes/opentelemetry-multiplexer-factory.md) — register OTel Redis instrumentation.
-- [redis-health-check.md](recipes/redis-health-check.md) — wire `RedisHealthCheck` into the ASP.NET health probe.
-- [second-redis-connection.md](recipes/second-redis-connection.md) — `AddNamedCaching`: a complete second caching stack (caches, sets, locks, broadcast) on its own Redis server, picked by key.
-- [azure-entra-authentication.md](recipes/azure-entra-authentication.md) — passwordless Azure Managed Redis via Entra ID, and the custom-auth seam.
-- [cloud-iam-authentication.md](recipes/cloud-iam-authentication.md) — IAM tokens for AWS ElastiCache, MemoryDB and Google Memorystore through `IRedisConnectionConfigurator`.
-- [avoid-raw-iredisconnector.md](recipes/avoid-raw-iredisconnector.md) — three anti-patterns and their supported alternatives.
+- [Batch get-or-add](recipes/batch-get-or-add.md): one source round trip for many misses.
+- [Conditional add](recipes/conditional-add.md): claim a key exactly once with `TryAddAsync`.
+- [App-version key prefix](recipes/app-version-prefix.md): a new key prefix on every deploy.
+- [MediatR pipeline behavior](recipes/mediatr-pipeline-behavior.md): a per-request cache as a pipeline behavior.
+- [Avoid the raw Redis connector](recipes/avoid-raw-iredisconnector.md): three patterns to avoid and what to use for each.
 
-**I need the full settings reference.** → [reference/settings.md](reference/settings.md) (one table per options class), [reference/interfaces.md](reference/interfaces.md) (public API surface), [reference/glossary.md](reference/glossary.md) (alphabetical term lookup). Which servers work, with what fallbacks → [reference/server-support.md](reference/server-support.md).
+Authentication:
 
-**I want to run the sample.** → [sample-app.md](sample-app.md).
+- [Azure Managed Redis with Microsoft Entra ID](recipes/azure-entra-authentication.md): passwordless authentication with a managed identity.
+- [AWS and Google Cloud IAM authentication](recipes/cloud-iam-authentication.md): IAM tokens through `IRedisConnectionConfigurator`.
 
-## What's new
+Telemetry:
 
-See [CHANGELOG.md](../CHANGELOG.md). Recent headliners:
+- [Custom telemetry provider](recipes/custom-telemetry-provider.md): send the library's telemetry to your own sink.
+- [OpenTelemetry multiplexer factory](recipes/opentelemetry-multiplexer-factory.md): register the OpenTelemetry Redis instrumentation.
 
-- **Rehydration** — proactive background refresh via `CachePolicy.RehydrateEnabled` + `RehydrateOptions`.
-- **Single-flight** — in-process per key (default on) + opt-in `IDistributedLock`.
-- **L2 jitter** — `CachePolicy.JitterMaxDuration` to spread cluster-wide expirations after bulk writes.
-- **Streams notify doorbell** — on by default, `NotifyEnabled` adds a Pub/Sub channel that wakes consumers immediately, dropping publish-to-deliver latency from `PollInterval` to network RTT.
-- **Per-topic broadcast options** — `Topics[]` overlay under `Broadcast:RedisStreams` / `Broadcast:RedisPubSub`.
-- **Aspire sample** — `Sample.AspNetCore.AppHost` replaces the older `docker-compose` setup.
+## Reference
+
+- [Settings](reference/settings.md): every option and its default, one table per options class.
+- [Interfaces](reference/interfaces.md): the public interfaces and their members.
+- [Server support](reference/server-support.md): the Redis-compatible servers that work, and the fallbacks each needs.
+- [Format ids](reference/format-ids.md): the ids that mark the serializer of a stored value.
+- [Glossary](reference/glossary.md): the terms these pages use.
+
+## Sample and benchmarks
+
+- [Running the sample app](sample-app.md): what the sample shows and how to start it.
+- [Benchmarks](../benchmarks/UiPath.Caching.Benchmarks/README.md): how to run the benchmark suite.
+
+## Upgrading
+
+- [Changelog](../CHANGELOG.md): every change by release.
+- [Upgrading from 1.x to 2.0](upgrade-to-2.0.md): the source, test and configuration changes for that upgrade.
