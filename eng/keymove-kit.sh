@@ -29,6 +29,25 @@ done
 
 prefix() { echo "keymove-kit-$1"; }
 
+# One pull before any node starts, retried with backoff: anonymous registries throttle by address, and runners share addresses.
+# Without an override, the Docker Hub mirror at mirror.gcr.io is the last resort, tagged as the image the nodes run.
+ensure_image() {
+  local delay=5 attempt
+  docker image inspect "$image" >/dev/null 2>&1 && return 0
+  for attempt in 1 2 3 4 5; do
+    docker pull -q "$image" >&2 && return 0
+    echo "pulling $image failed (attempt $attempt), retrying in ${delay}s" >&2
+    sleep "$delay"
+    delay=$((delay * 2))
+  done
+  if [[ -z "${KEYMOVE_KIT_IMAGE:-}" ]]; then
+    local mirror="mirror.gcr.io/library/redis:${image##*:}"
+    docker pull -q "$mirror" >&2 && docker tag "$mirror" "$image" && return 0
+  fi
+  echo "could not pull $image" >&2
+  exit 1
+}
+
 start() {
   local port=$1
   shift
@@ -143,6 +162,7 @@ down() {
 
 case "$command" in
   up)
+    ensure_image
     case "$topology" in
       cluster) up_cluster ;;
       replica) up_replica ;;
