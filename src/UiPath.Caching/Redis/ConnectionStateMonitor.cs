@@ -8,8 +8,10 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
     private const string EventConnectionRestored = "Redis.ConnectionRestored";
     private const string EventReconnected = "Redis.Reconnected";
     private const string EventEvaluateConnected = "Redis.EvaluateConnected";
+    private const string EventStateReadFailed = "Redis.StateReadFailed";
     private const string PropNow = "Now";
     private const string PropConnected = "connected";
+    private const string PropExceptionType = "exceptionType";
 
     private static readonly TimeSpan DefaultMonitorInterval = TimeSpan.FromSeconds(5);
 
@@ -25,6 +27,7 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
     private bool _disposed;
     private bool _down;
     private bool _observed;
+    private int _readFailing;
     private EventHandler? _recovered;
 
     public ConnectionStateMonitor(
@@ -97,22 +100,6 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
             _disposed = true;
             _timer?.Dispose();
             _timer = null;
-        }
-    }
-
-    /// <summary>
-    /// A state whose <see cref="IConnectionState.IsConnected"/> throws, such as a connector that cannot create its connection yet, reads as not connected:
-    /// the poll runs on a timer, where the exception would end the process.
-    /// </summary>
-    private static bool ReadsConnected(IConnectionState state)
-    {
-        try
-        {
-            return state.IsConnected;
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            return false;
         }
     }
 
@@ -261,6 +248,29 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
 
     /// <summary>The states themselves, read without evaluating the cached <see cref="IsConnected"/>, which would fix its value earlier than its readers expect.</summary>
     private bool AllConnected() => Array.TrueForAll(_connectionStates, ReadsConnected);
+
+    /// <summary>
+    /// A state whose <see cref="IConnectionState.IsConnected"/> throws, such as a connector that cannot create its connection yet, reads as not connected:
+    /// the poll runs on a timer, where the exception would crash the process. The first failure after a good read is tracked with its exception type.
+    /// </summary>
+    private bool ReadsConnected(IConnectionState state)
+    {
+        try
+        {
+            var connected = state.IsConnected;
+            Volatile.Write(ref _readFailing, 0);
+            return connected;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (Interlocked.Exchange(ref _readFailing, 1) == 0)
+            {
+                TrackEvent(EventStateReadFailed, new KeyValuePair<string, string>(PropExceptionType, ex.GetType().FullName ?? ex.GetType().Name));
+            }
+
+            return false;
+        }
+    }
 
     /// <summary>Records a sample the monitor acts on, under the gate: only then does a restore stop being the outage's sole sign, so one read meanwhile is not lost.</summary>
     private void Accept(bool connected)

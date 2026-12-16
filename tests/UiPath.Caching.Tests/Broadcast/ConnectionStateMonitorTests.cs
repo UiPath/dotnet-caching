@@ -49,10 +49,12 @@ public class ConnectionStateMonitorTests : IAsyncLifetime
         var throws = true;
         _connectionStates[0].IsConnected.Returns(_ => throws ? throw new InvalidOperationException("The connection is not created yet.") : true);
         _connectionStates[1].IsConnected.Returns(true);
+        _ = Sut;
 
-        Sut.IsConnected.Should().BeFalse();
+        // The timer's poll is the first read
         var poll = () => _clock.Advance(TimeSpan.FromMilliseconds(100));
-        poll.Should().NotThrow("the poll runs on a timer, where an exception ends the process");
+        poll.Should().NotThrow("the poll runs on a timer, where an exception crashes the process");
+        poll.Should().NotThrow();
         Sut.IsConnected.Should().BeFalse();
 
         throws = false;
