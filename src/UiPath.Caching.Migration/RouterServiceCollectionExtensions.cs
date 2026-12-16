@@ -368,9 +368,10 @@ public static partial class RouterServiceCollectionExtensions
                 configuration,
                 chain => ConfigureLibraryChain(chain, configuration, sectionName, builder),
                 sectionName,
-                (stack, _) =>
+                (stack, root) =>
                 {
                     ConfigureLibraryServices(stack, builder, gate);
+                    stack.PostConfigure<CacheOptions>(options => UseApplicationNamespace(options, root));
 
                     // After the stack's own `?stack=` post-configure, so the process id lands in the host part of the identity.
                     stack.PostConfigure<CacheOptions>(options => options.SourceUri = WithProcess(options.SourceUri ?? CacheOptions.MachineUri, processId));
@@ -393,9 +394,10 @@ public static partial class RouterServiceCollectionExtensions
                     configuration,
                     chain => ConfigureLibraryChain(chain, configuration, sectionName, builder),
                     sectionName,
-                    (stack, _) =>
+                    (stack, root) =>
                     {
                         ConfigureLibraryServices(stack, builder, gate);
+                        stack.PostConfigure<CacheOptions>(options => UseApplicationNamespace(options, root));
                         stack.AddSingleton(move.Source);
                         stack.PostConfigure<CacheOptions>(options => options.SourceUri = StackIdentity(options.SourceUri ?? CacheOptions.MachineUri, processId));
                     })
@@ -404,6 +406,15 @@ public static partial class RouterServiceCollectionExtensions
         }
 
         RemoveStackHostedServices(services, registered);
+    }
+
+    // The router's section names the namespace; without one the application's own does, as for the router entry, so the stack's streams have a prefix.
+    private static void UseApplicationNamespace(CacheOptions options, IServiceProvider root)
+    {
+        if (string.IsNullOrWhiteSpace(options.KeyNamespace) && root.GetService<IOptions<CacheOptions>>()?.Value.KeyNamespace is { } application)
+        {
+            options.KeyNamespace = application;
+        }
     }
 
     private static void ConfigureLibraryChain(ICachingBuilder chain, IConfiguration configuration, string sectionName, RouterBuilder builder)
