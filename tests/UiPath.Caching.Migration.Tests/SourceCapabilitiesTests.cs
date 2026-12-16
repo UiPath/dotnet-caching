@@ -676,8 +676,11 @@ public sealed partial class SourceCapabilitiesTests : RouterTestBase
         await node.Time.WaitForTimerAsync(TimeSpan.FromMinutes(1), Ct);
 
         var clear = node.Router.ClearAsync(CacheName, Ct);
-        await node.Time.WaitForTimerAsync(timeout, Ct);
+        var pendingWindow = TimeSpan.FromSeconds(30);
+        await node.Time.WaitForTimerAsync(pendingWindow, Ct);
         Clock.Advance(timeout);
+        clear.IsCompleted.Should().BeFalse("the clear waits for pending writes for the registration's pending window, which is longer than the source timeout");
+        Clock.Advance(pendingWindow - timeout);
         await Assert.ThrowsAsync<TimeoutException>(() => clear);
 
         source.Clears.Should().Be(0);
