@@ -18,3 +18,6 @@ UiPath.Caching.Config.AzureCachingBuilderExtensions
 static UiPath.Caching.Config.AzureCachingBuilderExtensions.AddAzureEntraAuthentication(this UiPath.Caching.Config.ICachingBuilder! builder, System.Action<UiPath.Caching.Azure.AzureEntraOptions!>? configure = null) -> UiPath.Caching.Config.ICachingBuilder!
 static UiPath.Caching.Config.AzureCachingBuilderExtensions.AddAzureEntraAuthentication(this UiPath.Caching.Config.ICachingBuilder! builder, string! sectionName) -> UiPath.Caching.Config.ICachingBuilder!
 virtual UiPath.Caching.Azure.AzureEntraConnectionConfigurator.ApplyAzureAuthenticationAsync(StackExchange.Redis.ConfigurationOptions! configuration, Azure.Core.TokenCredential! credential) -> System.Threading.Tasks.Task!
+UiPath.Caching.Config.AzureCachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!)
+UiPath.Caching.Config.AzureCachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddAzureEntraAuthentication(System.Action<UiPath.Caching.Azure.AzureEntraOptions!>? configure = null) -> UiPath.Caching.Config.ICachingBuilder!
+UiPath.Caching.Config.AzureCachingBuilderExtensions.extension(UiPath.Caching.Config.ICachingBuilder!).AddAzureEntraAuthentication(string! sectionName) -> UiPath.Caching.Config.ICachingBuilder!
