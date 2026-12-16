@@ -1,11 +1,9 @@
 # Azure Managed Redis with Microsoft Entra ID
 
-**What:** Authenticate to Azure Cache for Redis / Azure Managed Redis using a Microsoft Entra ID
-identity (managed identity, workload identity, or service principal) instead of an access key — via
-the `Caching.Azure` package and `AddAzureEntraAuthentication()` on the caching builder (the `b` in
-`services.AddCaching(..., b => ...)`).
+Authenticate to Azure Cache for Redis or Azure Managed Redis with a Microsoft Entra ID identity (managed identity, workload identity or service principal) instead of an access key. Use the `UiPath.Caching.Azure` package and call `AddAzureEntraAuthentication()` on the caching builder (the `b` in `services.AddCaching(..., b => ...)`).
 
-**When to use:**
+## When to use
+
 - Your Redis is Azure Managed Redis / Azure Cache for Redis with Entra (Azure AD) authentication enabled.
 - You want passwordless auth via a managed identity, with tokens refreshed automatically.
 
@@ -15,8 +13,7 @@ the `Caching.Azure` package and `AddAzureEntraAuthentication()` on the caching b
 dotnet add package UiPath.Caching.Azure
 ```
 
-The core `Caching.Runtime` package does **not** depend on the Azure SDK; the Azure dependency lives
-only in `Caching.Azure`.
+The core `UiPath.Caching` package does not depend on the Azure SDK. The Azure dependency lives only in `UiPath.Caching.Azure`.
 
 ## Code
 
@@ -79,42 +76,16 @@ Default config shape:
 `ManagedIdentityOptions` is `Azure.Identity.ManagedIdentityCredentialOptions`; see Microsoft Learn
 for the full option surface:
 [ManagedIdentityCredentialOptions](https://learn.microsoft.com/dotnet/api/azure.identity.managedidentitycredentialoptions).
-Binding `ManagedIdentityOptions` from configuration can set tuning such as `AuthorityHost`, but not the
-target identity — that is fixed on the `ManagedIdentityCredentialOptions` at construction, so a
-user-assigned identity with custom options must be configured in code (as above). From configuration,
-use `ManagedIdentityClientId` to select a user-assigned identity; do not also set `ManagedIdentityOptions`,
-which would take precedence and drop the client id.
+Binding `ManagedIdentityOptions` from configuration can set tuning such as `AuthorityHost`, but not the target identity. The identity is fixed on the `ManagedIdentityCredentialOptions` at construction, so a user-assigned identity with custom options must be configured in code (as above). From configuration, use `ManagedIdentityClientId` to select a user-assigned identity. Do not also set `ManagedIdentityOptions`, which takes precedence and drops the client id.
 
-By default the start-up warm-up (`Caching:StartupWarmUp`, default `Background`) opens the connection
-at host startup, and acquires an Entra token then, to warm the read paths. With it off, the connection
-is established lazily on first cache use. Set `RedisConnectionOptions.WarmUpOnStart = true` to open it
-at host startup either way (best-effort — it never fails startup), so the first cache call doesn't pay
-the connection cost.
-
-Note that with `PlannedMaintenanceEnabled = true` (the default) the planned-maintenance hosted
-service opens its own multiplexer — and acquires an Entra token — at startup regardless of
-`WarmUpOnStart`. Set `PlannedMaintenanceEnabled = false` and `Caching:StartupWarmUp = Off`
-if you need startup to stay fully lazy.
+By default the start-up warm-up (`Caching:StartupWarmUp`, default `Background`) opens the connection at host startup and acquires an Entra token then, to warm the read paths. With `Caching:StartupWarmUp` set to `Off`, the connection is established lazily on first cache use. Set `RedisConnectionOptions.WarmUpOnStart = true` to open it at host startup either way. This is best-effort and never fails startup, so the first cache call does not pay the connection cost.
 
 ## Notes
 
-- **Token refresh is automatic.** `Caching.Azure` delegates to `Microsoft.Azure.StackExchangeRedis`,
-  which proactively refreshes the Entra token (~5 minutes before expiry) and re-authenticates live
-  connections, keeping long-running connections alive for days.
-- **Applied once per connect.** The configurator runs each time the library creates a multiplexer —
-  initial connect and after a `ForceReconnect` — so a reconnect picks up a freshly configured
-  `ConfigurationOptions`.
-- **Credential precedence.** `AzureEntraOptions.Credential` wins when supplied. Otherwise, if
-  `ManagedIdentityOptions` is set it creates a `ManagedIdentityCredential` from that options object — whose
-  identity is fixed on the `ManagedIdentityCredentialOptions` at construction (a `ManagedIdentityId` for a
-  user-assigned identity, or the system-assigned identity by default) — and `ManagedIdentityClientId` is
-  ignored. If `ManagedIdentityOptions` is `null`, a non-empty `ManagedIdentityClientId` selects a
-  user-assigned managed identity; otherwise it falls back to `DefaultAzureCredential`.
-- **CLI reaches the endpoint, Redis authorizes the identity.** If
-  `az redisenterprise test-connection --auth entra` prints `Successfully connected` and then fails
-  `PING` with `invalid username-password pair`, network/TLS is working but the Entra object id is not
-  accepted as a Redis user for the database. Add or verify a database access-policy assignment for the
-  object id printed by the CLI:
+- Token refresh is automatic. `UiPath.Caching.Azure` delegates to `Microsoft.Azure.StackExchangeRedis`, which refreshes the Entra token about 5 minutes before expiry and re-authenticates live connections. Long-running connections stay alive for days.
+- The configurator runs once per connect. It runs each time the library creates a multiplexer, on the initial connect and after a `ForceReconnect`, so a reconnect picks up a freshly configured `ConfigurationOptions`.
+- Credential precedence: `AzureEntraOptions.Credential` wins when supplied. Otherwise, if `ManagedIdentityOptions` is set, the library creates a `ManagedIdentityCredential` from that options object and ignores `ManagedIdentityClientId`. The identity is fixed on the `ManagedIdentityCredentialOptions` at construction (a `ManagedIdentityId` for a user-assigned identity, or the system-assigned identity by default). If `ManagedIdentityOptions` is `null`, a non-empty `ManagedIdentityClientId` selects a user-assigned managed identity. Otherwise the library falls back to `DefaultAzureCredential`.
+- The CLI reaches the endpoint, but Redis authorizes the identity. If `az redisenterprise test-connection --auth entra` prints `Successfully connected` and then fails `PING` with `invalid username-password pair`, network and TLS work but the database does not accept the Entra object id as a Redis user. Add or verify a database access-policy assignment for the object id printed by the CLI:
 
   ```powershell
   az redisenterprise database access-policy-assignment list `
@@ -132,25 +103,14 @@ if you need startup to stay fully lazy.
     --object-id <object-id>
   ```
 
-  The assignment name is an Azure resource name validated by the CLI; use only letters and digits,
-  without hyphens.
-  For managed identities, appsettings uses the user-assigned identity **client id**, while Redis access
-  policy assignment uses the Entra **object id/principal id**.
-- **TLS is forced on by default** (`AzureEntraOptions.RequireSsl`, default `true`), as Azure Managed
-  Redis requires it. Set it to `false` only for non-TLS test endpoints.
-- **RESP3 by default** (`AzureEntraOptions.RequireResp3`, default `true`) — sets `Protocol = Resp3` so
-  pub/sub rides the main connection that the Azure extension re-authenticates. Under RESP2,
-  StackExchange.Redis uses a separate subscription connection that cannot be re-authenticated in place,
-  so it drops when the Entra token expires and broadcast messages can be missed during reconnect. Set
-  it to `false` to keep the StackExchange.Redis/connection-string default.
-- **Composes with custom factories.** Auth is applied to the `ConfigurationOptions` before the
-  `IConnectionMultiplexerFactory` runs, so it works alongside the OpenTelemetry factory recipe.
+  The assignment name is an Azure resource name validated by the CLI. Use only letters and digits, without hyphens. For managed identities, appsettings uses the user-assigned identity client id, while the Redis access policy assignment uses the Entra object id (principal id).
+- TLS is on by default (`AzureEntraOptions.RequireSsl`, default `true`), because Azure Managed Redis requires it. Set it to `false` only for non-TLS test endpoints.
+- RESP3 is on by default (`AzureEntraOptions.RequireResp3`, default `true`). It sets `Protocol = Resp3` so pub/sub rides the main connection that the Azure extension re-authenticates. Under RESP2, StackExchange.Redis uses a separate subscription connection that cannot be re-authenticated in place. That connection drops when the Entra token expires, and broadcast messages can be missed during the reconnect. Set the option to `false` to keep the StackExchange.Redis connection-string default.
+- Entra auth composes with custom factories. Auth is applied to the `ConfigurationOptions` before the `IConnectionMultiplexerFactory` runs, so it works alongside the [OpenTelemetry factory recipe](opentelemetry-multiplexer-factory.md).
 
 ## Custom authentication methods
 
-Entra is just one implementation of the core `IRedisConnectionConfigurator` extension point. To authenticate a
-different way (AWS IAM, a custom token source, another cloud), implement the interface and register
-it — no `Caching.Azure` reference, no core change:
+Entra is one implementation of the core `IRedisConnectionConfigurator` extension point. To authenticate another way (AWS IAM, a custom token source, another cloud), implement the interface and register it. This needs no `UiPath.Caching.Azure` reference and no core change:
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
@@ -174,5 +134,5 @@ b.Services.TryAddEnumerable(
 
 ## See also
 
-- [how-to/extending.md](../how-to/extending.md#redis-connection-authentication)
+- [recipes/cloud-iam-authentication.md](cloud-iam-authentication.md#the-seam)
 - [recipes/opentelemetry-multiplexer-factory.md](opentelemetry-multiplexer-factory.md)

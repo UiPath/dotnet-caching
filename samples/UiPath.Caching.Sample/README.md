@@ -1,18 +1,19 @@
-# Sample.AspNetCore Aspire Sample
+# UiPath.Caching.Sample Aspire sample
 
-Run the sample through the Aspire AppHost from the `Caching/` folder. The
-AppHost starts this project with the `Machine1` and `Machine2` launch profiles
-by default, and it starts the Redis resources required by the sample.
+Run the sample through the Aspire AppHost from the repository root. The
+AppHost starts this project (`samples/UiPath.Caching.Sample`) with the
+`Machine1` and `Machine2` launch profiles by default, and it starts the Redis
+resources required by the sample.
 
 Prerequisites:
 
 - .NET SDK from `global.json`
 - Docker Desktop or another Docker engine reachable by Aspire
 
-## Default Run
+## Default run
 
 ```powershell
-dotnet run --project Sample.AspNetCore.AppHost/Sample.AspNetCore.AppHost.csproj --launch-profile http
+dotnet run --project samples/UiPath.Caching.Sample.AppHost/UiPath.Caching.Sample.AppHost.csproj --launch-profile http
 ```
 
 Default resources:
@@ -25,12 +26,11 @@ Default resources:
 Open the Aspire dashboard URL printed by the AppHost. Swagger is available from
 each sample instance at `/swagger`.
 
-## Redis Commands In Aspire
+## Redis commands in Aspire
 
-With `SampleAspNetCore:UseOpenTelemetry=true`, Redis calls are exported to the
-Aspire dashboard as trace spans. The sample enables verbose Redis database
-statements and adds a `redis.command` span tag, so command names are visible in
-the Trace view.
+Redis calls are exported to the Aspire dashboard as trace spans. The sample
+enables verbose Redis database statements and adds a `redis.command` span tag,
+so command names are visible in the Trace view.
 
 To generate Redis traffic:
 
@@ -45,50 +45,44 @@ To generate Redis traffic:
 
 ## Flags
 
-The defaults live under `SampleAspNetCore` in `appsettings.json` and
-`Sample.AspNetCore.AppHost/appsettings.json`.
+The defaults live under `SampleAspNetCore` in this project's
+`appsettings.json` and in
+`samples/UiPath.Caching.Sample.AppHost/appsettings.json`.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
-| `UseOpenTelemetry` | `true` | Enables Aspire/OpenTelemetry wiring. When `false`, the sample uses the existing UiPath telemetry pipeline. |
 | `UseRedisInsight` | `true` | Starts Redis Insight with the Redis resources. |
 | `UseSingleMachine` | `false` | Starts only `Machine1` when `true`. |
 | `UseShardedRedis` | `false` | Starts the sharded Redis topology when `true`. |
 | `UseShardedPubSub` | `false` | Enables Redis sharded Pub/Sub for explicit Redis 7 testing. |
+| `SingleRedisConnectionStringExtraParams` | `connectRetry=2,keepAlive=30,syncTimeout=2500,connectTimeout=2500` | Options appended to the connection string of the single Redis instance. |
+| `ShardedRedisConnectionStringExtraParams` | `allowAdmin=true,abortConnect=false,connectRetry=2,keepAlive=30,name=test,syncTimeout=2500,connectTimeout=2500` | Options appended to the connection string of the sharded Redis topology. |
 | `MoveSample:Step` | unset | Runs the move of one cache to a new Redis server, in the step named `Format` or `Instance` (see below). |
 
 Use environment variables to override flags for one run:
 
 ```powershell
 $env:SampleAspNetCore__UseSingleMachine = 'true'
-dotnet run --project Sample.AspNetCore.AppHost/Sample.AspNetCore.AppHost.csproj --launch-profile http
+dotnet run --project samples/UiPath.Caching.Sample.AppHost/UiPath.Caching.Sample.AppHost.csproj --launch-profile http
 Remove-Item Env:SampleAspNetCore__UseSingleMachine
-```
-
-Run without OpenTelemetry:
-
-```powershell
-$env:SampleAspNetCore__UseOpenTelemetry = 'false'
-dotnet run --project Sample.AspNetCore.AppHost/Sample.AspNetCore.AppHost.csproj --launch-profile http
-Remove-Item Env:SampleAspNetCore__UseOpenTelemetry
 ```
 
 Run without Redis Insight:
 
 ```powershell
 $env:SampleAspNetCore__UseRedisInsight = 'false'
-dotnet run --project Sample.AspNetCore.AppHost/Sample.AspNetCore.AppHost.csproj --launch-profile http
+dotnet run --project samples/UiPath.Caching.Sample.AppHost/UiPath.Caching.Sample.AppHost.csproj --launch-profile http
 Remove-Item Env:SampleAspNetCore__UseRedisInsight
 ```
 
 ## Sharded Redis
 
-Shard mode models the old `docker-compose.shard.yml` layout with two Redis
-masters, four replicas, and the cluster creation container.
+Shard mode starts two Redis masters, four replicas and a cluster creation
+container.
 
 ```powershell
 $env:SampleAspNetCore__UseShardedRedis = 'true'
-dotnet run --project Sample.AspNetCore.AppHost/Sample.AspNetCore.AppHost.csproj --launch-profile http
+dotnet run --project samples/UiPath.Caching.Sample.AppHost/UiPath.Caching.Sample.AppHost.csproj --launch-profile http
 Remove-Item Env:SampleAspNetCore__UseShardedRedis
 ```
 
@@ -104,12 +98,12 @@ Enable sharded Pub/Sub only when explicitly testing it:
 ```powershell
 $env:SampleAspNetCore__UseShardedRedis = 'true'
 $env:SampleAspNetCore__UseShardedPubSub = 'true'
-dotnet run --project Sample.AspNetCore.AppHost/Sample.AspNetCore.AppHost.csproj --launch-profile http
+dotnet run --project samples/UiPath.Caching.Sample.AppHost/UiPath.Caching.Sample.AppHost.csproj --launch-profile http
 Remove-Item Env:SampleAspNetCore__UseShardedRedis
 Remove-Item Env:SampleAspNetCore__UseShardedPubSub
 ```
 
-## Moving A Cache To A New Server
+## Moving a cache to a new server
 
 The move sample takes one cache, `items`, from an older client's keys on an old
 Redis server to the library's keys on a new server, while both machines keep
