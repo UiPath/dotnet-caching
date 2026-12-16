@@ -42,6 +42,7 @@ internal sealed partial class RouterCore
     private int _libraryDown;
     private int _startLoop;
     private int _retryScheduled;
+    private Lazy<(TimeSpan Timeout, string Origin)> _sourceTimeout = new(() => (TimeSpan.FromSeconds(30), SourceClientTimeout.FromFallback));
     private int _dispatching;
     private int _transitions;
     private int _unfinishedCleanup;
@@ -54,8 +55,21 @@ internal sealed partial class RouterCore
     /// <summary>A live setting polled in the background, read from its cache on every call; true means every call takes the source path.</summary>
     public PolledFlag? BypassFlag { get; init; }
 
-    /// <summary>The longest a source-path call runs; one deadline of this length bounds a transition's waits and drain.</summary>
-    public TimeSpan SourceTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    /// <summary>The longest a source-path call runs; a deadline of this length bounds a transition's waits and drain, except the wait for pending writes (see <see cref="PendingDeadline"/>).</summary>
+    public TimeSpan SourceTimeout
+    {
+        get => _sourceTimeout.Value.Timeout;
+        init => _sourceTimeout = new(() => (value, SourceClientTimeout.FromBuilder));
+    }
+
+    /// <summary>Resolves the source timeout on first use, for a timeout that comes from the source client and must not call its factory while the router is built.</summary>
+    public Func<(TimeSpan Timeout, string Origin)> SourceTimeoutResolver
+    {
+        init => _sourceTimeout = new(value);
+    }
+
+    /// <summary>How long a leave and a source clear wait for pending writes: the source timeout, or the longest pending window of a registration when that is longer, since a write of unknown outcome stays pending that long.</summary>
+    public TimeSpan PendingDeadline => Snapshot().Aggregate(SourceTimeout, (longest, participant) => participant.RegisteredPendingWindow > longest ? participant.RegisteredPendingWindow : longest);
 
     /// <summary>How long router creation waits for the first library start before it runs on the source.</summary>
     public TimeSpan StartBound { get; init; } = TimeSpan.FromSeconds(5);
@@ -228,6 +242,10 @@ internal sealed partial class RouterCore
             }
         }
     }
+
+    /// <summary>The source timeout and where it came from, or a note that the source client's is not read yet, so the startup line does not force it.</summary>
+    public string DescribeSourceTimeout() =>
+        _sourceTimeout.IsValueCreated ? $"{_sourceTimeout.Value.Timeout} ({_sourceTimeout.Value.Origin})" : "read from the source client on first use, at most 30 seconds";
 
     /// <summary>Waits for every pending window to its real deadline; past <see cref="CleanupBound"/> one warning lists the keys still pending, and the wait goes on.</summary>
     public async Task SettlePendingAsync(IRouterParticipant[] participants)
@@ -497,13 +515,17 @@ internal sealed partial class RouterCore
     {
         var begun = Clock.GetTimestamp();
         using var deadline = new CancellationTokenSource(SourceTimeout, Clock);
+        using var pendingDeadline = new CancellationTokenSource(PendingDeadline, Clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        using var pendingLinked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, pendingDeadline.Token);
+        var settleBegun = TimeSpan.Zero;
         try
         {
             await WaitUntilAsync(() => Snapshot().All(participant => participant.IsSubscribed), linked.Token).ConfigureAwait(false);
-            await Task.WhenAll(Snapshot().Select(participant => participant.WhenPendingSettledAsync())).WaitAsync(linked.Token).ConfigureAwait(false);
+            settleBegun = Clock.GetElapsedTime(begun);
+            await Task.WhenAll(Snapshot().Select(participant => participant.WhenPendingSettledAsync())).WaitAsync(pendingLinked.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when ((deadline.IsCancellationRequested || pendingDeadline.IsCancellationRequested) && !cancellationToken.IsCancellationRequested)
         {
             LogLeaveTimedOut();
             RouterTelemetry.CountLeaveTimedOut();
@@ -518,7 +540,7 @@ internal sealed partial class RouterCore
 
         // From here the transition is committed and ends whatever the caller does.
         Volatile.Write(ref _mode, LibraryIndex);
-        var remaining = SourceTimeout - Clock.GetElapsedTime(begun);
+        var remaining = SourceTimeout - settleBegun;
         await DrainAsync(BypassIndex, remaining < TimeSpan.Zero ? TimeSpan.Zero : remaining, _stopping.Token).ConfigureAwait(false);
         ResetLocal();
         if (Volatile.Read(ref _mode) == LibraryIndex)

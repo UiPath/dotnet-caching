@@ -56,6 +56,8 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
 
     public bool IsSubscribed => Volatile.Read(ref _attached) == 1;
 
+    public TimeSpan RegisteredPendingWindow => _registration.PendingWindow;
+
     public TopicKey? Topic => null;
 
     /// <summary>The library path in force: the key move client once the library is up and the cache is bound to a key move group.</summary>

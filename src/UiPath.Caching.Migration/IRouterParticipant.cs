@@ -11,6 +11,9 @@ internal interface IRouterParticipant
 
     bool IsSubscribed { get; }
 
+    /// <summary>How long a write of unknown outcome keeps its key pending, at least.</summary>
+    TimeSpan RegisteredPendingWindow { get; }
+
     /// <summary>The cache's topic once the library is attached.</summary>
     TopicKey? Topic { get; }
 
