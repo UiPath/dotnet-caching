@@ -275,6 +275,27 @@ public sealed class ModeTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_leave_waits_for_a_pending_write_for_its_pending_window_even_when_the_source_timeout_is_shorter()
+    {
+        var node = NewNode(pendingWindow: TimeSpan.FromSeconds(30), sourceTimeout: TimeSpan.FromSeconds(5));
+        node.LibraryBackend.WriteOutcome = WriteOutcome.Unknown;
+        await node.Cache.SetAsync("k", new Item("new"), default, Ct);
+        await node.Router.EnterBypassAsync(Ct);
+        Clock.Advance(TimeSpan.FromSeconds(1));
+
+        var leave = node.Router.LeaveBypassAsync(Ct);
+        await node.Time.WaitForTimerWhileRunningAsync(TimeSpan.FromSeconds(5), leave, Ct);
+        Clock.Advance(TimeSpan.FromSeconds(5));
+
+        leave.IsCompleted.Should().BeFalse("the write can still land, so the leave outlasts the source timeout");
+        await node.Time.WaitForTimerWhileRunningAsync(TimeSpan.FromSeconds(30), leave, Ct);
+        Clock.Advance(TimeSpan.FromSeconds(24));
+        await leave.WaitAsync(Ct);
+
+        node.Router.Mode.Should().Be(RouterMode.Library);
+    }
+
+    [Fact]
     public async Task Leaving_bypass_waits_for_pending_writes_to_settle()
     {
         var node = NewNode(pendingWindow: TimeSpan.FromSeconds(30), sourceTimeout: TimeSpan.FromMinutes(5));

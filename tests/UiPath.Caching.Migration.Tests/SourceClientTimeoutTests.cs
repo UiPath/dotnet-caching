@@ -24,6 +24,17 @@ public sealed class SourceClientTimeoutTests
         _logger.Entries.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("localhost:6379,syncTimeout=1200,asyncTimeout=2000", 1200, 2000)]
+    [InlineData("localhost:6379,syncTimeout=1200", 1200, 1200)]
+    [InlineData("localhost:6379", 1200, 1200)]
+    public void A_client_below_the_stock_5_seconds_gets_its_own_timeout(string configuration, int syncMilliseconds, int expectedMilliseconds)
+    {
+        var database = Database(configuration, syncMilliseconds);
+
+        SourceClientTimeout.Of(() => database, _logger).Should().Be(TimeSpan.FromMilliseconds(expectedMilliseconds));
+    }
+
     [Fact]
     public void A_source_connection_that_cannot_be_read_gives_30_seconds_and_a_warning()
     {
