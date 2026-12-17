@@ -13,12 +13,18 @@ public sealed class SourceTimeoutWiringTests
     [Fact]
     public async Task A_router_with_a_source_connection_takes_the_source_clients_timeout_and_the_banner_says_so()
     {
+        // The router's advertiser reads the source client on a thread of its own once the router exists, so only a read on the thread that builds the router counts.
+        var building = Environment.CurrentManagedThreadId;
         var calls = 0;
         var database = Database(ClientConfiguration, 2000);
         RouterBuilder? captured = null;
         await using var provider = Build(router => captured = router.UseSourceConnection(() =>
         {
-            calls++;
+            if (Environment.CurrentManagedThreadId == building)
+            {
+                calls++;
+            }
+
             return database;
         }));
 
@@ -33,12 +39,18 @@ public sealed class SourceTimeoutWiringTests
     [Fact]
     public async Task UseSourceTimeout_wins_over_the_source_clients_timeout()
     {
+        // As above: the advertiser's read on its own thread is not a read while the router is built.
+        var building = Environment.CurrentManagedThreadId;
         var calls = 0;
         var database = Database(ClientConfiguration, 2000);
         RouterBuilder? captured = null;
         await using var provider = Build(router => captured = router.UseSourceTimeout(TimeSpan.FromSeconds(7)).UseSourceConnection(() =>
         {
-            calls++;
+            if (Environment.CurrentManagedThreadId == building)
+            {
+                calls++;
+            }
+
             return database;
         }));
 
