@@ -89,6 +89,7 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
             if (!_byName.TryGetValue(group, out var cutover))
             {
                 _byName[group] = cutover = new GroupCutover(group);
+                cutover.AppliedChanged += core.CutoverAppliedChanged;
                 _groups = [.. _byName.Values];
             }
 

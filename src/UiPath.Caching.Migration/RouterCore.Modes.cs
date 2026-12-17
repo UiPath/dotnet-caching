@@ -42,6 +42,8 @@ internal sealed partial class RouterCore
     private int _libraryDown;
     private int _startLoop;
     private int _retryScheduled;
+    private int _retryReset;
+    private TaskCompletionSource _startNudge = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Lazy<(TimeSpan Timeout, string Origin)> _sourceTimeout = new(() => (TimeSpan.FromSeconds(30), SourceClientTimeout.FromFallback));
     private int _dispatching;
     private int _transitions;
@@ -686,10 +688,17 @@ internal sealed partial class RouterCore
             {
                 if (wait)
                 {
-                    await Task.Delay(delay, Clock, cancellationToken).ConfigureAwait(false);
+                    await WaitForRetryAsync(delay, cancellationToken).ConfigureAwait(false);
                 }
 
                 wait = true;
+
+                // A change of the applied cutovers under the flag starts the schedule again, whether it woke the wait or came while an attempt ran. The nudge is taken before this read, so a change is never lost.
+                if (Interlocked.Exchange(ref _retryReset, 0) == 1)
+                {
+                    delay = FirstStartRetry;
+                    failedBefore = false;
+                }
 
                 // The bypass flag asks for no library at all, so the factory does not run while it is on and no group has cut over.
                 if (FlagKeepsLibraryOff)
@@ -724,6 +733,30 @@ internal sealed partial class RouterCore
         {
             Volatile.Write(ref _startLoop, 0);
             _firstAttempt.TrySetResult();
+        }
+    }
+
+    // Ends at the delay or at a nudge, whichever comes first; the nudge is taken here, before the loop reads what it carried.
+    private async Task WaitForRetryAsync(TimeSpan delay, CancellationToken cancellationToken)
+    {
+        var nudge = Volatile.Read(ref _startNudge);
+        using var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        try
+        {
+            var delayed = Task.Delay(delay, Clock, wake.Token);
+            if (await Task.WhenAny(delayed, nudge.Task).ConfigureAwait(false) == delayed)
+            {
+                await delayed.ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            await wake.CancelAsync().ConfigureAwait(false);
+        }
+
+        if (nudge.Task.IsCompleted)
+        {
+            Interlocked.CompareExchange(ref _startNudge, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), nudge);
         }
     }
 

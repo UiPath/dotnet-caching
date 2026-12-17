@@ -6,6 +6,7 @@ namespace UiPath.Caching.Migration.Tests;
 public sealed class CutoverStartUnderBypassTests : RouterTestBase
 {
     private static readonly TimeSpan StartRetry = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan BackedOff = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan SlowPoll = TimeSpan.FromSeconds(10);
 
     private readonly FakeCutoverStore _store = new();
@@ -15,6 +16,8 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
     private bool _cutOver;
     private bool _failStarts;
     private int _factoryCalls;
+    private TaskCompletionSource<LibraryParts>? _holdStarts;
+    private TaskCompletionSource? _factoryEntered;
     private RoutedCache<Item>? _cacheH;
 
     public CutoverStartUnderBypassTests()
@@ -26,7 +29,7 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
     [Fact]
     public async Task A_group_that_has_cut_over_is_answered_by_the_library_when_the_node_starts_with_the_bypass_flag_on()
     {
-        var node = NewTwoGroupNode(TestFlag.On, group => group == "g");
+        var node = await StartNodeAsync(TestFlag.On, group => group == "g");
         await Settled(node);
 
         using (node.Core.Admit(node.Core.CutoverFor("g")!, "g", out var route))
@@ -53,7 +56,7 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
     [Fact]
     public async Task A_group_that_has_not_cut_over_stays_on_the_source_with_the_shared_tier_closed_when_another_group_has_cut_over_under_the_flag()
     {
-        var node = NewTwoGroupNode(TestFlag.On, group => group == "g");
+        var node = await StartNodeAsync(TestFlag.On, group => group == "g");
         await Settled(node);
 
         using (node.Core.Admit(node.Core.CutoverFor("h")!, "h", out var route))
@@ -73,17 +76,15 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
     }
 
     [Fact]
-    public async Task A_cutover_that_applies_while_the_flag_is_on_starts_the_library_within_the_start_retry()
+    public async Task A_cutover_that_applies_while_the_flag_is_on_starts_the_library_at_once()
     {
-        var node = NewTwoGroupNode(TestFlag.On, group => group == "g" && _cutOver);
+        var node = await StartNodeAsync(TestFlag.On, group => group == "g" && _cutOver);
         await Settled(node);
-        await node.Time.WaitForDelayAsync(StartRetry, Ct);
         _factoryCalls.Should().Be(0, "no group has cut over");
 
         _cutOver = true;
         node.EvaluateCutovers();
-        Clock.Advance(StartRetry);
-        await node.Core.LibraryStartedOnce.WaitAsync(TimeSpan.FromSeconds(3), Ct);
+        await LibraryStartedAsync(node);
 
         (await node.Cache.TryGetAsync("k", Ct)).Should().Be(new Item("library"));
         _sourceG.Reads.Should().Be(0);
@@ -91,14 +92,40 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_cutover_that_applies_while_source_calls_still_run_starts_the_library_at_once()
+    {
+        var node = await StartNodeAsync(TestFlag.On, group => group == "g" && _cutOver);
+        await Settled(node);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sourceG.AfterRead = () => release.Task;
+        var inFlight = node.Cache.TryGetAsync("k", Ct).AsTask();
+        await UntilAsync(() => _sourceG.Reads == 1);
+
+        _cutOver = true;
+        node.EvaluateCutovers();
+
+        var cutover = node.Core.CutoverFor("g")!;
+        (cutover.Applied, cutover.Acked).Should().Be((true, false), "the acknowledgement waits for the call on the source, so the coordinator's change event has not fired");
+        try
+        {
+            await LibraryStartedAsync(node);
+        }
+        finally
+        {
+            release.SetResult();
+            await BoundedAsync(inFlight, "the held source read to end");
+        }
+    }
+
+    [Fact]
     public async Task The_bypass_flag_keeps_the_library_off_while_no_group_has_cut_over()
     {
-        var node = NewTwoGroupNode(TestFlag.On, _ => false);
+        var node = await StartNodeAsync(TestFlag.On, _ => false);
         await Settled(node);
 
         for (var step = 0; step < 5; step++)
         {
-            await node.Time.WaitForDelayAsync(StartRetry, Ct);
+            await ArmedAsync(node, StartRetry);
             Clock.Advance(StartRetry);
         }
 
@@ -113,13 +140,11 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
     public async Task A_group_that_has_cut_over_keeps_the_library_when_the_flag_turns_on_after_the_library_started()
     {
         var flag = new TestFlag();
-        var node = NewTwoGroupNode(flag.ReadAsync, group => group == "g");
+        var node = await StartNodeAsync(flag.ReadAsync, group => group == "g");
         await Settled(node);
         _factoryCalls.Should().Be(1, "the flag is off at the start");
 
-        flag.Value = true;
-        await PollFlagAsync(node);
-        await UntilAsync(() => node.Router.Mode == RouterMode.BypassLibrary);
+        await TurnFlagOnAsync(node, flag);
 
         var read = await node.Cache.TryGetAsync("k", Ct);
         var readKeys = _library.Keys.Count;
@@ -137,11 +162,9 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
     public async Task A_write_of_a_group_that_has_cut_over_under_the_flag_invalidates_a_second_node()
     {
         var flag = new TestFlag();
-        var node = NewTwoGroupNode(flag.ReadAsync, group => group == "g");
+        var node = await StartNodeAsync(flag.ReadAsync, group => group == "g");
         await Settled(node);
-        flag.Value = true;
-        await PollFlagAsync(node);
-        await UntilAsync(() => node.Router.Mode == RouterMode.BypassLibrary);
+        await TurnFlagOnAsync(node, flag);
         var peer = NewNode(cacheName: CacheName + "g");
         Store["k"] = new Item("old");
         (await peer.Cache.TryGetAsync("k", Ct)).Should().Be(new Item("old"));
@@ -157,31 +180,40 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
     {
         _cutOver = true;
         _failStarts = true;
-        var node = NewTwoGroupNode(TestFlag.On, group => group == "g" && _cutOver, flagInterval: SlowPoll);
+        var node = await StartNodeAsync(TestFlag.On, group => group == "g" && _cutOver, flagInterval: SlowPoll);
         await Settled(node);
-
-        // The first failure keeps the first delay, each one after it doubles it: 1 s, 2 s, then 4 s.
-        foreach (var delay in (TimeSpan[])[StartRetry, TimeSpan.FromSeconds(2)])
-        {
-            await node.Time.WaitForDelayAsync(delay, Ct);
-            Clock.Advance(delay);
-        }
-
-        var backedOff = TimeSpan.FromSeconds(4);
-        await node.Time.WaitForDelayAsync(backedOff, Ct);
-        _factoryCalls.Should().Be(3);
+        await BackOffAsync(node);
 
         _cutOver = false;
         node.EvaluateCutovers();
-        Clock.Advance(backedOff);
-        await node.Time.WaitForTimerAsync(delay => delay == StartRetry || delay == backedOff, Ct);
+        Clock.Advance(BackedOff);
+        await BoundedAsync(node.Time.WaitForTimerAsync(delay => delay == StartRetry || delay == BackedOff, Ct), "the start loop to sleep again");
 
         _failStarts = false;
         _cutOver = true;
         node.EvaluateCutovers();
         Clock.Advance(StartRetry);
 
-        await node.Core.LibraryStartedOnce.WaitAsync(TimeSpan.FromSeconds(3), Ct);
+        await LibraryStartedAsync(node);
+        _factoryCalls.Should().Be(4);
+    }
+
+    [Fact]
+    public async Task A_cutover_withdrawn_and_applied_again_during_a_backed_off_retry_starts_the_library_without_waiting_for_the_delay()
+    {
+        _cutOver = true;
+        _failStarts = true;
+        var node = await StartNodeAsync(TestFlag.On, group => group == "g" && _cutOver, flagInterval: SlowPoll);
+        await Settled(node);
+        await BackOffAsync(node);
+
+        _cutOver = false;
+        node.EvaluateCutovers();
+        _failStarts = false;
+        _cutOver = true;
+        node.EvaluateCutovers();
+
+        await LibraryStartedAsync(node);
         _factoryCalls.Should().Be(4);
     }
 
@@ -190,34 +222,104 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
     {
         _cutOver = true;
         _failStarts = true;
-        var node = NewTwoGroupNode(TestFlag.On, group => group == "g" && _cutOver, flagInterval: SlowPoll);
+        var node = await StartNodeAsync(TestFlag.On, group => group == "g" && _cutOver, flagInterval: SlowPoll);
         await Settled(node);
         node.Core.LastStartFailure.Should().NotBeNull("the start failed while the cutover applied");
 
+        _failStarts = false;
+        _holdStarts = new TaskCompletionSource<LibraryParts>(TaskCreationOptions.RunContinuationsAsynchronously);
         _cutOver = false;
         node.EvaluateCutovers();
         node.Core.LastStartFailure.Should().BeNull("no start is tried while the flag keeps the library off");
-        await node.Time.WaitForDelayAsync(StartRetry, Ct);
-        Clock.Advance(StartRetry);
-        await node.Time.WaitForDelayAsync(StartRetry, Ct);
-
         _cutOver = true;
         node.EvaluateCutovers();
 
-        node.Core.LastStartFailure.Should().BeNull("no start has been tried since the cutover applied again");
-        _factoryCalls.Should().Be(1);
+        // The loop has not run its timer: nothing but the change itself dropped the old failure and began the attempt that is held.
+        node.Core.LastStartFailure.Should().BeNull("no start has failed since the cutover applied again");
+        await UntilAsync(() => _factoryCalls == 2);
+        var waiting = node.Router.WaitUntilStartedAsync(Ct);
+        await ArmedAsync(node, RouterCore.StartWaitBound);
+        Clock.Advance(RouterCore.StartWaitBound);
+        await ArmedAsync(node, RouterCore.StartWaitBound);
+        waiting.IsCompleted.Should().BeFalse("the held attempt has not failed, and the old failure is not reported");
+
+        _holdStarts.SetResult(Parts(_library));
+        await BoundedAsync(waiting, "the wait for the start to end once the held attempt succeeds");
+    }
+
+    [Fact]
+    public async Task A_change_of_the_applied_cutovers_does_not_shorten_the_backoff_while_the_flag_is_off()
+    {
+        _failStarts = true;
+        var node = await StartNodeAsync(TestFlag.Off, group => group == "g" && _cutOver, flagInterval: SlowPoll);
+        await Settled(node);
+        await BackOffAsync(node);
+        var entered = NextFactoryCall();
+
+        foreach (var applied in (bool[])[true, false, true])
+        {
+            _cutOver = applied;
+            node.EvaluateCutovers();
+        }
+
+        await Assert.ThrowsAsync<TimeoutException>(() => entered.WaitAsync(TimeSpan.FromMilliseconds(300), Ct));
+        Clock.Advance(BackedOff - StartRetry);
+        await Assert.ThrowsAsync<TimeoutException>(() => entered.WaitAsync(TimeSpan.FromMilliseconds(300), Ct));
+        _factoryCalls.Should().Be(3, "the loop still waits for the delay it had backed off to");
+
+        Clock.Advance(StartRetry);
+        await BoundedAsync(entered, "the fourth attempt at the end of the backed-off delay");
+        _factoryCalls.Should().Be(4);
     }
 
     private static async Task Settled(TestNode node)
     {
         node.EvaluateCutovers();
-        (await node.Core.Cutovers!.RefreshAsync(Ct)).Should().BeTrue();
+        (await BoundedAsync(node.Core.Cutovers!.RefreshAsync(Ct), "the first read of the switch state")).Should().BeTrue();
     }
 
-    // The coordinator's poll and the flag's poll get due times of their own, so a wait for a start retry cannot match their timers.
-    private TestNode NewTwoGroupNode(Func<CancellationToken, ValueTask<bool>> bypass, Func<string, bool> cutoverWhen, TimeSpan? flagInterval = null)
+    private static Task ArmedAsync(TestNode node, TimeSpan due) =>
+        BoundedAsync(node.Time.WaitForDelayAsync(due, Ct), $"a {due.TotalSeconds:0.#} s timer to be armed");
+
+    private static Task LibraryStartedAsync(TestNode node) =>
+        BoundedAsync(node.Core.LibraryStartedOnce, "the library to start, with the clock not moved");
+
+    private async Task TurnFlagOnAsync(TestNode node, TestFlag flag)
     {
-        var node = Own(TestNode.Create(Bus, Clock, Store, CacheName, useLibrary: _ => true, bypass: bypass, bypassInterval: flagInterval, cutoverWhen: cutoverWhen, cutoverStore: _store, lazyLibraryAsync: _ => StartLibrary(), buildCache: BuildCaches, cutoverPollInterval: TimeSpan.FromMilliseconds(700)));
+        flag.Value = true;
+
+        // The poll's timer is armed after its first read, so the clock moves only once it is.
+        await BoundedAsync(node.Time.WaitForTimerAsync(TestNode.FlagInterval, Ct), "the flag poll to be armed");
+        await BoundedAsync(PollFlagAsync(node), "the flag poll to see the change");
+        await UntilAsync(() => node.Router.Mode == RouterMode.BypassLibrary);
+    }
+
+    // The first failure keeps the first delay and each one after it doubles it: 1 s, 2 s, then 4 s.
+    private async Task BackOffAsync(TestNode node)
+    {
+        foreach (var delay in (TimeSpan[])[StartRetry, TimeSpan.FromSeconds(2)])
+        {
+            await ArmedAsync(node, delay);
+            Clock.Advance(delay);
+        }
+
+        await ArmedAsync(node, BackedOff);
+        _factoryCalls.Should().Be(3);
+    }
+
+    private Task NextFactoryCall()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref _factoryEntered, entered);
+        return entered.Task;
+    }
+
+    // The node starts on a thread of its own: its creation waits on the test clock, so a start that never ends fails the test with a message instead of holding it.
+    private async Task<TestNode> StartNodeAsync(Func<CancellationToken, ValueTask<bool>> bypass, Func<string, bool> cutoverWhen, TimeSpan? flagInterval = null)
+    {
+        // The coordinator's poll and the flag's poll get due times of their own, so a wait for a start retry cannot match their timers.
+        var creating = Task.Run(() => TestNode.Create(Bus, Clock, Store, CacheName, useLibrary: _ => true, bypass: bypass, bypassInterval: flagInterval, cutoverWhen: cutoverWhen, cutoverStore: _store, lazyLibraryAsync: _ => StartLibrary(), buildCache: BuildCaches, cutoverPollInterval: TimeSpan.FromMilliseconds(700)), Ct);
+        var node = Own(await BoundedAsync(creating, "the node to start"));
         node.Router.ModeChanged += (_, _) => Changes.Pulse();
         return node;
     }
@@ -225,7 +327,14 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
     private Task<LibraryParts> StartLibrary()
     {
         Interlocked.Increment(ref _factoryCalls);
-        return _failStarts ? Task.FromException<LibraryParts>(new InvalidOperationException("no library")) : Task.FromResult(Parts(_library));
+        Changes.Pulse();
+        Volatile.Read(ref _factoryEntered)?.TrySetResult();
+        if (_failStarts)
+        {
+            return Task.FromException<LibraryParts>(new InvalidOperationException("no library"));
+        }
+
+        return _holdStarts?.Task ?? Task.FromResult(Parts(_library));
     }
 
     // Group g is the node's cache; group h is a second cache of the same router that has its own source.
