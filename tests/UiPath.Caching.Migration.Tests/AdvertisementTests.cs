@@ -207,7 +207,8 @@ public sealed class AdvertisementTests
         var writes = 0;
         using var written = new SemaphoreSlim(0);
         var interval = TimeSpan.FromSeconds(15);
-        var clock = new SignalingTimeProvider(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        var manual = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var clock = new SignalingTimeProvider(manual);
         var logger = new RecordingLogger();
         void OnWrite()
         {
@@ -233,6 +234,9 @@ public sealed class AdvertisementTests
         {
             var write = advertiser.WriteAsync(Ct);
             await written.WaitAsync(Ct);
+
+            // The mirror's write has ended once only the store's cap is live, so the advance cannot end the mirror's write too.
+            await manual.WaitForTimersAsync(() => manual.TimerCount == 1);
             await clock.AdvanceUntilAsync(write, interval, Ct);
 
             (await write).Should().BeFalse("a store that never answers fails the write instead of holding the loop");
