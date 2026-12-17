@@ -199,7 +199,8 @@ internal sealed partial class RouterAdvertiser(
                 delay = interval;
                 if (++writes % PruneEvery == 0)
                 {
-                    await PruneAsync().ConfigureAwait(false);
+                    // A mirror whose cap ended this write would hold its prune for one interval more, so its prune waits for a pass it answers. A cap that ends a prune comes off the wait as one that ends a write.
+                    capped |= await PruneAsync(mirrorToo: !capped).ConfigureAwait(false);
                 }
             }
             else
@@ -242,6 +243,13 @@ internal sealed partial class RouterAdvertiser(
     {
         var current = Current();
         Volatile.Write(ref _capped, false);
+
+        // With no mirror there is no other entry to keep fresh, so the write has the bounds of the store alone.
+        if (Mirror is null)
+        {
+            await store.WriteAsync(Field, current, cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
         // Both at once and each capped at one interval: the store and the move's source are different instances, and one that is down or hangs must not stale the entry on the other.
         var mirrored = WriteMirrorAsync(current, cancellationToken);
@@ -296,18 +304,37 @@ internal sealed partial class RouterAdvertiser(
         }
     }
 
-    // At once, so an instance that hangs holds the loop for one interval and not two.
-    private Task PruneAsync() => Task.WhenAll(PruneAsync(store), Mirror is { } mirror ? PruneAsync(mirror) : Task.CompletedTask);
+    /// <summary>True when a cap ended a prune. Both at once, so an instance that hangs holds the loop for one interval and not two.</summary>
+    private async Task<bool> PruneAsync(bool mirrorToo)
+    {
+        if (Mirror is not { } mirror)
+        {
+            // With no mirror there is no other entry to keep fresh, so the prune has the bounds of the store alone.
+            await PruneAsync(store, _stop.Token).ConfigureAwait(false);
+            return false;
+        }
 
-    private async Task PruneAsync(RouterAdvertisementStore target)
+        var capped = await Task.WhenAll(PruneCappedAsync(store), mirrorToo ? PruneCappedAsync(mirror) : Task.FromResult(false)).ConfigureAwait(false);
+        return capped[0] || capped[1];
+    }
+
+    /// <summary>True when the cap ended the prune.</summary>
+    private async Task<bool> PruneCappedAsync(RouterAdvertisementStore target)
     {
         // Capped at one interval, so an instance that hangs in a prune does not stale the entry on the other.
         using var cap = new CancellationTokenSource(interval, clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, cap.Token);
+        await PruneAsync(target, linked.Token).ConfigureAwait(false);
+        return cap.IsCancellationRequested && !_stop.IsCancellationRequested;
+    }
+
+    /// <summary>Never throws but <see cref="OutOfMemoryException"/>: a prune that fails is logged and left to the next pass.</summary>
+    private async Task PruneAsync(RouterAdvertisementStore target, CancellationToken cancellationToken)
+    {
         try
         {
-            var entries = await target.ReadAsync(linked.Token).WaitAsync(linked.Token).ConfigureAwait(false);
-            await target.PruneAsync([.. entries.Where(e => e.Age > Gone).Select(e => (e.Field, e.Stamp))], linked.Token).WaitAsync(linked.Token).ConfigureAwait(false);
+            var entries = await target.ReadAsync(cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
+            await target.PruneAsync([.. entries.Where(e => e.Age > Gone).Select(e => (e.Field, e.Stamp))], cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

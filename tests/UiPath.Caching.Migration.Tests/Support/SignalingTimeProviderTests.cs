@@ -29,6 +29,8 @@ public sealed class SignalingTimeProviderTests
         var clock = new SignalingTimeProvider(DateTimeOffset.UnixEpoch);
         using var cap = new CancellationTokenSource(wait, clock);
 
-        await clock.WaitForTimerAsync(wait, Ct);
+        var waiting = clock.WaitForTimerAsync(wait, Ct);
+        await waiting;
+        waiting.IsCompletedSuccessfully.Should().BeTrue("the timer of the cap counts as a timer");
     }
 }

@@ -335,7 +335,8 @@ public sealed class AdvertisementTests
     public async Task A_mirror_that_hangs_does_not_stretch_the_refreshes_of_the_store_past_one_interval()
     {
         var interval = TimeSpan.FromSeconds(15);
-        var clock = new SignalingTimeProvider(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        var manual = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var clock = new SignalingTimeProvider(manual);
         using var begun = new SemaphoreSlim(0);
         var held = new System.Collections.Concurrent.ConcurrentQueue<TaskCompletionSource<RedisResult>>();
         var open = false;
@@ -388,7 +389,8 @@ public sealed class AdvertisementTests
                 held.TryDequeue(out var write).Should().BeTrue();
                 write!.SetResult(RedisResult.Create(RedisValue.Null));
 
-                // Only the mirror's cap is live now, and it is the wait of this attempt.
+                // The write ends on another thread, so one timer left of two means the store's cap is disposed and only the mirror's is live, the wait of this attempt.
+                await manual.WaitForTimersAsync(() => manual.TimerCount == 1);
                 clock.Advance(interval);
             }
         }
@@ -400,6 +402,119 @@ public sealed class AdvertisementTests
                 write.TrySetResult(RedisResult.Create(RedisValue.Null));
             }
 
+            await watching.CancelAsync();
+            await guard.WaitAsync(Ct).ContinueWith(_ => { }, TaskScheduler.Default);
+
+            // The departing write hangs on the mirror too, and ends on the cap.
+            await clock.AdvanceUntilAsync(advertiser.StopAsync(TimeSpan.FromSeconds(1)), interval, Ct);
+        }
+    }
+
+    [Fact]
+    public async Task Without_a_mirror_the_write_and_the_prune_of_the_store_have_no_cap_of_one_interval()
+    {
+        var interval = TimeSpan.FromSeconds(15);
+        var manual = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var clock = new SignalingTimeProvider(manual);
+        var readBegun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var held = new HeldWrites(readBegun, readGate.Task);
+        var advertiser = new RouterAdvertiser(
+            new RouterAdvertisementStore(_ => ValueTask.FromResult(held.Database), "caching:nodes"),
+            "urn:test",
+            "test-build",
+            [],
+            interval,
+            TimeSpan.FromSeconds(120),
+            clock,
+            NullLogger.Instance);
+
+        // The write answers later than one interval on the clock, and no cap timer ends it.
+        var write = advertiser.WriteAsync(Ct);
+        await held.Begun.WaitAsync(Ct);
+        manual.TimersCreated.Should().Be(0, "no cap is created without a mirror");
+        clock.Advance(interval * 2);
+        write.IsCompleted.Should().BeFalse();
+        held.Complete();
+        (await write.WaitAsync(Ct)).Should().BeTrue("a write that answers after more than one interval still succeeds");
+
+        // The 10th write of the loop is followed by a prune, whose read is held past one interval too.
+        held.Open = true;
+        advertiser.Start();
+        try
+        {
+            await clock.AdvanceEachTimerUntilAsync(interval, readBegun.Task, Ct);
+            var created = manual.TimersCreated;
+            clock.Advance(interval * 2);
+            manual.TimersCreated.Should().Be(created, "the prune creates no cap timer");
+            readGate.SetResult();
+            await clock.WaitForDelayAsync(interval, Ct);
+        }
+        finally
+        {
+            readGate.TrySetResult();
+            await advertiser.StopAsync(TimeSpan.FromSeconds(1));
+        }
+    }
+
+    [Fact]
+    public async Task A_mirror_that_hangs_holds_the_store_for_one_interval_across_the_prune_too()
+    {
+        var interval = TimeSpan.FromSeconds(15);
+        var manual = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var clock = new SignalingTimeProvider(manual);
+        var mirrorReads = 0;
+        using var held = new HeldWrites(null, null);
+        var mirror = InterceptingProxy.Wrap<IDatabase>(null!, (method, _) =>
+        {
+            switch (method.Name)
+            {
+                case nameof(IDatabase.ScriptEvaluateAsync):
+                    return new TaskCompletionSource<RedisResult>().Task;
+                case nameof(IDatabase.ExecuteAsync):
+                    Interlocked.Increment(ref mirrorReads);
+                    return new TaskCompletionSource<RedisResult>().Task;
+                default:
+                    return null;
+            }
+        });
+        var advertiser = new RouterAdvertiser(
+            new RouterAdvertisementStore(_ => ValueTask.FromResult(held.Database), "caching:nodes"),
+            "urn:test",
+            "test-build",
+            [],
+            interval,
+            TimeSpan.FromSeconds(120),
+            clock,
+            NullLogger.Instance)
+        {
+            Mirror = new RouterAdvertisementStore(_ => ValueTask.FromResult(mirror), "caching:nodes"),
+        };
+
+        using var watching = new CancellationTokenSource();
+        // The guard ends after the clock's wait bound with no timer asked for, so a write that never follows fails the test and does not hang it.
+        var guard = clock.WaitForTimerAsync(_ => false, watching.Token);
+        advertiser.Start();
+        try
+        {
+            // Every write ends on the cap of the mirror; the 10th is followed by the prune.
+            for (var attempt = 1; attempt <= 10; attempt++)
+            {
+                var next = held.Begun.WaitAsync(Ct);
+                (await Task.WhenAny(next, guard)).Should().BeSameAs(next, $"write {attempt} of the store follows the previous one at once");
+                held.Complete();
+                await manual.WaitForTimersAsync(() => manual.TimerCount == 1);
+                clock.Advance(interval);
+            }
+
+            var eleventh = held.Begun.WaitAsync(Ct);
+            (await Task.WhenAny(eleventh, guard)).Should().BeSameAs(eleventh, "the prune adds no interval to the cap that ended the write");
+            Volatile.Read(ref mirrorReads).Should().Be(0, "the prune skips a mirror that the cap ended the write of");
+        }
+        finally
+        {
+            held.Open = true;
+            held.Complete();
             await watching.CancelAsync();
             await guard.WaitAsync(Ct).ContinueWith(_ => { }, TaskScheduler.Default);
 
@@ -662,6 +777,67 @@ public sealed class AdvertisementTests
                 return null;
         }
     });
+
+    // A store whose write is held until the test completes it, or answers at once once opened; the prune's read answers an empty hash, after the gate when there is one.
+    private sealed class HeldWrites : IDisposable
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<TaskCompletionSource<RedisResult>> _held = new();
+        private volatile bool _open;
+
+        public HeldWrites(TaskCompletionSource? readBegun, Task? readGate)
+        {
+            Database = InterceptingProxy.Wrap<IDatabase>(null!, (method, _) =>
+            {
+                switch (method.Name)
+                {
+                    case nameof(IDatabase.ScriptEvaluateAsync):
+                        var write = new TaskCompletionSource<RedisResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        if (_open)
+                        {
+                            write.SetResult(RedisResult.Create(RedisValue.Null));
+                        }
+                        else
+                        {
+                            _held.Enqueue(write);
+                            Begun.Release();
+                        }
+
+                        return write.Task;
+                    case nameof(IDatabase.ExecuteAsync):
+                        readBegun?.TrySetResult();
+                        return readGate is null
+                            ? Task.FromResult(Time())
+                            : readGate.ContinueWith(_ => Time(), TaskScheduler.Default);
+                    case nameof(IDatabase.HashGetAllAsync):
+                        return Task.FromResult(Array.Empty<HashEntry>());
+                    default:
+                        return null;
+                }
+            });
+        }
+
+        public IDatabase Database { get; }
+
+        public SemaphoreSlim Begun { get; } = new(0);
+
+        public bool Open
+        {
+            set => _open = value;
+        }
+
+        // Ends the writes held so far.
+        public void Complete()
+        {
+            while (_held.TryDequeue(out var write))
+            {
+                write.TrySetResult(RedisResult.Create(RedisValue.Null));
+            }
+        }
+
+        public void Dispose() => Begun.Dispose();
+
+        private static RedisResult Time() => RedisResult.Create([RedisResult.Create((RedisValue)"1"), RedisResult.Create((RedisValue)"0")]);
+    }
 
     private sealed class ErrorSignal : ILogger
     {
