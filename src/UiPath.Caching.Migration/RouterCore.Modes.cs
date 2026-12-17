@@ -683,13 +683,14 @@ internal sealed partial class RouterCore
         var delay = FirstStartRetry;
         var wait = !immediate;
         var failedBefore = false;
+        long? lastFailure = null;
         try
         {
             while (!LibraryStarted && !cancellationToken.IsCancellationRequested)
             {
                 if (wait)
                 {
-                    await WaitForRetryAsync(delay, cancellationToken).ConfigureAwait(false);
+                    await WaitForRetryAsync(delay, lastFailure, cancellationToken).ConfigureAwait(false);
                 }
 
                 wait = true;
@@ -707,7 +708,7 @@ internal sealed partial class RouterCore
 
                 if (off)
                 {
-                    // No start is tried now, so neither a backed-off delay nor an old failure outlives this: a cutover that applies later starts the library at once, and a host that waits is not told a failure from before.
+                    // No start is tried now, so neither a backed-off delay nor an old failure outlives this: a cutover that applies later starts the library without the backed-off delay, and a host that waits is not told a failure from before.
                     Volatile.Write(ref _lastStartFailure, null);
                     continue;
                 }
@@ -725,6 +726,7 @@ internal sealed partial class RouterCore
                 }
 
                 failedBefore = true;
+                lastFailure = Clock.GetTimestamp();
             }
         }
         catch (OperationCanceledException)
@@ -738,26 +740,36 @@ internal sealed partial class RouterCore
         }
     }
 
-    // Ends at the delay or at a nudge, whichever comes first. The nudge stays completed: the loop takes it right after.
-    private async Task WaitForRetryAsync(TimeSpan delay, CancellationToken cancellationToken)
+    // Ends at the delay, or at a nudge once the first retry delay has passed since the last failed start. The nudge stays completed: the loop takes it right after.
+    private async Task WaitForRetryAsync(TimeSpan delay, long? lastFailure, CancellationToken cancellationToken)
     {
         var nudge = Volatile.Read(ref _startNudge);
-        using var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        try
+        using (var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
-            var delayed = Task.Delay(delay, Clock, wake.Token);
-            if (await Task.WhenAny(delayed, nudge.Task).ConfigureAwait(false) == delayed)
+            try
             {
-                await delayed.ConfigureAwait(false);
+                var delayed = Task.Delay(delay, Clock, wake.Token);
+                if (await Task.WhenAny(delayed, nudge.Task).ConfigureAwait(false) == delayed)
+                {
+                    await delayed.ConfigureAwait(false);
+                    return;
+                }
+            }
+            finally
+            {
+                await wake.CancelAsync().ConfigureAwait(false);
             }
         }
-        finally
+
+        // A change woke the wait. Two starts are never closer than the first retry delay, whatever the order of a change, its nudge and a failed start,
+        // so a change that comes right after a failed start, or one the loop has already acted on, cannot skip that delay.
+        if (lastFailure is { } failed && FirstStartRetry - Clock.GetElapsedTime(failed) is var left && left > TimeSpan.Zero)
         {
-            await wake.CancelAsync().ConfigureAwait(false);
+            await Task.Delay(left, Clock, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    // A change of the applied cutovers is one signal, the completed nudge. Only this loop swaps it for a fresh one, and the swap takes the wake-up and the new retry schedule at once. One change then gives one attempt, and the retry after a failed attempt waits its delay.
+    // A change of the applied cutovers is one signal, the completed nudge. Only this loop swaps it for a fresh one, and the swap takes the wake-up and the new retry schedule at once.
     private bool TakeStartNudge()
     {
         var nudge = Volatile.Read(ref _startNudge);

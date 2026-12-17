@@ -11,7 +11,7 @@ internal sealed partial class RouterCore
     /// <summary>Whether the cutover of any group is applied, so the library must run whatever the bypass flag says.</summary>
     public bool AnyCutoverApplied => Cutovers?.AnyApplied == true;
 
-    /// <summary>Told when the cutover of a group is applied or withdrawn, as it happens. Under the bypass flag the start loop reacts at once instead of at its timer: with nothing applied any more the stored start failure is dropped and the retry schedule starts again, and with a cutover applied the loop tries a start now, once per change at most. With the flag off it changes nothing, so a setting that flaps cannot shorten the backoff.</summary>
+    /// <summary>Told when the cutover of a group is applied or withdrawn, as it happens. Under the bypass flag the start loop reacts at once instead of at its timer: with nothing applied any more the stored start failure is dropped and the retry schedule starts again, and with a cutover applied the loop tries a start now, or once the first retry delay has passed since a start that just failed. With the flag off it changes nothing, so a setting that flaps cannot shorten the backoff.</summary>
     public void CutoverAppliedChanged()
     {
         if (Volatile.Read(ref _flagSeen) != 1 || LibraryStarted)

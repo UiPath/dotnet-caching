@@ -184,21 +184,23 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
         await Settled(node);
         await BackOffAsync(node);
 
-        // The withdrawal wakes the loop at once; nothing applies, so it sleeps with the first delay, not the backed-off one. The clock does not move.
+        // The withdrawal wakes the loop. The last start failed less than the first delay ago, so the loop waits that delay out, not the backed-off one. The clock does not move.
         _cutOver = false;
         node.EvaluateCutovers();
         await ArmedAsync(node, StartRetry);
         _factoryCalls.Should().Be(3);
 
-        // The cutover applies again while starts still fail: one attempt at once, then the first delay again.
+        // The cutover applies again while starts still fail: no attempt at once, and one as soon as the first delay has passed.
         var applied = NextFactoryCall();
         _cutOver = true;
         node.EvaluateCutovers();
-        await BoundedAsync(applied, "the attempt the new cutover starts at once");
+        await Assert.ThrowsAsync<TimeoutException>(() => applied.WaitAsync(TimeSpan.FromMilliseconds(300), Ct));
+        Clock.Advance(StartRetry);
+        await BoundedAsync(applied, "the attempt of the new cutover, one first delay after the last failed start");
         await ArmedAsync(node, StartRetry);
         _factoryCalls.Should().Be(4);
 
-        // No attempt comes before the delay ends.
+        // The schedule began again: the next attempt waits the first delay, and none comes before it ends.
         var retried = NextFactoryCall();
         await Assert.ThrowsAsync<TimeoutException>(() => retried.WaitAsync(TimeSpan.FromMilliseconds(300), Ct));
         _factoryCalls.Should().Be(4, "the loop waits for the first delay, not for none");
@@ -211,7 +213,7 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
     }
 
     [Fact]
-    public async Task A_cutover_withdrawn_and_applied_again_during_a_backed_off_retry_starts_the_library_without_waiting_for_the_delay()
+    public async Task A_cutover_withdrawn_and_applied_again_during_a_backed_off_retry_starts_the_library_after_the_first_delay_and_not_the_backed_off_one()
     {
         _cutOver = true;
         _failStarts = true;
@@ -225,8 +227,36 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
         _cutOver = true;
         node.EvaluateCutovers();
 
+        // The backed-off timer has 4 s to go. The loop is woken and waits out the first delay since the last failed start; the clock moves once that wait is armed.
+        await ArmedAsync(node, StartRetry);
+        Clock.Advance(StartRetry);
         await LibraryStartedAsync(node);
         _factoryCalls.Should().Be(4);
+    }
+
+    [Fact]
+    public async Task A_change_of_the_applied_cutovers_right_after_a_failed_start_does_not_skip_the_first_delay()
+    {
+        _cutOver = true;
+        _failStarts = true;
+        var node = await StartNodeAsync(TestFlag.On, group => group == "g" && _cutOver, flagInterval: SlowPoll);
+        await Settled(node);
+        await FailTwiceAsync(node);
+
+        // Withdrawn and applied again at once: the loop is woken, but the last start failed less than the first delay ago.
+        var retried = NextFactoryCall();
+        _cutOver = false;
+        node.EvaluateCutovers();
+        _cutOver = true;
+        node.EvaluateCutovers();
+        await ArmedAsync(node, StartRetry);
+        await Assert.ThrowsAsync<TimeoutException>(() => retried.WaitAsync(TimeSpan.FromMilliseconds(300), Ct));
+        _factoryCalls.Should().Be(2, "two starts are never closer than the first delay");
+
+        _failStarts = false;
+        Clock.Advance(StartRetry);
+        await LibraryStartedAsync(node);
+        _factoryCalls.Should().Be(3);
     }
 
     [Fact]
@@ -237,6 +267,7 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
         var node = await StartNodeAsync(TestFlag.On, group => group == "g" && _cutOver, flagInterval: SlowPoll);
         await Settled(node);
         node.Core.LastStartFailure.Should().NotBeNull("the start failed while the cutover applied");
+        await FailTwiceAsync(node);
 
         _failStarts = false;
         _holdStarts = new TaskCompletionSource<LibraryParts>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -246,9 +277,11 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
         _cutOver = true;
         node.EvaluateCutovers();
 
-        // The loop has not run its timer: nothing but the change itself dropped the old failure and began the attempt that is held.
+        // Nothing but the change itself dropped the old failure. The attempt that is held begins one first delay after the failed one.
         node.Core.LastStartFailure.Should().BeNull("no start has failed since the cutover applied again");
-        await UntilAsync(() => _factoryCalls == 2);
+        await ArmedAsync(node, StartRetry);
+        Clock.Advance(StartRetry);
+        await UntilAsync(() => _factoryCalls == 3);
         var waiting = node.Router.WaitUntilStartedAsync(Ct);
         await ArmedAsync(node, RouterCore.StartWaitBound);
         Clock.Advance(RouterCore.StartWaitBound);
@@ -317,6 +350,15 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
 
         await ArmedAsync(node, BackedOff);
         _factoryCalls.Should().Be(3);
+    }
+
+    // After the second failed start the loop's own timer is 2 s, so the 1 s wait it arms after a change is told apart from it.
+    private async Task FailTwiceAsync(TestNode node)
+    {
+        await ArmedAsync(node, StartRetry);
+        Clock.Advance(StartRetry);
+        await ArmedAsync(node, TimeSpan.FromSeconds(2));
+        _factoryCalls.Should().Be(2);
     }
 
     private Task NextFactoryCall()
