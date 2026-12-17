@@ -163,17 +163,18 @@ public sealed class InstanceMoveOptionsTests
     }
 
     [Fact]
-    public void The_router_records_of_an_instance_move_cover_a_group_outside_the_move_too()
+    public void The_destination_only_records_of_an_instance_move_are_those_of_the_groups_outside_the_move()
     {
         var builder = new RouterBuilder().Add(Cache("items")).Add(Cache("others", "g2"));
         builder.UseInstanceMove(new InstanceMoveOptions { Source = Connector(), StageSource = Stages(), Groups = [Group], ClockRegressionBound = TimeSpan.Zero }, moves => moves.UseLibraryKeyPrefix("lib:").AddGroup(Group));
 
-        var records = RouterServiceCollectionExtensions.RouterRecordsOf(builder, "app");
+        var outside = RouterServiceCollectionExtensions.GroupsOutsideMove(builder);
+        var records = RouterServiceCollectionExtensions.RouterRecordsOf(outside, "app");
 
-        // Every group's records go through the library connection, so the destination's inventory must know them all.
-        records.Keys.Should().BeEquivalentTo([.. RedisCutoverStore.RecordNames("app", Group), .. RedisCutoverStore.RecordNames("app", "g2")]);
-        records.Should().HaveCount(4);
-        records.Values.Should().BeEquivalentTo([RedisType.String, RedisType.Hash, RedisType.String, RedisType.Hash], "a switch record is a string and the acknowledgements are a hash");
+        // Every group's records go through the library connection, so the destination's inventory must know those of a group outside the move too.
+        outside.Should().Equal("g2");
+        records.Keys.Should().BeEquivalentTo(RedisCutoverStore.RecordNames("app", "g2"));
+        records.Values.Should().BeEquivalentTo([RedisType.String, RedisType.Hash], "a switch record is a string and the acknowledgements are a hash");
     }
 
     private static IConfigurationRoot Config(params (string Key, string Value)[] values) =>

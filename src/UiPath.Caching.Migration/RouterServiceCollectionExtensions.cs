@@ -244,13 +244,15 @@ public static partial class RouterServiceCollectionExtensions
             .Where(entry => builder.InstanceMoveGroups.Contains(entry.Value.Group))
             .All(entry => entry.Value.Sourceless || builder.SetNames.Contains(entry.Key));
 
-    /// <summary>The cutover record names of every group the router has. With an instance move they all go through the library connection, so the destination's inventory meets the records of a group outside the move too. Each name carries its Redis type, so a key of another type under such a name is not taken for a record.</summary>
-    internal static Dictionary<string, RedisType> RouterRecordsOf(RouterBuilder builder, string? scope) =>
-        builder.ListGroups()
-            .Concat(builder.InstanceMove?.Groups ?? [])
-            .Distinct(StringComparer.Ordinal)
+    /// <summary>The cutover record names of the given groups, each with its Redis type, so a key of another type under such a name is not taken for a record.</summary>
+    internal static Dictionary<string, RedisType> RouterRecordsOf(IEnumerable<string> groups, string? scope) =>
+        groups.Distinct(StringComparer.Ordinal)
             .SelectMany(group => RedisCutoverStore.RecordTypes(scope, group))
             .ToDictionary(StringComparer.Ordinal);
+
+    /// <summary>The router's groups outside the instance move. With a move their cutover records go through the library connection too, so only the destination's inventory meets them.</summary>
+    internal static IEnumerable<string> GroupsOutsideMove(RouterBuilder builder) =>
+        builder.ListGroups().Except(builder.InstanceMove?.Groups ?? [], StringComparer.Ordinal);
 
     internal static bool ClearsOnGap(IServiceProvider root)
     {
@@ -580,7 +582,8 @@ public static partial class RouterServiceCollectionExtensions
         builder.InstanceMove is not null && setup?.SourceStore is { } source && streams is not null
             ? new InstanceHostGates(new RouterAdvertSource(source), source.Key.ToString(), InstanceMoveGateConfiguration.Read(section), InstanceMoveGateConfiguration.DestinationPubSubOptIn(section), streams)
             {
-                RouterRecords = RouterRecordsOf(builder, setup.Scope),
+                RouterRecords = RouterRecordsOf(builder.InstanceMove.Groups, setup.Scope),
+                DestinationOnlyRecords = RouterRecordsOf(GroupsOutsideMove(builder), setup.Scope),
             }
             : null;
 

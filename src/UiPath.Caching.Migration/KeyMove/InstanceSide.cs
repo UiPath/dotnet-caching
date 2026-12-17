@@ -49,6 +49,9 @@ internal sealed class InstanceSide
 
     public string LibraryPrefix => _names.LibraryPrefix;
 
+    /// <summary>Whether this side is the move's destination, the instance the router's library connection is on.</summary>
+    public bool IsDestination => _side == RecordSide.Dst;
+
     /// <summary>The physical key of a logical key, with the side's connection prefix. Use it for raw scans and raw commands, never with <see cref="Database"/>.</summary>
     public RedisKey ToPhysical(string logical) => _prefix.Length == 0 ? logical : _prefix + logical;
 

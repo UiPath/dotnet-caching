@@ -8,7 +8,8 @@ internal sealed record InstanceKeyRegistration(
     string? NodeListKey = null,
     IReadOnlyList<string>? LockPatterns = null,
     IReadOnlyList<string>? PinnedPatterns = null,
-    IReadOnlyDictionary<string, RedisType>? RouterRecords = null)
+    IReadOnlyDictionary<string, RedisType>? RouterRecords = null,
+    IReadOnlyDictionary<string, RedisType>? DestinationOnlyRecords = null)
 {
     private const string VersionSet = "vers:";
     private const string VersionAnchors = "vers-anchor:";
@@ -192,6 +193,19 @@ internal sealed record InstanceKeyRegistration(
         return MoveRecordSuffix(prefix, key).StartsWith("ctl:", StringComparison.Ordinal) ? InstanceKeyClass.SlotControl : InstanceKeyClass.Control;
     }
 
+    // A cutover record of the router counts only with its Redis type. The record of a group outside the move is written only on the destination,
+    // so the source's inventory still takes a key of that name for a foreign one.
+    private InstanceKeyClass? ClassifyRouterRecord(InstanceSide side, string key, RedisType type)
+    {
+        if ((RouterRecords is not null && RouterRecords.TryGetValue(key, out var expected)) ||
+            (side.IsDestination && DestinationOnlyRecords is not null && DestinationOnlyRecords.TryGetValue(key, out expected)))
+        {
+            return type == expected ? InstanceKeyClass.RouterRecord : InstanceKeyClass.Invalid;
+        }
+
+        return null;
+    }
+
     private InstanceKeyClass? ClassifyLibrary(InstanceSide side, string key, RedisType type)
     {
         var prefix = side.LibraryPrefix;
@@ -200,9 +214,9 @@ internal sealed record InstanceKeyRegistration(
             return InstanceKeyClass.TransferRecord;
         }
 
-        if (RouterRecords is not null && RouterRecords.TryGetValue(key, out var recordType))
+        if (ClassifyRouterRecord(side, key, type) is { } record)
         {
-            return type == recordType ? InstanceKeyClass.RouterRecord : InstanceKeyClass.Invalid;
+            return record;
         }
 
         if (key == NodeListKey)

@@ -204,6 +204,23 @@ public sealed class InstanceInventoryReaderEvidenceTests
         inventory.Classes.GetValueOrDefault(InstanceKeyClass.Invalid).Should().Be(1, "a switch record is a string, and this one is a list");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_cutover_record_of_a_group_outside_the_move_is_the_router_record_only_on_the_destination(bool destination)
+    {
+        const string state = "mg:{ns:b}:sw";
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [state] = "string" };
+        var registration = new InstanceKeyRegistration((_, _) => null, DestinationOnlyRecords: new Dictionary<string, RedisType>(StringComparer.Ordinal) { [state] = RedisType.String });
+
+        var inventory = await Reader([primary], destination ? RecordSide.Dst : RecordSide.Src, out _, registration).ReadAsync(Budget, Ct);
+
+        // The router writes that record only through the library connection, so on the source a key of that name is a foreign one.
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.RouterRecord).Should().Be(destination ? 1 : 0);
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource).Should().Be(destination ? 0 : 1);
+    }
+
     [Fact]
     public async Task Only_a_same_slot_library_write_deadline_string_is_ignored()
     {
