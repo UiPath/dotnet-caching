@@ -16,6 +16,7 @@ internal static class BoundedTags
     private const string Contended = "contended";
     private const string Operation = "operation";
     private const string ExceptionTypeKey = "ExceptionType";
+    private const string ExceptionTypeProperty = "exceptionType";
     private const string FailureType = "FailureType";
     private const string TransportReasonKey = "Reason";
     private const string Stage = "stage";
@@ -48,6 +49,7 @@ internal static class BoundedTags
     private const string MaintenanceHandoff = "Redis.MaintenanceHandoff";
     private const string Reauthentication = "Redis.Reauthentication";
     private const string EvaluateConnected = "Redis.EvaluateConnected";
+    private const string StateReadFailed = "Redis.StateReadFailed";
     private const string StaleEndpointScanDisabled = "Redis.StaleEndpointScanDisabled";
     private const string InternalError = "Redis.InternalError";
     private const string Maintenance = "Redis.Maintenance";
@@ -100,6 +102,7 @@ internal static class BoundedTags
         (Reauthentication, FailureType),
         (Reauthentication, ExceptionTypeKey),
         (EvaluateConnected, Connected),
+        (StateReadFailed, ExceptionTypeProperty),
         (StaleEndpointScanDisabled, TransportReasonKey),
         (InternalError, ExceptionTypeKey),
         (Maintenance, MaintenanceSource),
