@@ -138,9 +138,8 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     internal void Initialize()
     {
         // The timer is made later, in Start, so a period it would refuse is refused here, at host start.
-        var intervalMs = (long)_streamOptions.MaintainerCheckInterval.TotalMilliseconds;
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(intervalMs, 0L, nameof(_streamOptions.MaintainerCheckInterval));
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(intervalMs, MaxTimerPeriodMs, nameof(_streamOptions.MaintainerCheckInterval));
+        RequireTimerPeriod(_streamOptions.MaintainerCheckInterval);
+
         var stringKeyStrategy = RedisKeyStrategies.Resolve(_redisOptions, _cacheOptions, RedisKeyspaces.String, _redisOptions.PinnedKeyFormat);
         var hashKeyStrategy = RedisKeyStrategies.Resolve(_redisOptions, _cacheOptions, RedisKeyspaces.Hash, _redisOptions.PinnedKeyFormat);
         if (string.IsNullOrWhiteSpace(_streamOptions.MaintainerSearchPattern))
@@ -230,6 +229,14 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         _hashKeyStrategy.GetRedisKey(new CacheKey(
             KeyEscaping.EscapeBraces(_quarantineMarker + streamKey.ToString()) + StreamKeyTerminator,
             CacheKeyCasing.Sensitive));
+
+    private static void RequireTimerPeriod(TimeSpan maintainerCheckInterval)
+    {
+        if ((long)maintainerCheckInterval.TotalMilliseconds is <= 0 or > MaxTimerPeriodMs)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maintainerCheckInterval), maintainerCheckInterval, "The maintainer's check interval must be more than zero and at most the longest period a timer takes.");
+        }
+    }
 
     private static bool TryParseDeliveredIdToDatetimeOffset(string? entryId, out DateTimeOffset? dateTimeOffset)
     {
