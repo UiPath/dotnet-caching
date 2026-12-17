@@ -55,6 +55,8 @@ public sealed class RouterBuilder
 
     internal TimeSpan? SourceTimeout { get; private set; }
 
+    internal long? StreamMaxLength { get; private set; }
+
     internal TimeSpan CleanupBound { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>The options of the mover hosts the router runs; null for the defaults.</summary>
@@ -306,6 +308,14 @@ public sealed class RouterBuilder
         }
 
         NodeIdentity = processId;
+        return this;
+    }
+
+    /// <summary>The entries the router's streams keep (<c>XADD MAXLEN ~</c>), which replaces <c>Broadcast:RedisStreams:MaxLength</c> in the router's configuration section; by default that value, else 2,048. A node that falls behind the trimmed window clears its local tier for the cache. The application's own streams are not affected.</summary>
+    public RouterBuilder UseStreamMaxLength(long maxLength)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxLength, 1);
+        StreamMaxLength = maxLength;
         return this;
     }
 
