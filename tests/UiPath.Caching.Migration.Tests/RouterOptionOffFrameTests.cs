@@ -139,8 +139,13 @@ public sealed class RouterOptionOffFrameTests(RedisFixture fixture) : IAsyncLife
     }
 
     // The snapshot read is one read script on Redis 7 or later, where the provider leaves read scripts on, else a transaction; MONITOR also lists the script's own GET and PTTL.
-    private string[] Snapshot() =>
-        _redis!.GetServer(_redis.GetEndPoints()[0]).Version.Major >= 7 ? ["EVAL_RO", "GET", "PTTL"] : ["MULTI", "GET", "PTTL", "EXEC"];
+    // Without a server the test is skipped before it compares anything, so there is nothing to expect.
+    private string[] Snapshot() => _redis switch
+    {
+        null => [],
+        var redis when redis.GetServer(redis.GetEndPoints()[0]).Version.Major >= 7 => ["EVAL_RO", "GET", "PTTL"],
+        _ => ["MULTI", "GET", "PTTL", "EXEC"],
+    };
 
     private async Task AssertPointReadAsync(
         bool frameCapable,
