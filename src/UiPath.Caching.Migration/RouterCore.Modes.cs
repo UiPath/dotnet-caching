@@ -11,7 +11,7 @@ internal sealed partial class RouterCore
     private const int LibraryIndex = 0;
     private const int BypassIndex = 1;
 
-    private const string PendingFlagReason = "the bypass flag keeps the library off";
+    private const string PendingFlagReason = "the bypass flag keeps the library off while no group has cut over";
     private const string PendingAttemptReason = "the start attempt has not returned";
     private const string PendingDelayReason = "no attempt is running while the next one waits for its retry delay";
     private static readonly TimeSpan SubscriptionPoll = TimeSpan.FromMilliseconds(100);
@@ -95,13 +95,16 @@ internal sealed partial class RouterCore
     /// <summary>Completes the first time a library start succeeds, and stays complete.</summary>
     internal Task LibraryStartedOnce => _libraryFactory is null ? Task.CompletedTask : _libraryStartedOnce.Task;
 
-    /// <summary>The error of the last library start that failed; null before any did, once one succeeded, and while the bypass flag is on, since no start is tried then. A host that waits for the library reads it, since the retry waits on the router's clock.</summary>
-    internal Exception? LastStartFailure => Volatile.Read(ref _flagSeen) == 1 ? null : Volatile.Read(ref _lastStartFailure);
+    /// <summary>The error of the last library start that failed; null before any did, once one succeeded, and while the bypass flag keeps the library off, since no start is tried then. A host that waits for the library reads it, since the retry waits on the router's clock.</summary>
+    internal Exception? LastStartFailure => FlagKeepsLibraryOff ? null : Volatile.Read(ref _lastStartFailure);
 
     /// <summary>The parts of the library start in force; null while none is.</summary>
     internal LibraryParts? StartedParts => Volatile.Read(ref _started);
 
     private bool WantBypass => Volatile.Read(ref _requested) == 1 || Volatile.Read(ref _flagSeen) == 1 || !LibraryStarted;
+
+    /// <summary>The bypass flag asks for no library at all, unless a group has cut over: that group is answered by the library alone, so the library runs for it with the flag on.</summary>
+    private bool FlagKeepsLibraryOff => Volatile.Read(ref _flagSeen) == 1 && !AnyCutoverApplied;
 
     /// <summary>Admits one operation and decides its path. After the stop the call is held: no client answers it and it counts nowhere.</summary>
     public Admission Admit(string group, out Route route)
@@ -275,7 +278,7 @@ internal sealed partial class RouterCore
 
     private string PendingReason()
     {
-        if (Volatile.Read(ref _flagSeen) == 1)
+        if (FlagKeepsLibraryOff)
         {
             return PendingFlagReason;
         }
@@ -309,15 +312,21 @@ internal sealed partial class RouterCore
         if (flag != FlagState.Off)
         {
             BeginBypass();
-            EnsureLibraryStarting(immediate: false);
-            return;
+
+            // No group has cut over: the flag asks for no library, so the first attempt waits for its delay.
+            if (!AnyCutoverApplied)
+            {
+                EnsureLibraryStarting(immediate: false);
+                return;
+            }
         }
 
+        // A group that has cut over is answered by the library alone, with the flag on or off, so its first calls wait for the start.
         EnsureLibraryStarting(immediate: true);
         var remaining = StartBound - spent;
         BoundedStop.CompletesAsync(_firstAttempt.Task, remaining < TimeSpan.Zero ? TimeSpan.Zero : remaining, Clock).GetAwaiter().GetResult();
 
-        if (!LibraryStarted)
+        if (flag == FlagState.Off && !LibraryStarted)
         {
             BeginBypass();
             Run(ReconcileInBackground);
@@ -416,9 +425,9 @@ internal sealed partial class RouterCore
         }
         while ((polled.Value ? 1 : 0) != value);
 
-        if (value == 1)
+        if (value == 1 && !AnyCutoverApplied)
         {
-            // No start is tried while the flag is on, so a failure from before it is not what a host that waits is told, even when it turns off again before the next attempt.
+            // No start is tried while the flag is on and no group has cut over, so a failure from before it is not what a host that waits is told, even when it turns off again before the next attempt.
             Volatile.Write(ref _lastStartFailure, null);
         }
 
@@ -682,8 +691,8 @@ internal sealed partial class RouterCore
 
                 wait = true;
 
-                // The bypass flag asks for no library at all, so the factory does not run while it is on.
-                if (Volatile.Read(ref _flagSeen) == 1)
+                // The bypass flag asks for no library at all, so the factory does not run while it is on and no group has cut over.
+                if (FlagKeepsLibraryOff)
                 {
                     continue;
                 }
@@ -783,7 +792,7 @@ internal sealed partial class RouterCore
         Interlocked.Exchange(ref _lastStartFailure, exception);
 
         // The flag may have turned on while the attempt ran, after it cleared the failure: re-read it, so the failure written last does not come back when the flag clears.
-        if (Volatile.Read(ref _flagSeen) == 1)
+        if (FlagKeepsLibraryOff)
         {
             Volatile.Write(ref _lastStartFailure, null);
         }

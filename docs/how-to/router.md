@@ -87,7 +87,7 @@ A call is decided by the first of these that applies, and the router logs this o
 
 ## Cutover
 
-`UseCutoverWhen((group, token) => ...)` is a live setting, polled in the background every 2 seconds by default, that moves a group to the library path. A group that has cut over ignores bypass and the group predicate and never falls back to the source: a read the library cannot answer is a counted miss, `GetOrAddAsync` then runs the factory and stores nothing, and a write the library did not send is `NotSent`.
+`UseCutoverWhen((group, token) => ...)` is a live setting, polled in the background every 2 seconds by default, that moves a group to the library path. A group that has cut over ignores bypass and the group predicate and never falls back to the source, and that holds from the start: a node that starts with the bypass flag on still starts the library at once, and waits the usual start bound for it, when any group has cut over, and a cutover that applies later starts it within the start retry (1 second). The flag keeps the library off only while no group has cut over; every group that has not stays in bypass on the source. A read the library cannot answer is a counted miss, `GetOrAddAsync` then runs the factory and stores nothing, and a write the library did not send is `NotSent`.
 
 One flag getter can wire every setting. `UseFlags` takes the same `(key, default, token)` getter as `StringFlagStageSource`, with an empty default, and calls `UseBypassWhen`, `UseLibraryWhen`, `UseCutoverWhen` and `UseWriteFormatWhen` for the keys that are set, each with its default interval:
 

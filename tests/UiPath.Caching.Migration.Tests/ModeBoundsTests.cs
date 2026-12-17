@@ -812,6 +812,9 @@ public sealed class ModeBoundsTests : RouterTestBase
         creating.IsCompleted.Should().BeFalse();
         startup.Advance(wait);
 
+        // The group has cut over, so the library start follows the state wait, and waits the start bound on the same clock.
+        await startup.AdvanceUntilAsync(creating, bound, Ct);
+
         await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);
     }
 

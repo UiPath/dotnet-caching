@@ -8,6 +8,9 @@ internal sealed partial class RouterCore
     /// <summary>Set with the cutover when the router has a write format setting; null leaves every library write on the stack default.</summary>
     public WriteFormatSelector? WriteFormats { get; set; }
 
+    /// <summary>Whether the cutover of any group is applied, so the library must run whatever the bypass flag says.</summary>
+    public bool AnyCutoverApplied => Cutovers?.AnyApplied == true;
+
     public GroupCutover? CutoverFor(string group) => Cutovers?.GroupFor(group);
 
     /// <summary>Asked again at the point a call would take the source as its fallback: the cutover must still be unapplied and its state read recently enough.</summary>
