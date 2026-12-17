@@ -244,12 +244,13 @@ public static partial class RouterServiceCollectionExtensions
             .Where(entry => builder.InstanceMoveGroups.Contains(entry.Value.Group))
             .All(entry => entry.Value.Sourceless || builder.SetNames.Contains(entry.Key));
 
-    /// <summary>The cutover record names of every group the router has. With an instance move they all go through the library connection, so the destination's inventory meets the records of a group outside the move too.</summary>
-    internal static HashSet<string> RouterRecordsOf(RouterBuilder builder, string? scope) =>
+    /// <summary>The cutover record names of every group the router has. With an instance move they all go through the library connection, so the destination's inventory meets the records of a group outside the move too. Each name carries its Redis type, so a key of another type under such a name is not taken for a record.</summary>
+    internal static Dictionary<string, RedisType> RouterRecordsOf(RouterBuilder builder, string? scope) =>
         builder.ListGroups()
             .Concat(builder.InstanceMove?.Groups ?? [])
-            .SelectMany(group => RedisCutoverStore.RecordNames(scope, group))
-            .ToHashSet(StringComparer.Ordinal);
+            .Distinct(StringComparer.Ordinal)
+            .SelectMany(group => RedisCutoverStore.RecordTypes(scope, group))
+            .ToDictionary(StringComparer.Ordinal);
 
     internal static bool ClearsOnGap(IServiceProvider root)
     {

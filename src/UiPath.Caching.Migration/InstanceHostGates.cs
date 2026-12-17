@@ -6,5 +6,5 @@ namespace UiPath.Caching.Migration;
 internal sealed record InstanceHostGates(IAdvertSource SourceAdverts, string NodeListKey, InstanceMoveGateSettings Settings, bool DestinationPubSubOptIn, InstanceStreams Streams)
 {
     /// <summary>The router's own cutover records of the moved groups, as the destination's logical keys.</summary>
-    public IReadOnlySet<string> RouterRecords { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, RedisType> RouterRecords { get; init; } = new Dictionary<string, RedisType>(StringComparer.Ordinal);
 }

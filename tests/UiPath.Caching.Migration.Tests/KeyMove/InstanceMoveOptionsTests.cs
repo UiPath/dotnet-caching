@@ -171,8 +171,9 @@ public sealed class InstanceMoveOptionsTests
         var records = RouterServiceCollectionExtensions.RouterRecordsOf(builder, "app");
 
         // Every group's records go through the library connection, so the destination's inventory must know them all.
-        records.Should().BeEquivalentTo([.. RedisCutoverStore.RecordNames("app", Group), .. RedisCutoverStore.RecordNames("app", "g2")]);
+        records.Keys.Should().BeEquivalentTo([.. RedisCutoverStore.RecordNames("app", Group), .. RedisCutoverStore.RecordNames("app", "g2")]);
         records.Should().HaveCount(4);
+        records.Values.Should().BeEquivalentTo([RedisType.String, RedisType.Hash, RedisType.String, RedisType.Hash], "a switch record is a string and the acknowledgements are a hash");
     }
 
     private static IConfigurationRoot Config(params (string Key, string Value)[] values) =>

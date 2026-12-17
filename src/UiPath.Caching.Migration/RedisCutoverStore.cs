@@ -99,6 +99,10 @@ internal sealed class RedisCutoverStore(RouterAdvertisementStore nodes, string k
     /// <summary>The names of the group's switch state and acknowledgements without the router's key prefix, as its connection sees them.</summary>
     internal static IEnumerable<string> RecordNames(string? scope, string group) => [RecordName(scope, group, StateSuffix), RecordName(scope, group, AckSuffix)];
 
+    /// <summary>The group's record names with the Redis type each one has: the switch record is a string, the acknowledgements are a hash.</summary>
+    internal static IEnumerable<KeyValuePair<string, RedisType>> RecordTypes(string? scope, string group) =>
+        [new(RecordName(scope, group, StateSuffix), RedisType.String), new(RecordName(scope, group, AckSuffix), RedisType.Hash)];
+
     private static SwitchRead Parse(RedisValue value)
     {
         if (value.IsNull)

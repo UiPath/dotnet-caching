@@ -8,7 +8,7 @@ internal sealed record InstanceKeyRegistration(
     string? NodeListKey = null,
     IReadOnlyList<string>? LockPatterns = null,
     IReadOnlyList<string>? PinnedPatterns = null,
-    IReadOnlySet<string>? RouterRecords = null)
+    IReadOnlyDictionary<string, RedisType>? RouterRecords = null)
 {
     private const string VersionSet = "vers:";
     private const string VersionAnchors = "vers-anchor:";
@@ -200,9 +200,9 @@ internal sealed record InstanceKeyRegistration(
             return InstanceKeyClass.TransferRecord;
         }
 
-        if (RouterRecords?.Contains(key) == true)
+        if (RouterRecords is not null && RouterRecords.TryGetValue(key, out var recordType))
         {
-            return InstanceKeyClass.RouterRecord;
+            return type == recordType ? InstanceKeyClass.RouterRecord : InstanceKeyClass.Invalid;
         }
 
         if (key == NodeListKey)
