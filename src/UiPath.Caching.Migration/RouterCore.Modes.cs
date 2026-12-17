@@ -278,6 +278,8 @@ internal sealed partial class RouterCore
         }
     }
 
+    private static TimeSpan NextStartRetry(TimeSpan delay) => delay * 2 > MaxStartRetry ? MaxStartRetry : delay * 2;
+
     private string PendingReason()
     {
         if (FlagKeepsLibraryOff)
@@ -693,19 +695,20 @@ internal sealed partial class RouterCore
 
                 wait = true;
 
-                // A change of the applied cutovers under the flag starts the schedule again, whether it woke the wait or came while an attempt ran. The nudge is taken before this read, so a change is never lost.
-                if (Interlocked.Exchange(ref _retryReset, 0) == 1)
+                // A change of the applied cutovers under the flag starts the schedule again, whether it woke the wait or came while an attempt ran. The change is taken before the state is read, so it is never lost.
+                var reset = TakeRetryReset();
+
+                // The bypass flag asks for no library at all, so the factory does not run while it is on and no group has cut over.
+                var off = FlagKeepsLibraryOff;
+                if (reset || off)
                 {
                     delay = FirstStartRetry;
                     failedBefore = false;
                 }
 
-                // The bypass flag asks for no library at all, so the factory does not run while it is on and no group has cut over.
-                if (FlagKeepsLibraryOff)
+                if (off)
                 {
-                    // No start is tried now, so neither a backed-off delay nor an old failure outlives this: a cutover that applies later starts the library within the first retry, and a host that waits is not told a failure from before.
-                    delay = FirstStartRetry;
-                    failedBefore = false;
+                    // No start is tried now, so neither a backed-off delay nor an old failure outlives this: a cutover that applies later starts the library at once, and a host that waits is not told a failure from before.
                     Volatile.Write(ref _lastStartFailure, null);
                     continue;
                 }
@@ -719,7 +722,7 @@ internal sealed partial class RouterCore
 
                 if (failedBefore)
                 {
-                    delay = delay * 2 > MaxStartRetry ? MaxStartRetry : delay * 2;
+                    delay = NextStartRetry(delay);
                 }
 
                 failedBefore = true;
@@ -754,6 +757,23 @@ internal sealed partial class RouterCore
             await wake.CancelAsync().ConfigureAwait(false);
         }
 
+        TakeStartNudge(nudge);
+    }
+
+    // The reset and the wake-up that came with it are taken together. One change then gives one attempt, and the retry after a failed attempt waits its delay.
+    private bool TakeRetryReset()
+    {
+        if (Interlocked.Exchange(ref _retryReset, 0) != 1)
+        {
+            return false;
+        }
+
+        TakeStartNudge(Volatile.Read(ref _startNudge));
+        return true;
+    }
+
+    private void TakeStartNudge(TaskCompletionSource nudge)
+    {
         if (nudge.Task.IsCompleted)
         {
             Interlocked.CompareExchange(ref _startNudge, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), nudge);
