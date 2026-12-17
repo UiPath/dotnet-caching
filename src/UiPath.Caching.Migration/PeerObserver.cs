@@ -72,7 +72,7 @@ internal sealed class PeerObserver(Uri ownSource, Action<string> evict, Action c
             case JsonElement { ValueKind: JsonValueKind.Array } array:
                 foreach (var element in array.EnumerateArray())
                 {
-                    if (element.ValueKind != JsonValueKind.String || element.GetString() is not { Length: > 0 } text)
+                    if (!TryGetKey(element, out var text))
                     {
                         return null;
                     }
@@ -87,6 +87,27 @@ internal sealed class PeerObserver(Uri ownSource, Action<string> evict, Action c
         }
 
         return keys.Count > 0 ? keys : null;
+    }
+
+    private static bool TryGetKey(JsonElement element, [NotNullWhen(true)] out string? key)
+    {
+        key = null;
+        if (element.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        try
+        {
+            key = element.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            // A string with a lone surrogate cannot be decoded; a list that cannot be read is a malformed one.
+            return false;
+        }
+
+        return key is { Length: > 0 };
     }
 
     // Read from the text, since Uri does not split out a URN's query. Only the whole pair counts: a stack named UiPath.Caching.Migration2 is not a router.

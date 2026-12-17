@@ -98,9 +98,7 @@ public sealed class HardeningTests : RouterTestBase
         node.Cache.Retrier.WaitingKeys.Should().Be(1);
         Bus.FailWith = null;
         await RunBackgroundAsync(node, TimeSpan.FromSeconds(1));
-
-        // A removal is sent from a thread-pool hop, and the manual clock may reach the publish timeout first; the retry then sends it again, so the count is not exactly one.
-        Bus.Published.Should().BeGreaterThanOrEqualTo(1, "the retry ran and published");
+        Bus.Published.Should().Be(1, "the retry ran and published");
         node.Cache.Retrier.WaitingKeys.Should().Be(0);
     }
 

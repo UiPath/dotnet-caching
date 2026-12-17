@@ -58,11 +58,11 @@ public sealed class DirectPeerTopicTests : RouterTestBase
         Bus.FailNext = 1;
 
         await node.Cache.RemoveAsync("k", Ct);
-        Bus.Topics.Should().HaveCount(1, "the first publish failed and the other topic took the removal; which of the two goes first does not matter");
+        Bus.Topics.Should().Equal([Direct], "the router topic's publish failed");
 
         await node.Cache.FlushAsync();
 
-        Bus.Topics.Skip(1).Should().BeEquivalentTo([RouterTopic, Direct], "the retrier sends the removal again on both topics");
+        Bus.Topics.Should().Equal([Direct, RouterTopic, Direct], "the retrier sends the removal again on both topics");
     }
 
     [Fact]

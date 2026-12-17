@@ -14,7 +14,7 @@ public sealed class RemovalBurstTests : RouterTestBase
     private string RouterTopic => new TopicKey($"router:{CacheName}").Name;
 
     [Fact]
-    public async Task A_burst_of_removals_puts_fewer_entries_than_keys_on_the_own_topic_and_names_every_key_once()
+    public async Task A_burst_costs_the_first_key_alone_and_one_merged_entry_for_the_keys_that_arrived_while_it_was_in_flight()
     {
         var node = NewNode();
         string[] keys = [.. Enumerable.Range(1, 9).Select(i => $"k{i}")];
@@ -25,8 +25,32 @@ public sealed class RemovalBurstTests : RouterTestBase
         var entries = Entries(RouterTopic);
         // The removal in flight went alone and the nine that waited went together.
         entries.Select(e => e.Type).Should().Equal(KnownEventTypes.CacheRemoved, KnownEventTypes.TopicInvalidated);
+        Named(entries[0]).Should().Equal("k0");
+        Named(entries[1]).Should().BeEquivalentTo(keys);
         entries.SelectMany(Named).Should().BeEquivalentTo(keys.Prepend("k0"), "every key is named, and none twice");
-        entries.Should().HaveCountLessThan(keys.Length + 1);
+    }
+
+    [Fact]
+    public async Task A_removal_that_arrives_while_a_merged_entry_is_being_sent_waits_for_the_next_send()
+    {
+        var node = NewNode();
+        var first = await HoldAsync(node, "k0", ["a", "b"]);
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Bus.Hold = second;
+
+        first.Hold.SetResult();
+        await SpinAsync(() => Bus.Attempts >= 2);
+        var late = node.Cache.RemoveAsync("late", Ct).AsTask();
+        await SpinAsync(() => node.Cache.Removals!.Waiting > 0);
+        second.SetResult();
+        await Task.WhenAll(first.Removals.Append(late)).WaitAsync(Ct);
+
+        var entries = Entries(RouterTopic);
+        entries.Select(Named).Should().SatisfyRespectively(
+            lone => lone.Should().Equal("k0"),
+            merged => merged.Should().BeEquivalentTo(["a", "b"]),
+            last => last.Should().Equal("late"));
+        entries.Select(e => e.Type).Should().Equal(KnownEventTypes.CacheRemoved, KnownEventTypes.TopicInvalidated, KnownEventTypes.CacheRemoved);
     }
 
     [Fact]

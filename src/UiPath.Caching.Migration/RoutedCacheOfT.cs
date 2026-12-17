@@ -517,19 +517,17 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             throw;
         }
 
-        var removals = new RemovalMerger(keys => TryPublishAsync((Cache: this, Publisher: publisher, Topics: topics, Events: events, Keys: keys), static s => s.Cache.PublishRemovalEntryAsync(s.Publisher, s.Topics, s.Events, s.Keys)));
+        // A lone removal is the event it always was, so a node of any version reads it the same; only an entry of several keys is a new event.
+        var removals = new RemovalMerger(
+            key => TryPublishRemovalAsync(publisher, key, _topic),
+            keys => TryPublishAsync((Cache: this, Topics: topics, Events: events, Keys: keys), static s => s.Cache.PublishMergedRemovalsAsync(s.Topics, s.Events, s.Keys)),
+            waiting => _core.Publications.WaitAsync(waiting, _core.SourceTimeout));
         return new LibraryAttachment(this, library, publisher, topic, subscription, direct, versions, (topics, events, sweep)) { Channel = channel, Removals = removals };
     }
 
     /// <summary>The one entry of the removals that waited for the same send, on the cache's own topic.</summary>
-    private ValueTask<bool> PublishRemovalEntryAsync(CacheEventPublisher publisher, ITopicProvider topics, ICacheEventFactory events, IReadOnlyCollection<string> keys)
+    private ValueTask<bool> PublishMergedRemovalsAsync(ITopicProvider topics, ICacheEventFactory events, IReadOnlyCollection<string> keys)
     {
-        if (keys.Count == 1)
-        {
-            // A lone removal is the event it always was, so a node of any version reads it the same.
-            return publisher.CacheRemovedAsync(new RouterEntryOptions(keys.First(), _topic, _core.Clock.GetUtcNow()), entryType: null);
-        }
-
         if (topics is NullTopicProvider)
         {
             return ValueTask.FromResult(true);
@@ -1276,7 +1274,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     /// <summary>The own topic takes the removal through the merger; a direct peer topic still gets its own event per key. Published only once both took it.</summary>
     private ValueTask<bool> PublishMergingAsync(CacheEventPublisher publisher, RemovalMerger merger, string key)
     {
-        var own = TryPublishAsync((Merger: merger, Key: key), static s => new ValueTask<bool>(s.Merger.PublishAsync(s.Key)));
+        var own = merger.PublishAsync(key);
         return _direct is { } direct ? BothAsync(own, TryPublishRemovalAsync(publisher, key, direct.Key)) : own;
     }
 

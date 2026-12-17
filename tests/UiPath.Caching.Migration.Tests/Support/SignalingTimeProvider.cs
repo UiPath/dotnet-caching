@@ -62,7 +62,6 @@ internal sealed class SignalingTimeProvider(ManualTimeProvider clock) : TimeProv
             {
                 var next = _unmatched[0];
                 _unmatched.RemoveAt(0);
-                await LetQueuedWorkRunAsync();
                 AdvanceTo(next, step);
                 continue;
             }
@@ -74,9 +73,7 @@ internal sealed class SignalingTimeProvider(ManualTimeProvider clock) : TimeProv
                 break;
             }
 
-            var timer = await scheduled;
-            await LetQueuedWorkRunAsync();
-            AdvanceTo(timer, step);
+            AdvanceTo(await scheduled, step);
         }
 
         await completion.WaitAsync(token);
@@ -103,16 +100,6 @@ internal sealed class SignalingTimeProvider(ManualTimeProvider clock) : TimeProv
         }
 
         await completion.WaitAsync(token);
-    }
-
-    // A removal is published from a thread-pool hop, so its publish timeout is armed before the publish ran. Moving the clock to that timeout at once
-    // would expire a publish that is about to complete; the queued work gets its turn first.
-    private static async Task LetQueuedWorkRunAsync()
-    {
-        for (var turn = 0; turn < 50; turn++)
-        {
-            await Task.Yield();
-        }
     }
 
     private async Task WaitForAsync(Func<ScheduledTimer, bool> matches, CancellationToken token)

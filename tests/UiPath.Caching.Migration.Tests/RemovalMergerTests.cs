@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Threading.Channels;
 
 namespace UiPath.Caching.Migration.Tests;
@@ -6,52 +7,105 @@ public sealed class RemovalMergerTests
 {
     private readonly Channel<Send> _sends = Channel.CreateUnbounded<Send>();
     private readonly RemovalMerger _sut;
+    private int _bounded;
 
     public RemovalMergerTests()
     {
-        _sut = new RemovalMerger(keys =>
-        {
-            if (ThrowOnSend)
+        _sut = new RemovalMerger(
+            key => Record(new Send([key], merged: false)),
+            keys => Record(new Send([.. keys], merged: true)),
+            waiting =>
             {
-                throw new InvalidOperationException("the publish threw");
-            }
-
-            var send = new Send([.. keys]);
-            _sends.Writer.TryWrite(send);
-            return new ValueTask<bool>(send.Result.Task);
-        });
+                Interlocked.Increment(ref _bounded);
+                return waiting;
+            });
     }
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private bool ThrowOnSend { get; set; }
+    /// <summary>What a send does: by default it ends at once with true; <see cref="Held"/> keeps it in flight until the test ends it.</summary>
+    private Func<Send, ValueTask<bool>> Behave { get; set; } = static _ => new ValueTask<bool>(true);
 
     [Fact]
-    public async Task A_lone_key_is_sent_alone()
+    public void A_lone_key_is_published_on_its_caller_and_answered_at_once()
     {
-        var published = _sut.PublishAsync("a");
+        var (completed, result) = Outcome(_sut.PublishAsync("a"));
+
+        completed.Should().BeTrue("a removal with nothing in flight is published inline, as it always was");
+        result.Should().BeTrue();
+        _sends.Reader.TryRead(out var send).Should().BeTrue("the publish ran before PublishAsync returned");
+        send!.Keys.Should().Equal("a");
+        send.Merged.Should().BeFalse("a lone key goes out as the lone event");
+        _sut.IsIdle.Should().BeTrue("nothing was queued, so the merger is idle again");
+        _sut.Waiting.Should().Be(0);
+        _bounded.Should().Be(0, "only a caller that waits is bounded");
+    }
+
+    [Fact]
+    public void A_lone_key_whose_publish_failed_is_answered_false_and_the_merger_is_idle()
+    {
+        Behave = static _ => new ValueTask<bool>(false);
+
+        var (completed, result) = Outcome(_sut.PublishAsync("a"));
+
+        (completed, result).Should().Be((true, false));
+        _sut.IsIdle.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_lone_key_that_ends_at_once_allocates_nothing_in_the_merger()
+    {
+        var sut = new RemovalMerger(static _ => new ValueTask<bool>(true), static _ => throw new InvalidOperationException("nothing merges"));
+        for (var warm = 0; warm < 100; warm++)
+        {
+            Outcome(sut.PublishAsync("a"));
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var answered = 0;
+        for (var i = 0; i < 1000; i++)
+        {
+            answered += Outcome(sut.PublishAsync("a")).Result ? 1 : 0;
+        }
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        answered.Should().Be(1000);
+        allocated.Should().Be(0, "a lone removal passes no thread-pool hop and allocates no entry, set or completion source");
+    }
+
+    [Fact]
+    public async Task A_lone_key_whose_publish_ends_later_is_answered_when_its_own_publish_ends()
+    {
+        Behave = Held;
+
+        var published = Publish("a");
 
         var send = await NextAsync();
         send.Keys.Should().Equal("a");
-        published.IsCompleted.Should().BeFalse("the caller waits for the send");
+        published.IsCompleted.Should().BeFalse("the caller waits for its own publish");
+        _sut.IsIdle.Should().BeFalse();
         send.Result.SetResult(true);
 
         (await published.WaitAsync(Ct)).Should().BeTrue();
+        await IdleAsync();
     }
 
     [Fact]
     public async Task Keys_that_arrive_while_a_send_is_in_flight_go_out_together_in_the_next_send()
     {
-        var first = _sut.PublishAsync("a");
+        Behave = Held;
+        var first = Publish("a");
         var inFlight = await NextAsync();
 
-        var second = _sut.PublishAsync("b");
-        var third = _sut.PublishAsync("c");
+        var second = Publish("b");
+        var third = Publish("c");
+        _sut.Waiting.Should().Be(2);
         inFlight.Result.SetResult(true);
         var next = await NextAsync();
 
         (await first.WaitAsync(Ct)).Should().BeTrue();
         next.Keys.Should().BeEquivalentTo(["b", "c"]);
+        next.Merged.Should().BeTrue();
         second.IsCompleted.Should().BeFalse("its entry is still being sent");
         third.IsCompleted.Should().BeFalse();
         next.Result.SetResult(true);
@@ -62,181 +116,136 @@ public sealed class RemovalMergerTests
     }
 
     [Fact]
-    public async Task A_key_that_is_already_waiting_is_sent_once_and_both_callers_complete()
+    public async Task A_waiting_entry_of_one_key_goes_out_as_the_lone_event()
     {
-        _ = _sut.PublishAsync("a");
+        Behave = Held;
+        var first = Publish("a");
         var inFlight = await NextAsync();
+        var second = Publish("b");
 
-        var one = _sut.PublishAsync("b");
-        var other = _sut.PublishAsync("b");
         inFlight.Result.SetResult(true);
         var next = await NextAsync();
         next.Result.SetResult(true);
 
         next.Keys.Should().Equal("b");
-        (await one.WaitAsync(Ct)).Should().BeTrue();
-        (await other.WaitAsync(Ct)).Should().BeTrue();
-        await IdleAsync();
-        _sends.Reader.TryRead(out _).Should().BeFalse("the key went out once");
+        next.Merged.Should().BeFalse();
+        (await Task.WhenAll(first, second).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
     }
 
     [Fact]
-    public async Task A_key_that_arrives_after_its_entry_was_taken_is_sent_again_in_the_next_entry()
+    public async Task A_waiting_caller_is_bounded()
     {
-        var first = _sut.PublishAsync("a");
+        Behave = Held;
+        var first = Publish("a");
         var inFlight = await NextAsync();
 
-        var again = _sut.PublishAsync("a");
+        var second = Publish("b");
+        var shared = Publish("b");
+
+        _bounded.Should().Be(2, "each caller that waits is handed to the bound, and the caller of the inline send is not");
         inFlight.Result.SetResult(true);
+        (await NextAsync()).Result.SetResult(true);
+        (await Task.WhenAll(first, second, shared).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
+    }
+
+    [Fact]
+    public async Task The_caller_of_the_inline_send_does_not_wait_for_the_entry_of_another_caller()
+    {
+        Behave = Held;
+        var first = Publish("a");
+        var inFlight = await NextAsync();
+        var second = Publish("b");
+
+        inFlight.Result.SetResult(true);
+
+        (await first.WaitAsync(Ct)).Should().BeTrue("its own publish ended");
         var next = await NextAsync();
-
-        next.Keys.Should().Equal("a");
+        next.Keys.Should().Equal("b");
+        second.IsCompleted.Should().BeFalse("the send of the other caller's entry is still in flight");
         next.Result.SetResult(true);
-        (await first.WaitAsync(Ct)).Should().BeTrue();
-        (await again.WaitAsync(Ct)).Should().BeTrue();
+        (await second.WaitAsync(Ct)).Should().BeTrue();
     }
 
     [Fact]
-    public async Task An_entry_is_split_at_the_key_bound()
+    public async Task The_entries_are_sent_in_the_order_they_closed_and_the_open_one_last()
     {
-        _ = _sut.PublishAsync("held");
+        Behave = Held;
+        var held = Publish("held");
         var inFlight = await NextAsync();
 
-        var keys = Enumerable.Range(0, RemovalMerger.MaxKeys + 1).Select(i => $"k{i}").ToArray();
-        var published = keys.Select(_sut.PublishAsync).ToArray();
+        // Each key fills the character bound by itself, so each takes an entry: the first two are full, the third is open.
+        string[] keys = [Big(0), Big(1), Big(2)];
+        var published = keys.Select(Publish).ToArray();
         inFlight.Result.SetResult(true);
+
+        foreach (var key in keys)
+        {
+            var send = await NextAsync();
+            send.Keys.Should().Equal(key);
+            send.Result.SetResult(true);
+        }
+
+        (await Task.WhenAll(published.Prepend(held)).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
+        await IdleAsync();
+    }
+
+    [Fact]
+    public async Task An_entry_holds_at_most_128_keys_and_the_next_key_opens_another()
+    {
+        Behave = Held;
+        var held = Publish("held");
+        var inFlight = await NextAsync();
+
+        var published = Enumerable.Range(1, RemovalMerger.MaxKeys + 1).Select(i => Publish($"k{i}")).ToArray();
+        inFlight.Result.SetResult(true);
+
         var full = await NextAsync();
+        full.Keys.Should().HaveCount(RemovalMerger.MaxKeys);
+        full.Merged.Should().BeTrue();
         full.Result.SetResult(true);
         var rest = await NextAsync();
+        rest.Keys.Should().Equal($"k{RemovalMerger.MaxKeys + 1}");
+        rest.Merged.Should().BeFalse();
         rest.Result.SetResult(true);
-
-        full.Keys.Should().HaveCount(RemovalMerger.MaxKeys).And.BeEquivalentTo(keys.Take(RemovalMerger.MaxKeys));
-        rest.Keys.Should().Equal(keys[^1]);
-        (await Task.WhenAll(published).WaitAsync(Ct)).Should().OnlyContain(result => result);
+        (await Task.WhenAll(published.Prepend(held)).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
     }
 
     [Fact]
-    public async Task A_key_that_is_already_in_a_full_entry_still_shares_it()
+    public async Task An_entry_holds_at_most_16_KiB_of_key_characters()
     {
-        _ = _sut.PublishAsync("held");
+        Behave = Held;
+        var held = Publish("held");
         var inFlight = await NextAsync();
+        var third = RemovalMerger.MaxKeyChars / 3;
 
-        var keys = Enumerable.Range(0, RemovalMerger.MaxKeys).Select(i => $"k{i}").ToArray();
-        var published = keys.Select(_sut.PublishAsync).Append(_sut.PublishAsync("k5")).ToArray();
+        // Three keys of a third of the bound plus one character each do not fit one entry; two do.
+        string[] keys = [.. Enumerable.Range(0, 3).Select(i => i.ToString() + new string('k', third))];
+        var published = keys.Select(Publish).ToArray();
         inFlight.Result.SetResult(true);
-        var next = await NextAsync();
-        next.Result.SetResult(true);
 
-        next.Keys.Should().HaveCount(RemovalMerger.MaxKeys);
-        (await Task.WhenAll(published).WaitAsync(Ct)).Should().OnlyContain(result => result);
-        await IdleAsync();
-        _sends.Reader.TryRead(out _).Should().BeFalse("the repeated key took no entry of its own");
-    }
-
-    [Fact]
-    public async Task An_entry_is_split_at_the_character_bound()
-    {
-        _ = _sut.PublishAsync("held");
-        var inFlight = await NextAsync();
-
-        var half = RemovalMerger.MaxKeyChars / 2;
-        var keys = new[] { new string('a', half), new string('b', half), new string('c', 1) };
-        var published = keys.Select(_sut.PublishAsync).ToArray();
-        inFlight.Result.SetResult(true);
-        var full = await NextAsync();
-        full.Result.SetResult(true);
-        var rest = await NextAsync();
-        rest.Result.SetResult(true);
-
-        full.Keys.Should().BeEquivalentTo(keys.Take(2), "two keys fill the bound exactly");
-        rest.Keys.Should().Equal(keys[2]);
-        (await Task.WhenAll(published).WaitAsync(Ct)).Should().OnlyContain(result => result);
-    }
-
-    [Fact]
-    public async Task A_key_longer_than_the_bound_is_sent_alone()
-    {
-        _ = _sut.PublishAsync("held");
-        var inFlight = await NextAsync();
-
-        var tooLong = new string('x', RemovalMerger.MaxKeyChars + 1);
-        var published = new[] { _sut.PublishAsync(tooLong), _sut.PublishAsync("b") };
-        inFlight.Result.SetResult(true);
-        var alone = await NextAsync();
-        alone.Result.SetResult(true);
-        var after = await NextAsync();
-        after.Result.SetResult(true);
-
-        alone.Keys.Should().Equal(tooLong);
-        after.Keys.Should().Equal("b");
-        (await Task.WhenAll(published).WaitAsync(Ct)).Should().OnlyContain(result => result);
-    }
-
-    [Fact]
-    public async Task A_failed_send_answers_false_to_every_key_of_its_entry_and_the_next_entry_is_still_sent()
-    {
-        _ = _sut.PublishAsync("a");
-        var inFlight = await NextAsync();
-        var one = _sut.PublishAsync("b");
-        var two = _sut.PublishAsync("c");
-        inFlight.Result.SetResult(true);
-        var failing = await NextAsync();
-        var third = _sut.PublishAsync("d");
-
-        failing.Result.SetResult(false);
-        var last = await NextAsync();
-        last.Result.SetResult(true);
-
-        failing.Keys.Should().BeEquivalentTo(["b", "c"]);
-        (await one.WaitAsync(Ct)).Should().BeFalse();
-        (await two.WaitAsync(Ct)).Should().BeFalse();
-        last.Keys.Should().Equal("d");
-        (await third.WaitAsync(Ct)).Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task A_publish_that_throws_answers_false_and_the_merger_keeps_working()
-    {
-        ThrowOnSend = true;
-        (await _sut.PublishAsync("a").WaitAsync(Ct)).Should().BeFalse();
-        await IdleAsync();
-        ThrowOnSend = false;
-
-        var published = _sut.PublishAsync("b");
-        var send = await NextAsync();
-        send.Result.SetResult(true);
-
-        send.Keys.Should().Equal("b");
-        (await published.WaitAsync(Ct)).Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task A_publish_that_fails_later_answers_false_and_the_merger_keeps_working()
-    {
-        var published = _sut.PublishAsync("a");
-        var send = await NextAsync();
-        send.Result.SetException(new InvalidOperationException("the broker failed"));
-
-        (await published.WaitAsync(Ct)).Should().BeFalse();
-        var next = _sut.PublishAsync("b");
-        var again = await NextAsync();
-        again.Result.SetResult(true);
-        (await next.WaitAsync(Ct)).Should().BeTrue();
+        var one = await NextAsync();
+        one.Keys.Should().Equal(keys[0], keys[1]);
+        one.Result.SetResult(true);
+        var two = await NextAsync();
+        two.Keys.Should().Equal(keys[2]);
+        two.Result.SetResult(true);
+        (await Task.WhenAll(published.Prepend(held)).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
     }
 
     [Fact]
     public async Task With_the_waiting_entries_full_a_new_key_is_answered_false_at_once()
     {
-        _ = _sut.PublishAsync("held");
+        Behave = Held;
+        var held = Publish("held");
         var inFlight = await NextAsync();
 
         // Each key fills the character bound by itself, so each takes an entry: eight wait, a ninth is open.
-        var keys = Enumerable.Range(0, RemovalMerger.MaxWaitingEntries + 1).Select(i => i.ToString("D4") + new string('k', RemovalMerger.MaxKeyChars)).ToArray();
-        var published = keys.Select(_sut.PublishAsync).ToArray();
+        var keys = Enumerable.Range(0, RemovalMerger.MaxWaitingEntries + 1).Select(Big).ToArray();
+        var published = keys.Select(Publish).ToArray();
 
-        var refused = _sut.PublishAsync("one-too-many-" + new string('k', RemovalMerger.MaxKeyChars));
-        refused.IsCompletedSuccessfully.Should().BeTrue("a topic that takes nothing must not grow a queue");
-        (await refused).Should().BeFalse();
+        var (completed, result) = Outcome(_sut.PublishAsync("one-too-many-" + new string('k', RemovalMerger.MaxKeyChars)));
+        (completed, result).Should().Be((true, false), "a topic that takes nothing must not grow a queue");
+        _sut.Waiting.Should().Be(keys.Length);
 
         inFlight.Result.SetResult(true);
         foreach (var key in keys)
@@ -247,43 +256,291 @@ public sealed class RemovalMergerTests
             send.Result.SetResult(true);
         }
 
-        (await Task.WhenAll(published).WaitAsync(Ct)).Should().OnlyContain(result => result);
+        (await Task.WhenAll(published.Prepend(held)).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
     }
 
     [Fact]
-    public async Task After_the_drain_went_idle_a_new_key_starts_a_new_drain()
+    public async Task A_key_that_already_waits_shares_its_entry_and_both_callers_complete()
     {
-        var first = _sut.PublishAsync("a");
-        (await NextAsync()).Result.SetResult(true);
-        await first.WaitAsync(Ct);
-        await IdleAsync();
+        Behave = Held;
+        var first = Publish("a");
+        var inFlight = await NextAsync();
 
-        var second = _sut.PublishAsync("b");
+        var one = Publish("b");
+        var two = Publish("b");
+        _sut.Waiting.Should().Be(1, "the key waits once");
+        inFlight.Result.SetResult(true);
         var send = await NextAsync();
+        send.Keys.Should().Equal("b");
         send.Result.SetResult(true);
 
-        send.Keys.Should().Equal("b");
-        (await second.WaitAsync(Ct)).Should().BeTrue();
+        (await Task.WhenAll(first, one, two).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
+        await IdleAsync();
+        _sends.Reader.TryRead(out _).Should().BeFalse("the key was sent once");
     }
 
-    private async Task<Send> NextAsync() => await _sends.Reader.ReadAsync(Ct);
-
-    // The drain answers the callers before it looks for more, so a test that needs it ended waits for that.
-    private async Task IdleAsync()
+    [Fact]
+    public async Task A_key_that_waits_in_a_full_entry_shares_that_entry_and_is_not_queued_twice()
     {
-        // The bound only turns an idle state that never comes into a failure; it is not a delay.
+        Behave = Held;
+        var held = Publish("held");
+        var inFlight = await NextAsync();
+
+        // 129 keys: the first 128 close one entry, the last opens another.
+        var published = Enumerable.Range(1, RemovalMerger.MaxKeys + 1).Select(i => Publish($"k{i}")).ToList();
+        _sut.Waiting.Should().Be(RemovalMerger.MaxKeys + 1);
+
+        var again = Publish("k1");
+
+        _sut.Waiting.Should().Be(RemovalMerger.MaxKeys + 1, "the key waits in the full entry already, and joins it");
+        inFlight.Result.SetResult(true);
+        var full = await NextAsync();
+        full.Keys.Should().Contain("k1").And.HaveCount(RemovalMerger.MaxKeys);
+        again.IsCompleted.Should().BeFalse("it shares the entry that is in flight");
+        full.Result.SetResult(true);
+        var rest = await NextAsync();
+        rest.Keys.Should().Equal($"k{RemovalMerger.MaxKeys + 1}");
+        rest.Result.SetResult(true);
+
+        published.Add(again);
+        (await Task.WhenAll(published.Prepend(held)).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
+        await IdleAsync();
+        _sends.Reader.TryRead(out _).Should().BeFalse("k1 was not queued twice");
+    }
+
+    [Fact]
+    public async Task A_key_whose_entry_is_being_sent_is_a_new_removal()
+    {
+        Behave = Held;
+        var first = Publish("a");
+        var inFlight = await NextAsync();
+        var second = Publish("b");
+        inFlight.Result.SetResult(true);
+        var sending = await NextAsync();
+        sending.Keys.Should().Equal("b");
+
+        var again = Publish("b");
+
+        _sut.Waiting.Should().Be(1, "the entry being sent does not count as waiting");
+        sending.Result.SetResult(true);
+        var next = await NextAsync();
+        next.Keys.Should().Equal("b");
+        next.Result.SetResult(true);
+        (await Task.WhenAll(first, second, again).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
+    }
+
+    [Fact]
+    public async Task The_key_in_flight_arriving_again_is_a_new_removal()
+    {
+        Behave = Held;
+        var first = Publish("a");
+        var inFlight = await NextAsync();
+
+        var again = Publish("a");
+
+        _sut.Waiting.Should().Be(1);
+        inFlight.Result.SetResult(true);
+        var next = await NextAsync();
+        next.Keys.Should().Equal("a");
+        next.Result.SetResult(true);
+        (await Task.WhenAll(first, again).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
+    }
+
+    [Fact]
+    public async Task A_failed_send_answers_its_callers_false_and_the_entries_after_it_still_go_out()
+    {
+        Behave = Held;
+        var held = Publish("held");
+        var inFlight = await NextAsync();
+        var failing = Publish(Big(0));
+        var later = Publish(Big(1));
+
+        inFlight.Result.SetResult(true);
+        var first = await NextAsync();
+        first.Result.SetResult(false);
+        var second = await NextAsync();
+        second.Result.SetResult(true);
+
+        (await held.WaitAsync(Ct)).Should().BeTrue();
+        (await failing.WaitAsync(Ct)).Should().BeFalse();
+        (await later.WaitAsync(Ct)).Should().BeTrue();
+        await IdleAsync();
+    }
+
+    [Fact]
+    public async Task A_send_that_throws_counts_as_not_published_and_the_flow_goes_on()
+    {
+        Behave = send => send.Keys[0] == Big(0) ? throw new InvalidOperationException("the publish threw") : Held(send);
+        var held = Publish("held");
+        var inFlight = await NextAsync();
+        var throwing = Publish(Big(0));
+        var later = Publish(Big(1));
+
+        inFlight.Result.SetException(new InvalidOperationException("the first publish threw"));
+        await NextAsync();
+        var next = await NextAsync();
+        next.Result.SetResult(true);
+
+        (await held.WaitAsync(Ct)).Should().BeFalse("its own publish threw");
+        (await throwing.WaitAsync(Ct)).Should().BeFalse();
+        (await later.WaitAsync(Ct)).Should().BeTrue("the entry after it went out");
+        await IdleAsync();
+    }
+
+    [Fact]
+    public void A_lone_send_that_throws_before_it_returns_is_answered_false_and_the_merger_is_idle()
+    {
+        Behave = static _ => throw new InvalidOperationException("the publish threw");
+
+        var (completed, result) = Outcome(_sut.PublishAsync("a"));
+
+        (completed, result).Should().Be((true, false));
+        _sut.IsIdle.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_flow_that_ends_abnormally_answers_every_waiting_caller_false_and_the_next_key_starts_again()
+    {
+        Behave = Held;
+        var first = Publish("a");
+        var inFlight = await NextAsync();
+        var waiting = new[] { Publish("b"), Publish(Big(0)), Publish(Big(1)) };
+
+        inFlight.Result.SetException(new OutOfMemoryException());
+
+        var act = async () => await first.WaitAsync(Ct);
+        await act.Should().ThrowAsync<OutOfMemoryException>();
+        (await Task.WhenAll(waiting).WaitAsync(Ct)).Should().OnlyContain(sent => !sent, "nobody waits forever");
+        _sut.IsIdle.Should().BeTrue();
+        _sut.Waiting.Should().Be(0);
+        Behave = static _ => new ValueTask<bool>(true);
+        Outcome(_sut.PublishAsync("c")).Should().Be((true, true), "the next key starts again");
+    }
+
+    [Fact]
+    public async Task An_entry_whose_send_ends_abnormally_answers_its_callers_and_every_other_waiting_caller_false()
+    {
+        Behave = send => send.Merged ? throw new OutOfMemoryException() : Held(send);
+        var first = Publish("a");
+        var inFlight = await NextAsync();
+        var waiting = new[] { Publish("b"), Publish("c"), Publish(Big(0)) };
+
+        inFlight.Result.SetResult(true);
+
+        var act = async () => await first.WaitAsync(Ct);
+        await act.Should().ThrowAsync<OutOfMemoryException>();
+        (await Task.WhenAll(waiting).WaitAsync(Ct)).Should().OnlyContain(sent => !sent);
+        _sut.IsIdle.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task After_the_flow_went_idle_a_new_key_is_published_inline_again()
+    {
+        Behave = Held;
+        var first = Publish("a");
+        var inFlight = await NextAsync();
+        var second = Publish("b");
+        inFlight.Result.SetResult(true);
+        (await NextAsync()).Result.SetResult(true);
+        await Task.WhenAll(first, second).WaitAsync(Ct);
+        await IdleAsync();
+
+        Behave = static _ => new ValueTask<bool>(true);
+        var (completed, result) = Outcome(_sut.PublishAsync("c"));
+
+        (completed, result).Should().Be((true, true));
+        (await NextAsync()).Keys.Should().Equal("c");
+    }
+
+    [Fact]
+    public async Task Many_concurrent_callers_are_all_answered_and_every_key_is_published_at_least_once()
+    {
+        const int threads = 16;
+        const int perThread = 400;
+        const int distinct = 50;
+        var published = new ConcurrentDictionary<string, int>();
+        var sut = new RemovalMerger(
+            key => Sent([key]),
+            keys => Sent([.. keys]));
+        var answers = new ConcurrentBag<Task<bool>>();
+        using var start = new Barrier(threads);
+
+        ValueTask<bool> Sent(string[] keys)
+        {
+            foreach (var key in keys)
+            {
+                published.AddOrUpdate(key, 1, static (_, count) => count + 1);
+            }
+
+            // Half of the sends end at once and half later, from another thread.
+            return Random.Shared.Next(2) == 0
+                ? new ValueTask<bool>(true)
+                : new ValueTask<bool>(Task.Run(async () =>
+                {
+                    await Task.Yield();
+                    return true;
+                }));
+        }
+
+        var callers = Enumerable.Range(0, threads).Select(thread => Task.Factory.StartNew(
+            () =>
+            {
+                start.SignalAndWait(Ct);
+                for (var i = 0; i < perThread; i++)
+                {
+                    answers.Add(sut.PublishAsync($"k{((thread * perThread) + i) % distinct}").AsTask());
+                }
+            },
+            Ct,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default)).ToArray();
+        await Task.WhenAll(callers).WaitAsync(TimeSpan.FromSeconds(60), Ct);
+
+        var all = await Task.WhenAll(answers).WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        all.Should().HaveCount(threads * perThread);
+        all.Should().OnlyContain(sent => sent, "every caller is answered, and with the result of a publish that went out");
+        published.Keys.Should().BeEquivalentTo(Enumerable.Range(0, distinct).Select(i => $"k{i}"), "every key was published at least once");
+        await IdleAsync(sut);
+        sut.Waiting.Should().Be(0);
+    }
+
+    private static (bool Completed, bool Result) Outcome(ValueTask<bool> publish) => publish.IsCompletedSuccessfully ? (true, publish.Result) : (false, false);
+
+    private static string Big(int i) => i.ToString("D4") + new string('k', RemovalMerger.MaxKeyChars);
+
+    private static ValueTask<bool> Held(Send send) => new(send.Result.Task);
+
+    // The bound only turns an idle state that never comes into a failure; it is not a delay.
+    private static async Task IdleAsync(RemovalMerger merger)
+    {
         using var bound = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         bound.CancelAfter(TimeSpan.FromSeconds(20));
-        while (!_sut.IsIdle)
+        while (!merger.IsIdle)
         {
             bound.Token.ThrowIfCancellationRequested();
             await Task.Yield();
         }
     }
 
-    private sealed class Send(string[] keys)
+    private ValueTask<bool> Record(Send send)
+    {
+        _sends.Writer.TryWrite(send);
+        return Behave(send);
+    }
+
+    private Task<bool> Publish(string key) => _sut.PublishAsync(key).AsTask();
+
+    private async Task<Send> NextAsync() => await _sends.Reader.ReadAsync(Ct);
+
+    // The flow answers the callers before it looks for more, so a test that needs it ended waits for that.
+    private Task IdleAsync() => IdleAsync(_sut);
+
+    private sealed class Send(string[] keys, bool merged)
     {
         public string[] Keys { get; } = keys;
+
+        /// <summary>True for a send of the entry of several keys, false for the lone event.</summary>
+        public bool Merged { get; } = merged;
 
         public TaskCompletionSource<bool> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }

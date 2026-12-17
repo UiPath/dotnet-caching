@@ -207,18 +207,32 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
         var reader = Cache(readerNode);
         await Task.WhenAll(ReadyAsync(removerNode), ReadyAsync(readerNode));
         string[] keys = [.. Enumerable.Range(0, 20).Select(i => $"burst{i}")];
-        // Seeded by the reader, whose own events it ignores.
+        // Written by the reader, which does not fill its local tier by a write: the reads fill it, so that only an invalidation can empty it.
         foreach (var key in keys.Append("keep"))
         {
             await reader.SetAsync(key, [1], Lifetime, Ct);
+            (await reader.GetAsync(key, Ct)).Should().Equal([1L], $"the reader's local tier now holds {key}");
         }
 
-        (await reader.GetAsync("keep", Ct)).Should().Equal([1L]);
         // Redis no longer has the entry, so only the local copy can answer for it.
         await Db.KeyDeleteAsync(RedisKeyOf("keep"));
         (await reader.GetAsync("keep", Ct)).Should().Equal([1L]);
+        var heard = new Heard();
+        using var subscription = Topic(readerNode).Subscribe(heard);
 
-        await Task.WhenAll(keys.Select(key => remover.RemoveAsync(key, Ct).AsTask()));
+        // The first removal is held in flight; the others arrive behind it and wait together.
+        var hold = removerNode.GetRequiredService<RedisTopicSignals>().HoldNextPublish();
+        var removals = new List<Task> { remover.RemoveAsync(keys[0], Ct).AsTask() };
+        await hold.Taken.WaitAsync(Ct);
+        var merger = ((RoutedCache<List<long>>)remover).Removals!;
+        foreach (var key in keys.Skip(1))
+        {
+            removals.Add(remover.RemoveAsync(key, Ct).AsTask());
+        }
+
+        await UntilAsync(() => Task.FromResult(merger.Waiting == keys.Length - 1), "the other removals wait behind the first");
+        hold.Release();
+        await Task.WhenAll(removals).WaitAsync(Ct);
 
         foreach (var key in keys)
         {
@@ -226,6 +240,8 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
         }
 
         (await reader.GetAsync("keep", Ct)).Should().Equal([1L], "the removals named their keys and did not clear the reader's cache");
+        heard.Types.Should().Equal([KnownEventTypes.CacheRemoved, KnownEventTypes.TopicInvalidated], "the first key went alone and the rest as one merged entry");
+        heard.Keys.Should().Equal([keys[0], KnownFieldNames.AllKeys]);
     }
 
     [Fact]
@@ -313,5 +329,50 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
         _nodes.Add(provider);
         _ = provider.GetRequiredService<IRouter>();
         return provider;
+    }
+
+    // Takes a topic invalidation as the event, as a router node does, so it can tell a merged entry from a clear.
+    private sealed class Heard : IObserver<ICacheEvent>, IInvalidationEventObserver
+    {
+        private readonly Lock _gate = new();
+        private readonly List<ICacheEvent> _events = [];
+
+        public List<string?> Types
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return [.. _events.Select(e => e.Type)];
+                }
+            }
+        }
+
+        public List<string?> Keys
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return [.. _events.Select(e => e.Key)];
+                }
+            }
+        }
+
+        public void OnNext(ICacheEvent value)
+        {
+            lock (_gate)
+            {
+                _events.Add(value);
+            }
+        }
+
+        public void OnCompleted()
+        {
+        }
+
+        public void OnError(Exception error)
+        {
+        }
     }
 }

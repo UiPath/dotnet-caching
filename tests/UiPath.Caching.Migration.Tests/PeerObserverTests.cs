@@ -1,4 +1,6 @@
+using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace UiPath.Caching.Migration.Tests;
 
@@ -32,6 +34,22 @@ public sealed class PeerObserverTests
         Observer().OnNext(Carrying(Peer, Json("""["a","b"]""")));
 
         _log.Should().Equal("evict:a", "evict:b");
+    }
+
+    [Fact]
+    public void A_list_with_a_key_that_cannot_be_decoded_clears_and_loses_no_removal()
+    {
+        // A lone surrogate is valid JSON text, and a JSON string that holds one cannot be read as a .NET string.
+        var formatter = new CacheEventFormatter();
+        var wire = Encoding.UTF8.GetString(formatter.Encode(Carrying(Peer, TwoKeys)).Span);
+        wire.Should().Contain("\"b\"");
+        var decoded = formatter.Decode(Encoding.UTF8.GetBytes(wire.Replace("\"b\"", "\"\\uD800\"", StringComparison.Ordinal)))!;
+        var subject = new KeyedSubject<ICacheEvent>(NullLogger.Instance);
+        subject.Subscribe(Observer());
+
+        subject.OnNext(decoded);
+
+        _log.Should().Equal("clear");
     }
 
     [Fact]
