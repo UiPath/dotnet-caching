@@ -144,7 +144,7 @@ An application often removes a tenant's keys together. The router merges the rem
 - **What merges.** A removal that finds nothing being sent is published at once, on its caller, and is the same event as before. Removals that arrive while it is in flight wait and share the next entry, and those that arrive while that entry is in flight share the one after it. A key that is already waiting is sent once; a key whose entry is already being sent is a new removal. A removal waits no longer than the source timeout for its entry.
 - **What does not.** Sets, clears, the topics of other versions, direct peer topics and the instance move keep one event per key.
 - **What a node reads.** A merged entry is a topic invalidation that names its keys in the property `_removedKeys_`. A node that reads it evicts those keys and keeps the rest of the cache. A node on an older 4.0.0 preview reads it as a clear of the cache's local entries, because its topic reports every invalidation as missed events. That is correct, but its next reads go to Redis again, so finish the rollout before you judge the local hit rate.
-- **Bounds.** An entry holds at most 128 keys or 16,384 characters of keys, and at most 8 entries wait for a cache. A removal that finds them full counts as a failed publish, and the retry worker takes it.
+- **Bounds.** An entry holds at most 128 keys or 16,384 characters of keys, and at most 8 full entries and the one being filled wait for a cache. A removal that finds them full is published alone at once, as it was before merging, so no removal is dropped.
 
 ## Router stream length
 

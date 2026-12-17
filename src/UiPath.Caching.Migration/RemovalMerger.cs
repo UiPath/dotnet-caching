@@ -188,62 +188,66 @@ internal sealed class RemovalMerger(
     /// Starts the send of the entry that waits next, and the next after it while each ends at once, then returns: an entry that is still in flight carries
     /// on from its own end, and with none left the merger goes idle. The caller never waits for the send of another caller's entry.
     /// Callers that keep adding entries while each send ends at once cannot hold this one: after <see cref="MaxInlineSends"/> sends the flow goes on from the thread pool.
+    /// An entry is sent even when its callers gave up at their bound, as a publish that outlived its caller's bound always was. The router's drain waits for the callers, not for these sends, and a send after the router stopped counts as not published.
     /// </summary>
     private void SendWaiting()
     {
-        for (var inline = 0; ; inline++)
+        for (var inline = 0; inline < MaxInlineSends; inline++)
         {
-            Entry? entry;
-            lock (_gate)
+            if (TakeNext() is not { } entry || !Send(entry))
             {
-                if (_full.Count == 0 && _open is null)
-                {
-                    _sending = false;
-                    return;
-                }
-
-                entry = inline < MaxInlineSends ? TakeNext() : null;
-            }
-
-            if (entry is null)
-            {
-                ThreadPool.UnsafeQueueUserWorkItem(static merger => merger.Continue(), this, preferLocal: false);
                 return;
             }
-
-            ValueTask<bool> send;
-            try
-            {
-                send = entry.Keys.Count == 1 ? publishOne(entry.FirstKey) : publishMany(entry.Keys);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                // Counts as not published; the callers' retriers take the keys.
-                send = new ValueTask<bool>(false);
-            }
-            catch
-            {
-                entry.Published.TrySetResult(false);
-                throw;
-            }
-
-            if (!send.IsCompletedSuccessfully)
-            {
-                send.AsTask().ContinueWith(
-                    static (sent, state) =>
-                    {
-                        var (merger, waiting) = ((RemovalMerger, Entry))state!;
-                        merger.Resume(waiting, sent);
-                    },
-                    (this, entry),
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
-                return;
-            }
-
-            entry.Published.TrySetResult(send.Result);
         }
+
+        lock (_gate)
+        {
+            if (_full.Count == 0 && _open is null)
+            {
+                _sending = false;
+                return;
+            }
+        }
+
+        ThreadPool.UnsafeQueueUserWorkItem(static merger => merger.Continue(), this, preferLocal: false);
+    }
+
+    /// <summary>Starts the entry's send. True when it ended at once and its callers are answered; false when it is in flight, and it carries on from its own end.</summary>
+    private bool Send(Entry entry)
+    {
+        ValueTask<bool> send;
+        try
+        {
+            send = entry.Keys.Count == 1 ? publishOne(entry.FirstKey) : publishMany(entry.Keys);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Counts as not published; the callers' retriers take the keys.
+            send = new ValueTask<bool>(false);
+        }
+        catch
+        {
+            entry.Published.TrySetResult(false);
+            throw;
+        }
+
+        if (send.IsCompletedSuccessfully)
+        {
+            entry.Published.TrySetResult(send.Result);
+            return true;
+        }
+
+        send.AsTask().ContinueWith(
+            static (sent, state) =>
+            {
+                var (merger, waiting) = ((RemovalMerger, Entry))state!;
+                merger.Resume(waiting, sent);
+            },
+            (this, entry),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+        return false;
     }
 
     /// <summary>The end of an entry's send, on whichever thread ended it: its callers are answered and the flow goes on with the entries that wait.</summary>
@@ -269,22 +273,28 @@ internal sealed class RemovalMerger(
         }
     }
 
-    /// <summary>The entry that waited longest: the full entries first, so removals are sent in the order they arrived. Called under the gate, with an entry waiting.</summary>
-    private Entry TakeNext()
+    /// <summary>The entry that waited longest: the full entries first, so removals are sent in the order they arrived. With none waiting the merger goes idle and the answer is null.</summary>
+    private Entry? TakeNext()
     {
-        Entry entry;
-        if (_full.Count > 0)
+        lock (_gate)
         {
-            entry = _full[0];
-            _full.RemoveAt(0);
-        }
-        else
-        {
-            entry = _open!;
-            _open = null;
-        }
+            Entry? entry;
+            if (_full.Count > 0)
+            {
+                entry = _full[0];
+                _full.RemoveAt(0);
+            }
+            else if ((entry = _open) is null)
+            {
+                _sending = false;
+            }
+            else
+            {
+                _open = null;
+            }
 
-        return entry;
+            return entry;
+        }
     }
 
     /// <summary>The flow, taken up on the thread pool after a caller started its share of sends.</summary>
