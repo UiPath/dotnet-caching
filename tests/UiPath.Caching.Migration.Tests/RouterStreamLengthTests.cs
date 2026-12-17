@@ -36,10 +36,8 @@ public sealed class RouterStreamLengthTests
     }
 
     [Fact]
-    public void The_library_default_is_not_changed()
-    {
+    public void The_library_default_is_not_changed() =>
         new RedisStreamsTopicOptions().MaxLength.Should().Be(32_768);
-    }
 
     [Fact]
     public void The_configured_length_wins_over_the_default()

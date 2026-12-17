@@ -65,6 +65,7 @@ internal sealed partial class RouterCore
     /// <summary>Resolves the source timeout on first use, for a timeout that comes from the source client and must not call its factory while the router is built.</summary>
     public Func<(TimeSpan Timeout, string Origin)> SourceTimeoutResolver
     {
+        private get => () => _sourceTimeout.Value;
         init => _sourceTimeout = new(value);
     }
 
@@ -518,7 +519,7 @@ internal sealed partial class RouterCore
         using var pendingDeadline = new CancellationTokenSource(PendingDeadline, Clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         using var pendingLinked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, pendingDeadline.Token);
-        var settleBegun = TimeSpan.Zero;
+        TimeSpan settleBegun;
         try
         {
             await WaitUntilAsync(() => Snapshot().All(participant => participant.IsSubscribed), linked.Token).ConfigureAwait(false);

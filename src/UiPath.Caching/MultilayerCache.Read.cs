@@ -241,33 +241,6 @@ internal sealed partial class MultilayerCache
         return Trim(results, count);
     }
 
-    /// <summary>Whether the local layer settled the option: false to fetch it, true with a null entry when it was dropped.</summary>
-    private bool TryReadLocal<T>(CacheEntryOptions option, out ICacheEntry<T>? local)
-    {
-        local = null;
-        if (!_memoryCache.TryGetValue<ICacheEntry<T>>(option.CacheKey.Name, out var entry) || !Live(entry))
-        {
-            return false;
-        }
-
-        LogFoundLocal(Logged(option, typeof(T)));
-        if (!_connectionState.IsConnected)
-        {
-            if (!_useLocalOnlyWhenDisconnected)
-            {
-                LogReturningDefaultDisconnected(Logged(option, typeof(T)));
-                RemoveLocal(option.CacheKey.Name);
-                return true;
-            }
-
-            LogUsingPrimaryOnlyWhenDisconnected(Logged(option, typeof(T)));
-        }
-
-        MarkRead(entry);
-        local = entry;
-        return true;
-    }
-
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<T?> GetInnerAsync<T>(CacheEntryOptions options, CachePolicy policy, bool checkLocal = true)
     {
@@ -300,6 +273,33 @@ internal sealed partial class MultilayerCache
         }
 
         return !_sharedInner && policy.FailSafeAllowStaleReads == true && ReadKept<T>(options.CallerKey, policy) is { } kept ? kept.Value : default;
+    }
+
+    /// <summary>Whether the local layer settled the option: false to fetch it, true with a null entry when it was dropped.</summary>
+    private bool TryReadLocal<T>(CacheEntryOptions option, out ICacheEntry<T>? local)
+    {
+        local = null;
+        if (!_memoryCache.TryGetValue<ICacheEntry<T>>(option.CacheKey.Name, out var entry) || !Live(entry))
+        {
+            return false;
+        }
+
+        LogFoundLocal(Logged(option, typeof(T)));
+        if (!_connectionState.IsConnected)
+        {
+            if (!_useLocalOnlyWhenDisconnected)
+            {
+                LogReturningDefaultDisconnected(Logged(option, typeof(T)));
+                RemoveLocal(option.CacheKey.Name);
+                return true;
+            }
+
+            LogUsingPrimaryOnlyWhenDisconnected(Logged(option, typeof(T)));
+        }
+
+        MarkRead(entry);
+        local = entry;
+        return true;
     }
 
     [AsyncMethodBuilder(typeof(Pooled<>))]
