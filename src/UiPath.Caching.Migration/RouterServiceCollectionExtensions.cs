@@ -627,6 +627,7 @@ public static partial class RouterServiceCollectionExtensions
             {
                 WriteFormat = writeFormatWhen,
                 SwitchHold = switchHold,
+                StreamReaders = setup?.StreamReaders,
             };
             core.Cutovers = cutovers;
             if (writeFormatWhen is not null)
@@ -668,7 +669,7 @@ public static partial class RouterServiceCollectionExtensions
     }
     private static RouterAdvertiser CreateAdvertiser(AdvertisementSetup setup, RouterCore core, KeyMoveNode? keyMove, InstanceEvidenceTokens? instance, ILogger logger)
     {
-        var sources = new List<IAdvertisementTokens> { new BypassTokens(core), new ScopeTokens(setup.Scope) };
+        var sources = new List<IAdvertisementTokens> { new BypassTokens(core), new ScopeTokens(setup.Scope), new ApplicationTokens(setup.ApplicationSource) };
         if (core.Cutovers is { } cutovers)
         {
             sources.Add(cutovers);

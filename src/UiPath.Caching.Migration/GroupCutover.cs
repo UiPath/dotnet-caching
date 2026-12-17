@@ -17,6 +17,8 @@ internal sealed class GroupCutover(string group)
     private int _unconfirmed;
     private long _withdrawals;
     private long _ackGeneration;
+    private long _wantChanges;
+    private (long Request, long Epoch)? _keysRequest;
 
     public string Group { get; } = group;
 
@@ -31,6 +33,12 @@ internal sealed class GroupCutover(string group)
 
     /// <summary>The group's write format setting asked for MessagePack at its last answer.</summary>
     public bool Wanted => Volatile.Read(ref _wanted) == 1;
+
+    /// <summary>The listing of the stream keys the group's switch waits for (<see cref="IStreamReaders.ListKeys"/>); null while it waits for none, and once the group withdrew or stopped asking after it was asked for (<see cref="SwitchEpoch"/>), since it may have passed a stream created before the group cut over again. Only a refresh pass touches it.</summary>
+    public long? KeysRequest => _keysRequest is { } asked && asked.Epoch == SwitchEpoch ? asked.Request : null;
+
+    /// <summary>Counts every change of the acknowledgement and of the wanted format, so it tells a group that cut over or asked again from one that never stopped.</summary>
+    public long SwitchEpoch => AckGeneration + Volatile.Read(ref _wantChanges);
 
     /// <summary>A MessagePack write of the group is in flight.</summary>
     public bool Writing => Volatile.Read(ref _writing) > 0;
@@ -119,7 +127,21 @@ internal sealed class GroupCutover(string group)
     public void ExitWriting() => Interlocked.Decrement(ref _writing);
 
     /// <summary>Records the group's answer; returns whether it changed.</summary>
-    public bool SetWanted(bool wanted) => Interlocked.Exchange(ref _wanted, wanted ? 1 : 0) != (wanted ? 1 : 0);
+    public bool SetWanted(bool wanted)
+    {
+        var changed = Interlocked.Exchange(ref _wanted, wanted ? 1 : 0) != (wanted ? 1 : 0);
+        if (changed)
+        {
+            Interlocked.Increment(ref _wantChanges);
+        }
+
+        return changed;
+    }
+
+    /// <summary>The switch waits for the listing <paramref name="request"/>, asked for when <see cref="SwitchEpoch"/> was <paramref name="epoch"/>.</summary>
+    public void AwaitKeys(long request, long epoch) => _keysRequest = (request, epoch);
+
+    public void ForgetKeys() => _keysRequest = null;
 
     public void SetDurable(bool durable) => Volatile.Write(ref _durable, durable ? 1 : 0);
 

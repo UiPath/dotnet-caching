@@ -5,7 +5,7 @@ using StackExchange.Redis.KeyspaceIsolation;
 namespace UiPath.Caching.Migration.Tests.Support;
 
 /// <summary>An application's own connector whose database prefixes every key, as WithKeyPrefix does.</summary>
-internal sealed class PrefixingConnector(IConnectionMultiplexer mux, string prefix) : IRedisConnector
+internal sealed class PrefixingConnector(IConnectionMultiplexer mux, RedisKey prefix) : IRedisConnector
 {
     public event EventHandler? OnConnectionFailed
     {

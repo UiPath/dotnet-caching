@@ -14,6 +14,8 @@ internal sealed record RouterAdvertisement(string Instance, string Build, IReadO
 
     public const string ScopePrefix = "ap=";
 
+    public const string ApplicationSourcePrefix = "as=";
+
     /// <summary>Appended to the node id, so a process's router entry and its library advertisement are two fields.</summary>
     public const string FieldSuffix = "#router";
 
@@ -21,6 +23,11 @@ internal sealed record RouterAdvertisement(string Instance, string Build, IReadO
 
     /// <summary>The application the entry belongs to, from its <c>ap</c> token; null for an entry that names none.</summary>
     public string? Scope => Tokens.FirstOrDefault(token => token.StartsWith(ScopePrefix, StringComparison.Ordinal))?[ScopePrefix.Length..];
+
+    /// <summary>The application's own source identity, from its <c>as</c> token: the id its library nodes advertise under and name their stream groups by. Null for an entry that names none.</summary>
+    public string? ApplicationSource => Tokens.FirstOrDefault(token => token.StartsWith(ApplicationSourcePrefix, StringComparison.Ordinal)) is { } token
+        ? Uri.UnescapeDataString(token[ApplicationSourcePrefix.Length..])
+        : null;
 
     /// <summary>Unknown fields and empty tokens are skipped; a text that is not a router entry does not parse.</summary>
     public static bool TryParse(string text, [NotNullWhen(true)] out RouterAdvertisement? advertisement)

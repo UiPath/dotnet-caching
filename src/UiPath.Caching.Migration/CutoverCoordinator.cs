@@ -10,9 +10,14 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
     private const string CutoverLost = "cutover_lost";
     private const string GroupNotCutOver = "group_not_cut_over";
     private const string NodeListUnreadable = "node_list_unreadable";
+    private const string StreamReadersUnreadable = "stream_readers_unreadable";
+    private const string StreamKeysPending = "stream_keys_pending";
+    private const string ViewStale = "view_stale";
     private const string StateNotWritten = "state_not_written";
     private const string AckNotRecorded = "ack_not_recorded";
     private const string AckChanged = "ack_changed";
+
+    private static readonly TimeSpan StreamReaderLogEvery = TimeSpan.FromMinutes(10);
 
     private readonly Dictionary<string, GroupCutover> _byName = [with(StringComparer.Ordinal)];
     private readonly HashSet<string> _failedPredicate = [];
@@ -23,6 +28,8 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
     private volatile GateSnapshot? _snapshot;
     private int _wanted;
     private int _refreshRequested;
+    private string? _loggedStreamReaders;
+    private long _loggedStreamReadersAt;
 
     /// <summary>Raised when an acknowledgement or a switch changed, so the entry is written at once.</summary>
     public event Action? Changed;
@@ -38,6 +45,9 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
     public Func<string, bool>? SwitchHold { get; init; }
 
     public string? Scope { get; } = scope;
+
+    /// <summary>The nodes that read the application's streams and advertise nothing, which a node of an older build can be; null with no such check. They are listed in a loop of their own, never in a pass.</summary>
+    public IStreamReaders? StreamReaders { get; init; }
 
     /// <summary>The field of this node's router entry; the gate needs it in the node list.</summary>
     public string OwnField { get; set; } = string.Empty;
@@ -167,7 +177,15 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
         }
     }
 
-    public void Start() => core.Run(RunAsync);
+    public void Start()
+    {
+        core.Run(RunAsync);
+        if (StreamReaders is { } readers)
+        {
+            readers.Changed += RequestRefresh;
+            core.Run(readers.RunAsync);
+        }
+    }
 
     /// <summary>Applies the setting to every group; false when it changed anything. A setting that throws leaves the group as it was.</summary>
     public bool EvaluateCutovers()
@@ -193,7 +211,7 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
         await _refreshing.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var nodes = new NodeCache(store, LogNodesFailed, cancellationToken);
+            var nodes = new NodeCache(store, core.Clock, LogNodesFailed, cancellationToken);
             var healthy = true;
             var groups = _groups;
             foreach (var group in groups)
@@ -226,6 +244,26 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
         return separator > 0 && long.TryParse(record.AsSpan(separator + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var generation) && generation % 2 == 1;
     }
 
+    // The stream keys are listed again for a switch, since a stream that a node of an older build created after the last listing is not in it. The pass that asks holds the gate, and the one the listing wakes records the switch. One request serves every group that waits when it is made; a group that cuts over later, or again, makes its own, so the keys it is recorded on were listed after it last cut over.
+    private static bool ListedForSwitch(IStreamReaders source, GroupCutover[] cutOver, GroupCutover group, StreamReaderView readers)
+    {
+        if (group.KeysRequest is null)
+        {
+            // Each count is read before the listing is asked for, so a group that changes as it is asked is not served by it.
+            var waiting = cutOver.Where(waiting => !waiting.Durable && waiting.KeysRequest is null).Select(waiting => (Group: waiting, Epoch: waiting.SwitchEpoch)).ToList();
+            var request = source.ListKeys();
+            foreach (var (waiter, epoch) in waiting)
+            {
+                waiter.AwaitKeys(request, epoch);
+            }
+        }
+
+        return ListedFor(group, readers);
+    }
+
+    // False also for a request that is void, which no listing answers.
+    private static bool ListedFor(GroupCutover group, StreamReaderView readers) => readers.KeysRequest >= group.KeysRequest;
+
     private string? ViewHold(GateSnapshot? snapshot)
     {
         if (snapshot is null)
@@ -238,8 +276,18 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
             return snapshot.Reason;
         }
 
-        return core.Clock.GetElapsedTime(snapshot.Stamp) > maxViewAge ? "view_stale" : null;
+        var now = core.Clock.GetTimestamp();
+        if (core.Clock.GetElapsedTime(snapshot.Stamp, now) > maxViewAge)
+        {
+            return ViewStale;
+        }
+
+        return KeysAged(snapshot.KeysAt, now) ? ViewStale : null;
     }
+
+    // The stream keys may be older than the reads, but not as old as the hold a switch begins: a stream created while they were listed is then found before the hold ends, or the gate is closed by then.
+    private bool KeysAged(long? keysAt, long now) =>
+        keysAt is { } listed && StreamReaders is { } source && core.Clock.GetElapsedTime(listed, now) >= source.MaxKeyAge;
 
     private bool ApplyCutovers()
     {
@@ -435,14 +483,23 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
     private async Task<bool> EvaluateGateAsync(GroupCutover[] groups, NodeCache nodes, CancellationToken cancellationToken)
     {
         var wanted = Wanted(groups);
-        var reason = await GateReasonAsync(wanted, nodes, cancellationToken).ConfigureAwait(false);
+        // Read once, so the pass judges and stamps the same listing.
+        var readers = StreamReaders?.View;
+        var reason = await GateReasonAsync(wanted, nodes, readers, cancellationToken).ConfigureAwait(false);
+        // A listing is asked for again by the pass that next comes to record a switch, and a group that is not wanted waits for none: the one it had may be over before it is wanted again.
+        foreach (var group in groups.Where(group => reason != StreamKeysPending || Array.IndexOf(wanted, group) < 0))
+        {
+            group.ForgetKeys();
+        }
+
+        await AccountForReadersAsync(nodes).ConfigureAwait(false);
         if (reason == NodeListUnreadable && _snapshot is not null)
         {
             // As the format negotiation does: the last view stands until it is too old.
             return false;
         }
 
-        var snapshot = new GateSnapshot(reason, core.Clock.GetTimestamp(), [.. wanted.Select(group => group.Group)]);
+        var snapshot = new GateSnapshot(reason, ViewStamp(nodes, readers), [.. wanted.Select(group => group.Group)]) { KeysAt = readers?.KeysAt };
         var wasOpen = _snapshot is { Reason: null };
         _snapshot = snapshot;
         if (wasOpen != (reason is null))
@@ -450,11 +507,35 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
             LogGate(reason ?? "open");
         }
 
-        return reason is not (NodeListUnreadable or StateNotWritten or AckNotRecorded or AckChanged);
+        return reason is not (NodeListUnreadable or StreamReadersUnreadable or StateNotWritten or AckNotRecorded or AckChanged or ViewStale);
+    }
+
+    // The listing is told which groups a live router entry accounts for, so it looks up only the others. It is told on every pass, since it lists whether a format is wanted or not. An entry counts until it is three intervals short of stale: by the time it is stale, a listing made after it stopped counting has looked its group up, so a node that went without a word does not close the gate.
+    private async Task AccountForReadersAsync(NodeCache nodes)
+    {
+        if (StreamReaders is { } source && await nodes.GetAsync().ConfigureAwait(false) is { } list)
+        {
+            var young = Fresh - (3 * refreshInterval);
+            source.Account(CutoverGateEvaluator.LiveIdentities(list, Scope, young, ownStreams: true), CutoverGateEvaluator.LiveIdentities(list, Scope, young, ownStreams: false));
+        }
+    }
+
+    // A view is as old as the oldest read it rests on, not as the pass that ended on it.
+    private long ViewStamp(NodeCache nodes, StreamReaderView? readers)
+    {
+        var stamp = nodes.ReadAt ?? core.Clock.GetTimestamp();
+        return readers is null ? stamp : Math.Min(stamp, readers.GroupsAt);
+    }
+
+    // A switch also rests on the listing of the stream keys, which began before the groups were read: the time it took counts.
+    private long SwitchStamp(NodeCache nodes, StreamReaderView? readers)
+    {
+        var stamp = ViewStamp(nodes, readers);
+        return readers is null ? stamp : Math.Min(stamp, readers.KeysAt);
     }
 
     // The gate is one for the whole stack while the choice is per group: it opens only when every group that wants MessagePack is cut over, acknowledged and switched, so one closed group holds them all and a group that does not want it never does.
-    private async Task<string?> GateReasonAsync(GroupCutover[] cutOver, NodeCache nodes, CancellationToken cancellationToken)
+    private async Task<string?> GateReasonAsync(GroupCutover[] cutOver, NodeCache nodes, StreamReaderView? readers, CancellationToken cancellationToken)
     {
         if (cutOver.Length == 0)
         {
@@ -477,9 +558,17 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
             return NodeListUnreadable;
         }
 
-        var verdict = CutoverGateEvaluator.Evaluate(list, Scope, OwnField, [.. cutOver.Select(group => group.Group)], Fresh);
+        // The node list is judged first, so what it shows holds the gate whatever the streams show. A listing that is missing or too old shows no reader and opens nothing.
+        var reads = ReadsOf(readers, nodes);
+        var listed = StreamReaders is null || reads is not null;
+        var verdict = CutoverGateEvaluator.Evaluate(list, Scope, OwnField, [.. cutOver.Select(group => group.Group)], Fresh, reads);
         if (verdict.Blocker is not null)
         {
+            if (verdict.StreamReaders is { } unaccounted)
+            {
+                LogUnaccountedStreamReaders(unaccounted);
+            }
+
             return verdict.Blocker;
         }
 
@@ -488,7 +577,34 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
             return "node_not_cut_over";
         }
 
-        // The point of no return is recorded before any write can use it, and only against the acknowledgements as they are in the store at that moment.
+        if (!listed)
+        {
+            return StreamReadersUnreadable;
+        }
+
+        return await RecordSwitchesAsync(cutOver, verdict.Required, nodes, readers, cancellationToken).ConfigureAwait(false);
+    }
+
+    // Null with no check, and with a listing that is missing, too old, or of stream keys that are too old. A departing entry is given the slack the format negotiation gives an advertisement.
+    private StreamReads? ReadsOf(StreamReaderView? readers, NodeCache nodes)
+    {
+        if (StreamReaders is null || readers is null)
+        {
+            return null;
+        }
+
+        var now = core.Clock.GetTimestamp();
+        if (core.Clock.GetElapsedTime(readers.GroupsAt, now) > maxViewAge || KeysAged(readers.KeysAt, now))
+        {
+            return null;
+        }
+
+        return new StreamReads(readers.SinceRead, readers.SinceOwnRead, core.Clock.GetElapsedTime(readers.GroupsAt, nodes.ReadAt ?? readers.GroupsAt), refreshInterval + refreshInterval);
+    }
+
+    // The point of no return is recorded before any write can use it, and only against the acknowledgements as they are in the store at that moment.
+    private async Task<string?> RecordSwitchesAsync(GroupCutover[] cutOver, IReadOnlyList<string> required, NodeCache nodes, StreamReaderView? readers, CancellationToken cancellationToken)
+    {
         foreach (var group in cutOver.Where(group => !group.Durable))
         {
             if (SwitchHeld(group))
@@ -496,7 +612,12 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
                 return NotWanted;
             }
 
-            var refused = await CommitAsync(group, verdict.Required, cancellationToken).ConfigureAwait(false);
+            if (StreamReaders is { } source && !ListedForSwitch(source, cutOver, group, readers!))
+            {
+                return StreamKeysPending;
+            }
+
+            var refused = await CommitAsync(group, required, SwitchStamp(nodes, readers), readers, cancellationToken).ConfigureAwait(false);
             if (refused is not null)
             {
                 return refused;
@@ -507,7 +628,7 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
     }
 
     // Not latched until the store has taken it: a commit that is refused, or whose answer never came, is validated again when it runs, so a node that withdrew meanwhile is not bound by it, and a later read finds it if it did run.
-    private async Task<string?> CommitAsync(GroupCutover group, IReadOnlyList<string> required, CancellationToken cancellationToken)
+    private async Task<string?> CommitAsync(GroupCutover group, IReadOnlyList<string> required, long viewStamp, StreamReaderView? readers, CancellationToken cancellationToken)
     {
         try
         {
@@ -528,6 +649,19 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
                 return NotWanted;
             }
 
+            // A view that grew too old while the pass ran no longer shows who joined since, and stream keys that did no longer show the streams created since.
+            var now = core.Clock.GetTimestamp();
+            if (core.Clock.GetElapsedTime(viewStamp, now) > maxViewAge || KeysAged(readers?.KeysAt, now))
+            {
+                return ViewStale;
+            }
+
+            // A group that withdrew or stopped asking while the acknowledgements were read has no listing made for it any more, as one that did so between two passes.
+            if (readers is not null && !ListedFor(group, readers))
+            {
+                return StreamKeysPending;
+            }
+
             if (!await store.CommitSwitchAsync(group.Group, expected, cancellationToken).ConfigureAwait(false))
             {
                 return AckChanged;
@@ -543,13 +677,27 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
         return null;
     }
 
-
     private void Notify(bool changed)
     {
         if (changed)
         {
             Changed?.Invoke();
         }
+    }
+
+    // On a change of the names, and again after StreamReaderLogEvery, so a group that stays does not flood the log.
+    private void LogUnaccountedStreamReaders(IReadOnlyList<string> groups)
+    {
+        var names = string.Join(", ", groups);
+        var now = core.Clock.GetTimestamp();
+        if (names == _loggedStreamReaders && core.Clock.GetElapsedTime(_loggedStreamReadersAt, now) < StreamReaderLogEvery)
+        {
+            return;
+        }
+
+        _loggedStreamReaders = names;
+        _loggedStreamReadersAt = now;
+        LogStreamReadersWithoutRouter(names);
     }
 
     private async Task RunAsync(CancellationToken cancellationToken)
@@ -569,8 +717,9 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
                 var wait = failures == 0 ? refreshInterval : RouterAdvertiser.Backoff(failures, refreshInterval);
                 if (Interlocked.Exchange(ref _refreshRequested, 0) == 1 || core.Clock.GetElapsedTime(last) >= wait)
                 {
-                    last = core.Clock.GetTimestamp();
+                    var began = core.Clock.GetTimestamp();
                     failures = await RefreshAsync(cancellationToken).ConfigureAwait(false) ? 0 : failures + 1;
+                    last = DueFrom(began, failures);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -580,10 +729,14 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 failures++;
+                last = core.Clock.GetTimestamp();
                 LogLoopFailed(ex);
             }
         }
     }
+
+    // A pass that succeeded keeps its cadence from its start. One that failed waits for its backoff from its end, so a pass that took long to fail still waits.
+    private long DueFrom(long began, int failures) => failures == 0 ? began : core.Clock.GetTimestamp();
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "The cutover setting for group {Group} threw. The group keeps its previous cutover decision.")]
     private partial void LogPredicateFailed(Exception exception, string group);
@@ -618,16 +771,25 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
     [LoggerMessage(Level = LogLevel.Warning, Message = "The node list could not be read for the cutover. The gate stays closed and the state of an absent key cannot be told from a lost one.")]
     private partial void LogNodesFailed(Exception exception);
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The cutover gate stays closed: consumer groups on the application's streams are read by nodes that have no router entry (an older application build can be one): {Groups}. Stop those nodes, or attest that they read the new format with Cutover:IgnoreStreamReaders (all groups) or Cutover:IgnoredStreamReaders (named groups).")]
+    private partial void LogStreamReadersWithoutRouter(string groups);
+
     private sealed record GateSnapshot(string? Reason, long Stamp, string[] Groups)
     {
+        /// <summary>When the listing of the stream keys the view rests on began; null with no stream listing.</summary>
+        public long? KeysAt { get; init; }
+
         public bool Covers(string group) => Array.IndexOf(Groups, group) >= 0;
     }
 
     /// <summary>One read of the node hash per pass, shared by the groups; null when it failed.</summary>
-    private sealed class NodeCache(ICutoverStore? store, Action<Exception> onFailure, CancellationToken cancellationToken)
+    private sealed class NodeCache(ICutoverStore? store, TimeProvider clock, Action<Exception> onFailure, CancellationToken cancellationToken)
     {
         private IReadOnlyList<NodeEntry>? _nodes;
         private bool _failed;
+
+        /// <summary>When the read of the node hash began; null before it.</summary>
+        public long? ReadAt { get; private set; }
 
         public async Task<IReadOnlyList<NodeEntry>?> GetAsync()
         {
@@ -638,6 +800,7 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
 
             try
             {
+                ReadAt ??= clock.GetTimestamp();
                 _nodes = await (store ?? throw new InvalidOperationException("The router has no connection to read the node list on.")).ReadNodesAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
