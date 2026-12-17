@@ -166,6 +166,19 @@ public class OpenTelemetryCachingTelemetryProviderTests
     }
 
     [Fact]
+    public void The_exception_type_of_a_failed_state_read_stays_on_the_counter()
+    {
+        var m = RecordDouble("uipath.caching.event", p => p.TrackEvent("Redis.StateReadFailed", [new("Now", "123"), new("ExceptionType", "System.InvalidOperationException")]));
+
+        m.Should().ContainSingle();
+        m[0].Tags.Should().Equal(new Dictionary<string, object?>
+        {
+            ["event.name"] = "Redis.StateReadFailed",
+            ["ExceptionType"] = "System.InvalidOperationException",
+        });
+    }
+
+    [Fact]
     public void An_application_event_named_exception_keeps_only_the_stack_on_the_counter()
     {
         var m = RecordDouble("uipath.caching.event", p => p.TrackEvent("exception", [new("operation", "x"), new("contended", "True"), new("CachingStack", "main")]));

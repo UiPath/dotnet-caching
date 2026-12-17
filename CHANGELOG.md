@@ -237,6 +237,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - **The memory cache statistics no longer start a metric series per flush.** With `TrackStatistics` on, each flush sent `CurrentEntryCount`, `CurrentEstimatedSize`, `TotalHits` and `TotalMisses` as tags of the cache's metric, so an OpenTelemetry exporter made a new series every flush and could grow a Prometheus scrape past its body size limit. The metric now carries only the `name` tag and the entry count as its value, and the other three are their own metrics, `<name>.CurrentEstimatedSize`, `<name>.TotalHits` and `<name>.TotalMisses`. Update queries that read those tags.
 
+- **A connector whose `IsConnected` throws no longer crashes the process.** The connection monitor reads `IsConnected` of each connection state, also from its poll timer. A connector that throws while it cannot create its connection yet, such as one that waits for an Entra ID token, now reads as not connected, and the poll keeps running until it connects. The first failure of each state after a good read of that state is tracked as `Redis.StateReadFailed` with the exception type. Before, the exception on the timer thread crashed the process. A read that finds a state down after polling stopped starts the poll again, so the monitor sees the state come back without a connection event. The OpenTelemetry event counter keeps the exception type of `Redis.StateReadFailed`.
+
 ## [3.1.1] - 2026-11-10
 
 ### Added
