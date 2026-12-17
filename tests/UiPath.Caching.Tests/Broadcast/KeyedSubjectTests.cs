@@ -700,6 +700,81 @@ public class KeyedSubjectTests
         first.Completions.Should().Be(0);
     }
 
+    [Fact]
+    public void A_topic_invalidation_reaches_an_observer_that_reads_it_as_the_event_and_not_as_missed_events()
+    {
+        var order = new List<string>();
+        var invalidation = CreateInvalidation();
+        _sut.Subscribe(new MarkedObserver(order));
+
+        _sut.OnNext(invalidation);
+
+        order.Should().Equal("marked");
+    }
+
+    [Fact]
+    public void A_topic_invalidation_still_tells_an_observer_that_does_not_read_it_that_events_were_lost()
+    {
+        var plain = new TestBroadcastObserver();
+        var keyed = new TestKeyedObserver("key1");
+        _sut.Subscribe(plain);
+        _sut.Subscribe(keyed);
+
+        _sut.OnNext(CreateInvalidation());
+
+        plain.Invalidations.Should().Be(1);
+        plain.Events.Should().BeEmpty();
+        keyed.Invalidations.Should().Be(1);
+        keyed.Events.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void A_topic_invalidation_reaches_a_first_a_keyed_and_a_broadcast_reader_and_expires_the_others()
+    {
+        var order = new List<string>();
+        _sut.Subscribe(new MarkedKeyedObserver(order, "key1"));
+        _sut.Subscribe(new MarkedObserver(order));
+        _sut.Subscribe(new MarkedFirstObserver(order));
+        _sut.Subscribe(new OrderObserver("plain", order));
+
+        _sut.OnNext(CreateInvalidation());
+
+        order.Take(2).Should().Equal("markedFirst", "markedKeyed");
+        order.Skip(2).Should().BeEquivalentTo(["marked", "plain-missed"]);
+    }
+
+    [Fact]
+    public void A_reader_of_invalidations_hears_a_loss_reported_by_the_transport_as_missed_events()
+    {
+        var order = new List<string>();
+        _sut.Subscribe(new MarkedObserver(order));
+
+        _sut.Invalidate(MissedEventsReason.SubscriptionGap);
+
+        order.Should().Equal("marked-missed");
+    }
+
+    [Fact]
+    public void A_completed_subject_delivers_no_invalidation()
+    {
+        var order = new List<string>();
+        _sut.Subscribe(new MarkedObserver(order));
+        _sut.Subscribe(new OrderObserver("plain", order));
+        _sut.OnCompleted();
+
+        _sut.OnNext(CreateInvalidation());
+
+        order.Should().BeEmpty();
+    }
+
+    private static TestCacheEvent CreateInvalidation() => new()
+    {
+        Id = Guid.NewGuid().ToString(),
+        Source = new Uri("urn:test"),
+        Type = KnownEventTypes.TopicInvalidated,
+        Data = new CacheEventData(KnownFieldNames.AllKeys),
+    };
+
     private static TestCacheEvent CreateEvent(string? key)
     {
         return new TestCacheEvent
@@ -761,6 +836,18 @@ public class KeyedSubjectTests
         public void OnError(Exception error) { }
         public void OnCompleted() => Completions++;
         public void OnEventsMissed(MissedEventsReason reason) => order.Add(name + "-missed");
+    }
+
+    private sealed class MarkedObserver(List<string> order) : OrderObserver("marked", order), IInvalidationEventObserver;
+
+    private sealed class MarkedKeyedObserver(List<string> order, string key) : OrderObserver("markedKeyed", order), ITopicObserver<ICacheEvent>, IInvalidationEventObserver
+    {
+        public string Key => key;
+    }
+
+    private sealed class MarkedFirstObserver(List<string> order) : OrderObserver("markedFirst", order), ITopicObserver<ICacheEvent>, IInvalidationEventObserver
+    {
+        public string? Key => null;
     }
 
     private sealed class KeyedOrderObserver(string name, List<string> order, string key) : OrderObserver(name, order), ITopicObserver<ICacheEvent>

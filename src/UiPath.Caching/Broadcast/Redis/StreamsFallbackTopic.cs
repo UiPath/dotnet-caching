@@ -352,7 +352,7 @@ internal sealed partial class StreamsFallbackTopic : ITopic<ICacheEvent>, ITopic
     }
 
     /// <summary>The one observer on the topic beneath, passing what it hears on to the observers of the topic above.</summary>
-    private sealed class Bridge(StreamsFallbackTopic owner) : IObserver<ICacheEvent>, IMissedEventsObserver
+    private sealed class Bridge(StreamsFallbackTopic owner) : IObserver<ICacheEvent>, IMissedEventsObserver, IInvalidationEventObserver
     {
         private IDisposable? _subscription;
         private Action? _onRetire;
