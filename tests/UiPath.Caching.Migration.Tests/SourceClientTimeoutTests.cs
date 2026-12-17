@@ -38,9 +38,9 @@ public sealed class SourceClientTimeoutTests
     [Fact]
     public void A_source_connection_that_cannot_be_read_gives_30_seconds_and_a_warning()
     {
-        Func<IDatabase> broken = () => throw new InvalidOperationException("not connected yet");
+        static IDatabase Broken() => throw new InvalidOperationException("not connected yet");
 
-        SourceClientTimeout.Of(broken, _logger).Should().Be(TimeSpan.FromSeconds(30));
+        SourceClientTimeout.Of(Broken, _logger).Should().Be(TimeSpan.FromSeconds(30));
         _logger.Entries.Should().ContainSingle(entry => entry.Level == LogLevel.Warning);
     }
 

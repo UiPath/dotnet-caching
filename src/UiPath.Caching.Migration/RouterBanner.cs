@@ -18,7 +18,10 @@ internal static partial class RouterBanner
 
     private static string SourceTimeout(RouterBuilder builder, RouterCore? core) =>
         builder.SourceTimeout is { } explicitTimeout ? $"{explicitTimeout} ({SourceClientTimeout.FromBuilder})"
-        : builder.SourceDatabase is null ? $"{SourceClientTimeout.Ceiling} ({SourceClientTimeout.FromFallback})"
+        : SourceClientTimeoutDescription(builder, core);
+
+    private static string SourceClientTimeoutDescription(RouterBuilder builder, RouterCore? core) =>
+        builder.SourceDatabase is null ? $"{SourceClientTimeout.Ceiling} ({SourceClientTimeout.FromFallback})"
         : core?.DescribeSourceTimeout() ?? "read from the source client on first use, at most 30 seconds";
 
     private static string Excluded(RouterBuilder builder) =>
