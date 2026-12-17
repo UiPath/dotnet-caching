@@ -17,6 +17,12 @@ internal sealed class FakeCutoverStore : ICutoverStore
 
     public bool WritesDown { get; set; }
 
+    /// <summary>Runs before a call fails while <see cref="Down"/>, as the time it takes to fail.</summary>
+    public Action? BeforeFailure { get; set; }
+
+    /// <summary>How many calls failed while <see cref="Down"/>.</summary>
+    public int Failures { get; private set; }
+
     /// <summary>Runs inside a state read, after it began and before it answers, to make something happen during it.</summary>
     public Action? DuringStateRead { get; set; }
 
@@ -203,6 +209,8 @@ internal sealed class FakeCutoverStore : ICutoverStore
     {
         if (Down)
         {
+            Failures++;
+            BeforeFailure?.Invoke();
             throw new RedisException("down");
         }
     }

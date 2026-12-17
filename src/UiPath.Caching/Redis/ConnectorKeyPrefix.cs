@@ -133,6 +133,20 @@ internal sealed partial class ConnectorKeyPrefix
         }
     }
 
+    /// <summary>A prefixing database prepends its prefix to every key argument, so ECHO returns it ahead of the marker; null when the probe fails or answers anything else.</summary>
+    internal static async Task<byte[]?> EchoAsync(IDatabase database)
+    {
+        try
+        {
+            var echoed = (byte[]?)await database.ExecuteAsync("ECHO", [(RedisKey)ProbeMarker], CommandFlags.None).ConfigureAwait(false);
+            return echoed is not null && echoed.AsSpan().EndsWith(ProbeMarkerBytes) ? echoed[..^ProbeMarkerBytes.Length] : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     /// <summary>At most one probe runs at a time. A caller that missed a successful one gets it back; only a failed one is retried, until the attempts run out.</summary>
     internal Task<bool> Probe(IDatabase database, ILogger logger, string configured, bool configuredUsable, string fallback)
     {
@@ -151,20 +165,6 @@ internal sealed partial class ConnectorKeyPrefix
             _attempts++;
             _probe = ProbeOnceAsync(database, logger, configured, configuredUsable, fallback);
             return _probe;
-        }
-    }
-
-    /// <summary>A prefixing database prepends its prefix to every key argument, so ECHO returns it ahead of the marker.</summary>
-    private static async Task<byte[]?> EchoAsync(IDatabase database)
-    {
-        try
-        {
-            var echoed = (byte[]?)await database.ExecuteAsync("ECHO", [(RedisKey)ProbeMarker], CommandFlags.None).ConfigureAwait(false);
-            return echoed is not null && echoed.AsSpan().EndsWith(ProbeMarkerBytes) ? echoed[..^ProbeMarkerBytes.Length] : null;
-        }
-        catch (Exception)
-        {
-            return null;
         }
     }
 

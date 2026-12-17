@@ -92,6 +92,14 @@ public sealed partial class PerTopicOptionsRegistry<TOptions> where TOptions : c
         return resolved;
     }
 
+    /// <summary>Every topic name that has a <c>Topics</c> entry or a code action.</summary>
+    internal IReadOnlyCollection<string> TopicNames()
+    {
+        var names = new HashSet<string>(_configures.Keys, StringComparer.OrdinalIgnoreCase);
+        names.UnionWith(TopicsSection.GetChildren().Select(child => child["Name"]?.Trim()).OfType<string>().Where(name => name.Length > 0));
+        return names;
+    }
+
     [LoggerMessage(Level = LogLevel.Debug, Message = "Per-topic entry at '{Path}' has a missing or blank 'Name'; skipping.")]
     private static partial void LogMissingName(ILogger logger, string path);
 }

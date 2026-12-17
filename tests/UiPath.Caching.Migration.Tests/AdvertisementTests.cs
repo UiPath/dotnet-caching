@@ -1,4 +1,6 @@
 using System.Reflection;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
@@ -33,6 +35,52 @@ public sealed class AdvertisementTests
         read.Tokens.Should().Equal("zz9", "byp", "q=1:2");
         read.Left.Should().BeFalse();
         read.Build.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("urn:orders-abc")]
+    [InlineData("urn:host+a;b=c%d?stack=x|y")]
+    public void The_application_source_round_trips_through_its_token(string source)
+    {
+        var tokens = new List<string> { "byp" };
+        new ApplicationTokens(source).AddTo(tokens);
+        tokens.Add("cut=g1");
+        var written = new RouterAdvertisement("urn:host-p1?stack=UiPath.Caching.Migration", "3.2.0", tokens);
+
+        RouterAdvertisement.TryParse(written.Encode(), out var read).Should().BeTrue();
+
+        read!.ApplicationSource.Should().Be(source);
+        read.Tokens.Should().Equal(written.Tokens);
+        read.Has("cut=g1").Should().BeTrue();
+        read.Has(RouterAdvertisement.ApplicationSourcePrefix + "x").Should().BeFalse();
+    }
+
+    [Fact]
+    public void An_entry_without_the_application_token_names_no_application_source_and_an_empty_source_adds_none()
+    {
+        var tokens = new List<string>();
+        new ApplicationTokens(null).AddTo(tokens);
+        new ApplicationTokens(" ").AddTo(tokens);
+
+        tokens.Should().BeEmpty();
+        new RouterAdvertisement("n1", "b", ["byp"]).ApplicationSource.Should().BeNull();
+    }
+
+    [Fact]
+    public void The_application_source_is_the_source_uri_the_library_forms_its_node_id_from() =>
+        ApplicationTokens.For(new Uri("urn:Orders-ABC")).Should().Be("urn:orders-abc");
+
+    [Fact]
+    public void The_setup_takes_the_application_source_from_the_root_options_else_from_the_routers_section()
+    {
+        var section = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Caching:SourceUri"] = "urn:Section-Host" }).Build().GetSection("Caching");
+        var builder = new RouterBuilder().UseSourceConnection(() => throw new RedisException("not used"));
+
+        var withRoot = new ServiceCollection().AddSingleton<IOptions<CacheOptions>>(Options.Create(new CacheOptions { SourceUri = new Uri("urn:App-Host") })).BuildServiceProvider();
+        var withoutRoot = new ServiceCollection().BuildServiceProvider();
+
+        AdvertisementSetup.TryCreate(withRoot, builder, "p1", section, NullLogger.Instance)!.ApplicationSource.Should().Be("urn:app-host");
+        AdvertisementSetup.TryCreate(withoutRoot, builder, "p1", section, NullLogger.Instance)!.ApplicationSource.Should().Be("urn:section-host");
     }
 
     [Theory]

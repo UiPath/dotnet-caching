@@ -49,6 +49,30 @@ public sealed class CutoverHostTests
         await provider.DisposeAsync().AsTask().WaitAsync(Ct);
     }
 
+    [Fact]
+    public async Task A_router_with_a_cutover_setting_checks_the_stream_readers_of_an_application_that_uses_redis_streams()
+    {
+        var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        await using var provider = Build(source, "g", router => router.UseCutoverWhen(_ => false), caching: builder => builder.AddRedisStreams());
+
+        var router = (Router)provider.GetRequiredService<IRouter>();
+
+        router.Core.Cutovers!.StreamReaders.Should().BeOfType<StreamReaders>();
+        await provider.DisposeAsync().AsTask().WaitAsync(Ct);
+    }
+
+    [Fact]
+    public async Task A_router_with_a_cutover_setting_makes_no_stream_reader_check_for_an_application_without_a_streams_transport()
+    {
+        var source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        await using var provider = Build(source, "g", router => router.UseCutoverWhen(_ => false));
+
+        var router = (Router)provider.GetRequiredService<IRouter>();
+
+        router.Core.Cutovers!.StreamReaders.Should().BeNull("the application has no stream to scan for, whatever its stream options say");
+        await provider.DisposeAsync().AsTask().WaitAsync(Ct);
+    }
+
     [Theory]
     [InlineData("a+b")]
     [InlineData("a@b")]
@@ -307,7 +331,7 @@ public sealed class CutoverHostTests
         }
     }
 
-    private static ServiceProvider Build(FakeBackend source, string group, Action<RouterBuilder> configure, Dictionary<string, string?>? extra = null, Action<IServiceCollection>? services = null)
+    private static ServiceProvider Build(FakeBackend source, string group, Action<RouterBuilder> configure, Dictionary<string, string?>? extra = null, Action<IServiceCollection>? services = null, Action<ICachingBuilder>? caching = null)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -325,7 +349,13 @@ public sealed class CutoverHostTests
 
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var collection = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
-        collection.AddCaching(configuration, builder => builder.AddRedisConnection());
+        collection.AddCaching(
+            configuration,
+            builder =>
+            {
+                builder.AddRedisConnection();
+                caching?.Invoke(builder);
+            });
         services?.Invoke(collection);
         collection.AddCachingRouter(
             configuration,

@@ -669,6 +669,8 @@ The advertisement says what the node's reads actually do. With the default JSON 
   node before 3.2, for one), and it keeps every writer on JSON. A node that went quiet for longer than `LivenessWindow` no longer counts. Before Redis
   7.2 the server resets a consumer's idle time only when it delivers an entry, so on a stream with no traffic such a node counts as quiet
   while it still reads; it reads values written in the new format as misses until the next entry reaches it, which stops the writes.
+  The router's cutover gate approves a switch that cannot be undone, so it does not take that risk: there a group that is idle past the window
+  still counts while it has nothing left to read (see [Router](how-to/router.md#cutover)).
 - The format is written once every advertisement lists it, no live node is unaccounted for, and that has held for `UpgradeHold` (an hour by default) since a node
   last joined or restarted (each process advertises its own id, so a restart under the same name is a join). A node that leaves never restarts the hold. A node that cannot read it stops the writes at once, and so does an unaccounted node over Streams; over Pub/Sub an unaccounted node takes two views to count. Redis being unreachable keeps the decision
   for `MaxViewAge` since the last good read, then writes JSON, and for two advertise intervals after it returns, so peers can advertise again; an advertisement that lacks the format is never excused. All of this runs on a timer; a read or a write sends no extra command, only a read of the cached decision and its age.
