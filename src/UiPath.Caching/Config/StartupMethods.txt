@@ -720,6 +720,8 @@ UiPath.Caching.MemoryCacheSetter	.ctor
 UiPath.Caching.InMemoryCacheOptions	get_TrackStatistics
 redis	UiPath.Caching.CacheKey	TryNormalize
 redis	UiPath.Caching.Redis.ConnectionStateMonitor	get_IsConnected
+redis	UiPath.Caching.Redis.ConnectionStateMonitor	AllConnected
+redis	UiPath.Caching.Redis.ConnectionStateMonitor	ReadsConnected
 redis	UiPath.Caching.CacheKey	IsLowerAscii
 redis	UiPath.Caching.Redis.ConnectionStateMonitor+<>c__DisplayClass	<ResetIsConnected>b__
 redis	UiPath.Caching.Telemetry.NullTelemetryProvider	TrackEvent
