@@ -42,7 +42,6 @@ internal sealed partial class RouterCore
     private int _libraryDown;
     private int _startLoop;
     private int _retryScheduled;
-    private int _retryReset;
     private TaskCompletionSource _startNudge = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Lazy<(TimeSpan Timeout, string Origin)> _sourceTimeout = new(() => (TimeSpan.FromSeconds(30), SourceClientTimeout.FromFallback));
     private int _dispatching;
@@ -696,7 +695,7 @@ internal sealed partial class RouterCore
                 wait = true;
 
                 // A change of the applied cutovers under the flag starts the schedule again, whether it woke the wait or came while an attempt ran. The change is taken before the state is read, so it is never lost.
-                var reset = TakeRetryReset();
+                var reset = TakeStartNudge();
 
                 // The bypass flag asks for no library at all, so the factory does not run while it is on and no group has cut over.
                 var off = FlagKeepsLibraryOff;
@@ -739,7 +738,7 @@ internal sealed partial class RouterCore
         }
     }
 
-    // Ends at the delay or at a nudge, whichever comes first; the nudge is taken here, before the loop reads what it carried.
+    // Ends at the delay or at a nudge, whichever comes first. The nudge stays completed: the loop takes it right after.
     private async Task WaitForRetryAsync(TimeSpan delay, CancellationToken cancellationToken)
     {
         var nudge = Volatile.Read(ref _startNudge);
@@ -756,28 +755,14 @@ internal sealed partial class RouterCore
         {
             await wake.CancelAsync().ConfigureAwait(false);
         }
-
-        TakeStartNudge(nudge);
     }
 
-    // The reset and the wake-up that came with it are taken together. One change then gives one attempt, and the retry after a failed attempt waits its delay.
-    private bool TakeRetryReset()
+    // A change of the applied cutovers is one signal, the completed nudge. Only this loop swaps it for a fresh one, and the swap takes the wake-up and the new retry schedule at once. One change then gives one attempt, and the retry after a failed attempt waits its delay.
+    private bool TakeStartNudge()
     {
-        if (Interlocked.Exchange(ref _retryReset, 0) != 1)
-        {
-            return false;
-        }
-
-        TakeStartNudge(Volatile.Read(ref _startNudge));
-        return true;
-    }
-
-    private void TakeStartNudge(TaskCompletionSource nudge)
-    {
-        if (nudge.Task.IsCompleted)
-        {
-            Interlocked.CompareExchange(ref _startNudge, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), nudge);
-        }
+        var nudge = Volatile.Read(ref _startNudge);
+        return nudge.Task.IsCompleted
+            && Interlocked.CompareExchange(ref _startNudge, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), nudge) == nudge;
     }
 
     // An attempt runs from the factory call until its parts are attached or given back.

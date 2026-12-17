@@ -25,7 +25,7 @@ internal sealed partial class RouterCore
             Volatile.Write(ref _lastStartFailure, null);
         }
 
-        Volatile.Write(ref _retryReset, 1);
+        // One signal for the wake-up and the new retry schedule: the loop takes both when it swaps the nudge.
         Volatile.Read(ref _startNudge).TrySetResult();
     }
 
