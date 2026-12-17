@@ -168,6 +168,39 @@ public sealed class AdvertisementTests
     }
 
     [Fact]
+    public async Task A_store_that_cannot_be_written_still_refreshes_the_mirror_and_fails_the_write()
+    {
+        var writes = 0;
+        var logger = new RecordingLogger();
+        var advertiser = AdvertiserWithMirror(
+            new RouterAdvertisementStore(_ => throw new RedisException("destination down"), "caching:nodes"),
+            new RouterAdvertisementStore(_ => ValueTask.FromResult(Recording(() => Interlocked.Increment(ref writes))), "caching:nodes"),
+            logger);
+
+        (await advertiser.WriteAsync(Ct)).Should().BeFalse("the store's failure still surfaces as a failed write");
+
+        Volatile.Read(ref writes).Should().Be(1, "the mirror is on another instance and does not wait for the store");
+        logger.Entries.Should().ContainSingle().Which.Level.Should().Be(LogLevel.Warning);
+        logger.Entries[0].Message.Should().Contain("could not be written; retrying");
+    }
+
+    [Fact]
+    public async Task A_mirror_that_cannot_be_written_does_not_fail_the_write_of_the_store()
+    {
+        var writes = 0;
+        var logger = new RecordingLogger();
+        var advertiser = AdvertiserWithMirror(
+            new RouterAdvertisementStore(_ => ValueTask.FromResult(Recording(() => Interlocked.Increment(ref writes))), "caching:nodes"),
+            new RouterAdvertisementStore(_ => throw new RedisException("source down"), "caching:nodes"),
+            logger);
+
+        (await advertiser.WriteAsync(Ct)).Should().BeTrue();
+
+        Volatile.Read(ref writes).Should().Be(1);
+        logger.Entries.Should().ContainSingle().Which.Message.Should().Contain("on the mirror");
+    }
+
+    [Fact]
     public async Task A_stalled_connection_never_holds_the_stop()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -383,6 +416,24 @@ public sealed class AdvertisementTests
             liveness ?? TimeSpan.FromSeconds(120),
             clock ?? core.Clock,
             NullLogger.Instance);
+
+    private static RouterAdvertiser AdvertiserWithMirror(RouterAdvertisementStore store, RouterAdvertisementStore mirror, ILogger logger) =>
+        new(store, "urn:test", "test-build", [], TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(120), new ManualTimeProvider(DateTimeOffset.UnixEpoch), logger)
+        {
+            Mirror = mirror,
+        };
+
+    // A database that answers the entry's write script and counts it.
+    private static IDatabase Recording(Action onWrite) => InterceptingProxy.Wrap<IDatabase>(null!, (method, _) =>
+    {
+        if (method.Name != nameof(IDatabase.ScriptEvaluateAsync))
+        {
+            return null;
+        }
+
+        onWrite();
+        return Task.FromResult(RedisResult.Create(RedisValue.Null));
+    });
 
     private sealed class ErrorSignal : ILogger
     {

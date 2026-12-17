@@ -422,7 +422,7 @@ public sealed class RouterBuilder
         return this;
     }
 
-    /// <summary>The source client's database, returned at once and with no key prefix of its own. It carries the router's node advertisement while the library is down and deletes other live versions' in-place keys when the source handles a delete while the stamp is pending. With <see cref="UseInstanceMove"/> the database belongs to the move's source instance, so it does not carry the node advertisement: the router's node entry, its cutover records and its stream reader check go through the library's connection, and the entry is not kept while that connection is down.</summary>
+    /// <summary>The source client's database, returned at once and with no key prefix of its own. It carries the router's node advertisement while the library is down and deletes other live versions' in-place keys when the source handles a delete while the stamp is pending. With <see cref="UseInstanceMove"/> the database belongs to the move's source instance, so it does not carry the node advertisement: the router's node entry, its cutover records and its stream reader check go through the library's connection, and the entry is not kept while that connection is down. An instance move allows no versioned cache, so the delete of other versions' keys never runs, and the connection keeps only the source timeout.</summary>
     public RouterBuilder UseSourceConnection(Func<IDatabase> database)
     {
         SourceDatabase = database ?? throw new ArgumentNullException(nameof(database));

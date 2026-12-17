@@ -232,13 +232,28 @@ internal sealed partial class RouterAdvertiser(
     private async Task WriteStoresAsync(CancellationToken cancellationToken)
     {
         var current = Current();
-        await store.WriteAsync(Field, current, cancellationToken).ConfigureAwait(false);
+
+        // Both at once: the store and the move's source are different instances, and one that is down or slow must not stale the entry on the other.
+        var mirrored = WriteMirrorAsync(current, cancellationToken);
+        try
+        {
+            await store.WriteAsync(Field, current, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            await mirrored.ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Never throws but <see cref="OutOfMemoryException"/>: a mirror that cannot be written is logged and left to the next write.</summary>
+    private async Task WriteMirrorAsync(RouterAdvertisement current, CancellationToken cancellationToken)
+    {
         if (Mirror is not { } mirror)
         {
             return;
         }
 
-        // Capped at one interval, so a source that hangs delays no refresh of the store by more.
+        // Capped at one interval, so a mirror that hangs holds this write, and the next refresh, by no more.
         using var cap = new CancellationTokenSource(interval, clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, cap.Token);
         try
