@@ -285,11 +285,11 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
     // A write is awaited, not a timer of the interval's length: the cap on a write is such a timer too, and advancing the clock would end a write that is still pending.
     private static async Task WritesAsync(RouterAdvertiser advertiser, SemaphoreSlim written, int count)
     {
-        await written.WaitAsync(Ct);
+        (await written.WaitAsync(WaitBound, Ct)).Should().BeTrue("the first write completes within the bound");
         for (var write = 1; write < count; write++)
         {
             advertiser.Nudge();
-            await written.WaitAsync(Ct);
+            (await written.WaitAsync(WaitBound, Ct)).Should().BeTrue("write {0} completes within the bound", write + 1);
         }
     }
 

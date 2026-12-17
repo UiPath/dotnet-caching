@@ -162,6 +162,19 @@ public sealed class InstanceMoveOptionsTests
         (await setup.SourceStore.DatabaseAsync(TestContext.Current.CancellationToken)).Should().BeSameAs(sourceInstance);
     }
 
+    [Fact]
+    public void The_router_records_of_an_instance_move_cover_a_group_outside_the_move_too()
+    {
+        var builder = new RouterBuilder().Add(Cache("items")).Add(Cache("others", "g2"));
+        builder.UseInstanceMove(new InstanceMoveOptions { Source = Connector(), StageSource = Stages(), Groups = [Group], ClockRegressionBound = TimeSpan.Zero }, moves => moves.UseLibraryKeyPrefix("lib:").AddGroup(Group));
+
+        var records = RouterServiceCollectionExtensions.RouterRecordsOf(builder, "app");
+
+        // Every group's records go through the library connection, so the destination's inventory must know them all.
+        records.Should().BeEquivalentTo([.. RedisCutoverStore.RecordNames("app", Group), .. RedisCutoverStore.RecordNames("app", "g2")]);
+        records.Should().HaveCount(4);
+    }
+
     private static IConfigurationRoot Config(params (string Key, string Value)[] values) =>
         new ConfigurationBuilder().AddInMemoryCollection(values.ToDictionary(value => $"{Pause}:{value.Key}", value => (string?)value.Value)).Build();
 
@@ -178,8 +191,8 @@ public sealed class InstanceMoveOptionsTests
         return InstanceMovePauseOptions.Reader(provider.GetRequiredService<IOptionsMonitor<InstanceMovePauseOptions>>());
     }
 
-    private static RouterCacheRegistration<Item> Cache(string name) =>
-        new() { Name = name, Group = Group, Source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch)), RedisKey = key => key };
+    private static RouterCacheRegistration<Item> Cache(string name, string group = Group) =>
+        new() { Name = name, Group = group, Source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch)), RedisKey = key => key };
 
     private static IntFlagStageSource Stages() => new((_, _, _) => ValueTask.FromResult(0));
 

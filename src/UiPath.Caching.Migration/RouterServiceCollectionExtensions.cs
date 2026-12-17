@@ -244,6 +244,13 @@ public static partial class RouterServiceCollectionExtensions
             .Where(entry => builder.InstanceMoveGroups.Contains(entry.Value.Group))
             .All(entry => entry.Value.Sourceless || builder.SetNames.Contains(entry.Key));
 
+    /// <summary>The cutover record names of every group the router has. With an instance move they all go through the library connection, so the destination's inventory meets the records of a group outside the move too.</summary>
+    internal static HashSet<string> RouterRecordsOf(RouterBuilder builder, string? scope) =>
+        builder.ListGroups()
+            .Concat(builder.InstanceMove?.Groups ?? [])
+            .SelectMany(group => RedisCutoverStore.RecordNames(scope, group))
+            .ToHashSet(StringComparer.Ordinal);
+
     internal static bool ClearsOnGap(IServiceProvider root)
     {
         var providers = root.GetServices<ICacheProvider>().ToList();
@@ -572,7 +579,7 @@ public static partial class RouterServiceCollectionExtensions
         builder.InstanceMove is not null && setup?.SourceStore is { } source && streams is not null
             ? new InstanceHostGates(new RouterAdvertSource(source), source.Key.ToString(), InstanceMoveGateConfiguration.Read(section), InstanceMoveGateConfiguration.DestinationPubSubOptIn(section), streams)
             {
-                RouterRecords = builder.InstanceMove.Groups.SelectMany(group => RedisCutoverStore.RecordNames(setup.Scope, group)).ToHashSet(StringComparer.Ordinal),
+                RouterRecords = RouterRecordsOf(builder, setup.Scope),
             }
             : null;
 
