@@ -101,6 +101,46 @@ public class ConnectionStateMonitorTests : IAsyncLifetime
         telemetry.Events.Count(e => e.Name == StateReadFailedEvent).Should().Be(2);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_read_that_finds_a_state_down_after_the_poll_stopped_starts_the_poll_again(bool throws)
+    {
+        var down = false;
+        _connectionStates[0].IsConnected.Returns(true);
+        _connectionStates[1].IsConnected.Returns(_ => ReadSecond(down, throws));
+        var recovered = 0;
+        Sut.Recovered += (_, _) => recovered++;
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
+        _clock.HasTimers.Should().BeFalse("the healthy poll stopped");
+
+        down = true;
+        Sut.IsConnected.Should().BeFalse();
+        _clock.HasTimers.Should().BeTrue("no event is coming, so the read starts the poll");
+
+        down = false;
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
+        Sut.IsConnected.Should().BeTrue();
+        recovered.Should().Be(1);
+        _clock.HasTimers.Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_read_that_finds_a_state_down_after_dispose_starts_no_poll()
+    {
+        var down = false;
+        _connectionStates[0].IsConnected.Returns(true);
+        _connectionStates[1].IsConnected.Returns(_ => ReadSecond(down, false));
+        _ = Sut;
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
+        down = true;
+        Sut.Dispose();
+
+        Sut.IsConnected.Should().BeFalse();
+
+        _clock.HasTimers.Should().BeFalse();
+    }
+
     [Fact]
     public void Dispose_works_as_expected()
     {
@@ -123,4 +163,18 @@ public class ConnectionStateMonitorTests : IAsyncLifetime
         return ValueTask.CompletedTask;
     }
 
+    private static bool ReadSecond(bool down, bool throws)
+    {
+        if (!down)
+        {
+            return true;
+        }
+
+        if (throws)
+        {
+            throw new InvalidOperationException("The connection is not created yet.");
+        }
+
+        return false;
+    }
 }

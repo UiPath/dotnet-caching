@@ -162,7 +162,7 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
                 // A replaced value may have been read before a restore that has since raised Recovered; marking it would raise it twice.
                 if (ReferenceEquals(_isConnected, isConnected))
                 {
-                    Accept(ret);
+                    AcceptRead(ret);
                 }
             }
 
@@ -183,15 +183,20 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
                 return;
             }
 
-            // Each failure or restore replaces the timer: stop the one it replaces, or it keeps polling for good.
-            // Each callback knows its own timer, so a late callback of a replaced one cannot stop its successor.
-            // Created disarmed and armed once published, so even a zero interval cannot fire before the callback has its timer.
-            _timer?.Dispose();
-            ITimer timer = null!;
-            timer = _timeProvider.CreateTimer(_ => EvaluateConnected(timer), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            _timer = timer;
-            timer.Change(_monitorInterval, _monitorInterval);
+            StartPolling();
         }
+    }
+
+    // Under the gate. Each failure or restore replaces the timer: stop the one it replaces, or it keeps polling for good.
+    // Each callback knows its own timer, so a late callback of a replaced one cannot stop its successor.
+    // Created disarmed and armed once published, so even a zero interval cannot fire before the callback has its timer.
+    private void StartPolling()
+    {
+        _timer?.Dispose();
+        ITimer timer = null!;
+        timer = _timeProvider.CreateTimer(_ => EvaluateConnected(timer), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _timer = timer;
+        timer.Change(_monitorInterval, _monitorInterval);
     }
 
     private void EvaluateConnected(ITimer caller)
@@ -286,6 +291,16 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
     {
         _observed = true;
         _down |= !connected;
+    }
+
+    // Under the gate. A read that finds the tier down while nothing polls starts the poll: with no event to come, nothing else would see the outage end.
+    private void AcceptRead(bool connected)
+    {
+        Accept(connected);
+        if (!connected && _timer is null && !_disposed)
+        {
+            StartPolling();
+        }
     }
 
     private void TrackEvent(string eventName, params KeyValuePair<string, string>[] data)
