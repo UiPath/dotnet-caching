@@ -90,11 +90,11 @@ public sealed class RouterOptionOffFrameTests(RedisFixture fixture) : IAsyncLife
 
     [Fact]
     public async Task A_source_envelope_read_with_a_local_tier_uses_the_snapshot() =>
-        await AssertPointReadAsync(frameCapable: false, framed: false, expired: false, ["MULTI", "GET", "PTTL", "EXEC"], localTier: true);
+        await AssertPointReadAsync(frameCapable: false, framed: false, expired: false, Snapshot(), localTier: true);
 
     [Fact]
     public async Task A_tierless_source_envelope_read_checks_the_key_bound_of_a_leftover_windowed_frame() =>
-        await AssertPointReadAsync(frameCapable: false, framed: true, expired: false, ["GET", "MULTI", "GET", "PTTL", "EXEC"], keyShorterThanWindow: true);
+        await AssertPointReadAsync(frameCapable: false, framed: true, expired: false, ["GET", .. Snapshot()], keyShorterThanWindow: true);
 
     [Theory]
     [InlineData(false)]
@@ -137,6 +137,10 @@ public sealed class RouterOptionOffFrameTests(RedisFixture fixture) : IAsyncLife
 
         throw new EndOfStreamException("Redis closed MONITOR before the end marker.");
     }
+
+    // The snapshot read is one read script on Redis 7 or later, where the provider leaves read scripts on, else a transaction; MONITOR also lists the script's own GET and PTTL.
+    private string[] Snapshot() =>
+        _redis!.GetServer(_redis.GetEndPoints()[0]).Version.Major >= 7 ? ["EVAL_RO", "GET", "PTTL"] : ["MULTI", "GET", "PTTL", "EXEC"];
 
     private async Task AssertPointReadAsync(
         bool frameCapable,

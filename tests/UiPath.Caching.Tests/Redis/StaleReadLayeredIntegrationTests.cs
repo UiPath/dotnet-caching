@@ -435,7 +435,7 @@ public sealed class StaleReadLayeredIntegrationTests(RedisContainerFixture fixtu
         (await b.Cache.GetAsync<string>(stale, StaleReads, Ct)).Should().Be("old");
         var staleRead = RedisReads(_rig.Log.Take());
         staleRead.Should().Equal(aloneMiss, "a stale read sends the first read and the confirm read, as a miss under the distributed fail-safe policy alone");
-        if (scripts)
+        if (scripts && fixture.SupportsEvalRo && fixture.ServerVersion.Major >= 7)
         {
             staleRead.Should().Equal("EVAL_RO", "EVAL_RO");
         }
