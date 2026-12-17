@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Threading.Channels;
 
 namespace UiPath.Caching.Migration.Tests;
@@ -219,7 +220,7 @@ public sealed class RemovalMergerTests
         var third = RemovalMerger.MaxKeyChars / 3;
 
         // Three keys of a third of the bound plus one character each do not fit one entry; two do.
-        string[] keys = [.. Enumerable.Range(0, 3).Select(i => i.ToString() + new string('k', third))];
+        string[] keys = [.. Enumerable.Range(0, 3).Select(i => i.ToString(CultureInfo.InvariantCulture) + new string('k', third))];
         var published = keys.Select(Publish).ToArray();
         inFlight.Result.SetResult(true);
 
@@ -233,7 +234,7 @@ public sealed class RemovalMergerTests
     }
 
     [Fact]
-    public async Task With_the_waiting_entries_full_a_new_key_is_answered_false_at_once()
+    public async Task With_the_waiting_entries_full_a_new_key_is_published_alone_at_once_and_not_queued()
     {
         Behave = Held;
         var held = Publish("held");
@@ -243,9 +244,16 @@ public sealed class RemovalMergerTests
         var keys = Enumerable.Range(0, RemovalMerger.MaxWaitingEntries + 1).Select(Big).ToArray();
         var published = keys.Select(Publish).ToArray();
 
-        var (completed, result) = Outcome(_sut.PublishAsync("one-too-many-" + new string('k', RemovalMerger.MaxKeyChars)));
-        (completed, result).Should().Be((true, false), "a topic that takes nothing must not grow a queue");
-        _sut.Waiting.Should().Be(keys.Length);
+        var overflowKey = "one-too-many-" + new string('k', RemovalMerger.MaxKeyChars);
+        var overflow = Publish(overflowKey);
+
+        var alone = await NextAsync();
+        alone.Keys.Should().Equal(overflowKey);
+        alone.Merged.Should().BeFalse("the key goes out as the lone event");
+        overflow.IsCompleted.Should().BeFalse("its caller gets the result of its own publish");
+        _sut.Waiting.Should().Be(keys.Length, "the key is not added to a waiting entry");
+        alone.Result.SetResult(false);
+        (await overflow.WaitAsync(Ct)).Should().BeFalse("the result of that publish");
 
         inFlight.Result.SetResult(true);
         foreach (var key in keys)
@@ -257,6 +265,83 @@ public sealed class RemovalMergerTests
         }
 
         (await Task.WhenAll(published.Prepend(held)).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
+        _sends.Reader.TryRead(out _).Should().BeFalse("the overflow key was published once");
+    }
+
+    [Fact]
+    public async Task With_the_waiting_entries_full_a_new_key_whose_publish_throws_is_answered_false_and_the_queue_still_goes_out()
+    {
+        Behave = send => send.Keys[0].StartsWith("one-too-many", StringComparison.Ordinal) ? throw new InvalidOperationException("the publish threw") : Held(send);
+        var held = Publish("held");
+        var inFlight = await NextAsync();
+        var keys = Enumerable.Range(0, RemovalMerger.MaxWaitingEntries + 1).Select(Big).ToArray();
+        var published = keys.Select(Publish).ToArray();
+
+        var (completed, result) = Outcome(_sut.PublishAsync("one-too-many-" + new string('k', RemovalMerger.MaxKeyChars)));
+
+        (completed, result).Should().Be((true, false), "a publish that throws counts as not published");
+        (await NextAsync()).Keys[0].Should().StartWith("one-too-many", "the key was published alone");
+        _sut.Waiting.Should().Be(keys.Length);
+        inFlight.Result.SetResult(true);
+        foreach (var key in keys)
+        {
+            var send = await NextAsync();
+            send.Keys.Should().Equal(key);
+            send.Result.SetResult(true);
+        }
+
+        (await Task.WhenAll(published.Prepend(held)).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
+        await IdleAsync();
+    }
+
+    [Fact]
+    public async Task One_caller_starts_at_most_the_inline_sends_and_the_thread_pool_goes_on_with_the_rest()
+    {
+        const int rounds = 50;
+        var threads = new ConcurrentQueue<int>();
+        var added = 0;
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answers = new ConcurrentQueue<Task<bool>>();
+        RemovalMerger? sut = null;
+
+        // Every send ends at once and adds one more removal, so the queue does not empty by itself for the rounds.
+        ValueTask<bool> Sent()
+        {
+            threads.Enqueue(Environment.CurrentManagedThreadId);
+            var round = Interlocked.Increment(ref added);
+            if (round < rounds)
+            {
+                answers.Enqueue(sut!.PublishAsync($"round{round}").AsTask());
+            }
+            else
+            {
+                done.TrySetResult();
+            }
+
+            return new ValueTask<bool>(true);
+        }
+
+        sut = new RemovalMerger(_ => Sent(), _ => Sent());
+
+        // A thread of its own, so that no send of the thread pool shares its id.
+        var (callerThread, first, startedOnCaller) = await Task.Factory.StartNew(
+            () =>
+            {
+                var publish = sut.PublishAsync("first");
+                var id = Environment.CurrentManagedThreadId;
+                return (id, publish.IsCompletedSuccessfully, threads.Count(thread => thread == id));
+            },
+            Ct,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+
+        first.Should().BeTrue("the first caller is not held by the sends of the others");
+        startedOnCaller.Should().Be(RemovalMerger.MaxInlineSends + 1, "its own publish, then the inline sends the merger allows one caller");
+        await done.Task.WaitAsync(Ct);
+        (await Task.WhenAll(answers).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
+        await IdleAsync(sut);
+        threads.Should().HaveCount(rounds);
+        threads.Count(thread => thread == callerThread).Should().Be(startedOnCaller, "the rest was sent from the thread pool");
     }
 
     [Fact]
@@ -506,7 +591,7 @@ public sealed class RemovalMergerTests
 
     private static (bool Completed, bool Result) Outcome(ValueTask<bool> publish) => publish.IsCompletedSuccessfully ? (true, publish.Result) : (false, false);
 
-    private static string Big(int i) => i.ToString("D4") + new string('k', RemovalMerger.MaxKeyChars);
+    private static string Big(int i) => i.ToString("D4", CultureInfo.InvariantCulture) + new string('k', RemovalMerger.MaxKeyChars);
 
     private static ValueTask<bool> Held(Send send) => new(send.Result.Task);
 

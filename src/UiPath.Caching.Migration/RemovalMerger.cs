@@ -16,8 +16,11 @@ internal sealed class RemovalMerger(
     internal const int MaxKeyChars = 16 * 1024;
     internal const int MaxWaitingEntries = 8;
 
+    /// <summary>The sends one caller starts in a row while each ends at once: all that can wait at one time. Past it the flow goes on from the thread pool.</summary>
+    internal const int MaxInlineSends = MaxWaitingEntries + 1;
+
     private readonly Lock _gate = new();
-    private readonly Queue<Entry> _full = new();
+    private readonly List<Entry> _full = [];
     private Entry? _open;
     private bool _sending;
 
@@ -48,7 +51,7 @@ internal sealed class RemovalMerger(
     /// <summary>
     /// True once the entry that carries the key was published. With nothing in flight the key is published here and now, and the caller gets that result.
     /// Otherwise it waits for the entries ahead of it, and a key that already waits shares its entry; a key whose entry is being sent is a new removal.
-    /// A waiting caller is bounded by the <c>bound</c> the merger was given.
+    /// A waiting caller is bounded by the <c>bound</c> the merger was given. A key that finds the waiting entries full is published alone, here and now.
     /// </summary>
     public ValueTask<bool> PublishAsync(string key)
     {
@@ -61,10 +64,9 @@ internal sealed class RemovalMerger(
             {
                 _sending = true;
             }
-            else if ((entry = Queue(key)) is null)
+            else
             {
-                // Bounded: a topic that takes nothing must not grow a queue; the caller's retrier takes the key.
-                return new ValueTask<bool>(false);
+                entry = Queue(key);
             }
         }
 
@@ -73,18 +75,37 @@ internal sealed class RemovalMerger(
             return SendFirst(key);
         }
 
-        var waiting = new ValueTask<bool>(entry!.Published.Task);
+        if (entry is null)
+        {
+            // Bounded: a topic that takes nothing must not grow a queue. The key is never dropped, since not every caller retries: it goes out alone, as it would with no merger.
+            return SendAlone(key);
+        }
+
+        var waiting = new ValueTask<bool>(entry.Published.Task);
         return bound is null ? waiting : bound(waiting);
+    }
+
+    private ValueTask<bool> SendAlone(string key)
+    {
+        try
+        {
+            return publishOne(key);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Counts as not published; the caller's retrier takes the key.
+            return new ValueTask<bool>(false);
+        }
     }
 
     /// <summary>The entry the key waits in, joined if it already waits in any; null when the waiting entries are full. Called under the gate.</summary>
     private Entry? Queue(string key)
     {
-        foreach (var full in _full)
+        for (var i = 0; i < _full.Count; i++)
         {
-            if (full.Keys.Contains(key))
+            if (_full[i].Keys.Contains(key))
             {
-                return full;
+                return _full[i];
             }
         }
 
@@ -100,7 +121,7 @@ internal sealed class RemovalMerger(
                 return null;
             }
 
-            _full.Enqueue(_open);
+            _full.Add(_open);
         }
 
         return _open = new Entry(key);
@@ -166,26 +187,28 @@ internal sealed class RemovalMerger(
     /// <summary>
     /// Starts the send of the entry that waits next, and the next after it while each ends at once, then returns: an entry that is still in flight carries
     /// on from its own end, and with none left the merger goes idle. The caller never waits for the send of another caller's entry.
+    /// Callers that keep adding entries while each send ends at once cannot hold this one: after <see cref="MaxInlineSends"/> sends the flow goes on from the thread pool.
     /// </summary>
     private void SendWaiting()
     {
-        while (true)
+        for (var inline = 0; ; inline++)
         {
-            Entry entry;
+            Entry? entry;
             lock (_gate)
             {
-                // The full entries first, so removals are sent in the order they arrived.
-                if (!_full.TryDequeue(out entry!))
+                if (_full.Count == 0 && _open is null)
                 {
-                    if (_open is null)
-                    {
-                        _sending = false;
-                        return;
-                    }
-
-                    entry = _open;
-                    _open = null;
+                    _sending = false;
+                    return;
                 }
+
+                entry = inline < MaxInlineSends ? TakeNext() : null;
+            }
+
+            if (entry is null)
+            {
+                ThreadPool.UnsafeQueueUserWorkItem(static merger => merger.Continue(), this, preferLocal: false);
+                return;
             }
 
             ValueTask<bool> send;
@@ -237,6 +260,38 @@ internal sealed class RemovalMerger(
 
             // A send that failed counts as not published; the callers' retriers take the keys.
             entry.Published.TrySetResult(sent.IsCompletedSuccessfully && sent.Result);
+            SendWaiting();
+        }
+        catch
+        {
+            // No caller is left to take it: everything queued is answered and the next key starts again.
+            FailAll();
+        }
+    }
+
+    /// <summary>The entry that waited longest: the full entries first, so removals are sent in the order they arrived. Called under the gate, with an entry waiting.</summary>
+    private Entry TakeNext()
+    {
+        Entry entry;
+        if (_full.Count > 0)
+        {
+            entry = _full[0];
+            _full.RemoveAt(0);
+        }
+        else
+        {
+            entry = _open!;
+            _open = null;
+        }
+
+        return entry;
+    }
+
+    /// <summary>The flow, taken up on the thread pool after a caller started its share of sends.</summary>
+    private void Continue()
+    {
+        try
+        {
             SendWaiting();
         }
         catch

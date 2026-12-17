@@ -240,6 +240,8 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
         }
 
         (await reader.GetAsync("keep", Ct)).Should().Equal([1L], "the removals named their keys and did not clear the reader's cache");
+        // The peer observer and this one are separate observers: wait until this one holds both events.
+        await UntilAsync(() => Task.FromResult(heard.Types.Count == 2), "the observer heard both events");
         heard.Types.Should().Equal([KnownEventTypes.CacheRemoved, KnownEventTypes.TopicInvalidated], "the first key went alone and the rest as one merged entry");
         heard.Keys.Should().Equal([keys[0], KnownFieldNames.AllKeys]);
     }

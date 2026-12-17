@@ -132,7 +132,7 @@ public sealed class PeerObserverTests
         _log.Should().Equal("clear");
     }
 
-    private static JsonElement Json(string json) => JsonDocument.Parse(json).RootElement.Clone();
+    private static JsonElement Json(string json) => JsonElement.Parse(json);
 
     private static CacheEvent Carrying(Uri source, object? keys) =>
         Invalidated(source, new Dictionary<string, object?> { [RemovalMerger.KeysProperty] = keys });
