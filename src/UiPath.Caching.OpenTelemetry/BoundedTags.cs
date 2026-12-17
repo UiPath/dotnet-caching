@@ -16,7 +16,6 @@ internal static class BoundedTags
     private const string Contended = "contended";
     private const string Operation = "operation";
     private const string ExceptionTypeKey = "ExceptionType";
-    private const string ExceptionTypeProperty = "exceptionType";
     private const string FailureType = "FailureType";
     private const string TransportReasonKey = "Reason";
     private const string Stage = "stage";
@@ -102,7 +101,7 @@ internal static class BoundedTags
         (Reauthentication, FailureType),
         (Reauthentication, ExceptionTypeKey),
         (EvaluateConnected, Connected),
-        (StateReadFailed, ExceptionTypeProperty),
+        (StateReadFailed, ExceptionTypeKey),
         (StaleEndpointScanDisabled, TransportReasonKey),
         (InternalError, ExceptionTypeKey),
         (Maintenance, MaintenanceSource),

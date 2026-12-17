@@ -80,7 +80,7 @@ public class ConnectionStateMonitorTests : IAsyncLifetime
         _sut.IsConnected.Should().BeFalse();
 
         var tracked = telemetry.Events.Where(e => e.Name == StateReadFailedEvent).ToList();
-        tracked.Should().ContainSingle().Which.Properties.Should().Contain("exceptionType", typeof(InvalidOperationException).ToString());
+        tracked.Should().ContainSingle().Which.Properties.Should().Contain("ExceptionType", typeof(InvalidOperationException).ToString());
     }
 
     [Fact]

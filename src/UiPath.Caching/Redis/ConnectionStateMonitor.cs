@@ -11,7 +11,7 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
     private const string EventStateReadFailed = "Redis.StateReadFailed";
     private const string PropNow = "Now";
     private const string PropConnected = "connected";
-    private const string PropExceptionType = "exceptionType";
+    private const string PropExceptionType = "ExceptionType";
 
     private static readonly TimeSpan DefaultMonitorInterval = TimeSpan.FromSeconds(5);
 
