@@ -16,6 +16,25 @@ public sealed class RouterStreamLengthTests
         RouterStreamLength(provider).Should().Be(2_048);
     }
 
+    /// <summary>The stack then writes the streams direct caches read, so the router's default would trim theirs.</summary>
+    [Fact]
+    public void With_direct_peer_topics_the_router_default_does_not_apply()
+    {
+        using var provider = Build(router => router.UseDirectPeerTopics());
+
+        RouterStreamLength(provider).Should().Be(32_768);
+    }
+
+    [Fact]
+    public void With_direct_peer_topics_a_length_set_for_the_router_still_applies()
+    {
+        using var configured = Build(router => router.UseDirectPeerTopics(), [(LengthSetting, "500")]);
+        using var built = Build(router => router.UseDirectPeerTopics().UseStreamMaxLength(700));
+
+        RouterStreamLength(configured).Should().Be(500);
+        RouterStreamLength(built).Should().Be(700);
+    }
+
     [Fact]
     public void The_library_default_is_not_changed()
     {
@@ -83,6 +102,27 @@ public sealed class RouterStreamLengthTests
         var act = () => RouterStreamLength(provider);
 
         act.Should().Throw<InvalidOperationException>().WithMessage($"*{LengthSetting}*at least 1*");
+    }
+
+    /// <summary>The stack's own start would only be retried, so the router's creation refuses it once.</summary>
+    [Fact]
+    public void A_configured_length_below_one_fails_the_routers_creation()
+    {
+        using var provider = Build(settings: [(LengthSetting, "0")]);
+
+        var act = () => provider.GetRequiredService<IRouter>();
+
+        act.Should().Throw<InvalidOperationException>().WithMessage($"*{LengthSetting}*at least 1*");
+    }
+
+    [Fact]
+    public async Task A_builder_length_replaces_a_configured_one_that_is_below_one()
+    {
+        // The router it creates is disposed asynchronously only.
+        await using var provider = Build(router => router.UseStreamMaxLength(700), [(LengthSetting, "0")]);
+
+        RouterStreamLength(provider).Should().Be(700);
+        provider.GetRequiredService<IRouter>().Should().NotBeNull();
     }
 
     private static long? RouterStreamLength(ServiceProvider provider) =>

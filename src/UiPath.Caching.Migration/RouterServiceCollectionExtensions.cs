@@ -418,7 +418,10 @@ public static partial class RouterServiceCollectionExtensions
                         stack.PostConfigure<CacheOptions>(options => options.SourceUri = StackIdentity(options.SourceUri ?? CacheOptions.MachineUri, processId));
                     })
                 .Expose<IOptions<CacheOptions>>()
-                .Expose(stack => new StackServices([.. stack.GetServices<IHostedService>()]));
+                .Expose(stack => new StackServices([.. stack.GetServices<IHostedService>()])
+                {
+                    StreamMaxLength = stack.GetService<IOptions<RedisStreamsTopicOptions>>()?.Value.MaxLength,
+                });
         }
 
         RemoveStackHostedServices(services, registered);
@@ -449,8 +452,10 @@ public static partial class RouterServiceCollectionExtensions
         chain.AddBroadcast();
 
         // After the stack's own binding of its streams section, so the builder, then the configured value, then the router's default decide the length.
-        var configuredLength = ReadStreamMaxLength(configuration.GetSection(sectionName));
-        chain.Services.PostConfigure<RedisStreamsTopicOptions>(options => options.MaxLength = builder.StreamMaxLength ?? configuredLength ?? DefaultStreamMaxLength);
+        // With direct peer topics the stack also writes the streams the direct caches read, so the router's default would trim theirs; the stack's own value stays.
+        // A length the builder sets replaces the configured one, so that one is not read, nor refused.
+        var configuredLength = builder.StreamMaxLength is null ? ReadStreamMaxLength(configuration.GetSection(sectionName)) : null;
+        chain.Services.PostConfigure<RedisStreamsTopicOptions>(options => options.MaxLength = builder.StreamMaxLength ?? configuredLength ?? (builder.DirectPeerTopics ? options.MaxLength : DefaultStreamMaxLength));
         chain.Services.TryAddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>();
         chain.Services.TryAddSingleton<ICacheEventFactory, CacheEventFactory>();
     }
@@ -492,6 +497,12 @@ public static partial class RouterServiceCollectionExtensions
         {
             ValidateInstanceMove(root, move);
             InstanceMoveGateConfiguration.Read(section);
+        }
+
+        // The stack reads it again when it starts, where a refusal would only be retried; read here, a stream length below 1 fails the host once.
+        if (builder.StreamMaxLength is null)
+        {
+            _ = ReadStreamMaxLength(section);
         }
 
         var logger = root.GetService<ILoggerFactory>()?.CreateLogger("UiPath.Caching.Migration") ?? NullLogger.Instance;

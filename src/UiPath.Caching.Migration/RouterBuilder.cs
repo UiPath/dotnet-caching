@@ -311,7 +311,7 @@ public sealed class RouterBuilder
         return this;
     }
 
-    /// <summary>The entries the router's streams keep (<c>XADD MAXLEN ~</c>), which replaces <c>Broadcast:RedisStreams:MaxLength</c> in the router's configuration section; by default that value, else 2,048. A node that falls behind the trimmed window clears its local tier for the cache. The application's own streams are not affected.</summary>
+    /// <summary>The entries the router's streams keep (<c>XADD MAXLEN ~</c>), which replaces <c>Broadcast:RedisStreams:MaxLength</c> in the router's configuration section; by default that value, else 2,048. A node that falls behind the trimmed window clears its local tier for the cache. The application's own streams are not affected, except with <see cref="UseDirectPeerTopics"/>: the router then writes the direct caches' streams too, trims them at this length, and applies no default of its own.</summary>
     public RouterBuilder UseStreamMaxLength(long maxLength)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxLength, 1);
