@@ -127,6 +127,8 @@ public class StreamMaintainerShutdownTests
             _clock);
         await maintainer.StartAsync(CancellationToken.None);
 
+        // The first pass waits a delay capped at the interval, which the test's clock has to see armed before it moves.
+        await _clock.WhenTimerAsync(() => _clock.HasTimerDueIn(Interval));
         _clock.Advance(Interval);
         await _published.Task.WaitAsync(HangGuard, TestContext.Current.CancellationToken);
         _clock.Advance(Interval);

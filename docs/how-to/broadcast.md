@@ -133,7 +133,7 @@ See [reference/settings.md](../reference/settings.md) for the full set. The tabl
 | `ConnectionMonitorEnabled` | `null` | No | Enables connection monitor at provider construction. |
 | `TrackStatistics` | `false` | No | Emit telemetry metrics for streams and consumer groups. |
 | `MaintainerEnabled` | `true` | No | Register `RedisStreamHealthMaintainer`. |
-| `MaintainerCheckInterval` | `30 min` | No | Maintainer timer period. |
+| `MaintainerCheckInterval` | `30 min` | No | Maintainer timer period; also caps the delay of the first pass. |
 | `MaintainerTrimInterval` | `1 h` | No | Age threshold for entry trimming. |
 | `MaintainerQuarantineInterval` | `1 h` | No | Quarantine window before consumer group deletion. |
 | `MaintainerSearchPattern` | `null` | No | SCAN pattern to discover streams. |
@@ -254,7 +254,7 @@ Some options are read at provider construction or by singleton hosted services. 
 
 - `TrackStatistics` — enables telemetry tracking across all streams; read at maintainer construction.
 - `MaintainerEnabled` — gates `RedisStreamHealthMaintainer` registration; read during `AddRedisStreams`.
-- `MaintainerCheckInterval` — maintainer timer period; read at `StartAsync`.
+- `MaintainerCheckInterval` — maintainer timer period and cap on the delay of the first pass; checked at `StartAsync`, where a value of zero or less, or one over about 49 days, is refused, and read when the maintainer starts its first pass.
 - `MaintainerTrimInterval` — age threshold for stream entry trimming; read per maintainer cycle.
 - `MaintainerQuarantineInterval` — quarantine window for empty consumer groups; read per maintainer cycle.
 - `MaintainerSearchPattern` — SCAN pattern used to discover streams; resolved once at `Initialize`.
@@ -324,7 +324,7 @@ Stream keys that contain `{`/`}` but do not form a valid non-empty hash tag (e.g
 
 **Subscription state.** `RedisPubSubTopic<T>` and `RedisStreamsTopic<T>` implement `ITopicSubscriptionState`: `IsSubscribed` is true once the server confirmed the Pub/Sub subscription, or while a Streams topic's consumer group existed at its last read, its connector is connected, its reader runs and its last read succeeded. It is a point in time, not a loss signal (`IMissedEventsObserver` is), and a Streams topic replays what the stream retained after a reconnect. A group deleted on the server goes unnoticed until the next read, so `IsSubscribed` can stay true that long. A decorator of a topic must forward the interface. A Streams topic that fell back to Pub/Sub reports the Pub/Sub topic's state; one that is off reports `false`.
 
-`RedisStreamHealthMaintainer` is a singleton hosted service that wakes on a `PeriodicTimer` every `MaintainerCheckInterval` (default 30 min). On each cycle it acquires a distributed lock — so only one instance in the cluster does the work — then:
+`RedisStreamHealthMaintainer` is a singleton hosted service. Its first pass runs 1 to 5 minutes after start, at a random point so nodes do not all start together, or after `MaintainerCheckInterval` when that is shorter. After that it wakes on a `PeriodicTimer` every `MaintainerCheckInterval` (default 30 min). On each cycle it acquires a distributed lock — so only one instance in the cluster does the work — then:
 
 1. **Trims** entries older than `MaintainerTrimInterval` (default 1 h) using `XTRIM MINID` on Redis 6.2+ or falls back to timestamp-based `XDEL` on older versions. Set `MaintainerTrimInterval` to a value greater than `InMemoryRedis.LocalMaxExpiration`; trimming entries before all consumer groups have read them can cause missed invalidations on slow consumers.
 2. **Quarantines** consumer groups by recording them with a timestamp in a hash key, and permanently deletes them once they have been quarantined for longer than `MaintainerQuarantineInterval` (default 1 h). Two conditions quarantine a group: having no consumers at all, and having consumers whose last-delivered-id is older than `MaintainerTrimInterval`. Both serve the same interval, measured from the recorded timestamp rather than from the pass that observes it, so overlapping passes cannot shorten it. Groups that recover between cycles are removed from quarantine automatically.

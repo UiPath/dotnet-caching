@@ -11,6 +11,9 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 {
     private const string StreamKeyTerminator = "$";
 
+    // The longest period a PeriodicTimer takes, in milliseconds.
+    private const long MaxTimerPeriodMs = 4294967294;
+
     private const string DestroyIfIdleScript = """
         local ok, consumers = pcall(redis.call, 'XINFO', 'CONSUMERS', KEYS[1], ARGV[1])
         if not ok or #consumers == 0 then return 0 end
@@ -24,6 +27,9 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
     // From 7.2 a consumer's idle time counts every read attempt, so a live consumer on a quiet stream is never idle for long.
     private static readonly Version IdleCountsAttempts = new(7, 2);
+
+    private static readonly TimeSpan FirstPassMinDelay = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan FirstPassMaxDelay = TimeSpan.FromMinutes(5);
 
     private readonly IRedisConnector _redis;
     private readonly ConnectorKeyPrefix _connectorPrefix;
@@ -81,6 +87,9 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
     internal Task Task { get; private set; } = Task.CompletedTask;
 
+    /// <summary>Draws the delay of the first pass, between one and five minutes; tests fix it.</summary>
+    internal Random FirstPassRandom { get; set; } = Random.Shared;
+
     internal RedisKey LockKey { get; private set; }
 
     internal bool HoldsDepartedSnapshot => _departed is not null;
@@ -110,7 +119,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             _cancellationTokenSource.Dispose();
         }
 
-        _timer?.Dispose();
+        Interlocked.Exchange(ref _timer, null)?.Dispose();
         _statistics.StopPublishing();
         try
         {
@@ -128,7 +137,10 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
     internal void Initialize()
     {
-        _timer = new PeriodicTimer(_streamOptions.MaintainerCheckInterval, _clock);
+        // The timer is made later, in Start, so a period it would refuse is refused here, at host start.
+        var intervalMs = (long)_streamOptions.MaintainerCheckInterval.TotalMilliseconds;
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(intervalMs, 0L, nameof(_streamOptions.MaintainerCheckInterval));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(intervalMs, MaxTimerPeriodMs, nameof(_streamOptions.MaintainerCheckInterval));
         var stringKeyStrategy = RedisKeyStrategies.Resolve(_redisOptions, _cacheOptions, RedisKeyspaces.String, _redisOptions.PinnedKeyFormat);
         var hashKeyStrategy = RedisKeyStrategies.Resolve(_redisOptions, _cacheOptions, RedisKeyspaces.Hash, _redisOptions.PinnedKeyFormat);
         if (string.IsNullOrWhiteSpace(_streamOptions.MaintainerSearchPattern))
@@ -207,7 +219,6 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         {
             // Read at most once per pass, and only once a group with consumers asks; nothing is held between passes.
             _departed = null;
-            _semaphore.Release();
         }
     }
 
@@ -313,12 +324,49 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
     private async Task Start()
     {
-        // Disposing the timer in StopAsync is what ends this loop, without an OperationCanceledException.
-        while (!_cancellationToken.IsCancellationRequested
-            && await _timer!.WaitForNextTickAsync(CancellationToken.None)
-            && await _semaphore.WaitAsync(0, CancellationToken.None))
+        // The first pass does not wait a whole check interval, which a node that lives for less would never see.
+        var range = (FirstPassMaxDelay - FirstPassMinDelay).Ticks;
+        var delay = FirstPassMinDelay + TimeSpan.FromTicks(FirstPassRandom.NextInt64(range));
+        var interval = _streamOptions.MaintainerCheckInterval;
+        PeriodicTimer? timer = null;
+        try
         {
-            await CheckStreamsAsync(_cancellationToken).ConfigureAwait(false);
+            await Task.Delay(delay < interval ? delay : interval, _clock, _cancellationToken).ConfigureAwait(false);
+
+            // Disposing the timer in StopAsync is what ends this loop, without an OperationCanceledException.
+            timer = new PeriodicTimer(interval, _clock);
+
+            // The exchange is a full fence, as is the one in StopAsync: either it sees this timer, or this sees the cancellation.
+            Interlocked.Exchange(ref _timer, timer);
+            while (!_cancellationToken.IsCancellationRequested)
+            {
+                if (!await _semaphore.WaitAsync(0, CancellationToken.None))
+                {
+                    return;
+                }
+
+                try
+                {
+                    await CheckStreamsAsync(_cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _semaphore.Release();
+                }
+
+                if (!await timer.WaitForNextTickAsync(CancellationToken.None))
+                {
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (_cancellationToken.IsCancellationRequested)
+        {
+            // Stopped during the delay or at the start of a pass.
+        }
+        finally
+        {
+            timer?.Dispose();
         }
     }
 
