@@ -1342,6 +1342,70 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     }
 
     [Fact]
+    public async Task ReadSnapshot_takes_the_value_and_its_remaining_ttl_from_one_script_on_the_primary_v7()
+    {
+        _version = new(7, 0);
+        var snapshot = _fixture.Create<string>();
+        var ttl = TimeSpan.FromMinutes(9);
+        _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Is<RedisKey[]?>(k => k != null && k.Length == 1 && k[0] == _redisKey), Arg.Any<RedisValue[]?>(), CommandFlags.DemandMaster)
+            .Returns(RedisResult.Create([RedisResult.Create((RedisValue)_serializer.Serialize(snapshot)), RedisResult.Create((RedisValue)(long)ttl.TotalMilliseconds)]));
+
+        var entry = (await Sut.ReadSnapshotAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken)).Entry!;
+
+        entry.Value.Should().Be(snapshot);
+        entry.Expiration.Should().Be(_clock.UtcNow.Add(ttl));
+        await _database.Received(1).ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), CommandFlags.DemandMaster);
+        _database.DidNotReceive().CreateTransaction(Arg.Any<object?>());
+    }
+
+    [Fact]
+    public async Task ReadSnapshot_falls_back_to_the_transaction_when_the_server_refuses_the_script_v7()
+    {
+        _version = new(7, 0);
+        var snapshot = _fixture.Create<string>();
+        _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>())
+            .ThrowsAsync(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'eval_ro' command"));
+        _transaction.StringGetAsync(_redisKey, CommandFlags.DemandMaster).Returns(_serializer.Serialize(snapshot));
+        _transaction.KeyTimeToLiveAsync(_redisKey, CommandFlags.DemandMaster).Returns(TimeSpan.FromMinutes(9));
+        _transaction.ExecuteAsync(CommandFlags.DemandMaster).Returns(true);
+
+        var entry = (await Sut.ReadSnapshotAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken)).Entry!;
+
+        entry.Value.Should().Be(snapshot);
+        await _transaction.Received(1).ExecuteAsync(CommandFlags.DemandMaster);
+    }
+
+    [Fact]
+    public async Task ReadSnapshot_sends_no_script_on_v7_when_read_scripts_are_off()
+    {
+        _version = new(7, 0);
+        _cacheOptions.ReadScriptsEnabled = false;
+        var snapshot = _fixture.Create<string>();
+        _transaction.StringGetAsync(_redisKey, CommandFlags.DemandMaster).Returns(_serializer.Serialize(snapshot));
+        _transaction.KeyTimeToLiveAsync(_redisKey, CommandFlags.DemandMaster).Returns(TimeSpan.FromMinutes(9));
+        _transaction.ExecuteAsync(CommandFlags.DemandMaster).Returns(true);
+
+        var entry = (await Sut.ReadSnapshotAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken)).Entry!;
+
+        entry.Value.Should().Be(snapshot);
+        await _transaction.Received(1).ExecuteAsync(CommandFlags.DemandMaster);
+        await _database.DidNotReceive().ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>());
+    }
+
+    [Fact]
+    public async Task ReadSnapshot_reads_a_null_script_reply_as_a_missing_key_v7()
+    {
+        _version = new(7, 0);
+        _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), CommandFlags.DemandMaster)
+            .Returns(RedisResult.Create(RedisValue.Null));
+
+        var snapshot = await Sut.ReadSnapshotAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        snapshot.Should().Be(new SnapshotRead<string>(SnapshotOutcome.Absent, null));
+        _database.DidNotReceive().CreateTransaction(Arg.Any<object?>());
+    }
+
+    [Fact]
     public async Task GetCacheEntry_reads_with_a_get_and_a_pttl_and_no_transaction()
     {
         var expectedValue = _fixture.Create<string>();

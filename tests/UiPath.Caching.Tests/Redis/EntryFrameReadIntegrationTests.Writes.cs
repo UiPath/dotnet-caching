@@ -125,7 +125,7 @@ public sealed partial class EntryFrameReadIntegrationTests
         comparer.Seen.Should().Equal(["B"], "the comparer sees the second read alone, and the compare-and-set expects its bytes");
         result.Outcome.Should().Be(ChangeOutcome.Replaced);
         ((byte[]?)await Db.StringGetAsync(raw)).Should().Equal(node.Encode("C", null));
-        node.Log().Count(c => c == "MULTI").Should().BeGreaterThanOrEqualTo(2, "the snapshot, then the anchored read");
+        node.Log().Count(c => scripts == Scripts.On ? IsScript(c) : c == "MULTI").Should().BeGreaterThanOrEqualTo(2, "the snapshot, then the anchored read");
     }
 
     [Fact]

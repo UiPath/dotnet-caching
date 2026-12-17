@@ -195,11 +195,16 @@ public sealed class RedisOnlyStaleReadIntegrationTests(RedisContainerFixture fix
         (await ReadEntryAsync(node)).Value.Should().Be("confirmed");
 
         var log = _rig.Log.Take();
-        log.TakeLast(4).Select(c => c.Command).Should().Equal(Transaction);
-        log.TakeLast(3).Should().OnlyContain(c => c.Flags == CommandFlags.DemandMaster);
         if (fixture.SupportsEvalRo && fixture.ServerVersion.Major >= 7)
         {
+            log.Select(c => c.Command).Should().Equal("EVAL_RO", "EVAL_RO");
             log[0].Should().Be(("EVAL_RO", CommandFlags.PreferReplica));
+            log[1].Should().Be(("EVAL_RO", CommandFlags.DemandMaster), "the confirm read is one script on the master");
+        }
+        else
+        {
+            log.TakeLast(4).Select(c => c.Command).Should().Equal(Transaction);
+            log.TakeLast(3).Should().OnlyContain(c => c.Flags == CommandFlags.DemandMaster);
         }
     }
 
@@ -369,20 +374,26 @@ public sealed class RedisOnlyStaleReadIntegrationTests(RedisContainerFixture fix
         var scripted = mode != ScriptMode.Off && fixture.SupportsEvalRo && fixture.ServerVersion.Major >= 7;
         string[] anchored = scripted ? ["EVAL_RO"] : Transaction;
         string[] late = scripted ? ["EVAL_RO"] : ["GET", "PTTL"];
+        var confirm = anchored;
         string[] expected = discovery switch
         {
             Discovery.GateOpenLive => anchored,
-            Discovery.GateOpenExpired => [.. anchored, .. Transaction],
+            Discovery.GateOpenExpired => [.. anchored, .. confirm],
             Discovery.GateClosedLive => [.. late, .. anchored],
-            Discovery.GateClosedExpired => [.. late, .. Transaction],
-            Discovery.ExpiresDuringDiscovery => [.. late, .. anchored, .. Transaction],
+            Discovery.GateClosedExpired => [.. late, .. confirm],
+            Discovery.ExpiresDuringDiscovery => [.. late, .. anchored, .. confirm],
             _ => throw new ArgumentOutOfRangeException(nameof(discovery)),
         };
         var log = _rig.Log.Take();
         log.Select(c => c.Command).Should().Equal(expected);
         log.Should().NotContain(c => c.Command == "EXEC" && c.Flags != CommandFlags.DemandMaster);
         var scriptFlags = mode == ScriptMode.Replica ? CommandFlags.PreferReplica : CommandFlags.PreferMaster;
-        log.Should().NotContain(c => c.Command == "EVAL_RO" && c.Flags != scriptFlags);
+        var confirmed = discovery is Discovery.GateOpenExpired or Discovery.GateClosedExpired or Discovery.ExpiresDuringDiscovery;
+        log.Where((c, i) => !(scripted && confirmed && i == log.Count - 1)).Should().NotContain(c => c.Command == "EVAL_RO" && c.Flags != scriptFlags);
+        if (scripted && confirmed)
+        {
+            log[^1].Flags.Should().Be(CommandFlags.DemandMaster, "the confirm read is one script on the master");
+        }
     }
 
     [Fact]

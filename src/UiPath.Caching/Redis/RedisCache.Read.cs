@@ -165,12 +165,20 @@ internal sealed partial class RedisCache
     private static bool NeedsTimeToLive(in RedisValue value, DateTimeOffset now) =>
         !value.IsNull && !(TryReadFrame(value, out var frame, decodeETag: false) && (frame.HasWindow || (frame.HasDeadline && frame.Expiration > now)));
 
-    /// <summary>One attempt at the read: the snapshot transaction, the script, or a GET with a PTTL.</summary>
+    /// <summary>One attempt at the read: the script, or without it the snapshot transaction or a GET with a PTTL.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private static async ValueTask<bool> ReadOnceAsync(RedisCache self, RedisKey key, EntryReadSlot read, bool atomic)
     {
         if (atomic)
         {
+            // One script reads the pair as one command where the transaction sends five; it runs on the primary, as the transaction does.
+            if (await self.TryReadScriptAsync(ReadWithExpirationScript, [key], self._logReadScriptUnavailable, flags: CommandFlags.DemandMaster).ConfigureAwait(false) is { } snapshot)
+            {
+                var (snapshotScriptValue, snapshotScriptExpiration) = ReadReply(snapshot, self.Clock);
+                read.TrySet(snapshotScriptValue, snapshotScriptExpiration);
+                return true;
+            }
+
             var transaction = self.Database.CreateTransaction();
             var snapshotValue = transaction.StringGetAsync(key, CommandFlags.DemandMaster);
             var snapshotTimeToLive = transaction.KeyTimeToLiveAsync(key, CommandFlags.DemandMaster);

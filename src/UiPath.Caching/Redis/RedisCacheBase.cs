@@ -371,9 +371,9 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     /// <summary>Whether a read can fetch value and expiration in one script; otherwise it sends a <c>GET</c> with <c>PTTL</c>.</summary>
     private protected bool IsReadScriptAvailable() => SupportsExpireTime && !_noReadScript;
 
-    /// <summary>Runs a read-only script on Redis 7 and later when the server has not refused scripts. Null tells the caller to read with a <c>GET</c> and <c>PTTL</c>: scripts are off, or the server just refused one, which turns them off for good. Until one script has succeeded, any error the server replies with counts as a refusal, so a server or proxy that cannot run them never turns reads into misses; after that, only a refusal (unknown or not permitted) does. A timeout, a lost connection or a transient reply (loading, busy, failing over, cluster down) never does: it propagates to the read pipeline. A key the ACL refuses never turns them off: the pair would be refused the same key.</summary>
+    /// <summary>Runs a read-only script on Redis 7 and later when the server has not refused scripts. Null tells the caller to read with a <c>GET</c> and <c>PTTL</c>: scripts are off, or the server just refused one, which turns them off for good. Until one script has succeeded, any error the server replies with counts as a refusal, so a server or proxy that cannot run them never turns reads into misses; after that, only a refusal (unknown or not permitted) does. A timeout, a lost connection or a transient reply (loading, busy, failing over, cluster down) never does: it propagates to the read pipeline. A key the ACL refuses never turns them off: the pair would be refused the same key. <paramref name="flags"/> replaces the read flags of the keys, for a read that must reach the primary.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
-    private protected async ValueTask<RedisResult?> TryReadScriptAsync(string script, RedisKey[] keys, Action<Exception> logUnavailable, RedisValue[]? values = null)
+    private protected async ValueTask<RedisResult?> TryReadScriptAsync(string script, RedisKey[] keys, Action<Exception> logUnavailable, RedisValue[]? values = null, CommandFlags? flags = null)
     {
         if (!SupportsExpireTime || _noReadScript)
         {
@@ -382,7 +382,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
 
         try
         {
-            var reply = await Database.ScriptEvaluateReadOnlyAsync(script, keys, values, ReadFlagsFor(keys)).ConfigureAwait(false);
+            var reply = await Database.ScriptEvaluateReadOnlyAsync(script, keys, values, flags ?? ReadFlagsFor(keys)).ConfigureAwait(false);
             _readScriptWorked = true;
             return reply;
         }

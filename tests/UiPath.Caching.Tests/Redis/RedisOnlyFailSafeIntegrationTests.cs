@@ -446,8 +446,9 @@ public sealed class RedisOnlyFailSafeIntegrationTests(RedisContainerFixture fixt
         afterTtl.Should().NotBeNull().And.BeLessThanOrEqualTo(beforeTtl!.Value);
         var commands = _rig.Log.Take();
         var probe = fixture.SupportsEvalRo ? new[] { "EVAL_RO" } : ["MULTI", "GET", "PTTL", "EXEC"];
-        commands.Select(c => c.Command).Should().Equal([.. probe, "MULTI", "GET", "PTTL", "EXEC"]);
-        commands.TakeLast(3).Should().OnlyContain(c => (c.Flags & CommandFlags.DemandMaster) == CommandFlags.DemandMaster);
+        var confirm = fixture.SupportsEvalRo ? new[] { "EVAL_RO" } : ["MULTI", "GET", "PTTL", "EXEC"];
+        commands.Select(c => c.Command).Should().Equal([.. probe, .. confirm]);
+        commands.TakeLast(fixture.SupportsEvalRo ? 1 : 3).Should().OnlyContain(c => (c.Flags & CommandFlags.DemandMaster) == CommandFlags.DemandMaster);
     }
 
     [Theory]
