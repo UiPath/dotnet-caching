@@ -282,19 +282,19 @@ internal sealed partial class RouterAdvertiser(
 
     private async Task PruneAsync()
     {
-        await PruneAsync(store).ConfigureAwait(false);
-        if (Mirror is { } mirror)
-        {
-            await PruneAsync(mirror).ConfigureAwait(false);
-        }
+        // At once, so an instance that hangs holds the loop for one interval and not two.
+        await Task.WhenAll(PruneAsync(store), Mirror is { } mirror ? PruneAsync(mirror) : Task.CompletedTask).ConfigureAwait(false);
     }
 
     private async Task PruneAsync(RouterAdvertisementStore target)
     {
+        // Capped at one interval, so an instance that hangs in a prune does not stale the entry on the other.
+        using var cap = new CancellationTokenSource(interval, clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, cap.Token);
         try
         {
-            var entries = await target.ReadAsync(_stop.Token).ConfigureAwait(false);
-            await target.PruneAsync([.. entries.Where(e => e.Age > Gone).Select(e => (e.Field, e.Stamp))], _stop.Token).ConfigureAwait(false);
+            var entries = await target.ReadAsync(linked.Token).WaitAsync(linked.Token).ConfigureAwait(false);
+            await target.PruneAsync([.. entries.Where(e => e.Age > Gone).Select(e => (e.Field, e.Stamp))], linked.Token).WaitAsync(linked.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

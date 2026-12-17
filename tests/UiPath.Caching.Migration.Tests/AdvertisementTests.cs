@@ -243,6 +243,48 @@ public sealed class AdvertisementTests
     }
 
     [Fact]
+    public async Task A_mirror_whose_prune_hangs_does_not_stop_the_refreshes_of_the_store()
+    {
+        const int PruneEvery = 10;
+        var storeWrites = 0;
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var interval = TimeSpan.FromSeconds(15);
+        var clock = new SignalingTimeProvider(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        void OnStoreWrite()
+        {
+            if (Interlocked.Increment(ref storeWrites) >= PruneEvery + 3)
+            {
+                reached.TrySetResult();
+            }
+        }
+
+        var advertiser = new RouterAdvertiser(
+            new RouterAdvertisementStore(_ => ValueTask.FromResult(Pruneable(OnStoreWrite, hangRead: false)), "caching:nodes"),
+            "urn:test",
+            "test-build",
+            [],
+            interval,
+            TimeSpan.FromSeconds(120),
+            clock,
+            NullLogger.Instance)
+        {
+            Mirror = new RouterAdvertisementStore(_ => ValueTask.FromResult(Pruneable(() => { }, hangRead: true)), "caching:nodes"),
+        };
+
+        advertiser.Start();
+        try
+        {
+            await clock.AdvanceUntilAsync(reached.Task, interval, Ct);
+        }
+        finally
+        {
+            await advertiser.StopAsync(TimeSpan.FromSeconds(1));
+        }
+
+        Volatile.Read(ref storeWrites).Should().BeGreaterThanOrEqualTo(PruneEvery + 3, "the store keeps receiving writes after the prune that hangs on the mirror");
+    }
+
+    [Fact]
     public async Task A_stalled_connection_never_holds_the_stop()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -475,6 +517,25 @@ public sealed class AdvertisementTests
 
         onWrite();
         return Task.FromResult(RedisResult.Create(RedisValue.Null));
+    });
+
+    // A database that answers the entry's write script and the prune's read of an empty hash, or never answers the read.
+    private static IDatabase Pruneable(Action onWrite, bool hangRead) => InterceptingProxy.Wrap<IDatabase>(null!, (method, _) =>
+    {
+        switch (method.Name)
+        {
+            case nameof(IDatabase.ScriptEvaluateAsync):
+                onWrite();
+                return Task.FromResult(RedisResult.Create(RedisValue.Null));
+            case nameof(IDatabase.ExecuteAsync):
+                return hangRead
+                    ? new TaskCompletionSource<RedisResult>().Task
+                    : Task.FromResult(RedisResult.Create([RedisResult.Create((RedisValue)"1"), RedisResult.Create((RedisValue)"0")]));
+            case nameof(IDatabase.HashGetAllAsync):
+                return Task.FromResult(Array.Empty<HashEntry>());
+            default:
+                return null;
+        }
     });
 
     private sealed class ErrorSignal : ILogger
