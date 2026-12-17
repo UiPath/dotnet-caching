@@ -195,6 +195,39 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
         (await Db.KeyExistsAsync(RedisKeyOf("a"))).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(KnownTopicNames.RedisStreams)]
+    [InlineData(KnownTopicNames.RedisPubSub)]
+    public async Task A_burst_of_removals_on_one_node_evicts_those_keys_on_another_and_keeps_its_other_entries(string transport)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
+        var removerNode = NewNode("remover", () => true, TimeSpan.FromMinutes(5), transport);
+        var readerNode = NewNode("reader", () => true, TimeSpan.FromMinutes(5), transport);
+        var remover = Cache(removerNode);
+        var reader = Cache(readerNode);
+        await Task.WhenAll(ReadyAsync(removerNode), ReadyAsync(readerNode));
+        string[] keys = [.. Enumerable.Range(0, 20).Select(i => $"burst{i}")];
+        // Seeded by the reader, whose own events it ignores.
+        foreach (var key in keys.Append("keep"))
+        {
+            await reader.SetAsync(key, [1], Lifetime, Ct);
+        }
+
+        (await reader.GetAsync("keep", Ct)).Should().Equal([1L]);
+        // Redis no longer has the entry, so only the local copy can answer for it.
+        await Db.KeyDeleteAsync(RedisKeyOf("keep"));
+        (await reader.GetAsync("keep", Ct)).Should().Equal([1L]);
+
+        await Task.WhenAll(keys.Select(key => remover.RemoveAsync(key, Ct).AsTask()));
+
+        foreach (var key in keys)
+        {
+            await UntilAsync(async () => await reader.GetAsync(key, Ct) is null, $"the reader evicted {key}");
+        }
+
+        (await reader.GetAsync("keep", Ct)).Should().Equal([1L], "the removals named their keys and did not clear the reader's cache");
+    }
+
     [Fact]
     public async Task A_value_the_envelope_cannot_read_is_a_counted_miss_that_leaves_the_key_in_place()
     {
@@ -209,6 +242,21 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
         meters.Count(RouterTelemetry.RouterUnreadable).Should().BeGreaterThanOrEqualTo(1);
         meters.Count(RouterTelemetry.RouterUnreadable, "path_reason", "other_client_unreadable").Should().Be(1);
         (await Db.KeyExistsAsync(RedisKeyOf("bad"))).Should().BeTrue("the library does not delete what it cannot read");
+    }
+
+    // A bound on an event that crosses a real broker: the wait ends when it is seen, and fails the test when it is not.
+    private static async Task UntilAsync(Func<Task<bool>> condition, string what)
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        while (!await condition())
+        {
+            if (bound.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Not seen within the bound: {what}.");
+            }
+
+            await Task.Yield();
+        }
     }
 
     private static ICache<List<long>> Cache(ServiceProvider node) => node.GetRequiredService<IRouter>().Get<List<long>>("lists");

@@ -286,6 +286,20 @@ public sealed class InstanceMoveClearTests : RouterTestBase
         Invalidations(Bus).Should().BePositive();
     }
 
+    [Fact]
+    public async Task The_removals_of_a_cache_on_an_instance_move_are_not_merged()
+    {
+        var routed = Attach(Runtime(InstanceStates.Record(KeyMoveStates.Copying, 3)));
+        Bus.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var sends = Enumerable.Range(0, 4).Select(n => routed.AnnounceOnceAsync($"k{n}").AsTask()).ToArray();
+
+        Bus.Attempts.Should().Be(4, "each removal is published as it comes, where a merger would hold three of them behind the first");
+        Bus.Hold.SetResult();
+        (await Task.WhenAll(sends).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
+        Bus.Events.Select(e => e.Type).Should().Equal(Enumerable.Repeat(KnownEventTypes.CacheRemoved, 4));
+    }
+
     [Theory]
     [InlineData(2, 2)]
     [InlineData(65, 64)]

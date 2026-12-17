@@ -1,9 +1,16 @@
+using Microsoft.Extensions.Logging.Abstractions;
+
 namespace UiPath.Caching.Migration.Tests.Support;
 
 /// <summary>An in-process event bus: each node sees every event the other nodes publish, as the real topics do.</summary>
 internal sealed class FakeBus
 {
     private readonly List<(string Topic, Uri Node, IObserver<ICacheEvent> Observer)> _subscribers = [];
+
+    // Publishes held together are released together, so they reach the bus from several threads.
+    private readonly Lock _log = new();
+    private int _published;
+    private int _attempts;
 
     public bool FailPublish { get; set; }
 
@@ -19,7 +26,7 @@ internal sealed class FakeBus
     /// <summary>When set, a publish waits for it before it goes out, as a hung broker would.</summary>
     public TaskCompletionSource? Hold { get; set; }
 
-    public int Published { get; private set; }
+    public int Published => Volatile.Read(ref _published);
 
     /// <summary>Subscriptions that are in place.</summary>
     public int Subscriptions => Snapshot().Length;
@@ -31,7 +38,7 @@ internal sealed class FakeBus
     public string FailCreateFor { get; set; } = string.Empty;
 
     /// <summary>Publishes that reached the broker call, whether they were held, failed or went out.</summary>
-    public int Attempts { get; private set; }
+    public int Attempts => Volatile.Read(ref _attempts);
 
     public Action? OnAttempt { get; set; }
 
@@ -80,27 +87,26 @@ internal sealed class FakeBus
             return false;
         }
 
-        Published++;
-        Events.Add(ev);
-        Topics.Add(topic);
+        lock (_log)
+        {
+            Interlocked.Increment(ref _published);
+            Events.Add(ev);
+            Topics.Add(topic);
+        }
+
         OnPublish?.Invoke(ev);
+        // The library's own subject delivers it: what an observer hears of a topic invalidation depends on it, and a copy of its rules here would drift.
+        var subject = new KeyedSubject<ICacheEvent>(NullLogger.Instance);
         foreach (var (subscribedTopic, node, observer) in Snapshot())
         {
-            if (subscribedTopic != topic || node == from)
+            if (subscribedTopic == topic && node != from)
             {
-                continue;
-            }
-
-            if (ev.Type == KnownEventTypes.TopicInvalidated && observer is IMissedEventsObserver missed)
-            {
-                missed.OnEventsMissed(MissedEventsReason.Lost);
-            }
-            else
-            {
-                observer.OnNext(ev);
+                subject.Subscribe(observer);
             }
         }
 
+        // Not disposed: that would complete the observers, which stay subscribed on the bus.
+        subject.OnNext(ev);
         return true;
     }
 
@@ -144,7 +150,7 @@ internal sealed class FakeBus
 
         public async ValueTask<bool> PublishAsync(ICacheEvent @event, CancellationToken token = default)
         {
-            bus.Attempts++;
+            Interlocked.Increment(ref bus._attempts);
             bus.OnAttempt?.Invoke();
             if (bus.Hold is { } hold)
             {
