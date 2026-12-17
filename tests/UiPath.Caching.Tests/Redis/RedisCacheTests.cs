@@ -1372,6 +1372,7 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         var entry = (await Sut.ReadSnapshotAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken)).Entry!;
 
         entry.Value.Should().Be(snapshot);
+        await _database.Received(1).ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), CommandFlags.DemandMaster);
         await _transaction.Received(1).ExecuteAsync(CommandFlags.DemandMaster);
     }
 

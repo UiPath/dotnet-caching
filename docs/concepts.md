@@ -431,7 +431,7 @@ without any additional shared state.
 A node that wins the per-key lock first reads the key from the shared tier, once per
 rehydration; that read counts in the Redis read metrics. The built-in Redis caches take
 the value and its remaining lifetime from that read as one snapshot, in a single
-read-only script on the primary (a transaction before Redis 7 or with scripts off), so a write that lands meanwhile can never pair an old value
+read-only script on the primary (a transaction before Redis 7, with scripts off, and for a hash cache), so a write that lands meanwhile can never pair an old value
 with the new lifetime. An inner cache that does not offer such a read, a custom `ICache` or
 `IHashCache`, never adopts: its rehydrations run the generator as before. If the shared copy is not yet
 past the threshold (more than `1 - Threshold` of the lifetime left), because another node
