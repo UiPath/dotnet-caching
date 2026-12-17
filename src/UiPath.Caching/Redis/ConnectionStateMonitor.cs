@@ -19,6 +19,7 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
     private readonly ICachingTelemetryProvider _telemetryProvider;
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _monitorInterval;
+    private readonly int[] _readFailing;
     // Guards the outage mark, the observed flag and the timer, so failures, restores and polling change them one at a time.
     // Never held while reading _isConnected: a Lazy holds its own lock while it evaluates, and its factory marks outages.
     private readonly Lock _gate = new();
@@ -27,7 +28,6 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
     private bool _disposed;
     private bool _down;
     private bool _observed;
-    private int _readFailing;
     private EventHandler? _recovered;
 
     public ConnectionStateMonitor(
@@ -49,6 +49,7 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
         // A zero period makes a one-shot timer, which could miss a recovery for good; infinite stays the explicit opt-out.
         _monitorInterval = monitorInterval == TimeSpan.Zero ? DefaultMonitorInterval : monitorInterval;
         _connectionStates = connectionStates;
+        _readFailing = new int[connectionStates.Length];
         ResetIsConnected();
         foreach (var connectionState in _connectionStates)
         {
@@ -247,23 +248,31 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
     }
 
     /// <summary>The states themselves, read without evaluating the cached <see cref="IsConnected"/>, which would fix its value earlier than its readers expect.</summary>
-    private bool AllConnected() => Array.TrueForAll(_connectionStates, ReadsConnected);
+    private bool AllConnected()
+    {
+        for (var i = 0; i < _connectionStates.Length; i++)
+        {
+            if (!ReadsConnected(i))
+            {
+                return false;
+            }
+        }
 
-    /// <summary>
-    /// A state whose <see cref="IConnectionState.IsConnected"/> throws, such as a connector that cannot create its connection yet, reads as not connected:
-    /// the poll runs on a timer, where the exception would crash the process. The first failure after a good read is tracked with its exception type.
-    /// </summary>
-    private bool ReadsConnected(IConnectionState state)
+        return true;
+    }
+
+    /// <summary>A state that throws reads as not connected: an exception on the poll timer would crash the process. Its first failure after a good read is tracked.</summary>
+    private bool ReadsConnected(int index)
     {
         try
         {
-            var connected = state.IsConnected;
-            Volatile.Write(ref _readFailing, 0);
+            var connected = _connectionStates[index].IsConnected;
+            Volatile.Write(ref _readFailing[index], 0);
             return connected;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            if (Interlocked.Exchange(ref _readFailing, 1) == 0)
+            if (Interlocked.Exchange(ref _readFailing[index], 1) == 0)
             {
                 TrackEvent(EventStateReadFailed, new KeyValuePair<string, string>(PropExceptionType, ex.GetType().FullName ?? ex.GetType().Name));
             }

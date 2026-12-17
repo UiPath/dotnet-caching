@@ -1,7 +1,11 @@
+using UiPath.Caching.Tests.Telemetry;
+
 namespace UiPath.Caching.Tests.Broadcast;
 
 public class ConnectionStateMonitorTests : IAsyncLifetime
 {
+    private const string StateReadFailedEvent = "Redis.StateReadFailed";
+
     private readonly ManualTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
     private IConnectionState[] _connectionStates = default!;
@@ -60,6 +64,41 @@ public class ConnectionStateMonitorTests : IAsyncLifetime
         throws = false;
         _clock.Advance(TimeSpan.FromMilliseconds(100));
         Sut.IsConnected.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_state_that_keeps_throwing_is_tracked_once_even_when_a_healthy_state_is_read_first()
+    {
+        var telemetry = new RecordingTelemetryProvider();
+        _connectionStates[0].IsConnected.Returns(true);
+        _connectionStates[1].IsConnected.Returns(_ => throw new InvalidOperationException("The connection is not created yet."));
+        _sut = new ConnectionStateMonitor(telemetry, TimeSpan.FromMilliseconds(100), _clock, _connectionStates);
+
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
+        _sut.IsConnected.Should().BeFalse();
+
+        var tracked = telemetry.Events.Where(e => e.Name == StateReadFailedEvent).ToList();
+        tracked.Should().ContainSingle().Which.Properties.Should().Contain("exceptionType", typeof(InvalidOperationException).ToString());
+    }
+
+    [Fact]
+    public void A_state_that_throws_again_after_a_good_read_is_tracked_again()
+    {
+        var telemetry = new RecordingTelemetryProvider();
+        var throws = true;
+        _connectionStates[0].IsConnected.Returns(true);
+        _connectionStates[1].IsConnected.Returns(_ => throws ? throw new InvalidOperationException("The connection is not created yet.") : true);
+        _sut = new ConnectionStateMonitor(telemetry, TimeSpan.FromMilliseconds(100), _clock, _connectionStates);
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
+        telemetry.Events.Count(e => e.Name == StateReadFailedEvent).Should().Be(1);
+
+        throws = false;
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
+        throws = true;
+        _sut.IsConnected.Should().BeFalse();
+
+        telemetry.Events.Count(e => e.Name == StateReadFailedEvent).Should().Be(2);
     }
 
     [Fact]
