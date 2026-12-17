@@ -223,16 +223,24 @@ public sealed class RouterRedisTests(RedisFixture fixture) : IAsyncLifetime
         // The first removal is held in flight; the others arrive behind it and wait together.
         var hold = removerNode.GetRequiredService<RedisTopicSignals>().HoldNextPublish();
         var removals = new List<Task> { remover.RemoveAsync(keys[0], Ct).AsTask() };
-        await hold.Taken.WaitAsync(Ct);
-        var merger = ((RoutedCache<List<long>>)remover).Removals!;
-        foreach (var key in keys.Skip(1))
+        try
         {
-            removals.Add(remover.RemoveAsync(key, Ct).AsTask());
+            await hold.Taken.WaitAsync(TimeSpan.FromSeconds(20), Ct);
+            var merger = ((RoutedCache<List<long>>)remover).Removals!;
+            foreach (var key in keys.Skip(1))
+            {
+                removals.Add(remover.RemoveAsync(key, Ct).AsTask());
+            }
+
+            await UntilAsync(() => Task.FromResult(merger.Waiting == keys.Length - 1), "the other removals wait behind the first");
+        }
+        finally
+        {
+            // A held publish never ends on its own: the node's clock is stopped, so a failed wait must not leave it.
+            hold.Release();
         }
 
-        await UntilAsync(() => Task.FromResult(merger.Waiting == keys.Length - 1), "the other removals wait behind the first");
-        hold.Release();
-        await Task.WhenAll(removals).WaitAsync(Ct);
+        await Task.WhenAll(removals).WaitAsync(TimeSpan.FromSeconds(20), Ct);
 
         foreach (var key in keys)
         {

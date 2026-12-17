@@ -6,6 +6,8 @@ namespace UiPath.Caching.Migration.Tests;
 
 public sealed class RemovalMergerTests
 {
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(20);
+
     private readonly Channel<Send> _sends = Channel.CreateUnbounded<Send>();
     private readonly RemovalMerger _sut;
     private int _bounded;
@@ -290,8 +292,45 @@ public sealed class RemovalMergerTests
             send.Result.SetResult(true);
         }
 
-        (await Task.WhenAll(published.Prepend(held)).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
+        (await WithinBoundAsync(Task.WhenAll(published.Prepend(held)), "every caller is answered")).Should().OnlyContain(sent => sent);
         await IdleAsync();
+    }
+
+    // Before the stop, the waiting entries of this setup are sent: An_entry_holds_at_most_128_keys_and_the_next_key_opens_another.
+    [Fact]
+    public async Task Once_the_stop_is_cancelled_the_waiting_entries_are_answered_false_and_not_sent()
+    {
+        using var stop = new CancellationTokenSource();
+        var publishes = 0;
+        var firstSend = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        ValueTask<bool> Send()
+        {
+            if (Interlocked.Increment(ref publishes) == 1)
+            {
+                started.TrySetResult();
+                return new ValueTask<bool>(firstSend.Task);
+            }
+
+            return new ValueTask<bool>(true);
+        }
+
+        var sut = new RemovalMerger(_ => Send(), _ => Send(), stop: stop.Token);
+        var held = sut.PublishAsync("held").AsTask();
+        await WithinBoundAsync(started.Task, "the first publish started");
+
+        // Two entries wait: a full one of 128 keys and one of a single key.
+        var waiting = Enumerable.Range(1, RemovalMerger.MaxKeys + 1).Select(i => sut.PublishAsync($"k{i}").AsTask()).ToArray();
+        sut.Waiting.Should().BeGreaterThan(0);
+        await stop.CancelAsync();
+        firstSend.SetResult(true);
+
+        (await WithinBoundAsync(held, "the held publish is answered")).Should().BeTrue("its own publish ended");
+        (await WithinBoundAsync(Task.WhenAll(waiting), "the waiting callers are answered")).Should().OnlyContain(sent => !sent);
+        await IdleAsync(sut);
+        publishes.Should().Be(1, "nothing was sent after the stop");
+        sut.Waiting.Should().Be(0);
     }
 
     [Fact]
@@ -337,8 +376,8 @@ public sealed class RemovalMergerTests
 
         first.Should().BeTrue("the first caller is not held by the sends of the others");
         startedOnCaller.Should().Be(RemovalMerger.MaxInlineSends + 1, "its own publish, then the inline sends the merger allows one caller");
-        await done.Task.WaitAsync(Ct);
-        (await Task.WhenAll(answers).WaitAsync(Ct)).Should().OnlyContain(sent => sent);
+        await WithinBoundAsync(done.Task, "the rounds ended");
+        (await WithinBoundAsync(Task.WhenAll(answers), "every caller is answered")).Should().OnlyContain(sent => sent);
         await IdleAsync(sut);
         threads.Should().HaveCount(rounds);
         threads.Count(thread => thread == callerThread).Should().Be(startedOnCaller, "the rest was sent from the thread pool");
@@ -595,6 +634,31 @@ public sealed class RemovalMergerTests
 
     private static ValueTask<bool> Held(Send send) => new(send.Result.Task);
 
+    // A wait that a regression would never end fails after the bound instead of at the end of the run.
+    private static async Task<T> WithinBoundAsync<T>(Task<T> task, string what)
+    {
+        try
+        {
+            return await task.WaitAsync(Bound, Ct);
+        }
+        catch (TimeoutException)
+        {
+            throw new TimeoutException($"Not done within {Bound.TotalSeconds:0} seconds: {what}.");
+        }
+    }
+
+    private static async Task WithinBoundAsync(Task task, string what)
+    {
+        try
+        {
+            await task.WaitAsync(Bound, Ct);
+        }
+        catch (TimeoutException)
+        {
+            throw new TimeoutException($"Not done within {Bound.TotalSeconds:0} seconds: {what}.");
+        }
+    }
+
     // The bound only turns an idle state that never comes into a failure; it is not a delay.
     private static async Task IdleAsync(RemovalMerger merger)
     {
@@ -615,7 +679,7 @@ public sealed class RemovalMergerTests
 
     private Task<bool> Publish(string key) => _sut.PublishAsync(key).AsTask();
 
-    private async Task<Send> NextAsync() => await _sends.Reader.ReadAsync(Ct);
+    private async Task<Send> NextAsync() => await WithinBoundAsync(_sends.Reader.ReadAsync(Ct).AsTask(), "the next send started");
 
     // The flow answers the callers before it looks for more, so a test that needs it ended waits for that.
     private Task IdleAsync() => IdleAsync(_sut);

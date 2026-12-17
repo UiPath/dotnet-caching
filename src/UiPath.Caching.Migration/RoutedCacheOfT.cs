@@ -521,7 +521,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         var removals = new RemovalMerger(
             key => TryPublishRemovalAsync(publisher, key, _topic),
             keys => TryPublishAsync((Cache: this, Topics: topics, Events: events, Keys: keys), static s => s.Cache.PublishMergedRemovalsAsync(s.Topics, s.Events, s.Keys)),
-            waiting => TryPublishAsync(waiting, static entry => entry));
+            waiting => TryPublishAsync(waiting, static entry => entry),
+            _core.StopToken);
         return new LibraryAttachment(this, library, publisher, topic, subscription, direct, versions, (topics, events, sweep)) { Channel = channel, Removals = removals };
     }
 

@@ -91,7 +91,7 @@ internal sealed class RedisTopicSignals(string[] topicNames, bool streams = true
     internal IDatabase Observe(IDatabase db) => InterceptingProxy.Wrap(db, (method, args) => method.Name switch
     {
         nameof(IDatabase.StreamAddAsync) or nameof(IDatabase.PublishAsync) or nameof(IDatabase.ScriptEvaluateAsync)
-            when Volatile.Read(ref _hold) is not null && args.Any(IsTopicArgument) && Interlocked.Exchange(ref _hold, null) is { } hold =>
+            when Volatile.Read(ref _hold) is not null && IsPublish(method, args) && args.Any(IsTopicArgument) && Interlocked.Exchange(ref _hold, null) is { } hold =>
             HeldPublish(hold, method, db, args),
 
         // A Pub/Sub publish goes through the database the connection hands out, so while a hold waits that connection is observed too.
@@ -162,6 +162,10 @@ internal sealed class RedisTopicSignals(string[] topicNames, bool streams = true
         typeof(RedisTopicSignals).GetMethod(nameof(HeldAsync), BindingFlags.NonPublic | BindingFlags.Static)!
             .MakeGenericMethod(method.ReturnType.GetGenericArguments()[0])
             .Invoke(null, [hold, method, target, args])!;
+
+    // The stream reader also evaluates a script on the topic's key (check and read), so a script is a publish only when it adds to the stream: it holds the XADD and the reader's script does not.
+    private static bool IsPublish(MethodInfo method, object?[] args) =>
+        method.Name != nameof(IDatabase.ScriptEvaluateAsync) || args is [string script, ..] && script.Contains("'XADD'", StringComparison.Ordinal);
 
     private async ValueTask<IConnectionMultiplexer> ConnectAsync(ConfigurationOptions configuration, CancellationToken token)
     {

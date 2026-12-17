@@ -7,7 +7,8 @@ namespace UiPath.Caching.Migration;
 internal sealed class RemovalMerger(
     Func<string, ValueTask<bool>> publishOne,
     Func<IReadOnlyCollection<string>, ValueTask<bool>> publishMany,
-    Func<ValueTask<bool>, ValueTask<bool>>? bound = null)
+    Func<ValueTask<bool>, ValueTask<bool>>? bound = null,
+    CancellationToken stop = default)
 {
     /// <summary>The property of a merged entry that names its keys. A node that does not know it clears the cache's local entries, which is always safe.</summary>
     internal const string KeysProperty = "_removedKeys_";
@@ -188,7 +189,8 @@ internal sealed class RemovalMerger(
     /// Starts the send of the entry that waits next, and the next after it while each ends at once, then returns: an entry that is still in flight carries
     /// on from its own end, and with none left the merger goes idle. The caller never waits for the send of another caller's entry.
     /// Callers that keep adding entries while each send ends at once cannot hold this one: after <see cref="MaxInlineSends"/> sends the flow goes on from the thread pool.
-    /// An entry is sent even when its callers gave up at their bound, as a publish that outlived its caller's bound always was. The router's drain waits for the callers, not for these sends, and a send after the router stopped counts as not published.
+    /// An entry is sent even when its callers gave up at their bound, as a publish that outlived its caller's bound always was. The router's drain waits for the callers, not for these sends.
+    /// Once <c>stop</c> is cancelled no waiting entry is sent any more, so nothing reaches a topic the router is releasing.
     /// </summary>
     private void SendWaiting()
     {
@@ -215,6 +217,13 @@ internal sealed class RemovalMerger(
     /// <summary>Starts the entry's send. True when it ended at once and its callers are answered; false when it is in flight, and it carries on from its own end.</summary>
     private bool Send(Entry entry)
     {
+        // The router has ended its calls and answers every caller that still waits; its topics are released next, and a send now would open one again.
+        if (stop.IsCancellationRequested)
+        {
+            entry.Published.TrySetResult(false);
+            return true;
+        }
+
         ValueTask<bool> send;
         try
         {
