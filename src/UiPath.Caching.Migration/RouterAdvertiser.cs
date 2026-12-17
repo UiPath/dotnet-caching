@@ -20,6 +20,7 @@ internal sealed partial class RouterAdvertiser(
     private TaskCompletionSource _nudge = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task? _loop;
     private int _left;
+    private bool _mirrorCapped;
 
     public string Field { get; } = nodeId + RouterAdvertisement.FieldSuffix;
 
@@ -195,9 +196,16 @@ internal sealed partial class RouterAdvertiser(
             {
                 failures = 0;
                 delay = interval;
+                var mirrorCapped = Volatile.Read(ref _mirrorCapped);
                 if (++writes % PruneEvery == 0)
                 {
                     await PruneAsync().ConfigureAwait(false);
+                }
+
+                if (mirrorCapped)
+                {
+                    // A mirror that hung for an interval has had its wait, so the store is refreshed about once per interval and not every two.
+                    delay = TimeSpan.FromTicks(Math.Max(0, (delay - clock.GetElapsedTime(started)).Ticks));
                 }
             }
             else
@@ -238,6 +246,7 @@ internal sealed partial class RouterAdvertiser(
     private async Task WriteStoresAsync(CancellationToken cancellationToken)
     {
         var current = Current();
+        Volatile.Write(ref _mirrorCapped, false);
 
         // Both at once and each capped at one interval: the store and the move's source are different instances, and one that is down or hangs must not stale the entry on the other.
         var mirrored = WriteMirrorAsync(current, cancellationToken);
@@ -277,6 +286,7 @@ internal sealed partial class RouterAdvertiser(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
         {
+            Volatile.Write(ref _mirrorCapped, cap.IsCancellationRequested);
             LogMirrorWriteFailed(ex);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

@@ -331,6 +331,83 @@ public sealed class AdvertisementTests
     }
 
     [Fact]
+    public async Task A_mirror_that_hangs_does_not_stretch_the_refreshes_of_the_store_past_one_interval()
+    {
+        var interval = TimeSpan.FromSeconds(15);
+        var clock = new SignalingTimeProvider(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        using var begun = new SemaphoreSlim(0);
+        var held = new System.Collections.Concurrent.ConcurrentQueue<TaskCompletionSource<RedisResult>>();
+        var open = false;
+        var hang = new TaskCompletionSource<IDatabase>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // The store's write is held until the test lets it end, so that the clock never moves while it is in flight.
+        var store = InterceptingProxy.Wrap<IDatabase>(null!, (method, _) =>
+        {
+            if (method.Name != nameof(IDatabase.ScriptEvaluateAsync))
+            {
+                return null;
+            }
+
+            var write = new TaskCompletionSource<RedisResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (Volatile.Read(ref open))
+            {
+                write.SetResult(RedisResult.Create(RedisValue.Null));
+            }
+            else
+            {
+                held.Enqueue(write);
+                begun.Release();
+            }
+
+            return write.Task;
+        });
+        var advertiser = new RouterAdvertiser(
+            new RouterAdvertisementStore(_ => ValueTask.FromResult(store), "caching:nodes"),
+            "urn:test",
+            "test-build",
+            [],
+            interval,
+            TimeSpan.FromSeconds(120),
+            clock,
+            NullLogger.Instance)
+        {
+            Mirror = new RouterAdvertisementStore(_ => new ValueTask<IDatabase>(hang.Task), "caching:nodes"),
+        };
+
+        using var watching = new CancellationTokenSource();
+        // The guard ends after the clock's wait bound with no timer asked for, so a write that never follows fails the test and does not hang it.
+        var guard = clock.WaitForTimerAsync(_ => false, watching.Token);
+        advertiser.Start();
+        try
+        {
+            for (var attempt = 1; attempt <= 3; attempt++)
+            {
+                var next = begun.WaitAsync(Ct);
+                (await Task.WhenAny(next, guard)).Should().BeSameAs(next, $"write {attempt} of the store follows the cap on the mirror's write at once, with no further interval");
+                held.TryDequeue(out var write).Should().BeTrue();
+                write!.SetResult(RedisResult.Create(RedisValue.Null));
+
+                // Only the mirror's cap is live now, and it is the wait of this attempt.
+                clock.Advance(interval);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref open, true);
+            while (held.TryDequeue(out var write))
+            {
+                write.TrySetResult(RedisResult.Create(RedisValue.Null));
+            }
+
+            await watching.CancelAsync();
+            await guard.WaitAsync(Ct).ContinueWith(_ => { }, TaskScheduler.Default);
+
+            // The departing write hangs on the mirror too, and ends on the cap.
+            await clock.AdvanceUntilAsync(advertiser.StopAsync(TimeSpan.FromSeconds(1)), interval, Ct);
+        }
+    }
+
+    [Fact]
     public async Task A_stalled_connection_never_holds_the_stop()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
