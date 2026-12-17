@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests;
 
@@ -97,6 +98,22 @@ public sealed class AdvertisementTests
         onSource.Store.Key.ToString().Should().Be("svc:" + name);
         onSource.CutoverStore.Should().BeOfType<RedisCutoverStore>().Which.StateKey("g").ToString().Should().StartWith("svc:");
         onConnector.Store.Key.ToString().Should().Be(name);
+    }
+
+    [Fact]
+    public async Task Without_an_instance_move_a_source_connection_carries_the_node_entry_and_the_cutover_records()
+    {
+        var section = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Caching:KeyNamespace"] = "app" }).Build().GetSection("Caching");
+        var source = InterceptingProxy.Wrap<IDatabase>(null!, (_, _) => null);
+        var root = new ServiceCollection().AddSingleton<IOptions<RedisCacheOptions>>(Options.Create(new RedisCacheOptions { KeyPrefix = "svc:" })).BuildServiceProvider();
+        var name = RouterServiceCollectionExtensions.NodeListKey(new CacheOptions(), new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance }).ToString();
+
+        var setup = AdvertisementSetup.TryCreate(root, new RouterBuilder().UseSourceConnection(() => source), "p1", section, NullLogger.Instance)!;
+
+        setup.Store.Key.ToString().Should().Be("svc:" + name);
+        (await setup.Store.DatabaseAsync(Ct)).Should().BeSameAs(source);
+        setup.CutoverStore.Should().BeOfType<RedisCutoverStore>().Which.StateKey("g").ToString().Should().StartWith("svc:");
+        setup.SourceStore.Should().BeNull();
     }
 
     [Theory]
