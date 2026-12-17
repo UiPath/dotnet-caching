@@ -24,6 +24,7 @@ internal sealed class RemovalMerger(
     private readonly List<Entry> _full = [];
     private Entry? _open;
     private bool _sending;
+    private TaskCompletionSource? _idle;
 
     /// <summary>The keys that wait for a send, not counting the entry being sent.</summary>
     internal int Waiting
@@ -84,6 +85,18 @@ internal sealed class RemovalMerger(
 
         var waiting = new ValueTask<bool>(entry.Published.Task);
         return bound is null ? waiting : bound(waiting);
+    }
+
+    /// <summary>
+    /// Completes once no send is in flight and nothing waits. The router's stop waits for it when no caller can add a removal any more,
+    /// so no send of the merger is under way when the topics are released.
+    /// </summary>
+    internal Task IdleAsync()
+    {
+        lock (_gate)
+        {
+            return _sending ? (_idle ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task : Task.CompletedTask;
+        }
     }
 
     private ValueTask<bool> SendAlone(string key)
@@ -206,7 +219,7 @@ internal sealed class RemovalMerger(
         {
             if (_full.Count == 0 && _open is null)
             {
-                _sending = false;
+                GoIdle();
                 return;
             }
         }
@@ -246,38 +259,36 @@ internal sealed class RemovalMerger(
             return true;
         }
 
-        send.AsTask().ContinueWith(
-            static (sent, state) =>
-            {
-                var (merger, waiting) = ((RemovalMerger, Entry))state!;
-                merger.Resume(waiting, sent);
-            },
-            (this, entry),
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
+        // Attached through the awaiter and not as a task continuation. A send that ends while this is attached then resumes from the thread pool
+        // and never inline here, so the sends one caller starts stay within their limit.
+        var sent = send.ConfigureAwait(false).GetAwaiter();
+        sent.UnsafeOnCompleted(() => Resume(entry, sent));
         return false;
     }
 
     /// <summary>The end of an entry's send, on whichever thread ended it: its callers are answered and the flow goes on with the entries that wait.</summary>
-    private void Resume(Entry entry, Task<bool> sent)
+    private void Resume(Entry entry, ConfiguredValueTaskAwaitable<bool>.ConfiguredValueTaskAwaiter sent)
     {
         try
         {
-            if (sent.Exception?.InnerExceptions.Any(ex => ex is OutOfMemoryException) == true)
+            bool published;
+            try
             {
-                entry.Published.TrySetResult(false);
-                FailAll();
-                return;
+                published = sent.GetResult();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // A send that failed counts as not published; the callers' retriers take the keys.
+                published = false;
             }
 
-            // A send that failed counts as not published; the callers' retriers take the keys.
-            entry.Published.TrySetResult(sent.IsCompletedSuccessfully && sent.Result);
+            entry.Published.TrySetResult(published);
             SendWaiting();
         }
         catch
         {
             // No caller is left to take it: everything queued is answered and the next key starts again.
+            entry.Published.TrySetResult(false);
             FailAll();
         }
     }
@@ -295,7 +306,7 @@ internal sealed class RemovalMerger(
             }
             else if ((entry = _open) is null)
             {
-                _sending = false;
+                GoIdle();
             }
             else
             {
@@ -320,6 +331,14 @@ internal sealed class RemovalMerger(
         }
     }
 
+    /// <summary>Called under the gate.</summary>
+    private void GoIdle()
+    {
+        _sending = false;
+        _idle?.TrySetResult();
+        _idle = null;
+    }
+
     private void FailAll()
     {
         Entry[] waiting;
@@ -328,7 +347,7 @@ internal sealed class RemovalMerger(
             waiting = _open is null ? [.. _full] : [.. _full, _open];
             _open = null;
             _full.Clear();
-            _sending = false;
+            GoIdle();
         }
 
         foreach (var entry in waiting)

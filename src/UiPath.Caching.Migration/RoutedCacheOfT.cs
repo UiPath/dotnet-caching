@@ -276,6 +276,12 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         {
             await deletes.FlushAsync().ConfigureAwait(false);
         }
+
+        // Last, since the retriers above hand it removals. Every call has ended by now, so once it is idle no send of the merger is under way when the topics are released.
+        if (_removals is { } removals)
+        {
+            await removals.IdleAsync().ConfigureAwait(false);
+        }
     }
 
     internal static InvalidOperationException NoStandardKeyOfVersion(string name) =>

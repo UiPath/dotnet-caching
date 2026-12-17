@@ -334,6 +334,44 @@ public sealed class RemovalMergerTests
     }
 
     [Fact]
+    public async Task The_idle_wait_ends_only_once_no_send_is_in_flight_and_nothing_waits()
+    {
+        var first = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sends = 0;
+
+        ValueTask<bool> Send()
+        {
+            if (Interlocked.Increment(ref sends) == 1)
+            {
+                return new ValueTask<bool>(first.Task);
+            }
+
+            secondStarted.TrySetResult();
+            return new ValueTask<bool>(second.Task);
+        }
+
+        var sut = new RemovalMerger(_ => Send(), _ => Send());
+        sut.IdleAsync().IsCompleted.Should().BeTrue("nothing was sent yet");
+
+        var held = sut.PublishAsync("held").AsTask();
+        var waiting = sut.PublishAsync("waits").AsTask();
+        var idle = sut.IdleAsync();
+        idle.IsCompleted.Should().BeFalse("the first send is in flight");
+
+        first.SetResult(true);
+        await WithinBoundAsync(secondStarted.Task, "the waiting entry's send started");
+        idle.IsCompleted.Should().BeFalse("the waiting entry's send is in flight");
+
+        second.SetResult(true);
+        await WithinBoundAsync(idle, "the merger went idle");
+        (await WithinBoundAsync(held, "the held publish is answered")).Should().BeTrue();
+        (await WithinBoundAsync(waiting, "the waiting publish is answered")).Should().BeTrue();
+        sut.IdleAsync().IsCompleted.Should().BeTrue("a merger at rest has nothing to wait for");
+    }
+
+    [Fact]
     public async Task One_caller_starts_at_most_the_inline_sends_and_the_thread_pool_goes_on_with_the_rest()
     {
         const int rounds = 50;
