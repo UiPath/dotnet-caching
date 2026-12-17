@@ -245,14 +245,14 @@ public sealed class AdvertisementTests
     [Fact]
     public async Task A_mirror_whose_prune_hangs_does_not_stop_the_refreshes_of_the_store()
     {
-        const int PruneEvery = 10;
-        var storeWrites = 0;
+        var writesAfterPrune = 0;
+        var pruning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var interval = TimeSpan.FromSeconds(15);
         var clock = new SignalingTimeProvider(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
         void OnStoreWrite()
         {
-            if (Interlocked.Increment(ref storeWrites) >= PruneEvery + 3)
+            if (pruning.Task.IsCompleted && Interlocked.Increment(ref writesAfterPrune) >= 3)
             {
                 reached.TrySetResult();
             }
@@ -268,7 +268,7 @@ public sealed class AdvertisementTests
             clock,
             NullLogger.Instance)
         {
-            Mirror = new RouterAdvertisementStore(_ => ValueTask.FromResult(Pruneable(() => { }, hangRead: true)), "caching:nodes"),
+            Mirror = new RouterAdvertisementStore(_ => ValueTask.FromResult(Pruneable(() => { }, hangRead: true, onRead: () => pruning.TrySetResult())), "caching:nodes"),
         };
 
         advertiser.Start();
@@ -281,7 +281,53 @@ public sealed class AdvertisementTests
             await advertiser.StopAsync(TimeSpan.FromSeconds(1));
         }
 
-        Volatile.Read(ref storeWrites).Should().BeGreaterThanOrEqualTo(PruneEvery + 3, "the store keeps receiving writes after the prune that hangs on the mirror");
+        pruning.Task.IsCompleted.Should().BeTrue("the prune reached the mirror");
+        Volatile.Read(ref writesAfterPrune).Should().BeGreaterThanOrEqualTo(3, "the store keeps receiving writes after the prune that hangs on the mirror");
+    }
+
+    [Fact]
+    public async Task A_store_that_hangs_does_not_stretch_the_refreshes_of_the_mirror_past_one_interval()
+    {
+        var interval = TimeSpan.FromSeconds(15);
+        var clock = new SignalingTimeProvider(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        var mirrorWrites = 0;
+        var backoffSeen = false;
+        var hang = new TaskCompletionSource<IDatabase>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var advertiser = new RouterAdvertiser(
+            new RouterAdvertisementStore(_ => new ValueTask<IDatabase>(hang.Task), "caching:nodes"),
+            "urn:test",
+            "test-build",
+            [],
+            interval,
+            TimeSpan.FromSeconds(120),
+            clock,
+            NullLogger.Instance)
+        {
+            Mirror = new RouterAdvertisementStore(_ => ValueTask.FromResult(Recording(() => Interlocked.Increment(ref mirrorWrites))), "caching:nodes"),
+        };
+
+        advertiser.Start();
+        try
+        {
+            while (Volatile.Read(ref mirrorWrites) < 3)
+            {
+                // The next live timer is a cap that the clock then ends, or a backoff, which the attempt that timed out must not be followed by.
+                await clock.WaitForTimerAsync(
+                    due =>
+                    {
+                        backoffSeen |= due < interval;
+                        return true;
+                    },
+                    Ct);
+                backoffSeen.Should().BeFalse("the attempt that timed out is the wait, a backoff does not come on top");
+                clock.Advance(interval);
+            }
+        }
+        finally
+        {
+            // The departing write hangs on the store too, and ends on the cap.
+            await clock.AdvanceUntilAsync(advertiser.StopAsync(TimeSpan.FromSeconds(1)), interval, Ct);
+        }
     }
 
     [Fact]
@@ -520,7 +566,7 @@ public sealed class AdvertisementTests
     });
 
     // A database that answers the entry's write script and the prune's read of an empty hash, or never answers the read.
-    private static IDatabase Pruneable(Action onWrite, bool hangRead) => InterceptingProxy.Wrap<IDatabase>(null!, (method, _) =>
+    private static IDatabase Pruneable(Action onWrite, bool hangRead, Action? onRead = null) => InterceptingProxy.Wrap<IDatabase>(null!, (method, _) =>
     {
         switch (method.Name)
         {
@@ -528,6 +574,7 @@ public sealed class AdvertisementTests
                 onWrite();
                 return Task.FromResult(RedisResult.Create(RedisValue.Null));
             case nameof(IDatabase.ExecuteAsync):
+                onRead?.Invoke();
                 return hangRead
                     ? new TaskCompletionSource<RedisResult>().Task
                     : Task.FromResult(RedisResult.Create([RedisResult.Create((RedisValue)"1"), RedisResult.Create((RedisValue)"0")]));

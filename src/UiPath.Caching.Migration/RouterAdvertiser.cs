@@ -190,6 +190,7 @@ internal sealed partial class RouterAdvertiser(
                 return;
             }
 
+            var started = clock.GetTimestamp();
             if (await WriteAsync(_stop.Token).ConfigureAwait(false))
             {
                 failures = 0;
@@ -202,6 +203,12 @@ internal sealed partial class RouterAdvertiser(
             else
             {
                 delay = Backoff(++failures, interval);
+            }
+
+            // An attempt that hung for an interval does not wait out the delay on top, so the entry on the healthy instance is refreshed about once per interval.
+            if (delay > TimeSpan.Zero)
+            {
+                delay = TimeSpan.FromTicks(Math.Max(0, (delay - clock.GetElapsedTime(started)).Ticks));
             }
         }
     }
