@@ -254,7 +254,7 @@ Some options are read at provider construction or by singleton hosted services. 
 
 - `TrackStatistics` — enables telemetry tracking across all streams; read at maintainer construction.
 - `MaintainerEnabled` — gates `RedisStreamHealthMaintainer` registration; read during `AddRedisStreams`.
-- `MaintainerCheckInterval` — maintainer timer period; read at `StartAsync`.
+- `MaintainerCheckInterval` — maintainer timer period and cap on the delay of the first pass; checked at `StartAsync`, where a value of zero or less, or one over about 49 days, is refused, and read when the maintainer starts its first pass.
 - `MaintainerTrimInterval` — age threshold for stream entry trimming; read per maintainer cycle.
 - `MaintainerQuarantineInterval` — quarantine window for empty consumer groups; read per maintainer cycle.
 - `MaintainerSearchPattern` — SCAN pattern used to discover streams; resolved once at `Initialize`.

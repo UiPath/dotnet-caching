@@ -41,17 +41,76 @@ public class StreamMaintainerFirstPassTests
     public async Task A_check_interval_shorter_than_the_drawn_delay_caps_it()
     {
         var interval = TimeSpan.FromSeconds(30);
-        var maintainer = Create(interval, 1.0);
+        var random = new SequenceRandom(1.0);
+        var maintainer = Create(interval, random);
         await maintainer.StartAsync(CancellationToken.None);
         await _clock.WhenTimerAsync(() => _clock.HasTimerDueIn(interval));
+        random.Draws.Should().Be(1, "the delay is drawn first and the interval then caps it");
 
         _clock.Advance(interval - Tick);
         Volatile.Read(ref _lockCalls).Should().Be(0);
 
         _clock.Advance(Tick);
         await _passes.WaitAsync(HangGuard, TestContext.Current.CancellationToken);
+        await _clock.WhenTimerAsync(() => _clock.HasTimerDueIn(interval));
+
+        _clock.Advance(interval);
+        await _passes.WaitAsync(HangGuard, TestContext.Current.CancellationToken);
+        Volatile.Read(ref _lockCalls).Should().Be(2);
 
         await maintainer.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task A_first_pass_that_finds_stream_work_refused_is_followed_by_another_one_interval_later()
+    {
+        var maintainer = Create(LongInterval, new SequenceRandom(0.0), streamsRefused: true);
+        await maintainer.StartAsync(CancellationToken.None);
+        await _clock.WhenTimerAsync(() => _clock.HasTimerDueIn(TimeSpan.FromMinutes(1)));
+
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await RunsOnAsync(maintainer);
+
+        // The loop used to end here, since the pass kept the semaphore, so no tick reached a second pass.
+        _clock.Advance(LongInterval);
+        await RunsOnAsync(maintainer);
+        _clock.Advance(LongInterval);
+        await RunsOnAsync(maintainer);
+
+        await maintainer.StopAsync(CancellationToken.None);
+        maintainer.Task.IsCompletedSuccessfully.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public void A_check_interval_of_zero_or_less_is_refused_at_initialize(int seconds)
+    {
+        var maintainer = Create(TimeSpan.FromSeconds(seconds), 0.0);
+
+        var initialize = maintainer.Initialize;
+
+        initialize.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void An_infinite_check_interval_is_refused_at_initialize()
+    {
+        var maintainer = Create(Timeout.InfiniteTimeSpan, 0.0);
+
+        var initialize = maintainer.Initialize;
+
+        initialize.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public async Task A_check_interval_of_zero_fails_start_async()
+    {
+        var maintainer = Create(TimeSpan.Zero, 0.0);
+
+        var start = () => maintainer.StartAsync(CancellationToken.None);
+
+        await start.Should().ThrowAsync<ArgumentOutOfRangeException>();
     }
 
     [Fact]
@@ -89,9 +148,25 @@ public class StreamMaintainerFirstPassTests
         Volatile.Read(ref _lockCalls).Should().Be(0);
     }
 
-    private RedisStreamHealthMaintainer Create(TimeSpan interval, double fraction) =>
-        new(
-            Connector(),
+    // Gives a loop that wrongly ended time to do so; it ends within microseconds.
+    private static async Task RunsOnAsync(RedisStreamHealthMaintainer maintainer)
+    {
+        var wait = () => maintainer.Task.WaitAsync(TimeSpan.FromMilliseconds(300), TestContext.Current.CancellationToken);
+        await wait.Should().ThrowAsync<TimeoutException>("the maintainer's loop is still running");
+    }
+
+    private RedisStreamHealthMaintainer Create(TimeSpan interval, double fraction) => Create(interval, new SequenceRandom(fraction));
+
+    private RedisStreamHealthMaintainer Create(TimeSpan interval, SequenceRandom random, bool streamsRefused = false)
+    {
+        var connector = Connector();
+        if (streamsRefused)
+        {
+            BroadcastCapability.For(connector).Refused(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR unknown command 'XGROUP'"));
+        }
+
+        return new RedisStreamHealthMaintainer(
+            connector,
             Substitute.For<ICachingTelemetryProvider>(),
             Options.Create(new RedisStreamsTopicOptions { MaintainerEnabled = true, MaintainerCheckInterval = interval }),
             Options.Create(new RedisCacheOptions { Enabled = true }),
@@ -99,8 +174,9 @@ public class StreamMaintainerFirstPassTests
             NullLogger<RedisStreamHealthMaintainer>.Instance,
             _clock)
         {
-            FirstPassRandom = new SequenceRandom(fraction),
+            FirstPassRandom = random,
         };
+    }
 
     private IRedisConnector Connector()
     {
