@@ -694,6 +694,10 @@ internal sealed partial class RouterCore
                 // The bypass flag asks for no library at all, so the factory does not run while it is on and no group has cut over.
                 if (FlagKeepsLibraryOff)
                 {
+                    // No start is tried now, so neither a backed-off delay nor an old failure outlives this: a cutover that applies later starts the library within the first retry, and a host that waits is not told a failure from before.
+                    delay = FirstStartRetry;
+                    failedBefore = false;
+                    Volatile.Write(ref _lastStartFailure, null);
                     continue;
                 }
 

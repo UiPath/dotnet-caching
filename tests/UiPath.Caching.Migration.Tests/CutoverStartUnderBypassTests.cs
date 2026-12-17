@@ -6,12 +6,14 @@ namespace UiPath.Caching.Migration.Tests;
 public sealed class CutoverStartUnderBypassTests : RouterTestBase
 {
     private static readonly TimeSpan StartRetry = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan SlowPoll = TimeSpan.FromSeconds(10);
 
     private readonly FakeCutoverStore _store = new();
     private readonly FakeMigrationCache _library = new() { Read = (_, _) => Task.FromResult<object?>(new Item("library")) };
     private readonly FakeBackend _sourceG;
     private readonly FakeBackend _sourceH;
     private bool _cutOver;
+    private bool _failStarts;
     private int _factoryCalls;
     private RoutedCache<Item>? _cacheH;
 
@@ -150,15 +152,72 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
         await UntilAsync(() => !peer.IsLocal("k"));
     }
 
+    [Fact]
+    public async Task The_start_retry_is_the_first_one_again_after_failed_starts_and_a_withdrawn_cutover_under_the_flag()
+    {
+        _cutOver = true;
+        _failStarts = true;
+        var node = NewTwoGroupNode(TestFlag.On, group => group == "g" && _cutOver, flagInterval: SlowPoll);
+        await Settled(node);
+
+        // The first failure keeps the first delay, each one after it doubles it: 1 s, 2 s, then 4 s.
+        foreach (var delay in (TimeSpan[])[StartRetry, TimeSpan.FromSeconds(2)])
+        {
+            await node.Time.WaitForDelayAsync(delay, Ct);
+            Clock.Advance(delay);
+        }
+
+        var backedOff = TimeSpan.FromSeconds(4);
+        await node.Time.WaitForDelayAsync(backedOff, Ct);
+        _factoryCalls.Should().Be(3);
+
+        _cutOver = false;
+        node.EvaluateCutovers();
+        Clock.Advance(backedOff);
+        await node.Time.WaitForTimerAsync(delay => delay == StartRetry || delay == backedOff, Ct);
+
+        _failStarts = false;
+        _cutOver = true;
+        node.EvaluateCutovers();
+        Clock.Advance(StartRetry);
+
+        await node.Core.LibraryStartedOnce.WaitAsync(TimeSpan.FromSeconds(3), Ct);
+        _factoryCalls.Should().Be(4);
+    }
+
+    [Fact]
+    public async Task A_start_failure_from_before_a_withdrawn_cutover_is_not_reported_when_the_cutover_applies_again()
+    {
+        _cutOver = true;
+        _failStarts = true;
+        var node = NewTwoGroupNode(TestFlag.On, group => group == "g" && _cutOver, flagInterval: SlowPoll);
+        await Settled(node);
+        node.Core.LastStartFailure.Should().NotBeNull("the start failed while the cutover applied");
+
+        _cutOver = false;
+        node.EvaluateCutovers();
+        node.Core.LastStartFailure.Should().BeNull("no start is tried while the flag keeps the library off");
+        await node.Time.WaitForDelayAsync(StartRetry, Ct);
+        Clock.Advance(StartRetry);
+        await node.Time.WaitForDelayAsync(StartRetry, Ct);
+
+        _cutOver = true;
+        node.EvaluateCutovers();
+
+        node.Core.LastStartFailure.Should().BeNull("no start has been tried since the cutover applied again");
+        _factoryCalls.Should().Be(1);
+    }
+
     private static async Task Settled(TestNode node)
     {
         node.EvaluateCutovers();
         (await node.Core.Cutovers!.RefreshAsync(Ct)).Should().BeTrue();
     }
 
-    private TestNode NewTwoGroupNode(Func<CancellationToken, ValueTask<bool>> bypass, Func<string, bool> cutoverWhen)
+    // The coordinator's poll and the flag's poll get due times of their own, so a wait for a start retry cannot match their timers.
+    private TestNode NewTwoGroupNode(Func<CancellationToken, ValueTask<bool>> bypass, Func<string, bool> cutoverWhen, TimeSpan? flagInterval = null)
     {
-        var node = Own(TestNode.Create(Bus, Clock, Store, CacheName, useLibrary: _ => true, bypass: bypass, cutoverWhen: cutoverWhen, cutoverStore: _store, lazyLibraryAsync: _ => StartLibrary(), buildCache: BuildCaches));
+        var node = Own(TestNode.Create(Bus, Clock, Store, CacheName, useLibrary: _ => true, bypass: bypass, bypassInterval: flagInterval, cutoverWhen: cutoverWhen, cutoverStore: _store, lazyLibraryAsync: _ => StartLibrary(), buildCache: BuildCaches, cutoverPollInterval: TimeSpan.FromMilliseconds(700)));
         node.Router.ModeChanged += (_, _) => Changes.Pulse();
         return node;
     }
@@ -166,7 +225,7 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
     private Task<LibraryParts> StartLibrary()
     {
         Interlocked.Increment(ref _factoryCalls);
-        return Task.FromResult(Parts(_library));
+        return _failStarts ? Task.FromException<LibraryParts>(new InvalidOperationException("no library")) : Task.FromResult(Parts(_library));
     }
 
     // Group g is the node's cache; group h is a second cache of the same router that has its own source.
