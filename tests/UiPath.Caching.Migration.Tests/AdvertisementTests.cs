@@ -201,6 +201,48 @@ public sealed class AdvertisementTests
     }
 
     [Fact]
+    public async Task A_store_that_hangs_is_given_up_after_one_interval_and_the_mirror_is_written_again()
+    {
+        var writes = 0;
+        using var written = new SemaphoreSlim(0);
+        var interval = TimeSpan.FromSeconds(15);
+        var clock = new SignalingTimeProvider(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        var logger = new RecordingLogger();
+        void OnWrite()
+        {
+            Interlocked.Increment(ref writes);
+            written.Release();
+        }
+
+        var hang = new TaskCompletionSource<IDatabase>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var advertiser = new RouterAdvertiser(
+            new RouterAdvertisementStore(_ => new ValueTask<IDatabase>(hang.Task), "caching:nodes"),
+            "urn:test",
+            "test-build",
+            [],
+            interval,
+            TimeSpan.FromSeconds(120),
+            clock,
+            logger)
+        {
+            Mirror = new RouterAdvertisementStore(_ => ValueTask.FromResult(Recording(OnWrite)), "caching:nodes"),
+        };
+
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+            var write = advertiser.WriteAsync(Ct);
+            await written.WaitAsync(Ct);
+            await clock.AdvanceUntilAsync(write, interval, Ct);
+
+            (await write).Should().BeFalse("a store that never answers fails the write instead of holding the loop");
+            Volatile.Read(ref writes).Should().Be(attempt, "every attempt writes the mirror again");
+        }
+
+        logger.Entries.Should().HaveCount(3).And.OnlyContain(e => e.Level == LogLevel.Warning);
+        logger.Entries[0].Message.Should().Contain("could not be written; retrying");
+    }
+
+    [Fact]
     public async Task A_stalled_connection_never_holds_the_stop()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

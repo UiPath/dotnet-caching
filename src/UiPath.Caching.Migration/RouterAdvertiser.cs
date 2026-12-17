@@ -233,11 +233,20 @@ internal sealed partial class RouterAdvertiser(
     {
         var current = Current();
 
-        // Both at once: the store and the move's source are different instances, and one that is down or slow must not stale the entry on the other.
+        // Both at once and each capped at one interval: the store and the move's source are different instances, and one that is down or hangs must not stale the entry on the other.
         var mirrored = WriteMirrorAsync(current, cancellationToken);
         try
         {
-            await store.WriteAsync(Field, current, cancellationToken).ConfigureAwait(false);
+            using var cap = new CancellationTokenSource(interval, clock);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, cap.Token);
+            try
+            {
+                await store.WriteAsync(Field, current, linked.Token).WaitAsync(linked.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cap.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException($"The write did not finish within {interval}.");
+            }
         }
         finally
         {
