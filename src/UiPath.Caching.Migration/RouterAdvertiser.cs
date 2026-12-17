@@ -202,13 +202,12 @@ internal sealed partial class RouterAdvertiser(
             }
             else
             {
+                // An attempt that hung for an interval does not wait out the backoff on top, so the entry on the healthy instance is refreshed about once per interval.
                 delay = Backoff(++failures, interval);
-            }
-
-            // An attempt that hung for an interval does not wait out the delay on top, so the entry on the healthy instance is refreshed about once per interval.
-            if (delay > TimeSpan.Zero)
-            {
-                delay = TimeSpan.FromTicks(Math.Max(0, (delay - clock.GetElapsedTime(started)).Ticks));
+                if (delay > TimeSpan.Zero)
+                {
+                    delay = TimeSpan.FromTicks(Math.Max(0, (delay - clock.GetElapsedTime(started)).Ticks));
+                }
             }
         }
     }
@@ -287,11 +286,8 @@ internal sealed partial class RouterAdvertiser(
         }
     }
 
-    private async Task PruneAsync()
-    {
-        // At once, so an instance that hangs holds the loop for one interval and not two.
-        await Task.WhenAll(PruneAsync(store), Mirror is { } mirror ? PruneAsync(mirror) : Task.CompletedTask).ConfigureAwait(false);
-    }
+    // At once, so an instance that hangs holds the loop for one interval and not two.
+    private Task PruneAsync() => Task.WhenAll(PruneAsync(store), Mirror is { } mirror ? PruneAsync(mirror) : Task.CompletedTask);
 
     private async Task PruneAsync(RouterAdvertisementStore target)
     {
