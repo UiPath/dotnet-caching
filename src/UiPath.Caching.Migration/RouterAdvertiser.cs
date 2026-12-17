@@ -310,7 +310,7 @@ internal sealed partial class RouterAdvertiser(
         if (Mirror is not { } mirror)
         {
             // With no mirror there is no other entry to keep fresh, so the prune has the bounds of the store alone.
-            await PruneAsync(store, _stop.Token).ConfigureAwait(false);
+            await PruneOneAsync(store, _stop.Token).ConfigureAwait(false);
             return false;
         }
 
@@ -324,12 +324,12 @@ internal sealed partial class RouterAdvertiser(
         // Capped at one interval, so an instance that hangs in a prune does not stale the entry on the other.
         using var cap = new CancellationTokenSource(interval, clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, cap.Token);
-        await PruneAsync(target, linked.Token).ConfigureAwait(false);
+        await PruneOneAsync(target, linked.Token).ConfigureAwait(false);
         return cap.IsCancellationRequested && !_stop.IsCancellationRequested;
     }
 
     /// <summary>Never throws but <see cref="OutOfMemoryException"/>: a prune that fails is logged and left to the next pass.</summary>
-    private async Task PruneAsync(RouterAdvertisementStore target, CancellationToken cancellationToken)
+    private async Task PruneOneAsync(RouterAdvertisementStore target, CancellationToken cancellationToken)
     {
         try
         {
