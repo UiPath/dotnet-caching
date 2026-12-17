@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
+using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
@@ -131,6 +133,22 @@ public sealed class InstanceMoveOptionsTests
             streams.KeysOf(Group).Should().BeEmpty("no invalidation reaches a stream with broadcast off, so the group drains as a plain cache");
             streams.Caches.Should().BeEmpty();
         }
+    }
+
+    [Fact]
+    public void On_a_source_connection_the_moves_source_node_hash_takes_no_prefix_of_the_destination()
+    {
+        var section = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Caching:KeyNamespace"] = "app" }).Build().GetSection("Caching");
+        var root = new ServiceCollection().AddSingleton<IOptions<RedisCacheOptions>>(Options.Create(new RedisCacheOptions { KeyPrefix = "svc:" })).BuildServiceProvider();
+        var name = RouterServiceCollectionExtensions.NodeListKey(new CacheOptions(), new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance }).ToString();
+        var builder = new RouterBuilder().Add(Cache("items")).UseSourceConnection(() => throw new RedisException("not used"));
+        builder.UseInstanceMove(new InstanceMoveOptions { Source = Connector(), StageSource = Stages(), Groups = [Group], ClockRegressionBound = TimeSpan.Zero }, moves => moves.UseLibraryKeyPrefix("lib:").AddGroup(Group));
+
+        var setup = AdvertisementSetup.TryCreate(root, builder, "p1", section, NullLogger.Instance)!;
+
+        // The move's source connector prepends its own prefix, which is not the destination's.
+        setup.Store.Key.ToString().Should().Be("svc:" + name);
+        setup.SourceStore!.Key.ToString().Should().Be(name);
     }
 
     private static IConfigurationRoot Config(params (string Key, string Value)[] values) =>

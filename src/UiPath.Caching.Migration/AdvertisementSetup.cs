@@ -48,12 +48,14 @@ internal sealed record AdvertisementSetup(
                     await connector.ConnectAsync(token).ConfigureAwait(false);
                     return connector.Database;
                 };
-            var store = new RouterAdvertisementStore(database, RouterServiceCollectionExtensions.NodeListKey(new CacheOptions { Separator = cacheOptions.Separator }, new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance }));
+            // A source database adds no prefix of its own, so the keys carry it; the library's connection adds it itself.
+            var prefix = builder.SourceDatabase is null ? string.Empty : redisOptions?.KeyPrefix ?? string.Empty;
+
+            // The node hash is the one the stack's library nodes write through the connector, so the router's entries and theirs are read together.
+            var nodeList = RouterServiceCollectionExtensions.NodeListKey(new CacheOptions { Separator = cacheOptions.Separator }, new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance });
+            var store = new RouterAdvertisementStore(database, prefix.Length == 0 ? nodeList : nodeList.Prepend(prefix));
             // The router's section names the scope; without one the application's own KeyNamespace does, so its entry is still attributed.
             var scope = ScopeTokens.For(cacheOptions.KeyNamespace) ?? ScopeTokens.For(root.GetService<IOptions<CacheOptions>>()?.Value.KeyNamespace);
-
-            // A source database adds no prefix of its own, so the key carries it; the library's connection adds it itself.
-            var prefix = builder.SourceDatabase is null ? string.Empty : redisOptions?.KeyPrefix ?? string.Empty;
 
             // The id the application's own nodes carry, which is not the router stack's identity: the application's source URI, else the router section's.
             var application = ApplicationTokens.For(root.GetService<IOptions<CacheOptions>>()?.Value.SourceUri ?? cacheOptions.SourceUri ?? CacheOptions.MachineUri);
@@ -67,7 +69,8 @@ internal sealed record AdvertisementSetup(
                 negotiation.LivenessWindow,
                 negotiation.MaxViewAge)
             {
-                SourceStore = builder.InstanceMove is { } move ? new RouterAdvertisementStore(SourceDatabase(move.Source), store.Key) : null,
+                // The move's source connector adds its own prefix, so its node hash takes the name without this one.
+                SourceStore = builder.InstanceMove is { } move ? new RouterAdvertisementStore(SourceDatabase(move.Source), nodeList) : null,
                 ApplicationSource = application,
                 StreamReaders = builder.CutoverPredicate is null ? null : StreamReadersOf(root, section, database, negotiation, redisOptions?.KeyPrefix ?? string.Empty, logger),
             };

@@ -83,6 +83,22 @@ public sealed class AdvertisementTests
         AdvertisementSetup.TryCreate(withoutRoot, builder, "p1", section, NullLogger.Instance)!.ApplicationSource.Should().Be("urn:section-host");
     }
 
+    [Fact]
+    public void On_a_source_connection_the_node_hash_carries_the_key_prefix_as_the_cutover_records_do()
+    {
+        var section = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Caching:KeyNamespace"] = "app" }).Build().GetSection("Caching");
+        var root = new ServiceCollection().AddSingleton<IOptions<RedisCacheOptions>>(Options.Create(new RedisCacheOptions { KeyPrefix = "svc:" })).BuildServiceProvider();
+        var name = RouterServiceCollectionExtensions.NodeListKey(new CacheOptions(), new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance }).ToString();
+
+        // A source database prepends nothing, so the hash the stack's library nodes write through the prefixing connector is this name under the prefix.
+        var onSource = AdvertisementSetup.TryCreate(root, new RouterBuilder().UseSourceConnection(() => throw new RedisException("not used")), "p1", section, NullLogger.Instance)!;
+        var onConnector = AdvertisementSetup.TryCreate(root, new RouterBuilder(), "p1", section, NullLogger.Instance)!;
+
+        onSource.Store.Key.ToString().Should().Be("svc:" + name);
+        onSource.CutoverStore.Should().BeOfType<RedisCutoverStore>().Which.StateKey("g").ToString().Should().StartWith("svc:");
+        onConnector.Store.Key.ToString().Should().Be(name);
+    }
+
     [Theory]
     [InlineData("lib=3.2.0;inst=n1;vr=json")]
     [InlineData("kind=other;inst=n1;mig=byp")]
