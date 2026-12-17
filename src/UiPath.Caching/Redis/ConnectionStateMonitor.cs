@@ -202,6 +202,7 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
     private void EvaluateConnected(ITimer caller)
     {
         var connected = AllConnected();
+        string? failure = null;
         lock (_gate)
         {
             if (!ReferenceEquals(_timer, caller))
@@ -213,23 +214,33 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
 
             // Confirmed under the gate before the timer stops: a state that dropped since the sample, with no event to arm
             // another timer, keeps this one polling.
-            connected = connected && AllConnected();
+            connected = connected && AllConnected(ref failure);
 
             // A poll that finds the tier down marks the outage too, or a monitor started during one would never see it end.
             Accept(connected);
             ResetIsConnected(false);
 
             // Stopped only once recovery holds: a state that dropped again before the final check keeps this one polling.
-            if (connected && RaiseIfRecovered())
+            if (connected && RaiseIfRecovered(ref failure))
             {
                 _timer = null;
                 caller.Dispose();
             }
         }
+
+        // After the gate: a telemetry provider may read IsConnected, which waits for it.
+        TrackReadFailure(failure);
+    }
+
+    private void RaiseIfRecovered()
+    {
+        string? failure = null;
+        RaiseIfRecovered(ref failure);
+        TrackReadFailure(failure);
     }
 
     /// <summary>Whether no outage is left to recover from.</summary>
-    private bool RaiseIfRecovered()
+    private bool RaiseIfRecovered(ref string? failure)
     {
         // Decided and raised under the gate, so a failure cannot slip between the check and the notification.
         lock (_gate)
@@ -239,7 +250,7 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
                 return true;
             }
 
-            var connected = AllConnected();
+            var connected = AllConnected(ref failure);
             Accept(connected);
             if (!connected)
             {
@@ -255,9 +266,17 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
     /// <summary>The states themselves, read without evaluating the cached <see cref="IsConnected"/>, which would fix its value earlier than its readers expect.</summary>
     private bool AllConnected()
     {
+        string? failure = null;
+        var connected = AllConnected(ref failure);
+        TrackReadFailure(failure);
+        return connected;
+    }
+
+    private bool AllConnected(ref string? failure)
+    {
         for (var i = 0; i < _connectionStates.Length; i++)
         {
-            if (!ReadsConnected(i))
+            if (!ReadsConnected(i, ref failure))
             {
                 return false;
             }
@@ -266,8 +285,8 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
         return true;
     }
 
-    /// <summary>A state that throws reads as not connected: an exception on the poll timer would crash the process. Its first failure after a good read is tracked.</summary>
-    private bool ReadsConnected(int index)
+    /// <summary>A state that throws reads as not connected: an exception on the poll timer would crash the process. Its first failure after a good read is reported in <paramref name="failure"/>.</summary>
+    private bool ReadsConnected(int index, ref string? failure)
     {
         try
         {
@@ -279,10 +298,18 @@ public sealed class ConnectionStateMonitor : IConnectionState, IDisposable
         {
             if (Interlocked.Exchange(ref _readFailing[index], 1) == 0)
             {
-                TrackEvent(EventStateReadFailed, new KeyValuePair<string, string>(PropExceptionType, ex.GetType().FullName ?? ex.GetType().Name));
+                failure = ex.GetType().FullName ?? ex.GetType().Name;
             }
 
             return false;
+        }
+    }
+
+    private void TrackReadFailure(string? exceptionType)
+    {
+        if (exceptionType is not null)
+        {
+            TrackEvent(EventStateReadFailed, new KeyValuePair<string, string>(PropExceptionType, exceptionType));
         }
     }
 

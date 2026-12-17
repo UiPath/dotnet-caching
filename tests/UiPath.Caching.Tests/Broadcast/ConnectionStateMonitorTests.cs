@@ -1,3 +1,4 @@
+using System.Reflection;
 using UiPath.Caching.Tests.Telemetry;
 
 namespace UiPath.Caching.Tests.Broadcast;
@@ -101,6 +102,30 @@ public class ConnectionStateMonitorTests : IAsyncLifetime
         telemetry.Events.Count(e => e.Name == StateReadFailedEvent).Should().Be(2);
     }
 
+    [Fact]
+    public void A_failed_read_found_under_the_gate_is_tracked_once_the_gate_is_released()
+    {
+        var telemetry = new RecordingTelemetryProvider();
+        var reads = 0;
+        _connectionStates[0].IsConnected.Returns(true);
+        _connectionStates[1].IsConnected.Returns(_ => Interlocked.Increment(ref reads) == 1 ? true : throw new InvalidOperationException("The connection is not created yet."));
+        _sut = new ConnectionStateMonitor(telemetry, TimeSpan.FromMilliseconds(100), _clock, _connectionStates);
+        var gate = (Lock)typeof(ConnectionStateMonitor).GetField("_gate", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(_sut)!;
+        var gateFreeWhenTracked = new List<bool>();
+        telemetry.EventRecorded += record =>
+        {
+            if (record.Name == StateReadFailedEvent)
+            {
+                gateFreeWhenTracked.Add(IsFreeForAnotherThread(gate));
+            }
+        };
+
+        // The poll's first read passes; its confirmation read, under the gate, is the one that throws
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
+
+        gateFreeWhenTracked.Should().Equal([true], "a telemetry provider that reads IsConnected would wait for the gate");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -161,6 +186,22 @@ public class ConnectionStateMonitorTests : IAsyncLifetime
         _fixture.Inject(_connectionStates);
         _fixture.Inject(TimeSpan.FromMilliseconds(100));
         return ValueTask.CompletedTask;
+    }
+
+    private static bool IsFreeForAnotherThread(Lock gate)
+    {
+        var free = false;
+        var probe = new Thread(() =>
+        {
+            free = gate.TryEnter();
+            if (free)
+            {
+                gate.Exit();
+            }
+        });
+        probe.Start();
+        probe.Join();
+        return free;
     }
 
     private static bool ReadSecond(bool down, bool throws)
