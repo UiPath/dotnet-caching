@@ -686,7 +686,7 @@ internal sealed partial class RouterCore
         long? lastFailure = null;
         try
         {
-            while (!LibraryStarted && !cancellationToken.IsCancellationRequested)
+            while (!LibraryStarted && !IsStopped && !cancellationToken.IsCancellationRequested)
             {
                 if (wait)
                 {
@@ -780,6 +780,12 @@ internal sealed partial class RouterCore
     // An attempt runs from the factory call until its parts are attached or given back.
     private async Task<bool> TryStartLibraryAsync(CancellationToken cancellationToken)
     {
+        // A router that began to stop starts no library. It drains its calls before it cancels the background work, and a retry or a cutover can wake the loop in between.
+        if (IsStopped)
+        {
+            return false;
+        }
+
         Volatile.Write(ref _attemptRunning, 1);
         try
         {

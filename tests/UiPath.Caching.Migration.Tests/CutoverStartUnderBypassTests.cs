@@ -118,6 +118,38 @@ public sealed class CutoverStartUnderBypassTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_cutover_that_applies_once_the_router_began_to_stop_starts_no_library()
+    {
+        var node = await StartNodeAsync(TestFlag.On, group => group == "g" && _cutOver);
+        await Settled(node);
+        await ArmedAsync(node, StartRetry);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sourceG.AfterRead = () => release.Task;
+        var inFlight = node.Cache.TryGetAsync("k", Ct).AsTask();
+        await UntilAsync(() => _sourceG.Reads == 1);
+
+        // The stop waits for the held source call, so the background work, and with it the start loop, is not cancelled yet.
+        var stop = node.StartStop(Ct);
+        await UntilAsync(() => node.Core.IsStopped);
+        try
+        {
+            _cutOver = true;
+            node.EvaluateCutovers();
+            node.Core.CutoverFor("g")!.Applied.Should().BeTrue("the change wakes the start loop");
+        }
+        finally
+        {
+            release.SetResult();
+            await BoundedAsync(inFlight, "the held source read to end");
+        }
+
+        // The stop ends only once the start loop has ended, so a start the loop made is counted by now.
+        await BoundedAsync(stop, "the router to stop");
+        _factoryCalls.Should().Be(0, "a router that began to stop starts no library");
+        node.Core.LibraryStarted.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task The_bypass_flag_keeps_the_library_off_while_no_group_has_cut_over()
     {
         var node = await StartNodeAsync(TestFlag.On, _ => false);
