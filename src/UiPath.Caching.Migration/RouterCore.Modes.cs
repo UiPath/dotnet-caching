@@ -65,7 +65,7 @@ internal sealed partial class RouterCore
     /// <summary>Resolves the source timeout on first use, for a timeout that comes from the source client and must not call its factory while the router is built.</summary>
     public Func<(TimeSpan Timeout, string Origin)> SourceTimeoutResolver
     {
-        private get => () => _sourceTimeout.Value;
+        get => () => _sourceTimeout.Value;
         init => _sourceTimeout = new(value);
     }
 
