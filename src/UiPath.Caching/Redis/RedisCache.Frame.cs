@@ -90,7 +90,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         return ((RedisValue)parts[0], timeToLive < 0 ? null : TimeSpan.FromMilliseconds(timeToLive));
     }
 
-    /// <summary>One attempt at the anchored read: the read script, or its own transaction on the master.</summary>
+    /// <summary>One attempt at the anchored read: the read script, sent to the master when <paramref name="onMaster"/> asks, or without the script its own transaction on the master.</summary>
     private static async ValueTask<(RedisValue Value, KeyLife Life)> ReadAtomicOnceAsync(RedisCache self, RedisKey key, bool onMaster, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -102,7 +102,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
         var sentAt = self.Clock.GetTimestamp();
         RedisValue value;
         TimeSpan? timeToLive;
-        if (!onMaster && await self.TryReadScriptAsync(ReadWithExpirationScript, [key], self._logReadScriptUnavailable).ConfigureAwait(false) is { } reply)
+        if (await self.TryReadScriptAsync(ReadWithExpirationScript, [key], self._logReadScriptUnavailable, flags: onMaster ? CommandFlags.DemandMaster : null).ConfigureAwait(false) is { } reply)
         {
             (value, timeToLive) = AnchoredReply(reply);
         }
@@ -265,7 +265,7 @@ internal sealed partial class RedisCache : IValidatorWriteTier
     private bool CanUseValidatedDeadline(DateTimeOffset expiration, WriteAnchor anchor) =>
         !EntryMetadataEnabled || expiration == DateTimeOffset.MaxValue || anchor.IsSet;
 
-    /// <summary>The anchored atomic read: the read script when it runs, else its own transaction on the master; <paramref name="onMaster"/> always takes the transaction. A read the pipeline gave up on answers no value and a life that is not anchored.</summary>
+    /// <summary>The anchored atomic read: the read script when it runs, else its own transaction on the master; <paramref name="onMaster"/> sends the script to the master. A read the pipeline gave up on answers no value and a life that is not anchored.</summary>
     private ValueTask<(RedisValue Value, KeyLife Life)> ReadAtomicAsync(RedisKey redisKey, CancellationToken token, bool onMaster = false) =>
         _read.ExecuteAsync(
             static (s, token) => ReadAtomicOnceAsync(s.Self, s.Key, s.OnMaster, token),

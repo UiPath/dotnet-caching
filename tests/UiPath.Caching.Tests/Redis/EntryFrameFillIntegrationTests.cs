@@ -289,7 +289,7 @@ public sealed class EntryFrameFillIntegrationTests(RedisContainerFixture fixture
         Frame((await _rig.ReadRawAsync(id)).Bytes).Inner.ToArray().Should().Equal(Encode(node, "new"));
     }
 
-    // A late read before the anchored one sends a second transaction.
+    // A late read before the anchored one sends a second read.
     [Theory]
     [InlineData(Verdict.Filled)]
     [InlineData(Verdict.Replaced)]
@@ -317,7 +317,8 @@ public sealed class EntryFrameFillIntegrationTests(RedisContainerFixture fixture
 
         result.Outcome.Should().Be(Enum.Parse<ChangeOutcome>(verdict.ToString()));
         var commands = _rig.Log.Take().Select(c => c.Command).ToArray();
-        commands.Should().Equal(verdict == Verdict.Unchanged ? ["MULTI", "GET", "PTTL", "EXEC"] : ["MULTI", "GET", "PTTL", "EXEC", "EVAL"], "one anchored transaction reads, and a write sends once");
+        string[] read = fixture.SupportsEvalRo && fixture.ServerVersion.Major >= 7 ? ["EVAL_RO"] : ["MULTI", "GET", "PTTL", "EXEC"];
+        commands.Should().Equal(verdict == Verdict.Unchanged ? read : [.. read, "EVAL"], "one anchored read (a script, or a transaction where scripts do not run), and a write sends once");
         if (verdict == Verdict.Unchanged)
         {
             result.Expiration.Should().BeOnOrBefore(frameExpiration!.Value).And.BeAfter(at, "the logical expiration is still live");

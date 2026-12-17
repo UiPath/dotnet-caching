@@ -352,12 +352,16 @@ public sealed class StaleMissIntegrationTests(RedisContainerFixture fixture) : I
 
         entry.Should().BeAssignableTo<IStaleMiss>();
         var log = _rig.Log.Take();
-        log.Select(c => c.Command).TakeLast(4).Should().Equal("MULTI", "GET", "PTTL", "EXEC");
-        log.TakeLast(3).Should().OnlyContain(c => c.Flags.HasFlag(CommandFlags.DemandMaster), "the confirm read is one transaction on the master");
         if (scripts)
         {
-            log.Select(c => c.Command).Should().StartWith("EVAL_RO");
+            log.Select(c => c.Command).Should().Equal("EVAL_RO", "EVAL_RO");
             log.Take(1).Should().OnlyContain(c => !c.Flags.HasFlag(CommandFlags.DemandMaster), "the first read may use a replica");
+            log.TakeLast(1).Should().OnlyContain(c => c.Flags.HasFlag(CommandFlags.DemandMaster), "the confirm read is one script on the master");
+        }
+        else
+        {
+            log.Select(c => c.Command).TakeLast(4).Should().Equal("MULTI", "GET", "PTTL", "EXEC");
+            log.TakeLast(3).Should().OnlyContain(c => c.Flags.HasFlag(CommandFlags.DemandMaster), "the confirm read is one transaction on the master");
         }
     }
 

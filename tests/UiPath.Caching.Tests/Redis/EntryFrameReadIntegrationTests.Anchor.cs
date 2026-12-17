@@ -488,7 +488,7 @@ public sealed partial class EntryFrameReadIntegrationTests
         fresh.Value.Should().Be("A");
         fresh.Expiration!.Value.Should().BeCloseTo(_time.GetUtcNow().AddMinutes(1), Slack, "the deadline is the anchored read's");
         expired.Found.Should().BeFalse();
-        var anchored = scripts == Scripts.On && read != Read.Fill ? (Func<string, bool>)IsScript : c => c == "MULTI";
+        var anchored = scripts == Scripts.On ? (Func<string, bool>)IsScript : c => c == "MULTI";
         freshLog.Count(anchored).Should().Be(plainLog.Count(anchored) + 1, "a fresh frame is read again through the anchored read");
         if (read != Read.Change)
         {

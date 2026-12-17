@@ -445,9 +445,12 @@ public sealed class RedisOnlyFailSafeIntegrationTests(RedisContainerFixture fixt
         afterBytes.Should().Equal(beforeBytes!);
         afterTtl.Should().NotBeNull().And.BeLessThanOrEqualTo(beforeTtl!.Value);
         var commands = _rig.Log.Take();
-        var probe = fixture.SupportsEvalRo ? new[] { "EVAL_RO" } : ["MULTI", "GET", "PTTL", "EXEC"];
-        commands.Select(c => c.Command).Should().Equal([.. probe, "MULTI", "GET", "PTTL", "EXEC"]);
-        commands.TakeLast(3).Should().OnlyContain(c => (c.Flags & CommandFlags.DemandMaster) == CommandFlags.DemandMaster);
+        // The cache sends read scripts from version 7 on, whatever else a server may accept.
+        var scripted = fixture.SupportsEvalRo && fixture.ServerVersion.Major >= 7;
+        var probe = scripted ? new[] { "EVAL_RO" } : ["MULTI", "GET", "PTTL", "EXEC"];
+        var confirm = scripted ? new[] { "EVAL_RO" } : ["MULTI", "GET", "PTTL", "EXEC"];
+        commands.Select(c => c.Command).Should().Equal([.. probe, .. confirm]);
+        commands.TakeLast(scripted ? 1 : 3).Should().OnlyContain(c => (c.Flags & CommandFlags.DemandMaster) == CommandFlags.DemandMaster);
     }
 
     [Theory]

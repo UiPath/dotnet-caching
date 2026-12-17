@@ -274,14 +274,15 @@ public sealed class AdoptedFrameClockIntegrationTests(RedisContainerFixture fixt
             case Answer.HealedUnreadable:
                 // The generator leaves bytes no serializer reads, so the fill answers Unreadable and goes to heal them. The frame lands
                 // just before the heal's own read of the key, which then finds the winner and answers Existed. The fill's own read
-                // of the winner is a transaction too, unless its script answers, so the heal's is the first one after those.
+                // of the winner is a snapshot read too (a read script, or a transaction where scripts do not run), unless its script answers,
+                // so the heal's is the first one after those.
                 var unreadable = false;
                 var transactions = 0;
                 var fillTransactions = h.Redis.RewriteScriptsOn ? 0 : 1;
                 var healed = 0;
                 h.Log.OnCommand = command =>
                 {
-                    if (command == "MULTI" && Volatile.Read(ref unreadable) && Interlocked.Increment(ref transactions) == fillTransactions + 1)
+                    if (command is "MULTI" or "EVAL_RO" or "EVALSHA_RO" && Volatile.Read(ref unreadable) && Interlocked.Increment(ref transactions) == fillTransactions + 1)
                     {
                         h.StoreWindowed(raw, "A");
                         Interlocked.Increment(ref healed);
