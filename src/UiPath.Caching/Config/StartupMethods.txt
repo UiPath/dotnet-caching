@@ -723,6 +723,7 @@ redis	UiPath.Caching.Redis.ConnectionStateMonitor	get_IsConnected
 redis	UiPath.Caching.Redis.ConnectionStateMonitor	AllConnected
 redis	UiPath.Caching.Redis.ConnectionStateMonitor	ReadsConnected
 redis	UiPath.Caching.Redis.ConnectionStateMonitor	TrackReadFailure
+redis	UiPath.Caching.Redis.ConnectionStateMonitor	AcceptRead
 redis	UiPath.Caching.CacheKey	IsLowerAscii
 redis	UiPath.Caching.Redis.ConnectionStateMonitor+<>c__DisplayClass	<ResetIsConnected>b__
 redis	UiPath.Caching.Telemetry.NullTelemetryProvider	TrackEvent
