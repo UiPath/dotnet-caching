@@ -7,4 +7,7 @@ internal sealed record StackServices(IReadOnlyList<IHostedService> HostedService
 {
     /// <summary>The stack's configured stream maintainer search pattern; null when it derives one.</summary>
     public string? MaintainerSearchPattern { get; init; }
+
+    /// <summary>The entries the stack's stream options keep, whether or not its streams are on; null when the stack registers no stream options or they never trim.</summary>
+    public long? StreamMaxLength { get; init; }
 }
