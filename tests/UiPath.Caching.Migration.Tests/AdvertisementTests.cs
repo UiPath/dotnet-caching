@@ -156,11 +156,12 @@ public sealed class AdvertisementTests
         (await advertiser.WriteAsync(Ct)).Should().BeFalse();
         advertiser.Start();
         var interval = TimeSpan.FromMilliseconds(20);
-        await clock.WaitForTimerAsync(interval, Ct);
+        // The loop's delay and not the timer of a write's cap, which every attempt creates for the same interval even when it fails at once.
+        await clock.WaitForDelayAsync(interval, Ct);
         clock.Advance(interval);
-        await clock.WaitForTimerAsync(interval, Ct);
+        await clock.WaitForDelayAsync(interval, Ct);
         clock.Advance(interval);
-        await clock.WaitForTimerAsync(interval, Ct);
+        await clock.WaitForDelayAsync(interval, Ct);
 
         var stop = () => advertiser.StopAsync(TimeSpan.FromSeconds(1));
         await stop.Should().NotThrowAsync();

@@ -138,7 +138,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         init.Code.Should().Be(MoveScripts.StateCreated);
         await AdvancePollsAsync(clock);
         clock.Advance(AdvertiseInterval);
-        await clock.WaitForTimerAsync(AdvertiseInterval, Ct);
+        await clock.WaitForDelayAsync(AdvertiseInterval, Ct);
         (await ReadEntryAsync(router, provider)).Tokens.Should().Contain($"fl={Group}:2", "the stage flag is polled once the group is Init-ed and listed");
 
         await router.StopAsync(Ct);
@@ -311,7 +311,7 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         Volatile.Write(ref allow, true);
         await AdvanceLoopAsync(clock, AckInterval);
         clock.Advance(AdvertiseInterval);
-        await clock.WaitForTimerAsync(AdvertiseInterval, Ct);
+        await clock.WaitForDelayAsync(AdvertiseInterval, Ct);
         (await ReadEntryAsync(router, provider)).Tokens.Should().Contain(t => t.StartsWith(acked, StringComparison.Ordinal));
     }
 
@@ -440,9 +440,10 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
     private static async Task AdvanceLoopAsync(SignalingTimeProvider clock, TimeSpan interval)
     {
-        await clock.WaitForTimerAsync(interval, Ct);
+        // The loop's delay: the advertiser caps each write at one interval too, and that timer is not the loop waiting.
+        await clock.WaitForDelayAsync(interval, Ct);
         clock.Advance(interval);
-        await clock.WaitForTimerAsync(interval, Ct);
+        await clock.WaitForDelayAsync(interval, Ct);
     }
 
     private static RedisKey AdvertisementKey(char separator) => RouterServiceCollectionExtensions.NodeListKey(

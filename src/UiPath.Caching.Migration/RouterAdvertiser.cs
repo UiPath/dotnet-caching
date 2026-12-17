@@ -20,7 +20,7 @@ internal sealed partial class RouterAdvertiser(
     private TaskCompletionSource _nudge = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task? _loop;
     private int _left;
-    private bool _mirrorCapped;
+    private bool _capped;
 
     public string Field { get; } = nodeId + RouterAdvertisement.FieldSuffix;
 
@@ -191,31 +191,26 @@ internal sealed partial class RouterAdvertiser(
                 return;
             }
 
-            var started = clock.GetTimestamp();
-            if (await WriteAsync(_stop.Token).ConfigureAwait(false))
+            var written = await WriteAsync(_stop.Token).ConfigureAwait(false);
+            var capped = Volatile.Read(ref _capped);
+            if (written)
             {
                 failures = 0;
                 delay = interval;
-                var mirrorCapped = Volatile.Read(ref _mirrorCapped);
                 if (++writes % PruneEvery == 0)
                 {
                     await PruneAsync().ConfigureAwait(false);
                 }
-
-                if (mirrorCapped)
-                {
-                    // A mirror that hung for an interval has had its wait, so the store is refreshed about once per interval and not every two.
-                    delay = TimeSpan.FromTicks(Math.Max(0, (delay - clock.GetElapsedTime(started)).Ticks));
-                }
             }
             else
             {
-                // An attempt that hung for an interval does not wait out the backoff on top, so the entry on the healthy instance is refreshed about once per interval.
                 delay = Backoff(++failures, interval);
-                if (delay > TimeSpan.Zero)
-                {
-                    delay = TimeSpan.FromTicks(Math.Max(0, (delay - clock.GetElapsedTime(started)).Ticks));
-                }
+            }
+
+            // A write that a cap ended has taken one interval already, so that interval comes off the wait: the entry on the instance that answers is refreshed about once per interval, and not every two.
+            if (capped && delay > TimeSpan.Zero)
+            {
+                delay = delay > interval ? delay - interval : TimeSpan.Zero;
             }
         }
     }
@@ -246,7 +241,7 @@ internal sealed partial class RouterAdvertiser(
     private async Task WriteStoresAsync(CancellationToken cancellationToken)
     {
         var current = Current();
-        Volatile.Write(ref _mirrorCapped, false);
+        Volatile.Write(ref _capped, false);
 
         // Both at once and each capped at one interval: the store and the move's source are different instances, and one that is down or hangs must not stale the entry on the other.
         var mirrored = WriteMirrorAsync(current, cancellationToken);
@@ -260,6 +255,7 @@ internal sealed partial class RouterAdvertiser(
             }
             catch (OperationCanceledException) when (cap.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
+                Volatile.Write(ref _capped, true);
                 throw new TimeoutException($"The write did not finish within {interval}.");
             }
         }
@@ -286,7 +282,11 @@ internal sealed partial class RouterAdvertiser(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
         {
-            Volatile.Write(ref _mirrorCapped, cap.IsCancellationRequested);
+            if (cap.IsCancellationRequested)
+            {
+                Volatile.Write(ref _capped, true);
+            }
+
             LogMirrorWriteFailed(ex);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
