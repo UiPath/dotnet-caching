@@ -1,9 +1,34 @@
+using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
 public sealed class RedisConnectorDecoratorsTests
 {
+    [Fact]
+    public void Options_with_no_endpoints_resolve_to_the_live_configuration_with_its_tls()
+    {
+        var resolved = RedisConnectorDecorators.Resolve(new ConfigurationOptions { User = "u" }, "10.0.0.1:6380,ssl=true,sslHost=live.host");
+
+        resolved.Ssl.Should().BeTrue();
+        resolved.SslHost.Should().Be("live.host");
+        resolved.EndPoints.Should().ContainSingle();
+    }
+
+    [Fact]
+    public void Options_with_endpoints_resolve_to_themselves()
+    {
+        var configured = new ConfigurationOptions { User = "u", EndPoints = { "10.0.0.2:6379" } };
+
+        RedisConnectorDecorators.Resolve(configured, "10.0.0.1:6380,ssl=true").Should().BeSameAs(configured);
+    }
+
+    [Fact]
+    public void A_connector_that_is_no_library_connector_has_no_configuration_factory()
+    {
+        RedisConnectorDecorators.ConfigurationFactory(new DecoratingConnector(new PrefixingConnector(null!, "p:"))).Should().BeNull();
+    }
+
     [Fact]
     public void A_connector_that_is_no_decorator_and_no_library_connector_has_no_library_connector()
     {

@@ -437,7 +437,7 @@ internal sealed partial class KeyMoveNode
             state.ExpectedReplicasPerMaster,
             barrierWait: state.BarrierWait,
             time: _time,
-            configurationFactory: RedisConnectorDecorators.Library(connector) is { } redis ? redis.CreateConfigurationAsync : null);
+            configurationFactory: RedisConnectorDecorators.ConfigurationFactory(connector));
         var topology = TopologyFor(database.Multiplexer);
         var sampler = new ControlSampler(control, names, topology);
         void Report(string kind, string detail) => Setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, kind, detail));

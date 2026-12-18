@@ -8,17 +8,21 @@ internal static class RedisConnectorDecorators
     /// <remarks>Configured options with no endpoints mean a factory supplied them, and nothing could connect with those, so the options the live connection was made with are used then, as they are for a connector that is not a library connector.</remarks>
     internal static async Task<ConfigurationOptions> ConfigurationOfAsync(IRedisConnector connector, CancellationToken cancellationToken)
     {
-        if (Library(connector) is { } redis)
-        {
-            var configured = (await redis.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false)).Clone();
-            if (configured.EndPoints.Count > 0)
-            {
-                return configured;
-            }
-        }
-
-        return ConfigurationOptions.Parse(connector.Database.Multiplexer.Configuration);
+        var configured = Library(connector) is { } redis
+            ? (await redis.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false)).Clone()
+            : null;
+        return Resolve(configured, connector.Database.Multiplexer.Configuration);
     }
+
+    /// <summary>The configured options when they have endpoints, else the options the live configuration string holds.</summary>
+    internal static ConfigurationOptions Resolve(ConfigurationOptions? configured, string live) => configured is { EndPoints.Count: > 0 }
+        ? configured
+        : ConfigurationOptions.Parse(live);
+
+    /// <summary>The factory a move topology opens its connections' options from, or null when the connector is not a library connector; it resolves as <see cref="ConfigurationOfAsync"/> does.</summary>
+    internal static Func<CancellationToken, ValueTask<ConfigurationOptions>>? ConfigurationFactory(IRedisConnector connector) => Library(connector) is null
+        ? null
+        : cancellationToken => new ValueTask<ConfigurationOptions>(ConfigurationOfAsync(connector, cancellationToken));
 
     /// <summary>The library connector under any wrappers that implement <see cref="IRedisConnectorDecorator"/>, or null when the innermost connector is not a <see cref="RedisConnector"/>.</summary>
     internal static RedisConnector? Library(IRedisConnector connector)
