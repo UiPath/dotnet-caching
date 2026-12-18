@@ -40,7 +40,8 @@ internal sealed record AdvertisementSetup(
                 return null;
             }
 
-            Func<CancellationToken, ValueTask<IDatabase>> database = builder.SourceDatabase is { } source
+            // With an instance move the source database lives on the move's source instance, and the node hash is the destination's, so the entry goes through the library's connection.
+            Func<CancellationToken, ValueTask<IDatabase>> database = builder.SourceDatabase is { } source && builder.InstanceMove is null
                 ? _ => ValueTask.FromResult(source())
                 : async token =>
                 {
@@ -49,7 +50,7 @@ internal sealed record AdvertisementSetup(
                     return connector.Database;
                 };
             // A source database adds no prefix of its own, so the keys carry it; the library's connection adds it itself.
-            var prefix = builder.SourceDatabase is null ? string.Empty : redisOptions?.KeyPrefix ?? string.Empty;
+            var prefix = builder.SourceDatabase is null || builder.InstanceMove is not null ? string.Empty : redisOptions?.KeyPrefix ?? string.Empty;
 
             // The node hash is the one the stack's library nodes write through the connector, so the router's entries and theirs are read together.
             var nodeList = RouterServiceCollectionExtensions.NodeListKey(new CacheOptions { Separator = cacheOptions.Separator }, new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance });

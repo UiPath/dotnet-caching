@@ -109,7 +109,8 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
     public async Task A_stale_entry_ages_out_and_is_pruned_while_a_fresh_one_stays()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
-        var store = new RouterAdvertisementStore(_ => ValueTask.FromResult(Db), _key);
+        using var written = new SemaphoreSlim(0);
+        var store = new RouterAdvertisementStore(_ => ValueTask.FromResult(Counting(Db, written, (method, args) => method.Name == nameof(IDatabase.ScriptEvaluateAsync) && Equals(args[0], UiPath.Caching.Negotiation.NodeListStore.WriteScript))), _key);
         var core = new RouterCore(_clock, TestSettings.Of(_ => true), NullLogger.Instance);
         var advertiser = new RouterAdvertiser(store, "urn:live", "b", [new BypassTokens(core)], TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(50), _clock, NullLogger.Instance);
         var time = await Db.ExecuteAsync("TIME");
@@ -120,14 +121,7 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
         age.Should().BeGreaterThan(advertiser.Fresh, "a reader no longer counts it");
 
         advertiser.Start();
-        var interval = TimeSpan.FromMilliseconds(50);
-        for (var write = 1; write < 10; write++)
-        {
-            await _clock.WaitForTimerAsync(interval, Ct);
-            _clock.Advance(interval);
-        }
-
-        await _clock.WaitForTimerAsync(interval, Ct);
+        await WritesAsync(advertiser, written, 11);
         (await Db.HashExistsAsync(_key, "urn:dead#router")).Should().BeFalse("a router prunes entries past the gone age");
         (await Db.HashExistsAsync(_key, advertiser.Field)).Should().BeTrue();
         await advertiser.StopAsync(TimeSpan.FromSeconds(1));
@@ -251,7 +245,8 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
     public async Task Without_scripts_a_live_router_prunes_a_dead_entry_and_the_node_list_settles()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
-        var store = new RouterAdvertisementStore(_ => ValueTask.FromResult(ScriptRefusingDatabase.Over(Db)), _key);
+        using var written = new SemaphoreSlim(0);
+        var store = new RouterAdvertisementStore(_ => ValueTask.FromResult(Counting(ScriptRefusingDatabase.Over(Db), written, (method, _) => method.Name == nameof(IDatabase.HashSetAsync))), _key);
         var core = new RouterCore(_clock, TestSettings.Of(_ => true), NullLogger.Instance);
         var interval = TimeSpan.FromMilliseconds(50);
         var advertiser = new RouterAdvertiser(store, "urn:live", "b", [new BypassTokens(core)], interval, interval, _clock, NullLogger.Instance);
@@ -263,13 +258,7 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
         StartGates.NodeListReason(await source.ReadAsync(Ct), options.RequiredNodeListStability, options).Should().StartWith("stale:", "the dead entry holds the node list stale until it is pruned");
 
         advertiser.Start();
-        for (var write = 1; write < 10; write++)
-        {
-            await _clock.WaitForTimerAsync(interval, Ct);
-            _clock.Advance(interval);
-        }
-
-        await _clock.WaitForTimerAsync(interval, Ct);
+        await WritesAsync(advertiser, written, 11);
         (await Db.HashExistsAsync(_key, "urn:dead#router")).Should().BeFalse("a router prunes entries past the gone age, scripts or not");
         (await Db.HashExistsAsync(_key, advertiser.Field)).Should().BeTrue();
         StartGates.NodeListReason(await source.ReadAsync(Ct), options.RequiredNodeListStability, options).Should().BeNull("the dead entry no longer holds the node list stale");
@@ -292,6 +281,40 @@ public sealed class AdvertisementRedisTests(RedisFixture fixture) : IAsyncLifeti
         await store.PruneAsync([(field, (await store.ReadAsync(Ct)).Single().Stamp)], Ct);
         (await Db.HashExistsAsync(_key, "urn:a#router")).Should().BeFalse("a matching stamp is pruned");
     }
+
+    // A write is awaited, not a timer of the interval's length: the cap on a write is such a timer too, and advancing the clock would end a write that is still pending.
+    private static async Task WritesAsync(RouterAdvertiser advertiser, SemaphoreSlim written, int count)
+    {
+        (await written.WaitAsync(WaitBound, Ct)).Should().BeTrue("the first write completes within the bound");
+        for (var write = 1; write < count; write++)
+        {
+            advertiser.Nudge();
+            (await written.WaitAsync(WaitBound, Ct)).Should().BeTrue("write {0} completes within the bound", write + 1);
+        }
+    }
+
+    // The database, counting each call that isWrite picks once it has completed.
+    private static IDatabase Counting(IDatabase inner, SemaphoreSlim written, Func<MethodInfo, object?[], bool> isWrite) =>
+        InterceptingProxy.Wrap(inner, (method, args) =>
+        {
+            object? result;
+            try
+            {
+                result = method.Invoke(inner, args);
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
+
+            if (result is Task task && isWrite(method, args))
+            {
+                _ = task.ContinueWith(_ => written.Release(), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+            }
+
+            return result;
+        });
 
     private static RouterAdvertiser Advertiser(RouterAdvertisementStore store, RouterCore core) =>
         new(store, "urn:n1", "b", [new BypassTokens(core)], TimeSpan.FromHours(1), TimeSpan.FromSeconds(1), core.Clock, NullLogger.Instance);

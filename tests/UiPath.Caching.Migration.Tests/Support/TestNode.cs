@@ -91,7 +91,8 @@ internal sealed class TestNode : IAsyncDisposable
         TopicKey? directTopic = null,
         bool withoutSource = false,
         bool sourceClearAttested = false,
-        Func<RouterCore, RoutedCache<Item>>? buildCache = null)
+        Func<RouterCore, RoutedCache<Item>>? buildCache = null,
+        TimeSpan? cutoverPollInterval = null)
     {
         var source = new Uri($"urn:test-{node ?? Guid.NewGuid().ToString("N")}");
         var sourceBackend = new FakeBackend(store, clock);
@@ -114,7 +115,7 @@ internal sealed class TestNode : IAsyncDisposable
         if (cutoverSetting is not null)
         {
             core.AddPolled(cutoverSetting);
-            core.Cutovers = new CutoverCoordinator(core, cutoverSetting, cutoverStore, scope, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix };
+            core.Cutovers = new CutoverCoordinator(core, cutoverSetting, cutoverStore, scope, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix, PollInterval = cutoverPollInterval ?? TimeSpan.FromSeconds(1) };
         }
 
         var registration = new RouterCacheRegistration<Item>

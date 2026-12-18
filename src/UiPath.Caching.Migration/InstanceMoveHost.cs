@@ -196,7 +196,8 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             (key, type) => InstanceKeyRegistration.FinalDataOwner(keySpace, groups, key, type),
             StreamPatterns: [streams.Prefix + "*"],
             NodeListKey: gates.NodeListKey,
-            RouterRecords: gates.RouterRecords);
+            RouterRecords: gates.RouterRecords,
+            DestinationOnlyRecords: gates.DestinationOnlyRecords);
 
         var broadcast = new InstanceMoveBroadcast(BroadcastOf(options.SourceTopics), BroadcastOf(options.DestinationTopics), gates.DestinationPubSubOptIn, options.DestinationClearsOnGap);
         return new InstanceGateParts(

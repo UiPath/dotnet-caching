@@ -11,7 +11,7 @@ internal sealed partial class RouterCore
     private const int LibraryIndex = 0;
     private const int BypassIndex = 1;
 
-    private const string PendingFlagReason = "the bypass flag keeps the library off";
+    private const string PendingFlagReason = "the bypass flag keeps the library off while no group has cut over";
     private const string PendingAttemptReason = "the start attempt has not returned";
     private const string PendingDelayReason = "no attempt is running while the next one waits for its retry delay";
     private static readonly TimeSpan SubscriptionPoll = TimeSpan.FromMilliseconds(100);
@@ -42,6 +42,7 @@ internal sealed partial class RouterCore
     private int _libraryDown;
     private int _startLoop;
     private int _retryScheduled;
+    private TaskCompletionSource _startNudge = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Lazy<(TimeSpan Timeout, string Origin)> _sourceTimeout = new(() => (TimeSpan.FromSeconds(30), SourceClientTimeout.FromFallback));
     private int _dispatching;
     private int _transitions;
@@ -95,13 +96,16 @@ internal sealed partial class RouterCore
     /// <summary>Completes the first time a library start succeeds, and stays complete.</summary>
     internal Task LibraryStartedOnce => _libraryFactory is null ? Task.CompletedTask : _libraryStartedOnce.Task;
 
-    /// <summary>The error of the last library start that failed; null before any did, once one succeeded, and while the bypass flag is on, since no start is tried then. A host that waits for the library reads it, since the retry waits on the router's clock.</summary>
-    internal Exception? LastStartFailure => Volatile.Read(ref _flagSeen) == 1 ? null : Volatile.Read(ref _lastStartFailure);
+    /// <summary>The error of the last library start that failed; null before any did, once one succeeded, and while the bypass flag keeps the library off, since no start is tried then. A host that waits for the library reads it, since the retry waits on the router's clock.</summary>
+    internal Exception? LastStartFailure => FlagKeepsLibraryOff ? null : Volatile.Read(ref _lastStartFailure);
 
     /// <summary>The parts of the library start in force; null while none is.</summary>
     internal LibraryParts? StartedParts => Volatile.Read(ref _started);
 
     private bool WantBypass => Volatile.Read(ref _requested) == 1 || Volatile.Read(ref _flagSeen) == 1 || !LibraryStarted;
+
+    /// <summary>The bypass flag asks for no library at all, unless a group has cut over: that group is answered by the library alone, so the library runs for it with the flag on.</summary>
+    private bool FlagKeepsLibraryOff => Volatile.Read(ref _flagSeen) == 1 && !AnyCutoverApplied;
 
     /// <summary>Admits one operation and decides its path. After the stop the call is held: no client answers it and it counts nowhere.</summary>
     public Admission Admit(string group, out Route route)
@@ -273,9 +277,11 @@ internal sealed partial class RouterCore
         }
     }
 
+    private static TimeSpan NextStartRetry(TimeSpan delay) => delay * 2 > MaxStartRetry ? MaxStartRetry : delay * 2;
+
     private string PendingReason()
     {
-        if (Volatile.Read(ref _flagSeen) == 1)
+        if (FlagKeepsLibraryOff)
         {
             return PendingFlagReason;
         }
@@ -309,15 +315,21 @@ internal sealed partial class RouterCore
         if (flag != FlagState.Off)
         {
             BeginBypass();
-            EnsureLibraryStarting(immediate: false);
-            return;
+
+            // No group has cut over: the flag asks for no library, so the first attempt waits for its delay.
+            if (!AnyCutoverApplied)
+            {
+                EnsureLibraryStarting(immediate: false);
+                return;
+            }
         }
 
+        // A group that has cut over is answered by the library alone, with the flag on or off, so its first calls wait for the start.
         EnsureLibraryStarting(immediate: true);
         var remaining = StartBound - spent;
         BoundedStop.CompletesAsync(_firstAttempt.Task, remaining < TimeSpan.Zero ? TimeSpan.Zero : remaining, Clock).GetAwaiter().GetResult();
 
-        if (!LibraryStarted)
+        if (flag == FlagState.Off && !LibraryStarted)
         {
             BeginBypass();
             Run(ReconcileInBackground);
@@ -416,9 +428,9 @@ internal sealed partial class RouterCore
         }
         while ((polled.Value ? 1 : 0) != value);
 
-        if (value == 1)
+        if (value == 1 && !AnyCutoverApplied)
         {
-            // No start is tried while the flag is on, so a failure from before it is not what a host that waits is told, even when it turns off again before the next attempt.
+            // No start is tried while the flag is on and no group has cut over, so a failure from before it is not what a host that waits is told, even when it turns off again before the next attempt.
             Volatile.Write(ref _lastStartFailure, null);
         }
 
@@ -671,20 +683,33 @@ internal sealed partial class RouterCore
         var delay = FirstStartRetry;
         var wait = !immediate;
         var failedBefore = false;
+        long? lastFailure = null;
         try
         {
-            while (!LibraryStarted && !cancellationToken.IsCancellationRequested)
+            while (!LibraryStarted && !IsStopped && !cancellationToken.IsCancellationRequested)
             {
                 if (wait)
                 {
-                    await Task.Delay(delay, Clock, cancellationToken).ConfigureAwait(false);
+                    await WaitForRetryAsync(delay, lastFailure, cancellationToken).ConfigureAwait(false);
                 }
 
                 wait = true;
 
-                // The bypass flag asks for no library at all, so the factory does not run while it is on.
-                if (Volatile.Read(ref _flagSeen) == 1)
+                // A change of the applied cutovers under the flag starts the schedule again, whether it woke the wait or came while an attempt ran. The change is taken before the state is read, so it is never lost.
+                var reset = TakeStartNudge();
+
+                // The bypass flag asks for no library at all, so the factory does not run while it is on and no group has cut over.
+                var off = FlagKeepsLibraryOff;
+                if (reset || off)
                 {
+                    delay = FirstStartRetry;
+                    failedBefore = false;
+                }
+
+                if (off)
+                {
+                    // No start is tried now, so neither a backed-off delay nor an old failure outlives this: a cutover that applies later starts the library without the backed-off delay, and a host that waits is not told a failure from before.
+                    Volatile.Write(ref _lastStartFailure, null);
                     continue;
                 }
 
@@ -697,10 +722,11 @@ internal sealed partial class RouterCore
 
                 if (failedBefore)
                 {
-                    delay = delay * 2 > MaxStartRetry ? MaxStartRetry : delay * 2;
+                    delay = NextStartRetry(delay);
                 }
 
                 failedBefore = true;
+                lastFailure = Clock.GetTimestamp();
             }
         }
         catch (OperationCanceledException)
@@ -714,9 +740,52 @@ internal sealed partial class RouterCore
         }
     }
 
+    // Ends at the delay, or at a nudge once the first retry delay has passed since the last failed start. The nudge stays completed: the loop takes it right after.
+    private async Task WaitForRetryAsync(TimeSpan delay, long? lastFailure, CancellationToken cancellationToken)
+    {
+        var nudge = Volatile.Read(ref _startNudge);
+        using (var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        {
+            try
+            {
+                var delayed = Task.Delay(delay, Clock, wake.Token);
+                if (await Task.WhenAny(delayed, nudge.Task).ConfigureAwait(false) == delayed)
+                {
+                    await delayed.ConfigureAwait(false);
+                    return;
+                }
+            }
+            finally
+            {
+                await wake.CancelAsync().ConfigureAwait(false);
+            }
+        }
+
+        // A change woke the wait. Two starts are never closer than the first retry delay, whatever the order of a change, its nudge and a failed start,
+        // so a change that comes right after a failed start, or one the loop has already acted on, cannot skip that delay.
+        if (lastFailure is { } failed && FirstStartRetry - Clock.GetElapsedTime(failed) is var left && left > TimeSpan.Zero)
+        {
+            await Task.Delay(left, Clock, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // A change of the applied cutovers is one signal, the completed nudge. Only this loop swaps it for a fresh one, and the swap takes the wake-up and the new retry schedule at once.
+    private bool TakeStartNudge()
+    {
+        var nudge = Volatile.Read(ref _startNudge);
+        return nudge.Task.IsCompleted
+            && Interlocked.CompareExchange(ref _startNudge, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), nudge) == nudge;
+    }
+
     // An attempt runs from the factory call until its parts are attached or given back.
     private async Task<bool> TryStartLibraryAsync(CancellationToken cancellationToken)
     {
+        // A router that began to stop starts no library. It drains its calls before it cancels the background work, and a retry or a cutover can wake the loop in between.
+        if (IsStopped)
+        {
+            return false;
+        }
+
         Volatile.Write(ref _attemptRunning, 1);
         try
         {
@@ -783,7 +852,7 @@ internal sealed partial class RouterCore
         Interlocked.Exchange(ref _lastStartFailure, exception);
 
         // The flag may have turned on while the attempt ran, after it cleared the failure: re-read it, so the failure written last does not come back when the flag clears.
-        if (Volatile.Read(ref _flagSeen) == 1)
+        if (FlagKeepsLibraryOff)
         {
             Volatile.Write(ref _lastStartFailure, null);
         }

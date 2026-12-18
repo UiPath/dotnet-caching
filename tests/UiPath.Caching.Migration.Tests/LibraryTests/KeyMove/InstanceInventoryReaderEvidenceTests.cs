@@ -181,12 +181,44 @@ public sealed class InstanceInventoryReaderEvidenceTests
         const string acks = "mg:{ns:a}:ack";
         var primary = new ScriptedPrimary(First);
         primary.Databases[0] = new() { [acks] = "hash" };
-        var registration = new InstanceKeyRegistration((_, _) => null, RouterRecords: registered ? new HashSet<string>(StringComparer.Ordinal) { acks } : null);
+        var registration = new InstanceKeyRegistration((_, _) => null, RouterRecords: registered ? new Dictionary<string, RedisType>(StringComparer.Ordinal) { [acks] = RedisType.Hash } : null);
 
         var inventory = await Reader([primary], RecordSide.Dst, out _, registration).ReadAsync(Budget, Ct);
 
         inventory.Classes.GetValueOrDefault(InstanceKeyClass.RouterRecord).Should().Be(registered ? 1 : 0);
         inventory.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource).Should().Be(registered ? 0 : 1);
+    }
+
+    [Fact]
+    public async Task A_key_of_another_type_under_a_cutover_record_name_is_invalid_and_not_the_router_record()
+    {
+        const string state = "mg:{ns:a}:sw";
+        const string acks = "mg:{ns:a}:ack";
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [state] = "list", [acks] = "hash" };
+        var registration = new InstanceKeyRegistration((_, _) => null, RouterRecords: new Dictionary<string, RedisType>(StringComparer.Ordinal) { [state] = RedisType.String, [acks] = RedisType.Hash });
+
+        var inventory = await Reader([primary], RecordSide.Dst, out _, registration).ReadAsync(Budget, Ct);
+
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.RouterRecord).Should().Be(1, "the acknowledgements are a hash");
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Invalid).Should().Be(1, "a switch record is a string, and this one is a list");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_cutover_record_of_a_group_outside_the_move_is_the_router_record_only_on_the_destination(bool destination)
+    {
+        const string state = "mg:{ns:b}:sw";
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [state] = "string" };
+        var registration = new InstanceKeyRegistration((_, _) => null, DestinationOnlyRecords: new Dictionary<string, RedisType>(StringComparer.Ordinal) { [state] = RedisType.String });
+
+        var inventory = await Reader([primary], destination ? RecordSide.Dst : RecordSide.Src, out _, registration).ReadAsync(Budget, Ct);
+
+        // The router writes that record only through the library connection, so on the source a key of that name is a foreign one.
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.RouterRecord).Should().Be(destination ? 1 : 0);
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource).Should().Be(destination ? 0 : 1);
     }
 
     [Fact]

@@ -20,6 +20,9 @@ internal sealed class GroupCutover(string group)
     private long _wantChanges;
     private (long Request, long Epoch)? _keysRequest;
 
+    /// <summary>Raised, with no lock held, after <see cref="Applied"/> changed. The coordinator's change event follows the acknowledgement, which a cutover that applies while source calls still run does not change.</summary>
+    public event Action? AppliedChanged;
+
     public string Group { get; } = group;
 
     public bool Applied => Volatile.Read(ref _applied) == 1;
@@ -105,21 +108,31 @@ internal sealed class GroupCutover(string group)
     /// <summary>The setting's answer; returns whether the acknowledgement changed.</summary>
     public bool SetCutOver(bool cutOver)
     {
+        bool changed;
+        bool appliedChanged;
         lock (_gate)
         {
             _cutOver = cutOver;
-            return Recompute();
+            changed = Recompute(out appliedChanged);
         }
+
+        RaiseAppliedChanged(appliedChanged);
+        return changed;
     }
 
     public bool LatchSwitched(bool durable)
     {
+        bool changed;
+        bool appliedChanged;
         lock (_gate)
         {
             Volatile.Write(ref _switched, 1);
             Volatile.Write(ref _durable, durable ? 1 : 0);
-            return Recompute();
+            changed = Recompute(out appliedChanged);
         }
+
+        RaiseAppliedChanged(appliedChanged);
+        return changed;
     }
 
     public void EnterWriting() => Interlocked.Increment(ref _writing);
@@ -150,13 +163,22 @@ internal sealed class GroupCutover(string group)
     {
         lock (_gate)
         {
-            return Recompute();
+            return Recompute(out _);
         }
     }
 
-    private bool Recompute()
+    private void RaiseAppliedChanged(bool appliedChanged)
+    {
+        if (appliedChanged)
+        {
+            AppliedChanged?.Invoke();
+        }
+    }
+
+    private bool Recompute(out bool appliedChanged)
     {
         var applied = _cutOver || Switched;
+        appliedChanged = applied != Applied;
         var before = Acked;
         if (before && !applied)
         {
