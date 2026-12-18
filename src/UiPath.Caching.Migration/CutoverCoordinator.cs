@@ -60,6 +60,23 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
 
     public IReadOnlyList<GroupCutover> Groups => _groups;
 
+    /// <summary>Whether the cutover of any group is applied on this node: such a group is answered by the library alone.</summary>
+    public bool AnyApplied
+    {
+        get
+        {
+            foreach (var group in _groups)
+            {
+                if (group.Applied)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
     public GroupCutover GroupFor(string group)
     {
         if (!RouterGroupNames.IsValid(group))
@@ -72,6 +89,7 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
             if (!_byName.TryGetValue(group, out var cutover))
             {
                 _byName[group] = cutover = new GroupCutover(group);
+                cutover.AppliedChanged += core.CutoverAppliedChanged;
                 _groups = [.. _byName.Values];
             }
 

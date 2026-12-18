@@ -75,6 +75,26 @@ public abstract class RouterTestBase : IAsyncDisposable
         }
     }
 
+    /// <summary>Waits for <paramref name="task"/> in real time for at most <paramref name="bound"/> (20 seconds by default) and fails the test with <paramref name="what"/> when it is still running, so a hang names itself.</summary>
+    internal static async Task BoundedAsync(Task task, string what, TimeSpan? bound = null)
+    {
+        var limit = bound ?? TimeSpan.FromSeconds(20);
+        try
+        {
+            await task.WaitAsync(limit, Ct);
+        }
+        catch (TimeoutException)
+        {
+            throw new Xunit.Sdk.XunitException($"Still waiting after {limit.TotalSeconds:0} seconds for {what}.");
+        }
+    }
+
+    internal static async Task<T> BoundedAsync<T>(Task<T> task, string what, TimeSpan? bound = null)
+    {
+        await BoundedAsync((Task)task, what, bound);
+        return await task;
+    }
+
     internal static Task<RouterMode> NextMode(TestNode node)
     {
         var next = new TaskCompletionSource<RouterMode>(TaskCreationOptions.RunContinuationsAsynchronously);

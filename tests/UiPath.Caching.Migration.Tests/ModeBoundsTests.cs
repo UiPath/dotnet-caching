@@ -808,11 +808,14 @@ public sealed class ModeBoundsTests : RouterTestBase
         var wait = bound + TimeSpan.FromSeconds(1);
         var creating = Task.Run(() => NewNode(useLibrary: _ => false, bypass: TestFlag.On, lazyLibraryAsync: _ => new TaskCompletionSource<LibraryParts>().Task, startBound: bound, cutoverWhen: _ => true, cutoverStore: new HangingCutoverStore(), time: startup), Ct);
 
-        await startup.WaitForTimerWhileRunningAsync(wait, creating, Ct);
+        await BoundedAsync(startup.WaitForTimerWhileRunningAsync(wait, creating, Ct), "the cutover state wait to arm its timer");
         creating.IsCompleted.Should().BeFalse();
         startup.Advance(wait);
 
-        await creating.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        // The group has cut over, so the library start follows the state wait, and waits the start bound on the same clock.
+        await BoundedAsync(startup.AdvanceUntilAsync(creating, bound, Ct), "the library start wait to end on the node clock");
+
+        await BoundedAsync(creating, "the node to start");
     }
 
     [Fact]
