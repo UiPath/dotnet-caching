@@ -444,9 +444,15 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
     [InlineData("app}:", "sidetest:mg:", "", "app}:")]
     [InlineData("{app}:", "sidetest:mg:", "", "")]
     [InlineData("a{b}c:", "sidetest:mg:", "", "")]
-    [InlineData("a{}11970:", "lib:", "00000000000000000000000000000000", "")]
-    public void The_slot_probe_takes_a_connector_prefix_that_leaves_its_keys_in_two_slots(string connectorPrefix, string probePrefix, string nonce, string expected) =>
-        SideProbe.SlotProbePrefix(connectorPrefix, probePrefix, nonce).Should().Be(expected);
+    [InlineData("a{}11970:", "lib:", "00000000000000000000000000000000", "a{}11970:")]
+    public void The_slot_probe_keys_stay_in_a_connector_prefix_that_leaves_them_in_two_slots(string connectorPrefix, string probePrefix, string nonce, string expected)
+    {
+        var (first, second) = SideProbe.SlotProbeKeys(connectorPrefix, probePrefix, nonce);
+
+        first.Should().StartWith(expected + probePrefix).And.EndWith(nonce);
+        second.Should().StartWith(expected + probePrefix).And.EndWith(nonce);
+        HashSlot.Of(first).Should().NotBe(HashSlot.Of(second), "the probe needs its two keys in two slots");
+    }
 
     [Fact]
     public async Task A_user_denied_del_and_unlink_fails_the_gate_though_every_other_probe_succeeds()

@@ -48,6 +48,7 @@ internal static partial class SideProbe
     private const int DefaultScanCount = 1000;
     private const int FirstProbeSlot = 0;
     private const int SecondProbeSlot = 8000;
+    private const int SecondProbeTries = 16;
     private static readonly TimeSpan DefaultScanBudget = TimeSpan.FromSeconds(30);
 
     /// <summary>Probes the side behind <paramref name="connector"/>; <paramref name="connectorPrefix"/> is the key prefix the connector adds, empty for none.</summary>
@@ -107,7 +108,7 @@ internal static partial class SideProbe
         }
 
         var first = database.Multiplexer.GetServer(targets[0].EndPoint);
-        var enforced = slotEnforced ?? (!masters.TrueForAll(static m => m.Scripts) || await SlotEnforcedAsync(first, SlotProbePrefix(connectorPrefix, probePrefix, nonce) + probePrefix, nonce, denied).ConfigureAwait(false));
+        var enforced = slotEnforced ?? (!masters.TrueForAll(static m => m.Scripts) || await SlotEnforcedAsync(first, SlotProbeKeys(connectorPrefix, probePrefix, nonce), denied).ConfigureAwait(false));
         var cluster = first.ServerType == ServerType.Cluster;
         var proxy = first.ServerType is ServerType.Twemproxy or ServerType.Envoyproxy || (!cluster && enforced);
         var units = proxy ? [first] : database.Multiplexer.GetServers().Where(static s => !s.IsReplica && s.IsConnected).ToList();
@@ -126,13 +127,26 @@ internal static partial class SideProbe
     }
 
     // The slot probe goes to the server without the connector's prefix, so an ACL that allows only the prefix's keys would deny it.
-    // The probe keys take the prefix when they still fall in two slots with it. A tagged prefix would put both in its own slot.
-    // The keys are compared with their nonce: an empty brace pair in the prefix makes Redis hash the whole key, nonce included.
-    internal static string SlotProbePrefix(string connectorPrefix, string probePrefix, string nonce) =>
-        connectorPrefix.Length > 0 &&
-        HashSlot.Of(SlotProbeKey(connectorPrefix + probePrefix, FirstProbeSlot, nonce)) != HashSlot.Of(SlotProbeKey(connectorPrefix + probePrefix, SecondProbeSlot, nonce))
-            ? connectorPrefix
-            : string.Empty;
+    // The probe keys take the prefix when two of them can fall in two slots with it. A tagged prefix would put every key in its own slot.
+    // The keys are compared with their nonce: an empty brace pair in the prefix makes Redis hash the whole key, so the second key tries
+    // other tags until the two slots differ.
+    internal static (string First, string Second) SlotProbeKeys(string connectorPrefix, string probePrefix, string nonce)
+    {
+        if (connectorPrefix.Length > 0)
+        {
+            var first = SlotProbeKey(connectorPrefix + probePrefix, FirstProbeSlot, nonce);
+            for (var slot = SecondProbeSlot; slot < SecondProbeSlot + SecondProbeTries; slot++)
+            {
+                var second = SlotProbeKey(connectorPrefix + probePrefix, slot, nonce);
+                if (HashSlot.Of(first) != HashSlot.Of(second))
+                {
+                    return (first, second);
+                }
+            }
+        }
+
+        return (SlotProbeKey(probePrefix, FirstProbeSlot, nonce), SlotProbeKey(probePrefix, SecondProbeSlot, nonce));
+    }
 
     /// <summary>The connected primaries the view reaches, each with a probe key base it owns, and the primaries that are not connected.</summary>
     private static async Task<(List<(EndPoint EndPoint, string Key)> Masters, List<EndPoint> Unreachable)> MastersAsync(IDatabase database, string probePrefix, string nonce, CancellationToken cancellationToken)
@@ -592,10 +606,9 @@ internal static partial class SideProbe
     private static string SlotProbeKey(string prefix, int slot, string nonce) => $"{prefix}probe:{{{SlotTags.For(slot)}}}:{nonce}";
 
     /// <summary>A two-key script across two slots, sent to one server: CROSSSLOT means the server enforces slots.</summary>
-    private static async Task<bool> SlotEnforcedAsync(IServer server, string probePrefix, string nonce, List<string> denied)
+    private static async Task<bool> SlotEnforcedAsync(IServer server, (string First, string Second) keys, List<string> denied)
     {
-        var first = SlotProbeKey(probePrefix, FirstProbeSlot, nonce);
-        var second = SlotProbeKey(probePrefix, SecondProbeSlot, nonce);
+        var (first, second) = keys;
         try
         {
             await server.ExecuteAsync("EVAL", TwoKeyScript, 2, first, second).ConfigureAwait(false);
