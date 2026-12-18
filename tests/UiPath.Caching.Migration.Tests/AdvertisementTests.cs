@@ -415,6 +415,55 @@ public sealed class AdvertisementTests
     }
 
     [Fact]
+    public async Task A_slow_write_of_the_store_comes_off_the_next_wait_so_the_mirror_is_refreshed_once_per_interval()
+    {
+        var interval = TimeSpan.FromSeconds(15);
+        var slow = TimeSpan.FromSeconds(10);
+        var manual = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var clock = new SignalingTimeProvider(manual);
+        var mirrorWrites = 0;
+        using var held = new HeldWrites(null, null);
+        var advertiser = new RouterAdvertiser(
+            new RouterAdvertisementStore(_ => ValueTask.FromResult(held.Database), "caching:nodes"),
+            "urn:test",
+            "test-build",
+            [],
+            interval,
+            TimeSpan.FromSeconds(120),
+            clock,
+            NullLogger.Instance)
+        {
+            Mirror = new RouterAdvertisementStore(_ => ValueTask.FromResult(Recording(() => Interlocked.Increment(ref mirrorWrites))), "caching:nodes"),
+        };
+
+        advertiser.Start();
+        try
+        {
+            // The mirror answers at once and the store's write is held: one timer left of two means only the store's cap is live.
+            (await held.Begun.WaitAsync(TimeSpan.FromSeconds(30), Ct)).Should().BeTrue("the first write reaches the store");
+            await manual.WaitForTimersAsync(() => manual.TimerCount == 1);
+            Volatile.Read(ref mirrorWrites).Should().Be(1);
+
+            // The store answers after 10 s, short of its cap, so no cap ends the write.
+            clock.Advance(slow);
+            held.Complete();
+
+            // The next wait is what is left of the interval, so the mirror's entry is 15 s old at its next write, and not 25 s.
+            await clock.WaitForDelayAsync(interval - slow, Ct);
+            clock.Advance(interval - slow);
+            (await held.Begun.WaitAsync(TimeSpan.FromSeconds(30), Ct)).Should().BeTrue("the second write follows what is left of the interval");
+            await manual.WaitForTimersAsync(() => manual.TimerCount == 1);
+            Volatile.Read(ref mirrorWrites).Should().Be(2);
+        }
+        finally
+        {
+            held.Open = true;
+            held.Complete();
+            await advertiser.StopAsync(TimeSpan.FromSeconds(1));
+        }
+    }
+
+    [Fact]
     public async Task Without_a_mirror_the_write_and_the_prune_of_the_store_have_no_cap_of_one_interval()
     {
         var interval = TimeSpan.FromSeconds(15);
