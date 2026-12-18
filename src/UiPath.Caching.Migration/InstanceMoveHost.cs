@@ -73,7 +73,10 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             var generations = barriers.Generations();
 
             var prefix = node.Setup.LibraryPrefix;
-            Task<SideCapabilities> ProbeAsync(RecordSide side, CancellationToken ct) => SideProbe.ProbeConnectorAsync(side == RecordSide.Src ? src : dst, prefix, prefix + "*", views.Prefix(side), ct);
+            // Only the source's slot probe runs inside its connector prefix. A destination probed outside it before, so probing it inside
+            // could change its record names under a move already running. A source with an untagged prefix could not move before.
+            Task<SideCapabilities> ProbeAsync(RecordSide side, CancellationToken ct) =>
+                SideProbe.ProbeConnectorAsync(side == RecordSide.Src ? src : dst, prefix, prefix + "*", side == RecordSide.Src ? views.SourcePrefix : string.Empty, ct);
             var probed = await CapabilitySnapshot.ReadAsync(generations, ProbeAsync, cancellationToken).ConfigureAwait(false);
             var srcCaps = probed.Source;
             var dstCaps = probed.Destination;
