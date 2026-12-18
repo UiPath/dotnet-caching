@@ -162,40 +162,6 @@ internal sealed class InstanceInventoryReader(
         return generations;
     }
 
-    private static async Task<bool> ListsNoModulesAsync(IServer primary, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return (RedisResult[]?)await primary.ExecuteAsync("MODULE", "LIST").WaitAsync(cancellationToken).ConfigureAwait(false) is [];
-        }
-        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
-        {
-            return false;
-        }
-    }
-
-    private async Task CheckNativeTypesAsync(IServer primary, CancellationToken cancellationToken)
-    {
-        // Loaded modules can introduce types outside the inventory's native type set.
-        string? info = null;
-        try
-        {
-            info = await scanner.ReadPrimaryInfoAsync(primary, "modules", cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
-        {
-            // Some compatible servers expose the module list without the INFO section.
-        }
-
-        var lines = info?.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        if (lines is [("# Modules" or "txt:# Modules")] || lines is null or [] && await ListsNoModulesAsync(primary, cancellationToken).ConfigureAwait(false))
-        {
-            return;
-        }
-
-        throw new InstanceEvidenceException("inventory_native_types_unverified");
-    }
-
     private async Task<HashSet<int>> DatabasesAsync(IServer primary, CancellationToken cancellationToken)
     {
         var text = await scanner.ReadPrimaryInfoAsync(primary, "keyspace", cancellationToken).ConfigureAwait(false);
@@ -318,9 +284,10 @@ internal sealed class InstanceInventoryReader(
         return new InstanceDependencyInventory(totals.Counts, totals.Types, listing.Keys, clients);
     }
 
+    // Every key is read with TYPE, so a key of a module's type is seen as that type, never as a native one: a module type's name has
+    // nine characters, and no native type the move handles does. An owned key of such a type counts as invalid, and a foreign one is listed.
     private async IAsyncEnumerable<InventoryEntry> ReadKeysAsync(IServer primary, int database, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        await CheckNativeTypesAsync(primary, cancellationToken).ConfigureAwait(false);
         var cursor = "0";
         do
         {
@@ -348,8 +315,6 @@ internal sealed class InstanceInventoryReader(
             }
         }
         while (cursor != "0");
-
-        await CheckNativeTypesAsync(primary, cancellationToken).ConfigureAwait(false);
     }
 
     private InventoryEntry Classify(int database, RedisKey key, RedisType type)

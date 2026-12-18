@@ -38,63 +38,34 @@ public sealed class InstanceInventoryReaderEvidenceTests
         create.Should().Throw<ArgumentOutOfRangeException>();
     }
 
-    [Fact]
-    public async Task A_module_header_without_modules_passes_the_native_type_check()
-    {
-        var primary = new ScriptedPrimary(First) { Info = Sections(modules: "# Modules\r\n") };
-
-        var inventory = await ReadAsync(primary);
-
-        inventory.Movable.Should().Be(0);
-    }
-
     [Theory]
-    [InlineData("server")]
-    [InlineData("command")]
-    [InlineData("timeout")]
-    public async Task A_server_that_cannot_answer_the_modules_section_is_checked_with_an_empty_module_list(string failure)
+    [InlineData("# Modules\r\nmodule:name=vectorset,ver=1,api=1,filters=0,usedby=[],using=[],options=[]\r\n")]
+    [InlineData("# Modules\r\nmodule:name=ReJSON,ver=80000,api=1,filters=0,usedby=[],using=[],options=[]\r\n")]
+    [InlineData("# Modules\r\n")]
+    public async Task A_server_with_modules_is_inventoried_by_the_type_of_each_key(string modules)
     {
-        Exception error = failure switch
+        var primary = new ScriptedPrimary(First) { Info = Sections(modules) };
+        primary.Databases[0] = new()
         {
-            "server" => new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR unknown section"),
-            "command" => new RedisCommandException("INFO modules is refused"),
-            _ => new TimeoutException("no INFO"),
-        };
-        var primary = new ScriptedPrimary(First) { Info = Sections(modules: error) };
-
-        var inventory = await ReadAsync(primary);
-
-        inventory.Movable.Should().Be(0);
-    }
-
-    [Theory]
-    [InlineData("listed")]
-    [InlineData("info_timeout")]
-    [InlineData("list_refused")]
-    [InlineData("list_timeout")]
-    [InlineData("auth")]
-    public async Task A_module_state_that_cannot_be_verified_refuses_the_inventory(string scenario)
-    {
-        var primary = new ScriptedPrimary(First)
-        {
-            Info = Sections(modules: scenario switch
-            {
-                "listed" => "# Modules\r\nmodule:name=search,ver=20000\r\n",
-                "info_timeout" => new TimeoutException("no INFO"),
-                "auth" => new RedisServerException(RedisErrorKind.None, CommandFlags.None, "WRONGPASS invalid username-password pair"),
-                _ => new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR unknown section"),
-            }),
-            Modules = () => scenario switch
-            {
-                "list_refused" or "auth" => throw new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR unknown command 'MODULE'"),
-                "list_timeout" or "info_timeout" => throw new TimeoutException("no MODULE LIST"),
-                _ => [RedisResult.Create((RedisValue)"search")],
-            },
+            [Library + "a"] = "string",
+            [Library + "vectors"] = "vectorset",
+            [Library + "doc"] = "ReJSON-RL",
+            ["other:doc"] = "ReJSON-RL",
         };
 
-        var read = () => ReadAsync(primary);
+        // The host's owner, FinalDataOwner, gives no owner to a type no cache stores, before it looks at the key.
+        InstanceKeyRegistration.FinalDataOwner(Substitute.For<IGroupKeySpace>(), ["a"], Library + "vectors", RedisType.VectorSet).Should().BeNull();
+        InstanceKeyRegistration.FinalDataOwner(Substitute.For<IGroupKeySpace>(), ["a"], Library + "doc", RedisType.Unknown).Should().BeNull();
+        var registration = new InstanceKeyRegistration((_, type) => KeyInventory.KindOf(type) is null ? null : "a");
 
-        await read.Should().ThrowAsync<InstanceEvidenceException>().WithMessage("inventory_native_types_unverified");
+        var inventory = await Reader([primary], RecordSide.Src, out _, registration).ReadAsync(Budget, Ct);
+
+        inventory.Movable.Should().Be(1);
+        inventory.Invalid.Should().Be(2, "an owned key of a module's type cannot be moved, so the gates refuse it");
+        inventory.ForeignSourceKeys.Should().Equal([Convert.ToHexString("other:doc"u8)], "the listing keeps a foreign key as the hex of its bytes");
+        inventory.RedisTypes[RedisType.VectorSet].Should().Be(1);
+        inventory.RedisTypes[RedisType.Unknown].Should().Be(2);
+        primary.InfoReads("modules").Should().Be(0, "the module list no longer decides the inventory");
     }
 
     [Theory]

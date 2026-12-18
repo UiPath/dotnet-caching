@@ -47,9 +47,6 @@ internal sealed class ScriptedPrimary
 
     public List<RedisKey> HashLengthReads { get; } = [];
 
-    // The reply of MODULE LIST; a throw fails the command.
-    public Func<RedisResult[]> Modules { get; set; } = () => [];
-
     // The value CONFIG GET maxmemory answers; a throw fails the read.
     public Func<string> MaxMemory { get; set; } = () => "0";
 
@@ -81,7 +78,6 @@ internal sealed class ScriptedPrimary
         "get_Version" => new Version(7, 4),
         "get_IsConnected" => true,
         "get_IsReplica" => false,
-        nameof(IServer.ExecuteAsync) when args[0] is "MODULE" => Run(() => Task.FromResult(RedisResult.Create(Modules()))),
         nameof(IServer.ExecuteAsync) when args[0] is int database => Run(() => Task.FromResult(Command(database, (string)args[1]!, (ICollection<object>)args[2]!))),
         nameof(IServer.InfoRawAsync) => Run(() => ReadInfo(((RedisValue)args[0]!).ToString())),
         nameof(IServer.ConfigGetAsync) => Run(() => Task.FromResult(new[] { new KeyValuePair<string, string>("maxmemory", MaxMemory()) })),

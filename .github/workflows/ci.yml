@@ -148,26 +148,7 @@ jobs:
         timeout-minutes: 15
         env:
           RUN_REDIS_INTEGRATION_TESTS: '1'
-        run: |
-          classes=""
-          for c in AdmissionRecordingClaimTests FormatMoveEnableTests GenerationReaderTests InstanceExitPublicationTests \
-                   InstanceMarkerSweeperTests InstanceMirrorCommandsTests InstanceMoveClaimMirrorTests InstanceMoveClaimPendReleaseTests \
-                   InstanceMoveClaimTests InstanceMoveGateTests InstanceMovePassTests InstanceMoverTests InstanceNodeMoverTests \
-                   InstanceNodeTests InstancePromotionTests InstanceRecoveryTests InstanceRepairSweepTests \
-                   InstanceTransitionGenerationTests InstanceTransitionSequenceReviewTests InstanceTransitionSequenceTests \
-                   InstanceWitnessTests MoveScriptsExitFenceTests MoveSidesTests RouterClaimTopologyTests ServerRecordWriterTests \
-                   StageDriverReviewTests StreamDrainGateTests TwoServerLeaseTests TwoServerStateReaderTests; do
-            classes="$classes -class UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.$c"
-          done
-          for c in InstanceMoveClearRedisTests InstanceMoveClientAdmissionTests InstanceMoveClientFillTests \
-                   InstanceMoveClientOperationsTests InstanceMoveClientSourceTests InstanceMoveClientTests InstanceMoveEndToEndTests \
-                   InstanceMoveEvidenceRedisTests InstanceMoveHashClientTests InstanceMoveRoutedCacheTests InstanceMoveRouterRedisTests \
-                   InstanceMoveStageChangeReadTests InstanceMoverPaceTests InstanceSetClientTests InstanceSetDrainTests \
-                   InstanceSetStateTests KeyMoveOtherServerSideTests; do
-            classes="$classes -class UiPath.Caching.Migration.Tests.KeyMove.$c"
-          done
-          # shellcheck disable=SC2086 # one argument per word
-          ./tests/UiPath.Caching.Migration.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Migration.Tests $classes -longRunning 120
+        run: eng/two-server-tests.sh ${{ matrix.tfm }}
 
       - name: Stop the Redis kits
         if: always()
@@ -177,6 +158,63 @@ jobs:
           eng/keymove-kit.sh down --base 7020
 
   # The fault tests (failover, restart, pause) run on main and nightly only: a failure there goes to the flaky list and blocks no pull request.
+  # The instance move on the newer servers: Redis 8 always loads its vectorset module, and Valkey is the other server apps run.
+  test-instance-move-servers:
+    name: test-instance-move-servers (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: redis-8
+            image: public.ecr.aws/docker/library/redis:8.10
+            server: redis-server
+            cli: redis-cli
+          - name: valkey-9
+            image: docker.io/valkey/valkey:9.0
+            server: valkey-server
+            cli: valkey-cli
+    if: github.event_name != 'schedule'
+    runs-on: uipath-ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      # The pair is the move's two servers; the replica kit gives the tests' own server, apart from both.
+      - name: Start two primaries and a primary with a replica
+        env:
+          KEYMOVE_KIT_IMAGE: ${{ matrix.image }}
+          KEYMOVE_KIT_SERVER: ${{ matrix.server }}
+          KEYMOVE_KIT_CLI: ${{ matrix.cli }}
+        run: |
+          set -o pipefail
+          eng/keymove-kit.sh up replica --base 7010 | sed -e 's/^export //' -e "s/'//g" >> "$GITHUB_ENV"
+          eng/keymove-kit.sh up pair --base 7020 | sed -e 's/^export //' -e "s/'//g" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: dotnet build tests/UiPath.Caching.Migration.Tests -c Release -f net10.0
+
+      - name: Two-server tests
+        timeout-minutes: 15
+        env:
+          RUN_REDIS_INTEGRATION_TESTS: '1'
+        run: eng/two-server-tests.sh net10.0
+
+      - name: Stop the servers
+        if: always()
+        run: |
+          eng/keymove-kit.sh down --base 7010
+          eng/keymove-kit.sh down --base 7020
+
   test-chaos:
     strategy:
       fail-fast: false
