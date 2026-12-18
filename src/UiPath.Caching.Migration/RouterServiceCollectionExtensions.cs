@@ -48,14 +48,18 @@ public static partial class RouterServiceCollectionExtensions
     internal static Func<string, WriteLease> InPlacePolicy(RouterCore core) =>
         group => core.WriteFormats is { } formats && core.CutoverFor(group) is { } cutover ? formats.CurrentPolicy(cutover) : default;
 
-    internal static Func<TimeSpan> LibrarySettleWithin(IServiceProvider root, TimeSpan? explicitBound)
+    /// <summary>The router's own connector: an instance move's destination when it names one, otherwise the application's connector.</summary>
+    internal static IRedisConnector RouterConnector(IServiceProvider root, RouterBuilder builder) =>
+        builder.InstanceMove?.Destination ?? root.GetRequiredService<IRedisConnector>();
+
+    internal static Func<TimeSpan> LibrarySettleWithin(IServiceProvider root, TimeSpan? explicitBound, IRedisConnector? connector = null)
     {
         if (explicitBound is { } bound)
         {
             return () => bound;
         }
 
-        var connector = root.GetRequiredService<IRedisConnector>();
+        connector ??= root.GetRequiredService<IRedisConnector>();
         ThrowIfSettleBeyondHorizon(root);
 
         // A primary is listed only for a finished connection, so this never waits for one; once seen, the configuration is kept.
@@ -292,8 +296,8 @@ public static partial class RouterServiceCollectionExtensions
         builder.BuildKeyMove();
         if (builder.KeyMove is { Groups.Count: > 0 })
         {
-            // The mover scans the application's connection, the one the key move node runs on.
-            services.TryAddSingleton<IScanUnits>(root => new MultiplexerScanUnits(() => root.GetRequiredService<IRedisConnector>().Database.Multiplexer));
+            // The mover scans the router's connection, the one the key move node runs on.
+            services.TryAddSingleton<IScanUnits>(root => new MultiplexerScanUnits(() => RouterConnector(root, builder).Database.Multiplexer));
             services.AddMoverRate(configuration.GetSection(sectionName).GetSection(KeyMoveSection).GetSection(MoverSection));
         }
 
@@ -397,6 +401,11 @@ public static partial class RouterServiceCollectionExtensions
                 {
                     ConfigureLibraryServices(stack, builder, gate);
                     stack.PostConfigure<CacheOptions>(options => UseApplicationNamespace(options, root));
+                    if (builder.InstanceMove?.Destination is { } destination)
+                    {
+                        // After the forwarded application connector, so the stack resolves the destination.
+                        stack.AddSingleton(destination);
+                    }
 
                     // After the stack's own `?stack=` post-configure, so the process id lands in the host part of the identity.
                     stack.PostConfigure<CacheOptions>(options => options.SourceUri = WithProcess(options.SourceUri ?? CacheOptions.MachineUri, processId));
@@ -526,7 +535,7 @@ public static partial class RouterServiceCollectionExtensions
         };
         async ValueTask<StackExchange.Redis.IDatabase> SourceDatabaseAsync(CancellationToken token)
         {
-            var connector = root.GetRequiredService<IRedisConnector>();
+            var connector = RouterConnector(root, builder);
             await connector.ConnectAsync(token).ConfigureAwait(false);
             return connector.Database;
         }
@@ -562,7 +571,7 @@ public static partial class RouterServiceCollectionExtensions
                 attached.Fresh = advertiser.Fresh;
             }
 
-            var router = new Router(core, builder.Registrations, builder.Excluded) { Advertiser = advertiser, Envelope = builder.Envelope, KeyMove = keyMove, InstanceListening = listening, InstanceStreams = streams, InstanceGates = gates };
+            var router = new Router(core, builder.Registrations, builder.Excluded) { Advertiser = advertiser, Envelope = builder.Envelope, KeyMove = keyMove, InstanceListening = listening, InstanceStreams = streams, InstanceGates = gates, Connector = builder.InstanceMove?.Destination };
 
             RouterBanner.Log(logger, builder, processId, core);
             router.Start();
@@ -590,7 +599,7 @@ public static partial class RouterServiceCollectionExtensions
     private static void ValidateInstanceMove(IServiceProvider root, InstanceMoveSpec move)
     {
         move.Validate(RedisReadFrom.Master, root.GetService<IOptions<RedisCacheOptions>>()?.Value.ReadFrom ?? RedisReadFrom.Master, keyMoveConfigured: false);
-        if (ReferenceEquals(move.Source, root.GetService<IRedisConnector>()))
+        if (move.Destination is null && ReferenceEquals(move.Source, root.GetService<IRedisConnector>()))
         {
             throw new InvalidOperationException("The source and destination of an instance move must use separate connectors.");
         }
@@ -786,7 +795,7 @@ public static partial class RouterServiceCollectionExtensions
             topics,
             root.GetRequiredKeyedService<ICacheEventFactory>(StackName),
             source,
-            LibrarySettleWithin(root, builder.SettleBound),
+            LibrarySettleWithin(root, builder.SettleBound, RouterConnector(root, builder)),
             started,
             LibraryTopicRelease(root, builder.InstanceMove, connector),
             plane,
@@ -903,7 +912,7 @@ public static partial class RouterServiceCollectionExtensions
             section.GetSection(FormatNegotiationSection).Bind(redis.FormatNegotiation);
         }
 
-        var nodes = new NodeListStore(root.GetRequiredService<IRedisConnector>(), NodeListStore.KeyFor(cache, redis));
+        var nodes = new NodeListStore(RouterConnector(root, builder), NodeListStore.KeyFor(cache, redis));
         var quarantine = new RedisStreamsTopicOptions().MaintainerQuarantineInterval;
         return new InstanceStreamParts(
             streams.KeysOf,
@@ -970,7 +979,7 @@ public static partial class RouterServiceCollectionExtensions
                 started.Add(service);
             }
 
-            var connector = root.GetRequiredService<IRedisConnector>();
+            var connector = RouterConnector(root, builder);
             var moved = keyMove is { HasGroups: true }
                 ? await StartKeyMoveAsync(root, builder, move, keyMove, setup, connector, timings, started, cancellationToken).ConfigureAwait(false)
                 : null;

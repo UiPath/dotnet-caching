@@ -16,9 +16,16 @@ internal sealed record InstanceMoveSpec(
     /// <summary>The application's promise that no code relies on its keys sharing one slot, which a move to another instance can break; false until the application makes it.</summary>
     public bool SlotIndependent { get; init; }
 
+    /// <summary>The connection to the destination instance; null for the application's own connector.</summary>
+    public IRedisConnector? Destination { get; init; }
+
     public void Validate(RedisReadFrom sourceReadFrom, RedisReadFrom destinationReadFrom, bool keyMoveConfigured)
     {
         ArgumentNullException.ThrowIfNull(Source);
+        if (ReferenceEquals(Source, Destination))
+        {
+            throw new InvalidOperationException("The source and destination of an instance move must use separate connectors.");
+        }
         ArgumentNullException.ThrowIfNull(StageSource);
         ArgumentNullException.ThrowIfNull(Groups);
         if (ClockRegressionBound is not { } bound)

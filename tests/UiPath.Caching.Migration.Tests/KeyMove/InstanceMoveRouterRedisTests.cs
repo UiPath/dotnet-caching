@@ -228,6 +228,48 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     }
 
     [Fact]
+    public async Task A_named_destination_takes_the_router_and_leaves_the_application_caches_on_the_application_connector()
+    {
+        // The application's connector stays on the source server, as an application with caches outside the move keeps it.
+        var app = "imr" + _id;
+        var destination = ConnectorOn(TwoServerFixture.Dst!, app);
+        var provider = Router(SourceConnector(app), applicationEndpoint: TwoServerFixture.Src, destination: destination);
+        try
+        {
+            var router = (Router)provider.GetRequiredService<IRouter>();
+            var direct = provider.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
+            var routed = provider.GetRequiredKeyedService<ICacheFactory>(RouterServiceCollectionExtensions.StackName).CreateCache(KnownCacheProviderNames.Redis);
+
+            await direct.SetAsync("direct" + _id, "a", TimeSpan.FromMinutes(1), Ct);
+            await routed.SetAsync("routed" + _id, "r", TimeSpan.FromMinutes(1), Ct);
+
+            router.Connector.Should().BeSameAs(destination);
+            (await KeysAsync(_src!, "direct" + _id)).Should().Be(1, "a cache outside the move stays on the application's connector");
+            (await KeysAsync(_dst!, "direct" + _id)).Should().Be(0);
+            (await KeysAsync(_dst!, "routed" + _id)).Should().Be(1, "the router's stack writes through the destination");
+            (await KeysAsync(_src!, "routed" + _id)).Should().Be(0);
+        }
+        finally
+        {
+            // The router leads the group on the destination; its lease would stay for the next row, whose gate counts it as a key of the group.
+            _providers.Remove(provider);
+            await provider.DisposeAsync();
+            await _src!.GetDatabase().KeyDeleteAsync($"lib:mg:{{{Group}}}:lead");
+            await _dst!.GetDatabase().KeyDeleteAsync($"lib:mg:{{{Group}}}:lead");
+        }
+    }
+
+    [Fact]
+    public void An_instance_move_refuses_one_connector_as_its_source_and_destination()
+    {
+        var connector = SourceConnector("imr" + _id);
+        var move = new InstanceMoveOptions { Source = connector, Destination = connector, StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)), Groups = [Group], ClockRegressionBound = Bound };
+
+        FluentActions.Invoking(() => move.ToSpec().Validate(RedisReadFrom.Master, RedisReadFrom.Master, keyMoveConfigured: false))
+            .Should().Throw<InvalidOperationException>().WithMessage("*separate connectors*");
+    }
+
+    [Fact]
     public async Task The_host_keeps_the_destination_prefix_on_the_data_scans_and_records_of_the_destination()
     {
         var provider = Router();
@@ -711,18 +753,26 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         await mux.DisposeAsync();
     }
 
-    private IRedisConnector SourceConnector(string app)
+    private IRedisConnector SourceConnector(string app) => ConnectorOn(TwoServerFixture.Src!, app);
+
+    private IRedisConnector ConnectorOn(string endpoint, string app)
     {
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection(Connection(TwoServerFixture.Src!, app)).Build();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(Connection(endpoint, app)).Build();
         var provider = new ServiceCollection().AddLogging().AddCaching(configuration, builder => builder.AddRedisConnection()).BuildServiceProvider();
         _providers.Add(provider);
         return provider.GetRequiredService<IRedisConnector>();
     }
 
-    private ServiceProvider Router(IRedisConnector? source = null, Action<RedisCacheOptions>? redis = null, Action<Dictionary<string, string?>>? configure = null, Action<ICachingBuilder>? caching = null)
+    private ServiceProvider Router(
+        IRedisConnector? source = null,
+        Action<RedisCacheOptions>? redis = null,
+        Action<Dictionary<string, string?>>? configure = null,
+        Action<ICachingBuilder>? caching = null,
+        string? applicationEndpoint = null,
+        IRedisConnector? destination = null)
     {
         var app = "imr" + _id;
-        var settings = Connection(TwoServerFixture.Dst!, app);
+        var settings = Connection(applicationEndpoint ?? TwoServerFixture.Dst!, app);
         settings[$"{Section}:KeyNamespace"] = "imrr" + _id;
         settings[$"{Section}:SourceUri"] = "urn:imr-" + _id;
         settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisStreams;
@@ -730,7 +780,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "false";
         configure?.Invoke(settings);
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-        var move = new InstanceMoveOptions { Source = source ?? SourceConnector(app), StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)), Groups = [Group], ClockRegressionBound = Bound };
+        var move = new InstanceMoveOptions { Source = source ?? SourceConnector(app), StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)), Groups = [Group], ClockRegressionBound = Bound, Destination = destination };
         _move = move.ToSpec();
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock);
