@@ -251,6 +251,26 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_read_skipped_for_refused_scripts_tells_the_waiter_nothing()
+    {
+        var reads = 0;
+        _database.StreamReadGroupAsync(_context.Topic, _context.ConsumerGroup, _context.ConsumerName, ">", _context.PollBatchSize)
+            .ReturnsForAnyArgs(StreamReads.NewOnly(_ =>
+            {
+                Interlocked.Increment(ref reads);
+                return Task.FromResult(Array.Empty<StreamEntry>());
+            }));
+        ScriptsUnavailable();
+        using var waiter = new CountingWaiter(() => Volatile.Read(ref reads));
+
+        using var sut = CreateSut(Channel.CreateUnbounded<ICacheEvent>().Writer, _logger, waiter: waiter);
+
+        (await WaitUntil(() => waiter.Waits >= CountingWaiter.Parked)).Should().BeTrue();
+        _database.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync)).Should().BePositive("a read was skipped");
+        waiter.Mismatches.Should().Be(0, "only a read that reached the stream may lengthen or reset the wait");
+    }
+
+    [Fact]
     public async Task A_connection_seen_down_is_checked_for_a_gap_before_the_next_read()
     {
         var connected = 1;
@@ -2893,6 +2913,49 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         }
 
         public DoorbellHealth ObserveRead(bool fromOthers) => DoorbellHealth.Unchanged;
+
+        public void Dispose()
+        {
+        }
+    }
+
+    /// <summary>Counts the reads told to it; each wait at the head checks that every read of new entries, and nothing else, was told. Parks from the <see cref="Parked"/>th wait on.</summary>
+    private sealed class CountingWaiter(Func<int> reads) : IFetchWaiter
+    {
+        public const int Parked = 4;
+
+        private readonly TaskCompletionSource _parked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _observed;
+        private int _waits;
+        private int _mismatches;
+
+        public bool ObservesReads => false;
+
+        public int Waits => Volatile.Read(ref _waits);
+
+        public int Mismatches => Volatile.Read(ref _mismatches);
+
+        public Task WaitAsync(CancellationToken cancellationToken)
+        {
+            if (Volatile.Read(ref _observed) != reads())
+            {
+                Interlocked.Increment(ref _mismatches);
+            }
+
+            return Interlocked.Increment(ref _waits) >= Parked ? _parked.Task.WaitAsync(cancellationToken) : Task.CompletedTask;
+        }
+
+        public Task WaitAsync(TimeSpan timeout, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public void Signal()
+        {
+        }
+
+        public DoorbellHealth ObserveRead(bool fromOthers)
+        {
+            Interlocked.Increment(ref _observed);
+            return DoorbellHealth.Unchanged;
+        }
 
         public void Dispose()
         {

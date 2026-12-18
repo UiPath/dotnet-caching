@@ -320,7 +320,11 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
         }
 
         var events = await ReadBatchAsync().ConfigureAwait(false);
-        ObserveDoorbell(events);
+        if (!_readSkipped)
+        {
+            // A read that never reached the stream says nothing of its activity, so the wait neither lengthens nor resets.
+            ObserveDoorbell(events);
+        }
 
         if (!_groupExists && !_readSkipped)
         {
