@@ -136,19 +136,45 @@ public sealed class InstanceMoveOptionsTests
     }
 
     [Fact]
-    public void On_a_source_connection_the_moves_source_node_hash_takes_no_prefix_of_the_destination()
+    public async Task With_an_instance_move_a_source_connection_carries_no_node_entry_of_the_destination()
     {
         var section = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Caching:KeyNamespace"] = "app" }).Build().GetSection("Caching");
-        var root = new ServiceCollection().AddSingleton<IOptions<RedisCacheOptions>>(Options.Create(new RedisCacheOptions { KeyPrefix = "svc:" })).BuildServiceProvider();
+        var destination = Marker();
+        var oldClient = Marker();
+        var sourceInstance = Marker();
+        var root = new ServiceCollection()
+            .AddSingleton<IOptions<RedisCacheOptions>>(Options.Create(new RedisCacheOptions { KeyPrefix = "svc:" }))
+            .AddSingleton(ConnectorOf(destination))
+            .BuildServiceProvider();
         var name = RouterServiceCollectionExtensions.NodeListKey(new CacheOptions(), new RedisCacheOptions { RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance }).ToString();
-        var builder = new RouterBuilder().Add(Cache("items")).UseSourceConnection(() => throw new RedisException("not used"));
-        builder.UseInstanceMove(new InstanceMoveOptions { Source = Connector(), StageSource = Stages(), Groups = [Group], ClockRegressionBound = TimeSpan.Zero }, moves => moves.UseLibraryKeyPrefix("lib:").AddGroup(Group));
+        var builder = new RouterBuilder().Add(Cache("items")).UseSourceConnection(() => oldClient);
+        builder.UseInstanceMove(new InstanceMoveOptions { Source = ConnectorOf(sourceInstance), StageSource = Stages(), Groups = [Group], ClockRegressionBound = TimeSpan.Zero }, moves => moves.UseLibraryKeyPrefix("lib:").AddGroup(Group));
 
         var setup = AdvertisementSetup.TryCreate(root, builder, "p1", section, NullLogger.Instance)!;
 
+        // The old client's database is on the move's source instance; the router's own entry and its cutover records go through the destination's connector, which prefixes by itself.
+        setup.Store.Key.ToString().Should().Be(name);
+        (await setup.Store.DatabaseAsync(TestContext.Current.CancellationToken)).Should().BeSameAs(destination);
+        setup.CutoverStore.Should().BeOfType<RedisCutoverStore>().Which.StateKey("g").ToString().Should().NotStartWith("svc:");
+
         // The move's source connector prepends its own prefix, which is not the destination's.
-        setup.Store.Key.ToString().Should().Be("svc:" + name);
         setup.SourceStore!.Key.ToString().Should().Be(name);
+        (await setup.SourceStore.DatabaseAsync(TestContext.Current.CancellationToken)).Should().BeSameAs(sourceInstance);
+    }
+
+    [Fact]
+    public void The_destination_only_records_of_an_instance_move_are_those_of_the_groups_outside_the_move()
+    {
+        var builder = new RouterBuilder().Add(Cache("items")).Add(Cache("others", "g2"));
+        builder.UseInstanceMove(new InstanceMoveOptions { Source = Connector(), StageSource = Stages(), Groups = [Group], ClockRegressionBound = TimeSpan.Zero }, moves => moves.UseLibraryKeyPrefix("lib:").AddGroup(Group));
+
+        var outside = RouterServiceCollectionExtensions.GroupsOutsideMove(builder);
+        var records = RouterServiceCollectionExtensions.RouterRecordsOf(outside, "app");
+
+        // Every group's records go through the library connection, so the destination's inventory must know those of a group outside the move too.
+        outside.Should().Equal("g2");
+        records.Keys.Should().BeEquivalentTo(RedisCutoverStore.RecordNames("app", "g2"));
+        records.Values.Should().BeEquivalentTo([RedisType.String, RedisType.Hash], "a switch record is a string and the acknowledgements are a hash");
     }
 
     private static IConfigurationRoot Config(params (string Key, string Value)[] values) =>
@@ -167,10 +193,15 @@ public sealed class InstanceMoveOptionsTests
         return InstanceMovePauseOptions.Reader(provider.GetRequiredService<IOptionsMonitor<InstanceMovePauseOptions>>());
     }
 
-    private static RouterCacheRegistration<Item> Cache(string name) =>
-        new() { Name = name, Group = Group, Source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch)), RedisKey = key => key };
+    private static RouterCacheRegistration<Item> Cache(string name, string group = Group) =>
+        new() { Name = name, Group = group, Source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch)), RedisKey = key => key };
 
     private static IntFlagStageSource Stages() => new((_, _, _) => ValueTask.FromResult(0));
 
     private static IRedisConnector Connector() => InterceptingProxy.Wrap<IRedisConnector>(null!, (_, _) => null);
+
+    private static IDatabase Marker() => InterceptingProxy.Wrap<IDatabase>(null!, (_, _) => null);
+
+    private static IRedisConnector ConnectorOf(IDatabase database) =>
+        InterceptingProxy.Wrap<IRedisConnector>(null!, (method, _) => method.Name == "get_Database" ? database : method.Name == nameof(IRedisConnector.ConnectAsync) ? ValueTask.CompletedTask : null);
 }

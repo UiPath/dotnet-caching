@@ -329,6 +329,10 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
             var write = advertiser.WriteAsync(Ct);
             await reached.Task.WaitAsync(Ct);
             write.IsCompleted.Should().BeFalse("the mirror has not answered");
+
+            // The store's write goes to a live server and may be in flight still, and the clock ends its cap too. The mirror's cap exists already and the store's follows, so one timer
+            // left of two means the store's write is over and its cap is disposed; the entry on the server alone would not say so, as the write can still be on its way back to the advertiser.
+            await clock.WaitForTimersAsync(() => clock.TimersCreated >= 2 && clock.TimerCount == 1);
             clock.Advance(TimeSpan.FromSeconds(1));
 
             // The cap's timer runs inside Advance, so an uncapped write fails here and never waits.

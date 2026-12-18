@@ -25,7 +25,7 @@ internal sealed class SignalingTimeProvider(ManualTimeProvider clock) : TimeProv
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
         var timer = clock.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-        var scheduled = new ScheduledTimer(timer, _scheduled.Writer);
+        var scheduled = new ScheduledTimer(timer, state, _scheduled.Writer);
         scheduled.Change(dueTime, period);
         return scheduled;
     }
@@ -34,8 +34,13 @@ internal sealed class SignalingTimeProvider(ManualTimeProvider clock) : TimeProv
 
     public Task WaitForTimerAsync(Func<TimeSpan, bool> matches, CancellationToken token) => WaitForAsync(timer => matches(timer.DueTime), token);
 
-    /// <summary>Waits for a one-shot timer with this due time, such as a delay; a periodic timer of that period, such as a setting's poll, does not count.</summary>
-    public Task WaitForDelayAsync(TimeSpan dueTime, CancellationToken token) => WaitForAsync(timer => timer.Period <= TimeSpan.Zero && timer.DueTime == dueTime, token);
+    /// <summary>
+    /// Waits for a delay with this due time, that is a <c>Task.Delay</c> on this provider. A periodic timer of that period, such as a setting's poll, does not count,
+    /// and nor does the timer of a <see cref="CancellationTokenSource"/> that is capped at the same duration, such as the cap on a write: code that waits and caps one operation at one interval
+    /// creates both, and a test that takes the cap's timer for the wait moves the clock before the delay exists.
+    /// </summary>
+    public Task WaitForDelayAsync(TimeSpan dueTime, CancellationToken token) =>
+        WaitForAsync(timer => timer.Period <= TimeSpan.Zero && !timer.IsCancellationTimer && timer.DueTime == dueTime, token);
 
     public async Task WaitForTimerWhileRunningAsync(TimeSpan dueTime, Task operation, CancellationToken token)
     {
@@ -139,11 +144,14 @@ internal sealed class SignalingTimeProvider(ManualTimeProvider clock) : TimeProv
         }
     }
 
-    private sealed class ScheduledTimer(ITimer timer, ChannelWriter<ScheduledTimer> notifications) : ITimer
+    private sealed class ScheduledTimer(ITimer timer, object? state, ChannelWriter<ScheduledTimer> notifications) : ITimer
     {
         private int _active;
 
         public bool Active => Volatile.Read(ref _active) != 0;
+
+        // The runtime hands a CancellationTokenSource's own timer the source as its state, and a delay's the delay's promise.
+        public bool IsCancellationTimer => state is CancellationTokenSource;
 
         public TimeSpan DueTime { get; private set; }
 
