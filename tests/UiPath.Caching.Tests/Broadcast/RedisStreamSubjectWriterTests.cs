@@ -251,7 +251,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_read_skipped_for_refused_scripts_tells_the_waiter_nothing()
+    public async Task A_read_skipped_for_refused_scripts_is_read_again_at_once_and_tells_the_waiter_nothing()
     {
         var reads = 0;
         _database.StreamReadGroupAsync(_context.Topic, _context.ConsumerGroup, _context.ConsumerName, ">", _context.PollBatchSize)
@@ -268,6 +268,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         (await WaitUntil(() => waiter.Waits >= CountingWaiter.Parked)).Should().BeTrue();
         _database.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync)).Should().BePositive("a read was skipped");
         waiter.Mismatches.Should().Be(0, "only a read that reached the stream may lengthen or reset the wait");
+        waiter.WaitsWithoutRead.Should().Be(0, "a skipped read is read again before the next wait");
     }
 
     [Fact]
@@ -2919,7 +2920,7 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         }
     }
 
-    /// <summary>Counts the reads told to it; each wait at the head checks that every read of new entries, and nothing else, was told. Parks from the <see cref="Parked"/>th wait on.</summary>
+    /// <summary>Counts the reads told to it; each wait at the head checks that every read of new entries, and nothing else, was told, and that one came since the last wait. Parks from the <see cref="Parked"/>th wait on.</summary>
     private sealed class CountingWaiter(Func<int> reads) : IFetchWaiter
     {
         public const int Parked = 4;
@@ -2928,6 +2929,8 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         private int _observed;
         private int _waits;
         private int _mismatches;
+        private int _readsAtLastWait;
+        private int _waitsWithoutRead;
 
         public bool ObservesReads => false;
 
@@ -2935,11 +2938,19 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
 
         public int Mismatches => Volatile.Read(ref _mismatches);
 
+        public int WaitsWithoutRead => Volatile.Read(ref _waitsWithoutRead);
+
         public Task WaitAsync(CancellationToken cancellationToken)
         {
-            if (Volatile.Read(ref _observed) != reads())
+            var read = reads();
+            if (Volatile.Read(ref _observed) != read)
             {
                 Interlocked.Increment(ref _mismatches);
+            }
+
+            if (read == Interlocked.Exchange(ref _readsAtLastWait, read))
+            {
+                Interlocked.Increment(ref _waitsWithoutRead);
             }
 
             return Interlocked.Increment(ref _waits) >= Parked ? _parked.Task.WaitAsync(cancellationToken) : Task.CompletedTask;
