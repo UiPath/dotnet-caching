@@ -16,11 +16,21 @@ public sealed class RedisConnectorDecoratorsTests
     }
 
     [Fact]
-    public void Options_with_endpoints_resolve_to_themselves()
+    public void Options_with_the_endpoints_of_the_live_configuration_resolve_to_themselves()
+    {
+        var configured = new ConfigurationOptions { User = "u", EndPoints = { "10.0.0.2:6379", "10.0.0.3:6379" } };
+
+        RedisConnectorDecorators.Resolve(configured, "10.0.0.3:6379,10.0.0.2:6379,ssl=true").Should().BeSameAs(configured);
+    }
+
+    [Fact]
+    public void Options_with_other_endpoints_than_the_live_configuration_are_refused()
     {
         var configured = new ConfigurationOptions { User = "u", EndPoints = { "10.0.0.2:6379" } };
 
-        RedisConnectorDecorators.Resolve(configured, "10.0.0.1:6380,ssl=true").Should().BeSameAs(configured);
+        var act = () => RedisConnectorDecorators.Resolve(configured, "10.0.0.1:6380");
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*connection factory changed the endpoints*");
     }
 
     [Fact]

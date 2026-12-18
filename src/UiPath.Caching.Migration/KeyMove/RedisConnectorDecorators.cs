@@ -15,9 +15,22 @@ internal static class RedisConnectorDecorators
     }
 
     /// <summary>The configured options when they have endpoints, else the options the live configuration string holds.</summary>
-    internal static ConfigurationOptions Resolve(ConfigurationOptions? configured, string live) => configured is { EndPoints.Count: > 0 }
-        ? configured
-        : ConfigurationOptions.Parse(live);
+    /// <exception cref="InvalidOperationException">The configured endpoints differ from those of the live connection.</exception>
+    internal static ConfigurationOptions Resolve(ConfigurationOptions? configured, string live)
+    {
+        var parsed = ConfigurationOptions.Parse(live);
+        if (configured is not { EndPoints.Count: > 0 })
+        {
+            return parsed;
+        }
+
+        if (!configured.EndPoints.ToHashSet().SetEquals(parsed.EndPoints))
+        {
+            throw new InvalidOperationException("The connector's connection factory changed the endpoints it was configured with, so the move cannot reuse its configuration, and it refuses to open connections to a different server than the connector uses.");
+        }
+
+        return configured;
+    }
 
     /// <summary>The factory a move topology opens its connections' options from, or null when the connector is not a library connector; it resolves as <see cref="ConfigurationOfAsync"/> does.</summary>
     internal static Func<CancellationToken, ValueTask<ConfigurationOptions>>? ConfigurationFactory(IRedisConnector connector) => Library(connector) is null
