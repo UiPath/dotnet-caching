@@ -75,14 +75,28 @@ public class RedisConnectorIntegrationTests(RedisContainerFixture fixture)
         await using var observer = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString + ",allowAdmin=true");
         var clusterCallsBefore = await ClusterCommandCallsAsync(observer);
 
+        // A refresh that another reconfiguration of the client held, or that found the server between two connections, is inconclusive and adds nothing to the streak,
+        // so the conclusion can take more refreshes than the limit. The bound keeps a server that never concludes from holding the test.
+        const int bound = RedisConnector.NullTopologyRefreshLimit * 100;
         var memberships = new List<ClusterMembership>();
-        for (var refreshes = 0; refreshes < RedisConnector.NullTopologyRefreshLimit; refreshes++)
+        while (memberships.Count < bound)
         {
             memberships.Add(await connector.RefreshClusterMembershipAsync(multiplexer));
+            if (memberships[^1].Conclusive)
+            {
+                break;
+            }
+
+            // A round trip to the server, and no timer, gives a reconfiguration that held this refresh the time to end.
+            if (memberships.Count >= RedisConnector.NullTopologyRefreshLimit)
+            {
+                await multiplexer.GetDatabase().PingAsync();
+            }
         }
 
-        memberships.Take(RedisConnector.NullTopologyRefreshLimit - 1).Should().AllSatisfy(m => m.Conclusive.Should().BeFalse("one missing configuration could still be a lost reply"));
-        memberships[^1].Conclusive.Should().BeTrue();
+        memberships.Should().HaveCountGreaterThanOrEqualTo(RedisConnector.NullTopologyRefreshLimit, "one missing configuration could still be a lost reply");
+        memberships.SkipLast(1).Should().AllSatisfy(m => m.Conclusive.Should().BeFalse());
+        memberships[^1].Conclusive.Should().BeTrue($"the streak of refreshes with no configuration reaches its limit within {bound} refreshes");
         memberships[^1].Members.Should().BeNull("a standalone server has no cluster configuration");
         (await ClusterCommandCallsAsync(observer) - clusterCallsBefore).Should().BeGreaterThanOrEqualTo(
             RedisConnector.NullTopologyRefreshLimit, "each refresh must carry the client's own CLUSTER NODES to the server");
