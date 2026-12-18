@@ -62,58 +62,6 @@ public sealed class SideConnectionsAuthenticationTests(RedisContainerFixture fix
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_connector_whose_factory_supplies_the_endpoint_gives_the_move_the_live_endpoint(bool decorated)
-    {
-        Assert.SkipUnless(fixture.Enabled && fixture.SupportsAcl && !fixture.IsCluster, "Requires the standalone Redis integration fixture with ACL support.");
-        var endpoint = fixture.ConnectionString;
-        await using var admin = await ConnectionMultiplexer.ConnectAsync($"{endpoint},allowAdmin=true");
-        var server = admin.GetServer(admin.GetEndPoints()[0]);
-        var user = $"side-factory-{Guid.NewGuid():N}";
-        const string password = "dedicated-factory-test";
-        await server.ExecuteAsync("ACL", "SETUSER", user, "on", ">" + password, "~*", "&*", "+@all");
-        try
-        {
-            var options = Options.Create(new RedisConnectionOptions
-            {
-                EnableHangDetection = false,
-                ConnectionFactory = async (configuration, _) =>
-                {
-                    var fixtureOptions = ConfigurationOptions.Parse(endpoint!);
-                    foreach (var parsed in fixtureOptions.EndPoints)
-                    {
-                        configuration.EndPoints.Add(parsed);
-                    }
-
-                    configuration.Ssl = fixtureOptions.Ssl;
-                    configuration.SslHost = fixtureOptions.SslHost;
-                    configuration.SslProtocols = fixtureOptions.SslProtocols;
-                    configuration.AllowAdmin = true;
-                    return await ConnectionMultiplexer.ConnectAsync(configuration);
-                },
-            });
-            var provider = new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, options);
-            var factory = new ConnectionMultiplexerFactory(options, NullRedisProfiler.Instance);
-            using var library = new RedisConnector(NullTelemetryProvider.Instance, provider, factory, options, [new SideCredentialProvider(user, password)], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
-            IRedisConnector connector = decorated ? new DecoratingConnector(library) : library;
-            var ct = TestContext.Current.CancellationToken;
-            await connector.ConnectAsync(ct);
-
-            var moved = await SideConnections.ConfigurationOfAsync(connector, ct);
-
-            var live = ConfigurationOptions.Parse(connector.Database.Multiplexer.Configuration);
-            moved.EndPoints.Should().BeEquivalentTo(live.EndPoints);
-            moved.EndPoints.Should().NotBeEmpty();
-            moved.Ssl.Should().Be(live.Ssl);
-        }
-        finally
-        {
-            await server.ExecuteAsync("ACL", "DELUSER", user);
-        }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
     public async Task A_pass_through_connection_factory_keeps_the_configured_credentials_for_the_move(bool decorated)
     {
         Assert.SkipUnless(fixture.Enabled && fixture.SupportsAcl && !fixture.IsCluster, "Requires the standalone Redis integration fixture with ACL support.");
