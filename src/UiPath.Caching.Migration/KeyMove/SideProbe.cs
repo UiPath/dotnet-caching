@@ -48,10 +48,11 @@ internal static partial class SideProbe
     private const int DefaultScanCount = 1000;
     private static readonly TimeSpan DefaultScanBudget = TimeSpan.FromSeconds(30);
 
-    public static async Task<SideCapabilities> ProbeConnectorAsync(IRedisConnector connector, string probePrefix, string scanPattern, CancellationToken cancellationToken)
+    /// <summary>Probes the side behind <paramref name="connector"/>; <paramref name="connectorPrefix"/> is the key prefix the connector adds, empty for none.</summary>
+    public static async Task<SideCapabilities> ProbeConnectorAsync(IRedisConnector connector, string probePrefix, string scanPattern, string connectorPrefix, CancellationToken cancellationToken)
     {
         var options = await SideConnections.ConfigurationOfAsync(connector, cancellationToken).ConfigureAwait(false);
-        return await ProbeAsync(connector.Database, probePrefix, scanPattern, peerOptions: options, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return await ProbeAsync(connector.Database, probePrefix, scanPattern, DefaultScanBudget, peerOptions: options, connectorPrefix: connectorPrefix, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     public static Task<SideCapabilities> ProbeAsync(
@@ -64,7 +65,7 @@ internal static partial class SideProbe
         IDatabase? competingDatabase = null,
         ConfigurationOptions? peerOptions = null,
         CancellationToken cancellationToken = default) =>
-        ProbeAsync(database, probePrefix, scanPattern, DefaultScanBudget, slotEnforced, scanCount, timeProvider, competingDatabase, peerOptions, cancellationToken);
+        ProbeAsync(database, probePrefix, scanPattern, DefaultScanBudget, slotEnforced, scanCount, timeProvider, competingDatabase, peerOptions, cancellationToken: cancellationToken);
 
     public static async Task<SideCapabilities> ProbeAsync(
         IDatabase database,
@@ -76,6 +77,7 @@ internal static partial class SideProbe
         TimeProvider? timeProvider = null,
         IDatabase? competingDatabase = null,
         ConfigurationOptions? peerOptions = null,
+        string connectorPrefix = "",
         CancellationToken cancellationToken = default)
     {
         var clock = timeProvider ?? TimeProvider.System;
@@ -103,7 +105,7 @@ internal static partial class SideProbe
         }
 
         var first = database.Multiplexer.GetServer(targets[0].EndPoint);
-        var enforced = slotEnforced ?? (!masters.TrueForAll(static m => m.Scripts) || await SlotEnforcedAsync(first, probePrefix, nonce, denied).ConfigureAwait(false));
+        var enforced = slotEnforced ?? (!masters.TrueForAll(static m => m.Scripts) || await SlotEnforcedAsync(first, SlotProbePrefix(connectorPrefix) + probePrefix, nonce, denied).ConfigureAwait(false));
         var cluster = first.ServerType == ServerType.Cluster;
         var proxy = first.ServerType is ServerType.Twemproxy or ServerType.Envoyproxy || (!cluster && enforced);
         var units = proxy ? [first] : database.Multiplexer.GetServers().Where(static s => !s.IsReplica && s.IsConnected).ToList();
@@ -122,6 +124,11 @@ internal static partial class SideProbe
     }
 
     /// <summary>The connected primaries the view reaches, each with a probe key base it owns, and the primaries that are not connected.</summary>
+    // The slot probe goes to the server without the connector's prefix, so an ACL that allows only the prefix's keys would deny it.
+    // An untagged prefix keeps the probe keys in two slots, so they take it. A tagged one would put both in its slot, so they go without.
+    internal static string SlotProbePrefix(string connectorPrefix) =>
+        connectorPrefix.Length > 0 && !connectorPrefix.Contains('{', StringComparison.Ordinal) && !connectorPrefix.Contains('}', StringComparison.Ordinal) ? connectorPrefix : string.Empty;
+
     private static async Task<(List<(EndPoint EndPoint, string Key)> Masters, List<EndPoint> Unreachable)> MastersAsync(IDatabase database, string probePrefix, string nonce, CancellationToken cancellationToken)
     {
         var primaries = database.Multiplexer.GetServers().Where(static s => !s.IsReplica).ToList();
