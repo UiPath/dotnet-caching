@@ -78,7 +78,11 @@ public sealed class SideConnectionsAuthenticationTests(RedisContainerFixture fix
                 EnableHangDetection = false,
                 ConnectionFactory = async (configuration, _) =>
                 {
-                    configuration.EndPoints.Add(endpoint!);
+                    foreach (var parsed in ConfigurationOptions.Parse(endpoint!).EndPoints)
+                    {
+                        configuration.EndPoints.Add(parsed);
+                    }
+
                     configuration.AllowAdmin = true;
                     return await ConnectionMultiplexer.ConnectAsync(configuration);
                 },

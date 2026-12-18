@@ -15,12 +15,31 @@ internal static class RedisConnectorDecorators
         }
 
         var configuration = (await redis.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false)).Clone();
-        if (configuration.EndPoints.Count == 0)
+        return WithLiveConnection(configuration, live);
+    }
+
+    /// <summary>When the configured options have no endpoints, adds those of the live configuration and the connection settings the factory chose that the configured options leave at their default; credentials and any value set on the configured options stay.</summary>
+    internal static ConfigurationOptions WithLiveConnection(ConfigurationOptions configuration, string live)
+    {
+        if (configuration.EndPoints.Count > 0)
         {
-            foreach (var endpoint in ConfigurationOptions.Parse(live).EndPoints)
-            {
-                configuration.EndPoints.Add(endpoint);
-            }
+            return configuration;
+        }
+
+        var parsed = ConfigurationOptions.Parse(live);
+        foreach (var endpoint in parsed.EndPoints)
+        {
+            configuration.EndPoints.Add(endpoint);
+        }
+
+        configuration.Ssl |= parsed.Ssl;
+        configuration.SslHost ??= parsed.SslHost;
+        configuration.SslProtocols ??= parsed.SslProtocols;
+        configuration.ServiceName ??= parsed.ServiceName;
+        configuration.DefaultDatabase ??= parsed.DefaultDatabase;
+        if (configuration.Proxy == Proxy.None)
+        {
+            configuration.Proxy = parsed.Proxy;
         }
 
         return configuration;
