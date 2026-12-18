@@ -320,13 +320,16 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
         }
 
         var events = await ReadBatchAsync().ConfigureAwait(false);
-        if (!_readSkipped)
+        if (_readSkipped)
         {
-            // A read that never reached the stream says nothing of its activity, so the wait neither lengthens nor resets.
-            ObserveDoorbell(events);
+            // Scripts were refused, so the read never reached the stream: read again at once through the script-free path.
+            // Another wait first could keep the reader away from the stream past the node list's liveness window.
+            return;
         }
 
-        if (!_groupExists && !_readSkipped)
+        ObserveDoorbell(events);
+
+        if (!_groupExists)
         {
             // The read found the group: there for the subscribers that joined without one, unless a create of this node
             // that seemed to fail made it at the head after they joined.
@@ -338,7 +341,7 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
         }
 
         _consecutiveFailures = 0;
-        if (!_readReported && !_readSkipped)
+        if (!_readReported)
         {
             _readReported = true;
             _onRead?.Invoke();
