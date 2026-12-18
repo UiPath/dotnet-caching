@@ -64,9 +64,10 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
 
     internal static bool AllowsAdmin(IConnectionMultiplexer connection) => ConfigurationOptions.Parse(connection.Configuration).AllowAdmin;
 
-    // The host placed the source's records for the capabilities it probed at start. A source that enforces slots since needs them in one slot, so a prefix without a hash tag no longer fits.
+    // The host placed the source's records for the capabilities it probed at start. A source that enforces slots since needs them in one slot,
+    // so a prefix without a valid hash tag no longer fits. A malformed tag, as in 'app{}:', counts as none.
     internal static bool SplitsControl(MoveKeyNames names, SideCapabilities capabilities) =>
-        capabilities.SlotEnforced && new MoveKeyNames(names.ConnectorPrefix, names.LibraryPrefix, cluster: true).NeedsContractSlotIndex;
+        capabilities.SlotEnforced && !RedisHashTag.HasValidTag(names.ConnectorPrefix);
 
     /// <summary>The gate inventories in flight for the group, finished or not, for tests.</summary>
     internal Task InventoryFlights(string group) =>

@@ -439,13 +439,14 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
     }
 
     [Theory]
-    [InlineData("", "")]
-    [InlineData("app:", "app:")]
-    [InlineData("app}:", "app}:")]
-    [InlineData("{app}:", "")]
-    [InlineData("a{b}c:", "")]
-    public void The_slot_probe_takes_a_connector_prefix_that_leaves_its_keys_in_two_slots(string connectorPrefix, string expected) =>
-        SideProbe.SlotProbePrefix(connectorPrefix, "sidetest:mg:").Should().Be(expected);
+    [InlineData("", "sidetest:mg:", "", "")]
+    [InlineData("app:", "sidetest:mg:", "", "app:")]
+    [InlineData("app}:", "sidetest:mg:", "", "app}:")]
+    [InlineData("{app}:", "sidetest:mg:", "", "")]
+    [InlineData("a{b}c:", "sidetest:mg:", "", "")]
+    [InlineData("a{}11970:", "lib:", "00000000000000000000000000000000", "")]
+    public void The_slot_probe_takes_a_connector_prefix_that_leaves_its_keys_in_two_slots(string connectorPrefix, string probePrefix, string nonce, string expected) =>
+        SideProbe.SlotProbePrefix(connectorPrefix, probePrefix, nonce).Should().Be(expected);
 
     [Fact]
     public async Task A_user_denied_del_and_unlink_fails_the_gate_though_every_other_probe_succeeds()

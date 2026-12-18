@@ -537,6 +537,10 @@ public sealed partial class InstanceMoveGateTests
 
         verdict.Approval.Should().BeNull();
         verdict.Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.capabilities", "src:slots_enforced_with_untagged_prefix"));
+
+        // The start check before the claim has no target, and refuses too, so no claim is taken.
+        var beforeClaim = await InstanceMoveGates.BeforeStartAsync(input, PlannerKit.Defaults, Ct);
+        beforeClaim.Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.capabilities", "src:slots_enforced_with_untagged_prefix"));
     }
 
     [Theory]
@@ -544,6 +548,8 @@ public sealed partial class InstanceMoveGateTests
     [InlineData("app:", true, true)]
     [InlineData("{app}:", true, false)]
     [InlineData("", true, true)]
+    [InlineData("app{}:", true, true)]
+    [InlineData("app{", true, true)]
     public void A_refreshed_source_that_enforces_slots_splits_the_control_records_of_an_untagged_prefix(string prefix, bool slotEnforced, bool splits)
     {
         var capabilities = Ready().Source.Capabilities! with { SlotEnforced = slotEnforced };

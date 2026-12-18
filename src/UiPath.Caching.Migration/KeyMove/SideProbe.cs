@@ -107,7 +107,7 @@ internal static partial class SideProbe
         }
 
         var first = database.Multiplexer.GetServer(targets[0].EndPoint);
-        var enforced = slotEnforced ?? (!masters.TrueForAll(static m => m.Scripts) || await SlotEnforcedAsync(first, SlotProbePrefix(connectorPrefix, probePrefix) + probePrefix, nonce, denied).ConfigureAwait(false));
+        var enforced = slotEnforced ?? (!masters.TrueForAll(static m => m.Scripts) || await SlotEnforcedAsync(first, SlotProbePrefix(connectorPrefix, probePrefix, nonce) + probePrefix, nonce, denied).ConfigureAwait(false));
         var cluster = first.ServerType == ServerType.Cluster;
         var proxy = first.ServerType is ServerType.Twemproxy or ServerType.Envoyproxy || (!cluster && enforced);
         var units = proxy ? [first] : database.Multiplexer.GetServers().Where(static s => !s.IsReplica && s.IsConnected).ToList();
@@ -127,9 +127,10 @@ internal static partial class SideProbe
 
     // The slot probe goes to the server without the connector's prefix, so an ACL that allows only the prefix's keys would deny it.
     // The probe keys take the prefix when they still fall in two slots with it. A tagged prefix would put both in its own slot.
-    internal static string SlotProbePrefix(string connectorPrefix, string probePrefix) =>
+    // The keys are compared with their nonce: an empty brace pair in the prefix makes Redis hash the whole key, nonce included.
+    internal static string SlotProbePrefix(string connectorPrefix, string probePrefix, string nonce) =>
         connectorPrefix.Length > 0 &&
-        HashSlot.Of(SlotProbeKey(connectorPrefix + probePrefix, FirstProbeSlot, string.Empty)) != HashSlot.Of(SlotProbeKey(connectorPrefix + probePrefix, SecondProbeSlot, string.Empty))
+        HashSlot.Of(SlotProbeKey(connectorPrefix + probePrefix, FirstProbeSlot, nonce)) != HashSlot.Of(SlotProbeKey(connectorPrefix + probePrefix, SecondProbeSlot, nonce))
             ? connectorPrefix
             : string.Empty;
 

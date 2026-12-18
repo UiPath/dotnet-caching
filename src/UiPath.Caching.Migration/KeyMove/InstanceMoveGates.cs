@@ -206,6 +206,13 @@ internal static partial class InstanceMoveGates
             return new GateFailure(KeyMoveGateIds.StartMemoryHeadroom, "inconsistent_time_provider");
         }
 
+        // The host refuses this at start. A primary change since can make the source enforce slots, so every gate checks it again,
+        // the start check before the claim too, so no claim is taken for a source the move cannot use.
+        if (input.SourceControlSplit)
+        {
+            return new GateFailure(CapabilitiesGate, "src:slots_enforced_with_untagged_prefix");
+        }
+
         if (!window.AuthorizesTransition)
         {
             return null;
@@ -216,11 +223,6 @@ internal static partial class InstanceMoveGates
             return new GateFailure(CapabilitiesGate, "dst:destination_barrier_admin_required");
         }
 
-        // The host refuses this at start. A primary change since can make the source enforce slots, so each transition checks it again.
-        if (input.SourceControlSplit)
-        {
-            return new GateFailure(CapabilitiesGate, "src:slots_enforced_with_untagged_prefix");
-        }
 
         return input.DestinationClockRegressionBound is { } bound && bound >= TimeSpan.Zero
             ? null
