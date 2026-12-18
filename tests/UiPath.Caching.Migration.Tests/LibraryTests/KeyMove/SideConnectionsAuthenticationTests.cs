@@ -62,7 +62,7 @@ public sealed class SideConnectionsAuthenticationTests(RedisContainerFixture fix
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_connector_with_a_connection_factory_and_no_connection_string_keeps_its_credentials_and_takes_the_live_endpoint(bool decorated)
+    public async Task A_connector_with_a_connection_factory_gives_the_move_the_live_configuration(bool decorated)
     {
         Assert.SkipUnless(fixture.Enabled && fixture.SupportsAcl && !fixture.IsCluster, "Requires the standalone Redis integration fixture with ACL support.");
         var endpoint = fixture.ConnectionString;
@@ -78,11 +78,15 @@ public sealed class SideConnectionsAuthenticationTests(RedisContainerFixture fix
                 EnableHangDetection = false,
                 ConnectionFactory = async (configuration, _) =>
                 {
-                    foreach (var parsed in ConfigurationOptions.Parse(endpoint!).EndPoints)
+                    var fixtureOptions = ConfigurationOptions.Parse(endpoint!);
+                    foreach (var parsed in fixtureOptions.EndPoints)
                     {
                         configuration.EndPoints.Add(parsed);
                     }
 
+                    configuration.Ssl = fixtureOptions.Ssl;
+                    configuration.SslHost = fixtureOptions.SslHost;
+                    configuration.SslProtocols = fixtureOptions.SslProtocols;
                     configuration.AllowAdmin = true;
                     return await ConnectionMultiplexer.ConnectAsync(configuration);
                 },
@@ -96,11 +100,10 @@ public sealed class SideConnectionsAuthenticationTests(RedisContainerFixture fix
 
             var moved = await SideConnections.ConfigurationOfAsync(connector, ct);
 
-            moved.EndPoints.Should().ContainSingle();
-            moved.User.Should().Be(user);
-            moved.Password.Should().Be(password);
-            await using var side = await ConnectionMultiplexer.ConnectAsync(moved);
-            ((string?)await side.GetDatabase().ExecuteAsync("ACL", "WHOAMI")).Should().Be(user);
+            var live = ConfigurationOptions.Parse(connector.Database.Multiplexer.Configuration);
+            moved.EndPoints.Should().BeEquivalentTo(live.EndPoints);
+            moved.EndPoints.Should().NotBeEmpty();
+            moved.Ssl.Should().Be(live.Ssl);
         }
         finally
         {

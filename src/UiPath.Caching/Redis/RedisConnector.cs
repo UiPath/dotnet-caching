@@ -161,6 +161,9 @@ public sealed partial class RedisConnector : IRedisConnector
         }
     }
 
+    /// <summary>Whether a connection factory opens the connection, so the configured options are not what it was made with.</summary>
+    internal bool HasConnectionFactory => _redisOptions.ConnectionFactory is not null;
+
     internal Task ReconnectTask { get; private set; } = Task.CompletedTask;
 
     internal Task TopologyScan { get; private set; } = Task.CompletedTask;
