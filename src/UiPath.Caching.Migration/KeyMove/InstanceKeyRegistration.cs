@@ -103,10 +103,11 @@ internal sealed record InstanceKeyRegistration(
     public InstanceKeyClass Classify(InstanceSide side, string logical, RedisType type, out string? owner)
     {
         owner = null;
+        // The library writes its records with native types only, and the move reads them with native commands, so a module's type at a record name is invalid.
         var library = ClassifyLibrary(side, logical, type);
         if (library is { } known)
         {
-            return known;
+            return type is RedisType.Unknown or RedisType.VectorSet ? InstanceKeyClass.Invalid : known;
         }
 
         if (!side.IsOwnedLogicalKey(logical) || Matches(PinnedPatterns, logical))
