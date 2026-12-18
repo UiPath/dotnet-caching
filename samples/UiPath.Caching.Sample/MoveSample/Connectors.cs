@@ -6,7 +6,7 @@ using UiPath.Caching.Redis;
 namespace UiPath.Caching.Sample.MoveSample;
 
 /// <summary>A connector whose database puts the app's hash-tagged prefix before every key; an instance move reads its source through one.</summary>
-public sealed class PrefixedConnector(IRedisConnector inner, string prefix) : IRedisConnector
+public sealed class PrefixedConnector(IRedisConnector inner, string prefix) : IRedisConnector, IRedisConnectorDecorator
 {
     public event EventHandler? OnConnectionFailed
     {
@@ -25,6 +25,8 @@ public sealed class PrefixedConnector(IRedisConnector inner, string prefix) : IR
         add => inner.OnReconnected += value;
         remove => inner.OnReconnected -= value;
     }
+
+    public IRedisConnector Inner => inner;
 
     public string Prefix => prefix;
 

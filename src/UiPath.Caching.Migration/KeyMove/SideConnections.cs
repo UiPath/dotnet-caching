@@ -121,7 +121,7 @@ internal sealed class SideConnections(
     }
 
     /// <summary>A copy of the connector's configuration: the configured options of a <see cref="RedisConnector"/>, or those its connection was made with.</summary>
-    internal static async Task<ConfigurationOptions> ConfigurationOfAsync(IRedisConnector connector, CancellationToken cancellationToken) => connector is RedisConnector redis
+    internal static async Task<ConfigurationOptions> ConfigurationOfAsync(IRedisConnector connector, CancellationToken cancellationToken) => RedisConnectorDecorators.Library(connector) is { } redis
         ? (await redis.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false)).Clone()
         : ConfigurationOptions.Parse(connector.Database.Multiplexer.Configuration);
 

@@ -12,9 +12,11 @@ namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 public sealed class SideConnectionsAuthenticationTests(RedisContainerFixture fixture)
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Both_dedicated_connections_authenticate_with_the_configured_password_or_provider(bool useProvider)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Both_dedicated_connections_authenticate_with_the_configured_password_or_provider(bool useProvider, bool decorated)
     {
         Assert.SkipUnless(fixture.Enabled && fixture.SupportsAcl && !fixture.IsCluster, "Requires the standalone Redis integration fixture with ACL support.");
         var endpoint = fixture.ConnectionString;
@@ -28,8 +30,10 @@ public sealed class SideConnectionsAuthenticationTests(RedisContainerFixture fix
             var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
             var provider = new SideCredentialProvider(user, password);
             var configuration = useProvider ? endpoint : $"{endpoint},user={user},password={password}";
-            using var source = Connector(configuration!, useProvider ? [provider] : [], clock);
-            using var destination = Connector(configuration!, useProvider ? [provider] : [], clock);
+            using var sourceLibrary = Connector(configuration!, useProvider ? [provider] : [], clock);
+            using var destinationLibrary = Connector(configuration!, useProvider ? [provider] : [], clock);
+            IRedisConnector source = decorated ? new DecoratingConnector(new DecoratingConnector(sourceLibrary)) : sourceLibrary;
+            IRedisConnector destination = decorated ? new DecoratingConnector(new DecoratingConnector(destinationLibrary)) : destinationLibrary;
             var ct = TestContext.Current.CancellationToken;
             await source.ConnectAsync(ct);
             await destination.ConnectAsync(ct);
