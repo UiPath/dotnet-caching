@@ -21,6 +21,14 @@ public sealed class InstanceMoveOptions
     /// <remarks>The library cannot see this: a script, transaction or multi-key command of the app on two moved keys can fail once they are on another instance.</remarks>
     public bool SlotIndependent { get; init; }
 
+    /// <summary>
+    /// The connection to the instance the data goes to; null for the application's own connector. Set it to keep the application's other caches,
+    /// which the move does not cover, on the connector they use now: the router's stack, node entries and records then use this connector.
+    /// The router's Redis options (<c>KeyPrefix</c>, <c>ReadFrom</c>) describe it, and the host refuses a key prefix that differs from the one it applies.
+    /// The caller owns it: the router does not dispose it, so it must outlive the router.
+    /// </summary>
+    public IRedisConnector? Destination { get; init; }
+
     /// <summary>The key pattern of the source's own maintainer, when one sweeps the source; null when none does.</summary>
     public string? SourceMaintainerSearchPattern { get; init; }
 
@@ -28,5 +36,6 @@ public sealed class InstanceMoveOptions
     {
         ClockRegressionBound = ClockRegressionBound,
         SlotIndependent = SlotIndependent,
+        Destination = Destination,
     };
 }

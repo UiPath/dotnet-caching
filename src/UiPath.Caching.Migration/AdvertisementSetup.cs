@@ -45,7 +45,7 @@ internal sealed record AdvertisementSetup(
                 ? _ => ValueTask.FromResult(source())
                 : async token =>
                 {
-                    var connector = root.GetRequiredService<IRedisConnector>();
+                    var connector = RouterServiceCollectionExtensions.RouterConnector(root, builder);
                     await connector.ConnectAsync(token).ConfigureAwait(false);
                     return connector.Database;
                 };
@@ -73,7 +73,7 @@ internal sealed record AdvertisementSetup(
                 // The move's source connector adds its own prefix, so its node hash takes the name without this one.
                 SourceStore = builder.InstanceMove is { } move ? new RouterAdvertisementStore(SourceDatabase(move.Source), nodeList) : null,
                 ApplicationSource = application,
-                StreamReaders = builder.CutoverPredicate is null ? null : StreamReadersOf(root, section, database, negotiation, redisOptions?.KeyPrefix ?? string.Empty, logger),
+                StreamReaders = builder.CutoverPredicate is null ? null : StreamReadersOf(root, section, database, negotiation, redisOptions?.KeyPrefix ?? string.Empty, logger, () => RouterServiceCollectionExtensions.RouterConnector(root, builder)),
             };
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -84,7 +84,7 @@ internal sealed record AdvertisementSetup(
     }
 
     /// <summary>Settings <c>Cutover:IgnoreStreamReaders</c> (true turns the check off) and <c>Cutover:IgnoredStreamReaders</c> (group names the check skips) are read from the router's section.</summary>
-    internal static StreamReaders? StreamReadersOf(IServiceProvider root, IConfigurationSection section, Func<CancellationToken, ValueTask<IDatabase>> database, FormatNegotiationOptions negotiation, string configuredPrefix, ILogger logger)
+    internal static StreamReaders? StreamReadersOf(IServiceProvider root, IConfigurationSection section, Func<CancellationToken, ValueTask<IDatabase>> database, FormatNegotiationOptions negotiation, string configuredPrefix, ILogger logger, Func<IRedisConnector?>? connector = null)
     {
         var cutover = section.GetSection("Cutover");
         var ignore = false;
@@ -128,7 +128,7 @@ internal sealed record AdvertisementSetup(
 
         var ignored = cutover.GetSection("IgnoredStreamReaders").Get<string[]>() ?? [];
         var clock = root.GetRequiredService<TimeProvider>();
-        var scan = new StreamKeyScan(Unprefixed, pattern, new StoredKeyPrefix(root.GetService<IRedisConnector>, configuredPrefix).GetAsync)
+        var scan = new StreamKeyScan(Unprefixed, pattern, new StoredKeyPrefix(connector ?? root.GetService<IRedisConnector>, configuredPrefix).GetAsync)
         {
             Derived = derived,
             Unnamed = unnamed,

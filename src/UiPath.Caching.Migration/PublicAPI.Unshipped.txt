@@ -487,6 +487,8 @@ UiPath.Caching.Migration.InstanceMoveOptions.ClockRegressionBound.get -> System.
 UiPath.Caching.Migration.InstanceMoveOptions.ClockRegressionBound.init -> void
 UiPath.Caching.Migration.InstanceMoveOptions.SlotIndependent.get -> bool
 UiPath.Caching.Migration.InstanceMoveOptions.SlotIndependent.init -> void
+UiPath.Caching.Migration.InstanceMoveOptions.Destination.get -> UiPath.Caching.Redis.IRedisConnector?
+UiPath.Caching.Migration.InstanceMoveOptions.Destination.init -> void
 UiPath.Caching.Migration.InstanceMoveOptions.SourceMaintainerSearchPattern.get -> string?
 UiPath.Caching.Migration.InstanceMoveOptions.SourceMaintainerSearchPattern.init -> void
 UiPath.Caching.Migration.RouterBuilder.UseInstanceMove(UiPath.Caching.Migration.InstanceMoveOptions! options, System.Action<UiPath.Caching.Migration.KeyMoveBuilder!>! configure) -> UiPath.Caching.Migration.RouterBuilder!

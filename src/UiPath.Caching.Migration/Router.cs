@@ -58,6 +58,9 @@ internal sealed class Router : IRouter, IAsyncDisposable
     /// <summary>The facts of the instance move's gates that the host hands its node; null without an instance move or adverts.</summary>
     internal InstanceHostGates? InstanceGates { get; init; }
 
+    /// <summary>The router's own connector, which an instance move's destination replaces; null for the application's connector.</summary>
+    internal IRedisConnector? Connector { get; init; }
+
     internal LibraryParts? Library => Core.StartedParts;
 
     public async Task ClearAsync(string cacheName, CancellationToken cancellationToken = default)

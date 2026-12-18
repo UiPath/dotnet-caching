@@ -36,7 +36,7 @@ public static class RouterConformance
         }
 
         var envelope = router.Envelope ?? services.GetRequiredKeyedService<ISerializerProxy<byte[]>>(RouterServiceCollectionExtensions.StackName);
-        var connector = services.GetRequiredService<IRedisConnector>();
+        var connector = router.Connector ?? services.GetRequiredService<IRedisConnector>();
         await connector.ConnectAsync(cancellationToken).ConfigureAwait(false);
         var store = services.GetRequiredKeyedService<ICacheFactory>(RouterServiceCollectionExtensions.StackName).CreateCache(KnownCacheProviderNames.Redis).AsMigrationCache();
         var library = new LibraryPathClient<T>(store, connector, cache.Registration.RedisKey, Lifetime);
