@@ -1,7 +1,12 @@
+using System.Text.Json;
+
 namespace UiPath.Caching.Migration;
 
-/// <summary>Evicts on a peer's key event; anything that says events were or may have been missed clears the cache's local entries.</summary>
-internal sealed class PeerObserver(Uri ownSource, Action<string> evict, Action clear, bool skipRouters = false) : IObserver<ICacheEvent>, IMissedEventsObserver
+/// <summary>
+/// Evicts on a peer's key event; anything that says events were or may have been missed clears the cache's local entries.
+/// A topic invalidation reaches it as the event, since a merged removal names its keys; one that names none clears.
+/// </summary>
+internal sealed class PeerObserver(Uri ownSource, Action<string> evict, Action clear, bool skipRouters = false) : IObserver<ICacheEvent>, IMissedEventsObserver, IInvalidationEventObserver
 {
     /// <summary>The query pair every router stack adds to its source identity.</summary>
     private static readonly string RouterStackQuery = $"stack={Uri.EscapeDataString(RouterServiceCollectionExtensions.StackName)}";
@@ -13,9 +18,18 @@ internal sealed class PeerObserver(Uri ownSource, Action<string> evict, Action c
             return;
         }
 
-        if (!string.Equals(value.Type, KnownEventTypes.TopicInvalidated, StringComparison.OrdinalIgnoreCase) && value.Key is { Length: > 0 } key)
+        var invalidated = string.Equals(value.Type, KnownEventTypes.TopicInvalidated, StringComparison.OrdinalIgnoreCase);
+        if (!invalidated && value.Key is { Length: > 0 } key)
         {
             evict(key);
+        }
+        else if (invalidated && RemovedKeys(value) is { } keys)
+        {
+            // A merged removal: it names its keys, so the rest of the cache stays.
+            foreach (var removed in keys)
+            {
+                evict(removed);
+            }
         }
         else
         {
@@ -28,6 +42,73 @@ internal sealed class PeerObserver(Uri ownSource, Action<string> evict, Action c
     public void OnError(Exception error) => clear();
 
     public void OnCompleted() => clear();
+
+    /// <summary>The keys of a merged removal; null for anything that is not a non-empty list of non-empty strings, which the caller treats as a clear.</summary>
+    private static List<string>? RemovedKeys(ICacheEvent value)
+    {
+        if (value.Data?.Properties is not { } properties || !properties.TryGetValue(RemovalMerger.KeysProperty, out var list))
+        {
+            return null;
+        }
+
+        var keys = new List<string>();
+        switch (list)
+        {
+            // In process the list arrives as it was sent.
+            case IEnumerable<string?> texts:
+                foreach (var text in texts)
+                {
+                    if (string.IsNullOrEmpty(text))
+                    {
+                        return null;
+                    }
+
+                    keys.Add(text);
+                }
+
+                break;
+
+            // After a JSON or MessagePack decode an unknown property stays a JsonElement.
+            case JsonElement { ValueKind: JsonValueKind.Array } array:
+                foreach (var element in array.EnumerateArray())
+                {
+                    if (!TryGetKey(element, out var text))
+                    {
+                        return null;
+                    }
+
+                    keys.Add(text);
+                }
+
+                break;
+
+            default:
+                return null;
+        }
+
+        return keys.Count > 0 ? keys : null;
+    }
+
+    private static bool TryGetKey(JsonElement element, [NotNullWhen(true)] out string? key)
+    {
+        key = null;
+        if (element.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        try
+        {
+            key = element.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            // A string with a lone surrogate cannot be decoded; a list that cannot be read is a malformed one.
+            return false;
+        }
+
+        return key is { Length: > 0 };
+    }
 
     // Read from the text, since Uri does not split out a URN's query. Only the whole pair counts: a stack named UiPath.Caching.Migration2 is not a router.
     private static bool IsRouter(Uri? source)

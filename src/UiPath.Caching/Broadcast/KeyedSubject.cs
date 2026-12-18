@@ -28,7 +28,8 @@ internal sealed partial class KeyedSubject<T>(ILogger logger, TimeSpan? slowObse
 
         if (value.Type == KnownEventTypes.TopicInvalidated)
         {
-            Invalidate(MissedEventsReason.Lost);
+            // An observer that reads the event gets it; every other one is told that events were lost, as before.
+            Expire(MissedEventsReason.Lost, value, carried: true);
             return;
         }
 
@@ -87,31 +88,7 @@ internal sealed partial class KeyedSubject<T>(ILogger logger, TimeSpan? slowObse
     public void Dispose() => OnCompleted();
 
     /// <summary>Expires every <see cref="IMissedEventsObserver"/> observer and keeps it subscribed.</summary>
-    public void Invalidate(MissedEventsReason reason)
-    {
-        if (_completed)
-        {
-            return;
-        }
-
-        foreach (var first in _firstObservers)
-        {
-            SafeInvalidate(first, reason);
-        }
-
-        foreach (var observers in _keyedObservers.Values)
-        {
-            foreach (var observer in new Observers(observers))
-            {
-                SafeInvalidate(observer, reason);
-            }
-        }
-
-        foreach (var kvp in _broadcastObservers)
-        {
-            SafeInvalidate(kvp.Key, reason);
-        }
-    }
+    public void Invalidate(MissedEventsReason reason) => Expire(reason, default!, carried: false);
 
     /// <summary>Subscribes with no subscription object. The observer leaves through <see cref="Detach"/>.</summary>
     internal void Attach(ITopicObserver<T> observer) => Add(observer, out _);
@@ -128,6 +105,45 @@ internal sealed partial class KeyedSubject<T>(ILogger logger, TimeSpan? slowObse
 
         var observers = (IObserver<T>[])current;
         return Array.IndexOf(observers, added) >= 0 ? current : (IObserver<T>[])[.. observers, added];
+    }
+
+    /// <summary>Walks every observer: with <paramref name="carried"/> one that is an <see cref="IInvalidationEventObserver"/> gets <paramref name="invalidation"/> as an event, any other is expired.</summary>
+    private void Expire(MissedEventsReason reason, T invalidation, bool carried)
+    {
+        if (_completed)
+        {
+            return;
+        }
+
+        foreach (var first in _firstObservers)
+        {
+            Tell(first, reason, invalidation, carried);
+        }
+
+        foreach (var observers in _keyedObservers.Values)
+        {
+            foreach (var observer in new Observers(observers))
+            {
+                Tell(observer, reason, invalidation, carried);
+            }
+        }
+
+        foreach (var kvp in _broadcastObservers)
+        {
+            Tell(kvp.Key, reason, invalidation, carried);
+        }
+    }
+
+    private void Tell(IObserver<T> observer, MissedEventsReason reason, T invalidation, bool carried)
+    {
+        if (carried && observer is IInvalidationEventObserver)
+        {
+            SafeOnNext(observer, invalidation);
+        }
+        else
+        {
+            SafeInvalidate(observer, reason);
+        }
     }
 
     /// <summary>False when the subject is complete: the observer was completed and is not subscribed.</summary>

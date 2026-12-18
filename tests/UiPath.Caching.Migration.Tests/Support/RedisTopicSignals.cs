@@ -1,3 +1,4 @@
+using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching.Tests.Redis;
@@ -11,6 +12,7 @@ internal sealed class RedisTopicSignals(string[] topicNames, bool streams = true
     private readonly HashSet<string> _doorbellsSubscribed = [with(StringComparer.Ordinal)];
     private readonly Lock _gate = new();
     private Func<Task>? _ring;
+    private PublishHold? _hold;
 
     public RedisTopicSignals(string topicName, bool streams = true)
         : this([topicName], streams)
@@ -78,8 +80,22 @@ internal sealed class RedisTopicSignals(string[] topicNames, bool streams = true
 
     public Task WaitAsync(CancellationToken token) => _ready.Task.WaitAsync(token);
 
+    /// <summary>Holds the next publish this node makes to one of its topics, as a hung broker would, until the hold is released.</summary>
+    internal PublishHold HoldNextPublish()
+    {
+        var hold = new PublishHold();
+        Volatile.Write(ref _hold, hold);
+        return hold;
+    }
+
     internal IDatabase Observe(IDatabase db) => InterceptingProxy.Wrap(db, (method, args) => method.Name switch
     {
+        nameof(IDatabase.StreamAddAsync) or nameof(IDatabase.PublishAsync) or nameof(IDatabase.ScriptEvaluateAsync)
+            when Volatile.Read(ref _hold) is not null && IsPublish(method, args) && args.Any(IsTopicArgument) && Interlocked.Exchange(ref _hold, null) is { } hold =>
+            HeldPublish(hold, method, db, args),
+
+        // A Pub/Sub publish goes through the database the connection hands out, so while a hold waits that connection is observed too.
+        "get_Multiplexer" when Volatile.Read(ref _hold) is not null => Observe(db.Multiplexer),
         nameof(IDatabase.ExecuteAsync) when streams && args is ["XGROUP", object[] { Length: >= 3 } command] && TopicOf(command[1]) is { } topic =>
             CreatedAsync(topic, db.ExecuteAsync("XGROUP", command)),
         nameof(IDatabase.StreamCreateConsumerGroupAsync)
@@ -134,18 +150,40 @@ internal sealed class RedisTopicSignals(string[] topicNames, bool streams = true
         }
     }
 
+    private static async Task<T> HeldAsync<T>(PublishHold hold, MethodInfo method, object target, object?[] args)
+    {
+        hold.TakenSource.TrySetResult();
+        await hold.ReleasedSource.Task;
+        return await (Task<T>)method.Invoke(target, args)!;
+    }
+
+    // The publish call is answered with a task of its own result type, so the caller cannot tell it from the broker's.
+    private static object HeldPublish(PublishHold hold, MethodInfo method, object target, object?[] args) =>
+        typeof(RedisTopicSignals).GetMethod(nameof(HeldAsync), BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(method.ReturnType.GetGenericArguments()[0])
+            .Invoke(null, [hold, method, target, args])!;
+
+    // The stream reader also evaluates a script on the topic's key (check and read), so a script is a publish only when it adds to the stream: it holds the XADD and the reader's script does not.
+    private static bool IsPublish(MethodInfo method, object?[] args) =>
+        method.Name != nameof(IDatabase.ScriptEvaluateAsync) || args is [string script, ..] && script.Contains("'XADD'", StringComparison.Ordinal);
+
     private async ValueTask<IConnectionMultiplexer> ConnectAsync(ConfigurationOptions configuration, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var mux = await ConnectionMultiplexer.ConnectAsync(configuration);
         await SubscriptionConnectedAsync(mux, token);
-        return InterceptingProxy.Wrap<IConnectionMultiplexer>(mux, (method, args) => method.Name switch
-        {
-            nameof(IConnectionMultiplexer.GetDatabase) => Observe(mux.GetDatabase((int)args[0]!, args[1])),
-            nameof(IConnectionMultiplexer.GetSubscriber) => Observe(mux.GetSubscriber(args[0])),
-            _ => InterceptingProxy.Proceed,
-        });
+        return Observe(mux);
     }
+
+    private IConnectionMultiplexer Observe(IConnectionMultiplexer mux) => InterceptingProxy.Wrap(mux, (method, args) => method.Name switch
+    {
+        nameof(IConnectionMultiplexer.GetDatabase) => Observe(mux.GetDatabase((int)args[0]!, args[1])),
+        nameof(IConnectionMultiplexer.GetSubscriber) => Observe(mux.GetSubscriber(args[0])),
+        _ => InterceptingProxy.Proceed,
+    });
+
+    private bool IsTopicArgument(object? argument) =>
+        argument is RedisKey[] keys ? keys.Any(key => TopicOf(key) is not null) : argument is RedisKey or RedisChannel && TopicOf(argument) is not null;
 
     private string? TopicOf(object? name) =>
         name?.ToString() is { } text ? Array.Find(topicNames, topic => text.Contains(topic, StringComparison.OrdinalIgnoreCase)) : null;
@@ -174,6 +212,18 @@ internal sealed class RedisTopicSignals(string[] topicNames, bool streams = true
                 _ready.TrySetResult();
             }
         }
+    }
+
+    /// <summary>A publish held back by <see cref="HoldNextPublish"/>: <see cref="Taken"/> completes when a publish waits, and <see cref="Release"/> lets it go.</summary>
+    internal sealed class PublishHold
+    {
+        public Task Taken => TakenSource.Task;
+
+        internal TaskCompletionSource TakenSource { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource ReleasedSource { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Release() => ReleasedSource.TrySetResult();
     }
 
     private sealed class Receipt(Predicate<ICacheEvent>? matches, bool listenForInvalidation = false) : IObserver<ICacheEvent>, IMissedEventsObserver

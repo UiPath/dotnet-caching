@@ -82,6 +82,27 @@ public class MessagePackEventFormatterTests
         p.Should().HaveCount(8);
     }
 
+    [Fact]
+    public void A_topic_invalidation_that_lists_removed_keys_reads_back_with_the_list_as_a_json_array()
+    {
+        // What the router publishes for the removals of a burst: its own property name, which the library does not know.
+        var original = new CacheEvent
+        {
+            Id = Guid.NewGuid().ToString(),
+            Source = Source,
+            Type = KnownEventTypes.TopicInvalidated,
+            Data = new CacheEventData(KnownFieldNames.AllKeys, new Dictionary<string, object?> { ["_removedKeys_"] = (string[])["a", "b"] }),
+        };
+
+        var decoded = (CacheEvent)_binary.Decode(_binary.Encode(original))!;
+
+        decoded.Type.Should().Be(KnownEventTypes.TopicInvalidated);
+        decoded.Key.Should().Be(KnownFieldNames.AllKeys);
+        var list = decoded.Data!.Properties!["_removedKeys_"].Should().BeOfType<JsonElement>().Subject;
+        list.ValueKind.Should().Be(JsonValueKind.Array);
+        list.EnumerateArray().Select(element => element.GetString()).Should().Equal("a", "b");
+    }
+
     [Theory]
     [InlineData("not-a-guid", "CacheSet")]
     [InlineData("0B7D6F44-4AE1-4B38-A6E3-0F1F2A0F2C11", "CacheSet")]

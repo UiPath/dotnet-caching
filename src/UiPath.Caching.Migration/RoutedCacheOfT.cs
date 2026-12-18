@@ -42,6 +42,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     private ITopic<ICacheEvent>? _topicHandle;
     private DirectPeerTopic? _direct;
     private volatile InstanceChannel? _instanceChannel;
+    private volatile RemovalMerger? _removals;
     private VersionClients<IPathClient<T>>? _versionClients;
     private ITopicProvider? _topics;
     private ICacheEventFactory? _events;
@@ -105,6 +106,9 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
 
     /// <summary>The cache's topic on the destination of its instance move, once attached.</summary>
     internal ITopic<ICacheEvent>? DestinationTopic => _instanceChannel?.Handle;
+
+    /// <summary>The merger of the removals on the own topic; null until the library is attached.</summary>
+    internal RemovalMerger? Removals => _removals;
 
     internal CacheEpoch Epoch => _epoch;
 
@@ -272,6 +276,12 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         {
             await deletes.FlushAsync().ConfigureAwait(false);
         }
+
+        // Last, since the retriers above hand it removals. Every call has ended by now, so once it is idle no send of the merger is under way when the topics are released.
+        if (_removals is { } removals)
+        {
+            await removals.IdleAsync().ConfigureAwait(false);
+        }
     }
 
     internal static InvalidOperationException NoStandardKeyOfVersion(string name) =>
@@ -282,6 +292,9 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
 
     internal static InvalidOperationException InstanceMoveWithKeyMovePlane(string cache) =>
         new($"Cache '{cache}' is in a group with an instance move, and the router also moves its keys in place: a group moves one way, so one of them must be removed.");
+
+    /// <summary>One send of a removal announcement, as the retry worker makes it.</summary>
+    internal ValueTask<bool> AnnounceOnceAsync(string key) => PublishRemovalOnceAsync(key);
 
     /// <summary>The retry worker of another version's topic; null until a publish to it was tried.</summary>
     internal InvalidationRetrier? VersionRetrier(string version) => _versionTopics.TryGetValue(version, out var topic) ? topic.Retrier : null;
@@ -510,7 +523,29 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             throw;
         }
 
-        return new LibraryAttachment(this, library, publisher, topic, subscription, direct, versions, (topics, events, sweep)) { Channel = channel };
+        // A lone removal is the event it always was, so a node of any version reads it the same; only an entry of several keys is a new event.
+        var removals = new RemovalMerger(
+            key => TryPublishRemovalAsync(publisher, key, _topic),
+            keys => TryPublishAsync((Cache: this, Topics: topics, Events: events, Keys: keys), static s => s.Cache.PublishMergedRemovalsAsync(s.Topics, s.Events, s.Keys)),
+            waiting => TryPublishAsync(waiting, static entry => entry),
+            _core.StopToken);
+        return new LibraryAttachment(this, library, publisher, topic, subscription, direct, versions, (topics, events, sweep)) { Channel = channel, Removals = removals };
+    }
+
+    /// <summary>The one entry of the removals that waited for the same send, on the cache's own topic.</summary>
+    private ValueTask<bool> PublishMergedRemovalsAsync(ITopicProvider topics, ICacheEventFactory events, IReadOnlyCollection<string> keys)
+    {
+        if (topics is NullTopicProvider)
+        {
+            return ValueTask.FromResult(true);
+        }
+
+        // The event of CacheEventPublisher.TopicInvalidatedAsync plus the keys it stands for. A node that does not know the property clears
+        // the cache's local entries, which is always safe. So does a node on an older build, whose subject reports every invalidation as
+        // missed events. A new event type, or a CacheRemoved that carries a list, would make an older node evict one key or drop the entry,
+        // and it would miss removals.
+        var data = new CacheEventData(KnownFieldNames.AllKeys, new Dictionary<string, object?> { [RemovalMerger.KeysProperty] = keys.ToArray() });
+        return topics.Create(_topic).PublishAsync(events.Create(_eventName, KnownEventTypes.TopicInvalidated, data), CancellationToken.None);
     }
 
     /// <summary>Publishes on the cache's own topic and, with direct peer topics, on a direct cache's topic; published only once both took it, so the retrier sends both again.</summary>
@@ -1236,6 +1271,21 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     }
 
     private ValueTask<bool> PublishSourceKeyAsync(string key, DateTimeOffset? setDeadline, bool ownTopic = true) =>
+        _publisher is { } publisher && setDeadline is null && Merging(ownTopic) is { } merger
+            ? PublishMergingAsync(publisher, merger, key)
+            : PublishUnmergedSourceKeyAsync(key, setDeadline, ownTopic);
+
+    /// <summary>The merger of the removals on the cache's own topic; null where they are not merged: on the destination of an instance move, whose entries are held and replayed one per key.</summary>
+    private RemovalMerger? Merging(bool ownTopic) => ownTopic && _instanceChannel is null ? _removals : null;
+
+    /// <summary>The own topic takes the removal through the merger; a direct peer topic still gets its own event per key. Published only once both took it.</summary>
+    private ValueTask<bool> PublishMergingAsync(CacheEventPublisher publisher, RemovalMerger merger, string key)
+    {
+        var own = merger.PublishAsync(key);
+        return _direct is { } direct ? BothAsync(own, TryPublishRemovalAsync(publisher, key, direct.Key)) : own;
+    }
+
+    private ValueTask<bool> PublishUnmergedSourceKeyAsync(string key, DateTimeOffset? setDeadline, bool ownTopic) =>
         _publisher is { } publisher
             ? PublishOnTopicsAsync(
                 (Publisher: publisher, Key: key, Expiration: setDeadline ?? _core.Clock.GetUtcNow(), Remove: setDeadline is null),
@@ -1342,6 +1392,11 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     }
 
     private ValueTask<bool> PublishSourceRemovalAsync(string key, bool ownTopic = true) =>
+        _publisher is { } publisher && Merging(ownTopic) is { } merger
+            ? PublishMergingAsync(publisher, merger, key)
+            : PublishUnmergedSourceRemovalAsync(key, ownTopic);
+
+    private ValueTask<bool> PublishUnmergedSourceRemovalAsync(string key, bool ownTopic) =>
         _publisher is { } publisher
             ? PublishOnTopicsAsync((Publisher: publisher, Key: key, _core.Clock), static s => s.State.Publisher.CacheRemovedAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Clock.GetUtcNow()), entryType: null), ownTopic)
             : ValueTask.FromResult(false);
@@ -1418,6 +1473,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
 
         public InstanceChannel? Channel { get; init; }
 
+        public RemovalMerger? Removals { get; init; }
+
         public void Commit()
         {
             if (Interlocked.CompareExchange(ref owner._attached, 1, 0) != 0)
@@ -1440,6 +1497,9 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             owner._direct = direct;
             owner._instanceChannel = Channel;
             Volatile.Write(ref owner._topicHandle, topic);
+
+            // Before the publisher: whoever sees the publisher sees the merger.
+            owner._removals = Removals;
             owner._publisher = publisher;
             owner._library = library;
         }

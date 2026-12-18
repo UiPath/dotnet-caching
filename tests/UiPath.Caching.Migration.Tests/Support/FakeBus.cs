@@ -1,9 +1,17 @@
+using Microsoft.Extensions.Logging.Abstractions;
+
 namespace UiPath.Caching.Migration.Tests.Support;
 
 /// <summary>An in-process event bus: each node sees every event the other nodes publish, as the real topics do.</summary>
 internal sealed class FakeBus
 {
-    private readonly List<(string Topic, Uri Node, IObserver<ICacheEvent> Observer)> _subscribers = [];
+    private readonly List<(string Topic, Uri Node, IObserver<ICacheEvent> Observer, KeyedSubject<ICacheEvent> Subject)> _subscribers = [];
+
+    // Publishes held together are released together, so they reach the bus from several threads.
+    private readonly Lock _log = new();
+    private int _published;
+    private int _attempts;
+    private int _failNext;
 
     public bool FailPublish { get; set; }
 
@@ -19,7 +27,7 @@ internal sealed class FakeBus
     /// <summary>When set, a publish waits for it before it goes out, as a hung broker would.</summary>
     public TaskCompletionSource? Hold { get; set; }
 
-    public int Published { get; private set; }
+    public int Published => Volatile.Read(ref _published);
 
     /// <summary>Subscriptions that are in place.</summary>
     public int Subscriptions => Snapshot().Length;
@@ -31,12 +39,16 @@ internal sealed class FakeBus
     public string FailCreateFor { get; set; } = string.Empty;
 
     /// <summary>Publishes that reached the broker call, whether they were held, failed or went out.</summary>
-    public int Attempts { get; private set; }
+    public int Attempts => Volatile.Read(ref _attempts);
 
     public Action? OnAttempt { get; set; }
 
     /// <summary>The next this many publishes report failure.</summary>
-    public int FailNext { get; set; }
+    public int FailNext
+    {
+        get => Volatile.Read(ref _failNext);
+        set => Volatile.Write(ref _failNext, value);
+    }
 
     /// <summary>Runs at the moment of every publish, after the failure check.</summary>
     public Action<ICacheEvent>? OnPublish { get; set; }
@@ -50,7 +62,7 @@ internal sealed class FakeBus
 
     public void Gap(Uri node, MissedEventsReason reason)
     {
-        foreach (var (_, subscriberNode, observer) in Snapshot())
+        foreach (var (_, subscriberNode, observer, _) in Snapshot())
         {
             if (subscriberNode == node && observer is IMissedEventsObserver missed)
             {
@@ -59,11 +71,29 @@ internal sealed class FakeBus
         }
     }
 
-    private (string Topic, Uri Node, IObserver<ICacheEvent> Observer)[] Snapshot()
+    private (string Topic, Uri Node, IObserver<ICacheEvent> Observer, KeyedSubject<ICacheEvent> Subject)[] Snapshot()
     {
         lock (_subscribers)
         {
             return [.. _subscribers];
+        }
+    }
+
+    /// <summary>Takes one of the failures <see cref="FailNext"/> asks for; the check and the decrement are one step, so two publishes never take the same one.</summary>
+    private bool TakeFailure()
+    {
+        while (true)
+        {
+            var pending = Volatile.Read(ref _failNext);
+            if (pending <= 0)
+            {
+                return false;
+            }
+
+            if (Interlocked.CompareExchange(ref _failNext, pending - 1, pending) == pending)
+            {
+                return true;
+            }
         }
     }
 
@@ -74,30 +104,25 @@ internal sealed class FakeBus
             return false;
         }
 
-        if (FailNext > 0)
+        if (TakeFailure())
         {
-            FailNext--;
             return false;
         }
 
-        Published++;
-        Events.Add(ev);
-        Topics.Add(topic);
-        OnPublish?.Invoke(ev);
-        foreach (var (subscribedTopic, node, observer) in Snapshot())
+        lock (_log)
         {
-            if (subscribedTopic != topic || node == from)
-            {
-                continue;
-            }
+            Interlocked.Increment(ref _published);
+            Events.Add(ev);
+            Topics.Add(topic);
+        }
 
-            if (ev.Type == KnownEventTypes.TopicInvalidated && observer is IMissedEventsObserver missed)
+        OnPublish?.Invoke(ev);
+        // The library's own subject of each subscription delivers it: what an observer hears of a topic invalidation depends on it, and a copy of its rules here would drift.
+        foreach (var (subscribedTopic, node, _, subject) in Snapshot())
+        {
+            if (subscribedTopic == topic && node != from)
             {
-                missed.OnEventsMissed(MissedEventsReason.Lost);
-            }
-            else
-            {
-                observer.OnNext(ev);
+                subject.OnNext(ev);
             }
         }
 
@@ -133,7 +158,10 @@ internal sealed class FakeBus
 
         public IDisposable Subscribe(IObserver<ICacheEvent> observer)
         {
-            var entry = (key.Name, node, observer);
+            // One subject per subscription, made once: a publish allocates none. The subscription is not disposed with it, which would complete the observer.
+            var subject = new KeyedSubject<ICacheEvent>(NullLogger.Instance);
+            subject.Subscribe(observer);
+            var entry = (key.Name, node, observer, subject);
             lock (bus._subscribers)
             {
                 bus._subscribers.Add(entry);
@@ -144,7 +172,7 @@ internal sealed class FakeBus
 
         public async ValueTask<bool> PublishAsync(ICacheEvent @event, CancellationToken token = default)
         {
-            bus.Attempts++;
+            Interlocked.Increment(ref bus._attempts);
             bus.OnAttempt?.Invoke();
             if (bus.Hold is { } hold)
             {
@@ -164,7 +192,7 @@ internal sealed class FakeBus
         }
     }
 
-    private sealed class Unsubscribe(FakeBus bus, (string Topic, Uri Node, IObserver<ICacheEvent> Observer) entry) : IDisposable
+    private sealed class Unsubscribe(FakeBus bus, (string Topic, Uri Node, IObserver<ICacheEvent> Observer, KeyedSubject<ICacheEvent> Subject) entry) : IDisposable
     {
         public void Dispose()
         {
