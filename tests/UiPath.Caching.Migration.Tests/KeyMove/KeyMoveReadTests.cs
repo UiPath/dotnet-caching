@@ -317,12 +317,21 @@ public sealed class KeyMoveReadTests(RedisFixture fixture)
         await using var kit = await KeyMoveKit.CreateAsync(fixture);
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S3");
-        await kit.Db.StringSetAsync(kit.L("k"), "v0", TimeSpan.FromMilliseconds(400));
+        var life = TimeSpan.FromSeconds(2);
+        var written = false;
         kit.Schedule.Hook = async (step, _) =>
         {
+            // The value is written right before the read's first command, so its whole life is left for the capture, however slow the host was until then.
+            if (!written)
+            {
+                written = true;
+                await kit.Db.StringSetAsync(kit.L("k"), "v0", life);
+            }
+
+            // The publish waits out the life the capture saw, which is past the conservative deadline.
             if (step == SchedulePointStep.Publish)
             {
-                await Task.Delay(450, Ct);
+                await Task.Delay(life + TimeSpan.FromMilliseconds(50), Ct);
             }
         };
 
