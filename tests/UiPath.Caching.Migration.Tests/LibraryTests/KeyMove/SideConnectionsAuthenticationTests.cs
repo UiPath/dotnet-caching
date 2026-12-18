@@ -59,6 +59,51 @@ public sealed class SideConnectionsAuthenticationTests(RedisContainerFixture fix
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_connector_with_a_connection_factory_and_no_connection_string_keeps_its_credentials_and_takes_the_live_endpoint(bool decorated)
+    {
+        Assert.SkipUnless(fixture.Enabled && fixture.SupportsAcl && !fixture.IsCluster, "Requires the standalone Redis integration fixture with ACL support.");
+        var endpoint = fixture.ConnectionString;
+        await using var admin = await ConnectionMultiplexer.ConnectAsync($"{endpoint},allowAdmin=true");
+        var server = admin.GetServer(admin.GetEndPoints()[0]);
+        var user = $"side-factory-{Guid.NewGuid():N}";
+        const string password = "dedicated-factory-test";
+        await server.ExecuteAsync("ACL", "SETUSER", user, "on", ">" + password, "~*", "&*", "+@all");
+        try
+        {
+            var options = Options.Create(new RedisConnectionOptions
+            {
+                EnableHangDetection = false,
+                ConnectionFactory = async (configuration, _) =>
+                {
+                    configuration.EndPoints.Add(endpoint!);
+                    configuration.AllowAdmin = true;
+                    return await ConnectionMultiplexer.ConnectAsync(configuration);
+                },
+            });
+            var provider = new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, options);
+            var factory = new ConnectionMultiplexerFactory(options, NullRedisProfiler.Instance);
+            using var library = new RedisConnector(NullTelemetryProvider.Instance, provider, factory, options, [new SideCredentialProvider(user, password)], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+            IRedisConnector connector = decorated ? new DecoratingConnector(library) : library;
+            var ct = TestContext.Current.CancellationToken;
+            await connector.ConnectAsync(ct);
+
+            var moved = await SideConnections.ConfigurationOfAsync(connector, ct);
+
+            moved.EndPoints.Should().ContainSingle();
+            moved.User.Should().Be(user);
+            moved.Password.Should().Be(password);
+            await using var side = await ConnectionMultiplexer.ConnectAsync(moved);
+            ((string?)await side.GetDatabase().ExecuteAsync("ACL", "WHOAMI")).Should().Be(user);
+        }
+        finally
+        {
+            await server.ExecuteAsync("ACL", "DELUSER", user);
+        }
+    }
+
     [Fact]
     public async Task Watch_control_without_configuration_refuses_to_open_a_connection()
     {

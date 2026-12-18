@@ -121,9 +121,7 @@ internal sealed class SideConnections(
     }
 
     /// <summary>A copy of the connector's configuration: the configured options of a <see cref="RedisConnector"/>, or those its connection was made with.</summary>
-    internal static async Task<ConfigurationOptions> ConfigurationOfAsync(IRedisConnector connector, CancellationToken cancellationToken) => RedisConnectorDecorators.Library(connector) is { } redis
-        ? (await redis.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false)).Clone()
-        : ConfigurationOptions.Parse(connector.Database.Multiplexer.Configuration);
+    internal static Task<ConfigurationOptions> ConfigurationOfAsync(IRedisConnector connector, CancellationToken cancellationToken) => RedisConnectorDecorators.ConfigurationOfAsync(connector, cancellationToken);
 
     /// <summary>The database under a connector's view, so a key prefix the connector applies is not applied twice.</summary>
     internal static IDatabase Raw(IDatabase database) => database.Multiplexer.GetDatabase(database.Database);
