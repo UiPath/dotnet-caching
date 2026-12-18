@@ -109,6 +109,8 @@ internal static partial class InstanceMoveGates
         var generations = await ReadGenerationsAsync(input, failures, cancellationToken).ConfigureAwait(false);
         if (generations is { } current)
         {
+            // The source's slot check read the capabilities of its probe, so a primary changed since refuses until they are probed again.
+            CheckCapabilityGenerations(input, current, failures);
             window.IncludeClaimRead(input.Time, options);
             if (!await ReadExactOpenClaimsAsync(input, input.Start.Group, input.Start.State.Claim, cancellationToken).ConfigureAwait(false))
             {
@@ -182,6 +184,8 @@ internal static partial class InstanceMoveGates
         var generations = await ReadGenerationsAsync(input, failures, cancellationToken).ConfigureAwait(false);
         if (generations is { } current)
         {
+            // As in the switch: a primary changed since the probe refuses until the capabilities are probed again.
+            CheckCapabilityGenerations(input, current, failures);
             var checkedAt = failures.Count;
             var (reused, scannedAt) = await CheckCloseInventoryAsync(input, options, current, window, failures, refresh: false, cancellationToken).ConfigureAwait(false);
             if (reused && (failures.Count == checkedAt || ScannedAtLeastAgo(input, scannedAt, InventoryMoverStatus.ReuseFor)))

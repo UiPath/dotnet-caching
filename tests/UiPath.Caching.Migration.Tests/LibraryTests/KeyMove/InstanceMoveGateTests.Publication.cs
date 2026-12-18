@@ -42,6 +42,29 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Switching_refuses_capabilities_probed_on_a_previous_source_primary_on_entry_and_recovery(bool resume)
+    {
+        var prior = PlannerKit.State(KeyMoveStates.Preparing, claim: OwnToken);
+        var target = TwoServerKit.Target(prior, KeyMoveStates.Switching);
+        var pending = ToPending(prior, target);
+        var input = CopyInput(prior, resume ? pending : prior);
+        input = input with
+        {
+            Start = input.Start with { Facts = new FakeGroupFacts { NoOrigin = true } },
+            Source = input.Source with { CapabilityGeneration = Generation with { RunId = "promoted" } },
+        };
+
+        var verdict = resume
+            ? await RecoverAsync(input, pending)
+            : await InstanceMoveGates.BeforeSwitchAsync(input, PlannerKit.Defaults, target, Ct);
+
+        verdict.Approval.Should().BeNull();
+        verdict.Failures.Should().Contain(new GateFailure("instance.capabilities", "capability_generation_mismatch"));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
