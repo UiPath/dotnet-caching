@@ -203,7 +203,8 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     [Fact]
     public async Task A_read_through_the_host_before_the_node_has_any_answer_reads_the_state_and_fails_closed_when_that_read_fails()
     {
-        var provider = Router();
+        // The router's own start refuses its source, so the host below is the only one on the node.
+        var provider = Router(source: SourceTheRouterRefuses("imr" + _id));
         var router = (Router)provider.GetRequiredService<IRouter>();
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, TaggedSource(), provider.GetRequiredService<IRedisConnector>(), "imr" + _id);
@@ -666,6 +667,16 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisPubSub;
         settings[$"{Section}:Broadcast:RedisStreams:Enabled"] = "false";
         settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "true";
+    }
+
+    // A source the router's own start refuses before it reads a state: it reports a cluster, and its prefix has no hash tag.
+    private IRedisConnector SourceTheRouterRefuses(string app)
+    {
+        var real = SourceConnector(app);
+        var server = InterceptingProxy.Wrap<IServer>(null!, (method, _) => method.Name == "get_ServerType" ? ServerType.Cluster : null);
+        var multiplexer = InterceptingProxy.Wrap(real.Database.Multiplexer, (method, _) => method.Name == nameof(IConnectionMultiplexer.GetServers) ? new[] { server } : InterceptingProxy.Proceed);
+        var database = InterceptingProxy.Wrap(real.Database, (method, _) => method.Name == "get_Multiplexer" ? multiplexer : InterceptingProxy.Proceed);
+        return InterceptingProxy.Wrap(real, (method, _) => method.Name == "get_Database" ? database : InterceptingProxy.Proceed);
     }
 
     private InstanceMoveSpec TaggedSource() => _move! with { Source = new PrefixingConnector(_src!, $"{{s{_id}}}:") };

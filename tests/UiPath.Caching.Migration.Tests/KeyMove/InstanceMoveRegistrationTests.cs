@@ -178,6 +178,25 @@ public sealed class InstanceMoveRegistrationTests
         }
     }
 
+    [Theory]
+    [InlineData("app:", false, false)]
+    [InlineData("app:", true, true)]
+    [InlineData("{app}:", true, false)]
+    [InlineData("", true, true)]
+    public void A_source_that_enforces_slots_needs_a_hash_tagged_prefix(string prefix, bool slotEnforced, bool refused)
+    {
+        var act = () => InstanceMoveHost.RefuseSplitSourceControl(new MoveKeyNames(prefix, "lib:", slotEnforced));
+
+        if (refused)
+        {
+            act.Should().Throw<InvalidOperationException>().WithMessage($"*enforces hash slots*'{prefix}' has no hash tag*");
+        }
+        else
+        {
+            act.Should().NotThrow();
+        }
+    }
+
     private static void GroupsWithHash(KeyMoveBuilder moves)
     {
         Groups(moves, Group);

@@ -91,6 +91,23 @@ public sealed partial class InstanceMoveGateTests
         }
     }
 
+    [Fact]
+    public async Task Close_refuses_capabilities_probed_on_a_previous_source_primary()
+    {
+        var (input, target) = CloseCase();
+        var evidence = Canary(input.Start.State, input.Time.GetUtcNow(), input.Time);
+        input = input with
+        {
+            ReadCanary = (_, _, _) => Task.FromResult<InstanceCanaryEvidence?>(evidence),
+            Source = input.Source with { CapabilityGeneration = Generation with { RunId = "promoted" } },
+        };
+
+        var decision = await InstanceMoveGates.BeforeCloseAsync(input, CloseOptions, target, Ct);
+
+        decision.Approval.Should().BeNull();
+        decision.Failures.Should().Contain(new GateFailure("instance.capabilities", "capability_generation_mismatch"));
+    }
+
     [Theory]
     [InlineData("source_capability_generation", "instance.capabilities", "capability_generation_mismatch")]
     [InlineData("destination_capability_generation", "instance.capabilities", "capability_generation_mismatch")]

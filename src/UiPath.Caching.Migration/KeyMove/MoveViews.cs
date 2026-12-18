@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 
 namespace UiPath.Caching.Migration.KeyMove;
@@ -6,9 +5,6 @@ namespace UiPath.Caching.Migration.KeyMove;
 /// <summary>The connector views of an instance move: a prefixed view and a raw view of each instance.</summary>
 internal sealed class MoveViews : IDisposable
 {
-    private static readonly CompositeFormat UntaggedSourcePrefix =
-        CompositeFormat.Parse("The source connector's key prefix must be one hash tag and a colon, such as '{{app}}:', so the move's records share the slot of the app's keys. Set the source connector's key prefix to that form; it is '{0}'.");
-
     private readonly Func<IDatabase> _source;
     private readonly Func<IDatabase> _destination;
 
@@ -46,7 +42,7 @@ internal sealed class MoveViews : IDisposable
     /// <summary>Connection events on both servers, for the promotion's abandon rule.</summary>
     public ConnectionChanges Changes { get; }
 
-    /// <summary>The views of an instance move from <see cref="InstanceMoveSpec.Source"/> to <paramref name="destination"/>, with the options validated and the source prefix tagged.</summary>
+    /// <summary>The views of an instance move from <see cref="InstanceMoveSpec.Source"/> to <paramref name="destination"/>, with the options validated.</summary>
     public static async Task<MoveViews> CreateAsync(
         InstanceMoveSpec options,
         IRedisConnector destination,
@@ -64,16 +60,8 @@ internal sealed class MoveViews : IDisposable
             throw new InvalidOperationException("The source and destination of an instance move must use separate connectors.");
         }
 
-        var views = await CreateAsync(options.Source, destination, configured, logger, cancellationToken).ConfigureAwait(false);
-        if (views.SourcePrefix.StartsWith('{') && views.SourcePrefix.EndsWith("}:", StringComparison.Ordinal) &&
-            views.SourcePrefix.IndexOf('}') == views.SourcePrefix.Length - 2 && RedisHashTag.HasValidTag(views.SourcePrefix))
-        {
-            return views;
-        }
-
-        var found = views.SourcePrefix;
-        views.Dispose();
-        throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, UntaggedSourcePrefix, found));
+        // The host refuses an untagged prefix on a clustered side and on a source that enforces slots, once it has probed the sides.
+        return await CreateAsync(options.Source, destination, configured, logger, cancellationToken).ConfigureAwait(false);
     }
 
     public static async Task<MoveViews> CreateAsync(IRedisConnector source, IRedisConnector destination, ConfiguredPrefixes configured, ILogger logger, CancellationToken cancellationToken)

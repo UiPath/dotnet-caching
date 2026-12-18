@@ -611,6 +611,27 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
+    [InlineData("app:", "app:st:*", "app:st:s", true)]
+    [InlineData("{old}:", "app:st:*", "app:st:s", true)]
+    [InlineData("app:st:", "app:st:*", "app:st:s", true)]
+    [InlineData("app:st:router:", "app:st:router:app:st:*", "app:st:router:app:st:items", true)]
+    [InlineData("{old}:", "{old}:app:st:*", "app:st:s", false)]
+    [InlineData("app:", "app:app:st:*", "app:st:s", false)]
+    public void A_source_prefix_may_overlap_the_stream_namespace_and_the_pattern_must_match_the_streams_own_key(string prefix, string destination, string streamKey, bool accepted)
+    {
+        var failure = new InstanceMaintainerPatterns(prefix, null, destination, "app:st:", streamKey).Check();
+
+        if (accepted)
+        {
+            failure.Should().BeNull();
+        }
+        else
+        {
+            failure.Should().Be(new GateFailure("instance.maintainer_pattern", "destination_pattern"));
+        }
+    }
+
+    [Theory]
     [InlineData(false, null, false)]
     [InlineData(true, null, true)]
     [InlineData(true, "allkeys-lru", false)]

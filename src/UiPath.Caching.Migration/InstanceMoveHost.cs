@@ -73,11 +73,15 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             var generations = barriers.Generations();
 
             var prefix = node.Setup.LibraryPrefix;
-            Task<SideCapabilities> ProbeAsync(RecordSide side, CancellationToken ct) => SideProbe.ProbeConnectorAsync(side == RecordSide.Src ? src : dst, prefix, prefix + "*", ct);
+            // Only the source's slot probe runs inside its connector prefix. A destination probed outside it before, so probing it inside
+            // could change its record names under a move already running. A source with an untagged prefix could not move before.
+            Task<SideCapabilities> ProbeAsync(RecordSide side, CancellationToken ct) =>
+                SideProbe.ProbeConnectorAsync(side == RecordSide.Src ? src : dst, prefix, prefix + "*", side == RecordSide.Src ? views.SourcePrefix : string.Empty, ct);
             var probed = await CapabilitySnapshot.ReadAsync(generations, ProbeAsync, cancellationToken).ConfigureAwait(false);
             var srcCaps = probed.Source;
             var dstCaps = probed.Destination;
             var placement = new MovePlacement(views, options.App, prefix, srcCaps, dstCaps, IsCluster(dst), IsCluster(src));
+            RefuseSplitSourceControl(placement.Names(RecordSide.Src));
             var reads = owned.Add(await Connections.OpenPairAsync(src, dst, views, null, cancellationToken).ConfigureAwait(false));
             var effects = owned.Add(await Connections.OpenPairAsync(src, dst, views, node.Setup.State, cancellationToken).ConfigureAwait(false));
             var readScripts = SideScripts.On(reads, srcCaps, dstCaps);
@@ -177,6 +181,16 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         {
             var name = side == RecordSide.Src ? "source" : "destination";
             throw new InvalidOperationException($"The {name} of an instance move is a cluster, and its key prefix '{prefix}' has no hash tag: every record of a group must sit on one master.");
+        }
+    }
+
+    // A group checkpoint needs every Src control record in one slot, so a source that enforces slots needs a hash-tagged prefix.
+    // A source that refuses scripts counts as one that enforces slots, since the probe cannot show otherwise.
+    internal static void RefuseSplitSourceControl(MoveKeyNames names)
+    {
+        if (names.NeedsContractSlotIndex)
+        {
+            throw new InvalidOperationException($"The source of an instance move enforces hash slots, or refuses the scripts that would show it does not, and its key prefix '{names.ConnectorPrefix}' has no hash tag: a group checkpoint needs every source control record in one slot. Set a source prefix with a hash tag, such as '{{app}}:'.");
         }
     }
 

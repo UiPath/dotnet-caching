@@ -46,12 +46,16 @@ internal static partial class SideProbe
     private const long WaitMilliseconds = 3000;
     private const long ProbeExpiryMilliseconds = 60001;
     private const int DefaultScanCount = 1000;
+    private const int FirstProbeSlot = 0;
+    private const int SecondProbeSlot = 8000;
+    private const int SecondProbeTries = 16;
     private static readonly TimeSpan DefaultScanBudget = TimeSpan.FromSeconds(30);
 
-    public static async Task<SideCapabilities> ProbeConnectorAsync(IRedisConnector connector, string probePrefix, string scanPattern, CancellationToken cancellationToken)
+    /// <summary>Probes the side behind <paramref name="connector"/>; <paramref name="connectorPrefix"/> is the key prefix the connector adds, empty for none.</summary>
+    public static async Task<SideCapabilities> ProbeConnectorAsync(IRedisConnector connector, string probePrefix, string scanPattern, string connectorPrefix, CancellationToken cancellationToken)
     {
         var options = await SideConnections.ConfigurationOfAsync(connector, cancellationToken).ConfigureAwait(false);
-        return await ProbeAsync(connector.Database, probePrefix, scanPattern, peerOptions: options, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return await ProbeAsync(connector.Database, probePrefix, scanPattern, DefaultScanBudget, peerOptions: options, connectorPrefix: connectorPrefix, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     public static Task<SideCapabilities> ProbeAsync(
@@ -64,7 +68,7 @@ internal static partial class SideProbe
         IDatabase? competingDatabase = null,
         ConfigurationOptions? peerOptions = null,
         CancellationToken cancellationToken = default) =>
-        ProbeAsync(database, probePrefix, scanPattern, DefaultScanBudget, slotEnforced, scanCount, timeProvider, competingDatabase, peerOptions, cancellationToken);
+        ProbeAsync(database, probePrefix, scanPattern, DefaultScanBudget, slotEnforced, scanCount, timeProvider, competingDatabase, peerOptions, cancellationToken: cancellationToken);
 
     public static async Task<SideCapabilities> ProbeAsync(
         IDatabase database,
@@ -76,6 +80,7 @@ internal static partial class SideProbe
         TimeProvider? timeProvider = null,
         IDatabase? competingDatabase = null,
         ConfigurationOptions? peerOptions = null,
+        string connectorPrefix = "",
         CancellationToken cancellationToken = default)
     {
         var clock = timeProvider ?? TimeProvider.System;
@@ -103,7 +108,7 @@ internal static partial class SideProbe
         }
 
         var first = database.Multiplexer.GetServer(targets[0].EndPoint);
-        var enforced = slotEnforced ?? (!masters.TrueForAll(static m => m.Scripts) || await SlotEnforcedAsync(first, probePrefix, nonce, denied).ConfigureAwait(false));
+        var enforced = slotEnforced ?? (!masters.TrueForAll(static m => m.Scripts) || await SlotEnforcedAsync(first, SlotProbeKeys(connectorPrefix, probePrefix, nonce), denied).ConfigureAwait(false));
         var cluster = first.ServerType == ServerType.Cluster;
         var proxy = first.ServerType is ServerType.Twemproxy or ServerType.Envoyproxy || (!cluster && enforced);
         var units = proxy ? [first] : database.Multiplexer.GetServers().Where(static s => !s.IsReplica && s.IsConnected).ToList();
@@ -119,6 +124,28 @@ internal static partial class SideProbe
             PubSub = publish && subscribe,
             ShardedPublish = shardedPublish,
         };
+    }
+
+    // The slot probe goes to the server without the connector's prefix, so an ACL that allows only the prefix's keys would deny it.
+    // The probe keys take the prefix when two of them can fall in two slots with it. A tagged prefix would put every key in its own slot.
+    // The keys are compared with their nonce: an empty brace pair in the prefix makes Redis hash the whole key, so the second key tries
+    // other tags until the two slots differ.
+    internal static (string First, string Second) SlotProbeKeys(string connectorPrefix, string probePrefix, string nonce)
+    {
+        if (connectorPrefix.Length > 0)
+        {
+            var first = SlotProbeKey(connectorPrefix + probePrefix, FirstProbeSlot, nonce);
+            for (var slot = SecondProbeSlot; slot < SecondProbeSlot + SecondProbeTries; slot++)
+            {
+                var second = SlotProbeKey(connectorPrefix + probePrefix, slot, nonce);
+                if (HashSlot.Of(first) != HashSlot.Of(second))
+                {
+                    return (first, second);
+                }
+            }
+        }
+
+        return (SlotProbeKey(probePrefix, FirstProbeSlot, nonce), SlotProbeKey(probePrefix, SecondProbeSlot, nonce));
     }
 
     /// <summary>The connected primaries the view reaches, each with a probe key base it owns, and the primaries that are not connected.</summary>
@@ -576,11 +603,12 @@ internal static partial class SideProbe
         return false;
     }
 
+    private static string SlotProbeKey(string prefix, int slot, string nonce) => $"{prefix}probe:{{{SlotTags.For(slot)}}}:{nonce}";
+
     /// <summary>A two-key script across two slots, sent to one server: CROSSSLOT means the server enforces slots.</summary>
-    private static async Task<bool> SlotEnforcedAsync(IServer server, string probePrefix, string nonce, List<string> denied)
+    private static async Task<bool> SlotEnforcedAsync(IServer server, (string First, string Second) keys, List<string> denied)
     {
-        var first = $"{probePrefix}probe:{{{SlotTags.For(0)}}}:{nonce}";
-        var second = $"{probePrefix}probe:{{{SlotTags.For(8000)}}}:{nonce}";
+        var (first, second) = keys;
         try
         {
             await server.ExecuteAsync("EVAL", TwoKeyScript, 2, first, second).ConfigureAwait(false);

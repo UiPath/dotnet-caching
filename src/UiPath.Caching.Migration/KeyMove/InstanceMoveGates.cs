@@ -109,6 +109,8 @@ internal static partial class InstanceMoveGates
         var generations = await ReadGenerationsAsync(input, failures, cancellationToken).ConfigureAwait(false);
         if (generations is { } current)
         {
+            // The source's slot check read the capabilities of its probe, so a primary changed since refuses until they are probed again.
+            CheckCapabilityGenerations(input, current, failures);
             window.IncludeClaimRead(input.Time, options);
             if (!await ReadExactOpenClaimsAsync(input, input.Start.Group, input.Start.State.Claim, cancellationToken).ConfigureAwait(false))
             {
@@ -182,6 +184,8 @@ internal static partial class InstanceMoveGates
         var generations = await ReadGenerationsAsync(input, failures, cancellationToken).ConfigureAwait(false);
         if (generations is { } current)
         {
+            // As in the switch: a primary changed since the probe refuses until the capabilities are probed again.
+            CheckCapabilityGenerations(input, current, failures);
             var checkedAt = failures.Count;
             var (reused, scannedAt) = await CheckCloseInventoryAsync(input, options, current, window, failures, refresh: false, cancellationToken).ConfigureAwait(false);
             if (reused && (failures.Count == checkedAt || ScannedAtLeastAgo(input, scannedAt, InventoryMoverStatus.ReuseFor)))
@@ -206,6 +210,13 @@ internal static partial class InstanceMoveGates
             return new GateFailure(KeyMoveGateIds.StartMemoryHeadroom, "inconsistent_time_provider");
         }
 
+        // The host refuses this at start. A primary change since can make the source enforce slots, so every gate checks it again,
+        // the start check before the claim too, so no claim is taken for a source the move cannot use.
+        if (input.SourceControlSplit)
+        {
+            return new GateFailure(CapabilitiesGate, "src:slots_enforced_with_untagged_prefix");
+        }
+
         if (!window.AuthorizesTransition)
         {
             return null;
@@ -215,6 +226,7 @@ internal static partial class InstanceMoveGates
         {
             return new GateFailure(CapabilitiesGate, "dst:destination_barrier_admin_required");
         }
+
 
         return input.DestinationClockRegressionBound is { } bound && bound >= TimeSpan.Zero
             ? null

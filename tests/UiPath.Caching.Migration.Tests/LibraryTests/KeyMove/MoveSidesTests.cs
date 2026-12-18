@@ -403,6 +403,57 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         caps.Failures("src").Should().Contain(f => f.Contains("neither scripts nor the fallback", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_user_limited_to_an_untagged_prefix_is_probed_for_slots_inside_that_prefix(bool connectorPrefixGiven)
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var id = Guid.NewGuid().ToString("N");
+        var user = $"prefixed-{id}";
+        var prefix = $"acl{id}:";
+        await using var admin = await ConnectionMultiplexer.ConnectAsync($"{fixture.ConnectionString},allowAdmin=true");
+        var server = admin.GetServer(admin.GetEndPoints()[0]);
+        await server.ExecuteAsync("ACL", "SETUSER", user, "on", ">prefixedpw", $"~{prefix}*", "&*", "+@all");
+        try
+        {
+            var connectionText = $"{fixture.ConnectionString},allowAdmin=true,user={user},password=prefixedpw";
+            await using var mux = await ConnectionMultiplexer.ConnectAsync(connectionText);
+
+            var caps = await SideProbe.ProbeAsync(
+                mux.GetDatabase().WithKeyPrefix(prefix),
+                "sidetest:mg:",
+                "sidetest:*",
+                scanBudget: TimeSpan.FromSeconds(30),
+                peerOptions: ConfigurationOptions.Parse(connectionText),
+                connectorPrefix: connectorPrefixGiven ? prefix : string.Empty,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            caps.Scripts.Should().BeTrue("the script probe keys carry the connector's prefix");
+            caps.SlotEnforced.Should().Be(!connectorPrefixGiven, "without the prefix the slot probe keys fall outside the user's keys and the denial counts as enforced slots");
+        }
+        finally
+        {
+            await server.ExecuteAsync("ACL", "DELUSER", user);
+        }
+    }
+
+    [Theory]
+    [InlineData("", "sidetest:mg:", "", "")]
+    [InlineData("app:", "sidetest:mg:", "", "app:")]
+    [InlineData("app}:", "sidetest:mg:", "", "app}:")]
+    [InlineData("{app}:", "sidetest:mg:", "", "")]
+    [InlineData("a{b}c:", "sidetest:mg:", "", "")]
+    [InlineData("a{}11970:", "lib:", "00000000000000000000000000000000", "a{}11970:")]
+    public void The_slot_probe_keys_stay_in_a_connector_prefix_that_leaves_them_in_two_slots(string connectorPrefix, string probePrefix, string nonce, string expected)
+    {
+        var (first, second) = SideProbe.SlotProbeKeys(connectorPrefix, probePrefix, nonce);
+
+        first.Should().StartWith(expected + probePrefix).And.EndWith(nonce);
+        second.Should().StartWith(expected + probePrefix).And.EndWith(nonce);
+        HashSlot.Of(first).Should().NotBe(HashSlot.Of(second), "the probe needs its two keys in two slots");
+    }
+
     [Fact]
     public async Task A_user_denied_del_and_unlink_fails_the_gate_though_every_other_probe_succeeds()
     {
@@ -609,7 +660,7 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task An_instance_move_refuses_a_source_prefix_that_is_not_one_hash_tag_and_names_the_prefix_to_set()
+    public async Task An_instance_move_takes_an_untagged_source_prefix_on_a_server_that_is_no_cluster()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         await using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
@@ -619,8 +670,10 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         dst.Database.Returns(mux.GetDatabase());
         var move = new InstanceMoveSpec(["g"], src, Substitute.For<IMigrationStageSource>()) { ClockRegressionBound = TimeSpan.Zero };
 
-        await FluentActions.Awaiting(() => MoveViews.CreateAsync(move, dst, new("old:", string.Empty), RedisReadFrom.Master, RedisReadFrom.Master, false, NullLogger.Instance, TestContext.Current.CancellationToken))
-            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*one hash tag and a colon, such as '{app}:'*it is 'old:'.");
+        using var views = await MoveViews.CreateAsync(move, dst, new("old:", string.Empty), RedisReadFrom.Master, RedisReadFrom.Master, false, NullLogger.Instance, TestContext.Current.CancellationToken);
+
+        views.SourcePrefix.Should().Be("old:");
+        views.ScanPattern(RecordSide.Src, "app:*").Should().Be("old:app:*");
     }
 
     [Fact]
