@@ -191,16 +191,16 @@ internal sealed partial class RouterAdvertiser(
                 return;
             }
 
+            var started = clock.GetTimestamp();
             var written = await WriteAsync(_stop.Token).ConfigureAwait(false);
-            var capped = Volatile.Read(ref _capped);
             if (written)
             {
                 failures = 0;
                 delay = interval;
                 if (++writes % PruneEvery == 0)
                 {
-                    // A mirror whose cap ended this write would hold its prune for one interval more, so its prune waits for a pass it answers. A cap that ends a prune comes off the wait as one that ends a write.
-                    capped |= await PruneAsync(mirrorToo: !capped).ConfigureAwait(false);
+                    // A mirror whose cap ended this write would hold its prune for one interval more, so its prune waits for a pass it answers.
+                    await PruneAsync(mirrorToo: !Volatile.Read(ref _capped)).ConfigureAwait(false);
                 }
             }
             else
@@ -208,12 +208,20 @@ internal sealed partial class RouterAdvertiser(
                 delay = Backoff(++failures, interval);
             }
 
-            // A write that a cap ended has taken one interval already, so that interval comes off the wait: the entry on the instance that answers is refreshed about once per interval, and not every two.
-            if (capped && delay > TimeSpan.Zero)
-            {
-                delay = delay > interval ? delay - interval : TimeSpan.Zero;
-            }
+            delay = AfterPass(delay, clock.GetElapsedTime(started));
         }
+    }
+
+    // Beside a mirror the time a write and a prune took comes off the wait, so the entry on the instance that answers at once is refreshed about once per interval
+    // whatever the other one takes: a slow write, or one a cap ended after a whole interval. With no mirror there is no other entry to keep fresh, and the wait is whole.
+    private TimeSpan AfterPass(TimeSpan delay, TimeSpan elapsed)
+    {
+        if (Mirror is null || elapsed <= TimeSpan.Zero)
+        {
+            return delay;
+        }
+
+        return delay > elapsed ? delay - elapsed : TimeSpan.Zero;
     }
 
     /// <summary>False once stopping.</summary>
@@ -304,28 +312,25 @@ internal sealed partial class RouterAdvertiser(
         }
     }
 
-    /// <summary>True when a cap ended a prune. Both at once, so an instance that hangs holds the loop for one interval and not two.</summary>
-    private async Task<bool> PruneAsync(bool mirrorToo)
+    /// <summary>Both at once, so an instance that hangs holds the loop for one interval and not two.</summary>
+    private async Task PruneAsync(bool mirrorToo)
     {
         if (Mirror is not { } mirror)
         {
             // With no mirror there is no other entry to keep fresh, so the prune has the bounds of the store alone.
             await PruneOneAsync(store, _stop.Token).ConfigureAwait(false);
-            return false;
+            return;
         }
 
-        var capped = await Task.WhenAll(PruneCappedAsync(store), mirrorToo ? PruneCappedAsync(mirror) : Task.FromResult(false)).ConfigureAwait(false);
-        return capped[0] || capped[1];
+        await Task.WhenAll(PruneCappedAsync(store), mirrorToo ? PruneCappedAsync(mirror) : Task.CompletedTask).ConfigureAwait(false);
     }
 
-    /// <summary>True when the cap ended the prune.</summary>
-    private async Task<bool> PruneCappedAsync(RouterAdvertisementStore target)
+    private async Task PruneCappedAsync(RouterAdvertisementStore target)
     {
         // Capped at one interval, so an instance that hangs in a prune does not stale the entry on the other.
         using var cap = new CancellationTokenSource(interval, clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, cap.Token);
         await PruneOneAsync(target, linked.Token).ConfigureAwait(false);
-        return cap.IsCancellationRequested && !_stop.IsCancellationRequested;
     }
 
     /// <summary>Never throws but <see cref="OutOfMemoryException"/>: a prune that fails is logged and left to the next pass.</summary>
