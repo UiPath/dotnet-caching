@@ -4,13 +4,21 @@ internal static class RedisConnectorDecorators
 {
     internal const int MaxDepth = 16;
 
-    /// <summary>A copy of the options the move opens its connections from: those the library connector under any wrappers is configured with, or else those the live connection was made with.</summary>
-    internal static async Task<ConfigurationOptions> ConfigurationOfAsync(IRedisConnector connector, CancellationToken cancellationToken) => Configured(connector) is { } redis
-        ? (await redis.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false)).Clone()
-        : ConfigurationOptions.Parse(connector.Database.Multiplexer.Configuration);
+    /// <summary>A copy of the options the move opens its connections from: those the library connector under any wrappers is configured with, as for the connector unwrapped.</summary>
+    /// <remarks>Configured options with no endpoints mean a factory supplied them, and nothing could connect with those, so the options the live connection was made with are used then, as they are for a connector that is not a library connector.</remarks>
+    internal static async Task<ConfigurationOptions> ConfigurationOfAsync(IRedisConnector connector, CancellationToken cancellationToken)
+    {
+        if (Library(connector) is { } redis)
+        {
+            var configured = (await redis.CreateConfigurationAsync(cancellationToken).ConfigureAwait(false)).Clone();
+            if (configured.EndPoints.Count > 0)
+            {
+                return configured;
+            }
+        }
 
-    /// <summary>The library connector under any wrappers whose configured options the connection was made with, or null. A connection factory decides endpoints, TLS and credentials itself, so for it the live configuration is the better source.</summary>
-    internal static RedisConnector? Configured(IRedisConnector connector) => Library(connector) is { HasConnectionFactory: false } redis ? redis : null;
+        return ConfigurationOptions.Parse(connector.Database.Multiplexer.Configuration);
+    }
 
     /// <summary>The library connector under any wrappers that implement <see cref="IRedisConnectorDecorator"/>, or null when the innermost connector is not a <see cref="RedisConnector"/>.</summary>
     internal static RedisConnector? Library(IRedisConnector connector)
