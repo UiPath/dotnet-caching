@@ -8,24 +8,16 @@ internal static class RedisConnectorDecorators
     internal static RedisConnector? Library(IRedisConnector connector)
     {
         var current = connector;
-        for (var depth = 0; ; depth++)
+        for (var depth = 0; depth < MaxDepth && current is not RedisConnector && current is IRedisConnectorDecorator decorator; depth++)
         {
-            if (current is RedisConnector redis)
-            {
-                return redis;
-            }
-
-            if (current is not IRedisConnectorDecorator decorator)
-            {
-                return null;
-            }
-
-            if (depth >= MaxDepth)
-            {
-                throw new InvalidOperationException($"A connector is wrapped more than {MaxDepth} levels deep; its IRedisConnectorDecorator.Inner chain may loop.");
-            }
-
             current = decorator.Inner ?? throw new InvalidOperationException($"{decorator.GetType().Name}.Inner is null.");
         }
+
+        return current switch
+        {
+            RedisConnector redis => redis,
+            IRedisConnectorDecorator => throw new InvalidOperationException($"A connector is wrapped more than {MaxDepth} levels deep; its IRedisConnectorDecorator.Inner chain may loop."),
+            _ => null,
+        };
     }
 }
