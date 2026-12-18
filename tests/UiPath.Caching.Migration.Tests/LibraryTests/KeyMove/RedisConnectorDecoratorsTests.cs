@@ -23,6 +23,27 @@ public sealed class RedisConnectorDecoratorsTests
         RedisConnectorDecorators.Resolve(configured, "10.0.0.3:6379,10.0.0.2:6379,ssl=true").Should().BeSameAs(configured);
     }
 
+    [Theory]
+    [InlineData("myhost", "myhost:6379")]
+    [InlineData("MyHost,ssl=true", "myhost:6380,ssl=true")]
+    [InlineData("10.0.0.2", "10.0.0.2:6379")]
+    public void An_endpoint_written_with_no_port_equals_the_live_one_with_the_default_port(string configuredString, string live)
+    {
+        var configured = ConfigurationOptions.Parse(configuredString);
+
+        RedisConnectorDecorators.Resolve(configured, live).Should().BeSameAs(configured);
+    }
+
+    [Fact]
+    public void An_endpoint_written_with_no_port_differs_from_another_host()
+    {
+        var configured = ConfigurationOptions.Parse("myhost");
+
+        var act = () => RedisConnectorDecorators.Resolve(configured, "other:6379");
+
+        act.Should().Throw<InvalidOperationException>();
+    }
+
     [Fact]
     public void Options_with_other_endpoints_than_the_live_configuration_are_refused()
     {
