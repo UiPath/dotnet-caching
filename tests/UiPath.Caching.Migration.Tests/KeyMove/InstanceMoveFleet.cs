@@ -73,7 +73,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     // The control records carry the library prefix, so each fleet has its own and leaves no record another fleet reads.
     private string LibraryPrefix => $"lib{_id}:";
 
-    private string SourcePrefix => $"{{s{_id}}}:";
+    private string SourcePrefix => _options.UntaggedSource ? $"s{_id}:" : $"{{s{_id}}}:";
 
     private string User => "ime" + _id;
 
@@ -648,6 +648,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>The destination runs no scripts and no WAIT for this fleet's connections.</summary>
         public bool DestinationWithoutScripts { get; init; }
+
+        /// <summary>The source connector prefix carries no hash tag.</summary>
+        public bool UntaggedSource { get; init; }
 
         /// <summary>Also registers a hash cache with no field cap of its own.</summary>
         public bool HashCache { get; init; }

@@ -356,10 +356,13 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         (await fleet.DestinationHashAsync("k1")).Should().BeEquivalentTo(fields, fleet.Diagnostics());
     }
 
-    [Fact]
-    public async Task A_raised_flag_takes_the_move_through_its_two_copy_exit_to_done_and_the_app_keeps_its_values()
+    // The untagged case runs the move from a source whose connector prefix has no hash tag, which a server that is no cluster allows.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_raised_flag_takes_the_move_through_its_two_copy_exit_to_done_and_the_app_keeps_its_values(bool untaggedSource)
     {
-        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { UntaggedSource = untaggedSource });
         var history = new InstanceMoveHistory();
         var load = new Load(fleet, history);
         await load.StageAsync(KeyMoveStates.Off);

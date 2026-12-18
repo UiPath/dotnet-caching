@@ -609,7 +609,7 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task An_instance_move_refuses_a_source_prefix_that_is_not_one_hash_tag_and_names_the_prefix_to_set()
+    public async Task An_instance_move_takes_an_untagged_source_prefix_on_a_server_that_is_no_cluster()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         await using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
@@ -619,8 +619,10 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         dst.Database.Returns(mux.GetDatabase());
         var move = new InstanceMoveSpec(["g"], src, Substitute.For<IMigrationStageSource>()) { ClockRegressionBound = TimeSpan.Zero };
 
-        await FluentActions.Awaiting(() => MoveViews.CreateAsync(move, dst, new("old:", string.Empty), RedisReadFrom.Master, RedisReadFrom.Master, false, NullLogger.Instance, TestContext.Current.CancellationToken))
-            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*one hash tag and a colon, such as '{app}:'*it is 'old:'.");
+        using var views = await MoveViews.CreateAsync(move, dst, new("old:", string.Empty), RedisReadFrom.Master, RedisReadFrom.Master, false, NullLogger.Instance, TestContext.Current.CancellationToken);
+
+        views.SourcePrefix.Should().Be("old:");
+        views.ScanPattern(RecordSide.Src, "app:*").Should().Be("old:app:*");
     }
 
     [Fact]
