@@ -8,9 +8,12 @@
 #
 # Every container runs on the host network with restart=always, so SHUTDOWN NOSAVE starts a new Redis process.
 # DEBUG is enabled for the fault tests. "up" prints the variables the tests read, ready for eval.
+# KEYMOVE_KIT_IMAGE picks another image; KEYMOVE_KIT_SERVER and KEYMOVE_KIT_CLI name its binaries, such as valkey-server and valkey-cli.
 set -euo pipefail
 
 image=${KEYMOVE_KIT_IMAGE:-public.ecr.aws/docker/library/redis:7.4}
+server=${KEYMOVE_KIT_SERVER:-redis-server}
+cli=${KEYMOVE_KIT_CLI:-redis-cli}
 command=${1:-}
 topology=""
 base=""
@@ -52,12 +55,12 @@ start() {
   local port=$1
   shift
   docker run -d --name "$(prefix "$base")-$port" --network host --restart always "$image" \
-    redis-server --port "$port" --save "" --appendonly no --enable-debug-command yes "$@" >/dev/null
+    "$server" --port "$port" --save "" --appendonly no --enable-debug-command yes "$@" >/dev/null
 }
 
 wait_ping() {
   local port=$1 tries=0
-  until docker exec "$(prefix "$base")-$port" redis-cli -p "$port" ping 2>/dev/null | grep -q PONG; do
+  until docker exec "$(prefix "$base")-$port" "$cli" -p "$port" ping 2>/dev/null | grep -q PONG; do
     tries=$((tries + 1))
     if [[ "$tries" -gt 60 ]]; then
       echo "the server on $port did not answer" >&2
@@ -71,10 +74,10 @@ cluster_settled() {
   local port name info replication
   for port in $(seq "$base" $((base + 5))); do
     name="$(prefix "$base")-$port"
-    info=$(docker exec "$name" redis-cli -p "$port" cluster info) || return 1
+    info=$(docker exec "$name" "$cli" -p "$port" cluster info) || return 1
     [[ "$info" == *$'cluster_state:ok\r'* ]] || return 1
 
-    replication=$(docker exec "$name" redis-cli -p "$port" info replication) || return 1
+    replication=$(docker exec "$name" "$cli" -p "$port" info replication) || return 1
     if [[ "$replication" == *$'role:master\r'* ]]; then
       [[ "$replication" =~ connected_slaves:[1-9][0-9]*$'\r' ]] || return 1
     else
@@ -95,7 +98,7 @@ up_cluster() {
     wait_ping "$port"
   done
 
-  docker exec "$(prefix "$base")-$base" redis-cli --cluster create "${nodes[@]}" --cluster-replicas 1 --cluster-yes >/dev/null
+  docker exec "$(prefix "$base")-$base" "$cli" --cluster create "${nodes[@]}" --cluster-replicas 1 --cluster-yes >/dev/null
 
   local tries=0
   until cluster_settled; do
@@ -121,7 +124,7 @@ up_replica() {
   wait_ping $((base + 1))
 
   local tries=0
-  until docker exec "$(prefix "$base")-$((base + 1))" redis-cli -p $((base + 1)) info replication | grep -q master_link_status:up; do
+  until docker exec "$(prefix "$base")-$((base + 1))" "$cli" -p $((base + 1)) info replication | grep -q master_link_status:up; do
     tries=$((tries + 1))
     if [[ "$tries" -gt 60 ]]; then
       echo "the replica on $((base + 1)) did not link" >&2

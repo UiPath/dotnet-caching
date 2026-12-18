@@ -96,7 +96,7 @@ A cache registered with `Version` (a versioned cache) cannot be part of an insta
 
 These settings describe what the start gates of an instance move read.
 
-Instance move evidence requires Redis or a Redis-compatible server with equivalent native key types, primary topology, and INFO and client inspection commands. The inventory must be able to verify that no modules extend the native key types. The destination must permit scripts and INFO inside the publication script. Only Redis 6.2 and 7.4 have been verified for instance moves. Durable caches require fresh replication proof on both sides.
+Instance move evidence requires Redis or a Redis-compatible server with equivalent native key types, primary topology, and INFO and client inspection commands. A server may load modules, such as the `vectorset` module every Redis 8 loads: the inventory reads the type of every key, and an owned key of a type no cache stores counts as invalid and blocks the start. The destination must permit scripts and INFO inside the publication script. CI runs instance moves on Redis 7.4 and 8.10 and on Valkey 9.0. Durable caches require fresh replication proof on both sides.
 
 For instance move preflight, review the foreign keys in the selected source database through an authorized binary-safe inventory of its primaries. Use each complete physical key, including any connector prefix, and encode the bytes of each key as uppercase hexadecimal. Deduplicate and sort the hex lines in ordinal order, with one LF after each line. Take SHA-256 of those bytes. For a file already containing one uppercase hex key per line, `LC_ALL=C sort -u foreign-source-keys.hex | sha256sum` computes the digest.
 
