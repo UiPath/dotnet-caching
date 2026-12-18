@@ -19,6 +19,10 @@ internal sealed class RedisStreamsTopicOptionsValidator : IValidateOptions<Redis
         {
             return ValidateOptionsResult.Fail($"{nameof(RedisStreamsTopicOptions.NotifyMinInterval)} must be between zero and {RedisStreamsTopicOptions.MaxNotifyMinInterval}.");
         }
+        if (options.IdlePollInterval is { } idle && (idle <= TimeSpan.Zero || idle > MaxInterval))
+        {
+            return ValidateOptionsResult.Fail($"{nameof(RedisStreamsTopicOptions.IdlePollInterval)} must be greater than zero and at most {MaxInterval}.");
+        }
         if (options.NotifiedPollInterval is not { } notified)
         {
             return ValidateOptionsResult.Success;

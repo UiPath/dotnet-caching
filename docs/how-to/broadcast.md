@@ -126,6 +126,7 @@ See [reference/settings.md](../reference/settings.md) for the full set. The tabl
 | `FieldName` | `"event"` | Yes | Redis stream field name for the payload. |
 | `PollInterval` | `250 ms` | Yes | `XREADGROUP` cadence while the doorbell is not live. |
 | `NotifiedPollInterval` | `1 s`, or `PollInterval` when that is set | Yes | `XREADGROUP` cadence while the doorbell subscription is live; must be at least `PollInterval`. |
+| `IdlePollInterval` | `5 s` | Yes | Longest `XREADGROUP` wait on a stream that stays idle while the doorbell subscription is live. The wait doubles from `NotifiedPollInterval` up to this value, and a doorbell or an entry of another node brings it back. At or below `NotifiedPollInterval` it keeps one cadence. |
 | `RedisStreamKeyStrategy` | `null` | Yes | Code-only `IRedisStreamKeyStrategy`. |
 | `ConsumerCapacity` | `2048` | Yes | Bounded channel capacity. |
 | `FullMode` | `Wait` | Yes | `BoundedChannelFullMode` for backpressure. |

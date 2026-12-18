@@ -476,7 +476,156 @@ public class SignalingFetchWaiterTests
         sut.ObserveRead(fromOthers: true).Should().Be(DoorbellHealth.Recovered);
     }
 
+    [Fact]
+    public async Task An_idle_stream_doubles_the_live_wait_up_to_the_idle_interval()
+    {
+        var clock = NewClock();
+        using var sut = new SignalingFetchWaiter(100.Milliseconds(), 1.Seconds(), clock, 5.Seconds());
+        sut.SetNotifyLive(true);
+
+        foreach (var expected in new[] { 1, 2, 4, 5, 5 })
+        {
+            await TimeOutAsync(sut, clock, expected.Seconds());
+            sut.ObserveRead(fromOthers: false).Should().Be(DoorbellHealth.Unchanged);
+        }
+
+        sut.Shortened.Should().BeFalse("an idle stream misses nothing");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1000)]
+    [InlineData(500)]
+    public async Task An_idle_stream_keeps_the_notified_interval_when_no_idle_interval_is_longer(int? idleMilliseconds)
+    {
+        var clock = NewClock();
+        using var sut = new SignalingFetchWaiter(100.Milliseconds(), 1.Seconds(), clock, idleMilliseconds?.Milliseconds());
+        sut.SetNotifyLive(true);
+
+        for (var i = 0; i < 3; i++)
+        {
+            await TimeOutAsync(sut, clock, 1.Seconds());
+            sut.ObserveRead(fromOthers: false);
+        }
+    }
+
+    [Fact]
+    public async Task A_doorbell_brings_an_idle_stream_back_to_the_notified_interval()
+    {
+        var clock = NewClock();
+        using var sut = new SignalingFetchWaiter(100.Milliseconds(), 1.Seconds(), clock, 5.Seconds());
+        sut.SetNotifyLive(true);
+        await IdleAsync(sut, clock, 1, 2);
+
+        sut.Ring();
+        await sut.WaitAsync(CancellationToken.None).WaitAsync(TestContext.Current.CancellationToken);
+        sut.ObserveRead(fromOthers: true);
+
+        await TimeOutAsync(sut, clock, 1.Seconds());
+    }
+
+    [Fact]
+    public async Task A_signal_of_this_node_brings_an_idle_stream_back_to_the_notified_interval()
+    {
+        var clock = NewClock();
+        using var sut = new SignalingFetchWaiter(100.Milliseconds(), 1.Seconds(), clock, 5.Seconds());
+        sut.SetNotifyLive(true);
+        await IdleAsync(sut, clock, 1, 2);
+
+        sut.Signal();
+        await sut.WaitAsync(CancellationToken.None).WaitAsync(TestContext.Current.CancellationToken);
+        sut.ObserveRead(fromOthers: false);
+
+        await TimeOutAsync(sut, clock, 1.Seconds());
+    }
+
+    [Fact]
+    public async Task An_unannounced_entry_after_an_idle_spell_is_a_miss_and_the_next_wait_is_the_notified_interval()
+    {
+        var clock = NewClock();
+        using var sut = new SignalingFetchWaiter(100.Milliseconds(), 1.Seconds(), clock, 5.Seconds());
+        sut.SetNotifyLive(true);
+        await IdleAsync(sut, clock, 1, 2, 4);
+
+        await TimeOutAsync(sut, clock, 5.Seconds());
+        sut.ObserveRead(fromOthers: true).Should().Be(DoorbellHealth.Unchanged, "one late entry may be a doorbell that raced the poll");
+        await TimeOutAsync(sut, clock, 1.Seconds());
+        sut.ObserveRead(fromOthers: true).Should().Be(DoorbellHealth.Missed, "the second one is found a notified interval later, not an idle one");
+
+        await TimeOutAsync(sut, clock, 100.Milliseconds());
+    }
+
+    [Fact]
+    public async Task A_wait_with_an_explicit_timeout_ends_an_idle_spell()
+    {
+        var clock = NewClock();
+        using var sut = new SignalingFetchWaiter(100.Milliseconds(), 1.Seconds(), clock, 5.Seconds());
+        sut.SetNotifyLive(true);
+        await IdleAsync(sut, clock, 1, 2);
+
+        var retry = sut.WaitAsync(100.Milliseconds(), CancellationToken.None);
+        clock.Advance(100.Milliseconds());
+        await retry.WaitAsync(TestContext.Current.CancellationToken);
+        sut.ObserveRead(fromOthers: false);
+
+        await TimeOutAsync(sut, clock, 1.Seconds());
+    }
+
+    [Fact]
+    public async Task A_subscription_taken_again_ends_an_idle_spell()
+    {
+        var clock = NewClock();
+        using var sut = new SignalingFetchWaiter(100.Milliseconds(), 1.Seconds(), clock, 5.Seconds());
+        sut.SetNotifyLive(true);
+        await IdleAsync(sut, clock, 1, 2, 4);
+
+        sut.SetNotifyLive(false);
+        sut.SetNotifyLive(true);
+        // Losing the subscription woke the reader.
+        await sut.WaitAsync(CancellationToken.None).WaitAsync(TestContext.Current.CancellationToken);
+        sut.ObserveRead(fromOthers: false);
+
+        await TimeOutAsync(sut, clock, 1.Seconds());
+    }
+
+    [Fact]
+    public async Task Idle_polls_during_a_fallback_do_not_lengthen_the_wait_that_follows_it()
+    {
+        var clock = NewClock();
+        using var sut = new SignalingFetchWaiter(100.Milliseconds(), 1.Seconds(), clock, 5.Seconds());
+        sut.SetNotifyLive(true);
+        for (var i = 0; i < 2; i++)
+        {
+            await TimeOutAsync(sut, clock, 1.Seconds());
+            sut.ObserveRead(fromOthers: true);
+        }
+
+        sut.Shortened.Should().BeTrue();
+        for (var i = 0; i < 4; i++)
+        {
+            await TimeOutAsync(sut, clock, 100.Milliseconds());
+            sut.ObserveRead(fromOthers: false);
+        }
+
+        sut.SetNotifyLive(false);
+        sut.SetNotifyLive(true);
+        await sut.WaitAsync(CancellationToken.None).WaitAsync(TestContext.Current.CancellationToken);
+        sut.ObserveRead(fromOthers: false).Should().Be(DoorbellHealth.Recovered);
+
+        await TimeOutAsync(sut, clock, 1.Seconds());
+    }
+
     private static ManualTimeProvider NewClock() => new(DateTimeOffset.UnixEpoch);
+
+    /// <summary>Runs one idle wait of each of <paramref name="seconds"/>: the wait times out and its read finds no entry of another node.</summary>
+    private static async Task IdleAsync(SignalingFetchWaiter sut, ManualTimeProvider clock, params int[] seconds)
+    {
+        foreach (var expected in seconds)
+        {
+            await TimeOutAsync(sut, clock, expected.Seconds());
+            sut.ObserveRead(fromOthers: false);
+        }
+    }
 
     private static async Task ShortenAsync(SignalingFetchWaiter sut, ManualTimeProvider clock)
     {

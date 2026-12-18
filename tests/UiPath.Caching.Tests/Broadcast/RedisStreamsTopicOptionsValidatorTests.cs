@@ -58,6 +58,42 @@ public class RedisStreamsTopicOptionsValidatorTests
         result.FailureMessage.Should().Contain("PollInterval must be at most");
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-250)]
+    public void An_idle_interval_that_is_not_positive_is_refused(int milliseconds)
+    {
+        var result = Validate(new RedisStreamsTopicOptions { IdlePollInterval = TimeSpan.FromMilliseconds(milliseconds) });
+
+        result.Failed.Should().BeTrue();
+        result.FailureMessage.Should().Contain("IdlePollInterval must be greater than zero");
+    }
+
+    [Fact]
+    public void An_idle_interval_beyond_what_a_wait_takes_is_refused()
+    {
+        var result = Validate(new RedisStreamsTopicOptions { IdlePollInterval = TimeSpan.MaxValue });
+
+        result.Failed.Should().BeTrue();
+        result.FailureMessage.Should().Contain("IdlePollInterval must be greater than zero and at most");
+    }
+
+    [Fact]
+    public void An_idle_interval_below_the_notified_interval_is_accepted_and_keeps_one_cadence()
+    {
+        var options = new RedisStreamsTopicOptions { NotifiedPollInterval = TimeSpan.FromSeconds(2), IdlePollInterval = TimeSpan.FromSeconds(1) };
+
+        Validate(options).Succeeded.Should().BeTrue();
+    }
+
+    [Fact]
+    public void The_idle_interval_is_five_seconds_unless_set()
+    {
+        new RedisStreamsTopicOptions().EffectiveIdlePollInterval.Should().Be(TimeSpan.FromSeconds(5));
+        new RedisStreamsTopicOptions { IdlePollInterval = TimeSpan.FromSeconds(30) }.EffectiveIdlePollInterval.Should().Be(TimeSpan.FromSeconds(30));
+        new RedisStreamsTopicOptions { IdlePollInterval = TimeSpan.FromSeconds(30) }.Clone().IdlePollInterval.Should().Be(TimeSpan.FromSeconds(30));
+    }
+
     [Fact]
     public void A_notified_interval_beyond_what_a_wait_takes_is_refused()
     {
