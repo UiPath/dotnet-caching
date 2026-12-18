@@ -81,7 +81,7 @@ Direct caches of the same value type. A router cache publishes on `router:{cache
 
 A call is decided by the first of these that applies, and the router logs this order with its settings at startup:
 
-1. Cutover (`UseCutoverWhen`, or a switched group): the library path, never the source.
+1. Cutover (`UseCutoverWhen`, or a switched group): the library path, never the source. While the router is in bypass the group has no shared tier, so each of its reads goes to the library's Redis until bypass ends.
 2. Bypass (the setting, an explicit request, or a library that has not started): source path, no shared tier.
 3. The group predicate (`UseLibraryWhen`): library or source; a group that has never been read means source (`predicate_error`), except for a switched group; a read that fails keeps the last answer.
 
