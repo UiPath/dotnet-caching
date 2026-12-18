@@ -43,7 +43,7 @@ public class RedisStreamsTopicOptions
     /// <summary>Poll cadence while the doorbell subscription is live; <c>null</c> is 1 s, or <see cref="PollInterval"/> when that was set. Must be at least <see cref="PollInterval"/>.</summary>
     public TimeSpan? NotifiedPollInterval { get; set; }
 
-    /// <summary>Longest poll wait on a stream that stays idle while the doorbell subscription is live; <c>null</c> is 5 s. Each wait that ends with no doorbell and no entry of another node doubles the next one, from <see cref="NotifiedPollInterval"/> up to this value; a doorbell or an entry of another node brings the wait back to <see cref="NotifiedPollInterval"/>. A value at or below <see cref="NotifiedPollInterval"/> keeps one cadence.</summary>
+    /// <summary>Longest poll wait on a stream that stays idle while the doorbell subscription is live. <c>null</c> is 5 s when the live cadence is longer than <see cref="PollInterval"/>, and no back-off when the two are equal. Each wait that ends with no doorbell and no entry of another node doubles the next one, from <see cref="NotifiedPollInterval"/> up to this value; a doorbell or an entry of another node brings the wait back to <see cref="NotifiedPollInterval"/>. A value at or below <see cref="NotifiedPollInterval"/> keeps one cadence.</summary>
     public TimeSpan? IdlePollInterval { get; set; }
 
     public IRedisStreamKeyStrategy? RedisStreamKeyStrategy { get; set; }
@@ -100,7 +100,8 @@ public class RedisStreamsTopicOptions
 
     internal TimeSpan EffectiveNotifiedPollInterval => NotifiedPollInterval ?? (PollIntervalSet ? PollInterval : DefaultNotifiedPollInterval);
 
-    internal TimeSpan EffectiveIdlePollInterval => IdlePollInterval ?? DefaultIdlePollInterval;
+    // Unset, the back-off runs only where the live cadence is already longer than the poll: one cadence stays one cadence.
+    internal TimeSpan EffectiveIdlePollInterval => IdlePollInterval ?? (EffectiveNotifiedPollInterval > PollInterval ? DefaultIdlePollInterval : EffectiveNotifiedPollInterval);
 
     /// <summary>The streams and groups a move in progress needs, which the maintainer leaves alone; set at registration, never bound.</summary>
     internal IStreamGroupHold? GroupHold { get; set; }

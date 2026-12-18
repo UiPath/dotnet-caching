@@ -95,6 +95,14 @@ public class RedisStreamsTopicOptionsValidatorTests
     }
 
     [Fact]
+    public void An_unset_idle_interval_keeps_one_cadence_where_the_live_cadence_is_the_poll_interval()
+    {
+        new RedisStreamsTopicOptions { PollInterval = TimeSpan.FromSeconds(1) }.EffectiveIdlePollInterval.Should().Be(TimeSpan.FromSeconds(1), "a set PollInterval is also the live cadence");
+        new RedisStreamsTopicOptions { PollInterval = TimeSpan.FromSeconds(1), NotifiedPollInterval = TimeSpan.FromSeconds(1) }.EffectiveIdlePollInterval.Should().Be(TimeSpan.FromSeconds(1));
+        new RedisStreamsTopicOptions { PollInterval = TimeSpan.FromSeconds(1), IdlePollInterval = TimeSpan.FromSeconds(5) }.EffectiveIdlePollInterval.Should().Be(TimeSpan.FromSeconds(5), "a set idle interval applies");
+    }
+
+    [Fact]
     public void A_notified_interval_beyond_what_a_wait_takes_is_refused()
     {
         var result = Validate(new RedisStreamsTopicOptions { NotifiedPollInterval = TimeSpan.MaxValue });

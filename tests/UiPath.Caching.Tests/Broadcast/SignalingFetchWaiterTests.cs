@@ -512,6 +512,24 @@ public class SignalingFetchWaiterTests
     }
 
     [Fact]
+    public async Task An_idle_interval_longer_than_one_cadence_backs_off_and_watches_for_missed_doorbells()
+    {
+        var clock = NewClock();
+        using var sut = new SignalingFetchWaiter(1.Seconds(), 1.Seconds(), clock, 4.Seconds());
+        sut.SetNotifyLive(true);
+        sut.ObservesReads.Should().BeTrue("the idle wait grows past the poll interval");
+
+        await IdleAsync(sut, clock, 1, 2);
+        await TimeOutAsync(sut, clock, 4.Seconds());
+        sut.ObserveRead(fromOthers: true).Should().Be(DoorbellHealth.Unchanged);
+        await TimeOutAsync(sut, clock, 1.Seconds());
+        sut.ObserveRead(fromOthers: true).Should().Be(DoorbellHealth.Missed, "a broken doorbell must not leave the reader on the idle wait");
+
+        await TimeOutAsync(sut, clock, 1.Seconds());
+        sut.Shortened.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task A_doorbell_brings_an_idle_stream_back_to_the_notified_interval()
     {
         var clock = NewClock();
