@@ -46,6 +46,8 @@ internal static partial class SideProbe
     private const long WaitMilliseconds = 3000;
     private const long ProbeExpiryMilliseconds = 60001;
     private const int DefaultScanCount = 1000;
+    private const int FirstProbeSlot = 0;
+    private const int SecondProbeSlot = 8000;
     private static readonly TimeSpan DefaultScanBudget = TimeSpan.FromSeconds(30);
 
     /// <summary>Probes the side behind <paramref name="connector"/>; <paramref name="connectorPrefix"/> is the key prefix the connector adds, empty for none.</summary>
@@ -105,7 +107,7 @@ internal static partial class SideProbe
         }
 
         var first = database.Multiplexer.GetServer(targets[0].EndPoint);
-        var enforced = slotEnforced ?? (!masters.TrueForAll(static m => m.Scripts) || await SlotEnforcedAsync(first, SlotProbePrefix(connectorPrefix) + probePrefix, nonce, denied).ConfigureAwait(false));
+        var enforced = slotEnforced ?? (!masters.TrueForAll(static m => m.Scripts) || await SlotEnforcedAsync(first, SlotProbePrefix(connectorPrefix, probePrefix) + probePrefix, nonce, denied).ConfigureAwait(false));
         var cluster = first.ServerType == ServerType.Cluster;
         var proxy = first.ServerType is ServerType.Twemproxy or ServerType.Envoyproxy || (!cluster && enforced);
         var units = proxy ? [first] : database.Multiplexer.GetServers().Where(static s => !s.IsReplica && s.IsConnected).ToList();
@@ -123,12 +125,15 @@ internal static partial class SideProbe
         };
     }
 
-    /// <summary>The connected primaries the view reaches, each with a probe key base it owns, and the primaries that are not connected.</summary>
     // The slot probe goes to the server without the connector's prefix, so an ACL that allows only the prefix's keys would deny it.
-    // An untagged prefix keeps the probe keys in two slots, so they take it. A tagged one would put both in its slot, so they go without.
-    internal static string SlotProbePrefix(string connectorPrefix) =>
-        connectorPrefix.Length > 0 && !connectorPrefix.Contains('{', StringComparison.Ordinal) && !connectorPrefix.Contains('}', StringComparison.Ordinal) ? connectorPrefix : string.Empty;
+    // The probe keys take the prefix when they still fall in two slots with it. A tagged prefix would put both in its own slot.
+    internal static string SlotProbePrefix(string connectorPrefix, string probePrefix) =>
+        connectorPrefix.Length > 0 &&
+        HashSlot.Of(SlotProbeKey(connectorPrefix + probePrefix, FirstProbeSlot, string.Empty)) != HashSlot.Of(SlotProbeKey(connectorPrefix + probePrefix, SecondProbeSlot, string.Empty))
+            ? connectorPrefix
+            : string.Empty;
 
+    /// <summary>The connected primaries the view reaches, each with a probe key base it owns, and the primaries that are not connected.</summary>
     private static async Task<(List<(EndPoint EndPoint, string Key)> Masters, List<EndPoint> Unreachable)> MastersAsync(IDatabase database, string probePrefix, string nonce, CancellationToken cancellationToken)
     {
         var primaries = database.Multiplexer.GetServers().Where(static s => !s.IsReplica).ToList();
@@ -583,11 +588,13 @@ internal static partial class SideProbe
         return false;
     }
 
+    private static string SlotProbeKey(string prefix, int slot, string nonce) => $"{prefix}probe:{{{SlotTags.For(slot)}}}:{nonce}";
+
     /// <summary>A two-key script across two slots, sent to one server: CROSSSLOT means the server enforces slots.</summary>
     private static async Task<bool> SlotEnforcedAsync(IServer server, string probePrefix, string nonce, List<string> denied)
     {
-        var first = $"{probePrefix}probe:{{{SlotTags.For(0)}}}:{nonce}";
-        var second = $"{probePrefix}probe:{{{SlotTags.For(8000)}}}:{nonce}";
+        var first = SlotProbeKey(probePrefix, FirstProbeSlot, nonce);
+        var second = SlotProbeKey(probePrefix, SecondProbeSlot, nonce);
         try
         {
             await server.ExecuteAsync("EVAL", TwoKeyScript, 2, first, second).ConfigureAwait(false);
