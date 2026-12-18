@@ -51,6 +51,8 @@ public sealed class InstanceInventoryReaderEvidenceTests
             [Library + "vectors"] = "vectorset",
             [Library + "doc"] = "ReJSON-RL",
             ["other:doc"] = "ReJSON-RL",
+            [$"mg:{Library}a"] = "ReJSON-RL",
+            [$"{Library}mg:{{ok}}:state"] = "vectorset",
         };
 
         // The host's owner, FinalDataOwner, gives no owner to a type no cache stores, before it looks at the key.
@@ -61,10 +63,12 @@ public sealed class InstanceInventoryReaderEvidenceTests
         var inventory = await Reader([primary], RecordSide.Src, out _, registration).ReadAsync(Budget, Ct);
 
         inventory.Movable.Should().Be(1);
-        inventory.Invalid.Should().Be(2, "an owned key of a module's type cannot be moved, so the gates refuse it");
+        inventory.Invalid.Should().Be(4, "an owned key or a move record name of a module's type cannot be moved or read, so the gates refuse it");
+        inventory.TransferRecords.Should().Be(0, "a marker name that holds a module's type is no marker the copy can read");
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Control).Should().Be(0);
         inventory.ForeignSourceKeys.Should().Equal([Convert.ToHexString("other:doc"u8)], "the listing keeps a foreign key as the hex of its bytes");
-        inventory.RedisTypes[RedisType.VectorSet].Should().Be(1);
-        inventory.RedisTypes[RedisType.Unknown].Should().Be(2);
+        inventory.RedisTypes[RedisType.VectorSet].Should().Be(2);
+        inventory.RedisTypes[RedisType.Unknown].Should().Be(3);
         primary.InfoReads("modules").Should().Be(0, "the module list no longer decides the inventory");
     }
 
