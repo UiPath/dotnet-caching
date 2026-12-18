@@ -140,7 +140,7 @@ public sealed partial class RedisStreamsTopic<T> : ITopic<T>, ITopicSubscription
         _redisStreamKeyStrategy = streamOptions.RedisStreamKeyStrategy ?? new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions);
         _context = GetContext(topicKey, cacheOptions, streamOptions);
         _ownSource = StreamSource.Of(_context.SourceUri);
-        _waiter = new SignalingFetchWaiter(streamOptions.PollInterval, streamOptions.EffectiveNotifiedPollInterval, _clock);
+        _waiter = new SignalingFetchWaiter(streamOptions.PollInterval, streamOptions.EffectiveNotifiedPollInterval, _clock, streamOptions.EffectiveIdlePollInterval);
         _wakeEvery = streamOptions.MaxLength is { } maxLength ? Math.Max(1, maxLength / 2) : 0;
         DoorbellSpacing = streamOptions.EffectiveNotifyMinInterval;
         _lastDoorbell = _clock.GetTimestamp() - (long)(DoorbellSpacing.TotalSeconds * _clock.TimestampFrequency);

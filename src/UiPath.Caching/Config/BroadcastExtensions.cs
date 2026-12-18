@@ -68,6 +68,9 @@ public static class BroadcastExtensions
             {
                 RedisStreamsTopicOptionsValidator.ThrowIfInvalid(options);
                 builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<RedisStreamsTopicOptions>, RedisStreamsTopicOptionsValidator>());
+                // The idle back-off stays within the window the node list counts a reader as live.
+                builder.Services.AddOptions<RedisStreamsTopicOptions>()
+                    .PostConfigure<IOptions<RedisCacheOptions>>(static (streams, redis) => streams.ReaderLivenessWindow = redis.Value.FormatNegotiation.LivenessWindow);
                 if (options.StreamsUnsupported == StreamsUnsupportedAction.PubSub)
                 {
                     AddRedisPubSubStandby(builder);

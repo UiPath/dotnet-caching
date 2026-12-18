@@ -58,6 +58,60 @@ public class RedisStreamsTopicOptionsValidatorTests
         result.FailureMessage.Should().Contain("PollInterval must be at most");
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-250)]
+    public void An_idle_interval_that_is_not_positive_is_refused(int milliseconds)
+    {
+        var result = Validate(new RedisStreamsTopicOptions { IdlePollInterval = TimeSpan.FromMilliseconds(milliseconds) });
+
+        result.Failed.Should().BeTrue();
+        result.FailureMessage.Should().Contain("IdlePollInterval must be greater than zero");
+    }
+
+    [Fact]
+    public void An_idle_interval_beyond_what_a_wait_takes_is_refused()
+    {
+        var result = Validate(new RedisStreamsTopicOptions { IdlePollInterval = TimeSpan.MaxValue });
+
+        result.Failed.Should().BeTrue();
+        result.FailureMessage.Should().Contain("IdlePollInterval must be greater than zero and at most");
+    }
+
+    [Fact]
+    public void An_idle_interval_below_the_notified_interval_is_accepted_and_keeps_one_cadence()
+    {
+        var options = new RedisStreamsTopicOptions { NotifiedPollInterval = TimeSpan.FromSeconds(2), IdlePollInterval = TimeSpan.FromSeconds(1) };
+
+        Validate(options).Succeeded.Should().BeTrue();
+    }
+
+    [Fact]
+    public void The_idle_interval_is_five_seconds_unless_set()
+    {
+        new RedisStreamsTopicOptions().EffectiveIdlePollInterval.Should().Be(TimeSpan.FromSeconds(5));
+        new RedisStreamsTopicOptions { IdlePollInterval = TimeSpan.FromSeconds(30) }.EffectiveIdlePollInterval.Should().Be(TimeSpan.FromSeconds(30));
+        new RedisStreamsTopicOptions { IdlePollInterval = TimeSpan.FromSeconds(30) }.Clone().IdlePollInterval.Should().Be(TimeSpan.FromSeconds(30));
+    }
+
+    [Fact]
+    public void An_unset_idle_interval_keeps_one_cadence_where_the_live_cadence_is_the_poll_interval()
+    {
+        new RedisStreamsTopicOptions { PollInterval = TimeSpan.FromSeconds(1) }.EffectiveIdlePollInterval.Should().Be(TimeSpan.FromSeconds(1), "a set PollInterval is also the live cadence");
+        new RedisStreamsTopicOptions { PollInterval = TimeSpan.FromSeconds(1), NotifiedPollInterval = TimeSpan.FromSeconds(1) }.EffectiveIdlePollInterval.Should().Be(TimeSpan.FromSeconds(1));
+        new RedisStreamsTopicOptions { PollInterval = TimeSpan.FromSeconds(1), IdlePollInterval = TimeSpan.FromSeconds(5) }.EffectiveIdlePollInterval.Should().Be(TimeSpan.FromSeconds(5), "a set idle interval applies");
+    }
+
+    [Fact]
+    public void The_idle_interval_stays_within_half_the_reader_liveness_window()
+    {
+        new RedisStreamsTopicOptions { ReaderLivenessWindow = TimeSpan.FromSeconds(120) }.EffectiveIdlePollInterval.Should().Be(TimeSpan.FromSeconds(5), "the default window is far longer");
+        new RedisStreamsTopicOptions { ReaderLivenessWindow = TimeSpan.FromSeconds(6) }.EffectiveIdlePollInterval.Should().Be(TimeSpan.FromSeconds(3));
+        new RedisStreamsTopicOptions { ReaderLivenessWindow = TimeSpan.FromSeconds(6), IdlePollInterval = TimeSpan.FromSeconds(30) }.EffectiveIdlePollInterval.Should().Be(TimeSpan.FromSeconds(3), "a set idle interval is capped too");
+        new RedisStreamsTopicOptions { ReaderLivenessWindow = TimeSpan.FromSeconds(1) }.EffectiveIdlePollInterval.Should().Be(TimeSpan.FromSeconds(1), "below the live cadence the reader keeps one cadence");
+        new RedisStreamsTopicOptions { ReaderLivenessWindow = TimeSpan.FromSeconds(6) }.Clone().ReaderLivenessWindow.Should().Be(TimeSpan.FromSeconds(6));
+    }
+
     [Fact]
     public void A_notified_interval_beyond_what_a_wait_takes_is_refused()
     {
@@ -220,6 +274,19 @@ public class RedisStreamsTopicOptionsValidatorTests
         var options = services.BuildServiceProvider().GetRequiredService<IOptions<RedisStreamsTopicOptions>>().Value;
 
         options.NotifiedPollInterval.Should().Be(TimeSpan.FromSeconds(3));
+    }
+
+    [Fact]
+    public void AddRedisStreams_takes_the_reader_liveness_window_from_the_format_negotiation()
+    {
+        var services = new ServiceCollection();
+        services.Configure<RedisCacheOptions>(o => o.FormatNegotiation.LivenessWindow = TimeSpan.FromSeconds(4));
+        new CachingBuilder(services, new ConfigurationBuilder().Build()).AddRedisStreams(o => o.Enabled = true);
+
+        var options = services.BuildServiceProvider().GetRequiredService<IOptions<RedisStreamsTopicOptions>>().Value;
+
+        options.ReaderLivenessWindow.Should().Be(TimeSpan.FromSeconds(4));
+        options.EffectiveIdlePollInterval.Should().Be(TimeSpan.FromSeconds(2), "an idle wait past half the window could hide a running reader from the node list");
     }
 
     private static ValidateOptionsResult Validate(RedisStreamsTopicOptions options) =>

@@ -6,6 +6,7 @@ public class RedisStreamsTopicOptions
 {
     internal static readonly TimeSpan DefaultPollInterval = TimeSpan.FromMilliseconds(250);
     internal static readonly TimeSpan DefaultNotifiedPollInterval = TimeSpan.FromSeconds(1);
+    internal static readonly TimeSpan DefaultIdlePollInterval = TimeSpan.FromSeconds(5);
 
     // Zero, not a few milliseconds: a short Task.Delay lasts the platform timer's tick (about 15 ms on Windows), which would
     // hold every doorbell in a burst that long. One doorbell in flight at a time bounds the rate without a timer.
@@ -41,6 +42,9 @@ public class RedisStreamsTopicOptions
 
     /// <summary>Poll cadence while the doorbell subscription is live; <c>null</c> is 1 s, or <see cref="PollInterval"/> when that was set. Must be at least <see cref="PollInterval"/>.</summary>
     public TimeSpan? NotifiedPollInterval { get; set; }
+
+    /// <summary>Longest poll wait on a stream that stays idle while the doorbell subscription is live. <c>null</c> is 5 s when the live cadence is longer than <see cref="PollInterval"/>, and no back-off when the two are equal. Each wait that ends with no doorbell and no entry of another node doubles the next one, from <see cref="NotifiedPollInterval"/> up to this value; a doorbell or an entry of another node brings the wait back to <see cref="NotifiedPollInterval"/>. A value at or below <see cref="NotifiedPollInterval"/> keeps one cadence. The wait never exceeds half of <c>RedisCacheOptions.FormatNegotiation.LivenessWindow</c>, so the node list keeps seeing the reader.</summary>
+    public TimeSpan? IdlePollInterval { get; set; }
 
     public IRedisStreamKeyStrategy? RedisStreamKeyStrategy { get; set; }
 
@@ -96,8 +100,27 @@ public class RedisStreamsTopicOptions
 
     internal TimeSpan EffectiveNotifiedPollInterval => NotifiedPollInterval ?? (PollIntervalSet ? PollInterval : DefaultNotifiedPollInterval);
 
+    // Unset, the back-off runs only where the live cadence is already longer than the poll: one cadence stays one cadence.
+    // A reader that waits longer than half the node list's liveness window could drop off the list while it runs.
+    internal TimeSpan EffectiveIdlePollInterval
+    {
+        get
+        {
+            var idle = IdlePollInterval ?? (EffectiveNotifiedPollInterval > PollInterval ? DefaultIdlePollInterval : EffectiveNotifiedPollInterval);
+            if (ReaderLivenessWindow is { } window && idle > window / 2)
+            {
+                return window / 2 > EffectiveNotifiedPollInterval ? window / 2 : EffectiveNotifiedPollInterval;
+            }
+
+            return idle;
+        }
+    }
+
     /// <summary>The streams and groups a move in progress needs, which the maintainer leaves alone; set at registration, never bound.</summary>
     internal IStreamGroupHold? GroupHold { get; set; }
+
+    /// <summary>How long the node list counts a reader as live after its last read, from <c>RedisCacheOptions.FormatNegotiation.LivenessWindow</c>; set at registration, never bound.</summary>
+    internal TimeSpan? ReaderLivenessWindow { get; set; }
 
     // The reflection binder writes every value-type property back, so an absent PollInterval key would read as set.
     internal void Bind(IConfiguration section)
@@ -121,6 +144,7 @@ public class RedisStreamsTopicOptions
         AutoAck                      = AutoAck,
         FieldName                    = FieldName,
         NotifiedPollInterval         = NotifiedPollInterval,
+        IdlePollInterval             = IdlePollInterval,
         RedisStreamKeyStrategy       = RedisStreamKeyStrategy,
         ConsumerCapacity             = ConsumerCapacity,
         FullMode                     = FullMode,
@@ -144,5 +168,6 @@ public class RedisStreamsTopicOptions
         StreamsUnsupported           = StreamsUnsupported,
         UseStreamsOnQuirkServers     = UseStreamsOnQuirkServers,
         GroupHold                    = GroupHold,
+        ReaderLivenessWindow         = ReaderLivenessWindow,
     };
 }

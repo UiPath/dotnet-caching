@@ -446,8 +446,9 @@ public sealed class RedisStreamNotifyIntegrationTests(RedisContainerFixture fixt
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
         // No node wakes for its own doorbell, so its own entries are always read on a wait that ran its whole interval.
+        // Own entries leave the stream idle for the back-off, so one cadence keeps every wait at the notified interval.
         var log = new RecordingLogger();
-        var (a, _) = Topic("urn:a", Poll, logger: log, configure: o => o.NotifiedPollInterval = TimeSpan.FromSeconds(1));
+        var (a, _) = Topic("urn:a", Poll, logger: log, configure: o => { o.NotifiedPollInterval = TimeSpan.FromSeconds(1); o.IdlePollInterval = TimeSpan.FromSeconds(1); });
         await ReadyAsync();
         await LiveAsync(a);
         a.NotifyLive.Should().BeTrue("the subscription goes live");

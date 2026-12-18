@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Broadcast.Redis;
 
-internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? notifiedPollInterval = null, TimeProvider? timeProvider = null) : IFetchWaiter
+internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? notifiedPollInterval = null, TimeProvider? timeProvider = null, TimeSpan? idlePollInterval = null) : IFetchWaiter
 {
     // One late entry may be a doorbell that raced the poll; two in a row, with no doorbell delivering between them, are not.
     private const int MissesToShorten = 2;
@@ -26,11 +26,14 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
     private bool _timedOut;
     private int _misses;
     private long _lastMiss;
+    // The reader's own: the wait while the doorbell is live. It doubles while the stream stays idle and starts over when anything happens.
+    private TimeSpan _liveWait = notifiedPollInterval ?? pollInterval;
 
     /// <summary>Raised when the doorbell turns live.</summary>
     internal event Action? BecameLive;
 
-    public bool ObservesReads => _notifyLive && notifiedPollInterval is { } notified && notified > pollInterval;
+    // A live doorbell lengthens the wait past the poll interval, at once or once the stream stays idle.
+    public bool ObservesReads => _notifyLive && notifiedPollInterval is { } notified && (notified > pollInterval || idlePollInterval > notified);
 
     /// <summary>Whether the doorbell is live, so a wait lasts the notified interval.</summary>
     internal bool NotifyLive => _notifyLive;
@@ -44,14 +47,20 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
         _waitSubscription = Volatile.Read(ref _subscription);
         // Only a wait that began with the doorbell live counts: one that began before could not have been woken by it.
         var live = _notifyLive && notifiedPollInterval is not null;
-        var woken = await WaitCoreAsync(live && !_shortened ? notifiedPollInterval!.Value : pollInterval, cancellationToken).ConfigureAwait(false);
+        var woken = await WaitCoreAsync(live && !_shortened ? _liveWait : pollInterval, cancellationToken).ConfigureAwait(false);
         _timedOut = live && !woken;
+        if (!_timedOut)
+        {
+            // Woken, or not under a live doorbell: the stream is not known to be idle.
+            _liveWait = notifiedPollInterval ?? pollInterval;
+        }
     }
 
     public Task WaitAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
-        // A retry or a disconnected wait: what the next read finds says nothing about the doorbell.
+        // A retry or a disconnected wait: what the next read finds says nothing about the doorbell, or about an idle stream.
         _timedOut = false;
+        _liveWait = notifiedPollInterval ?? pollInterval;
         return WaitCoreAsync(timeout, cancellationToken);
     }
 
@@ -101,6 +110,9 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
         var timedOut = _timedOut;
         _timedOut = false;
         var rang = Interlocked.Exchange(ref _rang, 0) != 0;
+        // Only an idle wait, found below, lengthens the next one; everything else starts over from the notified interval.
+        var waited = _liveWait;
+        _liveWait = notifiedPollInterval ?? pollInterval;
         lock (_health)
         {
             if (_resetWhileShortened)
@@ -120,8 +132,19 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
                 return Rang();
             }
 
-            if (!timedOut || !fromOthers || _waitSubscription != _subscription)
+            if (!timedOut || _waitSubscription != _subscription)
             {
+                return DoorbellHealth.Unchanged;
+            }
+
+            if (!fromOthers)
+            {
+                // The wait ran its whole interval under this subscription, nothing rang and no other node wrote: the stream is idle.
+                if (!_shortened)
+                {
+                    _liveWait = Longer(waited);
+                }
+
                 return DoorbellHealth.Unchanged;
             }
 
@@ -166,6 +189,17 @@ internal sealed class SignalingFetchWaiter(TimeSpan pollInterval, TimeSpan? noti
         }
         _disposed = true;
         _semaphore.Dispose();
+    }
+
+    /// <summary>Twice the wait an idle stream just ran, up to the idle interval; the wait itself when no idle interval is longer.</summary>
+    private TimeSpan Longer(TimeSpan waited)
+    {
+        if (idlePollInterval is not { } longest || waited >= longest)
+        {
+            return waited;
+        }
+
+        return waited < longest - waited ? waited + waited : longest;
     }
 
     /// <summary>Under <see cref="_health"/>: a doorbell arrived, so the count restarts, and a fallback ends once no entry came unannounced for a while.</summary>
