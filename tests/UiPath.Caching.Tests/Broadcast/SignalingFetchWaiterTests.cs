@@ -505,8 +505,10 @@ public class SignalingFetchWaiterTests
         for (var i = 0; i < 3; i++)
         {
             await TimeOutAsync(sut, clock, 1.Seconds());
-            sut.ObserveRead(fromOthers: false);
+            sut.ObserveRead(fromOthers: false).Should().Be(DoorbellHealth.Unchanged);
         }
+
+        sut.Shortened.Should().BeFalse("an idle stream misses nothing");
     }
 
     [Fact]
@@ -519,9 +521,10 @@ public class SignalingFetchWaiterTests
 
         sut.Ring();
         await sut.WaitAsync(CancellationToken.None).WaitAsync(TestContext.Current.CancellationToken);
-        sut.ObserveRead(fromOthers: true);
+        sut.ObserveRead(fromOthers: true).Should().Be(DoorbellHealth.Unchanged, "the doorbell delivered");
 
         await TimeOutAsync(sut, clock, 1.Seconds());
+        sut.Shortened.Should().BeFalse();
     }
 
     [Fact]
@@ -534,9 +537,10 @@ public class SignalingFetchWaiterTests
 
         sut.Signal();
         await sut.WaitAsync(CancellationToken.None).WaitAsync(TestContext.Current.CancellationToken);
-        sut.ObserveRead(fromOthers: false);
+        sut.ObserveRead(fromOthers: false).Should().Be(DoorbellHealth.Unchanged);
 
         await TimeOutAsync(sut, clock, 1.Seconds());
+        sut.Shortened.Should().BeFalse();
     }
 
     [Fact]
@@ -553,6 +557,7 @@ public class SignalingFetchWaiterTests
         sut.ObserveRead(fromOthers: true).Should().Be(DoorbellHealth.Missed, "the second one is found a notified interval later, not an idle one");
 
         await TimeOutAsync(sut, clock, 100.Milliseconds());
+        sut.Shortened.Should().BeTrue();
     }
 
     [Fact]
@@ -566,9 +571,10 @@ public class SignalingFetchWaiterTests
         var retry = sut.WaitAsync(100.Milliseconds(), CancellationToken.None);
         clock.Advance(100.Milliseconds());
         await retry.WaitAsync(TestContext.Current.CancellationToken);
-        sut.ObserveRead(fromOthers: false);
+        sut.ObserveRead(fromOthers: false).Should().Be(DoorbellHealth.Unchanged);
 
         await TimeOutAsync(sut, clock, 1.Seconds());
+        sut.Shortened.Should().BeFalse();
     }
 
     [Fact]
@@ -583,9 +589,10 @@ public class SignalingFetchWaiterTests
         sut.SetNotifyLive(true);
         // Losing the subscription woke the reader.
         await sut.WaitAsync(CancellationToken.None).WaitAsync(TestContext.Current.CancellationToken);
-        sut.ObserveRead(fromOthers: false);
+        sut.ObserveRead(fromOthers: false).Should().Be(DoorbellHealth.Unchanged);
 
         await TimeOutAsync(sut, clock, 1.Seconds());
+        sut.Shortened.Should().BeFalse();
     }
 
     [Fact]
@@ -613,6 +620,7 @@ public class SignalingFetchWaiterTests
         sut.ObserveRead(fromOthers: false).Should().Be(DoorbellHealth.Recovered);
 
         await TimeOutAsync(sut, clock, 1.Seconds());
+        sut.Shortened.Should().BeFalse();
     }
 
     private static ManualTimeProvider NewClock() => new(DateTimeOffset.UnixEpoch);
