@@ -60,7 +60,7 @@ internal sealed class MoveViews : IDisposable
             throw new InvalidOperationException("The source and destination of an instance move must use separate connectors.");
         }
 
-        // The host refuses a clustered side without a hash-tagged prefix. Elsewhere each record name follows its data key's slot.
+        // The host refuses an untagged prefix on a clustered side and on a source that enforces slots, once it has probed the sides.
         return await CreateAsync(options.Source, destination, configured, logger, cancellationToken).ConfigureAwait(false);
     }
 
