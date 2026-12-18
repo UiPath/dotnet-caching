@@ -189,13 +189,15 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: Start two primaries
+      # The pair is the move's two servers; the replica kit gives the tests' own server, apart from both.
+      - name: Start two primaries and a primary with a replica
         env:
           KEYMOVE_KIT_IMAGE: ${{ matrix.image }}
           KEYMOVE_KIT_SERVER: ${{ matrix.server }}
           KEYMOVE_KIT_CLI: ${{ matrix.cli }}
         run: |
           set -o pipefail
+          eng/keymove-kit.sh up replica --base 7010 | sed -e 's/^export //' -e "s/'//g" >> "$GITHUB_ENV"
           eng/keymove-kit.sh up pair --base 7020 | sed -e 's/^export //' -e "s/'//g" >> "$GITHUB_ENV"
 
       - name: Build
@@ -209,7 +211,9 @@ jobs:
 
       - name: Stop the servers
         if: always()
-        run: eng/keymove-kit.sh down --base 7020
+        run: |
+          eng/keymove-kit.sh down --base 7010
+          eng/keymove-kit.sh down --base 7020
 
   test-chaos:
     strategy:
