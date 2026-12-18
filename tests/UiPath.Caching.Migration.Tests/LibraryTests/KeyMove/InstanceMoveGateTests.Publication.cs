@@ -526,6 +526,31 @@ public sealed partial class InstanceMoveGateTests
         verdict.Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.capabilities", "dst:destination_barrier_admin_required"));
     }
 
+    [Fact]
+    public async Task Start_refuses_a_source_that_enforces_slots_since_the_host_placed_its_untagged_records()
+    {
+        var input = Ready();
+        var prior = input.Start.State with { Direction = "none" };
+        input = WithViews(input with { Start = input.Start with { State = prior }, SourceControlSplit = true });
+
+        var verdict = await InstanceMoveGates.BeforeStartAsync(input, PlannerKit.Defaults, Ct, TwoServerKit.Target(prior));
+
+        verdict.Approval.Should().BeNull();
+        verdict.Failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.capabilities", "src:slots_enforced_with_untagged_prefix"));
+    }
+
+    [Theory]
+    [InlineData("app:", false, false)]
+    [InlineData("app:", true, true)]
+    [InlineData("{app}:", true, false)]
+    [InlineData("", true, true)]
+    public void A_refreshed_source_that_enforces_slots_splits_the_control_records_of_an_untagged_prefix(string prefix, bool slotEnforced, bool splits)
+    {
+        var capabilities = Ready().Source.Capabilities! with { SlotEnforced = slotEnforced };
+
+        InstanceGateInputs.SplitsControl(new MoveKeyNames(prefix, "lib:", cluster: false), capabilities).Should().Be(splits);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData(-1)]

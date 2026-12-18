@@ -216,6 +216,12 @@ internal static partial class InstanceMoveGates
             return new GateFailure(CapabilitiesGate, "dst:destination_barrier_admin_required");
         }
 
+        // The host refuses this at start. A primary change since can make the source enforce slots, so each transition checks it again.
+        if (input.SourceControlSplit)
+        {
+            return new GateFailure(CapabilitiesGate, "src:slots_enforced_with_untagged_prefix");
+        }
+
         return input.DestinationClockRegressionBound is { } bound && bound >= TimeSpan.Zero
             ? null
             : new GateFailure(CapabilitiesGate, "dst:destination_clock_regression_bound_required");

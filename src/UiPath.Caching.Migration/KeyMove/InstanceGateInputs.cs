@@ -41,6 +41,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         {
             Settings = gates.Settings,
             DestinationBarrierAllowsAdmin = AllowsAdmin(node.Connections.Barrier(RecordSide.Dst).Multiplexer),
+            SourceControlSplit = SplitsControl(node.Placement.Names(RecordSide.Src), capabilities.Source),
             DestinationClockRegressionBound = gates.ClockRegressionBound,
             ReadPlainWritesDrained = ct => PlainWritesDrainedAsync(group, ct),
             ReadCanary = readers.ReadCanary,
@@ -62,6 +63,10 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
     }
 
     internal static bool AllowsAdmin(IConnectionMultiplexer connection) => ConfigurationOptions.Parse(connection.Configuration).AllowAdmin;
+
+    // The host placed the source's records for the capabilities it probed at start. A source that enforces slots since needs them in one slot, so a prefix without a hash tag no longer fits.
+    internal static bool SplitsControl(MoveKeyNames names, SideCapabilities capabilities) =>
+        capabilities.SlotEnforced && new MoveKeyNames(names.ConnectorPrefix, names.LibraryPrefix, cluster: true).NeedsContractSlotIndex;
 
     /// <summary>The gate inventories in flight for the group, finished or not, for tests.</summary>
     internal Task InventoryFlights(string group) =>

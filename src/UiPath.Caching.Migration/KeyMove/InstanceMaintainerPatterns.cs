@@ -12,9 +12,10 @@ internal sealed record InstanceMaintainerPatterns(string ConnectionPrefix, strin
             return null;
         }
 
+        // A destination pattern that starts with the source prefix and the stream namespace was given with the prefix. A source prefix may equal the namespace, as 'app:' with 'app:st:'.
         if (NativeStreamPrefix.Length == 0 || !NativeStreamKey.StartsWith(NativeStreamPrefix, StringComparison.Ordinal) ||
             !DestinationPattern.StartsWith(MasterScanner.EscapeGlob(NativeStreamPrefix), StringComparison.Ordinal) ||
-            (ConnectionPrefix.Length > 0 && DestinationPattern.Contains(ConnectionPrefix, StringComparison.Ordinal)) ||
+            (ConnectionPrefix.Length > 0 && DestinationPattern.StartsWith(MasterScanner.EscapeGlob(ConnectionPrefix + NativeStreamPrefix), StringComparison.Ordinal)) ||
             !GlobPatterns.Matches(DestinationPattern, NativeStreamKey))
         {
             return new GateFailure(Gate, "destination_pattern");
