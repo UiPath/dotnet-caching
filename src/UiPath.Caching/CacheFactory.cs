@@ -50,14 +50,10 @@ public sealed class CacheFactory : ICacheFactory, IPolicyDefaults
     }
 
     public ICache CreateCache(string? providerName = null) =>
-        _disabledProviderFallback is null || string.IsNullOrWhiteSpace(providerName)
-            ? GetProvider(providerName ?? _options.DefaultCache)?.CreateCache() ?? DefaultCache()
-            : ResolveProvider(providerName, _disabledProviderFallback)?.CreateCache() ?? NullCache.Instance;
+        ProviderFor(providerName)?.CreateCache() ?? NullCache.Instance;
 
     public IHashCache CreateHashCache(string? providerName = null) =>
-        _disabledProviderFallback is null || string.IsNullOrWhiteSpace(providerName)
-            ? GetProvider(providerName ?? _options.DefaultCache)?.CreateHashCache() ?? DefaultHashCache()
-            : ResolveProvider(providerName, _disabledProviderFallback)?.CreateHashCache() ?? NullHashCache.Instance;
+        ProviderFor(providerName)?.CreateHashCache() ?? NullHashCache.Instance;
 
     public void Dispose()
     {
@@ -79,9 +75,11 @@ public sealed class CacheFactory : ICacheFactory, IPolicyDefaults
     internal ICacheProvider? FindProvider(string providerName) =>
         _providers.GetValueOrDefault(providerName);
 
-    private ICache DefaultCache() => GetProvider(_options.DefaultCache)?.CreateCache() ?? NullCache.Instance;
-
-    private IHashCache DefaultHashCache() => GetProvider(_options.DefaultCache)?.CreateHashCache() ?? NullHashCache.Instance;
+    /// <summary>The provider <see cref="CreateCache"/> builds from for <paramref name="providerName"/>, which a disabled provider or the configured fallback can make another than the one named; null for the null cache.</summary>
+    internal ICacheProvider? ProviderFor(string? providerName) =>
+        _disabledProviderFallback is null || string.IsNullOrWhiteSpace(providerName)
+            ? GetProvider(providerName ?? _options.DefaultCache) ?? GetProvider(_options.DefaultCache)
+            : ResolveProvider(providerName, _disabledProviderFallback);
 
     // With DisabledProviderFallback set, a known provider that is off takes it, and that one off gives the null cache.
     private ICacheProvider? ResolveProvider(string providerName, string fallback) =>
