@@ -855,3 +855,16 @@ redis	UiPath.Caching.Telemetry.TelemetryScope+Target	.ctor
 redis	UiPath.Caching.Redis.RedisCache+EntryReadSlot	.ctor
 redis	UiPath.Caching.Redis.ConnectingPipeline	TryConnect
 redis	UiPath.Caching.CacheKeyHandler	Return
+UiPath.Caching.CacheOptions	get_StartupWarmUp
+UiPath.Caching.Config.StartupWarmUp	.cctor	.ctor	get_MemoryFactory	Layered	LayeredOptions	MaskingPolicy	Mode	PolicyFactory	RunAsync	set_Run	StartAsync	WarmAsync	WarmCacheAsync	WarmMulticast
+UiPath.Caching.Config.StartupWarmUp+<>c	.cctor	.ctor	<WarmMulticast>b__
+UiPath.Caching.Config.StartupWarmUp+<>c__DisplayClass	.ctor	<StartAsync>b__	<WarmAsync>b__
+UiPath.Caching.Config.StartupWarmUp+<RunAsync>d__	MoveNext
+UiPath.Caching.Config.StartupWarmUp+<WarmAsync>d__	MoveNext
+UiPath.Caching.Config.StartupWarmUp+SilentTopics	.cctor	.ctor
+UiPath.Caching.InMemoryCacheOptions	set_ConnectionMonitorEnabled
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamHealthMaintainer	get_ScopeLockToNamespace	LockKeyFor	QuarantineStrategyFor	RequireTimerPeriod	RequireValidOptions	StreamsSearchPattern
+redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_IdlePollInterval	set_ReaderLivenessWindow
+redis	UiPath.Caching.Config.RedisCollectionExtensions+<>c__DisplayClass	.ctor	<AddRedis>b__
+redis	UiPath.Caching.Redis.ConnectionStateMonitor	StartPolling
+redis	UiPath.Caching.Redis.FormatNegotiationOptions	get_LivenessWindow
