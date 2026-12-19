@@ -34,6 +34,9 @@ internal sealed record KeyMoveSetup(
     /// <summary>Runs before the node acknowledges the identity it acts under in a group, with that identity; false withholds the acknowledgement for this tick.</summary>
     public Func<string, ActedState, bool>? BeforeAck { get; init; }
 
+    /// <summary>Runs when the node has confirmed that neither instance holds a move record for a group, so there is no identity to acknowledge; with the number of reads the confirmation stands on.</summary>
+    public Action<string, long>? NoMoveRecords { get; init; }
+
     /// <summary>CLAIMDROP, for <c>RemoveGroup</c>; null when no group takes a claim.</summary>
     public Func<string, LeaseFence?, CancellationToken, Task<ClaimOutcome>>? DropClaim { get; init; }
 

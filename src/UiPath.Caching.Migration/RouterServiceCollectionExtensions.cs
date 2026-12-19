@@ -6,6 +6,7 @@ using UiPath.Caching.Config;
 using UiPath.Caching.FeatureFlags;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Negotiation;
+using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Migration;
 
@@ -50,7 +51,11 @@ public static partial class RouterServiceCollectionExtensions
 
     /// <summary>The router's own connector: an instance move's destination when it names one, otherwise the application's connector.</summary>
     internal static IRedisConnector RouterConnector(IServiceProvider root, RouterBuilder builder) =>
-        builder.InstanceMove?.Destination ?? root.GetRequiredService<IRedisConnector>();
+        NamedDestination(root, builder.InstanceMove) ?? root.GetRequiredService<IRedisConnector>();
+
+    /// <summary>The move's destination connector when it is not the application's own: one that names the application's connector is the router's own connection, as no destination is.</summary>
+    internal static IRedisConnector? NamedDestination(IServiceProvider root, InstanceMoveSpec? move) =>
+        move?.Destination is { } destination && !ReferenceEquals(destination, root.GetService<IRedisConnector>()) ? destination : null;
 
     internal static Func<TimeSpan> LibrarySettleWithin(IServiceProvider root, TimeSpan? explicitBound, IRedisConnector? connector = null)
     {
@@ -101,6 +106,71 @@ public static partial class RouterServiceCollectionExtensions
         return (redisOptions.RedisKeyStrategyFactory ?? new DefaultRedisKeyStrategyFactory()).Create(cacheOptions, RedisKeyspaces.String).GetRedisKey(name);
     }
 
+    /// <summary>Why the stack's maintainer on a named destination cannot start with these options, or null: the streams a move holds are named by the default stream key strategy, so a custom one, global or set for a topic, would leave streams the maintainer scans unheld.</summary>
+    internal static string? CustomStreamKeyStrategyRefusal(RedisStreamsTopicOptions streamOptions, PerTopicOptionsRegistry<RedisStreamsTopicOptions>? topics = null) =>
+        streamOptions.RedisStreamKeyStrategy is null && topics?.AnyOverride(streamOptions.Clone, options => options.RedisStreamKeyStrategy is not null) != true
+            ? null
+            : "The router's stack runs a stream maintainer on the named destination, and the streams its move holds are the ones the default stream key strategy names: a custom RedisStreamKeyStrategy would leave streams the maintainer scans unheld, so it is refused.";
+
+    /// <summary>Accepts only the streams of the stack's own topics, named as the router names them: each routed cache's topic, and the topic of each version the stack registers for a cache. A stream under the same namespace that belongs to another application, or that a nested namespace puts there, is not the stack's to trim or delete, whatever its name looks like.</summary>
+    internal static Func<string, bool> OwnStreams(IEnumerable<string> routed, IEnumerable<(string Name, string Version)> versions, CacheOptions options)
+    {
+        var keys = new PrefixStrategy(RedisKeyspaces.Streams, options);
+        var own = new HashSet<string>(routed.Select(name => keys.GetRedisKey(RouterTopics.Of(name)).ToString()), StringComparer.Ordinal);
+        own.UnionWith(versions.Select(pair => keys.GetRedisKey(RouterTopics.Of(RouterTopics.EventName(pair.Name, pair.Version))).ToString()));
+        return own.Contains;
+    }
+    /// <summary>The pattern the maintainer will scan, resolved as the maintainer resolves it, when it reaches beyond the stream namespace of the moved groups; null when it stays inside.</summary>
+    internal static string? StreamPatternOutsideNamespace(RedisStreamsTopicOptions streamOptions, CacheOptions cache, string connectorPrefix, InstanceStreams streams, IEnumerable<string> groups)
+    {
+        var (resolved, derived) = RedisStreamHealthMaintainer.StreamsSearchPattern(streamOptions, cache);
+        var pattern = derived ? resolved : InstanceMoveHost.Unprefixed(resolved, connectorPrefix);
+
+        // Containment is the hard line; whether the pattern covers each group's streams stays with the move's own gate.
+        return groups.SelectMany(streams.KeysOf).Any() && !(streams.Prefix.Length > 0 && pattern.StartsWith(MasterScanner.EscapeGlob(streams.Prefix), StringComparison.Ordinal)) ? resolved : null;
+    }
+
+    /// <summary>The keys of the maintainer the router's stack runs on a named destination: its lock is keyed by the stack's namespace, and its quarantine hashes follow the stack's key strategy.</summary>
+    internal static MaintainerKeys? StackMaintainerKeys(IServiceProvider root, InstanceStreams streams)
+    {
+        // Read from the stack's options, without building its hosted services: the same condition the stack registers the maintainer under.
+        var facts = root.GetRequiredKeyedService<StackMaintainerFacts>(StackName);
+        if (!facts.Registered)
+        {
+            return null;
+        }
+
+        var written = facts.SearchPattern;
+        return MaintainerKeysOf(root.GetRequiredKeyedService<IOptions<RedisCacheOptions>>(StackName).Value, root.GetRequiredKeyedService<IOptions<CacheOptions>>(StackName).Value, scopeToNamespace: true, (connectionPrefix, stream) => stream.StartsWith(streams.Prefix, StringComparison.Ordinal) && (facts.Owns?.Invoke(stream) ?? true) && (string.IsNullOrWhiteSpace(written) || GlobPatterns.Matches(written, connectionPrefix + stream)));
+    }
+
+    /// <summary>The keys of the application's own maintainer, from the application's options; null when it registers none.</summary>
+    internal static MaintainerKeys? ApplicationMaintainerKeys(IServiceProvider root) =>
+        ApplicationMaintainerRegistered(root) && root.GetService<IOptions<RedisCacheOptions>>()?.Value is { } redis && root.GetService<IOptions<CacheOptions>>()?.Value is { } cache ? MaintainerKeysOf(redis, cache, scopeToNamespace: false, ApplicationStreamScope(root, cache)) : null;
+
+    /// <summary>The keys of the maintainer that actually sweeps the source, or null when none is known: the application's own, when a named destination leaves the application's connector as the source. A maintainer the move declares through <see cref="InstanceMoveSpec.SourceMaintainerSearchPattern"/> has keys the router cannot know, so it exempts none.</summary>
+    internal static MaintainerKeys? SourceMaintainerKeys(IServiceProvider root, InstanceMoveSpec? move)
+    {
+        if (move is null)
+        {
+            return null;
+        }
+
+        if (NamedDestination(root, move) is not null && ReferenceEquals(move.Source, root.GetService<IRedisConnector>()))
+        {
+            return ApplicationMaintainerKeys(root);
+        }
+
+        // A maintainer the move only declares by its scan pattern runs with the namespace and key strategy of the source's application, which the router cannot see: its lock and quarantine names are not known, so nothing is exempt, as before the maintainers had a class of their own.
+        return null;
+    }
+
+    internal static MaintainerKeys MaintainerKeysOf(RedisCacheOptions redis, CacheOptions cache, bool scopeToNamespace, Func<string, string, bool>? inScope = null)
+    {
+        var hash = RedisStreamHealthMaintainer.QuarantineStrategyFor(redis, cache, scopeToNamespace);
+        var marker = LibraryKeyNames.QuarantineMarker(cache.Separator);
+        return new MaintainerKeys(RedisStreamHealthMaintainer.LockKeyFor(redis, cache, scopeToNamespace).ToString(), stream => hash.GetRedisKey(new CacheKey(KeyEscaping.EscapeBraces(marker + stream) + "$", CacheKeyCasing.Sensitive)).ToString(), inScope) { RequiresOwnerMarker = scopeToNamespace };
+    }
     /// <summary>The identity the router's adverts and bridge messages carry: the stack's source identity, from the router's section as the stack binds it.</summary>
     internal static string RouterIdentity(IConfigurationSection section, string processId)
     {
@@ -124,16 +194,38 @@ public static partial class RouterServiceCollectionExtensions
     internal static InstanceHostOptions InstanceHostOptionsOf(IServiceProvider root, InstanceMoveSpec move, IRedisConnector connector, string app) => new(
         move,
         connector,
-        root.GetService<IOptions<RedisCacheOptions>>()?.Value.ReadFrom ?? RedisReadFrom.Master,
+        RouterReadFrom(root, move),
         app,
         root.GetRequiredKeyedService<ITopicFactory>(StackName).Get(),
         root.GetRequiredKeyedService<ITopicFactory>(SourceStackName).Get(),
         root.GetService<ILoggerFactory>()?.CreateLogger(StackName) ?? NullLogger.Instance)
     {
-        DestinationPrefix = root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty,
+        // A named destination applies its own prefix, which the host reads from the connector when none is configured.
+        DestinationPrefix = NamedDestination(root, move) is null ? root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty : string.Empty,
         DestinationStreamPattern = root.GetRequiredKeyedService<StackServices>(StackName).MaintainerSearchPattern,
-        DestinationClearsOnGap = ClearsOnGap(root),
+
+        // With a named destination the application's caches stay on the source, so the router stack's own providers decide.
+        DestinationClearsOnGap = NamedDestination(root, move) is null ? ClearsOnGap(root) : root.GetRequiredKeyedService<StackServices>(StackName).ClearsOnGap ?? false,
     };
+
+    /// <summary>What the router's own connector reads from: the primary for a named destination, whose settings the application's options do not describe; otherwise the application's setting.</summary>
+    internal static RedisReadFrom RouterReadFrom(IServiceProvider root, InstanceMoveSpec move) =>
+        NamedDestination(root, move) is null ? root.GetService<IOptions<RedisCacheOptions>>()?.Value.ReadFrom ?? RedisReadFrom.Master : RedisReadFrom.Master;
+
+    /// <summary>The key prefix of the router's own connector: the application's configured one, or for a named destination the one its connector applies.</summary>
+    internal static async ValueTask<string> RouterKeyPrefixAsync(IServiceProvider root, RouterBuilder builder, CancellationToken cancellationToken)
+    {
+        if (NamedDestination(root, builder.InstanceMove) is not { } destination)
+        {
+            return root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty;
+        }
+
+        await destination.ConnectAsync(cancellationToken).ConfigureAwait(false);
+        var logger = root.GetService<ILoggerFactory>()?.CreateLogger(StackName) ?? NullLogger.Instance;
+
+        // The move host holds the prefix to the bytes the database puts on the wire; a prefix that cannot be read fails the start here too, never an empty one.
+        return await MoveViews.VerifiedPrefixAsync(destination, string.Empty, "destination", logger, cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>Removes this node's topic and consumer group on the router's connection and, with an instance move, on its source too.</summary>
     internal static Func<TopicKey, CancellationToken, Task> LibraryTopicRelease(IServiceProvider root, InstanceMoveSpec? move, IRedisConnector connector)
@@ -267,11 +359,53 @@ public static partial class RouterServiceCollectionExtensions
         return ServingOptions(root, providers).All(options => InstanceMoveHost.ClearsOnGap(layered, memoryOnly, options, cache));
     }
 
+    /// <summary>Whether a subscription gap on a named destination clears what the router's caches keep: their local state clears on every sign of missed events. A Pub/Sub topic reports its own subscription gap from the connector's events, whatever the monitor setting; for any other transport it is whether the connection monitor reports one.</summary>
+    internal static bool DestinationClearsOnGap(IServiceProvider stack) =>
+        stack.GetService<IServiceProviderIsService>()?.IsService(typeof(RedisPubSubTopicProvider)) == true
+        || (stack.GetService<IOptions<RedisPubSubTopicOptions>>()?.Value.ConnectionMonitorEnabled ?? (stack.GetService<IOptions<CacheOptions>>()?.Value ?? new CacheOptions()).ConnectionMonitorEnabled);
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static IServiceCollection AddCachingRouterCore(IServiceCollection services, IConfiguration configuration, Action<RouterBuilder> configure, string sectionName)
     {
         var builder = new RouterBuilder();
         configure(builder);
+        RequireComplete(builder);
+        builder.BuildKeyMove();
+        if (builder.KeyMove is { Groups.Count: > 0 })
+        {
+            // The mover scans the router's connection, the one the key move node runs on.
+            services.TryAddSingleton<IScanUnits>(root => new MultiplexerScanUnits(() => RouterConnector(root, builder).Database.Multiplexer));
+            services.AddMoverRate(configuration.GetSection(sectionName).GetSection(KeyMoveSection).GetSection(MoverSection));
+        }
+
+        if (builder.InstanceMove is not null)
+        {
+            InstanceMovePauseOptions.Register(services, configuration.GetSection(sectionName).GetSection(KeyMoveSection).GetSection(PauseSection));
+        }
+
+        var processId = builder.NodeIdentity ?? $"{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}";
+        var gate = builder.CutoverPredicate is null ? null : new CutoverFormatGate();
+        var section = configuration.GetSection(sectionName);
+        var streams = builder.InstanceMove is { } instanceMove ? InstanceStreamsOf(instanceMove, builder, section) : null;
+        RegisterLibraryStack(services, configuration, sectionName, builder, processId, gate, streams);
+        if (streams is not null)
+        {
+            HoldApplicationStreams(services, builder, streams);
+        }
+
+        services.AddSingleton(new ApplicationMaintainerEvidence(() => services.Any(descriptor => descriptor.ServiceType == typeof(IHostedService) && descriptor.ImplementationType == typeof(RedisStreamHealthMaintainer))));
+        services.AddSingleton<IRouter>(root => CreateRouter(root, builder, processId, gate, section, streams));
+        if (builder.KeyMove is { Groups.Count: > 0 } keyMove)
+        {
+            services.AddSingleton<IKeyMoveOperations>(root => new KeyMoveOperations((Router)root.GetRequiredService<IRouter>(), keyMove));
+        }
+
+        services.AddHostedService<RouterHostedService>();
+        return services;
+    }
+
+    private static void RequireComplete(RouterBuilder builder)
+    {
         _ = builder.LibraryPredicate ?? throw new InvalidOperationException("The router needs UseLibraryWhen: the predicate that picks the path of a group.");
         if (builder.Registrations.Count == 0)
         {
@@ -292,40 +426,44 @@ public static partial class RouterServiceCollectionExtensions
         {
             throw new InvalidOperationException("UseWriteFormatWhen needs UseValueSerializers: the router's stack must register the format its groups write.");
         }
+    }
 
-        builder.BuildKeyMove();
-        if (builder.KeyMove is { Groups.Count: > 0 })
+    // The application's stream maintainer, the one on the router's own connection, leaves the streams of a moving group alone; the stacks on a shared connection run none.
+    // With a named destination its connection may serve neither side, and then holding its streams would only stop its cleanup: it holds only while its connection is one the move uses.
+    private static void HoldApplicationStreams(IServiceCollection services, RouterBuilder builder, InstanceStreams streams) =>
+        services.AddOptions<RedisStreamsTopicOptions>().PostConfigure<IServiceProvider>((options, root) =>
+            options.GroupHold = NamedDestination(root, builder.InstanceMove) is null ? streams.Hold : new ApplicationStreamHold(streams.Hold, () => ApplicationServesMove(root, builder.InstanceMove!)));
+
+    // The one condition a maintainer is registered under, for the application's and for the stack's: the stream provider is on, its maintainer is not turned off, and a provider is registered for it to look after.
+    private static bool MaintainerRegistered(IServiceProvider services) =>
+        services.GetService<IOptions<RedisStreamsTopicOptions>>()?.Value is { Enabled: true, MaintainerEnabled: true }
+        && MaintainerHasProvider(services);
+
+    // The application's maintainer is the hosted service its collection registers, whatever the final options say: they may be configured after the registration, in either direction.
+    private static bool ApplicationMaintainerRegistered(IServiceProvider services) =>
+        services.GetService<ApplicationMaintainerEvidence>() is { } evidence ? evidence.Registered && MaintainerHasProvider(services) : MaintainerRegistered(services);
+
+    private static bool MaintainerHasProvider(IServiceProvider services) =>
+        services.GetService<IOptions<CacheOptions>>()?.Value is not { BroadcastEnabled: false }
+        && services.GetService<IServiceProviderIsService>()?.IsService(typeof(RedisStreamsTopicProvider)) != false;
+
+    // A quarantine hash is the maintainer's own only for a stream the maintainer scans: the application's pattern, as its stream key strategy renders it. A written pattern is read against the physical keys, so the stream is matched with its side's connection prefix.
+    private static Func<string, string, bool> ApplicationStreamScope(IServiceProvider root, CacheOptions cache)
+    {
+        var streamOptions = root.GetRequiredService<IOptions<RedisStreamsTopicOptions>>().Value;
+        var (pattern, derived) = RedisStreamHealthMaintainer.StreamsSearchPattern(streamOptions, cache);
+        return derived ? (_, stream) => GlobPatterns.Matches(pattern, stream) : (connectionPrefix, stream) => GlobPatterns.Matches(pattern, connectionPrefix + stream);
+    }
+
+    // The maintainer that runs on the destination: the application's own, or with a named destination the stack's.
+    private static MaintainerKeys? DestinationMaintainerKeys(IServiceProvider root, RouterBuilder builder, InstanceStreams streams)
+    {
+        if (NamedDestination(root, builder.InstanceMove) is null)
         {
-            // The mover scans the router's connection, the one the key move node runs on.
-            services.TryAddSingleton<IScanUnits>(root => new MultiplexerScanUnits(() => RouterConnector(root, builder).Database.Multiplexer));
-            services.AddMoverRate(configuration.GetSection(sectionName).GetSection(KeyMoveSection).GetSection(MoverSection));
+            return ApplicationMaintainerKeys(root);
         }
 
-        if (builder.InstanceMove is not null)
-        {
-            InstanceMovePauseOptions.Register(services, configuration.GetSection(sectionName).GetSection(KeyMoveSection).GetSection(PauseSection));
-        }
-
-        var processId = builder.NodeIdentity ?? $"{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}";
-        var gate = builder.CutoverPredicate is null ? null : new CutoverFormatGate();
-        RegisterLibraryStack(services, configuration, sectionName, builder, processId, gate);
-
-        var section = configuration.GetSection(sectionName);
-        var streams = builder.InstanceMove is { } instanceMove ? InstanceStreamsOf(instanceMove, builder, section) : null;
-        if (streams is not null)
-        {
-            // The application's stream maintainer, the one on the router's own connection, leaves the streams of a moving group alone; the stacks on a shared connection run none.
-            services.PostConfigure<RedisStreamsTopicOptions>(options => options.GroupHold = streams.Hold);
-        }
-
-        services.AddSingleton<IRouter>(root => CreateRouter(root, builder, processId, gate, section, streams));
-        if (builder.KeyMove is { Groups.Count: > 0 } keyMove)
-        {
-            services.AddSingleton<IKeyMoveOperations>(root => new KeyMoveOperations((Router)root.GetRequiredService<IRouter>(), keyMove));
-        }
-
-        services.AddHostedService<RouterHostedService>();
-        return services;
+        return StackMaintainerKeys(root, streams);
     }
 
     // The options of every layered instance that can serve: the plain one when the alias does not delegate, and each enabled flavor, whose section may override the base.
@@ -388,7 +526,7 @@ public static partial class RouterServiceCollectionExtensions
         return value;
     }
 
-    private static void RegisterLibraryStack(IServiceCollection services, IConfiguration configuration, string sectionName, RouterBuilder builder, string processId, CutoverFormatGate? gate)
+    private static void RegisterLibraryStack(IServiceCollection services, IConfiguration configuration, string sectionName, RouterBuilder builder, string processId, CutoverFormatGate? gate, InstanceStreams? streams)
     {
         var registered = services.Count;
         services
@@ -401,10 +539,17 @@ public static partial class RouterServiceCollectionExtensions
                 {
                     ConfigureLibraryServices(stack, builder, gate);
                     stack.PostConfigure<CacheOptions>(options => UseApplicationNamespace(options, root));
-                    if (builder.InstanceMove?.Destination is { } destination)
+                    if (NamedDestination(root, builder.InstanceMove) is { } destination)
                     {
                         // After the forwarded application connector, so the stack resolves the destination.
                         stack.AddSingleton(destination);
+                        stack.AddSingleton(new NamedDestinationMarker(destination));
+
+                        // The maintainer follows the application's switch.
+                        if (root.GetService<IOptions<RedisStreamsTopicOptions>>()?.Value is { } application)
+                        {
+                            stack.PostConfigure<RedisStreamsTopicOptions>(options => options.MaintainerEnabled &= application.MaintainerEnabled);
+                        }
                     }
 
                     // After the stack's own `?stack=` post-configure, so the process id lands in the host part of the identity.
@@ -414,10 +559,12 @@ public static partial class RouterServiceCollectionExtensions
             .Expose<IOptions<CacheOptions>>()
             .Expose<IOptions<RedisCacheOptions>>()
             .Expose<ISerializerProxy<byte[]>>()
-            .Expose(stack => new StackServices([.. stack.GetServices<IHostedService>()])
+            .Expose(stack => MaintainerFacts(stack, builder, streams))
+            .Expose(stack => new StackServices([.. stack.GetServices<IHostedService>(), .. DestinationMaintainer(stack, builder, streams)])
             {
                 MaintainerSearchPattern = stack.GetService<IOptions<RedisStreamsTopicOptions>>()?.Value.MaintainerSearchPattern,
                 StreamMaxLength = stack.GetService<IOptions<RedisStreamsTopicOptions>>()?.Value.MaxLength,
+                ClearsOnGap = stack.GetService<NamedDestinationMarker>() is null ? null : DestinationClearsOnGap(stack),
             });
 
         if (builder.InstanceMove is { } move)
@@ -444,6 +591,143 @@ public static partial class RouterServiceCollectionExtensions
         }
 
         RemoveStackHostedServices(services, registered);
+    }
+
+    // What the router needs of the stack's maintainer before it starts: whether one is registered and, only then, which streams it owns and which of its checks to run first. A router with no maintainer needs none of it, and no namespace.
+    private static StackMaintainerFacts MaintainerFacts(IServiceProvider stack, RouterBuilder builder, InstanceStreams? streams)
+    {
+        var registered = stack.GetService<NamedDestinationMarker>() is not null && MaintainerRegistered(stack);
+        var owns = registered && stack.GetService<IOptions<CacheOptions>>()?.Value is { } cache ? OwnStreams(builder.Routed.Keys, RegisteredVersions(builder), cache) : null;
+        return new StackMaintainerFacts(registered, stack.GetService<IOptions<RedisStreamsTopicOptions>>()?.Value.MaintainerSearchPattern, owns, ValidateMaintainer(stack, builder, streams));
+    }
+
+    // The versions the stack registers for its caches, current and previous: the only version topics it knows to be its own.
+    private static IEnumerable<(string Name, string Version)> RegisteredVersions(RouterBuilder builder) =>
+        builder.Routed.SelectMany(entry => new[] { entry.Value.Version, entry.Value.PreviousVersion }.OfType<string>().Select(version => (entry.Key, version)));
+
+    // The checks the destination maintainer makes when it is built, which the router runs first: a start they refuse must not have armed any hold on the source's streams.
+    private static Func<CancellationToken, Task>? ValidateMaintainer(IServiceProvider stack, RouterBuilder builder, InstanceStreams? streams) =>
+        stack.GetService<NamedDestinationMarker>() is { } marker && streams is not null && MaintainerRegistered(stack)
+            ? cancellationToken => RequireOwnStreamPatternAsync(stack, builder, streams, marker.Destination, stack.GetRequiredService<ILogger<RedisStreamHealthMaintainer>>(), cancellationToken)
+            : null;
+    // A named destination is a connection the application's maintainer does not look after, so the stack runs one for its own streams, holding what the move holds.
+    private static IEnumerable<IHostedService> DestinationMaintainer(IServiceProvider stack, RouterBuilder builder, InstanceStreams? streams)
+    {
+        if (stack.GetService<NamedDestinationMarker>() is not { } marker || streams is null || !MaintainerRegistered(stack))
+        {
+            yield break;
+        }
+
+        // A maintainer cannot start again once stopped, and the library starts again after a failed start or a stop, so each start takes a new one.
+        yield return new RestartableHostedService(async cancellationToken =>
+        {
+            var connector = marker.Destination;
+            var logger = stack.GetRequiredService<ILogger<RedisStreamHealthMaintainer>>();
+            await RequireOwnStreamPatternAsync(stack, builder, streams, connector, logger, cancellationToken).ConfigureAwait(false);
+            return new RedisStreamHealthMaintainer(
+                connector,
+                stack.GetRequiredService<ICachingTelemetryProvider>(),
+                stack.GetRequiredService<IOptions<RedisStreamsTopicOptions>>(),
+                stack.GetRequiredService<IOptions<RedisCacheOptions>>(),
+                stack.GetRequiredService<IOptions<CacheOptions>>(),
+                logger,
+                stack.GetRequiredService<TimeProvider>())
+            {
+                GroupHold = streams.Hold,
+                ScopeLockToNamespace = true,
+                OwnsStream = OwnStreams(builder.Routed.Keys, RegisteredVersions(builder), stack.GetRequiredService<IOptions<CacheOptions>>().Value),
+                MayWriteKey = key => streams.Claims?.Invoke(key) != true,
+            };
+        });
+    }
+
+    // The stream keys of the stack's own topics, before any connection prefix: each routed cache's topic, and the start every topic of its versions shares.
+    private static (HashSet<string> Exact, List<string> Versions) OwnStreamKeys(IEnumerable<string> routed, CacheOptions options)
+    {
+        var keys = new PrefixStrategy(RedisKeyspaces.Streams, options);
+        var exact = new HashSet<string>(StringComparer.Ordinal);
+        var versions = new List<string>();
+        foreach (var name in routed)
+        {
+            exact.Add(keys.GetRedisKey(RouterTopics.Of(name)).ToString());
+            versions.Add(keys.GetRedisKey(RouterTopics.VersionsOf(name)).ToString());
+        }
+
+        return (exact, versions);
+    }
+
+    // The maintainer of the stack writes a lock and a quarantine hash per stream, and deletes or expires them: a cache whose key format claims one of them would lose its data to it, so the stack does not start.
+    private static void RequireMaintainerKeysUnclaimed(IServiceProvider root, RouterBuilder builder, LibraryMove move)
+    {
+        if (NamedDestination(root, builder.InstanceMove) is null)
+        {
+            return;
+        }
+
+        RequireMoveKeysUnclaimed(root, builder, move);
+
+        // With a maintainer to protect: from here every routed cache, moving or not, is refused a key in the maintainer's keyspace at the write, whatever its key map is.
+        if (root.GetRequiredKeyedService<StackMaintainerFacts>(StackName).Registered)
+        {
+            builder.ReserveKeys(RedisStreamHealthMaintainer.ReservedKeyPrefix(root.GetRequiredKeyedService<IOptions<CacheOptions>>(StackName).Value), NamedDestination(root, builder.InstanceMove));
+        }
+    }
+
+    private static void RequireMoveKeysUnclaimed(IServiceProvider root, RouterBuilder builder, LibraryMove move)
+    {
+        if (builder.InstanceMove is not { } spec || move.Held is not { } streams || move.Node is not { HasGroups: true } node)
+        {
+            return;
+        }
+
+        // Version topics appear at run time, so the maintainer asks this before it writes any key of its own.
+        streams.Claims = key => InstanceKeyRegistration.ClaimedByCache(node.Setup.KeySpace, spec.Groups, key, RedisType.String) || InstanceKeyRegistration.ClaimedByCache(node.Setup.KeySpace, spec.Groups, key, RedisType.Hash);
+        if (StackMaintainerKeys(root, streams) is not { } keys)
+        {
+            return;
+        }
+
+        var (exact, versions) = OwnStreamKeys(builder.Routed.Keys, root.GetRequiredKeyedService<IOptions<CacheOptions>>(StackName).Value);
+        var probes = new List<string> { keys.LockKey };
+        probes.AddRange(exact.Select(keys.QuarantineKeyOf));
+        probes.AddRange(versions.Select(prefix => keys.QuarantineKeyOf(prefix + "v")));
+        var claimed = probes.FirstOrDefault(key => streams.Claims(key));
+        if (claimed is not null)
+        {
+            throw new InvalidOperationException($"A registered cache's key format claims the key '{claimed}', which the stack's stream maintainer on the named destination writes, expires or deletes. Change the key format so no cache key falls under '<namespace>:caching:meta:', or disable the maintainer.");
+        }
+    }
+
+    // The scan pattern, written or derived from the namespace, is taken as a glob, and a destination shared with other applications holds their streams too: the maintainer starts only if the pattern stays in the router's stream namespace, as the move's own gate asks.
+    private static async Task RequireOwnStreamPatternAsync(IServiceProvider stack, RouterBuilder builder, InstanceStreams streams, IRedisConnector connector, ILogger logger, CancellationToken cancellationToken)
+    {
+        var streamOptions = stack.GetRequiredService<IOptions<RedisStreamsTopicOptions>>().Value;
+        var cache = stack.GetRequiredService<IOptions<CacheOptions>>().Value;
+        RedisStreamHealthMaintainer.RequireValidOptions(streamOptions, stack.GetRequiredService<IOptions<RedisCacheOptions>>().Value, cache, scopeToNamespace: true);
+        if (CustomStreamKeyStrategyRefusal(streamOptions, stack.GetService<PerTopicOptionsRegistry<RedisStreamsTopicOptions>>()) is { } refusal)
+        {
+            throw new InvalidOperationException(refusal);
+        }
+
+        await connector.ConnectAsync(cancellationToken).ConfigureAwait(false);
+        var prefix = await MoveViews.VerifiedPrefixAsync(connector, string.Empty, "destination", logger, cancellationToken).ConfigureAwait(false);
+        if (StreamPatternOutsideNamespace(streamOptions, cache, prefix, streams, builder.InstanceMove?.Groups ?? []) is { } pattern)
+        {
+            throw new InvalidOperationException($"The stream maintainer's scan pattern '{pattern}' reaches outside the router's stream namespace on the destination, so it could trim or delete the streams of another application. Leave MaintainerSearchPattern unset or name only the router's own streams, and keep SCAN glob characters out of the key namespace.");
+        }
+    }
+    // Whether the application's connection reaches a server the move reads or writes. A connection that cannot say yet is taken to, so a hold is never dropped on a guess.
+    private static bool ApplicationServesMove(IServiceProvider root, InstanceMoveSpec move)
+    {
+        try
+        {
+            var application = root.GetRequiredService<IRedisConnector>().Database.Multiplexer.GetEndPoints();
+            return move.Source.Database.Multiplexer.GetEndPoints().Intersect(application).Any() || (move.Destination?.Database.Multiplexer.GetEndPoints().Intersect(application).Any() ?? false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return true;
+        }
     }
 
     // The router's section names the namespace; without one the application's own does, as for the router entry, so the stack's streams have a prefix.
@@ -504,9 +788,9 @@ public static partial class RouterServiceCollectionExtensions
         }
     }
 
-    private static Router CreateRouter(IServiceProvider root, RouterBuilder builder, string processId, CutoverFormatGate? gate, IConfigurationSection section, InstanceStreams? streams)
+    // Deterministic configuration errors: they fail the host here, once, and never leave a move cache on the source path.
+    private static void ValidateRouterSettings(IServiceProvider root, RouterBuilder builder, IConfigurationSection section)
     {
-        // A deterministic configuration error: it fails the host here, once, and never leaves a move cache on the source path.
         if (builder.KeyMove is { Caches.Count: > 0 })
         {
             ValidateCodecCaches(root.GetRequiredService<ICacheFactory>(), root.GetRequiredKeyedService<ICacheFactory>(StackName));
@@ -523,7 +807,11 @@ public static partial class RouterServiceCollectionExtensions
         {
             _ = ReadStreamMaxLength(section);
         }
+    }
 
+    private static Router CreateRouter(IServiceProvider root, RouterBuilder builder, string processId, CutoverFormatGate? gate, IConfigurationSection section, InstanceStreams? streams)
+    {
+        ValidateRouterSettings(root, builder, section);
         var logger = root.GetService<ILoggerFactory>()?.CreateLogger("UiPath.Caching.Migration") ?? NullLogger.Instance;
         var clock = root.GetRequiredService<TimeProvider>();
         var core = new RouterCore(clock, new PolledGroups<bool>(builder.ListGroups(), builder.LibraryPredicate!, builder.LibraryPollInterval, clock), logger)
@@ -551,12 +839,19 @@ public static partial class RouterServiceCollectionExtensions
                 ? CreateKeyMoveNode(root, builder, WithListening(phaseSetup, listening, streams), section, setup?.LivenessWindow, timings, core.Clock)
                 : null;
             core.KeyMoveVersions = keyMove?.Versions;
+            if (streams is not null && keyMove is not null)
+            {
+                streams.ReadsOf = keyMove.Monitor.StateReads;
+            }
 
-            var gates = GatesOf(builder, section, setup, streams);
+            var gates = GatesOf(root, builder, section, setup, streams);
 
             // Everything that builds, starts or reaches the library is behind the factory: a throw or a hang there leaves the router on the source.
             var instanceStreams = streams is null ? null : InstanceStreamPartsOf(root, builder, section, streams);
-            core.UseLibrary(token => StartLibraryAsync(root, builder, new LibraryMove(keyMove, listening, gates, instanceStreams), setup, core, timings, token));
+            core.UseLibrary(token =>
+            {
+                return StartLibraryAsync(root, builder, new LibraryMove(keyMove, listening, gates, instanceStreams, streams), setup, core, timings, token);
+            });
             if (builder.Bridge is { } bridge)
             {
                 core.Bridge = new BridgeHost(bridge, RouterIdentity(section, processId), core, logger) { MaxPending = builder.BridgeMaxPending };
@@ -587,19 +882,21 @@ public static partial class RouterServiceCollectionExtensions
 
     // The checks that need no connection; the tagged source prefix is read at library start.
     // The settings were read once when the router was built, so a bad one already failed the host.
-    private static InstanceHostGates? GatesOf(RouterBuilder builder, IConfigurationSection section, AdvertisementSetup? setup, InstanceStreams? streams) =>
+    private static InstanceHostGates? GatesOf(IServiceProvider root, RouterBuilder builder, IConfigurationSection section, AdvertisementSetup? setup, InstanceStreams? streams) =>
         builder.InstanceMove is not null && setup?.SourceStore is { } source && streams is not null
             ? new InstanceHostGates(new RouterAdvertSource(source), source.Key.ToString(), InstanceMoveGateConfiguration.Read(section), InstanceMoveGateConfiguration.DestinationPubSubOptIn(section), streams)
             {
                 RouterRecords = RouterRecordsOf(builder.InstanceMove.Groups, setup.Scope),
                 DestinationOnlyRecords = RouterRecordsOf(GroupsOutsideMove(builder), setup.Scope),
+                SourceMaintainer = SourceMaintainerKeys(root, builder.InstanceMove),
+                DestinationMaintainer = DestinationMaintainerKeys(root, builder, streams),
             }
             : null;
 
     private static void ValidateInstanceMove(IServiceProvider root, InstanceMoveSpec move)
     {
-        move.Validate(RedisReadFrom.Master, root.GetService<IOptions<RedisCacheOptions>>()?.Value.ReadFrom ?? RedisReadFrom.Master, keyMoveConfigured: false);
-        if (move.Destination is null && ReferenceEquals(move.Source, root.GetService<IRedisConnector>()))
+        move.Validate(RedisReadFrom.Master, RouterReadFrom(root, move), keyMoveConfigured: false);
+        if (NamedDestination(root, move) is null && ReferenceEquals(move.Source, root.GetService<IRedisConnector>()))
         {
             throw new InvalidOperationException("The source and destination of an instance move must use separate connectors.");
         }
@@ -750,9 +1047,8 @@ public static partial class RouterServiceCollectionExtensions
         return new InstanceEvidenceTokens(new InstanceMoveRegistrationEvidence(UsesLibraryOnly(builder), move.SlotIndependent), [.. move.Groups], keyMove.Monitor.RulesFor, core.ReceivesOnDestination);
     }
 
-    private static List<MoverHost> MoverHosts(IServiceProvider root, KeyMoveSetup setup, KeyMoveNode node, IKeyMovePlane plane, MoveTargets movers, TimeProvider? moverClock, MoverOptions? moverOptions)
+    private static List<MoverHost> MoverHosts(IServiceProvider root, KeyMoveSetup setup, KeyMoveNode node, IKeyMovePlane plane, MoveTargets movers, TimeProvider? moverClock, MoverOptions? moverOptions, string prefix)
     {
-        var prefix = root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty;
         var units = root.GetRequiredService<IScanUnits>();
         var rate = root.GetRequiredService<IMoveRate>();
         var time = root.GetRequiredService<TimeProvider>();
@@ -766,9 +1062,8 @@ public static partial class RouterServiceCollectionExtensions
         ];
     }
 
-    private static DryRunService DryRunServiceOf(IServiceProvider root, KeyMoveSetup setup, KeyMoveNode node, IKeyMovePlane plane, MoveTargets movers, MoverOptions? moverOptions)
+    private static DryRunService DryRunServiceOf(IServiceProvider root, KeyMoveSetup setup, KeyMoveNode node, IKeyMovePlane plane, MoveTargets movers, MoverOptions? moverOptions, string prefix)
     {
-        var prefix = root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty;
         var units = root.GetRequiredService<IScanUnits>();
         var rate = root.GetRequiredService<IMoveRate>();
         var time = root.GetRequiredService<TimeProvider>();
@@ -859,13 +1154,11 @@ public static partial class RouterServiceCollectionExtensions
         }
 
         var previous = setup.BeforeAck;
-        return setup with { BeforeAck = (group, acting) => (previous?.Invoke(group, acting) ?? true) && Acknowledge(group, acting) };
+        var noRecords = setup.NoMoveRecords;
+        return setup with { BeforeAck = (group, acting) => (previous?.Invoke(group, acting) ?? true) && Acknowledge(group, acting), NoMoveRecords = (group, reads) => { noRecords?.Invoke(group, reads); streams.Release(group, reads); } };
 
-        bool Acknowledge(string group, ActedState acting)
-        {
-            streams.Acknowledge(group, acting);
-            return !listening.TryGetValue(group, out var own) || own.BeforeAck(acting);
-        }
+        bool Acknowledge(string group, ActedState acting) =>
+            streams.Acknowledge(group, acting) && (!listening.TryGetValue(group, out var own) || own.BeforeAck(acting));
     }
 
     // Bound from the router's section as the stack binds it, so the stream keys are the stack's without building it here.
@@ -930,17 +1223,16 @@ public static partial class RouterServiceCollectionExtensions
         }
     }
 
-    private static async Task<StartedMove> StartKeyMoveAsync(IServiceProvider root, RouterBuilder builder, LibraryMove move, KeyMoveNode keyMove, AdvertisementSetup? setup, IRedisConnector connector, KeyMoveOptions? timings, List<IHostedService> started, CancellationToken cancellationToken)
+    private static async Task<StartedMove> StartKeyMoveAsync(IServiceProvider root, RouterBuilder builder, LibraryMove move, KeyMoveNode keyMove, AdvertisementSetup? setup, IRedisConnector connector, string prefix, KeyMoveOptions? timings, List<IHostedService> started, CancellationToken cancellationToken)
     {
         var instances = await OpenInstanceMoveAsync(root, builder, keyMove, move, connector, started, cancellationToken).ConfigureAwait(false);
         var moveSetup = keyMove.Setup;
         var moverOptions = timings?.ApplyTo(builder.MoverOptions) ?? builder.MoverOptions;
 
         // An instance group moves its keys through the instance client, so it gets no in-place plane, mover or dry run.
-        var inPlace = instances is null ? InPlaceMoveOf(root, builder, keyMove, moverOptions) : null;
+        var inPlace = instances is null ? InPlaceMoveOf(root, builder, keyMove, moverOptions, prefix) : null;
 
         // Without adverts the node still acknowledges and polls, and leads nothing.
-        var prefix = root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty;
         var hosted = new KeyMoveHostedService(keyMove, connector, prefix, setup is null ? null : new RouterAdvertSource(setup.Store), setup?.Scope);
         await hosted.StartAsync(cancellationToken).ConfigureAwait(false);
         started.Add(hosted);
@@ -948,7 +1240,7 @@ public static partial class RouterServiceCollectionExtensions
         if (inPlace is not null)
         {
             // After the node, so the router stops the movers first.
-            var mover = new MoverHostedService(MoverHosts(root, moveSetup, keyMove, inPlace.Plane, inPlace.Movers, builder.MoverClock, moverOptions));
+            var mover = new MoverHostedService(MoverHosts(root, moveSetup, keyMove, inPlace.Plane, inPlace.Movers, builder.MoverClock, moverOptions, prefix));
             await mover.StartAsync(cancellationToken).ConfigureAwait(false);
             started.Add(mover);
         }
@@ -957,14 +1249,40 @@ public static partial class RouterServiceCollectionExtensions
         return new StartedMove(inPlace?.Plane, inPlace?.Movers, inPlace?.DryRuns, instances);
     }
 
-    private static InPlaceMove InPlaceMoveOf(IServiceProvider root, RouterBuilder builder, KeyMoveNode keyMove, MoverOptions? moverOptions)
+    private static InPlaceMove InPlaceMoveOf(IServiceProvider root, RouterBuilder builder, KeyMoveNode keyMove, MoverOptions? moverOptions, string prefix)
     {
         var moveSetup = keyMove.Setup;
         var plane = new NodePlane(keyMove, root.GetRequiredService<TimeProvider>(), moveSetup.Alert);
         var movers = new MoveTargets { Schedule = builder.MoverSchedule };
-        var dryRuns = DryRunServiceOf(root, moveSetup, keyMove, plane, movers, moverOptions);
+        var dryRuns = DryRunServiceOf(root, moveSetup, keyMove, plane, movers, moverOptions, prefix);
         keyMove.StartDryRun = dryRuns.RunBeforeStartAsync;
         return new InPlaceMove(plane, movers, dryRuns);
+    }
+
+    // The application's own connection was checked at registration; a named destination is checked once it is connected.
+    private static async Task CheckDestinationAsync(IServiceProvider root, RouterBuilder builder, CancellationToken cancellationToken)
+    {
+        if (NamedDestination(root, builder.InstanceMove) is not { } destination)
+        {
+            return;
+        }
+
+        await destination.ConnectAsync(cancellationToken).ConfigureAwait(false);
+        if (builder.SettleBound is null)
+        {
+            LibrarySettleBound.ThrowIfLiveBeyondHorizon(destination.Database.Multiplexer.Configuration);
+        }
+    }
+
+    // Only a versioned cache with a key format sweeps other versions on Clear, so only then is the prefix resolved. The prefix the router verified stands in if the sweep's own probe fails, so a prefixed connector never sweeps unprefixed keys.
+    private static async Task<VersionKeySweep?> VersionSweepAsync(RouterBuilder builder, IRedisConnector connector, string prefix, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        if (!builder.Routed.Values.Any(r => r.Version is not null && r.Format is not null))
+        {
+            return null;
+        }
+
+        return await VersionKeySweep.CreateAsync(connector, prefix, clock, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<LibraryParts> StartLibraryAsync(IServiceProvider root, RouterBuilder builder, LibraryMove move, AdvertisementSetup? setup, RouterCore core, KeyMoveOptions? timings, CancellationToken cancellationToken)
@@ -973,22 +1291,32 @@ public static partial class RouterServiceCollectionExtensions
         var started = new List<IHostedService>();
         try
         {
+            var connector = RouterConnector(root, builder);
+
+            await CheckDestinationAsync(root, builder, cancellationToken).ConfigureAwait(false);
+            RequireMaintainerKeysUnclaimed(root, builder, move);
+            if (root.GetRequiredKeyedService<StackMaintainerFacts>(StackName).Validate is { } validateMaintainer)
+            {
+                await validateMaintainer(cancellationToken).ConfigureAwait(false);
+            }
+
+            // Every start waits for a fresh state before it lets a moved group's streams go, whatever an earlier attempt released. Armed only once the destination is connected and checked, so a start that fails before then holds nothing; one that fails later lets go again.
+            move.Held?.Rearm();
+
             foreach (var service in root.GetRequiredKeyedService<StackServices>(StackName).HostedServices)
             {
                 await service.StartAsync(cancellationToken).ConfigureAwait(false);
                 started.Add(service);
             }
 
-            var connector = RouterConnector(root, builder);
+            var prefix = await RouterKeyPrefixAsync(root, builder, cancellationToken).ConfigureAwait(false);
             var moved = keyMove is { HasGroups: true }
-                ? await StartKeyMoveAsync(root, builder, move, keyMove, setup, connector, timings, started, cancellationToken).ConfigureAwait(false)
+                ? await StartKeyMoveAsync(root, builder, move, keyMove, setup, connector, prefix, timings, started, cancellationToken).ConfigureAwait(false)
                 : null;
 
-            // Only a versioned cache with a key format sweeps other versions on Clear, so only then is the prefix resolved.
-            var sweep = builder.Routed.Values.Any(r => r.Version is not null && r.Format is not null)
-                ? await VersionKeySweep.CreateAsync(connector, root.GetService<IOptions<RedisCacheOptions>>()?.Value.KeyPrefix ?? string.Empty, core.Clock, cancellationToken).ConfigureAwait(false)
-                : null;
+            var sweep = await VersionSweepAsync(builder, connector, prefix, core.Clock, cancellationToken).ConfigureAwait(false);
             var parts = CollectLibraryParts(root, builder, connector, started, moved?.Plane, moved?.Movers, moved?.DryRuns, core, sweep, timings);
+            parts = parts with { DisarmHolds = move.Held is { } held ? held.Disarm : null };
             return moved?.Instances is not { } instances ? parts : parts with { InstanceMoves = instances.For, InstanceTransports = instances.Transport };
         }
         catch
@@ -1006,6 +1334,8 @@ public static partial class RouterServiceCollectionExtensions
                 }
             }
 
+            // The node is stopped first, so no acknowledgement can arm a hold after this; one that still arrives is refused.
+            move.Held?.Disarm();
             throw;
         }
     }
@@ -1017,7 +1347,7 @@ public static partial class RouterServiceCollectionExtensions
     private static partial void LogCutoverWithoutSourceConnection(ILogger logger);
 
     /// <summary>The key move node the library starts with, and the listening of each instance move group.</summary>
-    private sealed record LibraryMove(KeyMoveNode? Node, Dictionary<string, InstanceListening>? Listening, InstanceHostGates? Gates, InstanceStreamParts? Streams = null);
+    private sealed record LibraryMove(KeyMoveNode? Node, Dictionary<string, InstanceListening>? Listening, InstanceHostGates? Gates, InstanceStreamParts? Streams = null, InstanceStreams? Held = null);
 
     private sealed record StartedMove(IKeyMovePlane? Plane, MoveTargets? Movers, DryRunService? DryRuns, InstanceMoveHost? Instances);
 

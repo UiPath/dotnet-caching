@@ -114,6 +114,51 @@ public sealed class InstanceSideTests
         logical.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData("app:lock", false)]
+    [InlineData("app:q:stream$", false)]
+    [InlineData("app:s:k", true)]
+    [InlineData("app:q:stream", true)]
+    public void The_lock_and_the_quarantine_hashes_of_the_sides_maintainer_are_no_data_to_scan_whatever_pattern_matches_them(string logical, bool owned)
+    {
+        using var views = Views(out _, out _);
+        var maintainer = new MaintainerKeys("app:lock", stream => "app:q:" + stream + "$");
+        var caps = new SideCapabilities([], ScanMode.PerShard, false, [], []);
+        var side = new InstanceSide(views, RecordSide.Dst, new MoveKeyNames(string.Empty, Library, false), caps, [Library], maintainer);
+        var plain = new InstanceSide(views, RecordSide.Dst, new MoveKeyNames(string.Empty, Library, false), caps, [Library]);
+
+        side.TryGetOwnedLogicalKey(logical, out _).Should().Be(owned);
+        plain.TryGetOwnedLogicalKey(logical, out _).Should().BeTrue("a side with no maintainer takes every key under an owned prefix");
+    }
+
+    [Theory]
+    [InlineData("app:lock", RedisType.Hash)]
+    [InlineData("app:q:stream$", RedisType.String)]
+    public void A_maintainer_shaped_key_a_cache_of_the_other_kind_owns_is_data_to_scan_too(string logical, RedisType claimedAs)
+    {
+        using var views = Views(out _, out _);
+        var maintainer = new MaintainerKeys("app:lock", stream => "app:q:" + stream + "$");
+        var caps = new SideCapabilities([], ScanMode.PerShard, false, [], []);
+        var side = new InstanceSide(views, RecordSide.Dst, new MoveKeyNames(string.Empty, Library, false), caps, [Library], maintainer, (key, type) => key == logical && type == claimedAs);
+
+        side.TryGetOwnedLogicalKey(logical, out _).Should().BeTrue("the cache claims it under the other supported type");
+    }
+
+    [Theory]
+    [InlineData("app:lock", true)]
+    [InlineData("app:q:stream$", true)]
+    [InlineData("app:s:k", true)]
+    public void A_maintainer_shaped_key_a_cache_claims_is_data_to_scan_as_the_inventory_counts_it(string logical, bool owned)
+    {
+        using var views = Views(out _, out _);
+        var maintainer = new MaintainerKeys("app:lock", stream => "app:q:" + stream + "$");
+        var caps = new SideCapabilities([], ScanMode.PerShard, false, [], []);
+        var side = new InstanceSide(views, RecordSide.Dst, new MoveKeyNames(string.Empty, Library, false), caps, [Library], maintainer, (key, type) => key == logical && type == (key == "app:lock" ? RedisType.String : RedisType.Hash));
+
+        side.TryGetOwnedLogicalKey(logical, out _).Should().Be(owned);
+        side.TryGetOwnedLogicalKey("app:lock", out _).Should().Be(logical == "app:lock", "an unclaimed lock is still skipped");
+    }
+
     [Fact]
     public void An_empty_source_prefix_preserves_the_logical_key()
     {

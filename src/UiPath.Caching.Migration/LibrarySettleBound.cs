@@ -47,6 +47,20 @@ internal static class LibrarySettleBound
             return;
         }
 
+        ThrowIfBeyondHorizon(timeout);
+    }
+
+    /// <summary>The same refusal for a connection that is already live, from the configuration text it reports; a text that cannot be read is not refused.</summary>
+    public static void ThrowIfLiveBeyondHorizon(string? liveConfiguration)
+    {
+        if (CommandTimeout(liveConfiguration) is { } timeout)
+        {
+            ThrowIfBeyondHorizon(timeout);
+        }
+    }
+
+    private static void ThrowIfBeyondHorizon(TimeSpan timeout)
+    {
         if (timeout > Horizon)
         {
             throw new InvalidOperationException($"The connection's effective command timeout of {timeout} is longer than the {Horizon.TotalHours:0} hours the router can keep a write of unknown outcome protected. Lower the typed SyncTimeout or AsyncTimeout, their connection-string equivalents (syncTimeout or asyncTimeout), or the maintenance relaxed timeout.");

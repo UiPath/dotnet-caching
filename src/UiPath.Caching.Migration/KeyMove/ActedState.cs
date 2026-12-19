@@ -5,6 +5,9 @@ internal sealed record ActedState(string State, string Direction, long Ep, strin
     /// <summary>The leader published acknowledgement of this identity after the nodes drained the previous epoch.</summary>
     public bool AllAcknowledged { get; init; }
 
+    /// <summary>The reads of the state the node had made when it evaluated the rules this identity came from; 0 when not stamped.</summary>
+    public long Reads { get; init; }
+
     public static ActedState From(StateRecord record) => new(record.State, record.Direction, record.Ep, record.Id, record.NPop, record.Swept == record.Id)
     {
         AllAcknowledged = record.AllAck == record.Id,

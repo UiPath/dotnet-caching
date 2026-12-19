@@ -32,6 +32,12 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
 
         // A monitor that was stopped keeps its trackers, and every one of them is polled again.
         var trackers = list.Select(r => _groups[r.Name]).Distinct().ToArray();
+        foreach (var tracker in trackers)
+        {
+            // What a tracker sampled in an earlier start is no evidence now: the first read of this one takes its own.
+            tracker.ForgetSample();
+        }
+
         _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var token = _stop.Token;
         _loops = [.. trackers.Select(t => Task.Run(() => RunAsync(t, token), CancellationToken.None))];
@@ -54,6 +60,35 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     public GroupRules RulesFor(string group) =>
         _groups.TryGetValue(group, out var tracker) ? GroupRuleEvaluator.Evaluate(tracker.View(), options) : GroupRules.Unaffected;
 
+    /// <summary>The rules, with the number of the read whose control sample a release of the streams may stand on, or 0 when the latest snapshot does not itself confirm one: a release rests on that snapshot alone, taken with a sample of its own, never on an older read or a sample kept from an earlier start.</summary>
+    public (GroupRules Rules, long Reads) RulesAndReadFor(string group) =>
+        _groups.TryGetValue(group, out var tracker) ? Stand(tracker.View()) : (GroupRules.Unaffected, 0);
+
+    /// <summary>Runs <paramref name="apply"/> on the rules and read of the latest snapshot, with no read of the group able to land before it is done: a decision to release is made and applied under one hold, so a newer read always wins. It does not run while a read is under way, and is then false, for the next tick to try again.</summary>
+    public bool UnderLatest(string group, Func<GroupRules, long, bool> apply)
+    {
+        if (!_groups.TryGetValue(group, out var tracker) || !tracker.Reading.Wait(0, CancellationToken.None))
+        {
+            return false;
+        }
+
+        try
+        {
+            var (rules, reads) = Stand(tracker.View());
+            var applied = apply(rules, reads);
+            if (applied && reads > 0 && rules.Acting is { } acted && !StreamMoveHold.LastsAt(acted.State))
+            {
+                // Released on a sample this read took: until the identity changes or the next start, further reads may reuse it.
+                tracker.Released(acted);
+            }
+
+            return applied;
+        }
+        finally
+        {
+            tracker.Reading.Release();
+        }
+    }
     /// <summary>How many state reads of the group the node made; 0 for a group it does not follow.</summary>
     public long StateReads(string group) => _groups.TryGetValue(group, out var tracker) ? tracker.Reads : 0;
 
@@ -185,17 +220,36 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         return made;
     }
 
+    // A release stands only on a sample taken in the very read it is decided on: one an earlier read took, or an earlier start kept, is never evidence.
+    private static long FreshStamp(GroupView view) => view.SampledReads == view.Reads ? view.SampledReads : 0;
+
     private static bool NeedsSample(GroupView view) => view.Answer != StateAnswer.Present || view.Conflict is not null;
 
     private static bool CanReuseInstanceSample(GroupView before, StateRecord? record) =>
-        !NeedsSample(before) && !before.DstReadFailed && before.SrcReadAlert is null &&
-        before.State is { Durable: true } prior && record is { Durable: true } &&
+        !NeedsSample(before) && before.SampledReads > 0 && !before.DstReadFailed && before.SrcReadAlert is null &&
+        before.State is { Durable: true } prior && (StreamMoveHold.LastsAt(prior.State) || before.Released == prior.Identity) && record is { Durable: true } &&
         record.Ep == prior.Ep && record.Id == prior.Id;
 
     // A Src that refuses the probe (ACL or unknown command), or a reader with no Src side, cannot give evidence however often it is retried.
     private static string SourceAlert(Exception? ex) =>
         ex is NotSupportedException || (ex is not null && RedisUtils.IsServerRefusal(ex)) ? KeyMoveGateIds.SrcProbeUnsupported : KeyMoveGateIds.SrcUnreachable;
 
+    private (GroupRules Rules, long Reads) Stand(GroupView view)
+    {
+        var rules = GroupRuleEvaluator.Evaluate(view, options);
+        if (rules.Acting is not { } acting)
+        {
+            return (rules, FreshStamp(view));
+        }
+
+        // A state that holds the streams is no release: there is no read for it to stand on.
+        if (StreamMoveHold.LastsAt(acting.State))
+        {
+            return (rules, 0);
+        }
+
+        return (rules, GroupRuleEvaluator.IsAbsentAfterTerminal(view, options) || GroupRuleEvaluator.ConfirmsTerminal(view, acting, options) ? FreshStamp(view) : 0);
+    }
     private async Task<bool> ReadAndAlertAsync(string group, GroupTracker tracker, CancellationToken cancellationToken)
     {
         bool read;

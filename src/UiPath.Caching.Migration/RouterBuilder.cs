@@ -14,6 +14,7 @@ public sealed class RouterBuilder
     private readonly Dictionary<string, RoutedEntry> _routed = [with(StringComparer.Ordinal)];
     private readonly HashSet<string> _sourcelessGroups = [with(StringComparer.Ordinal)];
     private readonly HashSet<string> _names = [with(StringComparer.Ordinal)];
+    private readonly StackReservedKeyspace _reserved = new();
     private readonly Dictionary<string, string> _excluded = [with(StringComparer.Ordinal)];
     private readonly HashSet<string> _hashNames = [with(StringComparer.Ordinal)];
     private readonly Dictionary<string, int> _hashMaxFields = [with(StringComparer.Ordinal)];
@@ -108,6 +109,7 @@ public sealed class RouterBuilder
         ArgumentNullException.ThrowIfNull(registration);
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Name);
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Group);
+        registration = registration.WithReservedKeys(_reserved);
         RouterGroupNames.ThrowIfInvalid(registration.Group, nameof(registration));
         RequireSourceChoice(registration.WithoutSource, registration.Source is not null, registration.Name, nameof(registration));
         ArgumentOutOfRangeException.ThrowIfLessThan(registration.LocalCap, TimeSpan.Zero);
@@ -216,6 +218,7 @@ public sealed class RouterBuilder
         ArgumentNullException.ThrowIfNull(registration);
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Name);
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Group);
+        registration = registration.WithReservedKeys(_reserved);
         RouterGroupNames.ThrowIfInvalid(registration.Group, nameof(registration));
         RequireSourceChoice(registration.WithoutSource, registration.Source is not null, registration.Name, nameof(registration));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(registration.PendingWindow, TimeSpan.Zero);
@@ -267,8 +270,8 @@ public sealed class RouterBuilder
     {
         ArgumentNullException.ThrowIfNull(registration);
         ArgumentNullException.ThrowIfNull(registration.Cache);
-        RegisterSet(registration);
-        _setCaches[registration.Name] = registration.Cache;
+        registration = RegisterSet(registration);
+        _setCaches[registration.Name] = registration.Cache!;
         _registrations.Add(core => (registration.Name, typeof(ISetCache), new RoutedSetCache(core, registration, Moves(registration.Name), InstanceMoveGroups.Contains(registration.Group))));
         return this;
     }
@@ -283,7 +286,7 @@ public sealed class RouterBuilder
             throw new ArgumentException($"Set cache '{registration.Name}' gives both a Cache and a factory; give one of them.", nameof(registration));
         }
 
-        RegisterSet(registration);
+        registration = RegisterSet(registration);
         _setFactories[registration.Name] = cache;
         _registrations.Add(core => (registration.Name, typeof(ISetCache), new RoutedSetCache(core, registration.With(ResolvedSet(registration.Name)), Moves(registration.Name), InstanceMoveGroups.Contains(registration.Group))));
         return this;
@@ -463,6 +466,9 @@ public sealed class RouterBuilder
     /// <summary>The groups of the registered caches, which the per-group settings are polled for.</summary>
     internal IReadOnlyList<string> ListGroups() => [.. _routed.Values.Select(entry => entry.Group).Distinct(StringComparer.Ordinal)];
 
+    /// <summary>From now on a routed cache whose key map gives a key that starts with <paramref name="prefix"/> fails with an <see cref="InvalidOperationException"/> instead of reaching Redis: the stack's own maintainer keeps its lock and quarantine hashes there.</summary>
+    internal void ReserveKeys(string prefix, IRedisConnector? destination = null) => _reserved.Reserve(prefix, destination);
+
     internal RouterBuilder UseKeyMoveSetup(KeyMoveSetup setup)
     {
         KeyMove = setup ?? throw new ArgumentNullException(nameof(setup));
@@ -598,12 +604,13 @@ public sealed class RouterBuilder
         return (version, previous);
     }
 
-    private void RegisterSet(RouterSetCacheRegistration registration)
+    private RouterSetCacheRegistration RegisterSet(RouterSetCacheRegistration registration)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Name);
         ArgumentException.ThrowIfNullOrWhiteSpace(registration.Group);
         RouterGroupNames.ThrowIfInvalid(registration.Group, nameof(registration));
         ArgumentNullException.ThrowIfNull(registration.RedisKey);
+        registration = registration.WithReservedKeys(_reserved);
         if (_excluded.ContainsKey(registration.Name))
         {
             throw new ArgumentException($"Cache '{registration.Name}' is listed as excluded, so it cannot also be registered.", nameof(registration));
@@ -616,6 +623,7 @@ public sealed class RouterBuilder
 
         _setNames.Add(registration.Name);
         _routed[registration.Name] = new RoutedEntry(registration.Group, registration.RedisKey, Version: null);
+        return registration;
     }
 
     // The drain switch writes Redis itself, so a cache with a memory tier would keep members it no longer holds.

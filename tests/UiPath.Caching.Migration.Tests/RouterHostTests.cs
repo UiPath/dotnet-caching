@@ -32,6 +32,29 @@ public sealed class RouterHostTests
     }
 
     [Fact]
+    public async Task A_router_with_no_instance_move_and_broadcast_off_needs_no_namespace_to_describe_its_maintainer()
+    {
+        var settings = new Dictionary<string, string?>
+        {
+            ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
+            ["Caching:Connections:Redis:ConnectionString"] = "127.0.0.1:1",
+            ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
+            ["Caching:Connections:Redis:PlannedMaintenanceEnabled"] = "false",
+            ["Caching:BroadcastEnabled"] = "false",
+        };
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+        var services = new ServiceCollection().AddLogging();
+        services.AddCaching(configuration, builder => builder.AddRedisConnection());
+        services.AddCachingRouter(configuration, router => router.Add(new RouterCacheRegistration<Item> { Name = "items", Group = "g", Source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch)), RedisKey = key => key }).UseLibraryWhen(_ => true).UseEnvelope(new InPlaceEnvelopeProxy()));
+        await using var provider = services.BuildServiceProvider();
+
+        var facts = provider.GetRequiredKeyedService<StackMaintainerFacts>(RouterServiceCollectionExtensions.StackName);
+
+        facts.Registered.Should().BeFalse("no instance move names a destination, so the stack runs no maintainer");
+        facts.Owns.Should().BeNull();
+    }
+
+    [Fact]
     public async Task A_real_host_starts_when_the_library_stack_cannot_be_built_and_the_router_is_in_bypass()
     {
         using var host = new HostBuilder().ConfigureServices(services => Copy(Register(connector: false, identity: null), services)).Build();

@@ -12,6 +12,9 @@ internal enum InstanceKeyClass
     Claim,
     WriteDeadline,
     NodeList,
+
+    /// <summary>The stream maintainer's lock or a quarantine hash of one of its streams: infrastructure, not data.</summary>
+    Maintainer,
     Lock,
     ForeignSource,
 

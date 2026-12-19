@@ -9,7 +9,10 @@ internal sealed record InstanceKeyRegistration(
     IReadOnlyList<string>? LockPatterns = null,
     IReadOnlyList<string>? PinnedPatterns = null,
     IReadOnlyDictionary<string, RedisType>? RouterRecords = null,
-    IReadOnlyDictionary<string, RedisType>? DestinationOnlyRecords = null)
+    IReadOnlyDictionary<string, RedisType>? DestinationOnlyRecords = null,
+    MaintainerKeys? SourceMaintainer = null,
+    MaintainerKeys? DestinationMaintainer = null,
+    Func<string, RedisType, bool>? CacheClaims = null)
 {
     private const string VersionSet = "vers:";
     private const string VersionAnchors = "vers-anchor:";
@@ -48,6 +51,26 @@ internal sealed record InstanceKeyRegistration(
         }
 
         return owner;
+    }
+
+    /// <summary>Whether any group's cache claims the key as its data, whether or not the claim is valid: an owner, a second one, a blocker, or a key a version of it left behind. Unlike <see cref="FinalDataOwner"/>, a claim that is invalid still counts.</summary>
+    public static bool ClaimedByCache(IGroupKeySpace space, IReadOnlyList<string> groups, string key, RedisType type)
+    {
+        if (KeyInventory.KindOf(type) is null)
+        {
+            return false;
+        }
+
+        foreach (var group in groups)
+        {
+            var inspection = KeyInventory.InspectKey(space, group, MoveSide.Standard, key, type, includeUnversioned: true, out _)!.Value;
+            if (inspection.Blockers.Count != 0 || inspection.ObsoleteStandardOf is not null || inspection.DeadVersionOf is not null || inspection.Owners.Count != 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public static string? StateGroup(string library, string logical) => TaggedGroup(library, logical, "}:state");
@@ -99,6 +122,10 @@ internal sealed record InstanceKeyRegistration(
         var group = suffix[4..].ToString();
         return ClaimGrammar.ValidGroup(group) ? group : null;
     }
+
+    /// <summary>Whether a key the classification took for the maintainer's lock or a quarantine hash is the maintainer's only with its own evidence, which the inventory then reads: a lease value at the lock, the owner marker in the hash.</summary>
+    public bool NeedsOwnerProof(InstanceSide side) =>
+        (side.IsDestination ? DestinationMaintainer : SourceMaintainer) is { RequiresOwnerMarker: true };
 
     public InstanceKeyClass Classify(InstanceSide side, string logical, RedisType type, out string? owner)
     {
@@ -207,6 +234,33 @@ internal sealed record InstanceKeyRegistration(
         return null;
     }
 
+    // The maintainer's lock by its exact name and its quarantine hashes by the library's reserved marker, so no application key is taken for either.
+    private InstanceKeyClass? ClassifyMaintainer(InstanceSide side, string key, RedisType type)
+    {
+        if ((side.IsDestination ? DestinationMaintainer : SourceMaintainer) is not { } maintainer)
+        {
+            return null;
+        }
+
+        // The names first, which is cheap; only a key with one of them has its ownership looked at.
+        var isLock = key == maintainer.LockKey;
+        if (!isLock && !maintainer.IsQuarantineKey(key, side.ConnectionPrefix))
+        {
+            return null;
+        }
+
+        // A key a cache claims, rightly or in conflict with another, is not exempt: a custom key map cannot hide cache data or an ambiguity behind the maintainer's names. A cache of either supported kind counts, whatever type the key has now, since the move would write its own kind over it.
+        if (ClaimedAs(key, RedisType.String) || ClaimedAs(key, RedisType.Hash))
+        {
+            return null;
+        }
+
+        var expected = isLock ? RedisType.String : RedisType.Hash;
+        return type == expected ? InstanceKeyClass.Maintainer : InstanceKeyClass.Invalid;
+    }
+
+    private bool ClaimedAs(string key, RedisType type) => CacheClaims?.Invoke(key, type) ?? FinalOwner(key, type) is not null;
+
     private InstanceKeyClass? ClassifyLibrary(InstanceSide side, string key, RedisType type)
     {
         var prefix = side.LibraryPrefix;
@@ -223,6 +277,11 @@ internal sealed record InstanceKeyRegistration(
         if (key == NodeListKey)
         {
             return type == RedisType.Hash ? InstanceKeyClass.NodeList : InstanceKeyClass.Invalid;
+        }
+
+        if (ClassifyMaintainer(side, key, type) is { } maintainer)
+        {
+            return maintainer;
         }
 
         if (Matches(LockPatterns, key))

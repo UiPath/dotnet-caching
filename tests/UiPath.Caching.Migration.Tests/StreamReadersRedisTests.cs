@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute.ExceptionExtensions;
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
+using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests;
 
@@ -304,6 +305,30 @@ public sealed class StreamReadersRedisTests(RedisFixture fixture) : IAsyncLifeti
         // No source connection: the node entry, the scan and the group reads all go over the application's connector.
         var setup = AdvertisementSetup.TryCreate(root, new RouterBuilder().UseCutoverWhen(_ => true), "p1", section, NullLogger.Instance);
 
+        var readers = setup!.StreamReaders.Should().BeOfType<StreamReaders>().Subject;
+        (await readers.ReadAsync(Ct)).Groups.Should().Equal("urn:old-build");
+    }
+
+    [Fact]
+    public async Task With_a_named_destination_the_streams_of_the_application_are_scanned_over_the_application_connector_and_its_prefix()
+    {
+        Assert.SkipUnless(fixture.Enabled, Skip);
+        var prefix = _run + ":svc:";
+        await StreamWithReaderAsync("a", "urn:old-build", prefix + StreamPrefix());
+        await StreamWithReaderAsync("b", "urn:on-destination", _run + ":dst:" + StreamPrefix());
+        var section = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Caching:KeyNamespace"] = _run }).Build().GetSection("Caching");
+        var destination = new PrefixingConnector(_redis!, _run + ":dst:");
+        var root = Root(null, _run, streams: true, new PrefixingConnector(_redis!, prefix));
+        var builder = new RouterBuilder()
+            .Add(new RouterCacheRegistration<Item> { Name = "items", Group = "g1", Source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch)), RedisKey = key => key })
+            .UseCutoverWhen(_ => true);
+        builder.UseInstanceMove(
+            new InstanceMoveOptions { Source = new PrefixingConnector(_redis!, _run + ":src:"), StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)), Groups = ["g1"], ClockRegressionBound = TimeSpan.Zero, Destination = destination },
+            moves => moves.UseLibraryKeyPrefix("lib:").AddGroup("g1"));
+
+        var setup = AdvertisementSetup.TryCreate(root, builder, "p1", section, NullLogger.Instance);
+
+        // The application's caches stay on its connector, so its older nodes read their streams there, not on the destination.
         var readers = setup!.StreamReaders.Should().BeOfType<StreamReaders>().Subject;
         (await readers.ReadAsync(Ct)).Groups.Should().Equal("urn:old-build");
     }

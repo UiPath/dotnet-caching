@@ -43,6 +43,15 @@ internal sealed class ScriptedPrimary
     // The field count HLEN answers for a key; the commands issued are recorded in HashLengthReads.
     public Dictionary<RedisKey, long> HashLengths { get; } = [];
 
+    // The value HGET answers for a hash's owner marker field, by key; a hash with no entry has no marker.
+    public Dictionary<RedisKey, string> OwnerMarkers { get; } = [];
+
+    // The value GET answers for a string key; a key with no entry answers nil.
+    public Dictionary<RedisKey, string> StringValues { get; } = [];
+
+    // Keys that expire right after the first TYPE that reads them: a later TYPE, GET or HGET finds them gone.
+    public HashSet<RedisKey> VanishAfterType { get; } = [];
+
     public int ScanCountHint { get; private set; }
 
     public List<RedisKey> HashLengthReads { get; } = [];
@@ -96,10 +105,25 @@ internal sealed class ScriptedPrimary
         return command switch
         {
             ScanCommand => RedisResult.Create([RedisResult.Create((RedisValue)"0"), RedisResult.Create([.. keys.Keys.Select(RedisResult.Create)])]),
-            "TYPE" => RedisResult.Create((RedisValue)(keys.GetValueOrDefault((RedisKey)args.First()) ?? "none")),
+            "TYPE" => RedisResult.Create((RedisValue)TypeOf(keys, (RedisKey)args.First())),
             "HLEN" => RedisResult.Create(HashLength((RedisKey)args.First())),
+            "GET" => RedisResult.Create(StringValues.TryGetValue((RedisKey)args.First(), out var text) ? (RedisValue)text : RedisValue.Null),
+            "HGET" => RedisResult.Create(OwnerMarkers.TryGetValue((RedisKey)args.First(), out var marker) ? (RedisValue)marker : RedisValue.Null),
             _ => throw new NotSupportedException(command),
         };
+    }
+
+    private string TypeOf(Dictionary<RedisKey, string> keys, RedisKey key)
+    {
+        var type = keys.GetValueOrDefault(key) ?? "none";
+        if (VanishAfterType.Remove(key))
+        {
+            keys.Remove(key);
+            StringValues.Remove(key);
+            OwnerMarkers.Remove(key);
+        }
+
+        return type;
     }
 
     private long HashLength(RedisKey key)

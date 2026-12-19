@@ -116,7 +116,7 @@ internal sealed class MoveViews : IDisposable
         new(() => sourcePrefixed, () => destination, sourcePrefix, destinationPrefix, new ConnectionChanges(sourcePrefixed.Multiplexer, destination.Multiplexer));
 
     // The prefix of a connector, from its own detection, held to the bytes its database puts on the wire and to a configured prefix.
-    private static async Task<string> VerifiedPrefixAsync(IRedisConnector connector, string configured, string side, ILogger logger, CancellationToken cancellationToken)
+    internal static async Task<string> VerifiedPrefixAsync(IRedisConnector connector, string configured, string side, ILogger logger, CancellationToken cancellationToken)
     {
         var database = connector.Database;
         var prefix = await ConnectorKeyPrefix.For(connector).GetAsync(database, configured, logger, cancellationToken).ConfigureAwait(false);

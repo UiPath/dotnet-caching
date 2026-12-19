@@ -242,6 +242,89 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_maintainer_with_its_lock_scoped_to_the_namespace_deletes_an_old_empty_stream_only_where_scripts_run(bool refuseScripts)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
+
+        var cacheOptions = new CacheOptions { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10] };
+        var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions).GetRedisKey("topic");
+        using var inner = NewConnector();
+        await inner.ConnectAsync(TestContext.Current.CancellationToken);
+        using var connector = new PrefixingConnector(inner, string.Format(CultureInfo.InvariantCulture, "{{{0}}}:", cacheOptions.KeyNamespace), decorated: false, refuseScripts: refuseScripts);
+        await connector.Database.StreamAddAsync(streamKey, "field", "value", "1-1");
+        await connector.Database.StreamDeleteAsync(streamKey, ["1-1"]);
+
+        try
+        {
+            var maintainer = new RedisStreamHealthMaintainer(
+                connector,
+                NullTelemetryProvider.Instance,
+                Options.Create(new RedisStreamsTopicOptions { MaintainerEnabled = true }),
+                Options.Create(new RedisCacheOptions { Enabled = true }),
+                Options.Create(cacheOptions),
+                NullLogger<RedisStreamHealthMaintainer>.Instance,
+                Clock)
+            {
+                ScopeLockToNamespace = true,
+            };
+            maintainer.Initialize();
+
+            await maintainer.CheckStreamsAsync(TestContext.Current.CancellationToken);
+
+            (await connector.Database.KeyExistsAsync(streamKey)).Should().Be(refuseScripts, "without scripts the quarantine and the stream are left alone, and with them the old empty stream is deleted");
+        }
+        finally
+        {
+            await connector.Database.KeyDeleteAsync(streamKey);
+        }
+    }
+    [Fact]
+    public async Task A_quarantine_hash_of_a_scoped_maintainer_keeps_a_lifetime_shorter_than_a_second()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
+
+        var cacheOptions = new CacheOptions { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10] };
+        var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions).GetRedisKey("topic");
+        using var connector = NewConnector();
+        await connector.ConnectAsync(TestContext.Current.CancellationToken);
+        var db = connector.Database;
+        await db.StreamAddAsync(streamKey, "field", "value");
+        await db.StreamCreateConsumerGroupAsync(streamKey, "group", "0-0");
+        await db.StreamReadGroupAsync(streamKey, "group", "pod", StreamPosition.NewMessages);
+        var maintainer = new RedisStreamHealthMaintainer(
+            connector,
+            NullTelemetryProvider.Instance,
+            Options.Create(new RedisStreamsTopicOptions { MaintainerEnabled = true, MaintainerQuarantineInterval = TimeSpan.FromMilliseconds(50) }),
+            Options.Create(new RedisCacheOptions { Enabled = true }),
+            Options.Create(cacheOptions),
+            NullLogger<RedisStreamHealthMaintainer>.Instance,
+            Clock)
+        {
+            ScopeLockToNamespace = true,
+        };
+        maintainer.Initialize();
+        var quarantineKey = maintainer.QuarantineKey(streamKey);
+
+        try
+        {
+            await db.HashSetAsync(quarantineKey, RedisStreamHealthMaintainer.OwnerField, RedisStreamHealthMaintainer.OwnerValue);
+
+            await maintainer.CheckStreamsAsync(TestContext.Current.CancellationToken);
+
+            // Ten times 50 ms is half a second, which a whole-second expiry reads as none and deletes the hash at once.
+            (await db.KeyTimeToLiveAsync(quarantineKey)).Should().NotBeNull().And.BeGreaterThan(TimeSpan.Zero);
+        }
+        finally
+        {
+            await db.KeyDeleteAsync(quarantineKey);
+            await db.KeyDeleteAsync(streamKey);
+        }
+    }
     [Fact]
     public async Task Two_maintainers_swapping_the_lock_never_both_report()
     {
@@ -341,6 +424,36 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
         }
     }
 
+    /// <summary>A database of a server that refuses every script, as one with scripting disabled for the user does.</summary>
+    public class ScriptRefusingDatabase : DispatchProxy
+    {
+        private IDatabase _inner = default!;
+
+        public static IDatabase Wrap(IDatabase inner)
+        {
+            var proxy = Create<IDatabase, ScriptRefusingDatabase>();
+            ((ScriptRefusingDatabase)(object)proxy)._inner = inner;
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod!.Name.StartsWith("ScriptEvaluate", StringComparison.Ordinal))
+            {
+                throw new RedisCommandException("The command is not available: EVAL");
+            }
+
+            try
+            {
+                return targetMethod.Invoke(_inner, args);
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException is not null)
+            {
+                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
+        }
+    }
     /// <summary>Keeps the gauge callbacks it is given so a test can read them.</summary>
     private sealed class GaugeCollector : ICachingTelemetryProvider, IObservableTelemetryProvider
     {
@@ -374,7 +487,7 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
     }
 
     /// <summary>What an application's own connector does: every command goes through a <c>WithKeyPrefix</c> database.</summary>
-    private sealed class PrefixingConnector(RedisConnector inner, string prefix, bool decorated, bool exposePrimaries = true, int? database = null) : IRedisConnector
+    private sealed class PrefixingConnector(RedisConnector inner, string prefix, bool decorated, bool exposePrimaries = true, int? database = null, bool refuseScripts = false) : IRedisConnector
     {
         public event EventHandler? OnConnectionFailed
         {
@@ -398,9 +511,11 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
 
         public Version Version => inner.Version;
 
-        public IDatabase Database => decorated
-            ? ForwardingDatabase.Wrap(Selected.WithKeyPrefix(prefix))
-            : Selected.WithKeyPrefix(prefix);
+        public IDatabase Database => refuseScripts
+            ? ScriptRefusingDatabase.Wrap(Selected.WithKeyPrefix(prefix))
+            : decorated
+                ? ForwardingDatabase.Wrap(Selected.WithKeyPrefix(prefix))
+                : Selected.WithKeyPrefix(prefix);
 
         public ISubscriber Subscriber => inner.Subscriber;
 

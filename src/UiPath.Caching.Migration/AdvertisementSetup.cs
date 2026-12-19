@@ -73,7 +73,7 @@ internal sealed record AdvertisementSetup(
                 // The move's source connector adds its own prefix, so its node hash takes the name without this one.
                 SourceStore = builder.InstanceMove is { } move ? new RouterAdvertisementStore(SourceDatabase(move.Source), nodeList) : null,
                 ApplicationSource = application,
-                StreamReaders = builder.CutoverPredicate is null ? null : StreamReadersOf(root, section, database, negotiation, redisOptions?.KeyPrefix ?? string.Empty, logger, () => RouterServiceCollectionExtensions.RouterConnector(root, builder)),
+                StreamReaders = builder.CutoverPredicate is null ? null : StreamReadersOf(root, builder, section, database, negotiation, redisOptions?.KeyPrefix ?? string.Empty, logger),
             };
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -81,6 +81,24 @@ internal sealed record AdvertisementSetup(
             AdvertisementSetupLog.SetupFailed(logger, ex);
             return null;
         }
+    }
+
+    /// <summary>The application's streams are read through the connector they live on: the router's, or with a named destination the application's own, whose database and prefix are not the destination's.</summary>
+    internal static StreamReaders? StreamReadersOf(IServiceProvider root, RouterBuilder builder, IConfigurationSection section, Func<CancellationToken, ValueTask<IDatabase>> routerDatabase, FormatNegotiationOptions negotiation, string configuredPrefix, ILogger logger)
+    {
+        if (RouterServiceCollectionExtensions.NamedDestination(root, builder.InstanceMove) is null)
+        {
+            return StreamReadersOf(root, section, routerDatabase, negotiation, configuredPrefix, logger, () => RouterServiceCollectionExtensions.RouterConnector(root, builder));
+        }
+
+        async ValueTask<IDatabase> Application(CancellationToken token)
+        {
+            var connector = root.GetRequiredService<IRedisConnector>();
+            await connector.ConnectAsync(token).ConfigureAwait(false);
+            return connector.Database;
+        }
+
+        return StreamReadersOf(root, section, Application, negotiation, configuredPrefix, logger);
     }
 
     /// <summary>Settings <c>Cutover:IgnoreStreamReaders</c> (true turns the check off) and <c>Cutover:IgnoredStreamReaders</c> (group names the check skips) are read from the router's section.</summary>

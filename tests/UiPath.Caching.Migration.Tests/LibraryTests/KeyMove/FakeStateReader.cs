@@ -24,6 +24,12 @@ internal sealed class FakeStateReader : IStateReader
 
     public int Probes => Volatile.Read(ref _probes);
 
+    /// <summary>While set, a state read does not end until it completes.</summary>
+    public TaskCompletionSource? Block { get; set; }
+
+    /// <summary>Completed by the first control sample taken after it is set.</summary>
+    public TaskCompletionSource? SampleTaken { get; set; }
+
     public static StateRecord Record(string state, long ep, string id = "id", bool durable = true, string direction = "fwd", int nPop = 0, string swept = "") =>
         new(state, direction, ep, id, durable, nPop, string.Empty, null, "a", "cs", string.Empty, swept, string.Empty, string.Empty);
 
@@ -31,12 +37,18 @@ internal sealed class FakeStateReader : IStateReader
     {
         Interlocked.Increment(ref _reads);
         Record("read");
+        if (Block is { } block)
+        {
+            return ReadAfterAsync(block.Task);
+        }
+
         return Fail ? Task.FromException<StateRecord?>(new TimeoutException("state shard down")) : Task.FromResult(State);
     }
 
     public Task<ControlSample?> SampleAsync(string group, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _samples);
+        SampleTaken?.TrySetResult();
         Record("sample");
         return Answer();
     }
@@ -55,6 +67,12 @@ internal sealed class FakeStateReader : IStateReader
         {
             Calls.Add(call);
         }
+    }
+
+    private async Task<StateRecord?> ReadAfterAsync(Task blocked)
+    {
+        await blocked;
+        return State;
     }
 
     private Task<ControlSample?> Answer() =>

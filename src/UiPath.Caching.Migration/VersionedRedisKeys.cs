@@ -15,9 +15,13 @@ internal sealed class VersionedRedisKeys
     private readonly StandardKeyParts _parts;
     private readonly string _prefix;
     private readonly ConcurrentDictionary<string, StandardKeyParts> _made = new(StringComparer.Ordinal);
+    private readonly StackReservedKeyspace? _reserved;
+    private readonly string _cache;
 
-    private VersionedRedisKeys(IStandardKeyFormat format, string[] names, int index, StandardKeyParts parts, string prefix)
+    private VersionedRedisKeys(IStandardKeyFormat format, string[] names, int index, StandardKeyParts parts, string prefix, StackReservedKeyspace? reserved = null, string cache = "")
     {
+        _reserved = reserved;
+        _cache = cache;
         _format = format;
         _names = names;
         _index = index;
@@ -31,7 +35,7 @@ internal sealed class VersionedRedisKeys
 
     /// <summary>Checks the format against the router's key and returns the keys of the cache's versions.</summary>
     /// <exception cref="ArgumentException">The format has no version part, the parts set the version or leave the declared order, the own version's key is not the one <paramref name="redisKey"/> gives, or either throws on a probe key.</exception>
-    public static VersionedRedisKeys Create(IStandardKeyFormat format, StandardKeyParts parts, string version, Func<string, string> redisKey, string name, string parameterName)
+    public static VersionedRedisKeys Create(IStandardKeyFormat format, StandardKeyParts parts, string version, Func<string, string> redisKey, string name, string parameterName, StackReservedKeyspace? reserved = null)
     {
         var names = format.Parts.ToArray();
         var index = Array.IndexOf(names, "version");
@@ -53,7 +57,7 @@ internal sealed class VersionedRedisKeys
         // The prefix is what RedisKey puts before the format's key; a second key proves it is the same for every key.
         var probe = new VersionedRedisKeys(format, names, index, parts, string.Empty);
         var prefix = ProbePrefix(probe, version, redisKey, name, parameterName);
-        return new VersionedRedisKeys(format, names, index, parts, prefix);
+        return new VersionedRedisKeys(format, names, index, parts, prefix, reserved, name);
     }
 
     /// <summary>The glob over the keys of one version: the prefix, then the format's pattern with the version part set.</summary>
@@ -69,7 +73,8 @@ internal sealed class VersionedRedisKeys
         }
 
         var formatted = _format.Format(key, parts);
-        return _prefix.Length == 0 ? formatted : _prefix + formatted;
+        var redisKey = _prefix.Length == 0 ? formatted : _prefix + formatted;
+        return _reserved is null ? redisKey : _reserved.Check(_cache, redisKey);
     }
 
     /// <summary>Deletes the keys of <paramref name="others"/>, the cache's other live versions, through the library's sweep; a key of the own version, of a dead version or of another cache stays.</summary>
@@ -82,7 +87,7 @@ internal sealed class VersionedRedisKeys
         }
 
         var live = new HashSet<string>(others, StringComparer.Ordinal);
-        return sweep.SweepAsync(SweepPattern, key => VersionOf(key) is { } version && live.Contains(version), cancellationToken);
+        return sweep.SweepAsync(SweepPattern, key => _reserved?.Holds(key) != true && VersionOf(key) is { } version && live.Contains(version), cancellationToken);
     }
 
     /// <summary>The version of a key the cache owns, or null for a key it does not own: the prefix, a parse by the format with every other part the cache's own, and a key that formats back to itself.</summary>

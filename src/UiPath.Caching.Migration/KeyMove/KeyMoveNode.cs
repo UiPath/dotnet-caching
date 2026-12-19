@@ -156,7 +156,7 @@ internal sealed partial class KeyMoveNode
         var names = Setup.Groups.Select(g => g.Name).ToArray();
         Monitor.Start(Setup.Groups, token);
         Stages.Start(names, token);
-        var acks = new AckCoordinator(Monitor, Gate, Setup.Driver, _time, BeforeAck);
+        var acks = new AckCoordinator(Monitor, Gate, Setup.Driver, _time, BeforeAck, Setup.NoMoveRecords);
         _leaseStop = CancellationTokenSource.CreateLinkedTokenSource(token);
         var leaseToken = _leaseStop.Token;
         _leaseLoop = Task.Run(() => RunLeasesAsync(leaseToken), CancellationToken.None);
@@ -294,7 +294,7 @@ internal sealed partial class KeyMoveNode
     internal bool InventoryWaited(string group) => _driver?.InventoryWaited(group) == true;
 
     /// <summary>One tick of the node's own acknowledgement, with the checks it runs before acknowledging.</summary>
-    internal bool StepAcknowledgement(string group) => new AckCoordinator(Monitor, Gate, Setup.Driver, _time, BeforeAck).Tick(group);
+    internal bool StepAcknowledgement(string group) => new AckCoordinator(Monitor, Gate, Setup.Driver, _time, BeforeAck, Setup.NoMoveRecords).Tick(group);
 
     /// <summary>One step of the version sets of <paramref name="group"/>: the leader records and prunes versions, then the node reads the sets and anchors.</summary>
     internal async Task StepVersionsAsync(string group, CancellationToken cancellationToken)

@@ -10,4 +10,7 @@ internal sealed record StackServices(IReadOnlyList<IHostedService> HostedService
 
     /// <summary>The entries the stack's stream options keep, whether or not its streams are on; null when the stack registers no stream options or they never trim.</summary>
     public long? StreamMaxLength { get; init; }
+
+    /// <summary>Whether the stack's own caches clear their local tier on a gap; null when it was not asked, which is the case without a named destination.</summary>
+    public bool? ClearsOnGap { get; init; }
 }

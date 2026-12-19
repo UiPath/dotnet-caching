@@ -221,6 +221,9 @@ internal sealed partial class RouterCore
 
         await StopHostedAsync(parts).ConfigureAwait(false);
 
+        // The node is stopped, so no acknowledgement can move a hold after this; the holds no read has released stay.
+        parts.DisarmHolds?.Invoke();
+
         // Caches of one value type share the direct topic, which is released once.
         var released = new HashSet<TopicKey>();
         foreach (var participant in Snapshot())
@@ -810,7 +813,7 @@ internal sealed partial class RouterCore
         {
             // Fenced: a result that arrives after the stop is released, never used.
             _ = attempt.ContinueWith(
-                done => done.IsCompletedSuccessfully ? StopHostedAsync(done.Result) : Task.FromResult(done.Exception),
+                done => done.IsCompletedSuccessfully ? GiveUpAsync(done.Result) : Task.FromResult(done.Exception),
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
@@ -828,7 +831,7 @@ internal sealed partial class RouterCore
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            await StopHostedAsync(parts).ConfigureAwait(false);
+            await GiveUpAsync(parts).ConfigureAwait(false);
             StartAttemptFailed(ex);
             return false;
         }
@@ -887,6 +890,13 @@ internal sealed partial class RouterCore
         {
             attachment.Commit();
         }
+    }
+
+    // A start given up after the library armed the stream holds: the node is stopped first, so no acknowledgement can arm them again.
+    private async Task GiveUpAsync(LibraryParts parts)
+    {
+        await StopHostedAsync(parts).ConfigureAwait(false);
+        parts.DisarmHolds?.Invoke();
     }
 
     private async Task StopHostedAsync(LibraryParts parts)

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Net;
 using System.Runtime.InteropServices;
@@ -9,11 +10,42 @@ namespace UiPath.Caching.Broadcast.Redis;
 
 public partial class RedisStreamHealthMaintainer : IHostedService
 {
+    /// <summary>With the lock scoped to the namespace, the field of a quarantine hash that says the maintainer made it, and the value it must hold. A group's field is <see cref="GroupFieldPrefix"/> and its name, so no group's field can be this one.</summary>
+    internal const string OwnerField = "@maintainer";
+    internal const string OwnerValue = "1";
+    internal const string GroupFieldPrefix = "g:";
+
     private const string StreamKeyTerminator = "$";
 
     // The longest period a PeriodicTimer takes, in milliseconds.
     private const long MaxTimerPeriodMs = 4294967294;
 
+    private const long NotOwned = -1;
+    private const long ScriptsRefused = -2;
+    private const string QuarantineSet = "set";
+    private const string QuarantineClear = "clear";
+    private const string QuarantineExpire = "expire";
+    private const string QuarantineDrop = "drop";
+
+    // KEYS[1] the quarantine key; ARGV: owner field, owner value, operation, then the operation's own three arguments. Nothing is done unless the key is absent or a hash whose owner field holds the owner value; -1 says it is not.
+    private const string QuarantineScript = """
+        local type = redis.call('TYPE', KEYS[1]).ok
+        if type ~= 'none' and (type ~= 'hash' or redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2]) then return -1 end
+        local op = ARGV[3]
+        if op == 'set' then
+            local existed = redis.call('HEXISTS', KEYS[1], ARGV[4])
+            redis.call('HSET', KEYS[1], ARGV[1], ARGV[2], ARGV[4], ARGV[5])
+            if redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[6]) end
+            return 1 - existed
+        elseif op == 'clear' then
+            return redis.call('HDEL', KEYS[1], ARGV[4])
+        elseif op == 'expire' then
+            return redis.call('PEXPIRE', KEYS[1], ARGV[4])
+        elseif op == 'drop' then
+            return redis.call('DEL', KEYS[1])
+        end
+        return 0
+        """;
     private const string DestroyIfIdleScript = """
         local ok, consumers = pcall(redis.call, 'XINFO', 'CONSUMERS', KEYS[1], ARGV[1])
         if not ok or #consumers == 0 then return 0 end
@@ -24,6 +56,8 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         end
         return redis.call('XGROUP', 'DESTROY', KEYS[1], ARGV[1])
         """;
+
+    private static readonly SearchValues<char> HexDigits = SearchValues.Create("0123456789abcdef");
 
     // From 7.2 a consumer's idle time counts every read attempt, so a live consumer on a quiet stream is never idle for long.
     private static readonly Version IdleCountsAttempts = new(7, 2);
@@ -44,12 +78,14 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     private readonly ICachingTelemetryProvider _telemetryProvider;
     private readonly SemaphoreSlim _semaphore;
     private readonly TimeProvider _clock;
+    private readonly HashSet<string> _claimedKeys = [];
     private readonly StreamStatistics _statistics;
     private string _streamsSearchPattern = string.Empty;
     private bool _searchPatternIsDerived;
     private PeriodicTimer? _timer;
     private IRedisKeyStrategy _hashKeyStrategy = default!;
     private string _quarantineMarker = string.Empty;
+    private bool _scriptsRefusedLogged;
 
     private Lazy<bool> _supportsXtrimMinId = new(() => false);
     private NodeListStore? _nodeList;
@@ -91,6 +127,15 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     internal Random FirstPassRandom { get; set; } = Random.Shared;
 
     internal RedisKey LockKey { get; private set; }
+
+    /// <summary>Takes the lock under the key namespace even when the key strategy writes bare names, so maintainers of different namespaces on one connection do not share a lease.</summary>
+    internal bool ScopeLockToNamespace { get; init; }
+
+    /// <summary>With the lock scoped to a namespace, whether a scanned stream key (without the connection prefix) is one this maintainer may touch: a stream it does not own is skipped, never trimmed or deleted. Null accepts every stream the scan finds.</summary>
+    internal Func<string, bool>? OwnsStream { get; init; }
+
+    /// <summary>With the lock scoped to a namespace, whether the maintainer may write, expire or delete a key of its own (its lock, or a quarantine hash): false when a cache claims that exact key as its data, and the operation is then skipped. Null allows every key.</summary>
+    internal Func<string, bool>? MayWriteKey { get; init; }
 
     internal bool HoldsDepartedSnapshot => _departed is not null;
 
@@ -135,26 +180,57 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         }
     }
 
+    /// <summary>The text every key of the library's reserved meta keyspace starts with under <paramref name="cacheOptions"/>: the lock and the quarantine hashes of a maintainer that scopes its lock to the namespace.</summary>
+    internal static string ReservedKeyPrefix(CacheOptions cacheOptions) => MetaKeyStrategy(cacheOptions).GetRedisKey(string.Empty).ToString();
+
+    /// <summary>Whether a value at the lock key is a lease of a maintainer: its source identity, a bar, and 32 hex digits, as the maintainer writes it.</summary>
+    internal static bool IsLeaseValue(string? value) =>
+        value is { Length: > 33 } && value[^33] == '|' && value.AsSpan(value.Length - 32).IndexOfAnyExcept(HexDigits) < 0;
+
+    /// <summary>The lock key a maintainer with these options takes; <paramref name="scopeToNamespace"/> keys it by the namespace whatever the strategy, in the library's own meta keyspace, which no cache key format produces: the string keyspace of a standard-format cache in the same namespace would own the lock.</summary>
+    internal static RedisKey LockKeyFor(RedisCacheOptions redisOptions, CacheOptions cacheOptions, bool scopeToNamespace)
+    {
+        var name = LibraryKeyNames.MaintainerLock(cacheOptions.Separator);
+        var strategy = scopeToNamespace
+            ? MetaKeyStrategy(cacheOptions)
+            : RedisKeyStrategies.Resolve(redisOptions, cacheOptions, RedisKeyspaces.String, redisOptions.PinnedKeyFormat);
+        return strategy.GetRedisKey(name);
+    }
+
+    /// <summary>The strategy of the quarantine hashes: in the library's reserved meta keyspace when <paramref name="scopeToNamespace"/>, which no cache key format produces, and otherwise the cache's own hash keyspace.</summary>
+    internal static IRedisKeyStrategy QuarantineStrategyFor(RedisCacheOptions redisOptions, CacheOptions cacheOptions, bool scopeToNamespace) =>
+        scopeToNamespace ? MetaKeyStrategy(cacheOptions) : RedisKeyStrategies.Resolve(redisOptions, cacheOptions, RedisKeyspaces.Hash, redisOptions.PinnedKeyFormat);
+
+    /// <summary>The pattern a maintainer with these options scans for streams, and whether it was derived from the key strategy (and so is read before the connection prefix) or written.</summary>
+    internal static (string Pattern, bool Derived) StreamsSearchPattern(RedisStreamsTopicOptions streamOptions, CacheOptions cacheOptions)
+    {
+        if (!string.IsNullOrWhiteSpace(streamOptions.MaintainerSearchPattern))
+        {
+            return (streamOptions.MaintainerSearchPattern, false);
+        }
+
+        var strategy = streamOptions.RedisStreamKeyStrategy ?? new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions);
+        return (strategy.GetRedisKey("*").ToString(), true);
+    }
+
+    /// <summary>Refuses the options a maintainer cannot run with, before it holds or writes anything: a check interval no timer takes (the timer is made later, in Start), or a namespace or separator its keys cannot be built from. A router that holds streams for the maintainer asks this first.</summary>
+    internal static void RequireValidOptions(RedisStreamsTopicOptions streamOptions, RedisCacheOptions redisOptions, CacheOptions cacheOptions, bool scopeToNamespace)
+    {
+        RequireTimerPeriod(streamOptions.MaintainerCheckInterval);
+        _ = QuarantineStrategyFor(redisOptions, cacheOptions, scopeToNamespace);
+        _ = LockKeyFor(redisOptions, cacheOptions, scopeToNamespace);
+        _ = StreamsSearchPattern(streamOptions, cacheOptions);
+    }
+
     internal void Initialize()
     {
-        // The timer is made later, in Start, so a period it would refuse is refused here, at host start.
-        RequireTimerPeriod(_streamOptions.MaintainerCheckInterval);
+        RequireValidOptions(_streamOptions, _redisOptions, _cacheOptions, ScopeLockToNamespace);
 
-        var stringKeyStrategy = RedisKeyStrategies.Resolve(_redisOptions, _cacheOptions, RedisKeyspaces.String, _redisOptions.PinnedKeyFormat);
-        var hashKeyStrategy = RedisKeyStrategies.Resolve(_redisOptions, _cacheOptions, RedisKeyspaces.Hash, _redisOptions.PinnedKeyFormat);
-        if (string.IsNullOrWhiteSpace(_streamOptions.MaintainerSearchPattern))
-        {
-            var redisStreamKeyStrategy = _streamOptions.RedisStreamKeyStrategy ?? new PrefixStrategy(RedisKeyspaces.Streams, _cacheOptions);
-            _streamsSearchPattern = redisStreamKeyStrategy.GetRedisKey("*").ToString();
-            _searchPatternIsDerived = true;
-        }
-        else
-        {
-            _streamsSearchPattern = _streamOptions.MaintainerSearchPattern;
-        }
+        var hashKeyStrategy = QuarantineStrategyFor(_redisOptions, _cacheOptions, ScopeLockToNamespace);
+        (_streamsSearchPattern, _searchPatternIsDerived) = StreamsSearchPattern(_streamOptions, _cacheOptions);
 
         _nodeList = new NodeListStore(_redis, NodeListStore.KeyFor(_cacheOptions, _redisOptions));
-        LockKey = stringKeyStrategy.GetRedisKey(LibraryKeyNames.MaintainerLock(_cacheOptions.Separator));
+        LockKey = LockKeyFor(_redisOptions, _cacheOptions, ScopeLockToNamespace);
         _hashKeyStrategy = hashKeyStrategy;
         _quarantineMarker = LibraryKeyNames.QuarantineMarker(_cacheOptions.Separator);
         _supportsXtrimMinId = new Lazy<bool>(() => _redis.Version >= Version.Parse("6.2.0"));
@@ -172,6 +248,11 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         bool ownsLock = false;
         try
         {
+            if (!MayWrite(LockKey))
+            {
+                return;
+            }
+
             var leaseStart = _clock.GetTimestamp();
             ownsLock = await Database.LockTakeAsync(LockKey, _lockValue, _streamOptions.MaintainerCheckInterval, CommandFlags.DemandMaster).ConfigureAwait(false);
             if (!ownsLock)
@@ -229,6 +310,10 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         _hashKeyStrategy.GetRedisKey(new CacheKey(
             KeyEscaping.EscapeBraces(_quarantineMarker + streamKey.ToString()) + StreamKeyTerminator,
             CacheKeyCasing.Sensitive));
+
+    // Never sharded: a lock or a quarantine key does not depend on how the cache's data is.
+    private static PrefixRedisKeyStrategy MetaKeyStrategy(CacheOptions cacheOptions) =>
+        new(string.Join(Guard.NotWhiteSpace(cacheOptions.Separator, nameof(cacheOptions.Separator)), Guard.NotNullOrWhiteSpace(cacheOptions.KeyNamespace, nameof(cacheOptions.KeyNamespace)), "caching", "meta"), cacheOptions.Separator);
 
     private static void RequireTimerPeriod(TimeSpan maintainerCheckInterval)
     {
@@ -329,6 +414,67 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         return (pointer, lst);
     }
 
+    // A quarantine hash the maintainer made carries a marker field. With the lock scoped to the namespace, a key of that name without a valid marker is another's data: every mutation of it is made by one script that checks that first, in the same operation, and does nothing otherwise, so a key another writer puts there between two commands is left as it was written.
+    private async Task<long> QuarantineOpAsync(StreamContext context, string op, string arg1 = "", string arg2 = "", string arg3 = "")
+    {
+        long result;
+        try
+        {
+            result = (long)await Database.ScriptEvaluateAsync(QuarantineScript, [context.QuarantineKey], [OwnerField, OwnerValue, op, arg1, arg2, arg3], CommandFlags.DemandMaster).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (NodeListStore.IsScriptRefusal(ex))
+        {
+            // Without a script the check and the mutation cannot be one operation, so nothing is mutated: the quarantine, and the stream that goes with it, are left for a server that allows it.
+            if (!_scriptsRefusedLogged)
+            {
+                _scriptsRefusedLogged = true;
+                LogQuarantineScriptsRefused(context.QuarantineKey.ToString());
+            }
+
+            return ScriptsRefused;
+        }
+
+        if (result == NotOwned && _claimedKeys.Add(context.QuarantineKey.ToString()))
+        {
+            LogKeyNotOwned(context.QuarantineKey.ToString());
+        }
+
+        return result;
+    }
+
+    // Tenfold the interval, in milliseconds and never zero, which a PEXPIRE takes as an expiry at once.
+    private string QuarantineLifetimeMs() => Math.Max(1L, (long)_streamOptions.MaintainerQuarantineInterval.Multiply(10).TotalMilliseconds).ToString(CultureInfo.InvariantCulture);
+
+    private string FieldOf(string group) => ScopeLockToNamespace ? GroupFieldPrefix + group : group;
+
+    private async Task<bool> QuarantineAsync(StreamContext context, string group)
+    {
+        var now = _clock.GetUtcNow().ToString("O");
+        return ScopeLockToNamespace
+            ? await QuarantineOpAsync(context, QuarantineSet, FieldOf(group), now, QuarantineLifetimeMs()).ConfigureAwait(false) == 1
+            : await Database.HashSetAsync(context.QuarantineKey, group, now, When.Always, CommandFlags.DemandMaster).ConfigureAwait(false);
+    }
+
+    private Task ClearQuarantineAsync(StreamContext context, string group) =>
+        ScopeLockToNamespace
+            ? QuarantineOpAsync(context, QuarantineClear, FieldOf(group))
+            : Database.HashDeleteAsync(context.QuarantineKey, group, CommandFlags.DemandMaster);
+    // A key a cache claims as data is no key of the maintainer's to write, expire or delete: the operation is skipped and said once.
+    private bool MayWrite(RedisKey key)
+    {
+        if (MayWriteKey is not { } allowed || allowed(key.ToString()))
+        {
+            return true;
+        }
+
+        if (_claimedKeys.Add(key.ToString()))
+        {
+            LogKeyClaimedByCache(key.ToString());
+        }
+
+        return false;
+    }
+
     private async Task Start()
     {
         // The first pass does not wait a whole check interval, which a node that lives for less would never see.
@@ -407,10 +553,21 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     {
         var groupInfos = await Database.StreamGroupInfoAsync(context.StreamKey, CommandFlags.DemandMaster).ConfigureAwait(false);
         context.Groups = groupInfos;
-        var transaction = Database.CreateTransaction();
-        transaction.HashSetAsync(context.QuarantineKey, [], CommandFlags.DemandMaster).Forget();
-        transaction.KeyExpireAsync(context.QuarantineKey, _streamOptions.MaintainerQuarantineInterval.Multiply(10), CommandFlags.DemandMaster).Forget();
-        var success = await transaction.ExecuteAsync();
+        var lifetime = _streamOptions.MaintainerQuarantineInterval.Multiply(10);
+        bool success;
+        if (ScopeLockToNamespace)
+        {
+            // The expiry doubles as the ownership check: a key that is not the maintainer's is neither expired nor worked on, and with no script the stream is left for a later pass.
+            success = await QuarantineOpAsync(context, QuarantineExpire, QuarantineLifetimeMs()).ConfigureAwait(false) >= 0;
+        }
+        else
+        {
+            var transaction = Database.CreateTransaction();
+            transaction.HashSetAsync(context.QuarantineKey, [], CommandFlags.DemandMaster).Forget();
+            transaction.KeyExpireAsync(context.QuarantineKey, lifetime, CommandFlags.DemandMaster).Forget();
+            success = await transaction.ExecuteAsync();
+        }
+
         if (!success)
         {
             return;
@@ -459,12 +616,24 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
         if (delete)
         {
-            LogStreamDeleted(context.StreamKey);
             // One key per command. A multi-key delete would need both on one Redis Cluster slot, which the
             // configured IRedisKeyStrategy and any connection key prefix are free to prevent. The quarantine
             // hash goes first: deleting the stream is what makes the pair undiscoverable by the next SCAN, so
             // failing after that would strand the hash, which may carry no TTL yet.
-            await Database.KeyDeleteAsync(context.QuarantineKey, CommandFlags.DemandMaster).ConfigureAwait(false);
+            // Scoped, the quarantine part is one script that deletes it only if it is the maintainer's or absent; the stream, which may sit on another slot, goes only after that.
+            if (ScopeLockToNamespace)
+            {
+                if (await QuarantineOpAsync(context, QuarantineDrop).ConfigureAwait(false) < 0)
+                {
+                    return;
+                }
+            }
+            else
+            {
+                await Database.KeyDeleteAsync(context.QuarantineKey, CommandFlags.DemandMaster).ConfigureAwait(false);
+            }
+
+            LogStreamDeleted(context.StreamKey);
             await Database.KeyDeleteAsync(context.StreamKey, CommandFlags.DemandMaster).ConfigureAwait(false);
             context.Deleted = true;
             _statistics.Remove(context.StreamKey);
@@ -512,7 +681,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             var quarantinedAt = await GetQuarantinedAtAsync(context, groupInfo).ConfigureAwait(false);
             if (quarantinedAt is null)
             {
-                await Database.HashSetAsync(context.QuarantineKey, groupInfo.Name, _clock.GetUtcNow().ToString("O"), When.Always, CommandFlags.DemandMaster).ConfigureAwait(false);
+                await QuarantineAsync(context, groupInfo.Name).ConfigureAwait(false);
                 LogGroupQuarantined(groupInfo.Name, context.StreamKey);
                 return;
             }
@@ -526,7 +695,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             if (deleted)
             {
                 GroupDeleted(context, groupInfo.Name);
-                await Database.HashDeleteAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
+                await ClearQuarantineAsync(context, groupInfo.Name).ConfigureAwait(false);
                 LogGroupDeleted(groupInfo.Name, context.StreamKey, quarantinedAt.Value);
             }
 
@@ -540,7 +709,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             return;
         }
 
-        await Database.HashDeleteAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
+        await ClearQuarantineAsync(context, groupInfo.Name).ConfigureAwait(false);
 
         if (_streamOptions.TrackStatistics)
         {
@@ -555,7 +724,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         var quarantinedAt = await GetQuarantinedAtAsync(context, groupInfo).ConfigureAwait(false);
         if (quarantinedAt is null)
         {
-            var quarantined = await Database.HashSetAsync(context.QuarantineKey, groupInfo.Name, _clock.GetUtcNow().ToString("O"), When.Always, CommandFlags.DemandMaster).ConfigureAwait(false);
+            var quarantined = await QuarantineAsync(context, groupInfo.Name).ConfigureAwait(false);
             if (quarantined)
             {
                 LogConsumerGroupQuarantined(groupInfo.Name, context.StreamKey);
@@ -573,7 +742,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         if (deleted)
         {
             GroupDeleted(context, groupInfo.Name);
-            await Database.HashDeleteAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
+            await ClearQuarantineAsync(context, groupInfo.Name).ConfigureAwait(false);
             LogConsumerGroupDeleted(groupInfo.Name, context.StreamKey);
         }
     }
@@ -584,7 +753,18 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     {
         // From the primary, like every write to this hash: a replica that has not caught up reports a
         // timestamp the primary already deleted, and the group is deleted without serving its wait.
-        var value = await Database.HashGetAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
+        // Scoped, the owner marker is read with the timestamp in one command: a hash that is not the maintainer's, put there after the pass checked, gives no timestamp.
+        RedisValue value;
+        if (ScopeLockToNamespace)
+        {
+            var read = await Database.HashGetAsync(context.QuarantineKey, [OwnerField, FieldOf(groupInfo.Name)], CommandFlags.DemandMaster).ConfigureAwait(false);
+            value = read[0] == OwnerValue ? read[1] : RedisValue.Null;
+        }
+        else
+        {
+            value = await Database.HashGetAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
+        }
+
         return value.HasValue
             && DateTimeOffset.TryParse(value.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var quarantinedAt)
                 ? quarantinedAt
@@ -638,7 +818,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         var quarantinedAt = await GetQuarantinedAtAsync(context, groupInfo).ConfigureAwait(false);
         if (quarantinedAt is null)
         {
-            await Database.HashSetAsync(context.QuarantineKey, groupInfo.Name, _clock.GetUtcNow().ToString("O"), When.Always, CommandFlags.DemandMaster).ConfigureAwait(false);
+            await QuarantineAsync(context, groupInfo.Name).ConfigureAwait(false);
             LogDepartedGroupQuarantined(groupInfo.Name, context.StreamKey, reason);
             return;
         }
@@ -656,7 +836,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         if (await DestroyIfIdleAsync(context.StreamKey, groupInfo.Name, reason).ConfigureAwait(false))
         {
             GroupDeleted(context, groupInfo.Name);
-            await Database.HashDeleteAsync(context.QuarantineKey, groupInfo.Name, CommandFlags.DemandMaster).ConfigureAwait(false);
+            await ClearQuarantineAsync(context, groupInfo.Name).ConfigureAwait(false);
             LogDepartedGroupDeleted(groupInfo.Name, context.StreamKey, reason);
             var props = new List<KeyValuePair<string, string>>(2);
             AddProp(props, "Stream", context.StreamKey.ToString());
@@ -798,7 +978,18 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         var ret = new List<StreamContext>(discovered.Count);
         foreach (var key in discovered)
         {
-            ret.Add(new StreamContext(key, QuarantineKey(key)));
+            if (OwnsStream is { } owns && !owns(key.ToString()))
+            {
+                continue;
+            }
+
+            var quarantine = QuarantineKey(key);
+            if (!MayWrite(quarantine))
+            {
+                continue;
+            }
+
+            ret.Add(new StreamContext(key, quarantine));
         }
 
         return ret;
@@ -853,6 +1044,9 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     [LoggerMessage(Level = LogLevel.Error, Message = "The statistics of stream {StreamKey} could not be published")]
     private partial void LogStatisticsNotPublished(Exception ex, RedisKey streamKey);
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The key {Key} that the stream maintainer writes is claimed as data by a registered cache, so the maintainer leaves it alone")]
+    private partial void LogKeyClaimedByCache(string key);
+
     [LoggerMessage(Level = LogLevel.Error, Message = "Redis stream monitor")]
     private partial void LogRedisStreamMonitorError(Exception ex);
 
@@ -882,6 +1076,12 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Consumer group {Group} from stream {Stream} deleted")]
     private partial void LogConsumerGroupDeleted(string group, RedisKey stream);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The server refuses scripts, so the quarantine hash {Key} cannot be changed together with its ownership check; the maintainer changes no quarantine hash and deletes no stream on this server")]
+    private partial void LogQuarantineScriptsRefused(string key);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Key {Key} is not the maintainer's: it is in the keyspace the maintainer keeps its quarantine hashes in, holds no maintainer marker, and is left as it is")]
+    private partial void LogKeyNotOwned(string key);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Consumer group {Group} from stream {Stream} added in quarantine")]
     private partial void LogConsumerGroupQuarantined(string group, RedisKey stream);

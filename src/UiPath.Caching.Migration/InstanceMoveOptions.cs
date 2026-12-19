@@ -24,8 +24,10 @@ public sealed class InstanceMoveOptions
     /// <summary>
     /// The connection to the instance the data goes to; null for the application's own connector. Set it to keep the application's other caches,
     /// which the move does not cover, on the connector they use now: the router's stack, node entries and records then use this connector.
-    /// The router's Redis options (<c>KeyPrefix</c>, <c>ReadFrom</c>) describe it, and the host refuses a key prefix that differs from the one it applies.
+    /// The connector's own key prefix is the destination's, and its reads go to the primary; the application's Redis options (<c>KeyPrefix</c>, <c>ReadFrom</c>) keep describing the application's connector.
     /// The caller owns it: the router does not dispose it, so it must outlive the router.
+    /// It must reach a different Redis database from the application's own connection. To move within the application's own database, pass the application's connector object or leave this unset:
+    /// a second connector to the same database and stream scope runs a second stream maintainer with the router's retention settings.
     /// </summary>
     public IRedisConnector? Destination { get; init; }
 

@@ -14,9 +14,13 @@ internal sealed class InstanceSide
     private readonly byte[] _connectionPrefix;
     private readonly byte[] _rawStatePrefix;
     private readonly string[] _ownedLibraryPrefixes;
+    private readonly MaintainerKeys? _maintainer;
+    private readonly Func<string, RedisType, bool>? _claimedByCache;
 
-    public InstanceSide(MoveViews views, RecordSide side, MoveKeyNames names, SideCapabilities capabilities, IEnumerable<string> ownedLibraryPrefixes)
+    public InstanceSide(MoveViews views, RecordSide side, MoveKeyNames names, SideCapabilities capabilities, IEnumerable<string> ownedLibraryPrefixes, MaintainerKeys? maintainer = null, Func<string, RedisType, bool>? claimedByCache = null)
     {
+        _maintainer = maintainer;
+        _claimedByCache = claimedByCache;
         var prefix = views.Prefix(side);
         if (!string.Equals(names.ConnectorPrefix, prefix, StringComparison.Ordinal))
         {
@@ -49,17 +53,20 @@ internal sealed class InstanceSide
 
     public string LibraryPrefix => _names.LibraryPrefix;
 
+    /// <summary>The side's connection prefix, which every physical key carries before its logical name.</summary>
+    public string ConnectionPrefix => _prefix;
+
     /// <summary>Whether this side is the move's destination, the instance the router's library connection is on.</summary>
     public bool IsDestination => _side == RecordSide.Dst;
 
     /// <summary>The physical key of a logical key, with the side's connection prefix. Use it for raw scans and raw commands, never with <see cref="Database"/>.</summary>
     public RedisKey ToPhysical(string logical) => _prefix.Length == 0 ? logical : _prefix + logical;
 
-    /// <summary>Returns an owned data key whose physical name round trips exactly.</summary>
+    /// <summary>Returns an owned data key whose physical name round trips exactly. The lock and the quarantine hashes of the stream maintainer that sweeps this side are not data, unless a cache claims the key, as the inventory decides.</summary>
     public bool TryGetOwnedLogicalKey(RedisKey physical, [NotNullWhen(true)] out string? logical)
     {
         logical = null;
-        if (!TryGetLogicalKey(physical, out var candidate) || !IsOwnedLogicalKey(candidate))
+        if (!TryGetLogicalKey(physical, out var candidate) || !IsOwnedLogicalKey(candidate) || IsMaintainerKey(candidate))
         {
             return false;
         }
@@ -138,6 +145,17 @@ internal sealed class InstanceSide
 
     /// <summary>The staging name of a data key, as a logical name for <see cref="Database"/>.</summary>
     public RedisKey Staging(string logical, string nonce) => _names.InstanceStaging(_side, logical, nonce);
+
+    private bool IsMaintainerKey(string logical)
+    {
+        if (_maintainer is not { } keys)
+        {
+            return false;
+        }
+
+        // A scan does not know the Redis type, and a cache of either kind a move supports may own the name, so a claim under any of them keeps the key as data.
+        return (logical == keys.LockKey || keys.IsQuarantineKey(logical, _prefix)) && !(_claimedByCache is { } claimed && (claimed(logical, RedisType.String) || claimed(logical, RedisType.Hash)));
+    }
 
     // A move record name of this library on the source, outside the connection prefix.
     private string? RawRecordName(RedisKey physical)

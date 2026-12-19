@@ -92,6 +92,21 @@ public sealed partial class PerTopicOptionsRegistry<TOptions> where TOptions : c
         return resolved;
     }
 
+    /// <summary>Whether any topic, resolved as it is for a stream (its configured entry, then its code), is left in a state <paramref name="changed"/> reports.</summary>
+    internal bool AnyOverride(Func<TOptions> clone, Func<TOptions, bool> changed)
+    {
+        // As each topic resolves, with its configured entry bound before the code runs, since an action may read what the entry set.
+        foreach (var name in TopicNames())
+        {
+            if (Resolve(new TopicKey(name), clone) is { } resolved && changed(resolved))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>Every topic name that has a <c>Topics</c> entry or a code action.</summary>
     internal IReadOnlyCollection<string> TopicNames()
     {
