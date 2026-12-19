@@ -68,6 +68,50 @@ public sealed partial class InstanceMoveGateTests
         requests.Should().OnlyContain(read => read.Request.Allowed == null);
     }
 
+    [Fact]
+    public async Task A_new_leader_recovering_a_pending_start_reads_the_keys_the_start_stored_and_not_its_own_settings()
+    {
+        var requests = new List<(RecordSide Role, GateInventoryRead Request)>();
+        var (input, pending) = PendingStart(StoredSource, StoredDestination, requests);
+        input = input with
+        {
+            Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10, AllowedSourceKeys: ["app:newly-allowed"]),
+            AllowedKeyRefusal = new GateFailure(KeyMoveGateIds.StartAllowedKey, "src:cache_pattern:app:newly-allowed"),
+        };
+
+        var decision = await RecoverAsync(input, pending);
+
+        decision.Failures.Should().NotContain(failure => failure.Gate == KeyMoveGateIds.StartAllowedKey);
+        requests.Select(read => read.Role).Distinct().Should().BeEquivalentTo([RecordSide.Src, RecordSide.Dst]);
+        requests.Should().OnlyContain(read => read.Request.Allowed != null && read.Request.Allowed.Signature == "AA|BB");
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(null, StoredDestination)]
+    [InlineData(StoredSource, null)]
+    [InlineData("garbage", StoredDestination)]
+    public async Task A_new_leader_recovering_a_pending_start_without_readable_stored_keys_fails_closed(string? source, string? destination)
+    {
+        var requests = new List<(RecordSide Role, GateInventoryRead Request)>();
+        var (input, pending) = PendingStart(source, destination, requests);
+
+        var decision = await RecoverAsync(input, pending);
+
+        requests.Should().BeEmpty("a start that stored no readable keys has no inventory to approve");
+        decision.Approval.Should().BeNull();
+        decision.Failures.Should().Contain(failure => failure.Reason == "allowed_keys_unreadable");
+    }
+
+    private static (InstanceMoveGateInput Input, StateRecord Pending) PendingStart(
+        string? source, string? destination, List<(RecordSide Role, GateInventoryRead Request)> requests)
+    {
+        var input = Ready();
+        var prior = input.Start.State with { Direction = "none" };
+        var target = TwoServerKit.Target(prior);
+        var pending = Stored(ToPending(prior, target), source, destination);
+        return (Recording(input with { Start = input.Start with { State = prior } }, requests), pending);
+    }
     private static StateRecord Stored(StateRecord state, string? source = StoredSource, string? destination = StoredDestination)
     {
         var values = state.Values!.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);

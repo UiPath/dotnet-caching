@@ -67,7 +67,8 @@ internal static partial class InstanceMoveGates
             return new InstanceGateDecision([new GateFailure(CapacityGate, "invalid_capacity_settings")]);
         }
 
-        if (input.AllowedKeyRefusal is { } refused)
+        // Only a fresh start validates this node's settings; a recovered pending start carries the keys it stored.
+        if (window.Pending is null && input.AllowedKeyRefusal is { } refused)
         {
             return new InstanceGateDecision([refused]);
         }
@@ -247,8 +248,8 @@ internal static partial class InstanceMoveGates
         }
 
         var (holdSource, holdDestination) = PairHolds(input);
-        var (source, reusedSource) = await ReadInventoryAsync(input, RecordSide.Src, input.Settings.ForeignSourceKeyListingMaxBytes, SourceInventory, failures, new(refresh, Held: holdSource), cancellationToken).ConfigureAwait(false);
-        var (destination, reusedDestination) = await ReadInventoryAsync(input, RecordSide.Dst, null, DestinationEmpty, failures, new(refresh, Held: holdDestination), cancellationToken).ConfigureAwait(false);
+        var (source, reusedSource) = await ReadInventoryAsync(input, RecordSide.Src, input.Settings.ForeignSourceKeyListingMaxBytes, SourceInventory, failures, new(refresh, Held: holdSource), cancellationToken, window.Pending).ConfigureAwait(false);
+        var (destination, reusedDestination) = await ReadInventoryAsync(input, RecordSide.Dst, null, DestinationEmpty, failures, new(refresh, Held: holdDestination), cancellationToken, window.Pending).ConfigureAwait(false);
         // The router writes the group's receiving streams and slot controls before any pend, so they are its own records at the start too.
         CheckInventories(input, source, destination, failures, allowStreams: true);
         if (failures.Count == 0 && source is not null && destination is not null)
@@ -671,15 +672,16 @@ internal static partial class InstanceMoveGates
     private static (bool Src, bool Dst) PairHolds(InstanceMoveGateInput input) =>
         StartRound.Pair(input.Source.InventorySpan?.Invoke(), input.Destination.InventorySpan?.Invoke(), input.Time);
 
-    // Before the start no record holds the allowed keys, and the inventory leaves out what this node's settings name, which the start gate has just validated.
+    // Before the start (a fresh start, with no pending record) no record holds the allowed keys, and the inventory leaves out what this node's settings name, which the start gate has just validated.
     // From the start on, the keys the start stored with the move are the only ones left out, so a leader with other settings reads the inventory the start approved;
     // a started move whose stored keys cannot be read has no inventory at all.
     private static async Task<(InstanceInventory? Inventory, bool Reused)> ReadInventoryAsync(
-        InstanceMoveGateInput input, RecordSide role, long? listingBudget, string gate, List<GateFailure> failures, GateInventoryRead request, CancellationToken cancellationToken)
+        InstanceMoveGateInput input, RecordSide role, long? listingBudget, string gate, List<GateFailure> failures, GateInventoryRead request, CancellationToken cancellationToken, StateRecord? pendingStart = null)
     {
-        var state = input.Start.State;
+        // A recovered pending start reads the keys from its own record, whatever state the synthetic predecessor shows; only a fresh start uses settings.
+        var state = pendingStart ?? input.Start.State;
         InstanceAllowedKeys? stored = null;
-        if (state is not null && state.State != KeyMoveStates.Off && (stored = InstanceAllowedKeys.Persisted(state)) is null)
+        if (state is not null && (pendingStart is not null || state.State != KeyMoveStates.Off) && (stored = InstanceAllowedKeys.Persisted(state)) is null)
         {
             failures.Add(new GateFailure(gate, "allowed_keys_unreadable"));
             return (null, false);
