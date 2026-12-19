@@ -72,6 +72,33 @@ internal sealed class ServerMatch(Func<CancellationToken, Task<bool>> probe, Tim
 
         return false;
     }
+    /// <summary>
+    /// One probe, for a check made once at start: whether <paramref name="first"/> may reach the keyspace of <paramref name="second"/>, held to <see cref="DefaultProbeBound"/> however its connections behave. False only when the servers were proved apart; a connection that does not come up, an identity that cannot be read and any error all say true.
+    /// </summary>
+    internal static async Task<bool> SharesBoundedAsync(IRedisConnector first, IRedisConnector second, TimeProvider time, Func<IServer, CancellationToken, Task<ServerGeneration?>> read, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var bound = new CancellationTokenSource(DefaultProbeBound, time);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, bound.Token);
+            var token = linked.Token;
+
+            // On the pool, so a connection that blocks before it returns a task is still held to the bound.
+            return await Task.Run(
+                async () =>
+                {
+                    await first.ConnectAsync(token).AsTask().WaitAsync(token).ConfigureAwait(false);
+                    await second.ConnectAsync(token).AsTask().WaitAsync(token).ConfigureAwait(false);
+                    return await SharesKeyspaceAsync((first.Database.Multiplexer, first.Database.Database), [(second.Database.Multiplexer, second.Database.Database)], read, token).ConfigureAwait(false);
+                },
+                token).WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
+        {
+            return true;
+        }
+    }
+
     /// <summary>The identity of a server, or null when it gives none. Read with a script that returns INFO, which an application's connection may run though it may not issue INFO itself (that needs admin mode).</summary>
     internal static async Task<ServerGeneration?> ReadIdentityAsync(IServer server, CancellationToken cancellationToken)
     {

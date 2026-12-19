@@ -43,91 +43,78 @@ internal sealed class RoutedSetCache : IRouterParticipant, ISetCache
     public async ValueTask<bool> AddAsync<T>(CacheKey cacheKey, T item, CachePolicy? policy, CancellationToken token = default)
     {
         using var admission = _core.Admit();
-        Guard(cacheKey);
         return await Path.AddAsync(cacheKey, item, policy, token).ConfigureAwait(false);
     }
 
     public async ValueTask<long> AddAsync<T>(CacheKey cacheKey, IEnumerable<T> items, CachePolicy? policy, CancellationToken token = default)
     {
         using var admission = _core.Admit();
-        Guard(cacheKey);
         return await Path.AddAsync(cacheKey, items, policy, token).ConfigureAwait(false);
     }
 
     public async ValueTask<long> AddAsync<T>(CacheKey cacheKey, IEnumerable<T> items, TimeSpan expiration, CachePolicy? policy, CancellationToken token = default)
     {
         using var admission = _core.Admit();
-        Guard(cacheKey);
         return await Path.AddAsync(cacheKey, items, expiration, policy, token).ConfigureAwait(false);
     }
 
     public async ValueTask<long> AddAsync<T>(CacheKey cacheKey, IEnumerable<T> items, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token = default)
     {
         using var admission = _core.Admit();
-        Guard(cacheKey);
         return await Path.AddAsync(cacheKey, items, expiration, policy, token).ConfigureAwait(false);
     }
 
     public async ValueTask<T?> PopAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
     {
         using var admission = _core.Admit();
-        Guard(cacheKey);
         return await Path.PopAsync<T>(cacheKey, policy, token).ConfigureAwait(false);
     }
 
     public async ValueTask<IReadOnlyCollection<T?>> PopAsync<T>(CacheKey cacheKey, long count, CachePolicy? policy, CancellationToken token = default)
     {
         using var admission = _core.Admit();
-        Guard(cacheKey);
         return await Path.PopAsync<T>(cacheKey, count, policy, token).ConfigureAwait(false);
     }
 
     public async ValueTask<IReadOnlyCollection<T?>> MembersAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
     {
         using var admission = _core.Admit();
-        Guard(cacheKey);
         return await Path.MembersAsync<T>(cacheKey, policy, token).ConfigureAwait(false);
     }
 
     public async ValueTask<bool> ContainsItemAsync<T>(CacheKey cacheKey, T item, CancellationToken token = default)
     {
         using var admission = _core.Admit();
-        Guard(cacheKey);
         return await Path.ContainsItemAsync(cacheKey, item, token).ConfigureAwait(false);
     }
 
     public async ValueTask<long> CountAsync<T>(CacheKey cacheKey, CancellationToken token = default)
     {
         using var admission = _core.Admit();
-        Guard(cacheKey);
         return await Path.CountAsync<T>(cacheKey, token).ConfigureAwait(false);
     }
 
     public async ValueTask<bool> RemoveItemAsync<T>(CacheKey cacheKey, T item, CancellationToken token = default)
     {
         using var admission = _core.Admit();
-        Guard(cacheKey);
         return await Path.RemoveItemAsync(cacheKey, item, token).ConfigureAwait(false);
     }
 
     public async ValueTask<long> RemoveItemsAsync<T>(CacheKey cacheKey, IEnumerable<T> items, CancellationToken token = default)
     {
         using var admission = _core.Admit();
-        Guard(cacheKey);
         return await Path.RemoveItemsAsync(cacheKey, items, token).ConfigureAwait(false);
     }
 
     public async ValueTask<bool> RemoveAsync<T>(CacheKey cacheKey, CancellationToken token = default)
     {
         using var admission = _core.Admit();
-        Guard(cacheKey);
         return await Path.RemoveAsync<T>(cacheKey, token).ConfigureAwait(false);
     }
 
     public async ValueTask<bool> ContainsAsync<T>(CacheKey cacheKey, CancellationToken token = default)
     {
         using var admission = _core.Admit();
-        Guard(cacheKey);
         return await Path.ContainsAsync<T>(cacheKey, token).ConfigureAwait(false);
     }
 
@@ -161,15 +148,6 @@ internal sealed class RoutedSetCache : IRouterParticipant, ISetCache
     public void Dispose()
     {
         // The application's set cache belongs to the application.
-    }
-
-    // The application's own set cache is called directly outside a move and never maps the key itself. When it is served on the connection the stack's maintainer writes to, the registration's guarded map is asked here: a key in the maintainer's keyspace is refused before it reaches the cache. A set served on another connection cannot collide with it.
-    private void Guard(CacheKey cacheKey)
-    {
-        if (_registration.Reserved is { } reserved && ReferenceEquals(_library, _cache) && reserved.Serves(_cache) && !cacheKey.IsNull)
-        {
-            _ = reserved.CheckPhysical(_registration.Name, _registration.RedisKey(cacheKey.Name), _cache);
-        }
     }
 
     // The drain switch across the two instances of an instance move, or on one instance when the key move setup binds the cache; the application's set cache otherwise.

@@ -253,6 +253,12 @@ public partial class RedisStreamHealthMaintainer : IHostedService
                 return;
             }
 
+            // Before the lease starts: a probe that outlasts the check interval would otherwise let another node take the lease while this one still trims.
+            if (GroupHold is { } hold)
+            {
+                await hold.BeginPassAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             var leaseStart = _clock.GetTimestamp();
             ownsLock = await Database.LockTakeAsync(LockKey, _lockValue, _streamOptions.MaintainerCheckInterval, CommandFlags.DemandMaster).ConfigureAwait(false);
             if (!ownsLock)
@@ -261,10 +267,6 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             }
 
             _leaseEnds = leaseStart + (long)(_streamOptions.MaintainerCheckInterval.TotalSeconds * _clock.TimestampFrequency);
-            if (GroupHold is { } hold)
-            {
-                await hold.BeginPassAsync(cancellationToken).ConfigureAwait(false);
-            }
 
             var minOffset = _clock.GetUtcNow().Subtract(_streamOptions.MaintainerTrimInterval);
 

@@ -11,3 +11,4 @@ global using UiPath.Caching.Telemetry;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("UiPath.Caching.Tests")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("UiPath.Caching.Migration")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("UiPath.Caching.Migration.Tests")]

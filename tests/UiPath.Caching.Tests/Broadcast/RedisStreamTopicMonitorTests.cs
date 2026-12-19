@@ -759,6 +759,27 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
 
         hold.Order.Should().StartWith("begin").And.ContainSingle(entry => entry == "begin");
     }
+
+    [Fact]
+    public async Task A_pass_renews_the_proof_of_its_hold_before_it_takes_its_lease_so_a_slow_probe_cannot_outlast_it()
+    {
+        _streams = [StreamOne];
+        _database.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
+        var hold = new OrderedHold();
+        _database.LockTakeAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan>(), Arg.Any<CommandFlags>())
+            .Returns(_ =>
+            {
+                hold.Order.Add("lock");
+                return true;
+            });
+        Sut.GroupHold = hold;
+
+        Sut.Initialize();
+        await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
+
+        hold.Order.Should().Contain("lock");
+        hold.Order.IndexOf("begin").Should().BeLessThan(hold.Order.IndexOf("lock"), "the lease starts after the probe, not before it");
+    }
     [Fact]
     public async Task A_held_group_reports_no_consumer_aggregates()
     {

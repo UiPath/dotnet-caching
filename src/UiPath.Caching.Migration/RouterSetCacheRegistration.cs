@@ -15,18 +15,14 @@ public sealed class RouterSetCacheRegistration
     /// <summary>The caller key to the full Redis key text <see cref="Cache"/> stores the set under.</summary>
     public required Func<string, string> RedisKey { get => _redisKey!; init => _redisKey = value; }
 
-    /// <summary>The keyspace the router reserved for the stack, once the registration is added to a builder; null before.</summary>
-    internal StackReservedKeyspace? Reserved { get; private set; }
+    internal RouterSetCacheRegistration With(ISetCache cache) => new() { Name = Name, Group = Group, Cache = cache, RedisKey = RedisKey };
 
-    internal RouterSetCacheRegistration With(ISetCache cache) => new() { Name = Name, Group = Group, Cache = cache, RedisKey = RedisKey, Reserved = Reserved };
-
-    /// <summary>A copy of this registration whose key map refuses a key in <paramref name="reserved"/>, so the caller's own registration is left as it is and a registration given to two builders is guarded by each separately.</summary>
+    /// <summary>A copy of this registration whose key map refuses a key in <paramref name="reserved"/>, so the caller's own registration is left as it is and a registration given to two builders is guarded by each separately. Only a set that moves maps its keys through the router; one that does not is checked once, when the router starts.</summary>
     internal RouterSetCacheRegistration WithReservedKeys(StackReservedKeyspace reserved)
     {
         var copy = (RouterSetCacheRegistration)MemberwiseClone();
         var map = RedisKey;
         copy._redisKey = key => reserved.Check(Name, map(key));
-        copy.Reserved = reserved;
         return copy;
     }
 }

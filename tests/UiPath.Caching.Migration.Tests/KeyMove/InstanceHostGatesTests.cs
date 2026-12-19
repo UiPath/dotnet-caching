@@ -320,7 +320,7 @@ public sealed class InstanceHostGatesTests
             (null!, null!),
             new CapabilitySnapshot(null, null!, null!),
             _ => throw new InvalidOperationException("no probe in this row"),
-            claims).Registration;
+            setClaims: claims).Registration;
 
         registration.CacheClaims!("q:lock", RedisType.String).Should().BeTrue("the exemption check asks the set claims too");
     }

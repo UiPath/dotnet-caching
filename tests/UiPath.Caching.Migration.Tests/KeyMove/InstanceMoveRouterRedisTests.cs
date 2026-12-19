@@ -8,6 +8,7 @@ using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
+using UiPath.Caching.Policies;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Redis;
 
@@ -1225,6 +1226,93 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         guardedHash.Invoking(map => map("ns:caching:meta:x")).Should().Throw<InvalidOperationException>().WithMessage("*'rows'*");
     }
     [Fact]
+    public async Task A_stack_that_publishes_over_pubsub_runs_no_stream_maintainer_though_the_stream_provider_is_registered()
+    {
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            configure: settings =>
+            {
+                settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisPubSub;
+                settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "true";
+            },
+            applicationEndpoint: TwoServerFixture.Src,
+            destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id));
+        try
+        {
+            provider.GetRequiredKeyedService<StackMaintainerFacts>(RouterServiceCollectionExtensions.StackName).Registered.Should().BeFalse("the stack writes no stream, so a maintainer would only trim another writer's");
+            provider.GetRequiredKeyedService<StackServices>(RouterServiceCollectionExtensions.StackName).HostedServices.OfType<RestartableHostedService>().Should().BeEmpty();
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+
+    [Fact]
+    public async Task A_destination_connector_on_the_application_database_with_its_stream_scope_stops_the_start_instead_of_running_a_second_maintainer()
+    {
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            configure: settings => settings[Section + ":KeyNamespace"] = "imr" + _id,
+            applicationEndpoint: TwoServerFixture.Dst,
+            destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id));
+        try
+        {
+            var router = (Router)provider.GetRequiredService<IRouter>();
+
+            var wait = () => RouterTestBase.WaitForLibraryAsync(router, Ct);
+
+            await wait.Should().ThrowAsync<InvalidOperationException>().WithMessage("*second maintainer*");
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+
+    [Fact]
+    public async Task A_set_cache_no_move_touches_that_can_reach_the_destinations_maintainer_keys_stops_the_start()
+    {
+        var destination = ConnectorOn(TwoServerFixture.Dst!, "imr" + _id);
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            applicationEndpoint: TwoServerFixture.Src,
+            destination: destination,
+            more: builder => builder.AddSet(new RouterSetCacheRegistration { Name = "queue", Group = "plain", Cache = SetOn(destination), RedisKey = key => "imrr" + _id + ":caching:meta:" + key }));
+        try
+        {
+            var router = (Router)provider.GetRequiredService<IRouter>();
+
+            var wait = () => RouterTestBase.WaitForLibraryAsync(router, Ct);
+
+            await wait.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Set cache 'queue'*");
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+
+    [Fact]
+    public async Task A_set_cache_no_move_touches_with_keys_beside_the_destinations_maintainer_keys_lets_the_library_start()
+    {
+        var destination = ConnectorOn(TwoServerFixture.Dst!, "imr" + _id);
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            applicationEndpoint: TwoServerFixture.Src,
+            destination: destination,
+            more: builder => builder.AddSet(new RouterSetCacheRegistration { Name = "queue", Group = "plain", Cache = SetOn(destination), RedisKey = key => "imrr" + _id + ":queue:" + key }));
+        try
+        {
+            await RouterTestBase.WaitForLibraryAsync((Router)provider.GetRequiredService<IRouter>(), Ct);
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+
+    [Fact]
     public async Task A_start_the_destination_maintainer_checks_refuse_arms_no_hold_on_the_source_streams()
     {
         var refused = Router(SourceConnector("imr" + _id), configure: settings => settings[Section + ":KeyNamespace"] = "imrr*" + _id, applicationEndpoint: TwoServerFixture.Src, destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id));
@@ -1779,6 +1867,18 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         return count;
     }
 
+    private static RedisSetCache SetOn(IRedisConnector connector) => new(
+        connector,
+        Substitute.For<ISerializerProxy<byte[]>>(),
+        Substitute.For<IResiliencePipelineProvider>(),
+        Substitute.For<ICachingTelemetryProvider>(),
+        new RedisCacheOptions(),
+        new CacheOptions { KeyNamespace = "ns" },
+        new RedisSetCacheOptions(),
+        Substitute.For<ICachePolicyFactory>(),
+        new ManualTimeProvider(DateTimeOffset.UnixEpoch),
+        NullLogger<RedisSetCache>.Instance);
+
     private static Dictionary<string, string?> Connection(string endpoint, string app) => new()
     {
         ["Caching:KeyNamespace"] = app,
@@ -1929,7 +2029,8 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         RedisStandardKeyFormat? standardFormat = null,
         string libraryPrefix = "lib:",
         Func<string, string>? routedKey = null,
-        bool outsideCache = false)
+        bool outsideCache = false,
+        Func<RouterBuilder, RouterBuilder>? more = null)
     {
         var app = "imr" + _id;
         var settings = Connection(applicationEndpoint ?? TwoServerFixture.Dst!, app);
@@ -1956,7 +2057,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
         services.AddCachingRouter(
             configuration,
-            router => WithOutsideCache(router
+            router => (more ?? (built => built))(WithOutsideCache(router
                 .UseLibraryWhen(_ => true)
                 .UseNodeIdentity("imr" + _id)
                 .Add(new RouterCacheRegistration<Item> { Name = "items", Group = Group, Source = new FakeBackend([], clock), RedisKey = routedKey ?? (key => key) })
@@ -1970,7 +2071,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
                 })),
                 outsideCache,
                 routedKey,
-                clock),
+                clock)),
             Section);
         var provider = services.BuildServiceProvider();
         _providers.Add(provider);

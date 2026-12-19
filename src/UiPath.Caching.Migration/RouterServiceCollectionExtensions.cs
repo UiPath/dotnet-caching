@@ -455,10 +455,11 @@ public static partial class RouterServiceCollectionExtensions
             options.GroupHold = new ApplicationStreamHold(streams.Hold, () => match.Serves, match.RefreshAsync);
         });
 
-    // The one condition a maintainer is registered under, for the application's and for the stack's: the stream provider is on, its maintainer is not turned off, and a provider is registered for it to look after.
+    // The one condition a maintainer is registered under, for the application's and for the stack's: the stream provider is on, its maintainer is not turned off, a provider is registered for it to look after, and the topic factory selects it: a stack that publishes over Pub/Sub writes no stream, so a maintainer there would only look after streams of other writers.
     private static bool MaintainerRegistered(IServiceProvider services) =>
         services.GetService<IOptions<RedisStreamsTopicOptions>>()?.Value is { Enabled: true, MaintainerEnabled: true }
-        && MaintainerHasProvider(services);
+        && MaintainerHasProvider(services)
+        && services.GetService<ITopicFactory>()?.Get() is null or RedisStreamsTopicProvider;
 
     // The application's maintainer is the hosted service its collection registers, whatever the final options say: they may be configured after the registration, in either direction.
     private static bool ApplicationMaintainerRegistered(IServiceProvider services) =>
@@ -676,18 +677,57 @@ public static partial class RouterServiceCollectionExtensions
     // The maintainer of the stack writes a lock and a quarantine hash per stream, and deletes or expires them: a cache whose key format claims one of them would lose its data to it, so the stack does not start.
     private static async Task RequireMaintainerKeysUnclaimedAsync(IServiceProvider root, RouterBuilder builder, LibraryMove move, CancellationToken cancellationToken)
     {
-        if (NamedDestination(root, builder.InstanceMove) is null)
+        if (NamedDestination(root, builder.InstanceMove) is not { } destination)
         {
             return;
         }
 
         RequireMoveKeysUnclaimed(root, builder, move);
 
-        // With a maintainer to protect: from here every routed cache, moving or not, is refused a key in the maintainer's keyspace at the write, whatever its key map is.
+        // With a maintainer to protect: the key map of a moving cache is refused a key in the maintainer's keyspace, and a set no move touches, which the router never maps, must not be able to reach it. Both are settled here, once, and no call checks anything.
         if (root.GetRequiredKeyedService<StackMaintainerFacts>(StackName).Registered)
         {
-            builder.ReserveKeys(RedisStreamHealthMaintainer.ReservedKeyPrefix(root.GetRequiredKeyedService<IOptions<CacheOptions>>(StackName).Value), NamedDestination(root, builder.InstanceMove), await RouterKeyPrefixAsync(root, builder, cancellationToken).ConfigureAwait(false));
+            var reserved = RedisStreamHealthMaintainer.ReservedKeyPrefix(root.GetRequiredKeyedService<IOptions<CacheOptions>>(StackName).Value);
+            var destinationPrefix = await RouterKeyPrefixAsync(root, builder, cancellationToken).ConfigureAwait(false);
+            builder.ReserveKeys(reserved);
+            var time = root.GetService<TimeProvider>() ?? TimeProvider.System;
+            var logger = root.GetService<ILoggerFactory>()?.CreateLogger(StackName) ?? NullLogger.Instance;
+            await SetKeyspaceCheck.RequireApartAsync(builder.NonMovingSets(), destination, destinationPrefix, reserved, time, ServerMatch.ReadIdentityAsync, logger, cancellationToken).ConfigureAwait(false);
+            await RequireNoSecondMaintainerAsync(root, builder, destination, destinationPrefix, time, logger, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    // The application's own maintainer sweeps the streams its scan pattern matches on its connection. A destination connector that reaches the same database, with the same prefix, would let the stack's maintainer sweep the router's streams too, under a lock of its own and with the router's retention: the start refuses it, unless the servers are proved apart or the two scopes share no stream.
+    private static async Task RequireNoSecondMaintainerAsync(IServiceProvider root, RouterBuilder builder, IRedisConnector destination, string destinationPrefix, TimeProvider time, ILogger logger, CancellationToken cancellationToken)
+    {
+        if (ApplicationMaintainerKeys(root)?.InScope is not { } applicationScope)
+        {
+            return;
+        }
+
+        var (exact, versions) = OwnStreamKeys(UnversionedStreamCaches(builder), StreamCacheNames(builder), root.GetRequiredKeyedService<IOptions<CacheOptions>>(StackName).Value);
+        var application = root.GetRequiredService<IRedisConnector>();
+        string? applicationPrefix;
+        try
+        {
+            await application.ConnectAsync(cancellationToken).ConfigureAwait(false);
+            applicationPrefix = await MoveViews.VerifiedPrefixAsync(application, string.Empty, "application", logger, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
+        {
+            // An application prefix that cannot be read may be the destination's.
+            applicationPrefix = null;
+        }
+
+        var streams = exact.Concat(versions.Select(prefix => prefix + "v")).ToArray();
+        if (!streams.Any(stream => applicationScope(applicationPrefix ?? destinationPrefix, stream))
+            || (applicationPrefix is not null && !string.Equals(applicationPrefix, destinationPrefix, StringComparison.Ordinal))
+            || !await ServerMatch.SharesBoundedAsync(application, destination, time, ServerMatch.ReadIdentityAsync, cancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        throw new InvalidOperationException("The destination connector reaches the same database as the application's connector, with the same key prefix, and the application's stream maintainer scans the streams of the router's stack there too: a second maintainer would trim them under another lock. Point Destination at a Redis server or database of its own, or pass the application's connector object, or give the stack another key namespace.");
     }
 
     private static void RequireMoveKeysUnclaimed(IServiceProvider root, RouterBuilder builder, LibraryMove move)
