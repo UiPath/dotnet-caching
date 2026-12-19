@@ -66,6 +66,23 @@ public class StepPlannerReverseTests
     }
 
     [Fact]
+    public async Task X7_is_refused_for_a_group_that_holds_library_caches_even_with_a_forced_reverse_consent()
+    {
+        var lowered = Verdict(min: 3, lowered: 1);
+        var facts = new FakeGroupFacts { Libraries = ["lib-b", "lib-a"] };
+
+        foreach (var state in new[] { Copying, Copied, Copying.Approved(ApprovalKinds.ForceReverse) })
+        {
+            var blocked = await DecideAsync(Input(state, facts: facts, flag: lowered));
+            blocked.Kind.Should().Be(StepKind.None);
+            blocked.AlertList.Should().Contain(a => a.Code == "reverse_blocked" && a.Detail == "reverse.library_cache:lib-b,lib-a");
+        }
+
+        // The abort before copying stays open to such a group.
+        Takes(await DecideAsync(Input(Preparing, facts: facts, flag: Verdict(min: 3, lowered: 2))), "X6", "S0", "none", 0);
+    }
+
+    [Fact]
     public async Task Stored_forced_reverse_consent_waives_the_node_checks_and_counts_as_an_override()
     {
         var lowered = Verdict(min: 3, lowered: 1);

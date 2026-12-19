@@ -84,6 +84,11 @@ internal static partial class InstanceMoveGates
             return new InstanceGateDecision([pattern]);
         }
 
+        if (LibraryKeyspaceGates.Check(input.LibraryKeyspaces) is { } keyspaces)
+        {
+            return new InstanceGateDecision(keyspaces);
+        }
+
         var generations = await ReadGenerationsAsync(input, failures, cancellationToken).ConfigureAwait(false);
         if (generations is { } current)
         {

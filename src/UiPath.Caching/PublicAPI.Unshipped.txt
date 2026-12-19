@@ -293,3 +293,13 @@ const UiPath.Caching.Metrics.StreamGroupConsumersMaxIdle = "Caching.Stats.Stream
 const UiPath.Caching.Metrics.StreamGroupConsumersPending = "Caching.Stats.StreamGroup.ConsumersPending" -> string!
 UiPath.Caching.Redis.IRedisConnectorDecorator
 UiPath.Caching.Redis.IRedisConnectorDecorator.Inner.get -> UiPath.Caching.Redis.IRedisConnector!
+UiPath.Caching.LibraryCacheDefinition
+UiPath.Caching.LibraryCacheDefinition.KeyStrategy.get -> UiPath.Caching.ICacheKeyStrategy!
+UiPath.Caching.LibraryCacheDefinition.Name.get -> string!
+UiPath.Caching.LibraryCacheDefinition.Policy.get -> UiPath.Caching.CachePolicy?
+UiPath.Caching.LibraryCacheDefinition.Provider.get -> string!
+UiPath.Caching.LibraryCacheDefinition.ValueType.get -> System.Type!
+UiPath.Caching.LibraryCacheDefinition<T>
+static UiPath.Caching.LibraryCacheDefinition.Create<T>(string! name, string! provider, UiPath.Caching.ICacheKeyStrategy! keys, UiPath.Caching.CachePolicy? policy = null) -> UiPath.Caching.LibraryCacheDefinition<T>!
+static UiPath.Caching.CacheFactoryExtensions.CreateCacheFrom<T>(this UiPath.Caching.ICacheFactory! factory, UiPath.Caching.LibraryCacheDefinition<T>! definition) -> UiPath.Caching.ICache<T>!
+UiPath.Caching.CacheFactoryExtensions.extension(UiPath.Caching.ICacheFactory!).CreateCacheFrom<T>(UiPath.Caching.LibraryCacheDefinition<T>! definition) -> UiPath.Caching.ICache<T>!

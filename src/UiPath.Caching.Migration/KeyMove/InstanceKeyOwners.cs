@@ -2,11 +2,15 @@ namespace UiPath.Caching.Migration.KeyMove;
 
 internal static class InstanceKeyOwners
 {
-    /// <summary>The ownership of a key for the instance move of <paramref name="group"/>, from the owners every registration gives it.</summary>
+    /// <summary>The ownership of a key for the instance move of <paramref name="group"/>, from the owners every registration gives it. A key no cache owns belongs to the group, except in the scan of a library cache definition, where it is nobody's: such a scan is as wide as the definition's keys, and a key outside them must never be copied or deleted.</summary>
     public static Func<string, InstanceKeyOwnership> Of(IGroupKeySpace space, string group)
     {
         var caches = space.CacheIds(group).ToHashSet(StringComparer.Ordinal);
-        return key => Classify(space.OwnersOf(group, MoveSide.Standard, key), caches);
+        return key =>
+        {
+            var owners = space.OwnersOf(group, MoveSide.Standard, key);
+            return owners.Count == 0 && space.IsLibraryKey(group, key) ? InstanceKeyOwnership.Foreign : Classify(owners, caches);
+        };
     }
 
     /// <summary>The most fields of a key a cache of the group keeps as a hash, 0 for a string key: a marker cleanup compares a hash by its digest.</summary>

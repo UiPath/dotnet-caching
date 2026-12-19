@@ -7,6 +7,7 @@ using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Config;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
+using UiPath.Caching.Negotiation;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -16,6 +17,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public const string Group = "g1";
     public const string CacheName = "items";
     public const string HashCacheName = "fields";
+    public const string LibraryCacheName = "units";
+    public const string SecondGroup = "g2";
 
     /// <summary>The flag of a group that does not move.</summary>
     public const int Off = 2;
@@ -61,6 +64,12 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         Clock = new ManualTimeProvider(now, TimerCreated);
     }
 
+    /// <summary>The definition of the library cache of the second group, with a prefix apart from the first one's.</summary>
+    public static LibraryCacheDefinition<Item> SecondLibraryDefinition => LibraryCacheDefinition.Create<Item>("roles", KnownCacheProviderNames.Redis, new PrefixCacheKeyStrategy("lc2"));
+
+    /// <summary>The definition of the library cache: the app's factory builds the cache from it, and the move registers it.</summary>
+    public static LibraryCacheDefinition<Item> LibraryDefinition => LibraryCacheDefinition.Create<Item>(LibraryCacheName, KnownCacheProviderNames.Redis, new PrefixCacheKeyStrategy("lc"));
+
     public ManualTimeProvider Clock { get; }
 
     public IReadOnlyCollection<KeyMoveAlert> Alerts => _alerts;
@@ -74,6 +83,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public string SourcePrefix => _options.SharedPrefix ? $"app{_id}:" : _options.UntaggedSource ? $"s{_id}:" : $"{{s{_id}}}:";
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    // The app of a library cache names its Redis keys with the factory's own strategy, which the move reads the keys of.
+    private bool UsesLibraryKeys => _options.LibraryCache || _options.LibraryCacheOnly || _options.LibraryApplication;
 
     private KeyMoveNode LeaderNode => Leader.KeyMove!;
 
@@ -155,6 +167,52 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     public ICache<Item> Cache(int node, string name) => _nodes[node].Get<Item>(name);
 
+    /// <summary>The cache the app's factory builds on <paramref name="node"/> from the library cache definition.</summary>
+    public ICache<Item> LibraryCache(int node) => _providers[node].GetRequiredService<ICacheFactory>().CreateCacheFrom(LibraryDefinition);
+
+    /// <summary>The cache the app's factory builds on <paramref name="node"/> from the library cache definition of the second group.</summary>
+    public ICache<Item> SecondLibraryCache(int node) => _providers[node].GetRequiredService<ICacheFactory>().CreateCacheFrom(SecondLibraryDefinition);
+
+    /// <summary>The key of <paramref name="key"/> in the library cache as Redis holds it, with no connector prefix: the default key casing lowers it.</summary>
+    public string LibraryKey(string key) => $"{LibraryPrefix}s:lc:{key.ToLowerInvariant()}";
+
+    /// <summary>The key of <paramref name="key"/> in the library cache of the second group as Redis holds it.</summary>
+    public string SecondLibraryKey(string key) => $"{LibraryPrefix}s:lc2:{key.ToLowerInvariant()}";
+
+    /// <summary>Puts a value of the library cache on the source as the app's factory wrote it: the factory writes it, the bytes go to the source under the source's connector prefix, and the factory's own key is deleted.</summary>
+    public Task SeedLibrarySourceAsync(string key, Item value) => SeedSourceAsync(LibraryCache(0), LibraryKey(key), key, value);
+
+    /// <summary>Puts a value of the second group's library cache on the source, as <see cref="SeedLibrarySourceAsync"/> does for the first.</summary>
+    public Task SeedSecondLibrarySourceAsync(string key, Item value) => SeedSourceAsync(SecondLibraryCache(0), SecondLibraryKey(key), key, value);
+
+    /// <summary>Puts a value of the routed cache on the source in the standard layout the move writes it in, as an earlier run of the move leaves it.</summary>
+    public async Task SeedRoutedStandardSourceAsync(string key)
+    {
+        var name = new RedisStandardKeyFormat(RedisKeyFormat.Colon, LibraryPrefix + "n", CacheName).Format(key, StandardKeyParts.None);
+        await using var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        await src.GetDatabase().StringSetAsync(SourcePrefix + name, "routed");
+    }
+
+    /// <summary>Puts the node hash the app's own format negotiation keeps on the source, under the app's namespace, as it does while broadcast writes entry metadata.</summary>
+    public async Task SeedApplicationNodeListSourceAsync()
+    {
+        var name = NodeListStore.KeyFor(new CacheOptions { KeyNamespace = "lib" + _id }, new RedisCacheOptions()).ToString();
+        await using var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        await src.GetDatabase().HashSetAsync(SourcePrefix + name, "node-" + _id, "advert");
+    }
+
+    /// <summary>The bytes of a library cache key on the destination server, or null.</summary>
+    public Task<byte[]?> DestinationLibraryBytesAsync(string key) => DestinationBytesAsync(LibraryKey(key));
+
+    /// <summary>The bytes of a key of the second group's library cache on the destination server, or null.</summary>
+    public Task<byte[]?> DestinationSecondLibraryBytesAsync(string key) => DestinationBytesAsync(SecondLibraryKey(key));
+
+    /// <summary>The bytes of a library cache key on the source server, or null.</summary>
+    public Task<byte[]?> SourceLibraryBytesAsync(string key) => SourceBytesAsync(LibraryKey(key));
+
+    /// <summary>The bytes of a key of the second group's library cache on the source server, or null.</summary>
+    public Task<byte[]?> SourceSecondLibraryBytesAsync(string key) => SourceBytesAsync(SecondLibraryKey(key));
+
     public Task<StateRecord?> TryStateAsync() => LeaderNode.Runtime!.Store.ReadAsync(Group, Ct);
 
     public async Task<StateRecord> StateAsync() =>
@@ -167,6 +225,10 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         foreach (var node in _nodes)
         {
             await node.KeyMove!.Stages.StepAsync(Group, Ct);
+            if (_options.SecondGroup)
+            {
+                await node.KeyMove.Stages.StepAsync(SecondGroup, Ct);
+            }
         }
 
         await ApplyAsync();
@@ -178,6 +240,10 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         foreach (var node in _nodes)
         {
             await node.KeyMove!.Stages.StepAsync(Group, Ct);
+            if (_options.SecondGroup)
+            {
+                await node.KeyMove.Stages.StepAsync(SecondGroup, Ct);
+            }
         }
 
         await ApplyAsync();
@@ -193,6 +259,10 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         foreach (var node in _nodes)
         {
             await node.KeyMove!.Stages.StepAsync(Group, Ct);
+            if (_options.SecondGroup)
+            {
+                await node.KeyMove.Stages.StepAsync(SecondGroup, Ct);
+            }
         }
 
         await LeadAsync();
@@ -248,6 +318,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         {
             await node.KeyMove!.Monitor.StepAsync(Group, Ct);
             node.KeyMove.StepAcknowledgement(Group);
+            if (_options.SecondGroup)
+            {
+                await node.KeyMove.Monitor.StepAsync(SecondGroup, Ct);
+                node.KeyMove.StepAcknowledgement(SecondGroup);
+            }
         }
 
         foreach (var node in _nodes)
@@ -459,6 +534,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await mux.GetDatabase().KeyDeleteAsync(NodeList);
     }
 
+    private static async Task<byte[]?> DestinationBytesAsync(string name)
+    {
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        return (byte[]?)await dst.GetDatabase().StringGetAsync(name);
+    }
     private static bool At(StateRecord state, string target, string direction) =>
         state.Durable && state.State == target && (target == KeyMoveStates.Off || state.Direction == direction);
 
@@ -536,9 +616,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var move = new InstanceMoveOptions
         {
-            Groups = [Group],
+            Groups = _options.SecondGroup ? [Group, SecondGroup] : [Group],
             Source = await SourceConnectorAsync(),
-            StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(Volatile.Read(ref _flag))),
+
+            // The second group never moves: only the first group follows the flag.
+            StageSource = new IntFlagStageSource((group, _, _) => ValueTask.FromResult(string.Equals(group, Group, StringComparison.Ordinal) ? Volatile.Read(ref _flag) : Off)),
             ClockRegressionBound = Bound,
             SlotIndependent = true,
         };
@@ -547,7 +629,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             configuration,
             builder => builder.AddRedisConnection().AddRedis(options =>
             {
-                options.RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance;
+                WithApplicationKeys(options);
                 if (_options.SharedPrefix)
                 {
                     options.KeyPrefix = SourcePrefix;
@@ -567,7 +649,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
                 .UseLibraryWhen(_ => true)
                 .UseCutoverWhen(_ => true)
                 .UseNodeIdentity($"ime{_id}{name}")))
-                .UseInstanceMove(move, moves => WithHashMove(WithMoveCaches(moves.UseLibraryKeyPrefix(LibraryPrefix).OnAlert(_alerts.Enqueue).AddGroup(Group, listed: true)))),
+                .UseInstanceMove(move, moves => WithHashAndLibraryMoves(moves.UseLibraryKeyPrefix(LibraryPrefix).OnAlert(_alerts.Enqueue).AddGroup(Group, listed: true))),
             Section);
         var provider = services.BuildServiceProvider();
         _providers.Add(provider);
@@ -589,7 +671,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             router.Add(cache.Router);
         }
 
-        return _options.Caches is null ? router.Add(new RouterCacheRegistration<Item> { Name = CacheName, Group = Group, WithoutSource = true, RedisKey = key => key }) : router;
+        // A fleet of library caches only has no router cache of its own.
+        return _options.Caches is null && !_options.LibraryCacheOnly ? router.Add(new RouterCacheRegistration<Item> { Name = CacheName, Group = Group, WithoutSource = true, RedisKey = key => key }) : router;
     }
 
     private KeyMoveBuilder WithMoveCaches(KeyMoveBuilder moves)
@@ -599,7 +682,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             moves.AddCache(cache.Move(LibraryPrefix));
         }
 
-        return _options.Caches is null ? moves.AddCache(MoveCache(CacheName)) : moves;
+        return _options.Caches is null && !_options.LibraryCacheOnly ? moves.AddCache(MoveCache(CacheName)) : moves;
     }
 
     // The hash cache sets no MaxHashFields, so every part of the move reads the default cap.
@@ -614,6 +697,51 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         }
     }
 
+    private void WithHashAndLibraryMoves(KeyMoveBuilder moves)
+    {
+        WithMoveCaches(moves);
+        WithHashMove(moves);
+        if (_options.LibraryCache || _options.LibraryCacheOnly)
+        {
+            moves.AddLibraryCache(LibraryDefinition, Group);
+        }
+
+        if (_options.SecondGroup)
+        {
+            moves.AddGroup(SecondGroup, listed: true).AddLibraryCache(SecondLibraryDefinition, SecondGroup);
+        }
+    }
+
+    private async Task SeedSourceAsync(ICache<Item> cache, string name, string key, Item value)
+    {
+        (await cache.SetAsync(key, value, Ct)).Should().BeTrue();
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        await using var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        var bytes = await dst.GetDatabase().StringGetAsync(name);
+        bytes.HasValue.Should().BeTrue("the factory cache wrote " + name);
+        var ttl = await dst.GetDatabase().KeyTimeToLiveAsync(name);
+        await src.GetDatabase().StringSetAsync(SourcePrefix + name, bytes);
+        if (ttl is { } life)
+        {
+            await src.GetDatabase().KeyExpireAsync(SourcePrefix + name, life);
+        }
+
+        await dst.GetDatabase().KeyDeleteAsync(name);
+    }
+
+    private async Task<byte[]?> SourceBytesAsync(string name)
+    {
+        await using var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        return (byte[]?)await src.GetDatabase().StringGetAsync(SourcePrefix + name);
+    }
+    // A library cache is built by the app's factory with the library's own Redis key strategy, which the move reads the keys of; the other caches of the fleet keep their keys as the router names them.
+    private void WithApplicationKeys(RedisCacheOptions options)
+    {
+        if (!UsesLibraryKeys)
+        {
+            options.RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance;
+        }
+    }
     private KeyMoveCacheRegistration MoveCache(string name) => new()
     {
         Name = name,
@@ -633,7 +761,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     private Dictionary<string, string?> Connection(string endpoint) => new()
     {
-        ["Caching:KeyNamespace"] = "ime" + _id,
+        ["Caching:KeyNamespace"] = (UsesLibraryKeys ? "lib" : "ime") + _id,
         ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
         ["Caching:Connections:Redis:ConnectionString"] = endpoint,
         ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
@@ -702,6 +830,18 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>Also registers a hash cache with no field cap of its own.</summary>
         public bool HashCache { get; init; }
+
+        /// <summary>Also registers the library cache definition, which the app's factory builds its cache from.</summary>
+        /// <summary>The app builds library caches but the move registers none.</summary>
+        public bool LibraryApplication { get; init; }
+
+        public bool LibraryCache { get; init; }
+
+        /// <summary>A second group that holds a library cache with a prefix apart from the first one's, and never moves.</summary>
+        public bool SecondGroup { get; init; }
+
+        /// <summary>Registers the library cache definition and no router cache at all, so the move holds nothing else.</summary>
+        public bool LibraryCacheOnly { get; init; }
 
         /// <summary>The node cap of the mover rate in keys a second; null leaves it off.</summary>
         public double? GlobalKeysPerSecond { get; init; }
