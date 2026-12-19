@@ -35,10 +35,12 @@ internal static class KeyMoveGateIds
     public const string StartClaimAvailable = "start.claim_available";
     public const string StartHashTooLarge = "start.hash_too_large";
     public const string StartAllowedKey = "start.allowed_key";
+    public const string StartLibraryPrefixOverlap = "start.library_prefix_overlap";
     public const string GuardedActivationUnavailable = "guarded_activation_unavailable";
     public const string ClaimPrimarySplit = "claim_primary_split";
     public const string TransitionBarrier = "transition.barrier";
     public const string ReverseRetire = "reverse.retire";
+    public const string ReverseLibraryCache = "reverse.library_cache";
     public const string DrainConfirmingPass = "drain.confirming_pass";
     public const string DrainSkippedAccounted = "drain.skipped_accounted";
     public const string DrainPromotionsIdle = "drain.promotions_idle";

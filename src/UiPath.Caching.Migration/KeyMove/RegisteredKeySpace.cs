@@ -53,12 +53,12 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
     public bool HasMissingAnchor(string cacheId) => _evidence?.Of(cacheId)?.MissingAnchor == true;
 
     public IReadOnlyList<string> Patterns(string group, MoveSide side) =>
-        [.. caches.Where(c => c.Group == group).Select(c => c.PatternOf(side)).Distinct(StringComparer.Ordinal)];
+        [.. caches.Where(c => c.Group == group).SelectMany(c => c.PatternsOf(side)).Distinct(StringComparer.Ordinal)];
 
     public IReadOnlyList<string> CacheIds(string group) => [.. caches.Where(c => c.Group == group).Select(c => c.Name)];
 
     public IReadOnlyList<string> PatternsOf(string group, string cacheId, MoveSide side) =>
-        [.. caches.Where(c => c.Group == group && c.Name == cacheId).Select(c => c.PatternOf(side)).Distinct(StringComparer.Ordinal)];
+        [.. caches.Where(c => c.Group == group && c.Name == cacheId).SelectMany(c => c.PatternsOf(side)).Distinct(StringComparer.Ordinal)];
 
     public IReadOnlyList<string> AdditionalBlockerPatterns(string group, MoveSide source, IReadOnlyList<string> cacheIds, MoveSide scanSide)
     {
@@ -131,10 +131,14 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
     }
 
     public bool HoldsHashes(string group, MoveSide side, string pattern) =>
-        caches.Any(c => c.Group == group && c.PatternOf(side) == pattern && c.KindOf(side) == KeyMoveKind.Hash);
+        caches.Any(c => c.Group == group && c.PatternsOf(side).Contains(pattern) && c.KindOf(side) == KeyMoveKind.Hash);
 
     public bool HoldsStrings(string group, MoveSide side, string pattern) =>
-        !caches.Any(c => c.Group == group && c.PatternOf(side) == pattern) || caches.Any(c => c.Group == group && c.PatternOf(side) == pattern && c.KindOf(side) != KeyMoveKind.Hash);
+        !caches.Any(c => c.Group == group && c.PatternsOf(side).Contains(pattern)) || caches.Any(c => c.Group == group && c.PatternsOf(side).Contains(pattern) && c.KindOf(side) != KeyMoveKind.Hash);
+
+    // Every library definition of the move counts, not the group's own: a key in another group's library scan is no key of this group's scan.
+    public bool IsLibraryKey(string group, string key) =>
+        caches.Any(c => c.Library is not null &&c.PatternsOf(MoveSide.Standard).Any(pattern => GlobPatterns.Matches(pattern, key)));
 
     public TimeSpan? MaxSourceTtl(string group, string cacheId) => caches.FirstOrDefault(c => c.Group == group && c.Name == cacheId)?.MaxSourceTtl;
 
@@ -375,6 +379,7 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         var parsed = side == MoveSide.Standard ? Read(format.First().StandardBinding, key) : default;
         foreach (var cache in format)
         {
+            // A cache's owner stays visible to every group, a library cache's too: a group's scan can reach another group's key, which that group's owner makes foreign to this one.
             var sameKind = kind is null || cache.KindOf(side) == kind;
             if (sameKind || parsed.Parts is not null)
             {

@@ -32,6 +32,12 @@ internal sealed record KeyMoveCache(
 
     public StandardKeyBinding? StandardBinding { get; init; }
 
+    /// <summary>The keys of a library cache definition, which the cache owns as the application's factory names them; null for a cache registered with a key map.</summary>
+    public LibraryKeyspace? Library { get; init; }
+
+    /// <summary>The standard scan globs of a cache that is scanned in several parts, one for each beginning of its keys; null for a cache with the one <see cref="StandardPattern"/>.</summary>
+    public IReadOnlyList<string>? StandardPatterns { get; init; }
+
     public bool HasStandardParts { get; init; }
 
     /// <summary>The cache's writes are followed by a replica wait during an instance move.</summary>
@@ -82,6 +88,9 @@ internal sealed record KeyMoveCache(
     public KeyMoveKind KindOf(MoveSide side) => side == MoveSide.InPlace ? InPlaceKind ?? Kind : Kind;
 
     public string PatternOf(MoveSide side) => side == MoveSide.Standard ? StandardPattern : InPlacePattern;
+
+    /// <summary>Every scan glob of the cache's keys on <paramref name="side"/>.</summary>
+    public IReadOnlyList<string> PatternsOf(MoveSide side) => side == MoveSide.Standard && StandardPatterns is { } parts ? parts : [PatternOf(side)];
 
     public string? Parse(MoveSide side, string key) => side == MoveSide.Standard ? ParseStandard(key) : ParseInPlace(key);
 

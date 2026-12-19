@@ -352,6 +352,34 @@ public sealed class InstanceHostGatesTests
         InstanceGateInputs.AllowedKeysForDryRun(refused).Should().BeNull("one refused key makes the whole list unvalidated");
         InstanceGateInputs.AllowedKeysForDryRun(valid)!.Holds(RecordSide.Src, valid.Source.ToPhysical("unowned")).Should().BeTrue();
     }
+
+    [Fact]
+    public void The_start_refuses_an_allowed_key_a_library_cache_owns_on_either_side()
+    {
+        var redis = RedisKeyStrategies.Resolve(new RedisCacheOptions(), new CacheOptions { KeyNamespace = "app" }, typeof(RedisCache));
+        var keyspace = LibraryKeyspace.Of(LibraryCacheDefinition.Create<Item>("units", KnownCacheProviderNames.Redis, new PrefixCacheKeyStrategy("org-unit")), redis);
+        var library = new KeyMoveCache("units", Group, false, false, false, null, keyspace.Patterns[0], key => key, key => key, keyspace.Patterns[0], key => key, key => key, null, null, Kind: KeyMoveKind.String)
+        {
+            Library = keyspace,
+            StandardPatterns = keyspace.Patterns,
+        };
+
+        InstanceGateInputs.AllowedKeyRefusalOf(Parts(Options(TimeSpan.Zero), [library], new InstanceMoveGateSettings(AllowedSourceKeys: ["app:s:org-unit:7"]))).Should().Be(new GateFailure(KeyMoveGateIds.StartAllowedKey, "src:cache_pattern:app:s:org-unit:7"));
+        InstanceGateInputs.AllowedKeyRefusalOf(Parts(Options(TimeSpan.Zero), [library], new InstanceMoveGateSettings(AllowedDestinationKeys: ["app:s:org-unit:7"]))).Should().Be(new GateFailure(KeyMoveGateIds.StartAllowedKey, "dst:cache_pattern:app:s:org-unit:7"));
+        InstanceGateInputs.AllowedKeyRefusalOf(Parts(Options(TimeSpan.Zero), [library], new InstanceMoveGateSettings(AllowedSourceKeys: ["app:s:other:7"]))).Should().BeNull();
+    }
+
+    [Fact]
+    public void The_node_list_of_the_application_reaches_the_registration_the_inventory_classifies_with()
+    {
+        var gates = new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, Streams()) { ApplicationNodeListKey = "app:s:caching:nodes" };
+
+        var parts = InstanceMoveHost.GatesOf(Options(TimeSpan.FromSeconds(3)), gates, null!, Prefixes, (null!, null!), new CapabilitySnapshot(null, null!, null!), _ => throw new InvalidOperationException("no probe in this row"));
+
+        parts.Registration.NodeListKey.Should().Be("nodes");
+        parts.Registration.ApplicationNodeListKey.Should().Be("app:s:caching:nodes");
+    }
+
     private static InstanceGateParts Parts(InstanceHostOptions options, IReadOnlyList<KeyMoveCache>? caches = null, InstanceMoveGateSettings? settings = null, IReadOnlyList<string>? routedPatterns = null) => InstanceMoveHost.GatesOf(
         options,
         new InstanceHostGates(null!, "nodes", settings ?? new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, Streams()),

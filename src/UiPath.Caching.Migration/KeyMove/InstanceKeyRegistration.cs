@@ -13,7 +13,9 @@ internal sealed record InstanceKeyRegistration(
     MaintainerKeys? SourceMaintainer = null,
     MaintainerKeys? DestinationMaintainer = null,
     Func<string, RedisType, bool>? CacheClaims = null,
-    IReadOnlyList<string>? CacheScanPatterns = null)
+    IReadOnlyList<string>? CacheScanPatterns = null,
+    string? ApplicationNodeListKey = null,
+    Func<string, bool>? LibraryOwns = null)
 {
     private const string VersionSet = "vers:";
     private const string VersionAnchors = "vers-anchor:";
@@ -24,39 +26,17 @@ internal sealed record InstanceKeyRegistration(
 
     private static readonly RedisType[] NativeTypes = [RedisType.String, RedisType.Hash, RedisType.Set, RedisType.List, RedisType.SortedSet, RedisType.Stream];
 
-    public static string? FinalDataOwner(IGroupKeySpace space, IReadOnlyList<string> groups, string key, RedisType type)
+    public static string? FinalDataOwner(IGroupKeySpace space, IReadOnlyList<string> groups, string key, RedisType type) =>
+        FinalDataOwner(space, CachesByGroup(space, groups), key, type);
+
+    /// <summary>The final owner of a key as <see cref="FinalDataOwner(IGroupKeySpace, IReadOnlyList{string}, string, RedisType)"/> gives it, with each group's cache ids read once, at the first key.</summary>
+    public static Func<string, RedisType, string?> FinalOwnerOf(IGroupKeySpace space, IReadOnlyList<string> groups)
     {
-        if (KeyInventory.KindOf(type) is null)
-        {
-            return null;
-        }
-
-        string? owner = null;
-        foreach (var group in groups)
-        {
-            var inspection = KeyInventory.InspectKey(space, group, MoveSide.Standard, key, type, includeUnversioned: true, out _)!.Value;
-            if (inspection.Blockers.Count != 0 || inspection.ObsoleteStandardOf is not null || inspection.DeadVersionOf is not null)
-            {
-                return null;
-            }
-
-            if (inspection.Owners.Count == 0)
-            {
-                continue;
-            }
-
-            if (owner is not null || inspection.Owners.Count != 1)
-            {
-                return null;
-            }
-
-            owner = inspection.Owners[0];
-        }
-
-        return owner;
+        (string Group, HashSet<string> Caches)[]? caches = null;
+        return (key, type) => FinalDataOwner(space, caches ??= CachesByGroup(space, groups), key, type);
     }
 
-    /// <summary>Whether any group's cache claims the key as its data, whether or not the claim is valid: an owner, a second one, a blocker, or a key a version of it left behind. Unlike <see cref="FinalDataOwner"/>, a claim that is invalid still counts.</summary>
+    /// <summary>Whether any group's cache claims the key as its data, whether or not the claim is valid: an owner, a second one, a blocker, or a key a version of it left behind. Unlike <see cref="FinalDataOwner(IGroupKeySpace, IReadOnlyList{string}, string, RedisType)"/>, a claim that is invalid still counts.</summary>
     public static bool ClaimedByCache(IGroupKeySpace space, IReadOnlyList<string> groups, string key, RedisType type)
     {
         if (KeyInventory.KindOf(type) is null)
@@ -176,6 +156,43 @@ internal sealed record InstanceKeyRegistration(
         return owner is not null ? InstanceKeyClass.Data : InstanceKeyClass.Invalid;
     }
 
+    private static (string Group, HashSet<string> Caches)[] CachesByGroup(IGroupKeySpace space, IReadOnlyList<string> groups) =>
+        [.. groups.Select(group => (group, space.CacheIds(group).ToHashSet(StringComparer.Ordinal)))];
+
+    // A group counts the owners among its own caches only: a scan can reach another group's key, whose owner the inspection reports too, and that owner counts in its own group.
+    private static string? FinalDataOwner(IGroupKeySpace space, (string Group, HashSet<string> Caches)[] groups, string key, RedisType type)
+    {
+        if (KeyInventory.KindOf(type) is null)
+        {
+            return null;
+        }
+
+        string? owner = null;
+        foreach (var (group, caches) in groups)
+        {
+            var inspection = KeyInventory.InspectKey(space, group, MoveSide.Standard, key, type, includeUnversioned: true, out _)!.Value;
+            if (inspection.Blockers.Count != 0 || inspection.ObsoleteStandardOf is not null || inspection.DeadVersionOf is not null)
+            {
+                return null;
+            }
+
+            var own = inspection.Owners.Where(caches.Contains).ToArray();
+            if (own.Length == 0)
+            {
+                continue;
+            }
+
+            if (owner is not null || own.Length != 1)
+            {
+                return null;
+            }
+
+            owner = own[0];
+        }
+
+        return owner;
+    }
+
     private static bool IsWriteDeadline(string library, string logical)
     {
         var suffix = logical.IndexOf(MoveKeyNames.WriteDeadlineSuffix, StringComparison.Ordinal);
@@ -251,6 +268,16 @@ internal sealed record InstanceKeyRegistration(
         return MoveRecordSuffix(prefix, key).StartsWith("ctl:", StringComparison.Ordinal) ? InstanceKeyClass.SlotControl : InstanceKeyClass.Control;
     }
 
+    private static InstanceKeyClass? ClassifyMoveKeyspaces(string prefix, string key, RedisType type)
+    {
+        if (key.StartsWith(prefix + MoveKeyNames.Keyspace + ":", StringComparison.Ordinal))
+        {
+            return ClassifyMoveRecord(prefix, key, type);
+        }
+
+        return key.StartsWith(prefix + MoveKeyNames.ClaimKeyspace + ":", StringComparison.Ordinal) ? InstanceKeyClass.Claim : null;
+    }
+
     // A cutover record of the router counts only with its Redis type. The record of a group outside the move is written only on the destination,
     // so the source's inventory still takes a key of that name for a foreign one.
     private InstanceKeyClass? ClassifyRouterRecord(InstanceSide side, string key, RedisType type)
@@ -294,9 +321,20 @@ internal sealed record InstanceKeyRegistration(
 
     private bool ClaimedAs(string key, RedisType type) => CacheClaims?.Invoke(key, type) ?? FinalOwner(key, type) is not null;
 
-    private InstanceKeyClass? ClassifyLibrary(InstanceSide side, string key, RedisType type)
+    private InstanceKeyClass? ClassifyLibrary(InstanceSide side, string key, RedisType type) =>
+        ClassifyRecord(side, key, type) ?? ClassifyMoveKeyspaces(side.LibraryPrefix, key, type) ?? ClassifyByPattern(key, type);
+
+    // A key shaped like a staging record is one the move wrote for a data key, unless a library cache can write it as a caller key: a key of an unsharded factory cache can end in a staging suffix, and the source holds no staging record the move wrote, so reading it as one would leave the key out of the copy.
+    private bool IsAmbiguousLibraryKey(InstanceSide side, string key) =>
+        !side.IsDestination && LibraryOwns is not null && ReservedKeys.TryStagedKey(key, out _) && LibraryOwns(key);
+
+    private InstanceKeyClass? ClassifyRecord(InstanceSide side, string key, RedisType type)
     {
-        var prefix = side.LibraryPrefix;
+        if (IsAmbiguousLibraryKey(side, key))
+        {
+            return InstanceKeyClass.Invalid;
+        }
+
         if (IsTransferRecord(side, key))
         {
             return InstanceKeyClass.TransferRecord;
@@ -307,7 +345,8 @@ internal sealed record InstanceKeyRegistration(
             return record;
         }
 
-        if (key == NodeListKey)
+        // The application's own format negotiation keeps a node list of its own, under the application's namespace, when its library caches share the source with the move.
+        if (key == NodeListKey || (ApplicationNodeListKey is not null && key == ApplicationNodeListKey))
         {
             return type == RedisType.Hash ? InstanceKeyClass.NodeList : InstanceKeyClass.Invalid;
         }
@@ -317,21 +356,11 @@ internal sealed record InstanceKeyRegistration(
             return maintainer;
         }
 
-        if (Matches(LockPatterns, key))
-        {
-            return InstanceKeyClass.Lock;
-        }
+        return Matches(LockPatterns, key) ? InstanceKeyClass.Lock : null;
+    }
 
-        if (key.StartsWith(prefix + MoveKeyNames.Keyspace + ":", StringComparison.Ordinal))
-        {
-            return ClassifyMoveRecord(prefix, key, type);
-        }
-
-        if (key.StartsWith(prefix + MoveKeyNames.ClaimKeyspace + ":", StringComparison.Ordinal))
-        {
-            return InstanceKeyClass.Claim;
-        }
-
+    private InstanceKeyClass? ClassifyByPattern(string key, RedisType type)
+    {
         if (Matches(StreamPatterns, key))
         {
             return type == RedisType.Stream ? InstanceKeyClass.Stream : InstanceKeyClass.Invalid;

@@ -687,6 +687,8 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
         public IReadOnlyList<string> NewSideSetCaches(string group) => [];
 
+        public IReadOnlyList<string> LibraryCaches(string group) => [];
+
         public bool SidesOnInstances(string group) => false;
     }
 
@@ -718,6 +720,8 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
         public bool HoldsHashes(string group, MoveSide side, string pattern) => false;
 
         public bool HoldsStrings(string group, MoveSide side, string pattern) => true;
+
+        public bool IsLibraryKey(string group, string key) => false;
 
         public IReadOnlyList<string> CacheIds(string group) => [];
 

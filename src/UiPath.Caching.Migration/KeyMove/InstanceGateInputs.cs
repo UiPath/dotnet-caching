@@ -47,8 +47,13 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             DestinationClockRegressionBound = gates.ClockRegressionBound,
             ReadPlainWritesDrained = ct => PlainWritesDrainedAsync(group, ct),
             ReadCanary = readers.ReadCanary,
+            LibraryKeyspaces = LibraryKeyspacesOf(readers.Caches),
         };
     }
+
+    /// <summary>The library cache definitions of the whole move registration, whatever their group: two definitions can share a key whether or not their groups do.</summary>
+    internal static IReadOnlyList<(string Cache, LibraryKeyspace Keyspace)> LibraryKeyspacesOf(IEnumerable<KeyMoveCache> caches) =>
+        [.. caches.Where(cache => cache.Library is not null).Select(cache => (cache.Name, cache.Library!))];
 
     // No plain write of the state is in flight once every node is fresh and acknowledges it, or, while it is pending, its committed predecessor:
     // a node acknowledges only a durable identity, and only after the writes of older identities drained.

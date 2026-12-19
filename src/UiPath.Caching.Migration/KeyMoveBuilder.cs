@@ -13,6 +13,7 @@ public sealed class KeyMoveBuilder
 
     private readonly List<(string Name, bool Listed)> _groups = [];
     private readonly List<KeyMoveCacheRegistration> _caches = [];
+    private readonly List<(LibraryCacheDefinition Definition, string Group)> _library = [];
     private readonly List<string> _excluded = [];
     private readonly Dictionary<string, TimeSpan> _moveMinTtl = [with(StringComparer.Ordinal)];
     private string? _libraryPrefix;
@@ -23,6 +24,20 @@ public sealed class KeyMoveBuilder
     }
 
     internal bool SharedSourceFenceAttested { get; private set; }
+
+    /// <summary>Whether a library cache definition was added, which is built only once the application's Redis key strategy is known.</summary>
+    internal bool HasLibraryCaches => _library.Count != 0;
+
+    /// <summary>The groups of the library cache definitions added.</summary>
+    internal IEnumerable<string> LibraryGroups => _library.Select(entry => entry.Group);
+
+    /// <summary>The library cache definitions added.</summary>
+    internal IEnumerable<LibraryCacheDefinition> LibraryDefinitions => _library.Select(entry => entry.Definition);
+
+    /// <summary>The library cache definitions added, with the group each was added to.</summary>
+    internal IEnumerable<(LibraryCacheDefinition Definition, string Group)> LibraryEntries => _library;
+
+    internal int GroupCount => _groups.Count;
 
     /// <summary>A group that is meant to move; <paramref name="listed"/> puts it in this node's <c>KeyMoveGroups</c>, so it has been Init-ed.</summary>
     public KeyMoveBuilder AddGroup(string name, bool listed = false)
@@ -39,6 +54,18 @@ public sealed class KeyMoveBuilder
         return this;
     }
 
+    /// <summary>A cache the application builds with the cache factory from <paramref name="definition"/>, which an instance move copies and counts as owned, in the keys and the values the factory cache reads.</summary>
+    /// <remarks>The cache owns the keys that start with its Redis prefix and the key strategy's own prefix, as the application's key strategies name them, so it needs no key map and no router registration. The start refuses a definition whose strategy adds no prefix, and two definitions whose prefixes overlap. Only an instance move takes it, and only a definition of a provider that keeps its data in Redis.</remarks>
+    /// <param name="definition">The definition the application creates the cache from.</param>
+    /// <param name="group">The group of the cache, which must be added with <see cref="AddGroup"/>.</param>
+    public KeyMoveBuilder AddLibraryCache(LibraryCacheDefinition definition, string group)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        ArgumentException.ThrowIfNullOrWhiteSpace(group);
+        _ = LibraryKeyspace.PrefixOf(definition);
+        _library.Add((definition, group));
+        return this;
+    }
     /// <summary>The key prefix that starts every state, lease and control key of the move, so two deployments on one server never share them.</summary>
     public KeyMoveBuilder UseLibraryKeyPrefix(string prefix)
     {
@@ -102,7 +129,7 @@ public sealed class KeyMoveBuilder
             .Select(entry => VersionedRedisKeys.Create(entry.Value.Format!, entry.Value.Parts, entry.Value.Version!, entry.Value.InPlaceKey, entry.Key, nameof(routed)).SweepPattern)
             .Distinct(StringComparer.Ordinal)];
 
-    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null, IReadOnlySet<string>? instanceGroups = null, IReadOnlyDictionary<string, int>? hashMaxFields = null)
+    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null, IReadOnlySet<string>? instanceGroups = null, IReadOnlyDictionary<string, int>? hashMaxFields = null, IRedisKeyStrategy? libraryKeys = null)
     {
         var prefix = _libraryPrefix ?? throw new InvalidOperationException("Key move needs UseLibraryKeyPrefix.");
         RefuseGlob(prefix);
@@ -127,6 +154,11 @@ public sealed class KeyMoveBuilder
             caches.Add(Convert(cache, groups, routed, readVersion, prefix, hashNames, setNames, hashMaxFields));
         }
 
+        foreach (var (definition, group) in LibraryOwners(_library))
+        {
+            caches.Add(ConvertLibrary(definition, group, groups, names, routed, instanceGroups, libraryKeys, prefix));
+        }
+
         ValidateRelationships(groups, caches, names, routed);
         RefuseExcludedOverlap(caches);
         RefuseSharedPatterns(caches);
@@ -147,6 +179,49 @@ public sealed class KeyMoveBuilder
         };
     }
 
+    // A definition added more than once for one cache, as an application that builds the same cache in two ways does, has one owner: the keys are the same keys. Anything else that writes the same keys is a conflict, refused here.
+    private static List<(LibraryCacheDefinition Definition, string Group)> LibraryOwners(List<(LibraryCacheDefinition Definition, string Group)> library)
+    {
+        var owners = new Dictionary<string, (LibraryCacheDefinition Definition, string Group)>(StringComparer.Ordinal);
+        foreach (var (definition, group) in library)
+        {
+            var prefix = LibraryKeyspace.PrefixOf(definition);
+            if (!owners.TryGetValue(prefix, out var held))
+            {
+                owners[prefix] = (definition, group);
+                continue;
+            }
+
+            RequireOneCache(held, (definition, group), prefix);
+
+            // The name is the cache's name in the move, so it must not depend on the order the definitions were added.
+            if (string.CompareOrdinal(definition.Name, held.Definition.Name) < 0)
+            {
+                owners[prefix] = (definition, group);
+            }
+        }
+
+        return [.. owners.Values];
+    }
+
+    private static void RequireOneCache((LibraryCacheDefinition Definition, string Group) first, (LibraryCacheDefinition Definition, string Group) second, string prefix)
+    {
+        var names = $"'{first.Definition.Name}' and '{second.Definition.Name}'";
+        if (!string.Equals(first.Group, second.Group, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"The library caches {names} write the same keys, under the prefix '{prefix}', but are added to the groups '{first.Group}' and '{second.Group}': a key belongs to one group.");
+        }
+
+        if (!string.Equals(first.Definition.Provider, second.Definition.Provider, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"The library caches {names} write the same keys, under the prefix '{prefix}', but name the providers '{first.Definition.Provider}' and '{second.Definition.Provider}': only one cache can own them.");
+        }
+
+        if (first.Definition.ValueType != second.Definition.ValueType)
+        {
+            throw new InvalidOperationException($"The library caches {names} write the same keys, under the prefix '{prefix}', but hold values of the value types '{first.Definition.ValueType.Name}' and '{second.Definition.ValueType.Name}': only one cache can own them.");
+        }
+    }
     // The prefix heads every scan pattern, so a character that a pattern reads as a wildcard would make the scan miss the keys it names.
     private static void RefuseGlob(string prefix)
     {
@@ -197,6 +272,57 @@ public sealed class KeyMoveBuilder
             CompatibleWith = cache.CompatibleWith?.ToArray(),
             SetOwnStandardAnchor = own is null ? null : keys.SetOwnAnchor,
             RegisteredStandardAnchorOf = nameOf,
+        };
+    }
+
+    // A library cache owns the keys its definition names, found by asking the application's own key strategies, so a key the factory cache writes is a key the move owns. Its keys are its own on both sides, so one logical key serves as the caller key.
+    private static KeyMoveCache ConvertLibrary(LibraryCacheDefinition definition, string group, HashSet<string> groups, HashSet<string> names, IReadOnlyDictionary<string, RoutedEntry> routed, IReadOnlySet<string>? instanceGroups, IRedisKeyStrategy? libraryKeys, string prefix)
+    {
+        var name = definition.Name;
+        MoveKeyNames.ValidateName(name, nameof(definition));
+        if (instanceGroups is null)
+        {
+            throw new InvalidOperationException($"The library cache '{name}' is added to a key move; only an instance move copies the keys of a library cache.");
+        }
+
+        if (!groups.Contains(group))
+        {
+            throw new InvalidOperationException($"The library cache '{name}' names the group '{group}', which was not added.");
+        }
+
+        if (!names.Add(name) || routed.ContainsKey(name))
+        {
+            throw new InvalidOperationException($"The key move cache '{name}' is added twice; a cache belongs to one group and is registered once.");
+        }
+
+        if (!LibraryCacheTier.KeepsDataInRedis(definition.Provider))
+        {
+            throw new InvalidOperationException($"The library cache '{name}' uses the provider '{definition.Provider}', which keeps no data in Redis, so it has no keys to move.");
+        }
+
+        var redis = libraryKeys ?? throw new InvalidOperationException($"The library cache '{name}' needs the application's Redis key strategy, which is known only when the router is created.");
+        var keyspace = LibraryKeyspace.Of(definition, redis);
+        var outside = keyspace.Heads.FirstOrDefault(head => !head.StartsWith(prefix, StringComparison.Ordinal));
+        if (outside is not null)
+        {
+            throw new InvalidOperationException($"The library cache '{name}' owns keys that start with '{outside}', outside the application's namespace '{prefix}', so the inventory would not count them as owned.");
+        }
+
+        // Every key space the move writes in: its control records, its claim, and the control records it keeps with no library prefix.
+        foreach (var reserved in new[] { $"{prefix}{MoveKeyNames.Keyspace}:*", $"{prefix}{MoveKeyNames.ClaimKeyspace}:*", $"{MoveKeyNames.Keyspace}:*" })
+        {
+            if (keyspace.Patterns.FirstOrDefault(pattern => GlobPatterns.MayOverlap(pattern, reserved)) is { } clash)
+            {
+                throw new InvalidOperationException($"The scan pattern '{clash}' of the library cache '{name}' can overlap the Redis move key space '{reserved}'.");
+            }
+        }
+
+        static string Same(string key) => key;
+        string? Parse(string key) => keyspace.Owns(key) ? key : null;
+        return new KeyMoveCache(name, group, false, false, false, null, keyspace.Patterns[0], Same, Parse, keyspace.Patterns[0], Same, Parse, keyspace.Owns, keyspace.Owns, Kind: KeyMoveKind.String)
+        {
+            Library = keyspace,
+            StandardPatterns = keyspace.Patterns,
         };
     }
 
@@ -581,7 +707,7 @@ public sealed class KeyMoveBuilder
     {
         foreach (var cache in caches)
         {
-            foreach (var (side, pattern) in new[] { ("in-place", cache.InPlacePattern), ("standard", cache.StandardPattern) })
+            foreach (var (side, pattern) in new[] { ("in-place", cache.InPlacePattern) }.Concat(cache.PatternsOf(MoveSide.Standard).Select(p => ("standard", p))))
             {
                 if (_excluded.FirstOrDefault(excluded => GlobPatterns.MayOverlap(excluded, pattern)) is { } clash)
                 {

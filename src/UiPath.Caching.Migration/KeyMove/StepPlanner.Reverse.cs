@@ -12,6 +12,12 @@ internal static partial class StepPlanner
     // The turn back: copying or copied to returning through the reverse gates, or a stored forced reverse.
     private static StepPlan Reverse7(StepInput i, StageDriverOptions options)
     {
+        // Not a gate a forced reverse can waive: a factory cache reads and writes the destination whatever the move does, so keys drained back to the source would be missed and the cache could refill the destination.
+        if (i.Facts.LibraryCaches(i.Group) is { Count: > 0 } library)
+        {
+            return StepPlan.Wait("reverse_blocked", $"{KeyMoveGateIds.ReverseLibraryCache}:{string.Join(',', library)}");
+        }
+
         var (failures, overrides) = StartGates.Reverse(i, options);
         if (failures.Count > 0)
         {

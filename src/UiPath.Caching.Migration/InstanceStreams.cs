@@ -24,6 +24,14 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
     /// <summary>The start of every stream key of the stack, before any connection prefix.</summary>
     public string Prefix => prefix;
 
+    /// <summary>The start of the stream keys the application's own broadcast writes, when the application's key namespace is not the stack's: set once a library cache definition makes the application's factory caches part of the move; null otherwise.</summary>
+    public string? ApplicationPrefix { get; set; }
+
+    /// <summary>The globs of every stream key of the move's instances, the stack's and the application's.</summary>
+    public IReadOnlyList<string> StreamPatterns => ApplicationPrefix is { Length: > 0 } application && !string.Equals(application, prefix, StringComparison.Ordinal)
+        ? [Glob(prefix), Glob(application)]
+        : [Glob(prefix)];
+
     /// <summary>The caches of the moved groups, whose invalidations go through these streams.</summary>
     public IReadOnlySet<string> Caches => _caches;
 
@@ -51,6 +59,21 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
                     [.. g.Select(entry => entry.Key)]),
                 StringComparer.Ordinal);
         return new InstanceStreams(byGroup, keys.GetRedisKey(string.Empty).ToString());
+    }
+
+    /// <summary>Adds the streams the application's factory caches receive on, which no routed topic names, to the groups their caches belong to, so the group holds them and the destination gate counts them as the receiving streams they are: reading such a cache before the copy can create its stream and consumer group on the destination. Adding a stream a second time changes nothing.</summary>
+    public void AddApplicationStreams(IEnumerable<(string Group, string Key)> keys)
+    {
+        lock (_gate)
+        {
+            foreach (var added in keys.GroupBy(entry => entry.Group, StringComparer.Ordinal))
+            {
+                var names = added.Select(entry => entry.Key).ToArray();
+                streams[added.Key] = streams.TryGetValue(added.Key, out var held)
+                    ? held with { Keys = [.. held.Keys.Union(names, StringComparer.Ordinal)] }
+                    : new Streams(names, [], []);
+            }
+        }
     }
 
     /// <summary>For <see cref="KeyMoveSetup.BeforeAck"/>: holds the group's streams from the start of its move until it is closed.</summary>
@@ -137,6 +160,9 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
 
     /// <summary>The stream keys of a group's caches; empty for any other group.</summary>
     public IReadOnlyList<string> KeysOf(string group) => streams.TryGetValue(group, out var held) ? held.Keys : [];
+
+    /// <summary>The glob of every key that starts with <paramref name="literal"/>: a namespace such as <c>app:tenant[1]</c> holds glob characters that must match themselves.</summary>
+    internal static string Glob(string literal) => MasterScanner.EscapeGlob(literal) + "*";
 
     // The reads the rules stand on, not the count now: rules evaluated from an earlier attempt's read stay refused however many reads come after.
     private bool ReadSinceRearm(string group, long stamped) => ReadsOf is null || stamped > _reads.GetValueOrDefault(group);

@@ -94,6 +94,21 @@ public sealed class RouterBuilder
     /// <summary>Whether any registered cache keeps a source.</summary>
     internal bool HasSource => _routed.Values.Any(entry => !entry.Sourceless);
 
+    /// <summary>Whether the key move registration holds a library cache definition, whose setup is built only once the application's Redis key strategy is known.</summary>
+    internal bool HasLibraryCaches => _keyMove?.Builder.HasLibraryCaches == true;
+
+    /// <summary>The groups of the library cache definitions of the key move registration, which may hold no routed cache.</summary>
+    internal IEnumerable<string> LibraryGroups => _keyMove?.Builder.LibraryGroups ?? [];
+
+    /// <summary>The library cache definitions of the key move registration.</summary>
+    internal IEnumerable<LibraryCacheDefinition> LibraryDefinitions => _keyMove?.Builder.LibraryDefinitions ?? [];
+
+    /// <summary>The library cache definitions of the key move registration, with the group each was added to.</summary>
+    internal IEnumerable<(LibraryCacheDefinition Definition, string Group)> LibraryEntries => _keyMove?.Builder.LibraryEntries ?? [];
+
+    /// <summary>The groups the key move registration adds, before its setup is built.</summary>
+    internal int KeyMoveGroupCount => KeyMove?.Groups.Count ?? _keyMove?.Builder.GroupCount ?? 0;
+
     /// <summary>The groups with a cache registered with no source.</summary>
     internal IReadOnlyCollection<string> SourcelessGroups => _sourcelessGroups;
 
@@ -464,7 +479,8 @@ public sealed class RouterBuilder
     }
 
     /// <summary>The groups of the registered caches, which the per-group settings are polled for.</summary>
-    internal IReadOnlyList<string> ListGroups() => [.. _routed.Values.Select(entry => entry.Group).Distinct(StringComparer.Ordinal)];
+    internal IReadOnlyList<string> ListGroups() =>
+        [.. _routed.Values.Select(entry => entry.Group).Concat(LibraryGroups).Distinct(StringComparer.Ordinal)];
 
     /// <summary>From now on a routed cache whose key map gives a key that starts with <paramref name="prefix"/> fails with an <see cref="InvalidOperationException"/> instead of reaching Redis: the stack's own maintainer keeps its lock and quarantine hashes there.</summary>
     internal void ReserveKeys(string prefix, IRedisConnector? destination = null) => _reserved.Reserve(prefix, destination);
@@ -476,11 +492,12 @@ public sealed class RouterBuilder
     }
 
     /// <summary>Checks the key move registration against the router's and builds its setup; null when none was given.</summary>
-    internal KeyMoveSetup? BuildKeyMove()
+    /// <param name="libraryKeys">The application's Redis key strategy of its string caches, which names the keys of the library cache definitions.</param>
+    internal KeyMoveSetup? BuildKeyMove(IRedisKeyStrategy? libraryKeys = null)
     {
         if (_keyMove is { } given)
         {
-            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames, InstanceMove is null ? null : InstanceMoveGroups, _hashMaxFields);
+            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames, InstanceMove is null ? null : InstanceMoveGroups, _hashMaxFields, libraryKeys);
         }
 
         if (KeyMove?.Caches.FirstOrDefault(cache => _routed.TryGetValue(cache.Name, out var entry) && entry is { SourceOwnsLayout: true, SourceKeyKind: null }) is { } sourceCache)
