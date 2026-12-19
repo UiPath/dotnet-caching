@@ -1,8 +1,9 @@
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.KeyMove;
 using UiPath.Caching.Policies;
 using UiPath.Caching.Telemetry;
+using IServer = StackExchange.Redis.IServer;
 
 namespace UiPath.Caching.Migration.Tests;
 
@@ -47,37 +48,201 @@ public sealed class RoutedSetCacheTests : RouterTestBase
 
     [Theory]
     [MemberData(nameof(Names))]
-    public async Task A_call_on_a_set_served_on_the_destination_that_maps_to_a_reserved_key_is_refused_before_it_reaches_the_cache(string name)
+    public async Task A_call_on_a_set_no_move_touches_maps_no_key_even_when_the_stack_reserved_a_keyspace(string name)
     {
-        var destination = Substitute.For<IRedisConnector>();
         var reserved = new StackReservedKeyspace();
-        reserved.Reserve("l:queue:", destination);
-        var routed = new RoutedSetCache(NewCore(), Registration(RedisSet(destination)).WithReservedKeys(reserved), moves: false);
+        reserved.Reserve("l:queue:");
+        var plain = new RecordingSetCache();
+        var registration = new RouterSetCacheRegistration { Name = "queue", Group = "g", Cache = plain, RedisKey = key => "l:queue:" + key }.WithReservedKeys(reserved);
+        var routed = new RoutedSetCache(NewCore(), registration, moves: false);
+        var (expected, run) = Operations[name];
 
-        await FluentActions.Awaiting(() => Operations[name].Run(routed, Ct)).Should().ThrowAsync<InvalidOperationException>().WithMessage("*'queue'*l:queue:*");
-    }
-    [Fact]
-    public async Task A_factory_built_set_served_on_the_destination_is_refused_a_reserved_key()
-    {
-        var destination = Substitute.For<IRedisConnector>();
-        var builder = new RouterBuilder().AddSet(new RouterSetCacheRegistration { Name = "queue", Group = "g", RedisKey = key => "l:queue:" + key }, _ => RedisSet(destination));
-        builder.ReserveKeys("l:queue:", destination);
-        builder.ResolveSets(new ServiceCollection().BuildServiceProvider());
-        await using var router = new Router(NewCore(), builder.Registrations);
+        await run(routed, Ct);
 
-        await FluentActions.Awaiting(async () => await router.GetSet("queue").CountAsync<string>(Key, Ct)).Should().ThrowAsync<InvalidOperationException>().WithMessage("*'queue'*l:queue:*");
+        plain.Calls.Should().Equal(expected);
     }
 
     [Fact]
-    public async Task A_set_served_on_another_connection_than_the_destination_is_not_refused_a_reserved_looking_key()
+    public async Task A_set_cache_on_the_destination_whose_keys_can_fall_in_the_reserved_keyspace_stops_the_start()
     {
-        var builder = new RouterBuilder().AddSet(Registration(RedisSet(Substitute.For<IRedisConnector>())));
-        builder.ReserveKeys("l:queue:", Substitute.For<IRedisConnector>());
-        await using var router = new Router(NewCore(), builder.Registrations);
+        var destination = ConnectorTo("dest:1");
+        var sets = Sets(("queue", RedisSet(destination), key => "ns:caching:meta:" + key));
 
-        async Task Act() => await router.GetSet("queue").CountAsync<string>(Key, Ct);
+        var start = () => Require(sets, destination, string.Empty);
 
-        ((await Record.ExceptionAsync(Act)) is InvalidOperationException).Should().BeFalse("the key reaches the set cache, which is not on the connection the maintainer writes to");
+        await start.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'queue'*ns:caching:meta:*");
+    }
+
+    [Theory]
+    [InlineData("", "l:queue:")]
+    [InlineData("dst:", "l:queue:")]
+    [InlineData("dst:", "x:")]
+    public async Task A_set_cache_on_the_destination_with_keys_beside_the_reserved_keyspace_starts(string destinationPrefix, string keyPrefix)
+    {
+        var destination = ConnectorTo("dest:1");
+        var sets = Sets(("queue", RedisSet(destination), key => keyPrefix + key));
+
+        var start = () => Require(sets, destination, destinationPrefix);
+
+        await start.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task A_set_cache_on_the_destination_with_a_key_map_that_adds_no_prefix_can_reach_the_reserved_keyspace_under_the_destinations_prefix()
+    {
+        var destination = ConnectorTo("dest:1");
+        var sets = Sets(("queue", RedisSet(destination), key => key));
+
+        var start = () => Require(sets, destination, "dst:");
+
+        await start.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'queue'*");
+    }
+
+    [Fact]
+    public async Task A_set_cache_on_a_server_proved_apart_is_never_asked_for_its_prefix()
+    {
+        var sets = Sets(("queue", RedisSet(ConnectorTo("other:1")), key => key));
+
+        var start = () => Require(sets, ConnectorTo("dest:1"), string.Empty, Identities(("dest:1", "u1", "r1"), ("other:1", "u2", "r2")), (_, _) => throw new TimeoutException("no prefix"));
+
+        await start.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task A_set_cache_on_another_database_index_of_the_destinations_server_starts()
+    {
+        var sets = Sets(("queue", RedisSet(ConnectorTo("dest:1", databaseIndex: 4)), key => key));
+
+        var start = () => Require(sets, ConnectorTo("dest:1"), string.Empty, Identities(("dest:1", "u1", "r1")), (_, _) => throw new TimeoutException("no prefix"));
+
+        await start.Should().NotThrowAsync();
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("x:", false)]
+    public async Task A_set_cache_on_a_connector_that_reaches_the_destinations_server_is_judged_by_the_prefix_its_connection_applies(string setPrefix, bool refused)
+    {
+        // The same physical key can be named by another text through another connector: with no prefix, this one's "ns:caching:meta:" is the destination's.
+        var sets = Sets(("queue", RedisSet(ConnectorTo("dest:1")), key => "ns:caching:meta:" + key));
+
+        var start = () => Require(sets, ConnectorTo("dest:1"), string.Empty, readPrefix: (_, _) => Task.FromResult(setPrefix));
+
+        if (refused)
+        {
+            await start.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'queue'*");
+        }
+        else
+        {
+            await start.Should().NotThrowAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_set_cache_whose_connector_prefix_cannot_be_read_counts_as_reaching_the_reserved_keyspace_unless_its_server_is_proved_apart(bool apart)
+    {
+        var other = ConnectorTo("other:1");
+        var sets = Sets(("queue", RedisSet(other), key => "l:queue:" + key));
+        var identities = Identities(("dest:1", "u1", "r1"), ("other:1", apart ? "u2" : "u1", apart ? "r2" : "r9"));
+
+        var start = () => Require(sets, ConnectorTo("dest:1"), string.Empty, identities, (_, _) => throw new InvalidOperationException("opaque"));
+
+        if (apart)
+        {
+            await start.Should().NotThrowAsync();
+        }
+        else
+        {
+            await start.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'queue'*cannot be read*");
+        }
+    }
+
+    [Fact]
+    public async Task A_set_cache_whose_server_identity_cannot_be_read_counts_as_the_destinations()
+    {
+        var sets = Sets(("queue", RedisSet(ConnectorTo("other:1")), key => key));
+
+        var start = () => Require(sets, ConnectorTo("dest:1"), string.Empty, (_, _) => throw new TimeoutException("no INFO"), (_, _) => Task.FromResult(string.Empty));
+
+        await start.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'queue'*");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_set_cache_with_a_memory_tier_over_the_destinations_redis_is_checked_as_the_redis_beneath_it(bool refused)
+    {
+        var destination = ConnectorTo("dest:1");
+        var layered = Layered(refused ? RedisSet(destination) : new RecordingSetCache());
+        var sets = Sets(("queue", layered, key => "ns:caching:meta:" + key));
+
+        var start = () => Require(sets, destination, string.Empty);
+
+        if (refused)
+        {
+            await start.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'queue'*");
+        }
+        else
+        {
+            await start.Should().NotThrowAsync("a memory tier over no Redis reaches no keyspace");
+        }
+    }
+
+    [Fact]
+    public async Task A_set_cache_with_no_redis_behind_it_is_not_checked()
+    {
+        var sets = Sets(("queue", new RecordingSetCache(), key => key));
+
+        var start = () => Require(sets, ConnectorTo("dest:1"), string.Empty);
+
+        await start.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public void The_sets_the_start_checks_are_the_ones_no_move_touches()
+    {
+        var builder = new RouterBuilder()
+            .AddSet(new RouterSetCacheRegistration { Name = "moving", Group = "g", Cache = new RecordingSetCache(), RedisKey = key => key })
+            .AddSet(new RouterSetCacheRegistration { Name = "still", Group = "other", Cache = new RecordingSetCache(), RedisKey = key => key });
+        builder.InstanceMoveGroups.Add("g");
+
+        builder.NonMovingSets().Select(set => set.Name).Should().Equal("still");
+    }
+
+    [Fact]
+    public async Task A_probe_that_blocks_before_it_returns_a_task_is_still_held_to_its_bound()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var match = new ServerMatch(
+            _ =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(30), CancellationToken.None);
+                return Task.FromResult(false);
+            },
+            clock,
+            TimeSpan.FromMinutes(1),
+            TimeSpan.FromSeconds(15),
+            TimeSpan.FromSeconds(10),
+            _ => { });
+
+        var refresh = match.RefreshAsync();
+        entered.Wait(TimeSpan.FromSeconds(10), Ct).Should().BeTrue();
+        clock.Advance(TimeSpan.FromSeconds(11));
+        try
+        {
+            await refresh.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        match.Serves.Should().BeTrue("a probe that did not finish in its bound proves nothing");
     }
     [Theory]
     [MemberData(nameof(Names))]
@@ -178,6 +343,37 @@ public sealed class RoutedSetCacheTests : RouterTestBase
         Cache = cache,
         RedisKey = key => "l:queue:" + key,
     };
+
+    private static (string Name, ISetCache Cache, Func<string, string> RedisKey)[] Sets(params (string Name, ISetCache Cache, Func<string, string> RedisKey)[] sets) => sets;
+
+    // The identities by "host:port", as the server of each endpoint answers them.
+    private static Func<IServer, CancellationToken, Task<ServerGeneration?>> Identities(params (string Endpoint, string Run, string Replication)[] servers) =>
+        (server, _) => Task.FromResult<ServerGeneration?>(servers.Where(known => known.Endpoint == server.EndPoint.ToString()!.Replace("Unspecified/", string.Empty, StringComparison.Ordinal)).Select(known => new ServerGeneration(known.Run, known.Replication)).Single());
+
+    private static IRedisConnector ConnectorTo(string endpoint, int databaseIndex = 0)
+    {
+        var point = StackExchange.Redis.EndPointCollection.TryParse(endpoint)!;
+        var server = Substitute.For<StackExchange.Redis.IServer>();
+        server.EndPoint.Returns(point);
+        var mux = Substitute.For<StackExchange.Redis.IConnectionMultiplexer>();
+        mux.GetEndPoints(Arg.Any<bool>()).Returns([point]);
+        mux.GetServer(point, Arg.Any<object>()).Returns(server);
+        var database = Substitute.For<StackExchange.Redis.IDatabase>();
+        database.Multiplexer.Returns(mux);
+        database.Database.Returns(databaseIndex);
+        var connector = Substitute.For<IRedisConnector>();
+        connector.Database.Returns(database);
+        return connector;
+    }
+    private Task Require(
+        IEnumerable<(string Name, ISetCache Cache, Func<string, string> RedisKey)> sets,
+        IRedisConnector destination,
+        string destinationPrefix,
+        Func<IServer, CancellationToken, Task<ServerGeneration?>>? identity = null,
+        Func<IRedisConnector, CancellationToken, Task<string>>? readPrefix = null) =>
+        SetKeyspaceCheck.RequireApartAsync(sets, destination, destinationPrefix, "ns:caching:meta:", Clock, identity ?? Identities(("dest:1", "u1", "r1"), ("other:1", "u1", "r1")), NullLogger.Instance, Ct, readPrefix);
+
+    private MultilayerSetCache Layered(ISetCache inner) => new("queue", inner, Substitute.For<IMemoryCacheFactory>(), Substitute.For<ISerializerProxy<byte[]>>(), Substitute.For<IMultilayerSetCacheOptions>(), Clock);
 
     private RedisSetCache RedisSet(IRedisConnector connector) => new(
         connector,

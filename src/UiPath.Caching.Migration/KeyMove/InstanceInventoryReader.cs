@@ -146,7 +146,13 @@ internal sealed class InstanceInventoryReader(
         try
         {
             var value = (string?)await primary.ExecuteAsync(database, isLock ? "GET" : "HGET", isLock ? [entry.Key] : [entry.Key, RedisStreamHealthMaintainer.OwnerField], CommandFlags.DemandMaster | CommandFlags.NoRedirect).ConfigureAwait(false);
-            return isLock ? RedisStreamHealthMaintainer.IsLeaseValue(value) : value == RedisStreamHealthMaintainer.OwnerValue;
+            if (!isLock)
+            {
+                return value == RedisStreamHealthMaintainer.OwnerValue;
+            }
+
+            // The maintainer always takes its lock with an expiry, so a lease with none left (-1 persistent, -2 gone) is a string it did not write and could never take.
+            return RedisStreamHealthMaintainer.IsLeaseValue(value) && (long)await primary.ExecuteAsync(database, "PTTL", new object[] { entry.Key }, CommandFlags.DemandMaster | CommandFlags.NoRedirect).ConfigureAwait(false) > 0;
         }
         catch (RedisServerException ex) when (ex.Kind is RedisErrorKind.Moved or RedisErrorKind.Ask || ex.Message.StartsWith("MOVED ", StringComparison.Ordinal) || ex.Message.StartsWith("ASK ", StringComparison.Ordinal))
         {
@@ -410,7 +416,7 @@ internal sealed class InstanceInventoryReader(
     // The reads of a page's such keys are pipelined as well. One without the evidence is a foreign key, unless Redis says it is gone now (a lease that expired after its TYPE), and then it is skipped.
     private async Task<List<InventoryEntry>> ProveMaintainerKeysAsync(IServer primary, int database, List<InventoryEntry> entries, CancellationToken cancellationToken)
     {
-        var proven = entries.Where(entry => entry is { Class: InstanceKeyClass.Maintainer, Type: RedisType.Hash or RedisType.String } && NeedsOwnerProof()).ToArray();
+        var proven = entries.Where(entry => entry is { Class: InstanceKeyClass.Maintainer, Type: RedisType.Hash or RedisType.String } && registration.NeedsOwnerProof(side, entry.Type)).ToArray();
         if (proven.Length == 0)
         {
             return entries;
@@ -428,7 +434,6 @@ internal sealed class InstanceInventoryReader(
         var foreign = unproven.Select(entry => entry.Key).Where(key => !gone.Contains(key)).ToHashSet();
         return [.. entries.Where(entry => !gone.Contains(entry.Key)).Select(entry => foreign.Contains(entry.Key) ? entry with { Class = InstanceKeyClass.Invalid } : entry)];
     }
-    private bool NeedsOwnerProof() => registration.NeedsOwnerProof(side);
 
     private InventoryEntry Classify(int database, RedisKey key, RedisType type)
     {

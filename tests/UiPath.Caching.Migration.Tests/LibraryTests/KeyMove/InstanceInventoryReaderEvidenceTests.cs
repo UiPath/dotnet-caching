@@ -10,6 +10,7 @@ public sealed class InstanceInventoryReaderEvidenceTests
     private const string Library = "lib:";
     private const long Budget = InstanceForeignSourceKeyListing.DefaultForeignSourceKeyListingMaxBytes;
 
+    private static readonly string Lease = "urn:imr-x|" + new string('a', 32);
     private static readonly EndPoint First = new IPEndPoint(IPAddress.Parse("10.0.0.1"), 6379);
     private static readonly EndPoint Second = new IPEndPoint(IPAddress.Parse("10.0.0.2"), 6379);
 
@@ -172,6 +173,7 @@ public sealed class InstanceInventoryReaderEvidenceTests
         static string Quarantine(string stream) => "ns:h:caching:meta:stream$" + stream + "$";
         var primary = new ScriptedPrimary(First);
         primary.Databases[0] = new() { [Lock] = "string", [Quarantine("ns:st:items")] = "hash", ["ns:s:redisstreamhealthmaintainer:lock3"] = "string", [Quarantine("x")] = "string", ["ns:h:caching:meta:stream$ns:st:items"] = "hash", ["ns:h:caching:meta:stream$a$b"] = "hash", [Quarantine("a$")] = "hash" };
+        primary.StringValues[Lock] = Lease;
         var registration = new InstanceKeyRegistration((_, _) => null, DestinationMaintainer: new MaintainerKeys(Lock, stream => Quarantine(stream)));
 
         var inventory = await Reader([primary], RecordSide.Dst, out _, registration).ReadAsync(Budget, Ct);
@@ -221,6 +223,47 @@ public sealed class InstanceInventoryReaderEvidenceTests
 
         inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(0);
         inventory.Invalid.Should().Be(1, "a string the maintainer did not write blocks the move");
+    }
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("a node id", false)]
+    [InlineData("urn:imr-x|not32hexdigits", false)]
+    [InlineData("urn:imr-x|0123456789abcdef0123456789abcdef", true)]
+    public async Task The_lock_of_a_maintainer_that_writes_no_owner_marker_is_still_the_maintainers_only_when_it_holds_a_lease(string? value, bool maintainers)
+    {
+        const string Lock = "ns:s:redisstreamhealthmaintainer:lock2";
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [Lock] = "string" };
+        if (value is not null)
+        {
+            primary.StringValues[Lock] = value;
+        }
+
+        var registration = new InstanceKeyRegistration((_, _) => null, DestinationMaintainer: new MaintainerKeys(Lock, stream => "ns:h:caching:meta:stream$" + stream + "$"));
+
+        var inventory = await Reader([primary], RecordSide.Dst, out _, registration).ReadAsync(Budget, Ct);
+
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(maintainers ? 1 : 0);
+        inventory.Invalid.Should().Be(maintainers ? 0 : 1, "a string at the lock name that holds no lease is unrelated data, so it blocks the move");
+    }
+
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(1, true)]
+    [InlineData(600_000, true)]
+    public async Task A_lease_at_the_lock_name_with_no_expiry_is_unrelated_data_since_the_maintainer_always_sets_one(long remaining, bool maintainers)
+    {
+        const string Lock = "ns:s:redisstreamhealthmaintainer:lock2";
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [Lock] = "string" };
+        primary.StringValues[Lock] = Lease;
+        primary.RemainingLifetimes[Lock] = remaining;
+        var registration = new InstanceKeyRegistration((_, _) => null, DestinationMaintainer: new MaintainerKeys(Lock, stream => "ns:h:caching:meta:stream$" + stream + "$"));
+
+        var inventory = await Reader([primary], RecordSide.Dst, out _, registration).ReadAsync(Budget, Ct);
+
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(maintainers ? 1 : 0);
+        inventory.Invalid.Should().Be(maintainers ? 0 : 1, "a persistent string the maintainer could never take blocks the move");
     }
     [Theory]
     [InlineData("string")]
@@ -276,6 +319,7 @@ public sealed class InstanceInventoryReaderEvidenceTests
         const string Lock = "ns:s:redisstreamhealthmaintainer:lock2";
         var primary = new ScriptedPrimary(First);
         primary.Databases[0] = new() { [Lock] = "string" };
+        primary.StringValues[Lock] = Lease;
 
         // Two overlapping maps claim the name, so there is no single owner: the owner lookup gives none, and only the claim tells it from an unowned key.
         var registration = new InstanceKeyRegistration((_, _) => null, DestinationMaintainer: new MaintainerKeys(Lock, stream => "ns:h:q$" + stream + "$"), CacheClaims: (_, _) => claimed);
@@ -424,6 +468,8 @@ public sealed class InstanceInventoryReaderEvidenceTests
         const string Bare = "redisstreamhealthmaintainer:lock2";
         var primary = new ScriptedPrimary(First);
         primary.Databases[0] = new() { [Application] = "string", [Bare] = "string" };
+        primary.StringValues[Application] = Lease;
+        primary.StringValues[Bare] = Lease;
         var registration = new InstanceKeyRegistration((_, _) => null, SourceMaintainer: new MaintainerKeys(Application, stream => "app:h:q" + stream), DestinationMaintainer: new MaintainerKeys(Bare, stream => "h:q" + stream));
 
         var inventory = await Reader([primary], destination ? RecordSide.Dst : RecordSide.Src, out _, registration).ReadAsync(Budget, Ct);

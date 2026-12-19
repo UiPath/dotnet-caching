@@ -49,6 +49,9 @@ internal sealed class ScriptedPrimary
     // The value GET answers for a string key; a key with no entry answers nil.
     public Dictionary<RedisKey, string> StringValues { get; } = [];
 
+    // The milliseconds PTTL answers for a key: -1 for a key with no expiry; a key with no entry has a long one.
+    public Dictionary<RedisKey, long> RemainingLifetimes { get; } = [];
+
     // Keys that expire right after the first TYPE that reads them: a later TYPE, GET or HGET finds them gone.
     public HashSet<RedisKey> VanishAfterType { get; } = [];
 
@@ -117,6 +120,7 @@ internal sealed class ScriptedPrimary
             "TYPE" => RedisResult.Create((RedisValue)TypeOf(keys, (RedisKey)args.First())),
             "HLEN" => RedisResult.Create(HashLength((RedisKey)args.First())),
             "GET" => RedisResult.Create(StringValues.TryGetValue((RedisKey)args.First(), out var text) ? (RedisValue)text : RedisValue.Null),
+            "PTTL" => RedisResult.Create(RemainingLifetimes.GetValueOrDefault((RedisKey)args.First(), 600_000)),
             "HGET" => RedisResult.Create(OwnerMarkers.TryGetValue((RedisKey)args.First(), out var marker) ? (RedisValue)marker : RedisValue.Null),
             _ => throw new NotSupportedException(command),
         };
