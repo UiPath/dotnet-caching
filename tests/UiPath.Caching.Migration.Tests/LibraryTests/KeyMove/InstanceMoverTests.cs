@@ -49,7 +49,7 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
 
         var generations = await GenerationsAsync(kit);
         var certificate = run.Mover.Certificate!;
-        certificate.Should().Be(new InstanceDrainCertificate(kit.Group, state.Id, state.MoveId!.Value, state.Direction, run.Mover.ScanPlan, generations, 0));
+        certificate.Should().Be(new InstanceDrainCertificate(kit.Group, state.Id, state.MoveId!.Value, state.Direction, run.Mover.ScanPlan, InstanceAllowedKeys.Persisted(state)!.Signature, generations, 0));
         steps[^1].Certificate.Should().BeSameAs(certificate);
         certificate.IsCurrent(state, generations, run.Mover.ScanPlan).Should().BeTrue();
         run.ScanArguments.Should().NotBeEmpty().And.OnlyContain(arguments => arguments.Contains("TYPE") == typed);

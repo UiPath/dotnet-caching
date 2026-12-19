@@ -8,7 +8,7 @@ internal sealed class InstanceMover
     internal const string RestartedAlert = "instance_mover_restarted";
     internal const string StateStop = "state";
     internal const string HeldWait = "held";
-    internal const string AllowedKeysWait = "allowed_keys_unreadable";
+    internal const string AllowedKeysWait = "allowed_keys_unreadable:abort_the_move_and_start_it_again";
     internal const string GenerationWait = "generation_unknown";
     internal const string PrimariesWait = "primaries_unknown";
     internal const string UnavailableWait = "unavailable";
@@ -625,7 +625,7 @@ internal sealed class InstanceMover
         ReportHashRefused(ended);
         var clean = ended.Counted && ended.Failed == 0;
         var drained = clean && ended.Confirming && ended.Moved == 0;
-        Certificate = drained ? new InstanceDrainCertificate(_group, state.Id, state.MoveId.GetValueOrDefault(), state.Direction, ScanPlan, now, ended.Restarts) : null;
+        Certificate = drained && pass.Allowed is { } allowed ? new InstanceDrainCertificate(_group, state.Id, state.MoveId.GetValueOrDefault(), state.Direction, ScanPlan, allowed.Signature, now, ended.Restarts) : null;
 
         // A clean pass is followed by a confirming one; any other starts again as a full pass. The reading just taken is the next pass's start.
         var (next, wait) = await BeginAsync(state, confirming: clean, restarts: 0, cancellationToken, now).ConfigureAwait(false);

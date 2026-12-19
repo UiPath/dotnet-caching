@@ -683,7 +683,7 @@ internal static partial class InstanceMoveGates
         InstanceAllowedKeys? stored = null;
         if (state is not null && (pendingStart is not null || state.State != KeyMoveStates.Off) && (stored = InstanceAllowedKeys.Persisted(state)) is null)
         {
-            failures.Add(new GateFailure(gate, "allowed_keys_unreadable"));
+            failures.Add(new GateFailure(gate, InstanceMover.AllowedKeysWait));
             return (null, false);
         }
 

@@ -53,7 +53,7 @@ public sealed partial class InstanceMoveGateTests
         var failures = await InstanceMoveGates.CloseInventoryAsync(input, Ct);
 
         requests.Should().BeEmpty("no scan is made that could count or miss a key the start approved");
-        failures.Should().Contain(failure => failure.Gate == KeyMoveGateIds.CloseInventory && failure.Reason == "allowed_keys_unreadable");
+        failures.Should().Contain(failure => failure.Gate == KeyMoveGateIds.CloseInventory && failure.Reason == InstanceMover.AllowedKeysWait);
     }
 
     [Fact]
@@ -100,7 +100,7 @@ public sealed partial class InstanceMoveGateTests
 
         requests.Should().BeEmpty("a start that stored no readable keys has no inventory to approve");
         decision.Approval.Should().BeNull();
-        decision.Failures.Should().Contain(failure => failure.Reason == "allowed_keys_unreadable");
+        decision.Failures.Should().Contain(failure => failure.Reason == InstanceMover.AllowedKeysWait);
     }
 
     private static (InstanceMoveGateInput Input, StateRecord Pending) PendingStart(

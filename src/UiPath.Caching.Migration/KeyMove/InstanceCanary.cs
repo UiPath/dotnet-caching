@@ -27,6 +27,7 @@ internal sealed class InstanceCanary(
         // The keys the start allowed come with the move; with no readable record the canary cannot tell which source keys the move leaves, so it gives no evidence.
         if (InstanceAllowedKeys.Persisted(state) is not { } allowed)
         {
+            _last.TryRemove(group, out _);
             return null;
         }
 
@@ -36,7 +37,7 @@ internal sealed class InstanceCanary(
             return null;
         }
 
-        if (_last.TryGetValue(group, out var last) && last.StateIdentity == state.Identity && last.Generations == before && time.GetElapsedTime(last.CompletedTimestamp) < reuseFor)
+        if (_last.TryGetValue(group, out var last) && last.StateIdentity == state.Identity && last.AllowedSignature == allowed.Signature && last.Generations == before && time.GetElapsedTime(last.CompletedTimestamp) < reuseFor)
         {
             return last;
         }
@@ -48,7 +49,7 @@ internal sealed class InstanceCanary(
         }
 
         var residue = state.CacheIds.Distinct(StringComparer.Ordinal).ToDictionary(id => id, _ => 0L, StringComparer.Ordinal);
-        var evidence = new InstanceCanaryEvidence(group, state.Identity, new DrainReport(found == 0, residue, found), before, time.GetUtcNow(), time.GetTimestamp());
+        var evidence = new InstanceCanaryEvidence(group, state.Identity, allowed.Signature, new DrainReport(found == 0, residue, found), before, time.GetUtcNow(), time.GetTimestamp());
         _last[group] = evidence;
         return evidence;
     }

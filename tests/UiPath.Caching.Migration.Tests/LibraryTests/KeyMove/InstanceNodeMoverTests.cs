@@ -384,6 +384,41 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task The_close_canary_does_not_reuse_evidence_read_for_other_allowed_keys_or_before_the_record_stopped_reading()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var before = await CopiedAsync(kit);
+        var key = Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:late");
+        await kit.RawSrc.StringSetAsync(key, "v1");
+        var node = Node(kit);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            var late = (await node.ReadCanary!(kit.Group, before, Ct))!;
+            await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.AllowedKeysSource, "v1:" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(kit.SrcPrefix + (string)key!)));
+            var allowed = (await kit.ReadStateAsync())!;
+            var other = (await node.ReadCanary(kit.Group, allowed, Ct))!;
+            var reused = (await node.ReadCanary(kit.Group, allowed, Ct))!;
+            await kit.RawDst.HashDeleteAsync(kit.StateKey, StateFields.AllowedKeysSource);
+            var unreadable = await node.ReadCanary(kit.Group, (await kit.ReadStateAsync())!, Ct);
+            await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.AllowedKeysSource, "v1:" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(kit.SrcPrefix + (string)key!)));
+            var restored = (await node.ReadCanary(kit.Group, (await kit.ReadStateAsync())!, Ct))!;
+
+            late.Report.Canary.Should().Be(1);
+            other.Should().NotBeSameAs(late);
+            other.Report.Passed.Should().BeTrue("the key is allowed by the set the record stores now");
+            reused.Should().BeSameAs(other, "the same set within the window is still reused");
+            unreadable.Should().BeNull();
+            restored.Should().NotBeSameAs(other, "a record that stopped reading drops the cached evidence");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
     [Theory]
     [InlineData(MoverPasses.Forward)]
     [InlineData(MoverPasses.Reverse)]
