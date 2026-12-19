@@ -67,6 +67,33 @@ public sealed partial class InstanceMoverTests
         (await kit.RawDst.StringGetAsync(Data(kit, RecordSide.Dst, kit.LibraryPrefix + "c1:late"))).Should().Be((RedisValue)"late");
     }
 
+    [Fact]
+    public async Task A_copying_state_recreated_after_its_hash_was_lost_keeps_the_stored_keys_for_the_next_mover_pass()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new(SrcScripts: true, DstScripts: true));
+        var keep = kit.LibraryPrefix + "c1:keep";
+        var move = kit.LibraryPrefix + "c1:move";
+        var allowed = "v1:" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(kit.SrcPrefix + (string)Data(kit, RecordSide.Src, keep)!));
+        var seeded = await kit.SeedAsync();
+        var copying = TwoServerKit.Target(seeded, KeyMoveStates.Copying) with { NPop = 1, Set = [(StateFields.AllowedKeysSource, allowed), (StateFields.AllowedKeysDestination, "v1:")] };
+        (await kit.RunAsync(seeded, copying)).Outcome.Should().Be(TransitionOutcome.Completed);
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, keep), "kept");
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, move), "moved");
+        await kit.RawDst.KeyDeleteAsync(kit.StateKey);
+
+        var recreated = await InstanceRecoveryKit.Over(kit).StateRecovery.RecreateAsync(kit.Group, [new PeerIdentity(copying.State, copying.Direction, copying.Ep, copying.Id)], ["c1"], null, Ct);
+
+        recreated.Transition!.Outcome.Should().Be(TransitionOutcome.Completed);
+
+        // A recreated state carries the operator hold; the test releases it, so only the stored keys can stop the pass.
+        await kit.RawDst.HashDeleteAsync(kit.StateKey, StateFields.HoldOp);
+        await AcknowledgeAsync(kit);
+        await Run(kit).UntilAsync(InstanceMoverStepKind.Drained);
+        (await kit.RawDst.StringGetAsync(Data(kit, RecordSide.Dst, move))).Should().Be((RedisValue)"moved", "the pass is not refused for a missing set");
+        (await kit.RawSrc.StringGetAsync(Data(kit, RecordSide.Src, keep))).Should().Be((RedisValue)"kept");
+        (await kit.RawDst.KeyExistsAsync(Data(kit, RecordSide.Dst, keep))).Should().BeFalse("the set the start approved still holds");
+    }
+
     [Theory]
     [InlineData(StateFields.AllowedKeysSource, null)]
     [InlineData(StateFields.AllowedKeysDestination, null)]

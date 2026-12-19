@@ -453,6 +453,34 @@ public sealed partial class InstanceWitnessTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task A_state_rebuilt_from_the_controls_keeps_the_allowed_keys_the_start_stored(bool recreate)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        // The start stores the set; every later transition carries it.
+        List<(string Field, string Value)> approved = [(StateFields.AllowedKeysSource, "v1:AA"), (StateFields.AllowedKeysDestination, "v1:BB")];
+        var seed = await kit.SeedAsync();
+        (await kit.RunAsync(seed, TwoServerKit.Target(seed) with { Set = approved })).Outcome.Should().Be(TransitionOutcome.Completed);
+        var state = (await kit.ReadStateAsync())!;
+        var copying = TwoServerKit.Target(state, KeyMoveStates.Copying) with { NPop = 1, Set = approved };
+        (await kit.RunAsync(state, copying)).Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.RecordAsync(RecordSide.Src))[StateFields.AllowedKeysSource].Should().Be("v1:AA", "the control record keeps the set with the state");
+        await kit.RawDst.KeyDeleteAsync(kit.StateKey);
+
+        var result = recreate
+            ? await recovery.StateRecovery.RecreateAsync(kit.Group, [new PeerIdentity(copying.State, copying.Direction, copying.Ep, copying.Id)], ["c1"], null, Ct)
+            : await recovery.StateRecovery.ReassertAsync(kit.Group, "confirmed", null, null, null, Ct);
+
+        result.Transition!.Outcome.Should().Be(TransitionOutcome.Completed);
+        var rebuilt = (await kit.ReadStateAsync())!;
+        rebuilt.State.Should().Be(KeyMoveStates.Copying);
+        InstanceAllowedKeys.Persisted(rebuilt)!.Signature.Should().Be("AA|BB", "the rebuilt state holds the approved set, not the one a current leader would approve");
+        (await kit.RecordAsync(RecordSide.Dst))[StateFields.AllowedKeysDestination].Should().Be("v1:BB");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task A_lost_previously_adopted_exit_has_a_distinct_recovery_alert(bool reassert)
     {
         await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);

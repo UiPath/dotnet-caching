@@ -12,7 +12,7 @@ internal sealed partial class MoveScripts
 
     // ARGV 1 ep, 2 id, 3 state, 4 direction, 5 np, 6 to 10 the previous state, 11 cl (the sorted cache ids joined by '+', which no cache id holds), 12 lim (empty leaves the record's own),
     // 13 require a fresh slot, 14 bf, 15 fg, 16 rg, 17 wr:off-prior, 18 wr:id (set as given, removed when empty),
-    // 19 admission mode, 20 to 25 exact admitted fields, 26 control receipt, 27 admitted generation, then pairs of cache id and nonce.
+    // 19 admission mode, 20 to 25 exact admitted fields, 26 control receipt, 27 admitted generation, 28 and 29 the stored allowed keys of the two sides (set as given, removed when empty), then pairs of cache id and nonce.
     // The gates of the previous transition are the ids in cl, so the cost does not grow with the markers of the record; a record that has no cl is scanned.
     private const string CtlSyncScript = """
         if ARGV[27] ~= '' then
@@ -66,7 +66,10 @@ internal sealed partial class MoveScripts
         end
         if ARGV[26] ~= '' then redis.call('HSET', KEYS[1], 'wr:admitted-control', ARGV[26])
         else redis.call('HDEL', KEYS[1], 'wr:admitted-control') end
-        for i = 28, #ARGV, 2 do redis.call('HSET', KEYS[1], 'c:' .. ARGV[i], 'OPEN:' .. ARGV[i + 1]) end
+        for k, f in ipairs({'ak:src', 'ak:dst'}) do
+          if ARGV[27 + k] ~= '' then redis.call('HSET', KEYS[1], f, ARGV[27 + k]) else redis.call('HDEL', KEYS[1], f) end
+        end
+        for i = 30, #ARGV, 2 do redis.call('HSET', KEYS[1], 'c:' .. ARGV[i], 'OPEN:' .. ARGV[i + 1]) end
         return 1
         """;
 
@@ -189,7 +192,7 @@ internal sealed partial class MoveScripts
         }
 
         var admission = record.RecoveryExpectation;
-        var args = new List<RedisValue>(27 + (record.Gates.Count * 2))
+        var args = new List<RedisValue>(29 + (record.Gates.Count * 2))
         {
             record.Ep, record.Id, record.State, record.Direction, record.NPop,
             record.PreviousState, record.PreviousDirection, record.PreviousNPop, record.PreviousEp, record.PreviousId, GateList(record),
@@ -201,6 +204,8 @@ internal sealed partial class MoveScripts
         args.AddRange((admission ?? RecoveryControlIdentity.Absent).Fields().Select(static field => (RedisValue)(field is null ? "-" : "+" + field)));
         args.Add(record.RecoveryReceipt);
         args.Add(record.RecoveryGeneration?.ControlProof() ?? string.Empty);
+        args.Add(record.AllowedKeysSource);
+        args.Add(record.AllowedKeysDestination);
         foreach (var (cid, nonce) in record.Gates)
         {
             args.Add(cid);
@@ -292,6 +297,7 @@ internal sealed partial class MoveScripts
             (MarkerBinding.RetiringField, record.RetiringGeneration), (StateFields.OffPredecessorProof, record.OffPredecessorProof),
             (StateFields.RecoveryControlReceipt, record.RecoveryReceipt),
             (InstanceWitness.RepairIdentity, record.WitnessRepairId),
+            (StateFields.AllowedKeysSource, record.AllowedKeysSource), (StateFields.AllowedKeysDestination, record.AllowedKeysDestination),
         })
         {
             if (value.Length > 0)

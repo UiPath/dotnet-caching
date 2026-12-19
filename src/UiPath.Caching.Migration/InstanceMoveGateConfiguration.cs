@@ -41,10 +41,16 @@ internal static class InstanceMoveGateConfiguration
         return settings;
     }
 
-    // A list setting; an entry with no text reads as empty, which the settings refuse.
+    // A list setting; an entry with no text reads as empty, which the settings refuse. A single string is no list, and reading it as unset would drop the operator's keys without a word.
     private static string[]? Keys(IConfigurationSection section, string name)
     {
-        var children = section.GetSection(name).GetChildren().ToArray();
+        var setting = section.GetSection(name);
+        var children = setting.GetChildren().ToArray();
+        if (children.Length == 0 && !string.IsNullOrEmpty(setting.Value))
+        {
+            throw new InvalidOperationException($"{setting.Path} requires a list of keys, not a single value.");
+        }
+
         return children.Length == 0 ? null : [.. children.Select(child => child.Value ?? string.Empty)];
     }
 }

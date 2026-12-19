@@ -35,15 +35,24 @@ internal sealed class InstanceAllowedKeys
             : null;
 
     /// <summary>Whether the physical key is an allowed key of <paramref name="side"/>, compared by its bytes.</summary>
-    public bool Holds(RecordSide side, RedisKey physical) =>
-        (byte[]?)physical is { } bytes && (side == RecordSide.Src ? _source : _destination).Contains(Convert.ToHexString(bytes));
+    public bool Holds(RecordSide side, RedisKey physical) => Holds(side == RecordSide.Src ? _source : _destination, physical);
 
     /// <summary>Whether the move may neither read nor write the key: it is allowed where it was scanned, or the same logical key is allowed on the other side, where a copy would write it.</summary>
     public bool Covers(InstanceMoverSides sides, RecordSide scanned, RedisKey scannedKey, string logical)
     {
+        // The default is no allowed key: nothing is covered, and no opposite key is built or encoded.
+        if (_source.Count == 0 && _destination.Count == 0)
+        {
+            return false;
+        }
+
+        var (here, there) = scanned == RecordSide.Src ? (_source, _destination) : (_destination, _source);
         var other = scanned == RecordSide.Src ? RecordSide.Dst : RecordSide.Src;
-        return Holds(scanned, scannedKey) || Holds(other, sides.View(other).ToPhysical(logical));
+        return Holds(here, scannedKey) || (there.Count > 0 && Holds(there, sides.View(other).ToPhysical(logical)));
     }
+
+    private static bool Holds(HashSet<string> keys, RedisKey physical) =>
+        keys.Count > 0 && (byte[]?)physical is { } bytes && keys.Contains(Convert.ToHexString(bytes));
 
     private static string Encode(IReadOnlyList<string>? keys, InstanceSide side) =>
         Version + string.Join(',', Hexes(keys, side).Order(StringComparer.Ordinal));

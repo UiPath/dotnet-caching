@@ -106,7 +106,8 @@ internal static partial class InstanceMoveGates
         observed is not null && expected.HoldAuto == observed.HoldAuto && expected.HoldOp == observed.HoldOp && expected.Identity == observed.Identity &&
         expected.State == observed.State && expected.Direction == observed.Direction && expected.Durable == observed.Durable &&
         expected.NPop == observed.NPop && expected.MoveId == observed.MoveId && expected.Claim == observed.Claim &&
-        expected.Prev == observed.Prev && expected.CacheSet == observed.CacheSet;
+        expected.Prev == observed.Prev && expected.CacheSet == observed.CacheSet &&
+        expected.Field(StateFields.AllowedKeysSource) == observed.Field(StateFields.AllowedKeysSource) && expected.Field(StateFields.AllowedKeysDestination) == observed.Field(StateFields.AllowedKeysDestination);
 
     private static bool SameCloseFields(StateRecord expected, StateRecord observed) =>
         expected.Field(StateFields.CopiedAt) == observed.Field(StateFields.CopiedAt) && expected.Field(StateFields.CanaryAt) == observed.Field(StateFields.CanaryAt) &&
@@ -164,7 +165,8 @@ internal static partial class InstanceMoveGates
         var canary = input.ReadCanary is { } read
             ? await ReadAsync(KeyMoveGateIds.CloseCanary, () => read(input.Start.Group, input.Start.State, cancellationToken), failures).ConfigureAwait(false)
             : null;
-        if (canary is null || canary.Group != input.Start.Group || canary.StateIdentity != input.Start.State.Identity || !canary.Report.Passed || canary.Generations != generations)
+        if (canary is null || canary.Group != input.Start.Group || canary.StateIdentity != input.Start.State.Identity || !canary.Report.Passed || canary.Generations != generations ||
+            InstanceAllowedKeys.Persisted(input.Start.State)?.Signature != canary.AllowedSignature)
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseCanary, CanaryUnbound));
             return null;

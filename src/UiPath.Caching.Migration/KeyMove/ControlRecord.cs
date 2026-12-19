@@ -30,6 +30,11 @@ internal sealed record ControlRecord(
     /// <summary>The predecessor identity observed as durable Off before writing this transition.</summary>
     public string OffPredecessorProof { get; init; } = string.Empty;
 
+    /// <summary>The allowed keys the start stored in the state of an instance move, kept here so a rebuilt state gets the set the start approved; empty removes them.</summary>
+    public string AllowedKeysSource { get; init; } = string.Empty;
+
+    public string AllowedKeysDestination { get; init; } = string.Empty;
+
     public bool RequireFreshSlot { get; init; }
 
     public RecoveryControlIdentity? RecoveryExpectation { get; init; }
