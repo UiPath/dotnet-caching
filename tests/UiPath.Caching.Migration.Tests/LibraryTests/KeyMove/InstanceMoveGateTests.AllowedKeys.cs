@@ -153,6 +153,31 @@ public sealed partial class InstanceMoveGateTests
         approval.Matches(Group, Stored(pending, StoredSource, null)).Should().BeFalse();
     }
 
+    [Fact]
+    public void A_pending_start_that_already_stores_the_sets_guards_them_and_an_empty_set_counts_as_stored()
+    {
+        var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var prior = PlannerKit.State(KeyMoveStates.Off, claim: OwnToken);
+        var pending = Stored(ToPending(prior, TwoServerKit.Target(prior)), "v1:", "v1:");
+        var approval = InstanceGateApproval.ForPending(Group, pending, new GenerationPair(Generation, Generation), time.GetUtcNow().AddSeconds(6), time, TimeSpan.FromSeconds(1));
+
+        approval.Matches(Group, pending).Should().BeTrue();
+        approval.Matches(Group, Stored(pending, "v1:", "v1:CC")).Should().BeFalse("a start that was recovered with the sets holds them like any later step");
+        approval.Matches(Group, Stored(pending, "v1:AA", "v1:")).Should().BeFalse("a set with no keys is still a stored set");
+        approval.Matches(Group, Stored(pending, "v1:", null)).Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_pending_start_from_an_older_move_with_no_stored_sets_has_nothing_to_guard()
+    {
+        var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var prior = PlannerKit.State(KeyMoveStates.Off, claim: OwnToken);
+        var pending = Stored(ToPending(prior, TwoServerKit.Target(prior)), null, null);
+        var approval = InstanceGateApproval.ForPending(Group, pending, new GenerationPair(Generation, Generation), time.GetUtcNow().AddSeconds(6), time, TimeSpan.FromSeconds(1));
+
+        approval.Matches(Group, pending).Should().BeTrue();
+    }
+
     private static (InstanceMoveGateInput Input, StateRecord Pending) PendingStart(
         string? source, string? destination, List<(RecordSide Role, GateInventoryRead Request)> requests)
     {

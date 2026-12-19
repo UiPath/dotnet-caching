@@ -479,6 +479,35 @@ public sealed partial class InstanceWitnessTests
     }
 
     [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Recovery_evidence_holding_different_allowed_keys_is_refused_not_chosen_between(bool recreate, bool loseState)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        List<(string Field, string Value)> approved = [(StateFields.AllowedKeysSource, "v1:AA"), (StateFields.AllowedKeysDestination, "v1:BB")];
+        var seed = await kit.SeedAsync();
+        (await kit.RunAsync(seed, TwoServerKit.Target(seed) with { Set = approved })).Outcome.Should().Be(TransitionOutcome.Completed);
+        var state = (await kit.ReadStateAsync())!;
+        var copying = TwoServerKit.Target(state, KeyMoveStates.Copying) with { NPop = 1, Set = approved };
+        (await kit.RunAsync(state, copying)).Outcome.Should().Be(TransitionOutcome.Completed);
+        await kit.RawDst.HashSetAsync(kit.DstRecord, StateFields.AllowedKeysDestination, "v1:CC");
+        if (loseState)
+        {
+            await kit.RawDst.KeyDeleteAsync(kit.StateKey);
+        }
+
+        var result = recreate
+            ? await recovery.StateRecovery.RecreateAsync(kit.Group, [new PeerIdentity(copying.State, copying.Direction, copying.Ep, copying.Id)], ["c1"], null, Ct)
+            : await recovery.StateRecovery.ReassertAsync(kit.Group, "confirmed", null, null, null, Ct);
+
+        result.Outcome.Should().Be(RecoveryOutcome.RecordsDisagree);
+        result.Detail.Should().Contain("allowed keys");
+        (await kit.ReadStateAsync() is null).Should().Be(loseState, "nothing is rebuilt and a surviving state is left as it is");
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_lost_previously_adopted_exit_has_a_distinct_recovery_alert(bool reassert)

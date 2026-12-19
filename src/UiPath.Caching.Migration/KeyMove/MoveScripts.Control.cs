@@ -41,6 +41,17 @@ internal sealed partial class MoveScripts
           if e < c then return 0 end
           if e == c then
             if id == ARGV[2] then
+              -- A record an earlier version synced has no allowed keys: they are filled in here, never over a set that differs, and the gates stay as they are.
+              for k, f in ipairs({'ak:src', 'ak:dst'}) do
+                local want = ARGV[27 + k]
+                if want ~= '' then
+                  local held = redis.call('HGET', KEYS[1], f)
+                  if held and held ~= want then return -5 end
+                end
+              end
+              for k, f in ipairs({'ak:src', 'ak:dst'}) do
+                if ARGV[27 + k] ~= '' then redis.call('HSETNX', KEYS[1], f, ARGV[27 + k]) end
+              end
               redis.call('HSET', KEYS[1], 'id', ARGV[2])
               return 0
             end
@@ -346,10 +357,32 @@ internal sealed partial class MoveScripts
                     return new FallbackPlan(IdentityConflict, null);
                 }
 
+                var names = new RedisValue[] { StateFields.AllowedKeysSource, StateFields.AllowedKeysDestination };
+                var wanted = new[] { record.AllowedKeysSource, record.AllowedKeysDestination };
+                var allowed = await _db.HashGetAsync(control, names, Master).ConfigureAwait(false);
+                if (Enumerable.Range(0, 2).Any(i => wanted[i].Length > 0 && !allowed[i].IsNull && allowed[i] != wanted[i]))
+                {
+                    return new FallbackPlan(IdentityConflict, null);
+                }
+
                 return new FallbackPlan(AlreadyWrittenOrOlder, (transaction, queued) =>
                 {
                     AddIdentityConditions(transaction, control, ep, heldId);
                     queued.Add(transaction.HashSetAsync(control, "id", record.Id, When.Always, Master));
+                    for (var i = 0; i < 2; i++)
+                    {
+                        if (wanted[i].Length == 0)
+                        {
+                            continue;
+                        }
+
+                        // A held field must not change before the commit, and a missing one is only filled while it is still missing.
+                        transaction.AddCondition(allowed[i].IsNull ? Condition.HashNotExists(control, names[i]) : Condition.HashEqual(control, names[i], allowed[i]));
+                        if (allowed[i].IsNull)
+                        {
+                            queued.Add(transaction.HashSetAsync(control, names[i], wanted[i], When.Always, Master));
+                        }
+                    }
                 });
             }
         }

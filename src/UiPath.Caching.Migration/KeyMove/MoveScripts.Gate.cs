@@ -60,7 +60,15 @@ internal sealed partial class MoveScripts
     }
 
     // An empty argument leaves the field unchecked; otherwise the field must hold the value (marked +) or be absent (-), as the approval read it.
-    private static RedisValue AllowedKeyArgument(string? stored) => stored is null ? string.Empty : stored.Length == 0 ? "-" : "+" + stored;
+    private static RedisValue AllowedKeyArgument(string? stored)
+    {
+        if (stored is null)
+        {
+            return string.Empty;
+        }
+
+        return stored.Length == 0 ? "-" : "+" + stored;
+    }
 
     private static ConditionPlan GuardStateWrite(ConditionPlan plan, RedisKey state, HashEntry[] held, InstanceGateWrite? gate)
     {

@@ -5,6 +5,7 @@ namespace UiPath.Caching.Migration.KeyMove;
 internal sealed class StateRecovery(StateStore store, IStateReader samples, IRecordReader records, ITransitionSequence sequence, TimeProvider time, InstanceClaimReader? claims = null, InstanceClaimRecovery? claimRecovery = null)
 {
     private const string ReleaseConfirmation = "release witness quarantine ";
+    private const string AllowedKeysConflict = "the recovery evidence holds different allowed keys";
 
     private static readonly string[] AlwaysCleared = [StateFields.Fg, StateFields.Rg, StateFields.PrevFg, StateFields.PrevRg, StateFields.AllAck, StateFields.T3At, StateFields.Swept, StateFields.CopiedAt, StateFields.DoneAt, StateFields.DryRun, StateFields.HoldAuto];
 
@@ -46,7 +47,7 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         var target = RecreatedTarget(identity, sample, caches, recorded, allowed, claim);
         if (records is InstanceRecordReader)
         {
-            var (guarded, refusal) = await CheckRecreateWitnessesAsync(group, identity, sample?.Ep ?? identity.Ep, moved, target, before, cancellationToken).ConfigureAwait(false);
+            var (guarded, refusal) = await CheckRecreateWitnessesAsync(group, identity, sample?.Ep ?? identity.Ep, moved, target, allowed, before, cancellationToken).ConfigureAwait(false);
             if (refusal is not null)
             {
                 return refusal;
@@ -367,10 +368,10 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         (string State, string Direction)? named, IReadOnlyList<string>? caches, StateRecord? stored, IReadOnlyDictionary<string, string>[] found)
     {
         var highestControl = found.Select(record => long.Parse(record[StateFields.Ep], CultureInfo.InvariantCulture)).DefaultIfEmpty().Max();
-        var basis = NewestDurableEvidence(stored, found, highestControl, out var agrees);
-        if (!agrees)
+        var basis = NewestDurableEvidence(stored, found, highestControl, out var agrees, out var allowedConflict);
+        if (!agrees || allowedConflict)
         {
-            return (default, new RecoveryResult(RecoveryOutcome.RecordsDisagree));
+            return (default, new RecoveryResult(RecoveryOutcome.RecordsDisagree, Detail: agrees ? AllowedKeysConflict : null));
         }
 
         var highest = Math.Max(stored?.Ep ?? 0, highestControl);
@@ -381,12 +382,18 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
                 : (default, new RecoveryResult(RecoveryOutcome.NoRecords));
         }
 
-        if (found.Length > 0 && (basis is not { } survives || (survives.State, survives.Direction) != named.Value))
+        return NamedInstanceReassertEvidence(named.Value, caches, stored, found.Length, basis, highest);
+    }
+
+    private static (RecoveryEvidence Evidence, RecoveryResult? Failure) NamedInstanceReassertEvidence(
+        (string State, string Direction) named, IReadOnlyList<string>? caches, StateRecord? stored, int controls, RecoveryEvidence? basis, long highest)
+    {
+        if (controls > 0 && (basis is not { } survives || (survives.State, survives.Direction) != named))
         {
             return (default, new RecoveryResult(RecoveryOutcome.StateChanged, Detail: "the named stage differs from the surviving control evidence"));
         }
 
-        if (basis is null && stored is null && named.Value.State is not (KeyMoveStates.Off or KeyMoveStates.Done))
+        if (basis is null && stored is null && named.State is not (KeyMoveStates.Off or KeyMoveStates.Done))
         {
             return (default, new RecoveryResult(RecoveryOutcome.NoRecords, Detail: "the named stage has no surviving durable evidence"));
         }
@@ -397,13 +404,13 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             return (default, new RecoveryResult(RecoveryOutcome.NoRecords));
         }
 
-        var (state, direction) = named.Value;
+        var (state, direction) = named;
         var nPop = basis is { } held && (held.State, held.Direction) == named ? held.NPop : DerivedNPop(state, direction);
         var previous = basis is { } prior ? StateRecord.FormatPrev(prior.State, prior.Direction, prior.NPop, prior.CommittedEp, prior.CommittedId) : null;
         return (new RecoveryEvidence(state, direction, nPop, encoded, highest, basis?.CommittedEp ?? 0, basis?.CommittedId ?? "0", basis?.Fg, basis?.Rg, previous, state == KeyMoveStates.Off ? null : basis?.Allowed), null);
     }
 
-    private static RecoveryEvidence? NewestDurableEvidence(StateRecord? stored, IReadOnlyDictionary<string, string>[] found, long highestControl, out bool agrees)
+    private static RecoveryEvidence? NewestDurableEvidence(StateRecord? stored, IReadOnlyDictionary<string, string>[] found, long highestControl, out bool agrees, out bool allowedConflict)
     {
         var candidates = found.Select(DurableControlEvidence).OfType<RecoveryEvidence>().ToList();
         if (stored is { Durable: true })
@@ -413,9 +420,15 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
 
         var newest = candidates.OrderByDescending(item => item.CommittedEp).ToArray();
         var committed = newest.FirstOrDefault().CommittedEp;
-        agrees = !ConflictingInstanceEvidence(found, highestControl, committed) && newest.Where(item => item.CommittedEp == committed)
-            .Select(item => (item.CommittedId, item.State, item.Direction, item.NPop)).Distinct().Take(2).Count() <= 1;
-        return newest.Length > 0 ? newest[0] : null;
+        var atCommitted = newest.Where(item => item.CommittedEp == committed).ToArray();
+        agrees = !ConflictingInstanceEvidence(found, highestControl, committed) &&
+            atCommitted.Select(item => (item.CommittedId, item.State, item.Direction, item.NPop)).Distinct().Take(2).Count() <= 1;
+
+        // A piece of evidence that holds no sets agrees with one that does; two that hold different sets never do, a surviving state included.
+        var sets = atCommitted.Select(item => item.Allowed).OfType<(string Source, string Destination)>().Distinct().Take(2).ToArray();
+        allowedConflict = sets.Length > 1;
+        (string Source, string Destination)? common = sets.Length == 1 ? sets[0] : null;
+        return newest.Length > 0 ? newest[0] with { Allowed = newest[0].Allowed ?? common } : null;
     }
 
     private static RecoveryEvidence? DurableControlEvidence(IReadOnlyDictionary<string, string> record)
@@ -435,7 +448,7 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
     }
 
     private async Task<(StateTarget Target, RecoveryResult? Refusal)> CheckRecreateWitnessesAsync(
-        string group, PeerIdentity identity, long highest, bool moved, StateTarget target, GenerationPair? before, CancellationToken cancellationToken)
+        string group, PeerIdentity identity, long highest, bool moved, StateTarget target, (string Source, string Destination)? allowed, GenerationPair? before, CancellationToken cancellationToken)
     {
         var (read, admission, readFailure) = await ReadRecoveryControlsAsync(group, before, cancellationToken).ConfigureAwait(false);
         if (readFailure is not null)
@@ -452,6 +465,19 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         if (moved ? !CanRecreatePreviousOff(target, identity, highest, evidence) : evidence.Any(record => NewerOrConflicting(record, identity)))
         {
             return (target, new RecoveryResult(RecoveryOutcome.RecordsDisagree));
+        }
+
+        // Every control of this identity must hold the same sets as the one sampled; one that lacks them is no disagreement, and a set that differs is never chosen between.
+        var sets = evidence.Where(record => record[StateFields.Ep] == identity.Ep.ToString(CultureInfo.InvariantCulture) && record.GetValueOrDefault(StateFields.Id) == identity.Id)
+            .Select(record => AllowedKeysOf(identity.State, record)).OfType<(string Source, string Destination)>().Concat(allowed is { } sampled ? [sampled] : []).Distinct().Take(2).ToArray();
+        if (sets.Length > 1)
+        {
+            return (target, new RecoveryResult(RecoveryOutcome.RecordsDisagree, Detail: AllowedKeysConflict));
+        }
+
+        if (sets.Length == 1 && allowed is null)
+        {
+            target = target with { Set = [.. (target.Set ?? []).Where(entry => entry.Field is not (StateFields.AllowedKeysSource or StateFields.AllowedKeysDestination)), .. AllowedKeysSet(sets[0])] };
         }
 
         var recorded = RecordWitnessEvidence(target with { Recovery = true }, null, identity.Id, evidence);

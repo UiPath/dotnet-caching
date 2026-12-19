@@ -24,14 +24,15 @@ internal sealed record InstanceGateApproval(
         {
             RequestedTarget = target,
             CloseFields = target.State == KeyMoveStates.Done ? InstanceGateWrite.ReadCloseFields(prior) : null,
-            AllowedKeys = StoredAllowedKeys(prior, ClassifyTransition(target.Prev, target.State, target.Direction, target.NPop).Name),
+            // The start that writes the sets is the one write with nothing stored to guard; a pending start already holds them.
+            AllowedKeys = ClassifyTransition(target.Prev, target.State, target.Direction, target.NPop).Name == "X1" ? null : StoredAllowedKeys(prior),
         };
 
     public static InstanceGateApproval ForPending(string group, StateRecord pending, GenerationPair generations, DateTimeOffset expiresAt, TimeProvider clock, TimeSpan clockRegressionBound) =>
         new(group, pending.Prev, pending.State, pending.Direction, pending.NPop, pending.Ep, pending.Id, pending.MoveId, pending.Claim, generations, expiresAt, clock, clockRegressionBound)
         {
             CloseFields = pending.State == KeyMoveStates.Done ? InstanceGateWrite.ReadCloseFields(pending) : null,
-            AllowedKeys = StoredAllowedKeys(pending, ClassifyTransition(pending.Prev, pending.State, pending.Direction, pending.NPop).Name),
+            AllowedKeys = StoredAllowedKeys(pending),
         };
 
     public static string? Transition(string previous, string state, string direction, int nPop)
@@ -124,8 +125,9 @@ internal sealed record InstanceGateApproval(
         (AllowedKeys is not { } keys || (pending.Field(StateFields.AllowedKeysSource) == keys.Source && pending.Field(StateFields.AllowedKeysDestination) == keys.Destination));
 
     // A gate that approves a step past the start has read both sets (an unreadable set refuses it), so a state with none to guard is one no gate reads.
-    private static (string Source, string Destination)? StoredAllowedKeys(StateRecord state, string? transition) =>
-        transition != "X1" && state.Field(StateFields.AllowedKeysSource) is { Length: > 0 } source && state.Field(StateFields.AllowedKeysDestination) is { Length: > 0 } destination
+    // A set stored with no keys ("v1:") is present and guarded; only a field that is absent skips the guard.
+    private static (string Source, string Destination)? StoredAllowedKeys(StateRecord state) =>
+        state.Field(StateFields.AllowedKeysSource) is { Length: > 0 } source && state.Field(StateFields.AllowedKeysDestination) is { Length: > 0 } destination
             ? (source, destination)
             : null;
 }

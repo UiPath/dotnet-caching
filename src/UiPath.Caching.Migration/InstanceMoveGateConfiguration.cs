@@ -46,7 +46,8 @@ internal static class InstanceMoveGateConfiguration
     {
         var setting = section.GetSection(name);
         var children = setting.GetChildren().ToArray();
-        if (children.Length == 0 && !string.IsNullOrEmpty(setting.Value))
+        // Providers merge, so a scalar from the environment can sit beside indexed entries from a file; neither wins silently.
+        if (!string.IsNullOrEmpty(setting.Value))
         {
             throw new InvalidOperationException($"{setting.Path} requires a list of keys, not a single value.");
         }

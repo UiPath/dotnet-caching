@@ -84,6 +84,40 @@ public partial class MoveScriptsIntegrationTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task Ctlsync_with_the_same_epoch_and_id_fills_in_the_missing_allowed_keys_and_keeps_the_gates(bool useScripts)
+    {
+        await using var env = await NewEnvironmentAsync(useScripts, openControl: false);
+        await env.Scripts.ControlSyncAsync(env.Ctl, MoveTestEnvironment.Record(5, "id5", ("c1", "n1")));
+        var before = await ReadAsync(env);
+
+        var withKeys = MoveTestEnvironment.Record(5, "id5", ("c1", "other")) with { AllowedKeysSource = "v1:AA", AllowedKeysDestination = "v1:" };
+        (await env.Scripts.ControlSyncAsync(env.Ctl, withKeys)).Should().Be(0);
+
+        var after = await ReadAsync(env);
+        after["ak:src"].Should().Be("v1:AA");
+        after["ak:dst"].Should().Be("v1:");
+        after.Where(pair => !pair.Key.StartsWith("ak:", StringComparison.Ordinal)).ToDictionary(pair => pair.Key, pair => pair.Value).Should().BeEquivalentTo(before);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Ctlsync_with_the_same_epoch_and_id_refuses_allowed_keys_that_differ_from_the_held_ones(bool useScripts)
+    {
+        await using var env = await NewEnvironmentAsync(useScripts, openControl: false);
+        var held = MoveTestEnvironment.Record(5, "id5", ("c1", "n1")) with { AllowedKeysSource = "v1:AA", AllowedKeysDestination = "v1:BB" };
+        await env.Scripts.ControlSyncAsync(env.Ctl, held);
+        var before = await ReadAsync(env);
+
+        var changed = held with { AllowedKeysDestination = "v1:CC" };
+        (await env.Scripts.ControlSyncAsync(env.Ctl, changed)).Should().Be(MoveScripts.IdentityConflict);
+
+        (await ReadAsync(env)).Should().Equal(before);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task Ctlsync_with_the_same_epoch_and_another_id_conflicts(bool useScripts)
     {
         await using var env = await NewEnvironmentAsync(useScripts, openControl: false);
