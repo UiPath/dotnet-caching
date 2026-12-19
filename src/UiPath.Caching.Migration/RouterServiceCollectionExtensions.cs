@@ -120,6 +120,18 @@ public static partial class RouterServiceCollectionExtensions
         own.UnionWith(versions.Select(pair => keys.GetRedisKey(RouterTopics.Of(RouterTopics.EventName(pair.Name, pair.Version))).ToString()));
         return own.Contains;
     }
+    // The caches that use a stream: a hash or a set cache has no topic, so a stream of its name is another writer's, whatever the registration says.
+    internal static IEnumerable<string> StreamCacheNames(RouterBuilder builder) =>
+        builder.Routed.Keys.Where(name => !builder.HashNames.Contains(name) && !builder.SetNames.Contains(name));
+
+    // The caches that read the bare topic of their name: one with a version subscribes to its version topics only.
+    internal static IEnumerable<string> UnversionedStreamCaches(RouterBuilder builder) =>
+        StreamCacheNames(builder).Where(name => builder.Routed[name].Version is null);
+
+    // The versions the stack registers for its caches that use a stream, current and previous: the only version topics it knows to be its own.
+    internal static IEnumerable<(string Name, string Version)> StreamCacheVersions(RouterBuilder builder) =>
+        StreamCacheNames(builder).SelectMany(name => new[] { builder.Routed[name].Version, builder.Routed[name].PreviousVersion }.OfType<string>().Select(version => (name, version)));
+
     /// <summary>The pattern the maintainer will scan, resolved as the maintainer resolves it, when it reaches beyond the stream namespace of the moved groups; null when it stays inside.</summary>
     internal static string? StreamPatternOutsideNamespace(RedisStreamsTopicOptions streamOptions, CacheOptions cache, string connectorPrefix, InstanceStreams streams, IEnumerable<string> groups)
     {
@@ -432,7 +444,16 @@ public static partial class RouterServiceCollectionExtensions
     // With a named destination its connection may serve neither side, and then holding its streams would only stop its cleanup: it holds only while its connection is one the move uses.
     private static void HoldApplicationStreams(IServiceCollection services, RouterBuilder builder, InstanceStreams streams) =>
         services.AddOptions<RedisStreamsTopicOptions>().PostConfigure<IServiceProvider>((options, root) =>
-            options.GroupHold = NamedDestination(root, builder.InstanceMove) is null ? streams.Hold : new ApplicationStreamHold(streams.Hold, () => ApplicationServesMove(root, builder.InstanceMove!)));
+        {
+            if (NamedDestination(root, builder.InstanceMove) is null)
+            {
+                options.GroupHold = streams.Hold;
+                return;
+            }
+
+            var match = ApplicationServerMatch(root, builder.InstanceMove!);
+            options.GroupHold = new ApplicationStreamHold(streams.Hold, () => match.Serves, match.RefreshAsync);
+        });
 
     // The one condition a maintainer is registered under, for the application's and for the stack's: the stream provider is on, its maintainer is not turned off, and a provider is registered for it to look after.
     private static bool MaintainerRegistered(IServiceProvider services) =>
@@ -597,13 +618,9 @@ public static partial class RouterServiceCollectionExtensions
     private static StackMaintainerFacts MaintainerFacts(IServiceProvider stack, RouterBuilder builder, InstanceStreams? streams)
     {
         var registered = stack.GetService<NamedDestinationMarker>() is not null && MaintainerRegistered(stack);
-        var owns = registered && stack.GetService<IOptions<CacheOptions>>()?.Value is { } cache ? OwnStreams(builder.Routed.Keys, RegisteredVersions(builder), cache) : null;
+        var owns = registered && stack.GetService<IOptions<CacheOptions>>()?.Value is { } cache ? OwnStreams(UnversionedStreamCaches(builder), StreamCacheVersions(builder), cache) : null;
         return new StackMaintainerFacts(registered, stack.GetService<IOptions<RedisStreamsTopicOptions>>()?.Value.MaintainerSearchPattern, owns, ValidateMaintainer(stack, builder, streams));
     }
-
-    // The versions the stack registers for its caches, current and previous: the only version topics it knows to be its own.
-    private static IEnumerable<(string Name, string Version)> RegisteredVersions(RouterBuilder builder) =>
-        builder.Routed.SelectMany(entry => new[] { entry.Value.Version, entry.Value.PreviousVersion }.OfType<string>().Select(version => (entry.Key, version)));
 
     // The checks the destination maintainer makes when it is built, which the router runs first: a start they refuse must not have armed any hold on the source's streams.
     private static Func<CancellationToken, Task>? ValidateMaintainer(IServiceProvider stack, RouterBuilder builder, InstanceStreams? streams) =>
@@ -635,21 +652,21 @@ public static partial class RouterServiceCollectionExtensions
             {
                 GroupHold = streams.Hold,
                 ScopeLockToNamespace = true,
-                OwnsStream = OwnStreams(builder.Routed.Keys, RegisteredVersions(builder), stack.GetRequiredService<IOptions<CacheOptions>>().Value),
+                OwnsStream = OwnStreams(UnversionedStreamCaches(builder), StreamCacheVersions(builder), stack.GetRequiredService<IOptions<CacheOptions>>().Value),
                 MayWriteKey = key => streams.Claims?.Invoke(key) != true,
             };
         });
     }
 
     // The stream keys of the stack's own topics, before any connection prefix: each routed cache's topic, and the start every topic of its versions shares.
-    private static (HashSet<string> Exact, List<string> Versions) OwnStreamKeys(IEnumerable<string> routed, CacheOptions options)
+    private static (HashSet<string> Exact, List<string> Versions) OwnStreamKeys(IEnumerable<string> bare, IEnumerable<string> routed, CacheOptions options)
     {
         var keys = new PrefixStrategy(RedisKeyspaces.Streams, options);
         var exact = new HashSet<string>(StringComparer.Ordinal);
         var versions = new List<string>();
+        exact.UnionWith(bare.Select(name => keys.GetRedisKey(RouterTopics.Of(name)).ToString()));
         foreach (var name in routed)
         {
-            exact.Add(keys.GetRedisKey(RouterTopics.Of(name)).ToString());
             versions.Add(keys.GetRedisKey(RouterTopics.VersionsOf(name)).ToString());
         }
 
@@ -681,13 +698,14 @@ public static partial class RouterServiceCollectionExtensions
         }
 
         // Version topics appear at run time, so the maintainer asks this before it writes any key of its own.
-        streams.Claims = key => InstanceKeyRegistration.ClaimedByCache(node.Setup.KeySpace, spec.Groups, key, RedisType.String) || InstanceKeyRegistration.ClaimedByCache(node.Setup.KeySpace, spec.Groups, key, RedisType.Hash);
+        var setClaims = InstanceKeyRegistration.SetClaims(node.Setup.Caches, spec.Groups);
+        streams.Claims = key => InstanceKeyRegistration.ClaimedByCache(node.Setup.KeySpace, spec.Groups, key, RedisType.String) || InstanceKeyRegistration.ClaimedByCache(node.Setup.KeySpace, spec.Groups, key, RedisType.Hash) || setClaims(key);
         if (StackMaintainerKeys(root, streams) is not { } keys)
         {
             return;
         }
 
-        var (exact, versions) = OwnStreamKeys(builder.Routed.Keys, root.GetRequiredKeyedService<IOptions<CacheOptions>>(StackName).Value);
+        var (exact, versions) = OwnStreamKeys(UnversionedStreamCaches(builder), StreamCacheNames(builder), root.GetRequiredKeyedService<IOptions<CacheOptions>>(StackName).Value);
         var probes = new List<string> { keys.LockKey };
         probes.AddRange(exact.Select(keys.QuarantineKeyOf));
         probes.AddRange(versions.Select(prefix => keys.QuarantineKeyOf(prefix + "v")));
@@ -716,19 +734,18 @@ public static partial class RouterServiceCollectionExtensions
             throw new InvalidOperationException($"The stream maintainer's scan pattern '{pattern}' reaches outside the router's stream namespace on the destination, so it could trim or delete the streams of another application. Leave MaintainerSearchPattern unset or name only the router's own streams, and keep SCAN glob characters out of the key namespace.");
         }
     }
-    // Whether the application's connection reaches a server the move reads or writes. A connection that cannot say yet is taken to, so a hold is never dropped on a guess.
-    private static bool ApplicationServesMove(IServiceProvider root, InstanceMoveSpec move)
-    {
-        try
+    // Whether the application's connection reaches a server the move reads or writes, by the servers' own identity: the same Redis can be named by another DNS name or address. A connection that cannot say yet, or at all, is taken to, so a hold is never dropped on a guess.
+    private static ServerMatch ApplicationServerMatch(IServiceProvider root, InstanceMoveSpec move) => new(
+        cancellationToken =>
         {
-            var application = root.GetRequiredService<IRedisConnector>().Database.Multiplexer.GetEndPoints();
-            return move.Source.Database.Multiplexer.GetEndPoints().Intersect(application).Any() || (move.Destination?.Database.Multiplexer.GetEndPoints().Intersect(application).Any() ?? false);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            return true;
-        }
-    }
+            var application = root.GetRequiredService<IRedisConnector>().Database;
+            IReadOnlyList<(IConnectionMultiplexer, int)> sides = [(move.Source.Database.Multiplexer, move.Source.Database.Database), .. move.Destination is { } destination ? new[] { (destination.Database.Multiplexer, destination.Database.Database) } : []];
+            return ServerMatch.SharesKeyspaceAsync((application.Multiplexer, application.Database), sides, ServerMatch.ReadIdentityAsync, cancellationToken);
+        },
+        root.GetService<TimeProvider>() ?? TimeProvider.System,
+        ServerMatch.DefaultApartFor,
+        ServerMatch.DefaultRetryEvery,
+        ServerMatch.DefaultProbeBound);
 
     // The router's section names the namespace; without one the application's own does, as for the router entry, so the stack's streams have a prefix.
     private static void UseApplicationNamespace(CacheOptions options, IServiceProvider root)

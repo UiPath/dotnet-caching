@@ -96,7 +96,8 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
 
             // The replica wait of a durable write goes on the connection that sent its effect.
             var wait = placement.DurableWait(new InstanceDurableWaitOptions(), time, effectScripts.Of, effectChanges);
-            bool Claimed(string key, RedisType type) => InstanceKeyRegistration.ClaimedBySet(node.Setup.Caches, key) || InstanceKeyRegistration.ClaimedByCache(node.Setup.KeySpace, options.Move.Groups, key, type);
+            var setClaims = InstanceKeyRegistration.SetClaims(node.Setup.Caches, options.Move.Groups);
+            bool Claimed(string key, RedisType type) => InstanceKeyRegistration.ClaimedBySet(node.Setup.Caches, key) || setClaims(key) || InstanceKeyRegistration.ClaimedByCache(node.Setup.KeySpace, options.Move.Groups, key, type);
             var srcSide = new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, [prefix], options.Gates?.SourceMaintainer, Claimed);
             var dstSide = new InstanceSide(views, RecordSide.Dst, placement.Names(RecordSide.Dst), dstCaps, [prefix], options.Gates?.DestinationMaintainer, Claimed);
             var sides = new InstanceMoverSides(
@@ -121,7 +122,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
                 // The mover writes through the effect connections, as the caches' own writes do.
                 Movers = new InstanceMoverParts(effectWitness, sides, effectChanges),
                 Gates = options.Gates is { } gates
-                    ? GatesOf(options, gates, node.Setup.KeySpace, (views.SourcePrefix, views.DestinationPrefix), (srcSide, dstSide), probed, ct => CapabilitySnapshot.ReadAsync(generations, ProbeAsync, ct), node.Setup.Caches, node.Setup.RoutedScanPatterns)
+                    ? GatesOf(options, gates, node.Setup.KeySpace, (views.SourcePrefix, views.DestinationPrefix), (srcSide, dstSide), probed, ct => CapabilitySnapshot.ReadAsync(generations, ProbeAsync, ct), node.Setup.Caches, node.Setup.RoutedScanPatterns, setClaims)
                     : null,
             });
             return new InstanceMoveHost(options, node, placement, parts, effects, transports, owned, time);
@@ -205,7 +206,8 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         CapabilitySnapshot probed,
         Func<CancellationToken, Task<CapabilitySnapshot>> reprobe,
         IReadOnlyList<KeyMoveCache>? caches = null,
-        IReadOnlyList<string>? routedPatterns = null)
+        IReadOnlyList<string>? routedPatterns = null,
+        Func<string, bool>? setClaims = null)
     {
         var registered = caches ?? [];
         var groups = options.Move.Groups;
@@ -218,7 +220,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             DestinationOnlyRecords: gates.DestinationOnlyRecords,
             SourceMaintainer: gates.SourceMaintainer,
             DestinationMaintainer: gates.DestinationMaintainer,
-            CacheClaims: (key, type) => InstanceKeyRegistration.ClaimedBySet(registered, key) || InstanceKeyRegistration.ClaimedByCache(keySpace, groups, key, type),
+            CacheClaims: (key, type) => setClaims?.Invoke(key) == true || InstanceKeyRegistration.ClaimedBySet(registered, key) || InstanceKeyRegistration.ClaimedByCache(keySpace, groups, key, type),
             CacheScanPatterns: [.. registered.SelectMany(cache => new[] { cache.StandardPattern, cache.InPlacePattern }), .. routedPatterns ?? []]);
 
         var broadcast = new InstanceMoveBroadcast(BroadcastOf(options.SourceTopics), BroadcastOf(options.DestinationTopics), gates.DestinationPubSubOptIn, options.DestinationClearsOnGap);

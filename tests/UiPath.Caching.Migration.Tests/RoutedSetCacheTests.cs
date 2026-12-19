@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.KeyMove;
 using UiPath.Caching.Policies;
 using UiPath.Caching.Telemetry;
@@ -69,7 +70,7 @@ public sealed class RoutedSetCacheTests : RouterTestBase
     }
 
     [Fact]
-    public async Task A_set_served_on_another_connection_than_the_destination_is_not_refused_a_reserved_looking_key()
+    public async Task A_set_served_on_another_connection_that_is_not_proved_apart_is_refused_a_reserved_looking_key()
     {
         var builder = new RouterBuilder().AddSet(Registration(RedisSet(Substitute.For<IRedisConnector>())));
         builder.ReserveKeys("l:queue:", Substitute.For<IRedisConnector>());
@@ -77,8 +78,55 @@ public sealed class RoutedSetCacheTests : RouterTestBase
 
         async Task Act() => await router.GetSet("queue").CountAsync<string>(Key, Ct);
 
-        ((await Record.ExceptionAsync(Act)) is InvalidOperationException).Should().BeFalse("the key reaches the set cache, which is not on the connection the maintainer writes to");
+        (await Record.ExceptionAsync(Act)).Should().BeOfType<InvalidOperationException>("a connector that cannot say which server it reaches may reach the destination's, so the guard applies");
     }
+
+    [Theory]
+    [InlineData("u1", "r1", "u2", "r2", false)]
+    [InlineData("u1", "r1", "u1", "r9", true)]
+    [InlineData("u1", "r1", "u9", "r1", true)]
+    [InlineData(null, null, "u2", "r2", true)]
+    public async Task A_set_on_another_connector_is_free_of_the_reserved_keyspace_only_once_a_probe_proved_the_servers_apart(string? runA, string? replA, string? runB, string? replB, bool guarded)
+    {
+        var destination = ConnectorTo("dest:1");
+        var other = ConnectorTo("other:1");
+        var identities = new Dictionary<string, ServerGeneration?> { ["dest:1"] = runA is null ? null : new(runA, replA!), ["other:1"] = new(runB!, replB!) };
+        var reserved = new StackReservedKeyspace { ReadIdentity = (server, _) => Task.FromResult(identities[server.EndPoint.ToString()!.Replace("Unspecified/", string.Empty, StringComparison.Ordinal)]) };
+        reserved.Reserve("l:queue:", destination);
+        var set = RedisSet(other);
+
+        reserved.Serves(set).Should().BeTrue("nothing has been proved yet");
+        await reserved.SettleAsync(set);
+
+        reserved.Serves(set).Should().Be(guarded);
+    }
+
+    [Fact]
+    public async Task A_set_on_another_database_of_the_same_server_is_free_of_the_reserved_keyspace()
+    {
+        var destination = ConnectorTo("dest:1");
+        var other = ConnectorTo("dest:1", databaseIndex: 4);
+        var reserved = new StackReservedKeyspace { ReadIdentity = (_, _) => Task.FromResult<ServerGeneration?>(new("u1", "r1")) };
+        reserved.Reserve("l:queue:", destination);
+        var set = RedisSet(other);
+
+        await reserved.SettleAsync(set);
+
+        reserved.Serves(set).Should().BeFalse("the maintainer writes in another database, so no key of the set can collide with its keys");
+    }
+
+    [Fact]
+    public async Task A_probe_that_fails_leaves_a_set_on_another_connector_guarded()
+    {
+        var reserved = new StackReservedKeyspace { ReadIdentity = (_, _) => throw new TimeoutException("no INFO") };
+        reserved.Reserve("l:queue:", ConnectorTo("dest:1"));
+        var set = RedisSet(ConnectorTo("other:1"));
+
+        await reserved.SettleAsync(set);
+
+        reserved.Serves(set).Should().BeTrue();
+    }
+
     [Theory]
     [MemberData(nameof(Names))]
     public async Task A_cache_the_key_move_names_refuses_each_call_until_the_library_is_up(string name)
@@ -179,6 +227,21 @@ public sealed class RoutedSetCacheTests : RouterTestBase
         RedisKey = key => "l:queue:" + key,
     };
 
+    private static IRedisConnector ConnectorTo(string endpoint, int databaseIndex = 0)
+    {
+        var point = StackExchange.Redis.EndPointCollection.TryParse(endpoint)!;
+        var server = Substitute.For<StackExchange.Redis.IServer>();
+        server.EndPoint.Returns(point);
+        var mux = Substitute.For<StackExchange.Redis.IConnectionMultiplexer>();
+        mux.GetEndPoints(Arg.Any<bool>()).Returns([point]);
+        mux.GetServer(point, Arg.Any<object>()).Returns(server);
+        var database = Substitute.For<StackExchange.Redis.IDatabase>();
+        database.Multiplexer.Returns(mux);
+        database.Database.Returns(databaseIndex);
+        var connector = Substitute.For<IRedisConnector>();
+        connector.Database.Returns(database);
+        return connector;
+    }
     private RedisSetCache RedisSet(IRedisConnector connector) => new(
         connector,
         Substitute.For<ISerializerProxy<byte[]>>(),

@@ -1,3 +1,4 @@
+using System.Net;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -725,6 +726,23 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         owns(prefix + "router:plain@v-2").Should().BeFalse("a cache with no version has no version topics");
     }
     [Fact]
+    public void A_hash_or_set_cache_has_no_topic_so_the_stack_owns_no_stream_for_it()
+    {
+        var builder = new RouterBuilder()
+            .Add(new RouterCacheRegistration<Item> { Name = "items", Group = Group, Source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch)), RedisKey = key => key })
+            .AddHash(new RouterHashCacheRegistration<Item> { Name = "rows", Group = Group, WithoutSource = true, RedisKey = key => key })
+            .AddSet(new RouterSetCacheRegistration { Name = "queue", Group = Group, Cache = Substitute.For<ISetCache>(), RedisKey = key => key });
+        var options = new CacheOptions { KeyNamespace = "ns" };
+        var prefix = new PrefixStrategy(RedisKeyspaces.Streams, options).GetRedisKey(string.Empty).ToString();
+
+        var owns = RouterServiceCollectionExtensions.OwnStreams(RouterServiceCollectionExtensions.StreamCacheNames(builder), RouterServiceCollectionExtensions.StreamCacheVersions(builder), options);
+
+        owns(prefix + "router:items").Should().BeTrue();
+        owns(prefix + "router:rows").Should().BeFalse("a hash cache never uses a stream, so one of that name is another writer's");
+        owns(prefix + "router:queue").Should().BeFalse("a set cache never uses a stream either");
+    }
+
+    [Fact]
     public async Task The_stack_hands_its_destination_maintainer_the_predicates_and_the_hold_of_the_move()
     {
         var provider = Router(SourceConnector("imr" + _id), applicationEndpoint: TwoServerFixture.Src, destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id));
@@ -764,13 +782,154 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
             await provider.GetRequiredService<IRedisConnector>().ConnectAsync(Ct);
             var hold = provider.GetRequiredService<IOptions<RedisStreamsTopicOptions>>().Value.GroupHold;
 
-            // The move's own hold is let go by its first read when no move runs, so assert the endpoint check itself.
-            hold.Should().BeOfType<ApplicationStreamHold>().Which.ServesMove.Should().Be(!onAnotherServer, "the application's maintainer holds only on a server the move reads or writes");
+            // The move's own hold is let go by its first read when no move runs, so assert the server check itself.
+            var application = hold.Should().BeOfType<ApplicationStreamHold>().Subject;
+            await application.SettleAsync();
+            application.ServesMove.Should().Be(!onAnotherServer, "the application's maintainer holds only on a server the move reads or writes");
         }
         finally
         {
             await ReleaseAsync(provider);
         }
+    }
+
+    [Fact]
+    public async Task The_application_maintainer_keeps_holding_when_its_connection_reaches_the_moves_server_by_another_name()
+    {
+        var alias = TwoServerFixture.Src!.Replace("127.0.0.1", "localhost", StringComparison.Ordinal);
+        Assert.SkipWhen(alias == TwoServerFixture.Src, "Needs a source server on 127.0.0.1.");
+        var provider = Router(SourceConnector("imr" + _id), applicationEndpoint: alias, destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id));
+        try
+        {
+            var router = (Router)provider.GetRequiredService<IRouter>();
+            await RouterTestBase.WaitForLibraryAsync(router, Ct);
+            await provider.GetRequiredService<IRedisConnector>().ConnectAsync(Ct);
+            var application = provider.GetRequiredService<IOptions<RedisStreamsTopicOptions>>().Value.GroupHold.Should().BeOfType<ApplicationStreamHold>().Subject;
+
+            await application.SettleAsync();
+
+            application.ServesMove.Should().BeTrue("another name for the source's server is still that server, so the move's streams on it stay held");
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+
+    [Fact]
+    public async Task A_pass_renews_the_proof_so_its_answer_is_not_the_one_left_from_the_interval_before()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var apart = true;
+        var match = new ServerMatch(_ => Task.FromResult(!apart), clock, TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(5), _ => { });
+        var hold = new ApplicationStreamHold(new RecordingHold(), () => match.Serves, match.RefreshAsync);
+
+        hold.ServesMove.Should().BeTrue("nothing has been proved yet");
+        await hold.BeginPassAsync(Ct);
+        hold.ServesMove.Should().BeFalse("the pass proved the servers apart before it read anything");
+
+        clock.Advance(TimeSpan.FromMinutes(30));
+        hold.ServesMove.Should().BeTrue("half an hour later the proof is stale");
+        await hold.BeginPassAsync(Ct);
+        hold.ServesMove.Should().BeFalse("the next pass renews it");
+
+        apart = false;
+        clock.Advance(TimeSpan.FromMinutes(30));
+        await hold.BeginPassAsync(Ct);
+        hold.ServesMove.Should().BeTrue("a probe that finds a shared server takes the proof back");
+    }
+
+    [Fact]
+    public async Task A_pass_that_cannot_renew_the_proof_goes_on_holding_and_does_not_throw()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var match = new ServerMatch(_ => throw new TimeoutException("no INFO"), clock, TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(5), _ => { });
+        var hold = new ApplicationStreamHold(new RecordingHold(), () => match.Serves, match.RefreshAsync);
+
+        await hold.BeginPassAsync(Ct);
+
+        hold.ServesMove.Should().BeTrue();
+    }
+    [Theory]
+    [InlineData("a:1", "a:1", "u1", "r1", "u1", "r1", true)]
+    [InlineData("a:1", "b:1", "u1", "r1", "u1", "r2", true)]
+    [InlineData("a:1", "b:1", "u1", "r1", "u2", "r1", true)]
+    [InlineData("a:1", "b:1", "u1", "r1", "u2", "r2", false)]
+    public async Task Two_connections_share_a_server_when_they_share_an_address_a_process_or_a_replication_history(string application, string side, string appRun, string appRepl, string sideRun, string sideRepl, bool shared)
+    {
+        var generations = new Dictionary<string, ServerGeneration?> { [application] = new(appRun, appRepl), [side] = new(sideRun, sideRepl) };
+
+        (await ServerMatch.SharesKeyspaceAsync((Mux(application), 0), [(Mux(side), 0)], Identities(generations), Ct)).Should().Be(shared);
+    }
+
+    [Theory]
+    [InlineData("a:1", "a:1", 0, 1, false)]
+    [InlineData("a:1", "a:1", 2, 2, true)]
+    [InlineData("a:1", "b:1", 0, 1, false)]
+    [InlineData("a:1", "b:1", 3, 3, true)]
+    public async Task Two_connections_serve_one_keyspace_only_on_one_database_index_of_a_shared_server(string application, string side, int applicationDatabase, int sideDatabase, bool shared)
+    {
+        // Both names reach one server, whatever the index; the index alone tells the keyspaces apart.
+        var generations = new Dictionary<string, ServerGeneration?> { [application] = new("u1", "r1"), [side] = new("u1", "r1") };
+
+        (await ServerMatch.SharesKeyspaceAsync((Mux(application), applicationDatabase), [(Mux(side), sideDatabase)], Identities(generations), Ct)).Should().Be(shared);
+    }
+
+    [Fact]
+    public async Task A_database_that_differs_needs_no_read_of_the_servers_and_one_that_matches_still_fails_closed_without_one()
+    {
+        static Task<ServerGeneration?> Refused(IServer server, CancellationToken token) => throw new TimeoutException("no INFO");
+
+        (await ServerMatch.SharesKeyspaceAsync((Mux("a:1"), 0), [(Mux("b:1"), 1)], Refused, Ct)).Should().BeFalse("another index is another keyspace, with nothing to read");
+        var read = () => ServerMatch.SharesKeyspaceAsync((Mux("a:1"), 0), [(Mux("b:1"), 0)], Refused, Ct);
+        await read.Should().ThrowAsync<TimeoutException>("the same index on a server that cannot be told apart is left to the cache, which takes it as shared");
+    }
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task A_server_whose_identity_cannot_be_read_is_taken_to_be_shared(bool applicationReads, bool sideReads)
+    {
+        var generations = new Dictionary<string, ServerGeneration?> { ["a:1"] = applicationReads ? new("u1", "r1") : null, ["b:1"] = sideReads ? new("u2", "r2") : null };
+
+        (await ServerMatch.SharesKeyspaceAsync((Mux("a:1"), 0), [(Mux("b:1"), 0)], Identities(generations), Ct)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_connection_with_no_endpoint_is_taken_to_be_shared_and_a_server_that_fails_to_answer_throws_for_the_cache_to_say_so()
+    {
+        (await ServerMatch.SharesKeyspaceAsync((Mux("a:1"), 0), [(Mux(), 0)], (_, _) => Task.FromResult<ServerGeneration?>(new("u", "r")), Ct)).Should().BeTrue();
+
+        var failing = () => ServerMatch.SharesKeyspaceAsync((Mux("a:1"), 0), [(Mux("b:1"), 0)], (_, _) => throw new TimeoutException("no INFO"), Ct);
+
+        await failing.Should().ThrowAsync<TimeoutException>();
+    }
+
+    [Fact]
+    public async Task The_answer_of_a_server_match_holds_until_a_probe_proves_the_servers_apart_and_again_once_the_proof_is_stale_or_a_probe_fails()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var answers = new Queue<Func<bool>>([() => false, () => false, () => throw new TimeoutException(), () => false]);
+        var match = new ServerMatch(_ => Task.FromResult(answers.Dequeue()()), clock, TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(5), _ => { });
+
+        match.Serves.Should().BeTrue("nothing has been proved yet");
+        await match.RefreshAsync();
+        match.Serves.Should().BeFalse("a probe proved the servers apart");
+
+        clock.Advance(TimeSpan.FromSeconds(16));
+        await match.RefreshAsync();
+        clock.Advance(TimeSpan.FromSeconds(50));
+        match.Serves.Should().BeFalse("a later probe renewed the proof, which would have lapsed");
+
+        clock.Advance(TimeSpan.FromSeconds(16));
+        await match.RefreshAsync();
+        match.Serves.Should().BeTrue("a failed probe takes the proof back");
+
+        clock.Advance(TimeSpan.FromSeconds(16));
+        await match.RefreshAsync();
+        match.Serves.Should().BeFalse();
+
+        clock.Advance(TimeSpan.FromMinutes(2));
+        match.Serves.Should().BeTrue("a proof nobody renewed is stale");
     }
 
     [Theory]
@@ -1655,6 +1814,24 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
 
         await database.StreamCreateConsumerGroupAsync(stream, group, "0");
         await database.StreamReadGroupAsync(stream, group, "consumer", ">", 1);
+    }
+    // The identities by "host:port", as the server of each endpoint answers them.
+    private static Func<IServer, CancellationToken, Task<ServerGeneration?>> Identities(Dictionary<string, ServerGeneration?> generations) =>
+        (server, _) => Task.FromResult(generations[server.EndPoint is DnsEndPoint dns ? $"{dns.Host}:{dns.Port}" : throw new InvalidOperationException()]);
+
+    private static IConnectionMultiplexer Mux(params string[] endpoints)
+    {
+        var mux = Substitute.For<IConnectionMultiplexer>();
+        var points = endpoints.Select(text => EndPointCollection.TryParse(text)!).ToArray();
+        mux.GetEndPoints(Arg.Any<bool>()).Returns(points);
+        foreach (var point in points)
+        {
+            var server = Substitute.For<IServer>();
+            server.EndPoint.Returns(point);
+            mux.GetServer(point, Arg.Any<object>()).Returns(server);
+        }
+
+        return mux;
     }
     private static string StreamPrefixOf(string ns) => new PrefixStrategy(RedisKeyspaces.Streams, new CacheOptions { KeyNamespace = ns }).GetRedisKey(string.Empty).ToString();
 

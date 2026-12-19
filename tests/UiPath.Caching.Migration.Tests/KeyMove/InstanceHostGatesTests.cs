@@ -292,6 +292,28 @@ public sealed class InstanceHostGatesTests
         (keys is not null).Should().Be(exempts);
     }
 
+    [Fact]
+    public void A_moved_sets_key_map_that_claims_a_key_keeps_it_from_being_the_maintainers()
+    {
+        static KeyMoveCache Set(string name, string group, KeyMoveKind kind) => new(name, group, false, false, false, null, "q:*", key => "q:" + key, key => key.StartsWith("q:", StringComparison.Ordinal) ? key[2..] : null, "std:*", key => "std:" + key, _ => null, Kind: kind);
+        var claims = InstanceKeyRegistration.SetClaims([Set("queue", Group, KeyMoveKind.Set), Set("rows", Group, KeyMoveKind.String), Set("other", "elsewhere", KeyMoveKind.Set)], [Group]);
+
+        claims("q:lock").Should().BeTrue("a set of the move's groups maps the key");
+        claims("z:lock").Should().BeFalse();
+        InstanceKeyRegistration.SetClaims([Set("rows", Group, KeyMoveKind.String), Set("other", "elsewhere", KeyMoveKind.Set)], [Group])("q:lock").Should().BeFalse("neither a data cache nor a set of another group claims it here");
+
+        var registration = InstanceMoveHost.GatesOf(
+            Options(null),
+            new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, Streams()),
+            null!,
+            Prefixes,
+            (null!, null!),
+            new CapabilitySnapshot(null, null!, null!),
+            _ => throw new InvalidOperationException("no probe in this row"),
+            claims).Registration;
+
+        registration.CacheClaims!("q:lock", RedisType.String).Should().BeTrue("the exemption check asks the set claims too");
+    }
     [Theory]
     [InlineData("st:", false)]
     [InlineData("", true)]

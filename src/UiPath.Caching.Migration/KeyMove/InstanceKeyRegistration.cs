@@ -81,6 +81,25 @@ internal sealed record InstanceKeyRegistration(
         caches.Any(cache => cache.Kind == KeyMoveKind.Set &&
             ((cache.ParseStandard(key) is not null && cache.OwnsStandard?.Invoke(key) != false) || (cache.ParseInPlace(key) is not null && cache.OwnsInPlace?.Invoke(key) != false)));
 
+    /// <summary>Whether a set cache of one of <paramref name="groups"/> claims a key by its key map, in place or on the new side. A set is no part of the key space the data claims read, so its claim is asked here; a map that cannot say counts as claiming.</summary>
+    public static Func<string, bool> SetClaims(IEnumerable<KeyMoveCache> caches, IReadOnlyList<string> groups)
+    {
+        var sets = caches.Where(cache => cache.Kind == KeyMoveKind.Set && groups.Contains(cache.Group)).ToArray();
+        return key => sets.Any(cache => Parses(cache.ParseInPlace, key) || Parses(cache.ParseStandard, key));
+
+        static bool Parses(Func<string, string?> parse, string key)
+        {
+            try
+            {
+                return parse(key) is not null;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                return true;
+            }
+        }
+    }
+
     public static string? StateGroup(string library, string logical) => TaggedGroup(library, logical, "}:state");
 
     public static string? LeaderGroup(string library, string logical) => TaggedGroup(library, logical, "}:lead");
@@ -131,9 +150,9 @@ internal sealed record InstanceKeyRegistration(
         return ClaimGrammar.ValidGroup(group) ? group : null;
     }
 
-    /// <summary>Whether a key the classification took for the maintainer's lock or a quarantine hash is the maintainer's only with its own evidence, which the inventory then reads: a lease value at the lock, the owner marker in the hash.</summary>
-    public bool NeedsOwnerProof(InstanceSide side) =>
-        (side.IsDestination ? DestinationMaintainer : SourceMaintainer) is { RequiresOwnerMarker: true };
+    /// <summary>Whether a key the classification took for the maintainer's lock or a quarantine hash is the maintainer's only with its own evidence, which the inventory then reads: a lease value at the lock, the owner marker in the hash. Every maintainer writes the lease, so a lock string is always proven; only a maintainer that writes owner markers has its hashes proven.</summary>
+    public bool NeedsOwnerProof(InstanceSide side, RedisType type) =>
+        (side.IsDestination ? DestinationMaintainer : SourceMaintainer) is { } maintainer && (type == RedisType.String || maintainer.RequiresOwnerMarker);
 
     /// <summary>Whether a name under the owned prefix is one no cache claims, valid or in conflict, and no library record takes: only such a name, of a native type, may be left alone by an operator pattern.</summary>
     public bool IsUnclaimedName(InstanceSide side, string logical, RedisType type) =>

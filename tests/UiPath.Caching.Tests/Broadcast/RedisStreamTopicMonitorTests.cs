@@ -747,6 +747,19 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
     }
 
     [Fact]
+    public async Task A_pass_that_holds_the_lock_lets_the_hold_renew_what_it_knows_before_it_reads_a_stream()
+    {
+        _streams = [StreamOne];
+        _database.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
+        var hold = new OrderedHold();
+        Sut.GroupHold = hold;
+
+        Sut.Initialize();
+        await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
+
+        hold.Order.Should().StartWith("begin").And.ContainSingle(entry => entry == "begin");
+    }
+    [Fact]
     public async Task A_held_group_reports_no_consumer_aggregates()
     {
         var gauges = ObserveGauges();
@@ -1018,4 +1031,22 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
             public void Dispose() => remove();
         }
     }
-}
+
+    private sealed class OrderedHold : IStreamGroupHold
+    {
+        public List<string> Order { get; } = [];
+
+        public bool Holds(string stream, string group) => false;
+
+        public bool HoldsStream(string stream)
+        {
+            Order.Add("holds");
+            return false;
+        }
+
+        public ValueTask BeginPassAsync(CancellationToken cancellationToken)
+        {
+            Order.Add("begin");
+            return ValueTask.CompletedTask;
+        }
+    }}

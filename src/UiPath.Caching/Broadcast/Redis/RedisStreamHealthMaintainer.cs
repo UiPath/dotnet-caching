@@ -261,6 +261,11 @@ public partial class RedisStreamHealthMaintainer : IHostedService
             }
 
             _leaseEnds = leaseStart + (long)(_streamOptions.MaintainerCheckInterval.TotalSeconds * _clock.TimestampFrequency);
+            if (GroupHold is { } hold)
+            {
+                await hold.BeginPassAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             var minOffset = _clock.GetUtcNow().Subtract(_streamOptions.MaintainerTrimInterval);
 
             // Every primary, connected or not: one whose version cannot be read now may be older, and then absent owners are kept.
