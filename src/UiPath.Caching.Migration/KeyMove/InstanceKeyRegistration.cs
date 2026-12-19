@@ -12,7 +12,8 @@ internal sealed record InstanceKeyRegistration(
     IReadOnlyDictionary<string, RedisType>? DestinationOnlyRecords = null,
     MaintainerKeys? SourceMaintainer = null,
     MaintainerKeys? DestinationMaintainer = null,
-    Func<string, RedisType, bool>? CacheClaims = null)
+    Func<string, RedisType, bool>? CacheClaims = null,
+    IReadOnlyList<string>? CacheScanPatterns = null)
 {
     private const string VersionSet = "vers:";
     private const string VersionAnchors = "vers-anchor:";
@@ -20,6 +21,8 @@ internal sealed record InstanceKeyRegistration(
 
     private static readonly (string Name, RedisType Type)[] VersionRecords =
         [(VersionSet, RedisType.SortedSet), (VersionAnchors, RedisType.Hash), (VersionSeed, RedisType.String)];
+
+    private static readonly RedisType[] NativeTypes = [RedisType.String, RedisType.Hash, RedisType.Set, RedisType.List, RedisType.SortedSet, RedisType.Stream];
 
     public static string? FinalDataOwner(IGroupKeySpace space, IReadOnlyList<string> groups, string key, RedisType type)
     {
@@ -72,6 +75,11 @@ internal sealed record InstanceKeyRegistration(
 
         return false;
     }
+
+    /// <summary>Whether a registered set cache takes the name as its key, on either side and whatever is stored there. A set cache is no part of the key space the mover reads, so its names are read from its own registration.</summary>
+    public static bool ClaimedBySet(IEnumerable<KeyMoveCache> caches, string key) =>
+        caches.Any(cache => cache.Kind == KeyMoveKind.Set &&
+            ((cache.ParseStandard(key) is not null && cache.OwnsStandard?.Invoke(key) != false) || (cache.ParseInPlace(key) is not null && cache.OwnsInPlace?.Invoke(key) != false)));
 
     public static string? StateGroup(string library, string logical) => TaggedGroup(library, logical, "}:state");
 
@@ -126,6 +134,28 @@ internal sealed record InstanceKeyRegistration(
     /// <summary>Whether a key the classification took for the maintainer's lock or a quarantine hash is the maintainer's only with its own evidence, which the inventory then reads: a lease value at the lock, the owner marker in the hash.</summary>
     public bool NeedsOwnerProof(InstanceSide side) =>
         (side.IsDestination ? DestinationMaintainer : SourceMaintainer) is { RequiresOwnerMarker: true };
+
+    /// <summary>Whether a name under the owned prefix is one no cache claims, valid or in conflict, and no library record takes: only such a name, of a native type, may be left alone by an operator pattern.</summary>
+    public bool IsUnclaimedName(InstanceSide side, string logical, RedisType type) =>
+        type is not (RedisType.Unknown or RedisType.VectorSet) && side.IsOwnedLogicalKey(logical) && !Matches(PinnedPatterns, logical) &&
+        ClassifyLibrary(side, logical, type) is null && !ClaimedAsAny(logical);
+
+    /// <summary>Why an operator may not allow the key, given without the connector prefix, or null when it may be: a registered cache scans it on either side, a string, hash or set cache claims it, or it is a name of the library (a move or claim record, a stream, the node list, the maintainer's lock or quarantine). A key left out of the inventory must be one the move can never select.</summary>
+    public string? AllowedKeyRefusal(InstanceSide side, string key)
+    {
+        if (Matches(CacheScanPatterns, key))
+        {
+            return "cache_pattern";
+        }
+
+        if (ClaimedAsAny(key))
+        {
+            return "cache_claim";
+        }
+
+        // The physical name is rebuilt with the connector prefix: when that is the library's own, a name outside the library prefix still lands on a raw record of the move.
+        return side.IsRawRecordKey(key) || NativeTypes.Any(type => ClassifyLibrary(side, key, type) is not null) ? "library_name" : null;
+    }
 
     public InstanceKeyClass Classify(InstanceSide side, string logical, RedisType type, out string? owner)
     {
@@ -258,6 +288,9 @@ internal sealed record InstanceKeyRegistration(
         var expected = isLock ? RedisType.String : RedisType.Hash;
         return type == expected ? InstanceKeyClass.Maintainer : InstanceKeyClass.Invalid;
     }
+
+    // A cache of any kind a move supports may own the name, so what is stored there now does not decide.
+    private bool ClaimedAsAny(string key) => ClaimedAs(key, RedisType.String) || ClaimedAs(key, RedisType.Hash) || ClaimedAs(key, RedisType.Set);
 
     private bool ClaimedAs(string key, RedisType type) => CacheClaims?.Invoke(key, type) ?? FinalOwner(key, type) is not null;
 

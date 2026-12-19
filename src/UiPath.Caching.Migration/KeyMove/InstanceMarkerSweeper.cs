@@ -22,6 +22,7 @@ internal sealed class InstanceMarkerSweeper
     private Pass? _pass;
     private string? _stateId;
     private bool _failing;
+    private string? _unreadableAlerted;
 
     public InstanceMarkerSweeper(
         string group,
@@ -77,6 +78,18 @@ internal sealed class InstanceMarkerSweeper
             return false;
         }
 
+        // A move whose stored allowed keys cannot be read has no key this sweep may judge, so it waits.
+        if (InstanceAllowedKeys.Persisted(state) is not { } allowed)
+        {
+            if (_unreadableAlerted != state.Id)
+            {
+                _unreadableAlerted = state.Id;
+                _report?.Invoke(InstanceMover.AllowedKeysAlert, $"{_group}:{state.Id}:missing_or_unreadable");
+            }
+
+            return false;
+        }
+
         // The ages and the pass belong to one state identity.
         if (_stateId != state.Id)
         {
@@ -96,7 +109,7 @@ internal sealed class InstanceMarkerSweeper
             _pass = new Pass(side, [.. units]);
         }
 
-        await PageAsync(_pass, state, cancellationToken).ConfigureAwait(false);
+        await PageAsync(_pass, state, allowed, cancellationToken).ConfigureAwait(false);
         if (!_pass.Ended)
         {
             return true;
@@ -173,14 +186,14 @@ internal sealed class InstanceMarkerSweeper
         }
     }
 
-    private async Task PageAsync(Pass pass, StateRecord state, CancellationToken cancellationToken)
+    private async Task PageAsync(Pass pass, StateRecord state, InstanceAllowedKeys allowed, CancellationToken cancellationToken)
     {
         var view = _sides.View(pass.Side);
         var page = await view.ScanPageAsync(pass.Units[pass.Unit], view.MarkerScan(), pass.Cursor, _count, cancellationToken).ConfigureAwait(false);
         var now = _time.GetTimestamp();
         foreach (var key in page.Keys)
         {
-            if (view.TryGetMarkedKey(key, out var logical) && _ownership(logical) == InstanceKeyOwnership.Group)
+            if (view.TryGetMarkedKey(key, out var logical) && _ownership(logical) == InstanceKeyOwnership.Group && !allowed.Covers(_sides, pass.Side, view.ToPhysical(logical), logical))
             {
                 await VisitAsync(view, state, logical, now, cancellationToken).ConfigureAwait(false);
             }

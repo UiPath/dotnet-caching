@@ -24,6 +24,12 @@ internal sealed class InstanceCanary(
             return null;
         }
 
+        // The keys the start allowed come with the move; with no readable record the canary cannot tell which source keys the move leaves, so it gives no evidence.
+        if (InstanceAllowedKeys.Persisted(state) is not { } allowed)
+        {
+            return null;
+        }
+
         var (src, dst) = (sides.Changes.SourceCurrent, sides.Changes.DestinationCurrent);
         if (await sides.Generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is not { } before)
         {
@@ -35,7 +41,7 @@ internal sealed class InstanceCanary(
             return last;
         }
 
-        var found = await CountAsync(group, cancellationToken).ConfigureAwait(false);
+        var found = await CountAsync(group, allowed, cancellationToken).ConfigureAwait(false);
         if (src != sides.Changes.SourceCurrent || dst != sides.Changes.DestinationCurrent || await sides.Generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) != before)
         {
             return null;
@@ -47,7 +53,7 @@ internal sealed class InstanceCanary(
         return evidence;
     }
 
-    private async Task<long> CountAsync(string group, CancellationToken cancellationToken)
+    private async Task<long> CountAsync(string group, InstanceAllowedKeys allowed, CancellationToken cancellationToken)
     {
         var view = sides.View(RecordSide.Src);
         var ownershipOf = ownership?.Invoke(group);
@@ -60,7 +66,7 @@ internal sealed class InstanceCanary(
                 do
                 {
                     var page = await view.ScanPageAsync(primary, scan, cursor, count, cancellationToken).ConfigureAwait(false);
-                    found += page.Keys.Count(key => view.TryGetOwnedLogicalKey(key, out var logical) && ownershipOf?.Invoke(logical) != InstanceKeyOwnership.Foreign);
+                    found += page.Keys.Count(key => view.TryGetOwnedLogicalKey(key, out var logical) && ownershipOf?.Invoke(logical) != InstanceKeyOwnership.Foreign && !allowed.Covers(sides, RecordSide.Src, key, logical));
                     cursor = page.Cursor;
                 }
                 while (cursor != EndCursor);

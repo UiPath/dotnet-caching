@@ -15,6 +15,12 @@ internal sealed partial class StageDriver
     private const string DrainDiscardVoid = "drain_discard_void";
     private const string ExitNotPublishedAlert = "exit_not_published";
 
+    // The start stores the allowed keys it approved with its own transition, so every later node and leader enforces them from the move.
+    internal static StateTarget WithAllowedKeys(StateTarget target, InstanceMoveGateInput? gate) =>
+        gate?.ApprovedAllowedKeys is { } approved && InstanceGateApproval.ClassifyTransition(target.Prev, target.State, target.Direction, target.NPop).Name == "X1"
+            ? target with { Set = [.. target.Set ?? [], (StateFields.AllowedKeysSource, approved.Source), (StateFields.AllowedKeysDestination, approved.Destination)] }
+            : target;
+
     private static bool? CheckedJournal(StateRecord state) => state.ContractJournalChecked ? !state.ContractJournalUnavailable : null;
 
     private static void CountForceReverse(string group, IReadOnlyList<string>? gates)
@@ -210,7 +216,7 @@ internal sealed partial class StageDriver
         }
 
         var ep = state.Ep + 1;
-        var target = CreateTransitTarget(group, state, spec, token, ep, plan.OverriddenGates);
+        var target = WithAllowedKeys(CreateTransitTarget(group, state, spec, token, ep, plan.OverriddenGates), gate);
         if (await ApproveTransitAsync(group, state, gate, target, SequenceFor(group, spec, token, ep, state), spec, token, cancellationToken).ConfigureAwait(false) is not { } sequence)
         {
             return null;

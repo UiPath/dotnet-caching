@@ -356,6 +356,34 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task The_close_canary_leaves_out_a_source_key_the_stored_record_allows_and_gives_no_evidence_without_a_readable_record()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = await CopiedAsync(kit);
+        var key = Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:allowed");
+        await kit.RawSrc.StringSetAsync(key, "v1");
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.AllowedKeysSource, "v1:" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(kit.SrcPrefix + (string)key!)));
+        var allowed = (await kit.ReadStateAsync())!;
+        var node = Node(kit);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, null, null, Ct);
+        try
+        {
+            var evidence = await node.ReadCanary!(kit.Group, allowed, Ct);
+            await kit.RawDst.HashDeleteAsync(kit.StateKey, StateFields.AllowedKeysSource);
+            var unreadable = await node.ReadCanary(kit.Group, (await kit.ReadStateAsync())!, Ct);
+
+            evidence!.Report.Passed.Should().BeTrue("the move leaves an allowed key where it is, so it is no late write");
+            unreadable.Should().BeNull();
+            state.Identity.Should().Be(allowed.Identity);
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
     [Theory]
     [InlineData(MoverPasses.Forward)]
     [InlineData(MoverPasses.Reverse)]
@@ -886,7 +914,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     private static async Task<StateRecord> CopiedAsync(TwoServerKit kit)
     {
         var seeded = await kit.SeedAsync();
-        HashEntry[] fields = [new(StateFields.State, KeyMoveStates.Copied), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.NPop, 1), new(StateFields.MoveId, "7"), new(StateFields.AllAck, seeded.Id)];
+        HashEntry[] fields = [new(StateFields.State, KeyMoveStates.Copied), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.NPop, 1), new(StateFields.MoveId, "7"), new(StateFields.AllAck, seeded.Id), new(StateFields.AllowedKeysSource, "v1:"), new(StateFields.AllowedKeysDestination, "v1:")];
         await kit.RawDst.HashSetAsync(kit.StateKey, fields);
         HashEntry[] control = [new(StateFields.Id, seeded.Id), new(StateFields.Durable, "1"), new(StateFields.RecordNPop, "1"), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.State, KeyMoveStates.Copied)];
         await kit.RawSrc.HashSetAsync(kit.SrcRecord, control);

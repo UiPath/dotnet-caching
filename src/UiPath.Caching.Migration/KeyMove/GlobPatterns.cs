@@ -52,6 +52,13 @@ internal static class GlobPatterns
         return MatchBytes(Encoding.UTF8.GetBytes(pattern), Encoding.UTF8.GetBytes(text), ref skipLongerMatches, 0);
     }
 
+    /// <summary>Whether the raw bytes of a key match the Redis glob <paramref name="pattern"/>, as the server matches them, whether or not they are UTF-8.</summary>
+    public static bool Matches(string pattern, ReadOnlySpan<byte> text)
+    {
+        var skipLongerMatches = false;
+        return MatchBytes(Encoding.UTF8.GetBytes(pattern), text, ref skipLongerMatches, 0);
+    }
+
     private static string Head(string pattern)
     {
         var cut = pattern.AsSpan().IndexOfAny(Meta);

@@ -1,0 +1,489 @@
+using System.Net;
+using StackExchange.Redis;
+using UiPath.Caching.Migration.KeyMove;
+
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
+
+// An instance move on a shared server reads only the keys under each side's connector prefix; every other key is another application's.
+public sealed class InstanceInventoryScopeTests
+{
+    private const string Library = "lib:";
+    private const string AppPrefix = "app:";
+    private const string Lock = "lib:s:redisstreamhealthmaintainer:lock2";
+    private const string Group = "g";
+    private const long Budget = InstanceForeignSourceKeyListing.DefaultForeignSourceKeyListingMaxBytes;
+
+    private static readonly EndPoint First = new IPEndPoint(IPAddress.Parse("10.0.0.1"), 6379);
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_shared_server_passes_with_no_pinned_count_or_digest_when_its_other_keys_lie_outside_the_prefix(bool source)
+    {
+        var primary = Shared(OtherApplications(200));
+
+        var inventory = await ReadAsync(primary, source ? RecordSide.Src : RecordSide.Dst);
+
+        inventory.Movable.Should().Be(1);
+        inventory.Invalid.Should().Be(0);
+        inventory.ForeignSourceKeys.Should().BeEmpty();
+        new InstanceMoveGateSettings().MatchesForeignSourceKeys(inventory).Should().BeTrue();
+        inventory.RedisTypes.Values.Sum().Should().Be(3, "a key of another application is not read, so not even its type is");
+        primary.ScanPatterns.Should().Contain(AppPrefix + "*").And.NotContain("*");
+    }
+
+    [Fact]
+    public async Task The_destination_is_empty_when_it_holds_only_another_applications_keys_and_the_streams_the_move_receives()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = OtherApplications(50);
+        primary.Databases[0][AppPrefix + "lib:st:t1"] = "stream";
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, receiving: new HashSet<string> { "lib:st:t1" });
+
+        inventory.ForeignSourceKeys.Should().BeEmpty();
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: true).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_stray_key_under_the_prefix_still_blocks_the_source_and_the_pinned_count_and_digest_still_accept_it()
+    {
+        var primary = Shared(OtherApplications(10));
+        primary.Databases[0][AppPrefix + "stray"] = "string";
+
+        var inventory = await ReadAsync(primary, RecordSide.Src);
+
+        inventory.ForeignSourceKeys.Should().Equal(Convert.ToHexString("app:stray"u8));
+        new InstanceMoveGateSettings().MatchesForeignSourceKeys(inventory).Should().BeFalse();
+        new InstanceMoveGateSettings(1, inventory.ForeignSourceKeyListingSha256).MatchesForeignSourceKeys(inventory).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_stray_key_under_the_prefix_makes_the_destination_not_empty()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = OtherApplications(10);
+        primary.Databases[0][AppPrefix + "stray"] = "string";
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst);
+
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: true).Should().NotBeNull();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_key_that_is_allowed_by_its_exact_name_blocks_nothing_but_the_others_under_the_prefix_do(bool source)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [AppPrefix + "lib:router:inventory"] = "string",
+            [AppPrefix + "lib:router:gate"] = "hash",
+            [AppPrefix + "other:router:inventory"] = "string",
+            [AppPrefix + "stray"] = "string",
+        };
+        var role = source ? RecordSide.Src : RecordSide.Dst;
+
+        var inventory = await ReadAsync(primary, role, allowed: ["lib:router:inventory", "other:router:inventory"]);
+
+        inventory.Invalid.Should().Be(1, "the allowed name no cache claims is left out, and its neighbour that is not allowed still blocks");
+        inventory.ForeignSourceKeys.Should().Equal(Convert.ToHexString("app:stray"u8));
+        (await ReadAsync(primary, role)).Invalid.Should().Be(2, "with nothing allowed the same keys block");
+        (await ReadAsync(primary, role, allowed: ["lib:router:*"])).Invalid.Should().Be(2, "an allowed key is exact, so a glob names no key");
+    }
+
+    [Fact]
+    public async Task An_allowed_key_never_hides_a_key_that_a_library_class_claims()
+    {
+        var primary = Shared([]);
+
+        var inventory = await ReadAsync(primary, RecordSide.Src, allowed: ["lib:a", "lib:st:t1", "lib:caching:nodes"]);
+
+        inventory.Movable.Should().Be(1);
+        inventory.Streams.Should().Be(1);
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.NodeList).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task The_streams_node_list_and_maintainer_keys_of_the_library_under_the_prefix_block_nothing()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [AppPrefix + "lib:st:items"] = "stream",
+            [AppPrefix + "lib:caching:nodes"] = "hash",
+            [AppPrefix + Lock] = "string",
+            [AppPrefix + Quarantine("lib:st:items")] = "hash",
+        };
+        primary.StringValues[AppPrefix + Lock] = "urn:imr-x|" + new string('a', 32);
+        primary.OwnerMarkers[AppPrefix + Quarantine("lib:st:items")] = RedisStreamHealthMaintainer.OwnerValue;
+
+        var inventory = await ReadAsync(primary, RecordSide.Src, registration: Registration(destination: false, marker: true));
+
+        inventory.Invalid.Should().Be(0);
+        inventory.ForeignSourceKeys.Should().BeEmpty();
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(2);
+        inventory.Streams.Should().Be(1);
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.NodeList).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_quarantine_shaped_hash_without_the_owner_marker_under_the_prefix_still_blocks()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [AppPrefix + Quarantine("lib:st:items")] = "hash" };
+
+        var inventory = await ReadAsync(primary, RecordSide.Src, registration: Registration(destination: false, marker: true));
+
+        inventory.Invalid.Should().Be(1);
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_hash_tagged_connector_prefix_scopes_the_scan_to_it()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            ["{app}:lib:a"] = "string",
+            ["{app}:stray"] = "string",
+            ["{other}:lib:a"] = "string",
+            ["{other}:stray"] = "string",
+            ["app:stray"] = "string",
+        };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, connectorPrefix: "{app}:");
+
+        inventory.Movable.Should().Be(1);
+        inventory.ForeignSourceKeys.Should().Equal(Convert.ToHexString("{app}:stray"u8));
+        primary.ScanPatterns.Should().Equal("{app}:*");
+    }
+
+    [Fact]
+    public async Task The_form_that_wraps_the_prefix_in_a_hash_tag_is_scoped_blocks_and_is_allowed_like_the_plain_one()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            ["app:lib:a"] = "string",
+            ["{app:stray}"] = "string",
+            ["{app:router:inventory}"] = "string",
+            ["{other:stray}"] = "string",
+            ["{apple}"] = "string",
+        };
+
+        var strict = await ReadAsync(primary, RecordSide.Dst);
+        var allowed = await ReadAsync(primary, RecordSide.Dst, allowed: ["router:inventory"]);
+
+        strict.ForeignSourceKeys.Should().BeEquivalentTo([Convert.ToHexString("{app:stray}"u8), Convert.ToHexString("{app:router:inventory}"u8)]);
+        allowed.ForeignSourceKeys.Should().Equal(Convert.ToHexString("{app:stray}"u8));
+        primary.ScanPatterns.Should().Contain([AppPrefix + "*", "{" + AppPrefix + "*"]);
+    }
+
+    [Fact]
+    public async Task The_source_also_reads_the_move_state_records_that_lie_outside_its_prefix_and_reads_a_key_two_scans_match_once()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [Library + "mg:{g}:state"] = "hash",
+            [Library + "mg:{h}:state"] = "hash",
+        };
+
+        // The prefix is the library's own, so the state records lie under it as well: each is counted once.
+        var inside = await ReadAsync(primary, RecordSide.Src, connectorPrefix: Library);
+        var outside = await ReadAsync(OutsideState(), RecordSide.Src);
+
+        inside.StateGroups.Should().Equal("g", "h");
+        inside.Classes.GetValueOrDefault(InstanceKeyClass.Control).Should().Be(2);
+        outside.StateGroups.Should().Equal("g");
+        outside.Classes.GetValueOrDefault(InstanceKeyClass.Control).Should().Be(1);
+        outside.ForeignSourceKeys.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task The_destination_does_not_read_the_move_state_records_that_lie_outside_its_prefix()
+    {
+        var inventory = await ReadAsync(OutsideState(), RecordSide.Dst);
+
+        inventory.StateGroups.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_side_with_no_connector_prefix_keeps_the_whole_instance_behaviour(bool source)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { ["lib:a"] = "string", ["other:1"] = "string", ["other:2"] = "hash", ["other:3"] = "string", ["{other}:1"] = "set", ["{other}:2"] = "string" };
+        var role = source ? RecordSide.Src : RecordSide.Dst;
+
+        var inventory = await ReadAsync(primary, role, connectorPrefix: string.Empty);
+        var allowed = await ReadAsync(primary, role, connectorPrefix: string.Empty, allowed: ["other:1", "other:2", "other:3", "{other}:1", "{other}:2"]);
+
+        inventory.ForeignSourceKeys.Should().HaveCount(5, "the whole instance is read and every key outside the owned prefix is foreign");
+        allowed.ForeignSourceKeys.Should().BeEmpty("with no prefix an allowed key is the whole key");
+        primary.ScanPatterns.Should().OnlyContain(pattern => pattern == "*");
+    }
+
+    [Fact]
+    public void An_allowed_key_that_is_empty_is_refused_by_the_settings()
+    {
+        new InstanceMoveGateSettings(AllowedSourceKeys: ["a:x"], AllowedDestinationKeys: ["b"]).ForeignSourceListingIsValid.Should().BeTrue();
+        new InstanceMoveGateSettings(AllowedSourceKeys: ["a:x", " "]).ForeignSourceListingIsValid.Should().BeFalse();
+        new InstanceMoveGateSettings(AllowedDestinationKeys: [string.Empty]).ForeignSourceListingIsValid.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task An_allowed_key_never_hides_a_library_record_of_the_wrong_type_or_another_applications_claim()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [AppPrefix + "lib:st:items"] = "string",
+            [AppPrefix + "lib:mx:{other}"] = "hash",
+            [AppPrefix + "lib:caching:nodes2"] = "hash",
+        };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, allowed: ["lib:st:items", "lib:mx:{other}", "lib:caching:nodes2"], claimKey: "lib:mx:{mine}");
+
+        inventory.Invalid.Should().Be(2, "a stream name holding a string and a claim of another move are library records, which no allowed key can hide");
+    }
+
+    [Fact]
+    public async Task An_allowed_key_is_compared_by_bytes_so_a_key_that_is_not_utf8_is_never_taken_for_it()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [(byte[])[.. System.Text.Encoding.UTF8.GetBytes(AppPrefix + "tmp:"), 0xFF]] = "string" };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, allowed: ["tmp:\uFFFD", "tmp:"]);
+
+        inventory.ForeignSourceKeys.Should().HaveCount(1);
+    }
+
+    [Fact]
+    public async Task A_started_moves_inventory_leaves_out_the_stored_keys_and_not_the_keys_this_nodes_settings_allow()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [AppPrefix + "keep-stored"] = "string", [AppPrefix + "keep-settings"] = "string" };
+        var stored = InstanceAllowedKeys.Persisted(PlannerKit.State(
+            KeyMoveStates.Copying,
+            fields: [(StateFields.AllowedKeysSource, "v1:" + Convert.ToHexString("app:keep-stored"u8)), (StateFields.AllowedKeysDestination, "v1:")]))!;
+
+        var inventory = await ReadAsync(primary, RecordSide.Src, allowed: ["keep-settings"], stored: stored);
+
+        inventory.ForeignSourceKeys.Should().Equal(Convert.ToHexString("app:keep-settings"u8));
+        (await ReadAsync(primary, RecordSide.Src, allowed: ["keep-settings"])).ForeignSourceKeys.Should().Equal(Convert.ToHexString("app:keep-stored"u8));
+    }
+    [Fact]
+    public async Task The_hash_tagged_scan_reads_only_a_key_whose_tag_wraps_the_whole_key()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { ["{app:other}:data"] = "string", ["{app:stray}"] = "string", ["{app:x}y}"] = "string" };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst);
+
+        inventory.ForeignSourceKeys.Should().Equal(Convert.ToHexString("{app:stray}"u8));
+    }
+
+    [Fact]
+    public async Task The_source_reads_from_outside_its_prefix_only_the_move_records_of_this_library()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            ["lib:mg:{other}:data"] = "string",
+            ["lib:mg:{bad group}:state"] = "hash",
+            ["lib:mg:{ok}:state"] = "hash",
+            ["lib:mg:{ok}:dry"] = "hash",
+        };
+
+        var inventory = await ReadAsync(primary, RecordSide.Src);
+
+        inventory.ForeignSourceKeys.Should().BeEmpty();
+        inventory.Invalid.Should().Be(1, "a malformed record of this move is still validated");
+        inventory.StateGroups.Should().Equal("ok");
+    }
+
+    [Fact]
+    public async Task A_name_a_cache_claims_is_never_unclaimed_whatever_type_is_stored_there()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [AppPrefix + "lib:c"] = "list" };
+        var registration = new InstanceKeyRegistration((_, _) => null, CacheClaims: (key, type) => key == "lib:c" && type == RedisType.String);
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, allowed: ["lib:c"], registration: registration);
+
+        inventory.Invalid.Should().Be(1, "a list at the destination key of a string cache is a collision, which no allowed key may hide");
+    }
+
+    [Fact]
+    public async Task A_wrong_typed_state_record_name_is_invalid_and_never_allowed_when_the_prefix_is_the_librarys()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { ["lib:mg:{peer}:state"] = "string" };
+
+        var inventory = await ReadAsync(primary, RecordSide.Src, connectorPrefix: Library, allowed: ["mg:{peer}:state"]);
+
+        inventory.Invalid.Should().Be(1);
+        inventory.ForeignSourceKeys.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task An_enrollment_record_name_outside_the_prefix_is_not_read_on_the_source()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { ["lib:mg:{g}:state:enrollment"] = "hash" };
+
+        var inventory = await ReadAsync(primary, RecordSide.Src);
+
+        inventory.ForeignSourceKeys.Should().BeEmpty();
+        inventory.Invalid.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task An_allowed_key_a_set_cache_takes_in_place_outside_the_library_prefix_still_blocks_while_the_same_name_with_no_such_cache_does_not()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [AppPrefix + "l:sets:k1"] = "set" };
+        var claiming = new InstanceKeyRegistration((_, _) => null, CacheClaims: (key, _) => key.StartsWith("l:sets:", StringComparison.Ordinal));
+        var scanning = new InstanceKeyRegistration((_, _) => null, CacheScanPatterns: ["l:sets:*"]);
+
+        var plain = await ReadAsync(primary, RecordSide.Dst, allowed: ["l:sets:k1"]);
+        var claimed = await ReadAsync(primary, RecordSide.Dst, allowed: ["l:sets:k1"], registration: claiming);
+        var scanned = await ReadAsync(primary, RecordSide.Dst, allowed: ["l:sets:k1"], registration: scanning);
+
+        plain.ForeignSourceKeys.Should().BeEmpty("no cache could own the name, so the operator may leave it out");
+        claimed.ForeignSourceKeys.Should().Equal(Convert.ToHexString("app:l:sets:k1"u8));
+        scanned.ForeignSourceKeys.Should().Equal(Convert.ToHexString("app:l:sets:k1"u8));
+    }
+
+    [Theory]
+    [InlineData("l:sets:k1", "cache_pattern")]
+    [InlineData("lib:c", "cache_claim")]
+    [InlineData("lib:h", "cache_claim")]
+    [InlineData("lib:s", "cache_claim")]
+    [InlineData("lib:caching:nodes", "library_name")]
+    [InlineData("lib:st:t1", "library_name")]
+    [InlineData("lib:mg:{g}:state", "library_name")]
+    [InlineData("lib:mx:{g}", "library_name")]
+    [InlineData(Lock, "library_name")]
+    [InlineData("router:inventory", null)]
+    [InlineData("lib:router:inventory", null)]
+    public void The_start_refuses_an_allowed_key_a_cache_could_own_or_scan_or_that_the_library_names(string key, string? refusal)
+    {
+        var registration = Registration(destination: false, marker: true) with
+        {
+            CacheScanPatterns = ["l:sets:*"],
+            CacheClaims = (name, type) => (name == "lib:c" && type == RedisType.String) || (name == "lib:h" && type == RedisType.Hash) || (name == "lib:s" && type == RedisType.Set),
+        };
+
+        registration.AllowedKeyRefusal(SideOf(RecordSide.Src, AppPrefix), key).Should().Be(refusal);
+    }
+
+    [Theory]
+    [InlineData("mg:{peer}:state")]
+    [InlineData("mg:{peer}:dry")]
+    [InlineData("mg:{peer}:dry:rev")]
+    [InlineData("mg:{peer}:vers:c1")]
+    [InlineData("mg:{peer}:vers-anchor:c1")]
+    [InlineData("mg:{peer}:vers-seed:c1")]
+    public async Task When_the_connector_prefix_is_the_librarys_the_start_refuses_a_raw_source_record_name_and_the_inventory_still_counts_it(string key)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [Library + key] = "string" };
+
+        SideOfRefusal(key).Should().Be("library_name");
+        var inventory = await ReadAsync(primary, RecordSide.Src, connectorPrefix: Library, allowed: [key]);
+
+        inventory.Classes.Values.Sum().Should().Be(1, "a string at a record name of the move is counted, whatever its class, and is no key an operator may leave out");
+        SideOfRefusal("mg:{peer}:dry", RecordSide.Dst).Should().BeNull("the destination keeps no raw records");
+    }
+
+    internal static InstanceSide SideOf(RecordSide role, string connectorPrefix, IDatabase? raw = null)
+    {
+        var source = Substitute.For<IDatabase>();
+        var sourceMux = Substitute.For<IConnectionMultiplexer>();
+        source.Multiplexer.Returns(sourceMux);
+        source.Database.Returns(0);
+        if (raw is not null)
+        {
+            sourceMux.GetDatabase(0).Returns(raw);
+        }
+
+        var destination = Substitute.For<IDatabase>();
+        destination.Multiplexer.Returns(Substitute.For<IConnectionMultiplexer>());
+        var views = MoveViews.Create(source, destination, connectorPrefix, connectorPrefix);
+        var names = new MoveKeyNames(connectorPrefix, Library, cluster: false);
+        return new InstanceSide(
+            views,
+            role,
+            names,
+            new SideCapabilities([], ScanMode.PerShard, false, [], []),
+            [Library]);
+    }
+
+    private static string? SideOfRefusal(string key, RecordSide role = RecordSide.Src) =>
+        Registration(destination: role == RecordSide.Dst).AllowedKeyRefusal(SideOf(role, Library), key);
+
+    private static string Quarantine(string stream) => "lib:h:caching:meta:stream$" + stream + "$";
+
+    private static Dictionary<RedisKey, string> OtherApplications(int count)
+    {
+        var keys = new Dictionary<RedisKey, string> { ["lib:a"] = "string", ["{app}:x"] = "string" };
+        for (var i = 0; i < count; i++)
+        {
+            keys[$"other:{i}"] = i % 3 == 0 ? "hash" : "string";
+            keys[$"{{other}}:{i}"] = "set";
+        }
+
+        return keys;
+    }
+
+    // One owned data key, one stream and the node list under the prefix, with the other applications' keys beside them.
+    private static ScriptedPrimary Shared(Dictionary<RedisKey, string> others)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new(others)
+        {
+            [AppPrefix + "lib:a"] = "string",
+            [AppPrefix + "lib:st:t1"] = "stream",
+            [AppPrefix + "lib:caching:nodes"] = "hash",
+        };
+        return primary;
+    }
+
+    private static ScriptedPrimary OutsideState()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { ["lib:mg:{g}:state"] = "hash", [AppPrefix + "lib:a"] = "string" };
+        return primary;
+    }
+
+    private static InstanceKeyRegistration Registration(bool destination, bool marker = false)
+    {
+        var maintainer = new MaintainerKeys(Lock, Quarantine) { RequiresOwnerMarker = marker };
+        return new InstanceKeyRegistration(
+            (key, type) => key.StartsWith("lib:a", StringComparison.Ordinal) && KeyInventory.KindOf(type) is not null ? "a" : null,
+            StreamPatterns: ["lib:st:*"],
+            NodeListKey: "lib:caching:nodes",
+            SourceMaintainer: destination ? null : maintainer,
+            DestinationMaintainer: destination ? maintainer : null);
+    }
+
+    private static Task<InstanceInventory> ReadAsync(
+        ScriptedPrimary primary, RecordSide role, string connectorPrefix = AppPrefix, IReadOnlyList<string>? allowed = null, InstanceKeyRegistration? registration = null, IReadOnlySet<string>? receiving = null, string? claimKey = null, InstanceAllowedKeys? stored = null)
+    {
+        var raw = Substitute.For<IDatabase>();
+        raw.Database.Returns(0);
+        var side = SideOf(role, connectorPrefix, raw);
+        var time = new ManualTimeProvider();
+        var scanner = new MasterScanner(() => [primary.Server], new ScriptedTopology(primary), 0, string.Empty, time, TimeSpan.Zero, attempts: 1);
+        registration ??= Registration(role == RecordSide.Dst);
+        var reader = new InstanceInventoryReader(scanner, side, raw, registration, time, dependencyServers: () => [], destinationClaimKey: claimKey, receivingStreamKeys: receiving, allowedKeys: allowed);
+        return stored is null ? reader.ReadAsync(Budget, Ct) : reader.ReadStoredAsync(Budget, stored, role, Ct);
+    }
+}

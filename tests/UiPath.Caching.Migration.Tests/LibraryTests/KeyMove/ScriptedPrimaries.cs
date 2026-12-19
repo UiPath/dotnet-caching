@@ -56,6 +56,9 @@ internal sealed class ScriptedPrimary
 
     public List<RedisKey> HashLengthReads { get; } = [];
 
+    // The MATCH pattern of every SCAN the primary answered; the keys of a page are the ones that match it.
+    public List<string> ScanPatterns { get; } = [];
+
     // The value CONFIG GET maxmemory answers; a throw fails the read.
     public Func<string> MaxMemory { get; set; } = () => "0";
 
@@ -96,15 +99,21 @@ internal sealed class ScriptedPrimary
 
     private RedisResult Command(int database, string command, ICollection<object> args)
     {
+        var pattern = "*";
         if (command == ScanCommand)
         {
             ScanCountHint = (int)args.ElementAt(4);
+            pattern = (string)args.ElementAt(2);
+            lock (ScanPatterns)
+            {
+                ScanPatterns.Add(pattern);
+            }
         }
 
         var keys = Databases.GetValueOrDefault(database) ?? [];
         return command switch
         {
-            ScanCommand => RedisResult.Create([RedisResult.Create((RedisValue)"0"), RedisResult.Create([.. keys.Keys.Select(RedisResult.Create)])]),
+            ScanCommand => RedisResult.Create([RedisResult.Create((RedisValue)"0"), RedisResult.Create([.. keys.Keys.Where(key => pattern == "*" || GlobPatterns.Matches(pattern, (string)key!)).Select(RedisResult.Create)])]),
             "TYPE" => RedisResult.Create((RedisValue)TypeOf(keys, (RedisKey)args.First())),
             "HLEN" => RedisResult.Create(HashLength((RedisKey)args.First())),
             "GET" => RedisResult.Create(StringValues.TryGetValue((RedisKey)args.First(), out var text) ? (RedisValue)text : RedisValue.Null),

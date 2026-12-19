@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using UiPath.Caching.Broadcast.Redis;
 
 namespace UiPath.Caching.Migration.KeyMove;
@@ -14,10 +15,14 @@ internal sealed class InstanceInventoryReader(
     string? destinationClaimKey = null,
     IReadOnlySet<string>? receivingStreamKeys = null,
     int hashCap = 0,
-    int pageSize = InstanceInventoryReader.DefaultPageSize)
+    int pageSize = InstanceInventoryReader.DefaultPageSize,
+    IReadOnlyList<string>? allowedKeys = null)
 {
     /// <summary>The COUNT of one inventory SCAN call; the pace is charged once per page.</summary>
     internal const int DefaultPageSize = 2_048;
+
+    // The dependency inventory reads every key of every database: it is the source's whole-instance check, not a start gate.
+    private static readonly IReadOnlyList<InstanceSide.InventoryScope> WholeInstance = [new("*", [])];
 
     private readonly int _pageSize = pageSize > 0 ? pageSize : throw new ArgumentOutOfRangeException(nameof(pageSize), pageSize, "The page size must be at least 1.");
     private readonly InstanceInventoryCache _cache = new(time);
@@ -33,7 +38,7 @@ internal sealed class InstanceInventoryReader(
     public void RenewGateFence() => _cache.Renew();
 
     public InstanceInventoryReader ForDestinationGate(string claimKey, IReadOnlyCollection<string> requiredStreams) =>
-        new(scanner, side, raw, registration, TimeProvider, dependencyServers, claimKey, requiredStreams.ToHashSet(StringComparer.Ordinal), hashCap);
+        new(scanner, side, raw, registration, TimeProvider, dependencyServers, claimKey, requiredStreams.ToHashSet(StringComparer.Ordinal), hashCap, allowedKeys: allowedKeys);
 
     public Task<InstanceInventory> ReadAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
         scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken), cancellationToken);
@@ -52,7 +57,7 @@ internal sealed class InstanceInventoryReader(
         async Task<InstanceInventory> ReadCurrentAsync(IReadOnlyList<IServer> primaries, ClusterLayout layout, CancellationToken scanToken)
         {
             long? listingBudget = role == RecordSide.Src ? foreignSourceKeyListingMaxBytes : null;
-            var scanned = await ReadDatabaseAsync(primaries, listingBudget, scanToken).ConfigureAwait(false);
+            var scanned = await ReadDatabaseAsync(primaries, listingBudget, scanToken, request.Allowed is { } stored ? (stored, role) : null).ConfigureAwait(false);
             // Publish a cache entry only after the actual scan has a closing layout and generation.
             await scanner.VerifyInstanceLayoutAsync(layout, scanToken).ConfigureAwait(false);
             await CheckGenerationAsync(scanToken).ConfigureAwait(false);
@@ -85,6 +90,10 @@ internal sealed class InstanceInventoryReader(
         }
     }
 
+    /// <summary>The inventory of the database with the keys of a started move left out: the set its start stored for <paramref name="role"/>, not this reader's settings; for tests.</summary>
+    internal Task<InstanceInventory> ReadStoredAsync(long foreignSourceKeyListingMaxBytes, InstanceAllowedKeys stored, RecordSide role, CancellationToken cancellationToken) =>
+        scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken, (stored, role)), cancellationToken);
+
     private static async Task<ServerGeneration> ReadGenerationAsync(IGenerationSource source, RecordSide role, CancellationToken cancellationToken) =>
         await source.ReadAsync(role, cancellationToken).ConfigureAwait(false) ?? throw new InstanceEvidenceException("inventory_generation_unavailable");
 
@@ -98,6 +107,10 @@ internal sealed class InstanceInventoryReader(
 
         return (cursor.ToString(), parsed);
     }
+
+    // Once the move has started, the keys its start approved are the only ones left out: the stored set, held by exact physical key, whatever this node is configured to allow.
+    private static bool IsStoredAllowed(InventoryEntry entry, InstanceAllowedKeys keys, RecordSide role) =>
+        (entry.Class == InstanceKeyClass.ForeignSource || entry is { Class: InstanceKeyClass.Invalid, Unclaimed: true }) && keys.Holds(role, entry.Key);
 
     private static RedisType? ParseType(string? name) => name switch
     {
@@ -186,23 +199,15 @@ internal sealed class InstanceInventoryReader(
         return [.. InstanceKeyspace.Parse(text).Keys];
     }
 
-    private async Task<InstanceInventory> ReadDatabaseAsync(IReadOnlyList<IServer> primaries, long? foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken)
+    private async Task<InstanceInventory> ReadDatabaseAsync(IReadOnlyList<IServer> primaries, long? foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken, (InstanceAllowedKeys Keys, RecordSide Role)? stored = null)
     {
         var listing = foreignSourceKeyListingMaxBytes is { } limit ? new InstanceForeignSourceKeyListing(limit) : null;
         var inventory = new InventoryTotals(raw.Database, listing);
         foreach (var primary in primaries)
         {
-            await foreach (var entry in ReadKeysAsync(primary, raw.Database, cancellationToken).ConfigureAwait(false))
+            await foreach (var entry in ReadKeysAsync(primary, raw.Database, side.InventoryScopes, cancellationToken).ConfigureAwait(false))
             {
-                inventory.Add(entry);
-                if ((entry.Class is InstanceKeyClass.Data or InstanceKeyClass.Set or InstanceKeyClass.Stream) && side.TryGetLogicalKey(entry.Key, out var logical))
-                {
-                    inventory.AddSlot(HashSlot.Of(logical));
-                    if (entry.Class == InstanceKeyClass.Stream && receivingStreamKeys?.Contains(logical) == true)
-                    {
-                        inventory.ReceivingStreams++;
-                    }
-                }
+                Tally(inventory, entry, stored);
             }
         }
 
@@ -222,6 +227,27 @@ internal sealed class InstanceInventoryReader(
             AdmissionControlsByGroup = inventory.AdmissionControlsByGroup,
             RedisTypes = inventory.Types,
         };
+    }
+
+    // A key the operator allowed is left out. Any other key is counted, and a data, set or stream key also fills its hash slot.
+    private void Tally(InventoryTotals inventory, InventoryEntry entry, (InstanceAllowedKeys Keys, RecordSide Role)? stored)
+    {
+        if (IsAllowed(entry, stored))
+        {
+            return;
+        }
+
+        inventory.Add(entry);
+        if (entry.Class is not (InstanceKeyClass.Data or InstanceKeyClass.Set or InstanceKeyClass.Stream) || !side.TryGetLogicalKey(entry.Key, out var logical))
+        {
+            return;
+        }
+
+        inventory.AddSlot(HashSlot.Of(logical));
+        if (entry.Class == InstanceKeyClass.Stream && receivingStreamKeys?.Contains(logical) == true)
+        {
+            inventory.ReceivingStreams++;
+        }
     }
 
     private bool IsDestinationClaimControl(string key, RedisType type) =>
@@ -280,7 +306,7 @@ internal sealed class InstanceInventoryReader(
             var databases = await DatabasesAsync(primary, cancellationToken).ConfigureAwait(false);
             foreach (var database in databases)
             {
-                await foreach (var entry in ReadKeysAsync(primary, database, cancellationToken).ConfigureAwait(false))
+                await foreach (var entry in ReadKeysAsync(primary, database, WholeInstance, cancellationToken).ConfigureAwait(false))
                 {
                     totals.Add(database, entry);
                 }
@@ -304,37 +330,81 @@ internal sealed class InstanceInventoryReader(
 
     // Every key is read with TYPE, so a key of a module's type is seen as that type, never as a native one: a module type's name has
     // nine characters, and no native type the move handles does. An owned key of such a type counts as invalid, and a foreign one is listed.
-    private async IAsyncEnumerable<InventoryEntry> ReadKeysAsync(IServer primary, int database, [EnumeratorCancellation] CancellationToken cancellationToken)
+    private async IAsyncEnumerable<InventoryEntry> ReadKeysAsync(IServer primary, int database, IReadOnlyList<InstanceSide.InventoryScope> scopes, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var cursor = "0";
-        do
+        // A side with a connection prefix scans only the keys under it, so another application's keys on a shared server are never read.
+        for (var scope = 0; scope < scopes.Count; scope++)
         {
-            await scanner.PaceAsync(cursor, cancellationToken).ConfigureAwait(false);
-            var response = await SideScan.ReadAsync(primary, database, cursor, "*", _pageSize, null).WaitAsync(cancellationToken).ConfigureAwait(false);
-            (cursor, var keys) = ParsePage(response);
-            // The TYPE commands of a page are pipelined, so a page costs one round trip. A key that vanished before its TYPE reads "none" and is skipped.
-            var types = await Task.WhenAll(keys.Select(key => ReadTypeAsync(primary, database, key))).WaitAsync(cancellationToken).ConfigureAwait(false);
-            var entries = new List<InventoryEntry>(keys.Length);
-            for (var i = 0; i < keys.Length; i++)
+            var cursor = "0";
+            do
             {
-                if (types[i] is { } type && Classify(database, keys[i], type) is { Class: not InstanceKeyClass.WriteDeadline } entry)
+                RedisKey[] keys;
+                (cursor, keys) = await ScanPageAsync(primary, database, cursor, scopes[scope], scope, cancellationToken).ConfigureAwait(false);
+                var entries = await ClassifyPageAsync(primary, database, keys, cancellationToken).ConfigureAwait(false);
+                entries = await ProveMaintainerKeysAsync(primary, database, entries, cancellationToken).ConfigureAwait(false);
+                var tooLarge = await ReadTooLargeAsync(primary, database, entries, cancellationToken).ConfigureAwait(false);
+                foreach (var entry in entries)
                 {
-                    entries.Add(entry);
+                    yield return tooLarge.Contains(entry.Key) ? entry with { TooLarge = true } : entry;
                 }
             }
+            while (cursor != "0");
+        }
+    }
 
-            entries = await ProveMaintainerKeysAsync(primary, database, entries, cancellationToken).ConfigureAwait(false);
-            // The HLEN commands of a page's owned hashes are pipelined too, one more round trip for the page.
-            var sized = entries.Where(entry => hashCap > 0 && entry is { Class: InstanceKeyClass.Data, Type: RedisType.Hash }).ToArray();
-            var fields = await Task.WhenAll(sized.Select(entry => ReadFieldsAsync(primary, database, entry.Key))).WaitAsync(cancellationToken).ConfigureAwait(false);
-            var tooLarge = sized.Zip(fields).Where(pair => pair.Second > hashCap).Select(pair => pair.First.Key).ToHashSet();
-            foreach (var entry in entries)
+    // One SCAN page of a scope: the keys the scope accepts that no earlier scope of the side already read.
+    private async Task<(string Cursor, RedisKey[] Keys)> ScanPageAsync(IServer primary, int database, string cursor, InstanceSide.InventoryScope scope, int index, CancellationToken cancellationToken)
+    {
+        await scanner.PaceAsync(cursor, cancellationToken).ConfigureAwait(false);
+        var response = await SideScan.ReadAsync(primary, database, cursor, scope.Glob, _pageSize, null).WaitAsync(cancellationToken).ConfigureAwait(false);
+        (var next, var keys) = ParsePage(response);
+        if (scope.Accepts is { } accepts)
+        {
+            keys = [.. keys.Where(key => (byte[]?)key is { } bytes && accepts(bytes))];
+        }
+
+        if (index > 0)
+        {
+            keys = [.. keys.Where(key => !side.ReadByEarlierScope(index, key))];
+        }
+
+        return (next, keys);
+    }
+
+    // The TYPE commands of a page are pipelined, so a page costs one round trip. A key that vanished before its TYPE reads "none" and is skipped.
+    private async Task<List<InventoryEntry>> ClassifyPageAsync(IServer primary, int database, RedisKey[] keys, CancellationToken cancellationToken)
+    {
+        var types = await Task.WhenAll(keys.Select(key => ReadTypeAsync(primary, database, key))).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var entries = new List<InventoryEntry>(keys.Length);
+        for (var i = 0; i < keys.Length; i++)
+        {
+            if (types[i] is { } type && Classify(database, keys[i], type) is { Class: not InstanceKeyClass.WriteDeadline } entry)
             {
-                yield return tooLarge.Contains(entry.Key) ? entry with { TooLarge = true } : entry;
+                entries.Add(entry);
             }
         }
-        while (cursor != "0");
+
+        return entries;
     }
+
+    // The HLEN commands of a page's owned hashes are pipelined too, one more round trip for the page.
+    private async Task<HashSet<RedisKey>> ReadTooLargeAsync(IServer primary, int database, List<InventoryEntry> entries, CancellationToken cancellationToken)
+    {
+        var sized = entries.Where(entry => hashCap > 0 && entry is { Class: InstanceKeyClass.Data, Type: RedisType.Hash }).ToArray();
+        var fields = await Task.WhenAll(sized.Select(entry => ReadFieldsAsync(primary, database, entry.Key))).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return [.. sized.Zip(fields).Where(pair => pair.Second > hashCap).Select(pair => pair.First.Key)];
+    }
+
+    // A key inside the connection prefix that the operator named, exactly, blocks nothing when it is foreign or a name no cache claims. The start refuses an allowed key a cache could scan or
+    // own, and the claims are read again here before the key is skipped, so a registration that changed since never hides a key the move could touch.
+    // A library record of the wrong type, a claim of another move and any ownership conflict stay what they are.
+    private bool IsAllowed(InventoryEntry entry, (InstanceAllowedKeys Keys, RecordSide Role)? stored) =>
+        stored is { } persisted ? IsStoredAllowed(entry, persisted.Keys, persisted.Role) : IsAllowedBySettings(entry);
+
+    private bool IsAllowedBySettings(InventoryEntry entry) =>
+        allowedKeys is { Count: > 0 } && (entry.Class == InstanceKeyClass.ForeignSource || entry is { Class: InstanceKeyClass.Invalid, Unclaimed: true }) &&
+        side.ScopedName(entry.Key) is { } name && allowedKeys.FirstOrDefault(key => Encoding.UTF8.GetBytes(key).AsSpan().SequenceEqual(name)) is { } text &&
+        registration.AllowedKeyRefusal(side, text) is null;
 
     // A key with the shape of the maintainer's lock or of a quarantine key is the maintainer's only with its own evidence: a lease value at the lock, the owner marker in the hash.
     // The reads of a page's such keys are pipelined as well. One without the evidence is a foreign key, unless Redis says it is gone now (a lease that expired after its TYPE), and then it is skipped.
@@ -390,6 +460,12 @@ internal sealed class InstanceInventoryReader(
             return new InventoryEntry(key, type, InstanceKeyClass.Control, null, null);
         }
 
+        if (type != RedisType.Hash && side.IsRawStateName(key))
+        {
+            // Under the library's own connector prefix too: a state record of the wrong type is a conflict with the move, not a key to allow.
+            return new InventoryEntry(key, type, InstanceKeyClass.Invalid, null, null);
+        }
+
         if (!side.TryGetLogicalKey(key, out var logical))
         {
             return new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);
@@ -414,10 +490,11 @@ internal sealed class InstanceInventoryReader(
             _ => null,
         };
 
-        return new InventoryEntry(key, type, category, owner, group, admissionGroup);
+        var unclaimed = category == InstanceKeyClass.Invalid && registration.IsUnclaimedName(side, logical, type);
+        return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed);
     }
 
-    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false);
+    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false, bool Unclaimed = false);
 
     private sealed class DependencyTotals(InstanceForeignSourceKeyListing listing)
     {

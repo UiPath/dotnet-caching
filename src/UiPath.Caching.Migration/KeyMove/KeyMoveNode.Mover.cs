@@ -65,7 +65,7 @@ internal sealed partial class KeyMoveNode
             : null;
         var status = parts.Movers is null ? null : new InstanceMoverStatus(movers.GetValueOrDefault, parts.Generations);
         var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, _time, Setup.Driver.AdvertFresh / 2, ownership: OwnershipOf);
-        var dryRun = parts.Movers is null ? null : new InstanceDryRun(parts.Movers.Sides, ScansOf, OwnershipOf, HoldsLease, _time, Setup.Driver.DryRunMaxAge, DryRunPace, maxHashFields: HashCap(), cacheOf: CacheOf);
+        var dryRun = parts.Movers is null ? null : new InstanceDryRun(parts.Movers.Sides, ScansOf, OwnershipOf, HoldsLease, _time, Setup.Driver.DryRunMaxAge, DryRunPace, maxHashFields: HashCap(), cacheOf: CacheOf, allowedKeys: AllowedKeysBeforeStart);
         return new InstanceRun(movers, markers, status, streams, canary, dryRun);
     }
 
@@ -102,6 +102,10 @@ internal sealed partial class KeyMoveNode
     }
 
     private Func<string, InstanceKeyOwnership> OwnershipOf(string group) => InstanceKeyOwners.Of(Setup.KeySpace, group);
+
+    // No record holds the allowed keys before the start, so the dry run, which only counts, takes this node's settings, and only when the start gate would admit them: a list it would refuse leaves nothing out of the estimate; every step after the start reads the record.
+    private InstanceAllowedKeys? AllowedKeysBeforeStart() =>
+        InstanceParts?.Gates is { } gates ? InstanceGateInputs.AllowedKeysForDryRun(gates) : null;
 
     private int HashCap(string? group = null) => Setup.Caches.Where(cache => cache.Kind == KeyMoveKind.Hash && (group is null || cache.Group == group)).Select(cache => cache.MaxHashFields ?? InstancePromotionOptions.DefaultMaxHashFields).DefaultIfEmpty(InstancePromotionOptions.DefaultMaxHashFields).Max();
 

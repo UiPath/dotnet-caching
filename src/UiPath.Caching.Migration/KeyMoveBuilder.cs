@@ -96,6 +96,12 @@ public sealed class KeyMoveBuilder
         return this;
     }
 
+    // The keys of every version of a versioned routed cache, the previous one included, are what the cache's clear sweeps, so no allowed key may match them.
+    internal static string[] RoutedPatternsOf(IReadOnlyDictionary<string, RoutedEntry> routed) =>
+        [.. routed.Where(entry => entry.Value is { Version: not null, Format: not null })
+            .Select(entry => VersionedRedisKeys.Create(entry.Value.Format!, entry.Value.Parts, entry.Value.Version!, entry.Value.InPlaceKey, entry.Key, nameof(routed)).SweepPattern)
+            .Distinct(StringComparer.Ordinal)];
+
     internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null, IReadOnlySet<string>? instanceGroups = null, IReadOnlyDictionary<string, int>? hashMaxFields = null)
     {
         var prefix = _libraryPrefix ?? throw new InvalidOperationException("Key move needs UseLibraryKeyPrefix.");
@@ -136,6 +142,7 @@ public sealed class KeyMoveBuilder
         {
             Alert = _alert,
             Caches = caches,
+            RoutedScanPatterns = RoutedPatternsOf(routed),
             Values = new KeyMoveValueClasses(),
         };
     }

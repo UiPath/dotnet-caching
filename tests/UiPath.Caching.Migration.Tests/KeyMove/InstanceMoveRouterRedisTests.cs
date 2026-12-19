@@ -306,6 +306,49 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     }
 
     [Fact]
+    public async Task A_shared_destination_server_is_read_only_under_its_key_prefix_and_an_allowed_key_names_what_under_it_may_stay()
+    {
+        var tag = $"{{d{_id}}}:";
+        var destination = new PrefixingConnector(_dst!, tag);
+        var provider = Router(new PrefixingConnector(_src!, $"{{s{_id}}}:"), applicationEndpoint: TwoServerFixture.Src, destination: destination);
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        await RouterTestBase.WaitForLibraryAsync(router, Ct);
+        var node = router.KeyMove!.InstanceParts!;
+        var database = _dst!.GetDatabase();
+        RedisKey[] keys = [$"other{_id}:a", $"{{other{_id}}}:b", tag + "stray", tag + "router:inventory"];
+        try
+        {
+            foreach (var key in keys)
+            {
+                await database.StringSetAsync(key, "1");
+            }
+
+            var gates = node.Gates!;
+            var raw = node.Views.Raw(RecordSide.Dst);
+            var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+
+            InstanceInventoryReader ReaderOf(IReadOnlyList<string>? allowed) => new(
+                new MasterScanner(raw.Multiplexer.GetServers, node.DestinationTopology, raw.Database, string.Empty, clock, TimeSpan.FromSeconds(1)),
+                gates.Destination,
+                raw,
+                gates.Registration,
+                clock,
+                allowedKeys: allowed);
+
+            var strict = await ReaderOf(null).ReadAsync(InstanceForeignSourceKeyListing.DefaultForeignSourceKeyListingMaxBytes, Ct);
+            var allowedRouter = await ReaderOf(["router:inventory"]).ReadAsync(InstanceForeignSourceKeyListing.DefaultForeignSourceKeyListingMaxBytes, Ct);
+
+            gates.Registration.AllowedKeyRefusal(gates.Destination, "router:inventory").Should().BeNull("the production registration refuses no key a cache could not own");
+            strict.ForeignSourceKeys.Should().BeEquivalentTo([Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(tag + "stray")), Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(tag + "router:inventory"))]);
+            allowedRouter.ForeignSourceKeys.Should().Equal(Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(tag + "stray")));
+        }
+        finally
+        {
+            await database.KeyDeleteAsync(keys);
+        }
+    }
+
+    [Fact]
     public async Task A_named_destination_applies_its_own_key_prefix_and_reads_the_primary_whatever_the_application_options_say()
     {
         var app = "imr" + _id;

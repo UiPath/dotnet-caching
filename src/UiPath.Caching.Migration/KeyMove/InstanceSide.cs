@@ -46,6 +46,7 @@ internal sealed class InstanceSide
         _prefix = prefix;
         _connectionPrefix = Encoding.UTF8.GetBytes(prefix);
         _rawStatePrefix = Encoding.UTF8.GetBytes(names.LibraryPrefix + MoveKeyNames.Keyspace + ":{");
+        InventoryScopes = ScopesOf(side, prefix, _rawStatePrefix);
     }
 
     /// <summary>The data view of this side. It takes logical keys and adds the connection prefix itself.</summary>
@@ -58,6 +59,13 @@ internal sealed class InstanceSide
 
     /// <summary>Whether this side is the move's destination, the instance the router's library connection is on.</summary>
     public bool IsDestination => _side == RecordSide.Dst;
+
+    /// <summary>
+    /// The slices an inventory of this side reads. A side with a connection prefix reads only the keys under it, in the form the connection writes them
+    /// and in the form that wraps the prefix in a hash tag (<c>{prefix...}</c>), plus on the source the move's state records, which sit outside the
+    /// prefix. Keys outside every slice are another application's and are never read. A side with no connection prefix has nothing to scope to and reads every key.
+    /// </summary>
+    public IReadOnlyList<InventoryScope> InventoryScopes { get; }
 
     /// <summary>The physical key of a logical key, with the side's connection prefix. Use it for raw scans and raw commands, never with <see cref="Database"/>.</summary>
     public RedisKey ToPhysical(string logical) => _prefix.Length == 0 ? logical : _prefix + logical;
@@ -93,6 +101,23 @@ internal sealed class InstanceSide
         return false;
     }
 
+    /// <summary>Whether the key has the name of a raw state record of this library on the source, whatever its Redis type, so a state record of the wrong type is told from a foreign key.</summary>
+    public bool IsRawStateName(RedisKey physical) => RawRecordName(physical) is { } name && name.EndsWith("}:state", StringComparison.Ordinal);
+
+    /// <summary>Whether the key, given without the connection prefix, names a raw record of the move on the source once the prefix is put back: a state, a dry run report or a version record. A prefix that is the library's own puts such names under it.</summary>
+    public bool IsRawRecordKey(string key) =>
+        _side == RecordSide.Src && Encoding.UTF8.GetBytes(_prefix + key) is var physical && physical.AsSpan().StartsWith(_rawStatePrefix) && IsRawRecordName(physical);
+
+    /// <summary>The physical names an allowed key can take on this side: with the connection prefix, and for a prefix with no brace also wrapped with it in a hash tag.</summary>
+    public IEnumerable<byte[]> PhysicalForms(string key)
+    {
+        yield return Encoding.UTF8.GetBytes(_prefix + key);
+        if (_prefix.Length != 0 && _prefix.AsSpan().IndexOfAny('{', '}') < 0)
+        {
+            yield return Encoding.UTF8.GetBytes("{" + _prefix + key + "}");
+        }
+    }
+
     public string? RawStateGroup(RedisKey physical) =>
         RawRecordName(physical) is { } name ? InstanceKeyRegistration.StateGroup(LibraryPrefix, name) : null;
 
@@ -126,6 +151,39 @@ internal sealed class InstanceSide
         return true;
     }
 
+    /// <summary>Whether an earlier slice than <paramref name="index"/> already reads the key, so a key two slices match is read once.</summary>
+    public bool ReadByEarlierScope(int index, RedisKey physical)
+    {
+        ReadOnlySpan<byte> raw = (byte[]?)physical;
+        for (var earlier = 0; earlier < index; earlier++)
+        {
+            if (raw.StartsWith(InventoryScopes[earlier].Prefix))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The bytes of a key under this side's connection prefix, or in the hash-tagged form of it whose tag wraps the whole key, without the prefix: what an operator's allowed key is compared with. Null for any other key.</summary>
+    public byte[]? ScopedName(RedisKey physical)
+    {
+        if ((byte[]?)physical is not { } raw)
+        {
+            return null;
+        }
+
+        if (raw.AsSpan().StartsWith(_connectionPrefix) && raw.Length > _connectionPrefix.Length)
+        {
+            return raw[_connectionPrefix.Length..];
+        }
+
+        var tagged = Encoding.UTF8.GetBytes("{" + _prefix);
+        return _prefix.Length != 0 && _prefix.AsSpan().IndexOfAny('{', '}') < 0 && WrapsWholeKey(raw) && raw.AsSpan().StartsWith(tagged) && raw.Length > tagged.Length + 1
+            ? raw[tagged.Length..^1]
+            : null;
+    }
     /// <summary>Scans a logical pattern and returns physical keys for ownership classification.</summary>
     public Task<SideScanPage> ScanPageAsync(IServer primary, MoveScan scan, string cursor, int count, CancellationToken cancellationToken) =>
         _capabilities.ScanPageAsync(primary, _views.Raw(_side), scan with { Pattern = _views.ScanPattern(_side, scan.Pattern) }, cursor, count, cancellationToken);
@@ -146,6 +204,46 @@ internal sealed class InstanceSide
     /// <summary>The staging name of a data key, as a logical name for <see cref="Database"/>.</summary>
     public RedisKey Staging(string logical, string nonce) => _names.InstanceStaging(_side, logical, nonce);
 
+    private static InventoryScope[] ScopesOf(RecordSide side, string prefix, byte[] rawStatePrefix)
+    {
+        if (prefix.Length == 0)
+        {
+            return [new InventoryScope("*", [])];
+        }
+
+        var scopes = new List<InventoryScope> { new(MasterScanner.EscapeGlob(prefix) + "*", Encoding.UTF8.GetBytes(prefix)) };
+        if (prefix.AsSpan().IndexOfAny('{', '}') < 0)
+        {
+            // The form a sharded key takes when the whole name is the hash tag. With a brace in the prefix it cannot be told apart from the first form.
+            scopes.Add(new InventoryScope("{" + MasterScanner.EscapeGlob(prefix) + "*", Encoding.UTF8.GetBytes("{" + prefix), WrapsWholeKey));
+        }
+
+        if (side == RecordSide.Src)
+        {
+            // The in-place move keeps its state records beside the data, outside the connection prefix.
+            scopes.Add(new InventoryScope(MasterScanner.EscapeGlob(Encoding.UTF8.GetString(rawStatePrefix)) + "*", rawStatePrefix, IsRawRecordName));
+        }
+
+        return [.. scopes];
+    }
+
+    // The hash tag is the whole key: it opens the key, and the first closing brace closes it.
+    private static bool WrapsWholeKey(byte[] key) => key.Length > 2 && key[0] == (byte)'{' && key[^1] == (byte)'}' && Array.IndexOf(key, (byte)'}') == key.Length - 1;
+
+    // The record names the move keeps on the source outside the prefix: a state, a dry run report or a version record. A group name is not checked here, so a malformed one is still read and counted invalid.
+    private static bool IsRawRecordName(byte[] key)
+    {
+        if (!Utf8.IsValid(key))
+        {
+            return false;
+        }
+
+        var text = Encoding.UTF8.GetString(key);
+        return text.EndsWith("}:state", StringComparison.Ordinal) ||
+            text.EndsWith("}:dry", StringComparison.Ordinal) || text.EndsWith("}:dry:rev", StringComparison.Ordinal) ||
+            text.Contains("}:vers:", StringComparison.Ordinal) || text.Contains("}:vers-anchor:", StringComparison.Ordinal) || text.Contains("}:vers-seed:", StringComparison.Ordinal);
+    }
+
     private bool IsMaintainerKey(string logical)
     {
         if (_maintainer is not { } keys)
@@ -163,4 +261,7 @@ internal sealed class InstanceSide
         ReadOnlySpan<byte> key = (byte[]?)physical;
         return _side == RecordSide.Src && key.StartsWith(_rawStatePrefix) && Utf8.IsValid(key) ? Encoding.UTF8.GetString(key) : null;
     }
+
+    /// <summary>One slice of the server's keys that an inventory of this side reads: a SCAN pattern, the bytes every key of it starts with, and a test of the keys the pattern is too wide for.</summary>
+    internal readonly record struct InventoryScope(string Glob, byte[] Prefix, Func<byte[], bool>? Accepts = null);
 }

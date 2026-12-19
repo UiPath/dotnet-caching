@@ -798,6 +798,15 @@ public sealed partial class InstanceMoveGateTests
             .Should().Contain(failure => failure.Gate == "instance.source_inventory" && failure.Reason == "foreign_source_key_listing_budget_exceeded:limit_bytes=123");
     }
 
+    [Fact]
+    public async Task A_start_with_an_allowed_key_a_cache_could_own_or_scan_is_refused_with_that_failure_alone()
+    {
+        var refusal = new GateFailure(KeyMoveGateIds.StartAllowedKey, "src:cache_pattern:l:sets:k1");
+
+        (await CheckAsync(Ready() with { AllowedKeyRefusal = refusal })).Should().Equal(refusal);
+        (await CheckAsync(Ready())).Should().NotContain(failure => failure.Gate == KeyMoveGateIds.StartAllowedKey);
+    }
+
     private static async Task<IReadOnlyList<GateFailure>> CheckAsync(InstanceMoveGateInput input, InstanceMoveGateSettings? settings = null) =>
         (await InstanceMoveGates.BeforeStartAsync(WithViews(input) with { Settings = settings is null ? input.Settings : settings with { CapacityReserveBytes = input.Settings.CapacityReserveBytes } }, new StageDriverOptions(), Ct)).Failures;
 
