@@ -20,9 +20,10 @@ internal sealed class MarkerSweeper(IDatabase control, MoveScripts scripts, Move
         Absent,
     }
 
-    /// <summary>The field count at or below which a record holds no marker: the fixed fields, the two of the binding, and a gate per cache. A marker comes with <c>pk</c> and a limit written before it.</summary>
+    /// <summary>The field count at or below which a record holds no marker: the fixed fields, the two of the binding, the stored allowed keys, and a gate per cache. A marker comes with <c>pk</c> and a limit written before it.</summary>
     public static long Floor(StateRecord state) =>
-        ControlRecord.FixedFields + (state.ForwardGeneration.Length > 0 || state.RetiringGeneration.Length > 0 ? 2 : 0) + state.CacheIds.Count;
+        ControlRecord.FixedFields + (state.ForwardGeneration.Length > 0 || state.RetiringGeneration.Length > 0 ? 2 : 0) + state.CacheIds.Count +
+        (state.Field(StateFields.AllowedKeysSource).Length > 0 ? 1 : 0) + (state.Field(StateFields.AllowedKeysDestination).Length > 0 ? 1 : 0);
 
     public static bool Applies(StateRecord state, SweepMode mode) => mode == SweepMode.Retire
         ? state is { State: KeyMoveStates.Preparing, Direction: "rev", Durable: true } && state.RetiringGeneration.Length > 0

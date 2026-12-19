@@ -320,6 +320,48 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_leader_reads_its_own_allowed_key_lists_only_for_a_fresh_start(bool fresh)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var state = fresh ? PlannerKit.State(KeyMoveStates.Off) : await CopiedAsync(kit);
+        using var stepped = new SemaphoreSlim(0);
+        using var changes = new ConnectionChanges(Array.Empty<IConnectionMultiplexer>());
+
+        // A reserved name with a malformed group in this node's own list: it must not stop a replacement leader from carrying on a move that stored its keys.
+        var malformed = kit.LibraryPrefix + "mg:{not a group}:state:write-deadline:" + new string('a', 32);
+        var gates = InstanceNodeTests.Gates(kit, InstanceNodeTests.Adverts(() => []), await InstanceNodeTests.SnapshotAsync(kit, Ct), TimeSpan.Zero) with
+        {
+            Settings = new InstanceMoveGateSettings(AllowedSourceKeys: [malformed]),
+        };
+        var node = Node(kit, stepped: stepped, gates: gates, movers: true, changes: changes);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, InstanceNodeTests.Adverts(() => []), "s1", Ct);
+        try
+        {
+            await stepped.WaitAsync(Ct);
+
+            var gate = await node.GateInputs!.ForAsync(PlannerKit.Input(state, fresh: []) with { Group = kit.Group }, Ct);
+
+            if (fresh)
+            {
+                gate.AllowedKeyRefusal.Should().Be(new GateFailure(KeyMoveGateIds.StartAllowedKey, $"src:malformed_library_name:{malformed}"));
+                gate.ApprovedAllowedKeys.Should().NotBeNull();
+            }
+            else
+            {
+                gate.AllowedKeyRefusal.Should().BeNull("a move that holds a record carries the keys its start stored");
+                gate.ApprovedAllowedKeys.Should().BeNull();
+            }
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
     [Fact]
     public async Task The_close_canary_of_an_instance_node_finds_a_key_written_to_the_source_after_the_copy()
     {

@@ -103,6 +103,56 @@ public sealed partial class InstanceMoveGateTests
         decision.Failures.Should().Contain(failure => failure.Reason == InstanceMover.AllowedKeysWait);
     }
 
+    [Theory]
+    [InlineData(false, null, StoredDestination)]
+    [InlineData(false, StoredSource, null)]
+    [InlineData(false, "garbage", StoredDestination)]
+    [InlineData(true, null, StoredDestination)]
+    [InlineData(true, StoredSource, null)]
+    [InlineData(true, StoredSource, "garbage")]
+    public async Task Switching_a_group_whose_stored_keys_cannot_be_read_is_refused_on_entry_and_on_recovery(bool resume, string? source, string? destination)
+    {
+        var prior = Stored(PlannerKit.State(KeyMoveStates.Preparing, claim: OwnToken), source, destination);
+        var target = TwoServerKit.Target(prior, KeyMoveStates.Switching);
+        var pending = ToPending(prior, target);
+        var input = CopyInput(prior, resume ? pending : prior);
+        input = input with { Start = input.Start with { Facts = new FakeGroupFacts { NoOrigin = true } } };
+
+        var verdict = resume
+            ? await RecoverAsync(input, pending)
+            : await InstanceMoveGates.BeforeSwitchAsync(input, PlannerKit.Defaults, target, Ct);
+
+        verdict.Approval.Should().BeNull("no approval lets the NoOrigin writes close for a group whose keys cannot be read");
+        verdict.Failures.Should().ContainSingle().Which.Reason.Should().Be(InstanceMover.AllowedKeysWait);
+    }
+
+    [Fact]
+    public async Task Close_refuses_a_canary_made_for_other_stored_keys()
+    {
+        var (input, target) = CloseCase();
+        var copied = input.Start.State;
+        input = input with { ReadCanary = (_, _, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, input.Time.GetUtcNow(), input.Time) with { AllowedSignature = "CC|BB" }) };
+
+        var decision = await InstanceMoveGates.BeforeCloseAsync(input, CloseOptions, target, Ct);
+
+        decision.Approval.Should().BeNull();
+        decision.Failures.Should().Contain(failure => failure.Gate == KeyMoveGateIds.CloseCanary);
+    }
+
+    [Fact]
+    public void An_approval_is_not_matched_by_a_pending_hash_whose_stored_keys_changed_since_it_was_read()
+    {
+        var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var prior = Stored(PlannerKit.State(KeyMoveStates.Preparing, claim: OwnToken));
+        var pending = ToPending(prior, TwoServerKit.Target(prior, KeyMoveStates.Switching));
+        var approval = InstanceGateApproval.ForPending(Group, pending, new GenerationPair(Generation, Generation), time.GetUtcNow().AddSeconds(6), time, TimeSpan.FromSeconds(1));
+
+        approval.Matches(Group, pending).Should().BeTrue();
+        approval.Matches(Group, Stored(pending, "v1:CC", StoredDestination)).Should().BeFalse();
+        approval.Matches(Group, Stored(pending, StoredSource, "v1:CC")).Should().BeFalse();
+        approval.Matches(Group, Stored(pending, StoredSource, null)).Should().BeFalse();
+    }
+
     private static (InstanceMoveGateInput Input, StateRecord Pending) PendingStart(
         string? source, string? destination, List<(RecordSide Role, GateInventoryRead Request)> requests)
     {

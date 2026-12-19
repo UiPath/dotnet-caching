@@ -52,6 +52,25 @@ public sealed class InstanceAllowedKeysTests
     public void A_record_of_empty_sets_reads_as_a_set_that_holds_nothing() =>
         InstanceAllowedKeys.Persisted(State("v1:", "v1:"))!.Holds(RecordSide.Src, "anything").Should().BeFalse();
 
+    [Fact]
+    public void With_no_allowed_key_on_either_side_nothing_is_covered_and_no_key_is_built_or_encoded()
+    {
+        var none = InstanceAllowedKeys.Persisted(State("v1:", "v1:"))!;
+
+        // A side that is never asked for the opposite key: a null one fails the call if it is.
+        none.Covers(null!, RecordSide.Src, "app:a", "a").Should().BeFalse();
+        none.Covers(null!, RecordSide.Dst, "app:a", "a").Should().BeFalse();
+    }
+
+    [Fact]
+    public void An_empty_side_is_not_asked_for_its_opposite_key()
+    {
+        var onlySource = InstanceAllowedKeys.Persisted(State("v1:" + Convert.ToHexString("app:a"u8), "v1:"))!;
+
+        onlySource.Covers(null!, RecordSide.Src, "app:a", "a").Should().BeTrue("the scanned key is allowed on its own side");
+        onlySource.Covers(null!, RecordSide.Src, "app:b", "b").Should().BeFalse("the destination holds no key, so the destination key is never built");
+    }
+
     private static InstanceMoveGateInput Gate((string Source, string Destination) approved) =>
         new InstanceMoveGateInput(default!, default!, default!, [], [], [], default!, default!, true, true, new ManualTimeProvider(DateTimeOffset.UnixEpoch)) { ApprovedAllowedKeys = approved };
 
