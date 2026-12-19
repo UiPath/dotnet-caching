@@ -67,6 +67,12 @@ internal static partial class InstanceMoveGates
             return new InstanceGateDecision([new GateFailure(CapacityGate, "invalid_capacity_settings")]);
         }
 
+        // Only a fresh start validates this node's settings; a recovered pending start carries the keys it stored.
+        if (window.Pending is null && input.AllowedKeyRefusal is { } refused)
+        {
+            return new InstanceGateDecision([refused]);
+        }
+
         if (CheckGateReaders(input, window) is { } unavailable)
         {
             return new InstanceGateDecision([unavailable]);
@@ -242,8 +248,8 @@ internal static partial class InstanceMoveGates
         }
 
         var (holdSource, holdDestination) = PairHolds(input);
-        var (source, reusedSource) = await ReadInventoryAsync(input.Source, input.Settings.ForeignSourceKeyListingMaxBytes, SourceInventory, failures, new(refresh, Held: holdSource), cancellationToken).ConfigureAwait(false);
-        var (destination, reusedDestination) = await ReadInventoryAsync(input.Destination, null, DestinationEmpty, failures, new(refresh, Held: holdDestination), cancellationToken).ConfigureAwait(false);
+        var (source, reusedSource) = await ReadInventoryAsync(input, RecordSide.Src, input.Settings.ForeignSourceKeyListingMaxBytes, SourceInventory, failures, new(refresh, Held: holdSource), cancellationToken, window.Pending).ConfigureAwait(false);
+        var (destination, reusedDestination) = await ReadInventoryAsync(input, RecordSide.Dst, null, DestinationEmpty, failures, new(refresh, Held: holdDestination), cancellationToken, window.Pending).ConfigureAwait(false);
         // The router writes the group's receiving streams and slot controls before any pend, so they are its own records at the start too.
         CheckInventories(input, source, destination, failures, allowStreams: true);
         if (failures.Count == 0 && source is not null && destination is not null)
@@ -306,7 +312,7 @@ internal static partial class InstanceMoveGates
         InstanceMoveGateInput input, StageDriverOptions options, GenerationPair generations, GateWindow window, List<GateFailure> failures, bool refresh, CancellationToken cancellationToken)
     {
         var (holdSource, holdDestination) = window.AuthorizesTransition ? PairHolds(input) : default;
-        var (source, reused) = await ReadInventoryAsync(input.Source, null, DrainGate, failures, new(refresh, Held: holdSource), cancellationToken).ConfigureAwait(false);
+        var (source, reused) = await ReadInventoryAsync(input, RecordSide.Src, null, DrainGate, failures, new(refresh, Held: holdSource), cancellationToken).ConfigureAwait(false);
         if (source is null)
         {
             return reused;
@@ -328,7 +334,7 @@ internal static partial class InstanceMoveGates
     private static async Task<InstanceInventory?> ReadCopyDestinationAsync(
         InstanceMoveGateInput input, GenerationPair generations, InstanceInventory source, bool held, List<GateFailure> failures, CancellationToken cancellationToken)
     {
-        var (destination, _) = await ReadInventoryAsync(input.Destination, null, DestinationEmpty, failures, new(Refresh: true, input.Start.State.Identity, held), cancellationToken).ConfigureAwait(false);
+        var (destination, _) = await ReadInventoryAsync(input, RecordSide.Dst, null, DestinationEmpty, failures, new(Refresh: true, input.Start.State.Identity, held), cancellationToken).ConfigureAwait(false);
         if (destination is not null)
         {
             CheckInventoryGeneration(destination, generations.Dst, "dst", failures);
@@ -414,7 +420,7 @@ internal static partial class InstanceMoveGates
         var destination = SampleCloseFlagsAsync(input.Destination, group, period, window.AuthorizesTransition, stop.Token);
         try
         {
-            return await ReadInventoryAsync(input.Source, null, KeyMoveGateIds.CloseInventory, failures, new(refresh), cancellationToken).ConfigureAwait(false);
+            return await ReadInventoryAsync(input, RecordSide.Src, null, KeyMoveGateIds.CloseInventory, failures, new(refresh), cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -666,9 +672,24 @@ internal static partial class InstanceMoveGates
     private static (bool Src, bool Dst) PairHolds(InstanceMoveGateInput input) =>
         StartRound.Pair(input.Source.InventorySpan?.Invoke(), input.Destination.InventorySpan?.Invoke(), input.Time);
 
+    // Before the start (a fresh start, with no pending record) no record holds the allowed keys, and the inventory leaves out what this node's settings name, which the start gate has just validated.
+    // From the start on, the keys the start stored with the move are the only ones left out, so a leader with other settings reads the inventory the start approved;
+    // a started move whose stored keys cannot be read has no inventory at all.
     private static async Task<(InstanceInventory? Inventory, bool Reused)> ReadInventoryAsync(
-        InstanceMoveGateSide side, long? listingBudget, string gate, List<GateFailure> failures, GateInventoryRead request, CancellationToken cancellationToken) =>
-        await ReadAsync(gate, () => side.Inventory(listingBudget, request, cancellationToken), failures).ConfigureAwait(false);
+        InstanceMoveGateInput input, RecordSide role, long? listingBudget, string gate, List<GateFailure> failures, GateInventoryRead request, CancellationToken cancellationToken, StateRecord? pendingStart = null)
+    {
+        // A recovered pending start reads the keys from its own record, whatever state the synthetic predecessor shows; only a fresh start uses settings.
+        var state = pendingStart ?? input.Start.State;
+        InstanceAllowedKeys? stored = null;
+        if (state is not null && (pendingStart is not null || state.State != KeyMoveStates.Off) && (stored = InstanceAllowedKeys.Persisted(state)) is null)
+        {
+            failures.Add(new GateFailure(gate, InstanceMover.AllowedKeysWait));
+            return (null, false);
+        }
+
+        var side = role == RecordSide.Src ? input.Source : input.Destination;
+        return await ReadAsync(gate, () => side.Inventory(listingBudget, request with { Allowed = stored }, cancellationToken), failures).ConfigureAwait(false);
+    }
 
     private static Task<bool> ReadAsync(string gate, Func<Task> read, List<GateFailure> failures, string? side = null) =>
         ReadAsync(

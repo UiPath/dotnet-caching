@@ -36,7 +36,7 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         var logical = library + "s:{native}:key";
         var key = side.ToPhysical(logical);
         var state = names.State(group);
-        RedisKey foreign = (byte[])[.. System.Text.Encoding.UTF8.GetBytes(library), 0xFF];
+        RedisKey foreign = (byte[])[.. System.Text.Encoding.UTF8.GetBytes(prefix + library), 0xFF];
         var old = side.ToPhysical(library + "s:legacy");
         var scan = new InstanceInventoryReader(Scanner(environment), side, db, new InstanceKeyRegistration((name, _) => name == logical ? "a" : null), TestTime());
 
@@ -934,7 +934,9 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
 
         var index = int.Parse(cursor, System.Globalization.CultureInfo.InvariantCulture);
         var next = index + 1 == pages.Count ? "0" : (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
-        return Task.FromResult(RedisResult.Create([RedisResult.Create((RedisValue)next), RedisResult.Create([.. pages[index].Select(RedisResult.Create)])]));
+        var pattern = (string)scan[2]!;
+        var matched = pages[index].Where(key => pattern == "*" || GlobPatterns.Matches(pattern, (byte[])key!));
+        return Task.FromResult(RedisResult.Create([RedisResult.Create((RedisValue)next), RedisResult.Create([.. matched.Select(RedisResult.Create)])]));
     }
 
     private static bool InRange(string key, SlotRange range)

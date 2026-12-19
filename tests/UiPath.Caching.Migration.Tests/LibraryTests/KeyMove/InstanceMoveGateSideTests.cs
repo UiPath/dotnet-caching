@@ -68,8 +68,13 @@ public sealed class InstanceMoveGateSideTests(RedisContainerFixture fixture)
         firstInventory.Generation.Should().Be(first);
         kit.Time.Advance(InventoryMoverStatus.ReuseFor);
         var refresh = () => side.Inventory(null, new(true), ct);
-        await refresh.Should().ThrowAsync<InstanceEvidenceException>().WithMessage(InstanceInventoryCache.Pending);
-        var flight = side.InventoryFlight!;
-        await flight.Should().ThrowAsync<InstanceEvidenceException>().WithMessage("inventory_generation_changed");
+        // The refresh starts a background scan. On a fast host the scan can finish before the call looks at it, and then the call itself reports the changed generation.
+        var refused = (await refresh.Should().ThrowAsync<InstanceEvidenceException>()).Which;
+        refused.Message.Should().BeOneOf(InstanceInventoryCache.Pending, "inventory_generation_changed");
+        if (refused.Message == InstanceInventoryCache.Pending)
+        {
+            var flight = side.InventoryFlight!;
+            await flight.Should().ThrowAsync<InstanceEvidenceException>().WithMessage("inventory_generation_changed");
+        }
     }
 }

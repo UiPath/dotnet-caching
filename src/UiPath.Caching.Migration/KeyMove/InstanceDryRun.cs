@@ -13,7 +13,8 @@ internal sealed class InstanceDryRun(
     TimeSpan pace,
     int count = InstanceDryRun.DefaultScanCount,
     int maxHashFields = InstancePromotionOptions.DefaultMaxHashFields,
-    Func<string, Func<string, string>>? cacheOf = null)
+    Func<string, Func<string, string>>? cacheOf = null,
+    Func<InstanceAllowedKeys?>? allowedKeys = null)
 {
     /// <summary>COUNT of one dry-run SCAN call; the pace is charged once per page.</summary>
     internal const int DefaultScanCount = 2_000;
@@ -54,7 +55,7 @@ internal sealed class InstanceDryRun(
             return Tally.Void();
         }
 
-        var tally = new Tally { CacheOf = cacheOf?.Invoke(group) };
+        var tally = new Tally { CacheOf = cacheOf?.Invoke(group), Allowed = allowedKeys?.Invoke() };
         var ownershipOf = ownership(group);
         foreach (var primary in await sides.Primaries(RecordSide.Src, cancellationToken).ConfigureAwait(false))
         {
@@ -135,7 +136,7 @@ internal sealed class InstanceDryRun(
             var movable = new List<(string Logical, int NameBytes)>();
             foreach (var key in page.Keys)
             {
-                if (view.TryGetOwnedLogicalKey(key, out var logical) && Classify(ownershipOf(logical), tally))
+                if (view.TryGetOwnedLogicalKey(key, out var logical) && tally.Allowed?.Covers(sides, RecordSide.Src, key, logical) != true && Classify(ownershipOf(logical), tally))
                 {
                     movable.Add((logical, NameBytes(key)));
                 }
@@ -159,6 +160,9 @@ internal sealed class InstanceDryRun(
     /// <summary>The counts of one pass.</summary>
     internal sealed class Tally
     {
+        /// <summary>The allowed keys of the dry run; before the start no record holds them, so they are the settings of this node.</summary>
+        public InstanceAllowedKeys? Allowed { get; init; }
+
         public long Movable { get; set; }
 
         public long Ambiguous { get; set; }

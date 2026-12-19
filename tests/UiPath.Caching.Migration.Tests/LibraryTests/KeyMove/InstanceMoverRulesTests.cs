@@ -205,11 +205,15 @@ public sealed class InstanceMoverRulesTests
     [InlineData("plan")]
     [InlineData("src")]
     [InlineData("dst")]
+    [InlineData("allowed")]
+    [InlineData("allowed_missing")]
     public void A_certificate_holds_only_for_its_own_identity_plan_and_generations(string change)
     {
         var generations = new GenerationPair(new ServerGeneration("run-src", "repl-src"), new ServerGeneration("run-dst", "repl-dst"));
         var state = new StateRecord(KeyMoveStates.Copying, MoverPasses.Forward, 3, "id-1", true, 1, string.Empty, 7, string.Empty, string.Empty, "id-1", string.Empty, string.Empty, string.Empty);
-        var certificate = new InstanceDrainCertificate("g", "id-1", 7, MoverPasses.Forward, "plan", generations, 0);
+        var values = new Dictionary<string, string> { [StateFields.AllowedKeysSource] = "v1:AA", [StateFields.AllowedKeysDestination] = "v1:BB" };
+        state = state with { Values = values };
+        var certificate = new InstanceDrainCertificate("g", "id-1", 7, MoverPasses.Forward, "plan", InstanceAllowedKeys.Persisted(state)!.Signature, generations, 0);
         certificate.IsCurrent(state, generations, "plan").Should().BeTrue();
 
         var changed = change switch
@@ -221,6 +225,8 @@ public sealed class InstanceMoverRulesTests
             "direction" => (state with { Direction = MoverPasses.Reverse }, generations, "plan"),
             "ack" => (state with { AllAck = string.Empty }, generations, "plan"),
             "plan" => (state, generations, "other"),
+            "allowed" => (state with { Values = new Dictionary<string, string>(values) { [StateFields.AllowedKeysSource] = "v1:AA,CC" } }, generations, "plan"),
+            "allowed_missing" => (state with { Values = new Dictionary<string, string> { [StateFields.AllowedKeysDestination] = "v1:BB" } }, generations, "plan"),
             "src" => (state, generations with { Src = new ServerGeneration("run-src-2", "repl-src") }, "plan"),
             _ => (state, generations with { Dst = new ServerGeneration("run-dst", "repl-dst-2") }, "plan"),
         };

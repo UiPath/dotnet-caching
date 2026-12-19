@@ -302,14 +302,66 @@ public sealed class InstanceHostGatesTests
         (RouterServiceCollectionExtensions.StreamPatternOutsideNamespace(options, new CacheOptions { KeyNamespace = "ns" }, string.Empty, Streams(), [Group]) is not null).Should().Be(outside);
     }
 
-    private static InstanceGateParts Parts(InstanceHostOptions options) => InstanceMoveHost.GatesOf(
+    [Fact]
+    public void The_registration_the_host_builds_takes_the_key_of_a_registered_set_cache_for_claimed_whatever_type_is_stored_there()
+    {
+        var sets = new[] { LibraryTests.KeyMove.RegisteredTraitsTests.Cache("sets") with { Kind = KeyMoveKind.Set } };
+
+        var parts = Parts(Options(TimeSpan.Zero), sets);
+
+        parts.Registration.CacheClaims!($"{LibraryTests.KeyMove.RegisteredTraitsTests.Library}n:sets:k1", RedisType.String).Should().BeTrue("the set cache is not in the key space, but its name is still its own");
+        parts.Registration.CacheClaims!("l:sets:k1", RedisType.List).Should().BeTrue("the in-place name of the set cache is claimed too");
+    }
+
+    [Theory]
+    [InlineData(true, "src:cache_pattern:l:sets:k1")]
+    [InlineData(false, "dst:cache_pattern:l:sets:k1")]
+    public void The_start_refuses_an_allowed_key_a_registered_cache_scans_on_either_side(bool source, string reason)
+    {
+        var sets = new[] { LibraryTests.KeyMove.RegisteredTraitsTests.Cache("sets") with { Kind = KeyMoveKind.Set } };
+        var settings = source ? new InstanceMoveGateSettings(AllowedSourceKeys: ["l:sets:k1"]) : new InstanceMoveGateSettings(AllowedDestinationKeys: ["l:sets:k1"]);
+
+        InstanceGateInputs.AllowedKeyRefusalOf(Parts(Options(TimeSpan.Zero), sets, settings)).Should().Be(new GateFailure(KeyMoveGateIds.StartAllowedKey, reason));
+        InstanceGateInputs.AllowedKeyRefusalOf(Parts(Options(TimeSpan.Zero), sets)).Should().BeNull("nothing is allowed by default");
+    }
+
+    [Fact]
+    public void The_start_refuses_an_allowed_key_a_routed_cache_outside_the_move_sweeps_with_its_other_versions()
+    {
+        var format = new SegmentVersionFormat("l:", ":");
+        var routed = new Dictionary<string, RoutedEntry>(StringComparer.Ordinal)
+        {
+            ["items"] = new RoutedEntry("other", key => "pre:l:v2:" + key, "v2", "v1", format),
+            ["plain"] = new RoutedEntry("other", key => key, null),
+        };
+        var patterns = KeyMoveBuilder.RoutedPatternsOf(routed);
+        var settings = new InstanceMoveGateSettings(AllowedSourceKeys: ["pre:l:v1:k"]);
+
+        patterns.Should().Equal("pre:l:*:*");
+        InstanceGateInputs.AllowedKeyRefusalOf(Parts(Options(TimeSpan.Zero), settings: settings, routedPatterns: patterns)).Should().Be(new GateFailure(KeyMoveGateIds.StartAllowedKey, "src:cache_pattern:pre:l:v1:k"));
+        InstanceGateInputs.AllowedKeyRefusalOf(Parts(Options(TimeSpan.Zero), settings: settings)).Should().BeNull("a cache the move does not register is not known without its patterns");
+    }
+
+    [Fact]
+    public void The_dry_run_leaves_nothing_out_of_its_estimate_for_an_allow_list_the_start_would_refuse()
+    {
+        var sets = new[] { LibraryTests.KeyMove.RegisteredTraitsTests.Cache("sets") with { Kind = KeyMoveKind.Set } };
+        var refused = Parts(Options(TimeSpan.Zero), sets, new InstanceMoveGateSettings(AllowedSourceKeys: ["l:sets:k1", "unowned"]));
+        var valid = Parts(Options(TimeSpan.Zero), sets, new InstanceMoveGateSettings(AllowedSourceKeys: ["unowned"]));
+
+        InstanceGateInputs.AllowedKeysForDryRun(refused).Should().BeNull("one refused key makes the whole list unvalidated");
+        InstanceGateInputs.AllowedKeysForDryRun(valid)!.Holds(RecordSide.Src, valid.Source.ToPhysical("unowned")).Should().BeTrue();
+    }
+    private static InstanceGateParts Parts(InstanceHostOptions options, IReadOnlyList<KeyMoveCache>? caches = null, InstanceMoveGateSettings? settings = null, IReadOnlyList<string>? routedPatterns = null) => InstanceMoveHost.GatesOf(
         options,
-        new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, Streams()),
-        null!,
+        new InstanceHostGates(null!, "nodes", settings ?? new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, Streams()),
+        new RegisteredKeySpace([.. (caches ?? []).Where(cache => cache.Kind != KeyMoveKind.Set)], "l:", null, [], new Dictionary<string, TimeSpan>()),
         Prefixes,
-        (null!, null!),
+        (LibraryTests.KeyMove.InstanceInventoryScopeTests.SideOf(RecordSide.Src, "app:"), LibraryTests.KeyMove.InstanceInventoryScopeTests.SideOf(RecordSide.Dst, "app:")),
         new CapabilitySnapshot(null, null!, null!),
-        _ => throw new InvalidOperationException("no probe in this row"));
+        _ => throw new InvalidOperationException("no probe in this row"),
+        caches,
+        routedPatterns);
 
     private static InstanceStreams Streams() => new(
         new Dictionary<string, InstanceStreams.Streams>(StringComparer.Ordinal) { [Group] = new(["st:a", "st:b"], ["st:a@", "st:b@"], ["a", "b"]) },

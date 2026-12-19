@@ -8,6 +8,7 @@ internal sealed class InstanceMover
     internal const string RestartedAlert = "instance_mover_restarted";
     internal const string StateStop = "state";
     internal const string HeldWait = "held";
+    internal const string AllowedKeysWait = "allowed_keys_unreadable:abort_the_move_and_start_it_again";
     internal const string GenerationWait = "generation_unknown";
     internal const string PrimariesWait = "primaries_unknown";
     internal const string UnavailableWait = "unavailable";
@@ -15,6 +16,7 @@ internal sealed class InstanceMover
     internal const string RolledRestart = "rolled";
     internal const string GenerationRestart = "generation";
     internal const string UnavailableAlert = "instance_mover_unavailable";
+    internal const string AllowedKeysAlert = "instance_allowed_keys_unreadable";
     internal const string TargetDiffersAlert = "instance_target_differs";
     internal const string HashRefusedAlert = "instance_hash_refused";
     private const string InstanceRunner = "instance";
@@ -36,6 +38,7 @@ internal sealed class InstanceMover
     private int _unavailable;
     private bool _differing;
     private bool _hashRefusing;
+    private string? _unreadableAlerted;
 
     public InstanceMover(
         string group,
@@ -146,7 +149,14 @@ internal sealed class InstanceMover
             return InstanceMoverStep.Waiting(paused);
         }
 
-        var pass = _pass is { } held && held.StateId == state.Id ? held : null;
+        // The stored keys are read again with every state: a pass keeps going only while they are the ones it began with, and a record that no longer reads stops it.
+        if (InstanceAllowedKeys.Persisted(state) is not { } stored)
+        {
+            Drop();
+            return Unreadable(state);
+        }
+
+        var pass = _pass is { } held && held.StateId == state.Id && held.Allowed?.Signature == stored.Signature ? held : null;
         if (pass is null)
         {
             Drop();
@@ -228,7 +238,7 @@ internal sealed class InstanceMover
         }
 
         var now = await _readState(cancellationToken).ConfigureAwait(false);
-        if (!IsMovingState(now) || now.Id != state.Id)
+        if (!IsMovingState(now) || now.Id != state.Id || InstanceAllowedKeys.Persisted(now)?.Signature != InstanceAllowedKeys.Persisted(state)?.Signature)
         {
             return InstanceMoverStep.Moving;
         }
@@ -239,6 +249,17 @@ internal sealed class InstanceMover
         }
 
         return await PauseReasonAsync(now, cancellationToken).ConfigureAwait(false) is { } paused ? InstanceMoverStep.Waiting(paused) : null;
+    }
+
+    private InstanceMoverStep Unreadable(StateRecord state)
+    {
+        if (_unreadableAlerted != state.Id)
+        {
+            _unreadableAlerted = state.Id;
+            _options.Report?.Invoke(AllowedKeysAlert, $"{_group}:{state.Id}:missing_or_unreadable");
+        }
+
+        return InstanceMoverStep.Waiting(AllowedKeysWait);
     }
 
     private void Drop()
@@ -252,6 +273,13 @@ internal sealed class InstanceMover
     // The marks come first, so a change during the reads below restarts the pass at once.
     private async Task<(Pass? Pass, string Wait)> BeginAsync(StateRecord state, bool confirming, int restarts, CancellationToken cancellationToken, GenerationPair? generations = null)
     {
+        // The allowed keys are the ones the start stored with the move. A record that is missing or unreadable leaves the mover touching nothing.
+        if (InstanceAllowedKeys.Persisted(state) is not { } allowed)
+        {
+            _ = Unreadable(state);
+            return (null, AllowedKeysWait);
+        }
+
         var marks = Marks();
         if ((generations ?? await _sides.Generations.ReadPairAsync(cancellationToken).ConfigureAwait(false)) is not { } start)
         {
@@ -266,7 +294,7 @@ internal sealed class InstanceMover
         }
 
         _progress.Begin(full: state.State != KeyMoveStates.Done);
-        return (new Pass(state, side, confirming, restarts, start, marks, [.. units]), string.Empty);
+        return (new Pass(state, side, confirming, restarts, start, marks, [.. units]) { Allowed = allowed }, string.Empty);
     }
 
     private PassMarks Marks() => new(
@@ -348,7 +376,7 @@ internal sealed class InstanceMover
         HashSet<string>? seen = null;
         foreach (var key in keys)
         {
-            if (!view.TryGetOwnedLogicalKey(key, out var logical) || Skips(pass, logical))
+            if (!view.TryGetOwnedLogicalKey(key, out var logical) || Skips(pass, logical) || pass.Allowed!.Covers(_sides, pass.Side, key, logical))
             {
                 continue;
             }
@@ -597,7 +625,7 @@ internal sealed class InstanceMover
         ReportHashRefused(ended);
         var clean = ended.Counted && ended.Failed == 0;
         var drained = clean && ended.Confirming && ended.Moved == 0;
-        Certificate = drained ? new InstanceDrainCertificate(_group, state.Id, state.MoveId.GetValueOrDefault(), state.Direction, ScanPlan, now, ended.Restarts) : null;
+        Certificate = drained && pass.Allowed is { } allowed ? new InstanceDrainCertificate(_group, state.Id, state.MoveId.GetValueOrDefault(), state.Direction, ScanPlan, allowed.Signature, now, ended.Restarts) : null;
 
         // A clean pass is followed by a confirming one; any other starts again as a full pass. The reading just taken is the next pass's start.
         var (next, wait) = await BeginAsync(state, confirming: clean, restarts: 0, cancellationToken, now).ConfigureAwait(false);
@@ -618,6 +646,9 @@ internal sealed class InstanceMover
     private sealed class Pass(StateRecord state, RecordSide side, bool confirming, int restarts, GenerationPair generations, PassMarks marks, IServer[] units)
     {
         public string StateId { get; } = state.Id;
+
+        /// <summary>The allowed keys of the move, read from its state record when the pass began.</summary>
+        public InstanceAllowedKeys? Allowed { get; init; }
 
         public RecordSide Side { get; } = side;
 

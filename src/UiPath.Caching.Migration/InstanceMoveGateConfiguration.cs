@@ -25,10 +25,12 @@ internal static class InstanceMoveGateConfiguration
             section[nameof(InstanceMoveGateSettings.AllowedForeignSourceKeyListingSha256)],
             section.GetValue(nameof(InstanceMoveGateSettings.ForeignSourceKeyListingMaxBytes), InstanceForeignSourceKeyListing.DefaultForeignSourceKeyListingMaxBytes),
             section.GetValue(nameof(InstanceMoveGateSettings.CapacityGrowthFactor), InstanceMoveGateSettings.DefaultCapacityGrowthFactor),
-            section.GetValue(nameof(InstanceMoveGateSettings.CapacityReserveBytes), InstanceMoveGateSettings.DefaultCapacityReserveBytes));
+            section.GetValue(nameof(InstanceMoveGateSettings.CapacityReserveBytes), InstanceMoveGateSettings.DefaultCapacityReserveBytes),
+            Keys(section, nameof(InstanceMoveGateSettings.AllowedSourceKeys)),
+            Keys(section, nameof(InstanceMoveGateSettings.AllowedDestinationKeys)));
         if (!settings.ForeignSourceListingIsValid)
         {
-            throw new InvalidOperationException($"{section.Path} requires a non-negative ForeignSourceKeyListingMaxBytes and either a positive AllowedForeignSourceKeyCount with a 64-digit AllowedForeignSourceKeyListingSha256 or neither.");
+            throw new InvalidOperationException($"{section.Path} requires a non-negative ForeignSourceKeyListingMaxBytes, either a positive AllowedForeignSourceKeyCount with a 64-digit AllowedForeignSourceKeyListingSha256 or neither, and no empty entry in AllowedSourceKeys or AllowedDestinationKeys.");
         }
 
         if (!settings.CapacityIsValid)
@@ -37,5 +39,12 @@ internal static class InstanceMoveGateConfiguration
         }
 
         return settings;
+    }
+
+    // A list setting; an entry with no text reads as empty, which the settings refuse.
+    private static string[]? Keys(IConfigurationSection section, string name)
+    {
+        var children = section.GetSection(name).GetChildren().ToArray();
+        return children.Length == 0 ? null : [.. children.Select(child => child.Value ?? string.Empty)];
     }
 }

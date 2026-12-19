@@ -86,6 +86,37 @@ public sealed class InstanceMoveGateConfigurationTests
         read.Should().Throw<InvalidOperationException>();
     }
 
+    [Fact]
+    public void The_allowed_keys_bind_from_their_lists_and_default_to_none()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Router:InstanceMove:AllowedSourceKeys:0"] = "router:inventory",
+            ["Router:InstanceMove:AllowedSourceKeys:1"] = "tmp:x",
+            ["Router:InstanceMove:AllowedDestinationKeys:0"] = "router:inventory",
+        }).Build();
+
+        var bound = InstanceMoveGateConfiguration.Bind(Input(), configuration.GetSection("Router")).Settings;
+        var none = InstanceMoveGateConfiguration.Bind(Input(), Configuration().GetSection("Router")).Settings;
+
+        bound.AllowedSourceKeys.Should().Equal("router:inventory", "tmp:x");
+        bound.AllowedDestinationKeys.Should().Equal("router:inventory");
+        none.AllowedSourceKeys.Should().BeNull();
+        none.AllowedDestinationKeys.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("AllowedSourceKeys")]
+    [InlineData("AllowedDestinationKeys")]
+    public void An_empty_allowed_key_fails_closed(string setting)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { [$"Router:InstanceMove:{setting}:0"] = "" }).Build();
+
+        var read = () => InstanceMoveGateConfiguration.Bind(Input(), configuration.GetSection("Router"));
+
+        read.Should().Throw<InvalidOperationException>();
+    }
+
     [Theory]
     [InlineData("1.5", "99", true)]
     [InlineData("0.5", "99", false)]
@@ -118,7 +149,7 @@ public sealed class InstanceMoveGateConfigurationTests
             clock);
         var start = new StepInput(
             "group",
-            new StateRecord(KeyMoveStates.Copied, "fwd", 1, "id", true, 1, "", null, "", "", "", "", "", ""),
+            LibraryTests.KeyMove.PlannerKit.State(KeyMoveStates.Copied),
             [],
             [],
             FlagVerdict.None,

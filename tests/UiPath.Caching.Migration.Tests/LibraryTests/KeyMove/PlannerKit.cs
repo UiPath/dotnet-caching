@@ -54,6 +54,9 @@ internal static class PlannerKit
         params (string Field, string Value)[] fields)
     {
         var values = fields.ToDictionary(f => f.Field, f => f.Value, StringComparer.Ordinal);
+        // A started move carries the allowed keys its start approved; a fixture that does not say otherwise allows none.
+        values.TryAdd(StateFields.AllowedKeysSource, "v1:");
+        values.TryAdd(StateFields.AllowedKeysDestination, "v1:");
         return new StateRecord(state, direction, ep, "id" + ep, durable, nPop, prev, null, caches, StateRecord.HashOfCaches(caches), string.Empty, swept, claim, string.Empty, string.Empty, holdOp, holdAuto, residue, [.. values.Keys], values);
     }
 

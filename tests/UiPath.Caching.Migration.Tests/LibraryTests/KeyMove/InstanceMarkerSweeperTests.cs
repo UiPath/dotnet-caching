@@ -271,6 +271,48 @@ public sealed class InstanceMarkerSweeperTests(TwoServerFixture fixture)
         await loop;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_marker_of_a_key_the_stored_record_allows_is_left_alone_by_a_node_that_does_not_know_it(bool reverse)
+    {
+        await using var kit = await OpenAsync(reverse);
+        var (marking, other) = reverse ? (RecordSide.Src, RecordSide.Dst) : (RecordSide.Dst, RecordSide.Src);
+        var allowed = kit.LibraryPrefix + "c1:allowed";
+        var ordinary = kit.LibraryPrefix + "c1:ordinary";
+        await MarkAsync(kit, marking, other, allowed, "m1");
+        await MarkAsync(kit, marking, other, ordinary, "m1");
+        var field = marking == RecordSide.Src ? StateFields.AllowedKeysSource : StateFields.AllowedKeysDestination;
+        await kit.RawDst.HashSetAsync(kit.StateKey, field, "v1:" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes((marking == RecordSide.Src ? kit.SrcPrefix : kit.DstPrefix) + (string)Records(kit, marking, allowed).Effect.Data!)));
+        var sweeper = Sweeper(kit, _ => kit.ReadStateAsync());
+
+        await PassAsync(sweeper);
+        kit.Time.Advance(OrphanAfter);
+        await PassAsync(sweeper);
+
+        (await Raw(kit, marking).KeyExistsAsync(Marker(kit, marking, allowed))).Should().BeTrue();
+        (await Raw(kit, other).KeyExistsAsync(Records(kit, other, allowed).Effect.Data)).Should().BeTrue();
+        (await Raw(kit, marking).KeyExistsAsync(Marker(kit, marking, ordinary))).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_record_with_no_readable_allowed_keys_makes_the_sweep_touch_nothing_and_say_so()
+    {
+        await using var kit = await OpenAsync(reverse: false);
+        var logical = kit.LibraryPrefix + "c1:marked";
+        await MarkAsync(kit, RecordSide.Dst, RecordSide.Src, logical, "m1");
+        await kit.RawDst.HashDeleteAsync(kit.StateKey, StateFields.AllowedKeysDestination);
+        var reports = new List<(string Kind, string Detail)>();
+        var sweeper = Sweeper(kit, _ => kit.ReadStateAsync(), report: (kind, detail) => reports.Add((kind, detail)));
+
+        (await sweeper.StepAsync(Ct)).Should().BeFalse();
+        kit.Time.Advance(OrphanAfter);
+        (await sweeper.StepAsync(Ct)).Should().BeFalse();
+
+        (await kit.RawDst.KeyExistsAsync(Marker(kit, RecordSide.Dst, logical))).Should().BeTrue();
+        reports.Should().ContainSingle(report => report.Kind == InstanceMover.AllowedKeysAlert);
+    }
+
     private static async Task MarkAsync(TwoServerKit kit, RecordSide marking, RecordSide other, string logical, string marker)
     {
         await Raw(kit, other).StringSetAsync(Records(kit, other, logical).Effect.Data, "old");

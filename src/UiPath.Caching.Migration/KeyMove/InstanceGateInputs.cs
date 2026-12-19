@@ -41,6 +41,8 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         {
             Settings = gates.Settings,
             DestinationBarrierAllowsAdmin = AllowsAdmin(node.Connections.Barrier(RecordSide.Dst).Multiplexer),
+            AllowedKeyRefusal = AllowedKeyRefusalOf(gates),
+            ApprovedAllowedKeys = InstanceAllowedKeys.Encode(gates.Settings, gates.Source, gates.Destination),
             SourceControlSplit = SplitsControl(node.Placement.Names(RecordSide.Src), capabilities.Source),
             DestinationClockRegressionBound = gates.ClockRegressionBound,
             ReadPlainWritesDrained = ct => PlainWritesDrainedAsync(group, ct),
@@ -61,6 +63,27 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         return advertised.All(advert => advert.Age >= TimeSpan.Zero && advert.Age <= fresh &&
             (advert.Acknowledges(group, state) || (prior is not null && advert.Acknowledges(group, prior))));
     }
+
+    /// <summary>The start failure for the first allowed key, source list first, that a cache could own or scan or that is a library name; null when there is none.</summary>
+    internal static GateFailure? AllowedKeyRefusalOf(InstanceGateParts gates)
+    {
+        foreach (var (label, keys, side) in new[] { ("src", gates.Settings.AllowedSourceKeys, gates.Source), ("dst", gates.Settings.AllowedDestinationKeys, gates.Destination) })
+        {
+            foreach (var key in keys ?? [])
+            {
+                if (gates.Registration.AllowedKeyRefusal(side, key) is { } why)
+                {
+                    return new GateFailure(KeyMoveGateIds.StartAllowedKey, $"{label}:{why}:{key}");
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The keys the settings allow, for the dry run, which runs before any record holds them; null when the start gate would refuse the list, so an invalid list never takes a cache-owned key out of the estimate.</summary>
+    internal static InstanceAllowedKeys? AllowedKeysForDryRun(InstanceGateParts gates) =>
+        AllowedKeyRefusalOf(gates) is null ? InstanceAllowedKeys.FromSettings(gates.Settings, gates.Source, gates.Destination) : null;
 
     internal static bool AllowsAdmin(IConnectionMultiplexer connection) => ConfigurationOptions.Parse(connection.Configuration).AllowAdmin;
 
@@ -150,7 +173,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             source ? new PerReadState(readers.SourceState) : readers.DestinationState,
             source ? gates.SourceAdverts : readers.DestinationAdverts,
             (g, fleet) => stability.Observe(g, fleet, options.AdvertFresh),
-            new InstanceInventoryReader(scanner, source ? gates.Source : gates.Destination, raw, gates.Registration, time, hashCap: hashCap),
+            new InstanceInventoryReader(scanner, source ? gates.Source : gates.Destination, raw, gates.Registration, time, hashCap: hashCap, allowedKeys: source ? gates.Settings.AllowedSourceKeys : gates.Settings.AllowedDestinationKeys),
             node.Generations,
             new PreflightChecker(topology, state, time),
             capabilities.Of(side),

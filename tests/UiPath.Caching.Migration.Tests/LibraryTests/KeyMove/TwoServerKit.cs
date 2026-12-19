@@ -210,7 +210,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
     }
 
     public static StateTarget Target(StateRecord from, string state = "S1", string direction = "fwd") =>
-        new(state, direction, 0, from.Ep + 1, MoveScripts.NewNonce(), StateRecord.FormatPrev(from.State, from.Direction, from.NPop, from.Ep, from.Id), 2);
+        new(state, direction, 0, from.Ep + 1, MoveScripts.NewNonce(), StateRecord.FormatPrev(from.State, from.Direction, from.NPop, from.Ep, from.Id), 2, Set: [(StateFields.AllowedKeysSource, "v1:"), (StateFields.AllowedKeysDestination, "v1:")]);
 
     /// <summary>The off state, <c>dur=1</c>, with one managed cache, created on the Dst.</summary>
     public async Task<StateRecord> SeedAsync()

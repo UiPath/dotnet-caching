@@ -306,10 +306,10 @@ public sealed partial class InstanceMoveGateTests
         var step = TimeSpan.FromSeconds(2);
 
         // The destination walks from 0 s to 30 s, the source from 50 s to 90 s: at 90 s the destination is a window old.
-        await StartAsync(input.Destination, new(Refresh: true, input.Start.State.Identity));
+        await StartAsync(input.Destination, new(Refresh: true, input.Start.State.Identity, Allowed: InstanceAllowedKeys.Persisted(input.Start.State)));
         time.Advance(TimeSpan.FromSeconds(30));
         time.Advance(TimeSpan.FromSeconds(20));
-        await StartAsync(input.Source, new(false));
+        await StartAsync(input.Source, new(false, Allowed: InstanceAllowedKeys.Persisted(input.Start.State)));
         var steps = 0;
         var failures = await DecideAsync();
         while (failures.Count != 0 && steps < 400)

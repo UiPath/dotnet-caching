@@ -53,7 +53,7 @@ public sealed class InstanceSideTests
 
         var memory = new PrimaryMemory(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0), 0, 0);
         var guard = new InstanceHeadroomGuard((_, _) => Task.FromResult<IReadOnlyList<PrimaryMemory>>([memory]), options, clock);
-        var state = new StateRecord(stage, MoverPasses.Forward, 1, Nonce, true, 1, string.Empty, 1, string.Empty, string.Empty, Nonce, string.Empty, string.Empty, string.Empty);
+        var state = new StateRecord(stage, MoverPasses.Forward, 1, Nonce, true, 1, string.Empty, 1, string.Empty, string.Empty, Nonce, string.Empty, string.Empty, string.Empty, Values: new Dictionary<string, string> { [StateFields.AllowedKeysSource] = "v1:", [StateFields.AllowedKeysDestination] = "v1:" });
         var mover = new InstanceMover(
             Group,
             placement.Witnesses(sides.Generations, clock),

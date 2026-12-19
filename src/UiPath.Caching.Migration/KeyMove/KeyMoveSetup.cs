@@ -12,6 +12,9 @@ internal sealed record KeyMoveSetup(
     /// <summary>The registered caches, which the router binds a codec and a key map to.</summary>
     public IReadOnlyList<KeyMoveCache> Caches { get; init; } = [];
 
+    /// <summary>The scan patterns of every routed cache with versioned keys, whether it is in the move or not; the library sweeps the keys of the other versions of such a cache when it clears.</summary>
+    public IReadOnlyList<string> RoutedScanPatterns { get; init; } = [];
+
     /// <summary>The codec's verdict on stored values, for the inventory; null counts every owned key as movable.</summary>
     public IValueClassifier? Values { get; init; }
 
