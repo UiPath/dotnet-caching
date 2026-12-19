@@ -154,7 +154,15 @@ internal sealed record InstanceKeyRegistration(
         }
 
         // The physical name is rebuilt with the connector prefix: when that is the library's own, a name outside the library prefix still lands on a raw record of the move.
-        return side.IsRawRecordKey(key) || NativeTypes.Any(type => ClassifyLibrary(side, key, type) is not null) ? "library_name" : null;
+        try
+        {
+            return side.IsRawRecordKey(key) || NativeTypes.Any(type => ClassifyLibrary(side, key, type) is not null) ? "library_name" : null;
+        }
+        catch (FormatException)
+        {
+            // A reserved name with a malformed group is no key an operator may allow; it is refused, not thrown.
+            return "malformed_library_name";
+        }
     }
 
     public InstanceKeyClass Classify(InstanceSide side, string logical, RedisType type, out string? owner)

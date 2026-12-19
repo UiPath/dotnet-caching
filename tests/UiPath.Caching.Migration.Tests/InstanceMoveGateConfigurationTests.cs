@@ -118,6 +118,18 @@ public sealed class InstanceMoveGateConfigurationTests
     }
 
     [Theory]
+    [InlineData("AllowedSourceKeys")]
+    [InlineData("AllowedDestinationKeys")]
+    public void A_single_string_where_a_list_is_required_fails_at_startup_and_names_the_setting(string setting)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { [$"Router:InstanceMove:{setting}"] = "router:inventory" }).Build();
+
+        var read = () => InstanceMoveGateConfiguration.Bind(Input(), configuration.GetSection("Router"));
+
+        read.Should().Throw<InvalidOperationException>().WithMessage($"*Router:InstanceMove:{setting}*list*");
+    }
+
+    [Theory]
     [InlineData("1.5", "99", true)]
     [InlineData("0.5", "99", false)]
     [InlineData("1.5", "-1", false)]

@@ -12,6 +12,9 @@ internal sealed record InstanceGateApproval(
 
     private StateTarget? RequestedTarget { get; init; }
 
+    /// <summary>The stored allowed keys the evidence was read under, as the state holds them (empty for none); null for the start, which stores them itself. A write is refused once either differs.</summary>
+    private (string Source, string Destination)? AllowedKeys { get; init; }
+
     private long IssuedAt { get; } = Clock.GetTimestamp();
 
     private TimeSpan Lifetime { get; } = ExpiresAt - Clock.GetUtcNow();
@@ -21,12 +24,14 @@ internal sealed record InstanceGateApproval(
         {
             RequestedTarget = target,
             CloseFields = target.State == KeyMoveStates.Done ? InstanceGateWrite.ReadCloseFields(prior) : null,
+            AllowedKeys = StoredAllowedKeys(prior, ClassifyTransition(target.Prev, target.State, target.Direction, target.NPop).Name),
         };
 
     public static InstanceGateApproval ForPending(string group, StateRecord pending, GenerationPair generations, DateTimeOffset expiresAt, TimeProvider clock, TimeSpan clockRegressionBound) =>
         new(group, pending.Prev, pending.State, pending.Direction, pending.NPop, pending.Ep, pending.Id, pending.MoveId, pending.Claim, generations, expiresAt, clock, clockRegressionBound)
         {
             CloseFields = pending.State == KeyMoveStates.Done ? InstanceGateWrite.ReadCloseFields(pending) : null,
+            AllowedKeys = StoredAllowedKeys(pending, ClassifyTransition(pending.Prev, pending.State, pending.Direction, pending.NPop).Name),
         };
 
     public static string? Transition(string previous, string state, string direction, int nPop)
@@ -99,7 +104,7 @@ internal sealed record InstanceGateApproval(
         // shortfall through execution, even if the leader and Redis wall clocks move together.
         // Redis expiration can still see the key in the deadline millisecond itself.
         var deadline = (redisTime + (remaining - ClockRegressionBound)).ToUnixTimeMilliseconds() - 1;
-        return deadline > 0 ? new InstanceGateWrite(deadline, CloseFields) : null;
+        return deadline > 0 ? new InstanceGateWrite(deadline, CloseFields, AllowedKeys) : null;
     }
 
     public bool Matches(string group, StateExpectation expected, StateTarget target)
@@ -115,5 +120,12 @@ internal sealed record InstanceGateApproval(
 
     public bool Matches(string group, StateRecord pending) =>
         group == Group && pending.Prev == Predecessor && pending.State == State && pending.Direction == Direction &&
-        pending.NPop == NPop && pending.Ep == Epoch && pending.Id == Id && pending.MoveId == MoveId && pending.Claim == Claim;
+        pending.NPop == NPop && pending.Ep == Epoch && pending.Id == Id && pending.MoveId == MoveId && pending.Claim == Claim &&
+        (AllowedKeys is not { } keys || (pending.Field(StateFields.AllowedKeysSource) == keys.Source && pending.Field(StateFields.AllowedKeysDestination) == keys.Destination));
+
+    // A gate that approves a step past the start has read both sets (an unreadable set refuses it), so a state with none to guard is one no gate reads.
+    private static (string Source, string Destination)? StoredAllowedKeys(StateRecord state, string? transition) =>
+        transition != "X1" && state.Field(StateFields.AllowedKeysSource) is { Length: > 0 } source && state.Field(StateFields.AllowedKeysDestination) is { Length: > 0 } destination
+            ? (source, destination)
+            : null;
 }

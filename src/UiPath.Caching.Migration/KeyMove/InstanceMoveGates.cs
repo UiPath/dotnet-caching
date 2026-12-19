@@ -111,6 +111,12 @@ internal static partial class InstanceMoveGates
             return new InstanceGateDecision([unavailable]);
         }
 
+        // The switch reads no inventory, so the stored keys are checked here, before the write that closes the NoOrigin writes: a group whose keys cannot be read is aborted, not switched.
+        if (StoredKeysFailure(window.Pending ?? input.Start.State, SourceInventory) is { } unreadable)
+        {
+            return new InstanceGateDecision([unreadable]);
+        }
+
         var failures = new List<GateFailure>();
         var generations = await ReadGenerationsAsync(input, failures, cancellationToken).ConfigureAwait(false);
         if (generations is { } current)
@@ -690,6 +696,10 @@ internal static partial class InstanceMoveGates
         var side = role == RecordSide.Src ? input.Source : input.Destination;
         return await ReadAsync(gate, () => side.Inventory(listingBudget, request with { Allowed = stored }, cancellationToken), failures).ConfigureAwait(false);
     }
+
+    /// <summary>The failure of a started move whose stored allowed keys are missing or unreadable; null for a readable set.</summary>
+    private static GateFailure? StoredKeysFailure(StateRecord state, string gate) =>
+        InstanceAllowedKeys.Persisted(state) is null ? new GateFailure(gate, InstanceMover.AllowedKeysWait) : null;
 
     private static Task<bool> ReadAsync(string gate, Func<Task> read, List<GateFailure> failures, string? side = null) =>
         ReadAsync(

@@ -9,14 +9,21 @@ internal sealed partial class MoveScripts
         local guard = tonumber(ARGV[#ARGV])
         local holds = redis.call('HMGET', KEYS[1], 'hold:op', 'hold:auto')
         if (holds[1] and holds[1] ~= '') or (holds[2] and holds[2] ~= '') then return 0 end
-        local residueCount = tonumber(ARGV[guard + 1])
+        for k, f in ipairs({'ak:src', 'ak:dst'}) do
+          local want = ARGV[guard + k]
+          if want ~= '' then
+            local held = redis.call('HGET', KEYS[1], f)
+            if (held and '+' .. held or '-') ~= want then return 0 end
+          end
+        end
+        local residueCount = tonumber(ARGV[guard + 3])
         if residueCount >= 0 then
           local actualCount = 0
           for _, field in ipairs(redis.call('HKEYS', KEYS[1])) do
             if string.sub(field, 1, 4) == 'res:' then actualCount = actualCount + 1 end
           end
           if actualCount ~= residueCount then return 0 end
-          for i = guard + 2, #ARGV - 1, 2 do
+          for i = guard + 4, #ARGV - 1, 2 do
             local stored = redis.call('HGET', KEYS[1], ARGV[i])
             if not stored and string.sub(ARGV[i], 1, 4) == 'res:' then return 0 end
             if (stored or '') ~= ARGV[i + 1] then return 0 end
@@ -49,8 +56,11 @@ internal sealed partial class MoveScripts
 
         var fields = gate.CloseFields;
         var residueCount = fields is null ? -1 : fields.Length - 2;
-        return [.. basic, gate.Deadline, residueCount, .. (fields ?? []).SelectMany(field => new[] { field.Name, field.Value }), basic.Length + 1];
+        return [.. basic, gate.Deadline, AllowedKeyArgument(gate.AllowedKeys?.Source), AllowedKeyArgument(gate.AllowedKeys?.Destination), residueCount, .. (fields ?? []).SelectMany(field => new[] { field.Name, field.Value }), basic.Length + 1];
     }
+
+    // An empty argument leaves the field unchecked; otherwise the field must hold the value (marked +) or be absent (-), as the approval read it.
+    private static RedisValue AllowedKeyArgument(string? stored) => stored is null ? string.Empty : stored.Length == 0 ? "-" : "+" + stored;
 
     private static ConditionPlan GuardStateWrite(ConditionPlan plan, RedisKey state, HashEntry[] held, InstanceGateWrite? gate)
     {
@@ -69,8 +79,14 @@ internal sealed partial class MoveScripts
             return new ConditionPlan(ExpectationFailed, [], null);
         }
 
+        if (gate.AllowedKeys is { } keys && (Field(held, StateFields.AllowedKeysSource) != keys.Source || Field(held, StateFields.AllowedKeysDestination) != keys.Destination))
+        {
+            return new ConditionPlan(ExpectationFailed, [], null);
+        }
+
         var conditions = gate.CloseFields is { } close ? CloseStateConditions(state, held, close) :
             new[] { FieldCondition(state, held, StateFields.HoldOp), FieldCondition(state, held, StateFields.HoldAuto) };
+        conditions = gate.AllowedKeys is null || conditions is null ? conditions : [.. conditions, FieldCondition(state, held, StateFields.AllowedKeysSource), FieldCondition(state, held, StateFields.AllowedKeysDestination)];
         return conditions is null
             ? new ConditionPlan(ExpectationFailed, [], null)
             : plan with { Conditions = [.. plan.Conditions, .. conditions] };

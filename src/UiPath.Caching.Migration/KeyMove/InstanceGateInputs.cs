@@ -21,6 +21,9 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         ArgumentNullException.ThrowIfNull(start);
         var capabilities = await CapabilitiesAsync(cancellationToken).ConfigureAwait(false);
         var group = start.Group;
+
+        // Only a fresh start reads this node's allowed-key lists; a move that holds a record carries the keys its start stored, whatever this node's settings say.
+        var fresh = start.State.State == KeyMoveStates.Off;
         var source = node.Views.Raw(RecordSide.Src);
         var sides = _sides.AddOrUpdate(
             group,
@@ -41,8 +44,8 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         {
             Settings = gates.Settings,
             DestinationBarrierAllowsAdmin = AllowsAdmin(node.Connections.Barrier(RecordSide.Dst).Multiplexer),
-            AllowedKeyRefusal = AllowedKeyRefusalOf(gates),
-            ApprovedAllowedKeys = InstanceAllowedKeys.Encode(gates.Settings, gates.Source, gates.Destination),
+            AllowedKeyRefusal = fresh ? AllowedKeyRefusalOf(gates) : null,
+            ApprovedAllowedKeys = fresh ? InstanceAllowedKeys.Encode(gates.Settings, gates.Source, gates.Destination) : null,
             SourceControlSplit = SplitsControl(node.Placement.Names(RecordSide.Src), capabilities.Source),
             DestinationClockRegressionBound = gates.ClockRegressionBound,
             ReadPlainWritesDrained = ct => PlainWritesDrainedAsync(group, ct),
