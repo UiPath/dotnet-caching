@@ -1,4 +1,6 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
@@ -90,6 +92,216 @@ public sealed class InstanceHostGatesTests
         maintainer(Group).Check().Should().Be(new GateFailure("instance.maintainer_pattern", "source_pattern"));
     }
 
+    [Fact]
+    public void The_streams_of_a_moved_group_are_held_until_its_first_acknowledgement_tells_whether_the_move_lasts()
+    {
+        var streams = Streams();
+        streams.Rearm();
+
+        streams.Hold.HoldsStream("st:a").Should().BeTrue("a maintainer may run before the state is read");
+        streams.Hold.HoldsStream("st:other").Should().BeFalse();
+
+        streams.Acknowledge(Group, InstanceStates.Acted(KeyMoveStates.Done, 9));
+
+        streams.Hold.HoldsStream("st:a").Should().BeFalse("a move that is over holds nothing");
+    }
+
+    [Fact]
+    public void A_library_start_judges_the_departed_nodes_again_so_a_node_that_came_back_holds_its_group()
+    {
+        var streams = Streams();
+        streams.Rearm();
+        streams.Hold.UpdateDeparted(["consumer-1"]);
+        streams.Hold.Holds("st:a", "consumer-1").Should().BeFalse("the earlier attempt judged that node departed");
+
+        streams.Rearm();
+
+        streams.Hold.Holds("st:a", "consumer-1").Should().BeTrue("it may be back, and this attempt has not judged the list");
+    }
+
+    [Fact]
+    public void A_node_whose_library_never_starts_holds_no_stream_so_its_maintainer_works_as_it_does_without_a_move()
+    {
+        var streams = Streams();
+
+        streams.Hold.HoldsStream("st:a").Should().BeFalse("nothing arms the hold until a library start");
+        streams.Hold.HoldsStream("st:b").Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_group_that_neither_instance_holds_a_move_record_for_lets_go_of_its_streams()
+    {
+        var streams = Streams();
+        streams.Rearm();
+
+        streams.Hold.HoldsStream("st:b").Should().BeTrue();
+        streams.Release(Group, 1);
+
+        streams.Hold.HoldsStream("st:b").Should().BeFalse();
+
+        streams.Acknowledge(Group, InstanceStates.Acted(KeyMoveStates.Preparing, 3));
+        streams.Hold.HoldsStream("st:b").Should().BeTrue("a move that starts holds them again");
+    }
+    [Fact]
+    public void A_library_start_holds_the_streams_again_that_an_earlier_attempt_let_go()
+    {
+        var streams = Streams();
+        streams.Acknowledge(Group, InstanceStates.Acted(KeyMoveStates.Done, 9));
+        streams.Hold.HoldsStream("st:a").Should().BeFalse();
+
+        streams.Rearm();
+
+        streams.Hold.HoldsStream("st:a").Should().BeTrue("another node may have started a move meanwhile");
+        streams.Acknowledge(Group, InstanceStates.Acted(KeyMoveStates.Done, 9));
+        streams.Hold.HoldsStream("st:a").Should().BeFalse("a fresh acknowledgement lets them go again");
+    }
+
+    [Fact]
+    public void A_library_start_lets_go_of_a_groups_streams_only_on_rules_stamped_with_a_read_of_its_own_attempt()
+    {
+        var done = InstanceStates.Acted(KeyMoveStates.Done, 9);
+        var reads = 4L;
+        var streams = Streams();
+        streams.ReadsOf = _ => reads;
+        streams.Rearm();
+
+        var acknowledged = streams.Acknowledge(Group, done with { Reads = 4 });
+        streams.Release(Group, 4);
+
+        acknowledged.Should().BeFalse("the rules stand on a read an earlier attempt made, so the acknowledgement waits");
+        streams.Hold.HoldsStream("st:a").Should().BeTrue("neither path releases from a cached state");
+
+        reads++;
+
+        streams.Acknowledge(Group, done with { Reads = 4 }).Should().BeFalse("a read made since does not vouch for rules evaluated before it");
+        streams.Release(Group, 4);
+        streams.Hold.HoldsStream("st:a").Should().BeTrue("the monitor's count is not the one the rules stand on");
+
+        streams.Acknowledge(Group, done with { Reads = 5 }).Should().BeTrue();
+        streams.Hold.HoldsStream("st:a").Should().BeFalse("rules evaluated from a read of this attempt let them go");
+        streams.Rearm();
+        streams.Release(Group, 5);
+        streams.Hold.HoldsStream("st:a").Should().BeTrue("the next start waits for its own read again");
+        streams.Release(Group, 6);
+        streams.Hold.HoldsStream("st:a").Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_move_that_lasts_holds_the_streams_whatever_the_reads_are()
+    {
+        var streams = Streams();
+        streams.ReadsOf = _ => 0;
+        streams.Rearm();
+
+        streams.Acknowledge(Group, InstanceStates.Acted(KeyMoveStates.Preparing, 3)).Should().BeTrue();
+
+        streams.Hold.HoldsStream("st:a").Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("st:a*", false)]
+    [InlineData("st:*", false)]
+    [InlineData("*", true)]
+    [InlineData("other:*", true)]
+    public void A_scan_pattern_that_stays_in_the_namespace_starts_whichever_of_the_streams_it_covers(string written, bool outside)
+    {
+        var options = new RedisStreamsTopicOptions { MaintainerSearchPattern = written };
+
+        (RouterServiceCollectionExtensions.StreamPatternOutsideNamespace(options, new CacheOptions { KeyNamespace = "ns" }, string.Empty, Streams(), [Group]) is not null).Should().Be(outside);
+    }
+
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, false)]
+    public void A_pub_sub_destination_clears_on_its_own_subscription_gap_and_another_transport_only_while_monitored(bool pubSub, bool monitored, bool clears)
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(Microsoft.Extensions.Options.Options.Create(new CacheOptions { ConnectionMonitorEnabled = monitored }));
+        if (pubSub)
+        {
+            services.AddSingleton<RedisPubSubTopicProvider>(_ => throw new InvalidOperationException("Only its registration is read."));
+        }
+
+        using var provider = services.BuildServiceProvider();
+
+        RouterServiceCollectionExtensions.DestinationClearsOnGap(provider).Should().Be(clears);
+    }
+
+    [Fact]
+    public void A_custom_stream_key_strategy_is_refused_for_the_named_destination_maintainer_since_the_hold_names_the_default_streams()
+    {
+        RouterServiceCollectionExtensions.CustomStreamKeyStrategyRefusal(new RedisStreamsTopicOptions { RedisStreamKeyStrategy = new FixedStrategy("st:") }).Should().Contain("RedisStreamKeyStrategy");
+        RouterServiceCollectionExtensions.CustomStreamKeyStrategyRefusal(new RedisStreamsTopicOptions()).Should().BeNull();
+    }
+
+    [Fact]
+    public void A_topic_override_that_reads_what_its_configured_entry_set_is_refused_too()
+    {
+        var settings = new Dictionary<string, string?> { ["Topics:0:Name"] = "orders", ["Topics:0:MaxLength"] = "77" };
+        var section = Microsoft.Extensions.Configuration.MemoryConfigurationBuilderExtensions.AddInMemoryCollection(new Microsoft.Extensions.Configuration.ConfigurationBuilder(), settings).Build().GetSection("Topics");
+        var topics = new PerTopicOptionsRegistry<RedisStreamsTopicOptions>(section);
+        topics.Configure("orders", options =>
+        {
+            if (options.MaxLength == 77)
+            {
+                options.RedisStreamKeyStrategy = new FixedStrategy("st:");
+            }
+        });
+
+        RouterServiceCollectionExtensions.CustomStreamKeyStrategyRefusal(new RedisStreamsTopicOptions(), topics).Should().NotBeNull("the entry is bound before the code runs");
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void A_custom_stream_key_strategy_set_for_one_topic_is_refused_too(bool overridden, bool refused)
+    {
+        var topics = new PerTopicOptionsRegistry<RedisStreamsTopicOptions>(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build().GetSection("Topics"));
+        topics.Configure("items", options => options.MaxLength = 10);
+        if (overridden)
+        {
+            topics.Configure("orders", options => options.RedisStreamKeyStrategy = new FixedStrategy("st:"));
+        }
+
+        (RouterServiceCollectionExtensions.CustomStreamKeyStrategyRefusal(new RedisStreamsTopicOptions(), topics) is not null).Should().Be(refused);
+    }
+
+    [Theory]
+    [InlineData(false, false, false, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(true, false, true, true)]
+    [InlineData(true, true, true, true)]
+    [InlineData(false, false, true, false)]
+    public void The_source_exempts_the_keys_of_a_maintainer_only_when_one_sweeps_it(bool named, bool declared, bool sourceIsApplication, bool exempts)
+    {
+        var application = Substitute.For<IRedisConnector>();
+        var source = sourceIsApplication ? application : Substitute.For<IRedisConnector>();
+        var services = new ServiceCollection();
+        services.AddSingleton(application);
+        services.AddSingleton(Microsoft.Extensions.Options.Options.Create(new RedisCacheOptions()));
+        services.AddSingleton(Microsoft.Extensions.Options.Options.Create(new CacheOptions { KeyNamespace = "ns" }));
+        services.AddSingleton(Microsoft.Extensions.Options.Options.Create(new RedisStreamsTopicOptions { Enabled = true }));
+        services.AddSingleton<RedisStreamsTopicProvider>(_ => throw new InvalidOperationException("Only its registration is read."));
+        using var provider = services.BuildServiceProvider();
+        var move = new InstanceMoveSpec([Group], source, null!, declared ? "*" : null) { Destination = named ? Substitute.For<IRedisConnector>() : application };
+
+        var keys = RouterServiceCollectionExtensions.SourceMaintainerKeys(provider, move);
+
+        (keys is not null).Should().Be(exempts);
+    }
+
+    [Theory]
+    [InlineData("st:", false)]
+    [InlineData("", true)]
+    public void The_scan_pattern_a_maintainer_with_a_custom_stream_key_strategy_resolves_is_the_one_checked(string strategyPrefix, bool outside)
+    {
+        var options = new RedisStreamsTopicOptions { RedisStreamKeyStrategy = new FixedStrategy(strategyPrefix) };
+
+        (RouterServiceCollectionExtensions.StreamPatternOutsideNamespace(options, new CacheOptions { KeyNamespace = "ns" }, string.Empty, Streams(), [Group]) is not null).Should().Be(outside);
+    }
+
     private static InstanceGateParts Parts(InstanceHostOptions options) => InstanceMoveHost.GatesOf(
         options,
         new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, Streams()),
@@ -111,4 +323,9 @@ public sealed class InstanceHostGatesTests
         new UnknownTopics(),
         new UnknownTopics(),
         NullLogger.Instance);
+
+    private sealed class FixedStrategy(string prefix) : UiPath.Caching.Broadcast.Redis.IRedisStreamKeyStrategy
+    {
+        public RedisKey GetRedisKey(TopicKey topicKey) => prefix + topicKey.Name;
+    }
 }

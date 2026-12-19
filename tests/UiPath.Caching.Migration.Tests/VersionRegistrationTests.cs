@@ -60,6 +60,22 @@ public sealed class VersionRegistrationTests : RouterTestBase
         keys.VersionOf("xyz:l:v1:k").Should().BeNull("a key under another prefix is not the cache's");
     }
 
+    [Fact]
+    public async Task A_version_key_in_the_reserved_keyspace_is_refused_and_never_a_sweep_candidate()
+    {
+        var reserved = new StackReservedKeyspace();
+        var keys = VersionedRedisKeys.Create(LFormat, StandardKeyParts.None, "v2", k => "pre:" + Versioned(k, "v2"), "items", "registration", reserved);
+        var sweep = new RecordingSweep();
+
+        keys.KeyOf("k", "v1").Should().Be("pre:l:v1:k", "nothing is reserved yet");
+        reserved.Reserve("pre:l:v1:");
+        keys.Invoking(k => k.KeyOf("k", "v1")).Should().Throw<InvalidOperationException>().WithMessage("*'items'*pre:l:v1:*");
+        keys.KeyOf("k", "v3").Should().Be("pre:l:v3:k");
+        await keys.SweepAsync(sweep, ["v1", "v3"], "items", TestContext.Current.CancellationToken);
+
+        sweep.Calls.Single().Owned("pre:l:v3:k").Should().BeTrue();
+        sweep.Calls.Single().Owned("pre:l:v1:k").Should().BeFalse("a key in the reserved keyspace is never swept");
+    }
     [Theory]
     [InlineData("l:~west~v1~items:k", "v1")]
     [InlineData("l:~east~v1~items:k", null)]
@@ -333,6 +349,40 @@ public sealed class VersionRegistrationTests : RouterTestBase
         var act = () => VersionKeySweep.CreateAsync(connector, string.Empty, Clock, Ct);
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*not UTF-8*");
+    }
+
+    [Fact]
+    public async Task A_destination_whose_prefix_cannot_be_read_fails_the_router_start_and_does_not_take_an_empty_prefix()
+    {
+        var database = InterceptingProxy.Wrap<IDatabase>(null!, (method, args) =>
+            method.Name == nameof(IDatabase.ExecuteAsync) && args[0] is "ECHO" ? Task.FromException<RedisResult>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "down")) : InterceptingProxy.Proceed);
+        var connector = InterceptingProxy.Wrap<IRedisConnector>(null!, (method, _) => method.Name switch
+        {
+            "get_Database" => database,
+            nameof(IRedisConnector.ConnectAsync) => ValueTask.CompletedTask,
+            _ => InterceptingProxy.Proceed,
+        });
+
+        var act = () => UiPath.Caching.Migration.KeyMove.MoveViews.VerifiedPrefixAsync(connector, string.Empty, "destination", Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, Ct);
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*could not be verified*");
+    }
+
+    [Fact]
+    public async Task A_sweep_keeps_the_prefix_it_is_given_when_its_own_probe_of_the_connector_fails()
+    {
+        var database = InterceptingProxy.Wrap<IDatabase>(null!, (method, args) =>
+            method.Name == nameof(IDatabase.ExecuteAsync) && args[0] is "ECHO" ? Task.FromException<RedisResult>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "down")) : InterceptingProxy.Proceed);
+        var connector = InterceptingProxy.Wrap<IRedisConnector>(null!, (method, _) => method.Name switch
+        {
+            "get_Database" => database,
+            nameof(IRedisConnector.ConnectAsync) => ValueTask.CompletedTask,
+            _ => InterceptingProxy.Proceed,
+        });
+
+        var sweep = await VersionKeySweep.CreateAsync(connector, "{d}:", Clock, Ct);
+
+        sweep.Prefix.Should().Be("{d}:", "the prefix the router verified stands in, so the sweep never reads the unprefixed keyspace");
     }
 
     [Fact]

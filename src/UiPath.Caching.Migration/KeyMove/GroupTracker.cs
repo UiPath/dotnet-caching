@@ -18,6 +18,9 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private bool _regressed;
     private long? _readAt;
     private long _reads;
+    private long _sampledReads;
+    private bool _sampleFresh;
+    private string? _released;
     private long? _durZeroSince;
     private string? _durZeroIdentity;
     private bool _dstReadFailed;
@@ -137,6 +140,13 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
             _state = record;
             _readAt = now;
             _reads++;
+            if (_sampleFresh)
+            {
+                // The control sample taken for this very read: the read a release of the streams may stand on.
+                _sampledReads = _reads;
+                _sampleFresh = false;
+            }
+
             _dstReadFailed = false;
             _dstSampleFailed = false;
             _regressed = false;
@@ -173,6 +183,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         {
             _sample = sample;
             _sampled = srcReadAlert is null;
+            _sampleFresh = srcReadAlert is null;
             _srcReadAlert = srcReadAlert;
             _recordFound |= sample is not null;
             if (sample is null || sample.Durable)
@@ -185,6 +196,26 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
                 _sampleDurZeroIdentity = $"{sample.Ep}:{sample.Id}";
                 _sampleDurZeroSince = time.GetTimestamp();
             }
+        }
+    }
+
+    /// <summary>For a start that keeps this tracker from an earlier one: the control sample it holds is no evidence for a release, and the next read takes a new one even when the destination's record is unchanged.</summary>
+    public void ForgetSample()
+    {
+        lock (_gate)
+        {
+            _sampledReads = 0;
+            _sampleFresh = false;
+            _released = null;
+        }
+    }
+
+    /// <summary>A release of the streams was applied on a fresh sample of this identity: the sample may be reused again until the identity changes or the next start.</summary>
+    public void Released(ActedState acted)
+    {
+        lock (_gate)
+        {
+            _released = $"{acted.Ep}:{acted.Id}";
         }
     }
 
@@ -267,7 +298,10 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
                 _dstSampleFailed,
                 _srcReadAlert,
                 _srcRetired,
-                _sample is { } held && IsFinishedFormatMove(held));
+                _sample is { } held && IsFinishedFormatMove(held),
+                _reads,
+                _sampledReads,
+                _released);
         }
     }
 

@@ -4,7 +4,10 @@ internal sealed record InstanceMaintainerPatterns(string ConnectionPrefix, strin
 {
     private const string Gate = "instance.maintainer_pattern";
 
-    public GateFailure? Check()
+    public GateFailure? Check() => CheckDestination() ?? (NativeStreamKey.Length == 0 ? null : CheckSource());
+
+    /// <summary>Only the destination's pattern: it stays in the stream namespace and matches the stream's own key.</summary>
+    public GateFailure? CheckDestination()
     {
         // A group with no stream, as with broadcast off, has no maintainer to check.
         if (NativeStreamKey.Length == 0)
@@ -20,6 +23,11 @@ internal sealed record InstanceMaintainerPatterns(string ConnectionPrefix, strin
             return new GateFailure(Gate, "destination_pattern");
         }
 
+        return null;
+    }
+
+    private GateFailure? CheckSource()
+    {
         var sourcePattern = SourcePattern ?? MasterScanner.EscapeGlob(ConnectionPrefix) + DestinationPattern;
         var sourceNamespace = MasterScanner.EscapeGlob(ConnectionPrefix + NativeStreamPrefix);
         return sourcePattern.StartsWith(sourceNamespace, StringComparison.Ordinal) && GlobPatterns.Matches(sourcePattern, ConnectionPrefix + NativeStreamKey)

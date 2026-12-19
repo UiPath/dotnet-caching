@@ -18,4 +18,7 @@ internal sealed record GroupView(
     bool DstSampleFailed = false,
     string? SrcReadAlert = null,
     bool SrcRetired = false,
-    bool SampleIsFinishedFormatMove = false);
+    bool SampleIsFinishedFormatMove = false,
+    long Reads = 0,
+    long SampledReads = 0,
+    string? Released = null);

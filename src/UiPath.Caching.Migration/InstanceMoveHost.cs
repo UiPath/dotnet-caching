@@ -96,8 +96,9 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
 
             // The replica wait of a durable write goes on the connection that sent its effect.
             var wait = placement.DurableWait(new InstanceDurableWaitOptions(), time, effectScripts.Of, effectChanges);
-            var srcSide = new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, [prefix]);
-            var dstSide = new InstanceSide(views, RecordSide.Dst, placement.Names(RecordSide.Dst), dstCaps, [prefix]);
+            bool Claimed(string key, RedisType type) => InstanceKeyRegistration.ClaimedByCache(node.Setup.KeySpace, options.Move.Groups, key, type);
+            var srcSide = new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, [prefix], options.Gates?.SourceMaintainer, Claimed);
+            var dstSide = new InstanceSide(views, RecordSide.Dst, placement.Names(RecordSide.Dst), dstCaps, [prefix], options.Gates?.DestinationMaintainer, Claimed);
             var sides = new InstanceMoverSides(
                 srcSide,
                 dstSide,
@@ -211,7 +212,10 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             StreamPatterns: [streams.Prefix + "*"],
             NodeListKey: gates.NodeListKey,
             RouterRecords: gates.RouterRecords,
-            DestinationOnlyRecords: gates.DestinationOnlyRecords);
+            DestinationOnlyRecords: gates.DestinationOnlyRecords,
+            SourceMaintainer: gates.SourceMaintainer,
+            DestinationMaintainer: gates.DestinationMaintainer,
+            CacheClaims: (key, type) => InstanceKeyRegistration.ClaimedByCache(keySpace, groups, key, type));
 
         var broadcast = new InstanceMoveBroadcast(BroadcastOf(options.SourceTopics), BroadcastOf(options.DestinationTopics), gates.DestinationPubSubOptIn, options.DestinationClearsOnGap);
         return new InstanceGateParts(
@@ -257,7 +261,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
     };
 
     // A written pattern outside the destination's prefix names no key of the destination, so it is empty and the check refuses.
-    private static string Unprefixed(string pattern, string prefix)
+    internal static string Unprefixed(string pattern, string prefix)
     {
         if (prefix.Length == 0)
         {

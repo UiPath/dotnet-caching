@@ -10,6 +10,9 @@ internal sealed class VersionKeySweep(IRedisConnector connector, string prefix, 
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
+    /// <summary>The prefix the sweep's patterns and deletes carry.</summary>
+    internal string Prefix => prefix;
+
     /// <summary>Resolves the connector's prefix once, when the library starts, so a prefix no pattern can carry fails the start rather than a later Clear.</summary>
     /// <exception cref="InvalidOperationException">The connector's prefix is not UTF-8 text.</exception>
     public static async Task<VersionKeySweep> CreateAsync(IRedisConnector connector, string configuredPrefix, TimeProvider time, CancellationToken cancellationToken)

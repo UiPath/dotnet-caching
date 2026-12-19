@@ -1,5 +1,8 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Migration.Tests.KeyMove;
+using UiPath.Caching.Policies;
+using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Migration.Tests;
 
@@ -42,6 +45,40 @@ public sealed class RoutedSetCacheTests : RouterTestBase
         answer.Should().BeEquivalentTo(await run(new RecordingSetCache(), Ct), "the routed cache returns the set cache's answer");
     }
 
+    [Theory]
+    [MemberData(nameof(Names))]
+    public async Task A_call_on_a_set_served_on_the_destination_that_maps_to_a_reserved_key_is_refused_before_it_reaches_the_cache(string name)
+    {
+        var destination = Substitute.For<IRedisConnector>();
+        var reserved = new StackReservedKeyspace();
+        reserved.Reserve("l:queue:", destination);
+        var routed = new RoutedSetCache(NewCore(), Registration(RedisSet(destination)).WithReservedKeys(reserved), moves: false);
+
+        await FluentActions.Awaiting(() => Operations[name].Run(routed, Ct)).Should().ThrowAsync<InvalidOperationException>().WithMessage("*'queue'*l:queue:*");
+    }
+    [Fact]
+    public async Task A_factory_built_set_served_on_the_destination_is_refused_a_reserved_key()
+    {
+        var destination = Substitute.For<IRedisConnector>();
+        var builder = new RouterBuilder().AddSet(new RouterSetCacheRegistration { Name = "queue", Group = "g", RedisKey = key => "l:queue:" + key }, _ => RedisSet(destination));
+        builder.ReserveKeys("l:queue:", destination);
+        builder.ResolveSets(new ServiceCollection().BuildServiceProvider());
+        await using var router = new Router(NewCore(), builder.Registrations);
+
+        await FluentActions.Awaiting(async () => await router.GetSet("queue").CountAsync<string>(Key, Ct)).Should().ThrowAsync<InvalidOperationException>().WithMessage("*'queue'*l:queue:*");
+    }
+
+    [Fact]
+    public async Task A_set_served_on_another_connection_than_the_destination_is_not_refused_a_reserved_looking_key()
+    {
+        var builder = new RouterBuilder().AddSet(Registration(RedisSet(Substitute.For<IRedisConnector>())));
+        builder.ReserveKeys("l:queue:", Substitute.For<IRedisConnector>());
+        await using var router = new Router(NewCore(), builder.Registrations);
+
+        async Task Act() => await router.GetSet("queue").CountAsync<string>(Key, Ct);
+
+        ((await Record.ExceptionAsync(Act)) is InvalidOperationException).Should().BeFalse("the key reaches the set cache, which is not on the connection the maintainer writes to");
+    }
     [Theory]
     [MemberData(nameof(Names))]
     public async Task A_cache_the_key_move_names_refuses_each_call_until_the_library_is_up(string name)
@@ -141,6 +178,18 @@ public sealed class RoutedSetCacheTests : RouterTestBase
         Cache = cache,
         RedisKey = key => "l:queue:" + key,
     };
+
+    private RedisSetCache RedisSet(IRedisConnector connector) => new(
+        connector,
+        Substitute.For<ISerializerProxy<byte[]>>(),
+        Substitute.For<IResiliencePipelineProvider>(),
+        Substitute.For<ICachingTelemetryProvider>(),
+        new RedisCacheOptions(),
+        new CacheOptions { KeyNamespace = "ns" },
+        new RedisSetCacheOptions(),
+        Substitute.For<ICachePolicyFactory>(),
+        Clock,
+        NullLogger<RedisSetCache>.Instance);
 
     private RouterCore NewCore() => new(Clock, TestSettings.Of(_ => true), NullLogger.Instance);
 }

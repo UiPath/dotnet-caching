@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
@@ -225,6 +226,55 @@ public sealed class HashRegistrationTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_start_whose_attachment_fails_lets_the_stream_holds_go_after_the_node_is_stopped()
+    {
+        var core = NewCore();
+        var cache = new RoutedHashCache<Item>(core, Hash("h"));
+        var router = new Router(core, [("h", typeof(Item), (object)cache)]);
+        var order = new List<string>();
+        var disarmed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var node = new Stopped(order);
+
+        // No hash store in the parts, so the cache cannot prepare and the attachment fails.
+        core.UseLibrary(_ => Task.FromResult(Parts(new FakeMigrationCache(), [node]) with
+        {
+            DisarmHolds = () =>
+            {
+                order.Add("disarm");
+                disarmed.TrySetResult();
+            },
+        }));
+        router.Start();
+
+        try
+        {
+            await disarmed.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+            order.Should().Equal("stop", "disarm");
+        }
+        finally
+        {
+            await router.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_normal_shutdown_closes_the_stream_holds_after_the_node_is_stopped()
+    {
+        var core = NewCore();
+        var cache = new RoutedHashCache<Item>(core, Hash("h"));
+        var router = new Router(core, [("h", typeof(Item), (object)cache)]);
+        var order = new List<string>();
+        core.UseLibrary(_ => Task.FromResult(HashParts() with { DisarmHolds = () => order.Add("disarm") }));
+        router.Start();
+        await router.WaitUntilStartedAsync(TestContext.Current.CancellationToken);
+
+        await router.DisposeAsync();
+
+        order.Should().Equal("disarm");
+    }
+
+    [Fact]
     public void The_binding_of_a_hash_cache_carries_the_field_cap_of_its_registration_and_the_default_when_there_is_none()
     {
         var (cappedClient, cappedClasses) = Bound(Hash("items", maxFields: 6));
@@ -309,6 +359,17 @@ public sealed class HashRegistrationTests : RouterTestBase
         var routed = new RoutedHashCache<Item>(NewCore(), registration);
         routed.Prepare(HashParts() with { Binder = binder, KeyMove = plane }).Commit();
         return (routed.Library.Should().BeOfType<KeyMoveHashClient<Item>>().Subject, classes);
+    }
+
+    private sealed class Stopped(List<string> order) : IHostedService
+    {
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StopAsync(CancellationToken cancellationToken)
+        {
+            order.Add("stop");
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class Stage : IMigrationStageSource

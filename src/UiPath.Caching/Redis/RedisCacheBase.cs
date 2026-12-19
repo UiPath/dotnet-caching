@@ -105,6 +105,9 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     /// <summary>Whether a serializer metric goes anywhere; a call site asks first, so it looks up no format name for a provider that discards them.</summary>
     internal bool SerializerMetricsOn { get; }
 
+    /// <summary>The connection this cache is served on, for a router that must know whether it is the one a reservation protects.</summary>
+    internal IRedisConnector BackingConnector => _redis;
+
     protected ICachingTelemetryProvider Telemetry { get; }
 
     protected bool KeyReadTelemetryEnabled { get; }

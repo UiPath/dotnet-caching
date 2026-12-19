@@ -1,4 +1,5 @@
 using System.Net;
+using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 
@@ -162,6 +163,273 @@ public sealed class InstanceInventoryReaderEvidenceTests
 
         inventory.Classes.GetValueOrDefault(InstanceKeyClass.RouterRecord).Should().Be(registered ? 1 : 0);
         inventory.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource).Should().Be(registered ? 0 : 1);
+    }
+
+    [Fact]
+    public async Task The_stream_maintainers_lock_and_quarantine_hashes_are_its_own_keys_and_a_key_of_another_name_or_type_is_not()
+    {
+        const string Lock = "ns:s:redisstreamhealthmaintainer:lock2";
+        static string Quarantine(string stream) => "ns:h:caching:meta:stream$" + stream + "$";
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [Lock] = "string", [Quarantine("ns:st:items")] = "hash", ["ns:s:redisstreamhealthmaintainer:lock3"] = "string", [Quarantine("x")] = "string", ["ns:h:caching:meta:stream$ns:st:items"] = "hash", ["ns:h:caching:meta:stream$a$b"] = "hash", [Quarantine("a$")] = "hash" };
+        var registration = new InstanceKeyRegistration((_, _) => null, DestinationMaintainer: new MaintainerKeys(Lock, stream => Quarantine(stream)));
+
+        var inventory = await Reader([primary], RecordSide.Dst, out _, registration).ReadAsync(Budget, Ct);
+
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(3);
+        inventory.Movable.Should().Be(0);
+        inventory.Invalid.Should().Be(1, "a quarantine name of the wrong type is not taken for one");
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource).Should().Be(3, "another lock name and a quarantine name with no terminator or a wrong shape stay what they were");
+    }
+
+    [Fact]
+    public async Task A_quarantine_shaped_hash_is_the_maintainers_only_with_its_owner_marker_when_the_maintainer_works_by_one()
+    {
+        const string Lock = "ns:s:redisstreamhealthmaintainer:lock2";
+        static string Quarantine(string stream) => "ns:h:caching:meta:stream$" + stream + "$";
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [Lock] = "string", [Quarantine("ns:st:own")] = "hash", [Quarantine("ns:st:foreign")] = "hash", [Quarantine("ns:st:wrong")] = "hash" };
+        primary.OwnerMarkers[Quarantine("ns:st:own")] = RedisStreamHealthMaintainer.OwnerValue;
+        primary.OwnerMarkers[Quarantine("ns:st:wrong")] = "0";
+        primary.StringValues[Lock] = "urn:imr-x|" + new string('a', 32);
+        var registration = new InstanceKeyRegistration((_, _) => null, DestinationMaintainer: new MaintainerKeys(Lock, stream => Quarantine(stream)) { RequiresOwnerMarker = true });
+
+        var inventory = await Reader([primary], RecordSide.Dst, out _, registration).ReadAsync(Budget, Ct);
+
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(2, "the lock that holds a lease, and the hash that holds the marker with its value");
+        inventory.Invalid.Should().Be(2, "a hash with no marker or another value is unrelated data, so it still blocks the move");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("a node id")]
+    [InlineData("urn:imr-x|not32hexdigits")]
+    [InlineData("urn:imr-x|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]
+    public async Task A_string_at_the_lock_name_that_is_no_lease_of_the_maintainer_is_unrelated_data(string? value)
+    {
+        const string Lock = "ns:s:redisstreamhealthmaintainer:lock2";
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [Lock] = "string" };
+        if (value is not null)
+        {
+            primary.StringValues[Lock] = value;
+        }
+
+        var registration = new InstanceKeyRegistration((_, _) => null, DestinationMaintainer: new MaintainerKeys(Lock, stream => "ns:h:caching:meta:stream$" + stream + "$") { RequiresOwnerMarker = true });
+
+        var inventory = await Reader([primary], RecordSide.Dst, out _, registration).ReadAsync(Budget, Ct);
+
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(0);
+        inventory.Invalid.Should().Be(1, "a string the maintainer did not write blocks the move");
+    }
+    [Theory]
+    [InlineData("string")]
+    [InlineData("hash")]
+    public async Task A_maintainer_key_that_expires_after_its_type_is_skipped_and_one_that_stays_without_evidence_is_still_invalid(string type)
+    {
+        const string Lock = "ns:s:redisstreamhealthmaintainer:lock2";
+        const string Quarantine = "ns:h:caching:meta:stream$ns:st:gone$";
+        var gone = type == "string" ? Lock : Quarantine;
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [gone] = type, ["ns:h:caching:meta:stream$ns:st:foreign$"] = "hash" };
+        primary.VanishAfterType.Add(gone);
+        var registration = new InstanceKeyRegistration((_, _) => null, DestinationMaintainer: new MaintainerKeys(Lock, stream => "ns:h:caching:meta:stream$" + stream + "$") { RequiresOwnerMarker = true });
+
+        var inventory = await Reader([primary], RecordSide.Dst, out _, registration).ReadAsync(Budget, Ct);
+
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(0);
+        inventory.Invalid.Should().Be(1, "the key Redis says is gone is skipped, and the one that is there without the owner marker still blocks the move");
+    }
+    [Fact]
+    public async Task A_quarantine_shaped_hash_needs_no_marker_when_the_maintainer_writes_none()
+    {
+        const string Lock = "ns:s:redisstreamhealthmaintainer:lock2";
+        static string Quarantine(string stream) => "ns:h:caching:meta:stream$" + stream + "$";
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [Quarantine("ns:st:own")] = "hash" };
+        var registration = new InstanceKeyRegistration((_, _) => null, DestinationMaintainer: new MaintainerKeys(Lock, stream => Quarantine(stream)));
+
+        var inventory = await Reader([primary], RecordSide.Dst, out _, registration).ReadAsync(Budget, Ct);
+
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(1);
+        inventory.Invalid.Should().Be(0);
+    }
+    [Fact]
+    public async Task A_key_a_cache_owns_is_data_even_when_a_key_map_gives_it_the_name_of_the_maintainers_lock()
+    {
+        const string Lock = "ns:s:redisstreamhealthmaintainer:lock2";
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [Lock] = "string" };
+        var registration = new InstanceKeyRegistration((key, _) => key == Lock ? "orders" : null, DestinationMaintainer: new MaintainerKeys(Lock, stream => "ns:h:q$" + stream + "$"));
+
+        var inventory = await Reader([primary], RecordSide.Dst, out _, registration).ReadAsync(Budget, Ct);
+
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(0, "a cache owns the key, so it is not the maintainer's to exempt");
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource).Should().Be(1, "the key falls to the ordinary classification and blocks the empty gate");
+    }
+
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    public async Task A_lock_name_that_cache_key_maps_claim_in_conflict_is_an_ambiguity_not_an_exemption(bool claimed, long exempt)
+    {
+        const string Lock = "ns:s:redisstreamhealthmaintainer:lock2";
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [Lock] = "string" };
+
+        // Two overlapping maps claim the name, so there is no single owner: the owner lookup gives none, and only the claim tells it from an unowned key.
+        var registration = new InstanceKeyRegistration((_, _) => null, DestinationMaintainer: new MaintainerKeys(Lock, stream => "ns:h:q$" + stream + "$"), CacheClaims: (_, _) => claimed);
+
+        var inventory = await Reader([primary], RecordSide.Dst, out _, registration).ReadAsync(Budget, Ct);
+
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(exempt);
+    }
+
+    [Theory]
+    [InlineData(RedisType.Hash, 0)]
+    [InlineData(RedisType.String, 0)]
+    public async Task A_cache_of_either_kind_that_maps_to_the_lock_name_keeps_it_from_being_exempt_whatever_type_it_has_now(RedisType claimedAs, long exempt)
+    {
+        const string Lock = "ns:s:redisstreamhealthmaintainer:lock2";
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [Lock] = "string" };
+        var registration = new InstanceKeyRegistration((_, _) => null, DestinationMaintainer: new MaintainerKeys(Lock, stream => "ns:h:q$" + stream + "$"), CacheClaims: (_, type) => type == claimedAs);
+
+        var inventory = await Reader([primary], RecordSide.Dst, out _, registration).ReadAsync(Budget, Ct);
+
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(exempt, "the move would write that cache's own kind over the lock");
+    }
+
+    [Fact]
+    public async Task Only_the_keys_with_a_maintainer_name_have_their_ownership_looked_at()
+    {
+        const string Lock = "ns:s:redisstreamhealthmaintainer:lock2";
+        var asked = new List<string>();
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [Lock] = "string", ["ns:data:1"] = "string", ["ns:data:2"] = "string" };
+        var registration = new InstanceKeyRegistration((_, _) => null, DestinationMaintainer: new MaintainerKeys(Lock, stream => "ns:h:q$" + stream + "$"), CacheClaims: (key, _) =>
+        {
+            asked.Add(key);
+            return false;
+        });
+
+        await Reader([primary], RecordSide.Dst, out _, registration).ReadAsync(Budget, Ct);
+
+        asked.Distinct().Should().Equal(Lock);
+    }
+
+    [Fact]
+    public void A_quarantine_hash_of_a_stream_the_maintainer_does_not_scan_is_not_its_own()
+    {
+        var keys = new MaintainerKeys("lock", stream => "h:q`$" + stream + "`$", (_, stream) => stream.StartsWith("app:st:", StringComparison.Ordinal));
+
+        keys.IsQuarantineKey("h:q`$app:st:orders`$").Should().BeTrue();
+        keys.IsQuarantineKey("h:q`$other:st:orders`$").Should().BeFalse("another application's hash on a shared destination");
+    }
+
+    [Fact]
+    public void The_shape_of_a_quarantine_key_is_worked_out_once()
+    {
+        var renders = 0;
+        var keys = new MaintainerKeys("lock", stream =>
+        {
+            renders++;
+            return "h:q`$" + stream + "`$";
+        });
+
+        for (var i = 0; i < 5; i++)
+        {
+            keys.IsQuarantineKey("data:key:" + i).Should().BeFalse();
+        }
+
+        renders.Should().Be(2, "one probe pair, however many keys are asked about");
+    }
+
+    [Fact]
+    public void A_namespace_that_holds_the_probe_text_does_not_move_where_the_stream_key_is_read()
+    {
+        var keys = new MaintainerKeys("lock", stream => "a0a-b1b:h:q$" + stream + "$");
+
+        keys.IsQuarantineKey("a0a-b1b:h:q$ns:st:items$").Should().BeTrue();
+        keys.IsQuarantineKey("a0a-b1b:h:q$ns:st:items").Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_sharded_maintainer_s_quarantine_hash_is_matched_by_the_key_its_strategy_renders()
+    {
+#pragma warning disable CS0618 // The sharded strategy is what the maintainer's key must be matched under.
+        var cache = new CacheOptions { KeyNamespace = "ns", ShardKeyEnabled = true };
+#pragma warning restore CS0618
+        var redis = new RedisCacheOptions();
+        var maintainer = new RedisStreamHealthMaintainer(Substitute.For<IRedisConnector>(), Substitute.For<UiPath.Caching.Telemetry.ICachingTelemetryProvider>(), Options.Create(new RedisStreamsTopicOptions()), Options.Create(redis), Options.Create(cache), Microsoft.Extensions.Logging.Abstractions.NullLogger<RedisStreamHealthMaintainer>.Instance, new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+        maintainer.Initialize();
+        var written = maintainer.QuarantineKey("ns:st:items").ToString();
+        var keys = UiPath.Caching.Migration.RouterServiceCollectionExtensions.MaintainerKeysOf(redis, cache, scopeToNamespace: false);
+
+        written.Should().EndWith("}", "a sharded key wraps its name in braces");
+        keys.IsQuarantineKey(written).Should().BeTrue();
+        keys.IsQuarantineKey(written[..^1]).Should().BeFalse();
+    }
+
+    [Fact]
+    public void The_scoped_maintainer_lock_is_the_same_key_whether_or_not_the_cache_shards_its_keys()
+    {
+#pragma warning disable CS0618 // The sharding setting is what the lock must not depend on.
+        var sharded = new CacheOptions { KeyNamespace = "ns", ShardKeyEnabled = true };
+#pragma warning restore CS0618
+        var plain = new CacheOptions { KeyNamespace = "ns" };
+        var redis = new RedisCacheOptions();
+
+        var shardedKey = UiPath.Caching.Migration.RouterServiceCollectionExtensions.MaintainerKeysOf(redis, sharded, scopeToNamespace: true).LockKey;
+
+        shardedKey.Should().Be(UiPath.Caching.Migration.RouterServiceCollectionExtensions.MaintainerKeysOf(redis, plain, scopeToNamespace: true).LockKey);
+        shardedKey.Should().NotContain("{");
+    }
+
+    [Fact]
+    public void A_written_scan_pattern_exempts_only_the_quarantine_hashes_of_the_streams_it_matches_with_the_connection_prefix()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(Options.Create(new RedisCacheOptions()));
+        services.AddSingleton(Options.Create(new CacheOptions { KeyNamespace = "ns" }));
+        services.AddSingleton(Options.Create(new RedisStreamsTopicOptions { Enabled = true, MaintainerSearchPattern = "c:ns:st:mine*" }));
+        services.AddSingleton<RedisStreamsTopicProvider>(_ => throw new InvalidOperationException("Only its registration is read."));
+        using var provider = services.BuildServiceProvider();
+        var keys = UiPath.Caching.Migration.RouterServiceCollectionExtensions.ApplicationMaintainerKeys(provider)!;
+
+        keys.IsQuarantineKey(keys.QuarantineKeyOf("ns:st:mine1"), "c:").Should().BeTrue("the physical stream key c:ns:st:mine1 is one the pattern scans");
+        keys.IsQuarantineKey(keys.QuarantineKeyOf("ns:st:theirs"), "c:").Should().BeFalse("another application's stream the pattern leaves out");
+        keys.IsQuarantineKey(keys.QuarantineKeyOf("ns:st:mine1"), "other:").Should().BeFalse("the same stream under another connection prefix is not the scanned key");
+    }
+
+    [Fact]
+    public void An_application_registering_streams_with_broadcast_off_runs_no_maintainer_and_exempts_no_key()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(Options.Create(new RedisCacheOptions()));
+        services.AddSingleton(Options.Create(new CacheOptions { KeyNamespace = "ns", BroadcastEnabled = false }));
+        services.AddSingleton(Options.Create(new RedisStreamsTopicOptions { Enabled = true }));
+        services.AddSingleton<RedisStreamsTopicProvider>(_ => throw new InvalidOperationException("Only its registration is read."));
+        using var provider = services.BuildServiceProvider();
+
+        UiPath.Caching.Migration.RouterServiceCollectionExtensions.ApplicationMaintainerKeys(provider).Should().BeNull("the maintainer's worker never starts with broadcast off");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Each_side_exempts_only_the_keys_of_the_maintainer_that_runs_on_it(bool destination)
+    {
+        const string Application = "app:s:redisstreamhealthmaintainer:lock2";
+        const string Bare = "redisstreamhealthmaintainer:lock2";
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [Application] = "string", [Bare] = "string" };
+        var registration = new InstanceKeyRegistration((_, _) => null, SourceMaintainer: new MaintainerKeys(Application, stream => "app:h:q" + stream), DestinationMaintainer: new MaintainerKeys(Bare, stream => "h:q" + stream));
+
+        var inventory = await Reader([primary], destination ? RecordSide.Dst : RecordSide.Src, out _, registration).ReadAsync(Budget, Ct);
+
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(1, "only the side's own lock is exempt");
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource).Should().Be(1, "the other side's name is not");
     }
 
     [Fact]

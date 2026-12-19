@@ -3,7 +3,7 @@ namespace UiPath.Caching.Migration.KeyMove;
 // A durable Src record can establish a newer identity during a Dst outage only while the Dst holds no production data.
 internal static partial class GroupRuleEvaluator
 {
-    private static readonly GroupRules NoStateYet = new(true, ReadRule.Follow, WriteRule.Follow, null, null, false, true, []);
+    private static readonly GroupRules NoStateYet = new(true, ReadRule.Follow, WriteRule.Follow, null, null, false, true, []) { NoMoveRecords = true };
 
     public static GroupRules EvaluateInstance(GroupView view, KeyMoveStateOptions options)
     {
@@ -26,23 +26,50 @@ internal static partial class GroupRuleEvaluator
     internal static bool SrcFallbackAdopts(ControlSample sample, ActedState? last) =>
         sample is { SrcHome: true, SrcDurable: true, NPop: 0, Conflicting: false, HasWitnessRepairIdentity: false } && (last is null || sample.Ep > last.Ep);
 
+    /// <summary>A fresh, successful read found no state record after the node last knew a terminal state (Off or Done), and the source probe of the same round succeeded and shows no newer epoch, as <see cref="GroupTracker.FollowedState"/> asks: a removed group, which the read confirms for this attempt whatever read produced the identity the node still acts on.</summary>
+    internal static bool IsAbsentAfterTerminal(GroupView view, KeyMoveStateOptions options) =>
+        view is { Answer: StateAnswer.Absent, DstReadFailed: false, SampleKnown: true, DstSampleFailed: false, SrcReadAlert: null, LastKnown: { } last }
+        && !StreamMoveHold.LastsAt(last.State)
+        && SourceAllowsRemoval(view, last)
+        && !(view.SinceRead > options.StaleAfter(PollInterval(view, options)));
+
+    /// <summary>Whether the latest snapshot itself shows the terminal state the node acts on: a fresh, successful read of that very identity, committed and at a terminal step, with source evidence that is not newer, not another identity, and not in conflict.</summary>
+    internal static bool ConfirmsTerminal(GroupView view, ActedState acting, KeyMoveStateOptions options) =>
+        view is { Answer: StateAnswer.Present, DstReadFailed: false, SrcReadAlert: null, Conflict: null, State: { } state }
+        && state.Durable
+        && !StreamMoveHold.LastsAt(state.State)
+        && state.Ep == acting.Ep
+        && state.Id == acting.Id
+        && SourceAllowsRemoval(view, acting)
+        && !(view.SinceRead > options.StaleAfter(PollInterval(view, options)));
+
+    /// <summary>Whether the source evidence of the same round is clean enough to call a group removed: no record, or one that does not contradict the last terminal identity (older, or the same identity at a terminal step), and no conflict. A record at a newer epoch, at the same epoch under another identity or step, or in conflict, is a move that may be running.</summary>
+    internal static bool SourceAllowsRemoval(GroupView view, ActedState last) =>
+        view.Sample is not { } sample
+        || (!sample.Conflicting && (sample.Ep < last.Ep || (sample.Ep == last.Ep && sample.Id == last.Id && !StreamMoveHold.LastsAt(sample.State))));
+
     private static GroupRules InstanceRules(GroupView view, KeyMoveStateOptions options)
     {
-        if (!IsRelevant(view))
-        {
-            return GroupRules.Unaffected;
-        }
-
         var staleAfter = options.StaleAfter(PollInterval(view, options));
         var unreachable = view.Answer == StateAnswer.Unknown || view.DstReadFailed || view.SinceRead > staleAfter;
+        if (!IsRelevant(view))
+        {
+            // A group that was never listed still has a confirmed absence to report, so the streams held for it are let go; only from a fresh, successful read, never from an earlier answer.
+            return !unreachable && IsConfirmedAbsent(view) ? GroupRules.Unaffected with { NoMoveRecords = true } : GroupRules.Unaffected;
+        }
+
         if (unreachable)
         {
             return WhileDstUnreachable(view, staleAfter, options);
         }
 
         // No state was ever read, the Dst has none, and the Src shows no move or only a finished format move: the group is off.
-        return view is { Answer: StateAnswer.Absent, LastKnown: null, SampleKnown: true } && (view.Sample is null || view.SampleIsFinishedFormatMove) ? NoStateYet : EvaluateRules(view, options);
+        return IsConfirmedAbsent(view) ? NoStateYet : EvaluateRules(view, options);
     }
+
+    private static bool IsConfirmedAbsent(GroupView view) =>
+        view is { Answer: StateAnswer.Absent, LastKnown: null, SampleKnown: true }
+        && (view.Sample is null || (view.SampleIsFinishedFormatMove && view.Sample is { Conflicting: false, Durable: true, State: KeyMoveStates.Done }));
 
     private static GroupRules WhileDstUnreachable(GroupView view, TimeSpan staleAfter, KeyMoveStateOptions options)
     {

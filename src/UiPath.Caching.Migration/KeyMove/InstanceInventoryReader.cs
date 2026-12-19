@@ -1,4 +1,5 @@
 using System.Globalization;
+using UiPath.Caching.Broadcast.Redis;
 
 namespace UiPath.Caching.Migration.KeyMove;
 
@@ -126,6 +127,23 @@ internal sealed class InstanceInventoryReader(
         }
     }
 
+    private static async Task<bool> ReadEvidenceAsync(IServer primary, int database, InventoryEntry entry)
+    {
+        var isLock = entry.Type == RedisType.String;
+        try
+        {
+            var value = (string?)await primary.ExecuteAsync(database, isLock ? "GET" : "HGET", isLock ? [entry.Key] : [entry.Key, RedisStreamHealthMaintainer.OwnerField], CommandFlags.DemandMaster | CommandFlags.NoRedirect).ConfigureAwait(false);
+            return isLock ? RedisStreamHealthMaintainer.IsLeaseValue(value) : value == RedisStreamHealthMaintainer.OwnerValue;
+        }
+        catch (RedisServerException ex) when (ex.Kind is RedisErrorKind.Moved or RedisErrorKind.Ask || ex.Message.StartsWith("MOVED ", StringComparison.Ordinal) || ex.Message.StartsWith("ASK ", StringComparison.Ordinal))
+        {
+            throw new InstanceEvidenceException($"inventory_type_redirected:{primary.EndPoint}");
+        }
+        catch (RedisServerException ex) when (ex.Message.StartsWith("WRONGTYPE", StringComparison.Ordinal))
+        {
+            return false;
+        }
+    }
     private static async Task<long> ReadFieldsAsync(IServer primary, int database, RedisKey key)
     {
         try
@@ -305,6 +323,7 @@ internal sealed class InstanceInventoryReader(
                 }
             }
 
+            entries = await ProveMaintainerKeysAsync(primary, database, entries, cancellationToken).ConfigureAwait(false);
             // The HLEN commands of a page's owned hashes are pipelined too, one more round trip for the page.
             var sized = entries.Where(entry => hashCap > 0 && entry is { Class: InstanceKeyClass.Data, Type: RedisType.Hash }).ToArray();
             var fields = await Task.WhenAll(sized.Select(entry => ReadFieldsAsync(primary, database, entry.Key))).WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -316,6 +335,30 @@ internal sealed class InstanceInventoryReader(
         }
         while (cursor != "0");
     }
+
+    // A key with the shape of the maintainer's lock or of a quarantine key is the maintainer's only with its own evidence: a lease value at the lock, the owner marker in the hash.
+    // The reads of a page's such keys are pipelined as well. One without the evidence is a foreign key, unless Redis says it is gone now (a lease that expired after its TYPE), and then it is skipped.
+    private async Task<List<InventoryEntry>> ProveMaintainerKeysAsync(IServer primary, int database, List<InventoryEntry> entries, CancellationToken cancellationToken)
+    {
+        var proven = entries.Where(entry => entry is { Class: InstanceKeyClass.Maintainer, Type: RedisType.Hash or RedisType.String } && NeedsOwnerProof()).ToArray();
+        if (proven.Length == 0)
+        {
+            return entries;
+        }
+
+        var evidence = await Task.WhenAll(proven.Select(entry => ReadEvidenceAsync(primary, database, entry))).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var unproven = proven.Zip(evidence).Where(pair => !pair.Second).Select(pair => pair.First).ToArray();
+        if (unproven.Length == 0)
+        {
+            return entries;
+        }
+
+        var types = await Task.WhenAll(unproven.Select(entry => ReadTypeAsync(primary, database, entry.Key))).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var gone = unproven.Zip(types).Where(pair => pair.Second is null).Select(pair => pair.First.Key).ToHashSet();
+        var foreign = unproven.Select(entry => entry.Key).Where(key => !gone.Contains(key)).ToHashSet();
+        return [.. entries.Where(entry => !gone.Contains(entry.Key)).Select(entry => foreign.Contains(entry.Key) ? entry with { Class = InstanceKeyClass.Invalid } : entry)];
+    }
+    private bool NeedsOwnerProof() => registration.NeedsOwnerProof(side);
 
     private InventoryEntry Classify(int database, RedisKey key, RedisType type)
     {

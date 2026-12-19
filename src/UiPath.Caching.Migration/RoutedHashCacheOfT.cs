@@ -41,7 +41,7 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
         _pending = new PendingMutations(core, registration.Name, _ => ValueTask.CompletedTask, DetachKey);
         _versions = version is null ? null : new VersionUnion(version, registration.PreviousVersion);
         _versionStamp = core.KeyMoveVersions?.StampOf(registration.Name);
-        _versionedKeys = version is null || registration.StandardKeyFormat is not { } format ? null : VersionedRedisKeys.Create(format, registration.Parts, version, registration.RedisKey, registration.Name, nameof(registration));
+        _versionedKeys = version is null || registration.StandardKeyFormat is not { } format ? null : VersionedRedisKeys.Create(format, registration.Parts, version, registration.RedisKey, registration.Name, nameof(registration), registration.Reserved);
         if (_versions is { } versions)
         {
             versions.Changed = others => _versionClients?.Retain(others);
@@ -262,6 +262,7 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
         }
 
         var standardKey = _registration.KeyMove is not null && library.Binder?.StandardKeyWithParts(_registration.Name) is { } withParts ? withParts : binding.StandardKey;
+        standardKey = StackReservedKeyspace.Guard(_registration.Reserved, _registration.Name, standardKey);
         var requirements = new InstanceMoveCacheRequirements(_registration.Name, NoOrigin: binding.NoOrigin, MaxHashFields: binding.MaxHashFields);
         return new InstanceMoveHashClient<T>(_registration.Group, requirements, standardKey, binding.Standard, runtime, _core.Clock, library.LibrarySettleWithin, HoldSourceAdmission);
     }

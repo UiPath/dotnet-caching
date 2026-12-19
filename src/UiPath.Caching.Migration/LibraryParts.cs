@@ -26,6 +26,9 @@ internal sealed record LibraryParts(
 {
     public Func<string, IInstanceMoveRuntime?>? InstanceMoves { get; init; }
 
+    /// <summary>Lets the instance move's stream holds go again; run once the start is given up after the library armed them.</summary>
+    public Action? DisarmHolds { get; init; }
+
     /// <summary>Gives the destination transport of an instance move group, or null for none; without it the group's caches publish and listen on the source alone.</summary>
     public Func<string, InstanceTransport?>? InstanceTransports { get; init; }
 
