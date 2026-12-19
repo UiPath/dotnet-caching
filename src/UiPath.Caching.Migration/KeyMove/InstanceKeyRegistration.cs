@@ -85,13 +85,14 @@ internal sealed record InstanceKeyRegistration(
     public static Func<string, bool> SetClaims(IEnumerable<KeyMoveCache> caches, IReadOnlyList<string> groups)
     {
         var sets = caches.Where(cache => cache.Kind == KeyMoveKind.Set && groups.Contains(cache.Group)).ToArray();
-        return key => sets.Any(cache => Parses(cache.ParseInPlace, key) || Parses(cache.ParseStandard, key));
+        return key => sets.Any(cache => Claims(cache.ParseInPlace, cache.OwnsInPlace, key) || Claims(cache.ParseStandard, cache.OwnsStandard, key));
 
-        static bool Parses(Func<string, string?> parse, string key)
+        // A cache that excludes a key by its ownership predicate does not claim it, as the drain gate reads it; a predicate that throws leaves the key claimed.
+        static bool Claims(Func<string, string?> parse, Func<string, bool>? owns, string key)
         {
             try
             {
-                return parse(key) is not null;
+                return parse(key) is not null && owns?.Invoke(key) != false;
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {

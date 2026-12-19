@@ -293,6 +293,16 @@ public sealed class InstanceHostGatesTests
     }
 
     [Fact]
+    public void A_set_whose_ownership_predicates_exclude_a_key_does_not_claim_it_but_a_predicate_that_throws_does()
+    {
+        static KeyMoveCache Set(Func<string, bool>? inPlace, Func<string, bool>? standard) => new("queue", Group, false, false, false, null, "q:*", key => "q:" + key, key => key.StartsWith("q:", StringComparison.Ordinal) ? key[2..] : null, "std:*", key => "std:" + key, _ => null, OwnsInPlace: inPlace, OwnsStandard: standard, Kind: KeyMoveKind.Set);
+
+        InstanceKeyRegistration.SetClaims([Set(_ => false, _ => false)], [Group])("q:lock").Should().BeFalse("the set excludes the key by its ownership predicate");
+        InstanceKeyRegistration.SetClaims([Set(key => key != "q:lock", null)], [Group])("q:lock").Should().BeFalse();
+        InstanceKeyRegistration.SetClaims([Set(key => key == "q:lock", null)], [Group])("q:lock").Should().BeTrue();
+        InstanceKeyRegistration.SetClaims([Set(_ => throw new InvalidOperationException("no"), null)], [Group])("q:lock").Should().BeTrue("a predicate that cannot say leaves the key claimed");
+    }
+    [Fact]
     public void A_moved_sets_key_map_that_claims_a_key_keeps_it_from_being_the_maintainers()
     {
         static KeyMoveCache Set(string name, string group, KeyMoveKind kind) => new(name, group, false, false, false, null, "q:*", key => "q:" + key, key => key.StartsWith("q:", StringComparison.Ordinal) ? key[2..] : null, "std:*", key => "std:" + key, _ => null, Kind: kind);

@@ -168,7 +168,7 @@ internal sealed class RoutedSetCache : IRouterParticipant, ISetCache
     {
         if (_registration.Reserved is { } reserved && ReferenceEquals(_library, _cache) && reserved.Serves(_cache) && !cacheKey.IsNull)
         {
-            _ = _registration.RedisKey(cacheKey.Name);
+            _ = reserved.CheckPhysical(_registration.Name, _registration.RedisKey(cacheKey.Name), _cache);
         }
     }
 

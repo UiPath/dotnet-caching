@@ -62,9 +62,9 @@ internal sealed class ServerMatch(Func<CancellationToken, Task<bool>> probe, Tim
             return true;
         }
 
-        foreach (var side in sameDatabase)
+        foreach (var (connection, _) in sameDatabase)
         {
-            if (await IdentitiesAsync(side.Connection, read, cancellationToken).ConfigureAwait(false) is not { } theirs || theirs.Any(other => ours.Any(own => own.RunId == other.RunId || own.ReplicationId == other.ReplicationId)))
+            if (await IdentitiesAsync(connection, read, cancellationToken).ConfigureAwait(false) is not { } theirs || theirs.Any(other => ours.Any(own => own.RunId == other.RunId || own.ReplicationId == other.ReplicationId)))
             {
                 return true;
             }
@@ -120,7 +120,8 @@ internal sealed class ServerMatch(Func<CancellationToken, Task<bool>> probe, Tim
         try
         {
             using var bound = new CancellationTokenSource(probeBound, time);
-            var serves = await probe(bound.Token).WaitAsync(bound.Token).ConfigureAwait(false);
+            // The probe starts on the pool, so one that blocks before it returns a task (a connection read that waits) is still held to the bound.
+            var serves = await Task.Run(() => probe(bound.Token), bound.Token).WaitAsync(bound.Token).ConfigureAwait(false);
             Volatile.Write(ref _apartUntil, serves ? 0 : (time.GetUtcNow() + apartFor).UtcTicks);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

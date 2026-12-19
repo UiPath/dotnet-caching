@@ -70,6 +70,64 @@ public sealed class RoutedSetCacheTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_set_on_an_unprefixed_connector_is_refused_a_key_that_is_physically_in_the_destinations_reserved_keyspace()
+    {
+        // The destination applies "dst:", this connector none: its key "dst:l:queue:k" is the physical key "dst:l:queue:k" the maintainer keeps its hashes under.
+        var destination = ConnectorTo("dest:1");
+        var reserved = new StackReservedKeyspace();
+        reserved.Reserve("l:queue:", destination, "dst:");
+        var registration = new RouterSetCacheRegistration { Name = "queue", Group = "g", Cache = RedisSet(ConnectorTo("other:1")), RedisKey = key => "dst:l:queue:" + key }.WithReservedKeys(reserved);
+        var routed = new RoutedSetCache(NewCore(), registration, moves: false);
+
+        await FluentActions.Awaiting(async () => await routed.RemoveAsync<string>(Key, Ct)).Should().ThrowAsync<InvalidOperationException>().WithMessage("*'queue'*l:queue:*");
+    }
+
+    [Fact]
+    public async Task A_set_on_the_destination_is_not_refused_a_key_that_only_reads_as_reserved_without_the_destinations_prefix()
+    {
+        var destination = ConnectorTo("dest:1");
+        var reserved = new StackReservedKeyspace();
+        reserved.Reserve("l:queue:", destination, "dst:");
+        var registration = new RouterSetCacheRegistration { Name = "queue", Group = "g", Cache = RedisSet(destination), RedisKey = key => "x:" + key }.WithReservedKeys(reserved);
+        var routed = new RoutedSetCache(NewCore(), registration, moves: false);
+
+        (await Record.ExceptionAsync(async () => await routed.CountAsync<string>(Key, Ct))).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_probe_that_blocks_before_it_returns_a_task_is_still_held_to_its_bound()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var match = new ServerMatch(
+            _ =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(30), CancellationToken.None);
+                return Task.FromResult(false);
+            },
+            clock,
+            TimeSpan.FromMinutes(1),
+            TimeSpan.FromSeconds(15),
+            TimeSpan.FromSeconds(10),
+            _ => { });
+
+        var refresh = match.RefreshAsync();
+        entered.Wait(TimeSpan.FromSeconds(10), Ct).Should().BeTrue();
+        clock.Advance(TimeSpan.FromSeconds(11));
+        try
+        {
+            await refresh.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        match.Serves.Should().BeTrue("a probe that did not finish in its bound proves nothing");
+    }
+    [Fact]
     public async Task A_set_served_on_another_connection_that_is_not_proved_apart_is_refused_a_reserved_looking_key()
     {
         var builder = new RouterBuilder().AddSet(Registration(RedisSet(Substitute.For<IRedisConnector>())));

@@ -674,7 +674,7 @@ public static partial class RouterServiceCollectionExtensions
     }
 
     // The maintainer of the stack writes a lock and a quarantine hash per stream, and deletes or expires them: a cache whose key format claims one of them would lose its data to it, so the stack does not start.
-    private static void RequireMaintainerKeysUnclaimed(IServiceProvider root, RouterBuilder builder, LibraryMove move)
+    private static async Task RequireMaintainerKeysUnclaimedAsync(IServiceProvider root, RouterBuilder builder, LibraryMove move, CancellationToken cancellationToken)
     {
         if (NamedDestination(root, builder.InstanceMove) is null)
         {
@@ -686,7 +686,7 @@ public static partial class RouterServiceCollectionExtensions
         // With a maintainer to protect: from here every routed cache, moving or not, is refused a key in the maintainer's keyspace at the write, whatever its key map is.
         if (root.GetRequiredKeyedService<StackMaintainerFacts>(StackName).Registered)
         {
-            builder.ReserveKeys(RedisStreamHealthMaintainer.ReservedKeyPrefix(root.GetRequiredKeyedService<IOptions<CacheOptions>>(StackName).Value), NamedDestination(root, builder.InstanceMove));
+            builder.ReserveKeys(RedisStreamHealthMaintainer.ReservedKeyPrefix(root.GetRequiredKeyedService<IOptions<CacheOptions>>(StackName).Value), NamedDestination(root, builder.InstanceMove), await RouterKeyPrefixAsync(root, builder, cancellationToken).ConfigureAwait(false));
         }
     }
 
@@ -736,11 +736,20 @@ public static partial class RouterServiceCollectionExtensions
     }
     // Whether the application's connection reaches a server the move reads or writes, by the servers' own identity: the same Redis can be named by another DNS name or address. A connection that cannot say yet, or at all, is taken to, so a hold is never dropped on a guess.
     private static ServerMatch ApplicationServerMatch(IServiceProvider root, InstanceMoveSpec move) => new(
-        cancellationToken =>
+        async cancellationToken =>
         {
-            var application = root.GetRequiredService<IRedisConnector>().Database;
+            // Each connection is acquired under the probe's token before its database is read, which would otherwise block on a connection that is not up.
+            var applicationConnector = root.GetRequiredService<IRedisConnector>();
+            await applicationConnector.ConnectAsync(cancellationToken).AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
+            await move.Source.ConnectAsync(cancellationToken).AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (move.Destination is { } named)
+            {
+                await named.ConnectAsync(cancellationToken).AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            var application = applicationConnector.Database;
             IReadOnlyList<(IConnectionMultiplexer, int)> sides = [(move.Source.Database.Multiplexer, move.Source.Database.Database), .. move.Destination is { } destination ? new[] { (destination.Database.Multiplexer, destination.Database.Database) } : []];
-            return ServerMatch.SharesKeyspaceAsync((application.Multiplexer, application.Database), sides, ServerMatch.ReadIdentityAsync, cancellationToken);
+            return await ServerMatch.SharesKeyspaceAsync((application.Multiplexer, application.Database), sides, ServerMatch.ReadIdentityAsync, cancellationToken).ConfigureAwait(false);
         },
         root.GetService<TimeProvider>() ?? TimeProvider.System,
         ServerMatch.DefaultApartFor,
@@ -1311,7 +1320,7 @@ public static partial class RouterServiceCollectionExtensions
             var connector = RouterConnector(root, builder);
 
             await CheckDestinationAsync(root, builder, cancellationToken).ConfigureAwait(false);
-            RequireMaintainerKeysUnclaimed(root, builder, move);
+            await RequireMaintainerKeysUnclaimedAsync(root, builder, move, cancellationToken).ConfigureAwait(false);
             if (root.GetRequiredKeyedService<StackMaintainerFacts>(StackName).Validate is { } validateMaintainer)
             {
                 await validateMaintainer(cancellationToken).ConfigureAwait(false);

@@ -467,7 +467,7 @@ public sealed class RouterBuilder
     internal IReadOnlyList<string> ListGroups() => [.. _routed.Values.Select(entry => entry.Group).Distinct(StringComparer.Ordinal)];
 
     /// <summary>From now on a routed cache whose key map gives a key that starts with <paramref name="prefix"/> fails with an <see cref="InvalidOperationException"/> instead of reaching Redis: the stack's own maintainer keeps its lock and quarantine hashes there.</summary>
-    internal void ReserveKeys(string prefix, IRedisConnector? destination = null) => _reserved.Reserve(prefix, destination);
+    internal void ReserveKeys(string prefix, IRedisConnector? destination = null, string destinationPrefix = "") => _reserved.Reserve(prefix, destination, destinationPrefix);
 
     internal RouterBuilder UseKeyMoveSetup(KeyMoveSetup setup)
     {
