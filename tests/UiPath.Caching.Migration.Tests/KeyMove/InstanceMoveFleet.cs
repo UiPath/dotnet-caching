@@ -3,6 +3,7 @@ using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
+using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Config;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
@@ -66,14 +67,15 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     public Router Leader => _nodes[0];
 
+    // The control records carry the library prefix, so each fleet has its own and leaves no record another fleet reads.
+    public string LibraryPrefix => $"lib{_id}:";
+
+    /// <summary>The key prefix of the app's connector on the source, and with <see cref="FleetOptions.SharedPrefix"/> on the destination too.</summary>
+    public string SourcePrefix => _options.SharedPrefix ? $"app{_id}:" : _options.UntaggedSource ? $"s{_id}:" : $"{{s{_id}}}:";
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private KeyMoveNode LeaderNode => Leader.KeyMove!;
-
-    // The control records carry the library prefix, so each fleet has its own and leaves no record another fleet reads.
-    private string LibraryPrefix => $"lib{_id}:";
-
-    private string SourcePrefix => _options.UntaggedSource ? $"s{_id}:" : $"{{s{_id}}}:";
 
     private string User => "ime" + _id;
 
@@ -150,6 +152,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     }
 
     public ICache<Item> Cache(int node) => _nodes[node].Get<Item>(CacheName);
+
+    public ICache<Item> Cache(int node, string name) => _nodes[node].Get<Item>(name);
 
     public Task<StateRecord?> TryStateAsync() => LeaderNode.Runtime!.Store.ReadAsync(Group, Ct);
 
@@ -370,7 +374,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     {
         var state = await StateAsync();
         await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
-        var scripts = new MoveScripts(dst.GetDatabase(), true, RedisFixture.GetPrimaryVersion(dst));
+        var scripts = new MoveScripts(_options.SharedPrefix ? dst.GetDatabase().WithKeyPrefix(SourcePrefix) : dst.GetDatabase(), true, RedisFixture.GetPrimaryVersion(dst));
         var stamp = new DryRunStamp(Clock.GetUtcNow(), 1024, "ok", state.Id);
         var key = new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group);
         (await scripts.FieldsAsync(key, state.Id, [(StateFields.DryRun, stamp.Encode())], [])).Should().Be(MoveScripts.Written);
@@ -539,16 +543,31 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             SlotIndependent = true,
         };
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(Clock);
-        services.AddCaching(configuration, builder => builder.AddRedisConnection().AddRedis(options => options.RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance).AddBroadcast());
+        services.AddCaching(
+            configuration,
+            builder => builder.AddRedisConnection().AddRedis(options =>
+            {
+                options.RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance;
+                if (_options.SharedPrefix)
+                {
+                    options.KeyPrefix = SourcePrefix;
+                }
+            }).AddBroadcast());
+        if (_options.SharedPrefix)
+        {
+            var destination = await ConnectionMultiplexer.ConnectAsync(_destinationEndpoint);
+            _sources.Add(destination);
+            services.AddSingleton<IRedisConnector>(new PrefixingConnector(destination, SourcePrefix));
+        }
+
         services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
         services.AddCachingRouter(
             configuration,
-            router => WithHashCache(router
+            router => WithHashCache(WithStringCaches(router
                 .UseLibraryWhen(_ => true)
                 .UseCutoverWhen(_ => true)
-                .UseNodeIdentity($"ime{_id}{name}")
-                .Add(new RouterCacheRegistration<Item> { Name = CacheName, Group = Group, WithoutSource = true, RedisKey = key => key }))
-                .UseInstanceMove(move, moves => WithHashMove(moves.UseLibraryKeyPrefix(LibraryPrefix).OnAlert(_alerts.Enqueue).AddGroup(Group, listed: true).AddCache(MoveCache(CacheName)))),
+                .UseNodeIdentity($"ime{_id}{name}")))
+                .UseInstanceMove(move, moves => WithHashMove(WithMoveCaches(moves.UseLibraryKeyPrefix(LibraryPrefix).OnAlert(_alerts.Enqueue).AddGroup(Group, listed: true)))),
             Section);
         var provider = services.BuildServiceProvider();
         _providers.Add(provider);
@@ -561,6 +580,26 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await router.KeyMove.Stages.StopAsync();
         await router.KeyMove.StopLeasesAsync();
         return router;
+    }
+
+    private RouterBuilder WithStringCaches(RouterBuilder router)
+    {
+        foreach (var cache in _options.Caches ?? [])
+        {
+            router.Add(cache.Router);
+        }
+
+        return _options.Caches is null ? router.Add(new RouterCacheRegistration<Item> { Name = CacheName, Group = Group, WithoutSource = true, RedisKey = key => key }) : router;
+    }
+
+    private KeyMoveBuilder WithMoveCaches(KeyMoveBuilder moves)
+    {
+        foreach (var cache in _options.Caches ?? [])
+        {
+            moves.AddCache(cache.Move(LibraryPrefix));
+        }
+
+        return _options.Caches is null ? moves.AddCache(MoveCache(CacheName)) : moves;
     }
 
     // The hash cache sets no MaxHashFields, so every part of the move reads the default cap.
@@ -635,6 +674,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     /// <summary>How the earlier format move is left on the source; by default as a finished one leaves it.</summary>
     internal sealed record FinishedFormatMove(string ClaimStatus = ClaimGrammar.Closed, string? StateId = null, bool Swept = true, string ControlState = KeyMoveStates.Done);
 
+    /// <summary>A routed string cache and, given the fleet's library key prefix, its move registration.</summary>
+    internal sealed record FleetCache(RouterCacheRegistration<Item> Router, Func<string, KeyMoveCacheRegistration> Move);
+
     /// <summary>How the fleet is built.</summary>
     internal sealed record FleetOptions
     {
@@ -651,6 +693,12 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>The source connector prefix carries no hash tag.</summary>
         public bool UntaggedSource { get; init; }
+
+        /// <summary>Both connectors carry the app's own untagged prefix, as an app that keeps one key prefix on both servers has it.</summary>
+        public bool SharedPrefix { get; init; }
+
+        /// <summary>The routed string caches with their move registrations, in place of the default one; null keeps the default.</summary>
+        public IReadOnlyList<FleetCache>? Caches { get; init; }
 
         /// <summary>Also registers a hash cache with no field cap of its own.</summary>
         public bool HashCache { get; init; }
