@@ -291,3 +291,5 @@ const UiPath.Caching.Metrics.StreamGroupConsumerCount = "Caching.Stats.StreamGro
 const UiPath.Caching.Metrics.StreamGroupLastDeliveredAge = "Caching.Stats.StreamGroup.LastDeliveredAge" -> string!
 const UiPath.Caching.Metrics.StreamGroupConsumersMaxIdle = "Caching.Stats.StreamGroup.ConsumersMaxIdle" -> string!
 const UiPath.Caching.Metrics.StreamGroupConsumersPending = "Caching.Stats.StreamGroup.ConsumersPending" -> string!
+UiPath.Caching.Redis.IRedisConnectorDecorator
+UiPath.Caching.Redis.IRedisConnectorDecorator.Inner.get -> UiPath.Caching.Redis.IRedisConnector!

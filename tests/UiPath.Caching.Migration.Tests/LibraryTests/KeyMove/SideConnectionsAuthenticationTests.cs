@@ -12,9 +12,11 @@ namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 public sealed class SideConnectionsAuthenticationTests(RedisContainerFixture fixture)
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Both_dedicated_connections_authenticate_with_the_configured_password_or_provider(bool useProvider)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Both_dedicated_connections_authenticate_with_the_configured_password_or_provider(bool useProvider, bool decorated)
     {
         Assert.SkipUnless(fixture.Enabled && fixture.SupportsAcl && !fixture.IsCluster, "Requires the standalone Redis integration fixture with ACL support.");
         var endpoint = fixture.ConnectionString;
@@ -28,8 +30,10 @@ public sealed class SideConnectionsAuthenticationTests(RedisContainerFixture fix
             var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
             var provider = new SideCredentialProvider(user, password);
             var configuration = useProvider ? endpoint : $"{endpoint},user={user},password={password}";
-            using var source = Connector(configuration!, useProvider ? [provider] : [], clock);
-            using var destination = Connector(configuration!, useProvider ? [provider] : [], clock);
+            using var sourceLibrary = Connector(configuration!, useProvider ? [provider] : [], clock);
+            using var destinationLibrary = Connector(configuration!, useProvider ? [provider] : [], clock);
+            IRedisConnector source = decorated ? new DecoratingConnector(new DecoratingConnector(sourceLibrary)) : sourceLibrary;
+            IRedisConnector destination = decorated ? new DecoratingConnector(new DecoratingConnector(destinationLibrary)) : destinationLibrary;
             var ct = TestContext.Current.CancellationToken;
             await source.ConnectAsync(ct);
             await destination.ConnectAsync(ct);
@@ -48,6 +52,44 @@ public sealed class SideConnectionsAuthenticationTests(RedisContainerFixture fix
             await using var watchedDestination = await opened.WatchControlAsync(RecordSide.Dst, destinationBarrier.Multiplexer.GetEndPoints().Single(), ct);
             ((string?)await watchedSource.Server.ExecuteAsync("ACL", "WHOAMI")).Should().Be(user);
             ((string?)await watchedDestination.Server.ExecuteAsync("ACL", "WHOAMI")).Should().Be(user);
+        }
+        finally
+        {
+            await server.ExecuteAsync("ACL", "DELUSER", user);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_pass_through_connection_factory_keeps_the_configured_credentials_for_the_move(bool decorated)
+    {
+        Assert.SkipUnless(fixture.Enabled && fixture.SupportsAcl && !fixture.IsCluster, "Requires the standalone Redis integration fixture with ACL support.");
+        var endpoint = fixture.ConnectionString;
+        await using var admin = await ConnectionMultiplexer.ConnectAsync($"{endpoint},allowAdmin=true");
+        var server = admin.GetServer(admin.GetEndPoints()[0]);
+        var user = $"side-passthrough-{Guid.NewGuid():N}";
+        const string password = "dedicated-passthrough-test";
+        await server.ExecuteAsync("ACL", "SETUSER", user, "on", ">" + password, "~*", "&*", "+@all");
+        try
+        {
+            var options = Options.Create(new RedisConnectionOptions
+            {
+                ConnectionString = endpoint + ",allowAdmin=true",
+                EnableHangDetection = false,
+                ConnectionFactory = async (configuration, _) => await ConnectionMultiplexer.ConnectAsync(configuration),
+            });
+            var provider = new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, options);
+            var factory = new ConnectionMultiplexerFactory(options, NullRedisProfiler.Instance);
+            using var library = new RedisConnector(NullTelemetryProvider.Instance, provider, factory, options, [new SideCredentialProvider(user, password)], new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+            IRedisConnector connector = decorated ? new DecoratingConnector(library) : library;
+            var ct = TestContext.Current.CancellationToken;
+            await connector.ConnectAsync(ct);
+
+            var moved = await SideConnections.ConfigurationOfAsync(connector, ct);
+
+            await using var side = await ConnectionMultiplexer.ConnectAsync(moved);
+            ((string?)await side.GetDatabase().ExecuteAsync("ACL", "WHOAMI")).Should().Be(user);
         }
         finally
         {
