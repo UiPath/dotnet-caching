@@ -4,7 +4,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching;
 
-public sealed partial class InMemoryRedisCacheProvider : ICacheProvider, IStartupChecks
+public sealed partial class InMemoryRedisCacheProvider : ICacheProvider, IStartupChecks, IProviderKeyStrategy
 {
     private readonly InMemoryRedisCacheOptions _options;
     private readonly CacheOptions _cacheOptions;
@@ -98,6 +98,8 @@ public sealed partial class InMemoryRedisCacheProvider : ICacheProvider, IStartu
     public string Name { get; }
 
     public bool Enabled { get; }
+
+    ICacheKeyStrategy? IProviderKeyStrategy.ProviderKeyStrategy => _options.CacheKeyStrategy;
 
     public ICache CreateCache()
     {
