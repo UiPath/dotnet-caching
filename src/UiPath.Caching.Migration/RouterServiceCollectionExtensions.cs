@@ -593,7 +593,7 @@ public static partial class RouterServiceCollectionExtensions
     }
 
     // The registration could not tell how the application's key strategy lays a name out, since its options resolve with the provider; the move is checked against that layout now.
-    private static void PlaceKeyMove(IServiceProvider root, RouterBuilder builder)
+    internal static void PlaceKeyMove(IServiceProvider root, RouterBuilder builder)
     {
         if (builder.KeyMove is not { Groups.Count: > 0 })
         {
