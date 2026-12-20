@@ -41,6 +41,9 @@ internal sealed class MultilayerSetCache : ISetCache
 
     public string Name { get; }
 
+    /// <summary>The shared cache beneath the memory tier, for a router that must know which Redis a set reaches.</summary>
+    internal ISetCache Inner => _inner;
+
     public async ValueTask<bool> AddAsync<T>(CacheKey cacheKey, T item, CachePolicy? policy, CancellationToken token = default)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();

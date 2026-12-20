@@ -11,6 +11,7 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
     private readonly Dictionary<string, long> _reads = [with(StringComparer.Ordinal)];
     private readonly Lock _gate = new();
     private bool _closed;
+    private volatile bool _selected = true;
 
     /// <summary>What the moves hold. Empty until <see cref="Rearm"/>, which every library start makes before the node reads any state: a node whose library never starts, as in bypass with no cutover, takes no part in a move and holds nothing, so its maintainer works as it does without one.</summary>
     public StreamMoveHold Hold { get; } = new();
@@ -24,8 +25,11 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
     /// <summary>The start of every stream key of the stack, before any connection prefix.</summary>
     public string Prefix => prefix;
 
-    /// <summary>The caches of the moved groups, whose invalidations go through these streams.</summary>
+    /// <summary>The caches of the moved groups, whose invalidations go through a topic, whatever the transport: the subscription readiness and the drain need follow them. Only the ownership of stream keys (<see cref="KeysOf"/>) ends when no stack writes Redis Streams.</summary>
     public IReadOnlySet<string> Caches => _caches;
+
+    /// <summary>Whether the start attempt that last <see cref="Select"/>ed has a stack that writes Redis Streams, whose stream names are then the library's own.</summary>
+    public bool StreamsWritten => _selected;
 
     /// <summary>How many times a library start held the streams again: a start refused before it holds anything leaves it unchanged.</summary>
     public int Rearms { get; private set; }
@@ -47,7 +51,8 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
                 g => g.Key,
                 g => new Streams(
                     [.. g.Select(entry => keys.GetRedisKey(RouterTopics.Of(entry.Key)).ToString())],
-                    [.. g.Select(entry => keys.GetRedisKey(RouterTopics.VersionsOf(entry.Key)).ToString())],
+                    // An instance move refuses versioned caches, so only the topic stream of each moved cache is held: a prefix would also hold unrelated streams that share it.
+                    [],
                     [.. g.Select(entry => entry.Key)]),
                 StringComparer.Ordinal);
         return new InstanceStreams(byGroup, keys.GetRedisKey(string.Empty).ToString());
@@ -81,7 +86,12 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
                 return false;
             }
 
-            Hold.Update(group, lasts, held.Keys, held.Prefixes);
+            if (!lasts || _selected)
+            {
+                // A stack that writes no stream starts no hold; one an earlier attempt took is let go only by the state-confirmed path.
+                Hold.Update(group, lasts, held.Keys, held.Prefixes);
+            }
+
             _lasts[group] = lasts;
             return true;
         }
@@ -121,8 +131,20 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
             foreach (var (group, held) in streams)
             {
                 _reads[group] = ReadsOf?.Invoke(group) ?? 0;
-                Hold.Update(group, true, held.Keys, held.Prefixes);
+                if (_selected)
+                {
+                    Hold.Update(group, true, held.Keys, held.Prefixes);
+                }
             }
+        }
+    }
+
+    /// <summary>Whether the start attempt that begins has a stack that publishes over Redis Streams. With none, no move can write a stream, so no new hold starts, whatever a move's state says; a hold an earlier attempt took is let go only by the state-confirmed path. Set before <see cref="Rearm"/>, and by each attempt.</summary>
+    public void Select(bool streamsSelected)
+    {
+        lock (_gate)
+        {
+            _selected = streamsSelected;
         }
     }
 
@@ -135,8 +157,8 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
         }
     }
 
-    /// <summary>The stream keys of a group's caches; empty for any other group.</summary>
-    public IReadOnlyList<string> KeysOf(string group) => streams.TryGetValue(group, out var held) ? held.Keys : [];
+    /// <summary>The stream keys of a group's caches; empty for any other group, and for every group when no stack of the attempt writes Redis Streams, where a stream of the name is another writer's and is neither exempted, drained nor retired.</summary>
+    public IReadOnlyList<string> KeysOf(string group) => _selected && streams.TryGetValue(group, out var held) ? held.Keys : [];
 
     // The reads the rules stand on, not the count now: rules evaluated from an earlier attempt's read stay refused however many reads come after.
     private bool ReadSinceRearm(string group, long stamped) => ReadsOf is null || stamped > _reads.GetValueOrDefault(group);

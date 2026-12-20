@@ -15,6 +15,7 @@ public sealed class RouterBuilder
     private readonly HashSet<string> _sourcelessGroups = [with(StringComparer.Ordinal)];
     private readonly HashSet<string> _names = [with(StringComparer.Ordinal)];
     private readonly StackReservedKeyspace _reserved = new();
+    private readonly Lock _bindGate = new();
     private readonly Dictionary<string, string> _excluded = [with(StringComparer.Ordinal)];
     private readonly HashSet<string> _hashNames = [with(StringComparer.Ordinal)];
     private readonly Dictionary<string, int> _hashMaxFields = [with(StringComparer.Ordinal)];
@@ -23,6 +24,7 @@ public sealed class RouterBuilder
     private readonly Dictionary<string, Func<IServiceProvider, ISetCache>> _setFactories = [with(StringComparer.Ordinal)];
     private readonly Dictionary<Func<string>, string?> _versions = [];
     private (IMigrationStageSource Stages, KeyMoveBuilder Builder)? _keyMove;
+    private IServiceProvider? _boundTo;
 
     internal IReadOnlyList<Func<RouterCore, (string Name, Type Type, object Cache)>> Registrations => _registrations;
 
@@ -102,6 +104,15 @@ public sealed class RouterBuilder
 
     /// <summary>The names registered with <see cref="AddSet(RouterSetCacheRegistration)"/>.</summary>
     internal IReadOnlySet<string> SetNames => _setNames;
+
+    /// <summary>Whether the instance move's destination is a connector of its own: a set cache no move touches is then closed until the library has started and checked it.</summary>
+    internal bool SetsWaitForLibrary { get; set; }
+
+    /// <summary>Whether the operator asserts that the instance move's destination is isolated from the application: from the move's options or the router's section. It is never proved; it opens the start checks of the Redis set caches and of two maintainers, which a probe may still refuse.</summary>
+    internal bool DestinationIsolated { get; set; }
+
+    /// <summary>How the router asks whether the stack publishes over Redis Streams, when the library starts; a test replaces it.</summary>
+    internal Func<IServiceProvider, bool>? StreamsSelected { get; set; }
 
     public RouterBuilder Add<T>(RouterCacheRegistration<T> registration)
         where T : class
@@ -272,7 +283,7 @@ public sealed class RouterBuilder
         ArgumentNullException.ThrowIfNull(registration.Cache);
         registration = RegisterSet(registration);
         _setCaches[registration.Name] = registration.Cache!;
-        _registrations.Add(core => (registration.Name, typeof(ISetCache), new RoutedSetCache(core, registration, Moves(registration.Name), InstanceMoveGroups.Contains(registration.Group))));
+        _registrations.Add(core => (registration.Name, typeof(ISetCache), new RoutedSetCache(core, registration, Moves(registration.Name), InstanceMoveGroups.Contains(registration.Group) || WaitsForLibrary(registration))));
         return this;
     }
 
@@ -288,7 +299,7 @@ public sealed class RouterBuilder
 
         registration = RegisterSet(registration);
         _setFactories[registration.Name] = cache;
-        _registrations.Add(core => (registration.Name, typeof(ISetCache), new RoutedSetCache(core, registration.With(ResolvedSet(registration.Name)), Moves(registration.Name), InstanceMoveGroups.Contains(registration.Group))));
+        _registrations.Add(core => (registration.Name, typeof(ISetCache), new RoutedSetCache(core, registration.With(ResolvedSet(registration.Name)), Moves(registration.Name), InstanceMoveGroups.Contains(registration.Group) || WaitsForLibrary(registration.With(ResolvedSet(registration.Name))))));
         return this;
     }
 
@@ -467,7 +478,14 @@ public sealed class RouterBuilder
     internal IReadOnlyList<string> ListGroups() => [.. _routed.Values.Select(entry => entry.Group).Distinct(StringComparer.Ordinal)];
 
     /// <summary>From now on a routed cache whose key map gives a key that starts with <paramref name="prefix"/> fails with an <see cref="InvalidOperationException"/> instead of reaching Redis: the stack's own maintainer keeps its lock and quarantine hashes there.</summary>
-    internal void ReserveKeys(string prefix, IRedisConnector? destination = null) => _reserved.Reserve(prefix, destination);
+    internal void ReserveKeys(string? prefix) => _reserved.Reserve(prefix);
+
+    // A set with no Redis behind it never reaches the destination, so only a Redis-backed one waits for the start check.
+    internal bool WaitsForLibrary(RouterSetCacheRegistration registration) => SetsWaitForLibrary && registration.Cache is { } cache && SetKeyspaceCheck.BackingConnectorOf(cache) is not null;
+
+    /// <summary>The set caches no move touches, with the key map each is registered under: the ones the router never maps keys for, which can only be checked as a whole.</summary>
+    internal IReadOnlyList<(string Name, ISetCache Cache)> NonMovingSets() =>
+        [.. _setCaches.Where(set => !Moves(set.Key) && !InstanceMoveGroups.Contains(_routed[set.Key].Group)).Select(set => (set.Key, set.Value))];
 
     internal RouterBuilder UseKeyMoveSetup(KeyMoveSetup setup)
     {
@@ -492,7 +510,22 @@ public sealed class RouterBuilder
         return KeyMove;
     }
 
-    /// <summary>Builds the set caches registered with a factory and checks them as <see cref="BuildKeyMove"/> checks the others; the router is created only after.</summary>
+    /// <summary>Binds the builder to the service provider that resolves the router. A builder serves one: its sets, assertions and reserved keys are kept on it, so a second provider would replace what the first one's router runs on.</summary>
+    /// <exception cref="InvalidOperationException">A different service provider is already bound.</exception>
+    internal void BindTo(IServiceProvider services)
+    {
+        lock (_bindGate)
+        {
+            if (_boundTo is not null && !ReferenceEquals(_boundTo, services))
+            {
+                throw new InvalidOperationException("A caching router registration serves one service provider: build a new service collection, and register the router in it, for each provider.");
+            }
+
+            _boundTo = services;
+        }
+    }
+
+    /// <summary>Builds the set caches registered with a factory and checks them as <see cref="BuildKeyMove"/> checks the others; the router is created only after. </summary>
     internal void ResolveSets(IServiceProvider services)
     {
         foreach (var (name, factory) in _setFactories)

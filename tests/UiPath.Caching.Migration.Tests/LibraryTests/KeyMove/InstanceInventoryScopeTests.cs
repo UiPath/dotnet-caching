@@ -385,6 +385,18 @@ public sealed class InstanceInventoryScopeTests
     }
 
     [Theory]
+    [InlineData("lib:st:t1", true, "library_name")]
+    [InlineData("lib:st:t1", false, null)]
+    [InlineData("lib:mg:{g}:state", false, "library_name")]
+    [InlineData("lib:caching:nodes", false, "library_name")]
+    public void With_no_stack_writing_streams_an_operator_may_allow_a_stream_of_the_namespace_by_its_exact_name(string key, bool streamsWritten, string? refusal)
+    {
+        var registration = Registration(destination: false, marker: true) with { StreamNamesOwned = () => streamsWritten };
+
+        registration.AllowedKeyRefusal(SideOf(RecordSide.Src, AppPrefix), key).Should().Be(refusal);
+    }
+
+    [Theory]
     [InlineData("mg:{peer}:state")]
     [InlineData("mg:{peer}:dry")]
     [InlineData("mg:{peer}:dry:rev")]

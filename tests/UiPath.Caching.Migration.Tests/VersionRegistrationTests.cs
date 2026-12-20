@@ -12,6 +12,31 @@ public sealed class VersionRegistrationTests : RouterTestBase
 
     private static SegmentVersionFormat LFormat { get; } = new("l:", ":");
 
+    [Fact]
+    public void A_versioned_cache_owns_its_version_topics_and_not_the_bare_topic_it_never_reads()
+    {
+        var builder = Register(hash: false, version: () => "v2", previous: "v1");
+        var options = new CacheOptions { KeyNamespace = "ns" };
+        var prefix = new PrefixStrategy(RedisKeyspaces.Streams, options).GetRedisKey(string.Empty).ToString();
+
+        var owns = RouterServiceCollectionExtensions.OwnStreams(RouterServiceCollectionExtensions.UnversionedStreamCaches(builder), RouterServiceCollectionExtensions.StreamCacheVersions(builder), options);
+
+        owns(prefix + "router:items@v2").Should().BeTrue();
+        owns(prefix + "router:items@v1").Should().BeTrue();
+        owns(prefix + "router:items").Should().BeFalse("a versioned cache subscribes only to its version topics, so the bare one is another writer's");
+    }
+
+    [Fact]
+    public void The_maintainer_keys_probed_for_claims_are_those_of_the_topics_the_stack_owns_and_no_synthetic_version_topic()
+    {
+        var builder = Register(hash: false, version: () => "v2", previous: "v1");
+        var options = new CacheOptions { KeyNamespace = "ns" };
+        var prefix = new PrefixStrategy(RedisKeyspaces.Streams, options).GetRedisKey(string.Empty).ToString();
+
+        var keys = RouterServiceCollectionExtensions.OwnStreamKeys(RouterServiceCollectionExtensions.UnversionedStreamCaches(builder), RouterServiceCollectionExtensions.StreamCacheVersions(builder), options);
+
+        keys.Should().BeEquivalentTo([prefix + "router:items@v2", prefix + "router:items@v1"]);
+    }
     [Theory]
     [MemberData(nameof(Kinds))]
     public void A_version_without_a_key_format_is_refused(bool hash)

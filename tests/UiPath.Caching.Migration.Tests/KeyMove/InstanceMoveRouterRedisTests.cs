@@ -1,3 +1,5 @@
+using System.Net;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -7,6 +9,7 @@ using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
+using UiPath.Caching.Policies;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Redis;
 
@@ -103,7 +106,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     }
 
     [Fact]
-    public async Task An_acknowledgement_holds_the_streams_of_the_group_and_of_any_version_until_its_move_is_closed()
+    public async Task An_acknowledgement_holds_the_topic_stream_of_the_group_and_no_version_stream_until_its_move_is_closed()
     {
         var provider = Router();
         var router = (Router)provider.GetRequiredService<IRouter>();
@@ -115,7 +118,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         var held = new[] { own, version, other }.Select(router.InstanceStreams!.Hold.HoldsStream).ToArray();
         router.KeyMove.Setup.BeforeAck(Group, InstanceStates.Acted(KeyMoveStates.Done, 9) with { Reads = long.MaxValue });
 
-        held.Should().Equal(true, true, false);
+        held.Should().Equal(true, false, false);
         router.InstanceStreams.Hold.HoldsStream(own).Should().BeFalse();
         router.InstanceStreams.Hold.HoldsStream(version).Should().BeFalse();
     }
@@ -400,7 +403,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
             // Resolving the router has started the stack's services.
             maintainer.Current.Should().BeOfType<RedisStreamHealthMaintainer>().Which.GroupHold.Should().BeSameAs(hold);
 
-            provider.GetServices<IHostedService>().OfType<RedisStreamHealthMaintainer>().Should().ContainSingle().Which.GroupHold.Should().BeOfType<ApplicationStreamHold>("the application's maintainer keeps the hold while its connection serves a side of the move");
+            provider.GetServices<IHostedService>().OfType<RedisStreamHealthMaintainer>().Should().ContainSingle().Which.GroupHold.Should().BeSameAs(hold, "the application's maintainer holds the move's streams for the whole move");
             _ = off.GetRequiredService<IRouter>();
             off.GetRequiredKeyedService<StackServices>(RouterServiceCollectionExtensions.StackName).HostedServices.OfType<RestartableHostedService>().Should().BeEmpty();
             _ = routerOff.GetRequiredService<IRouter>();
@@ -725,6 +728,23 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         owns(prefix + "router:plain@v-2").Should().BeFalse("a cache with no version has no version topics");
     }
     [Fact]
+    public void A_hash_or_set_cache_has_no_topic_so_the_stack_owns_no_stream_for_it()
+    {
+        var builder = new RouterBuilder()
+            .Add(new RouterCacheRegistration<Item> { Name = "items", Group = Group, Source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch)), RedisKey = key => key })
+            .AddHash(new RouterHashCacheRegistration<Item> { Name = "rows", Group = Group, WithoutSource = true, RedisKey = key => key })
+            .AddSet(new RouterSetCacheRegistration { Name = "queue", Group = Group, Cache = Substitute.For<ISetCache>(), RedisKey = key => key });
+        var options = new CacheOptions { KeyNamespace = "ns" };
+        var prefix = new PrefixStrategy(RedisKeyspaces.Streams, options).GetRedisKey(string.Empty).ToString();
+
+        var owns = RouterServiceCollectionExtensions.OwnStreams(RouterServiceCollectionExtensions.StreamCacheNames(builder), RouterServiceCollectionExtensions.StreamCacheVersions(builder), options);
+
+        owns(prefix + "router:items").Should().BeTrue();
+        owns(prefix + "router:rows").Should().BeFalse("a hash cache never uses a stream, so one of that name is another writer's");
+        owns(prefix + "router:queue").Should().BeFalse("a set cache never uses a stream either");
+    }
+
+    [Fact]
     public async Task The_stack_hands_its_destination_maintainer_the_predicates_and_the_hold_of_the_move()
     {
         var provider = Router(SourceConnector("imr" + _id), applicationEndpoint: TwoServerFixture.Src, destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id));
@@ -752,7 +772,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task The_application_maintainer_holds_the_streams_of_a_move_only_while_its_connection_reaches_a_server_the_move_uses(bool onAnotherServer)
+    public async Task The_application_maintainer_holds_the_streams_of_a_move_whatever_server_its_connection_reaches(bool onAnotherServer)
     {
         var other = Environment.GetEnvironmentVariable("REDIS_CONNECTION_STRING");
         Assert.SkipWhen(onAnotherServer && (string.IsNullOrWhiteSpace(other) || other == TwoServerFixture.Src || other == TwoServerFixture.Dst), "Needs a third server in REDIS_CONNECTION_STRING.");
@@ -764,8 +784,247 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
             await provider.GetRequiredService<IRedisConnector>().ConnectAsync(Ct);
             var hold = provider.GetRequiredService<IOptions<RedisStreamsTopicOptions>>().Value.GroupHold;
 
-            // The move's own hold is let go by its first read when no move runs, so assert the endpoint check itself.
-            hold.Should().BeOfType<ApplicationStreamHold>().Which.ServesMove.Should().Be(!onAnotherServer, "the application's maintainer holds only on a server the move reads or writes");
+            hold.Should().BeSameAs(router.InstanceStreams!.Hold, "no proof about servers opens the hold: the application's maintainer leaves the move's streams alone for the whole move, even on a server the move never touches");
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+
+    [Fact]
+    public async Task A_stream_maintainer_of_the_application_beside_the_stacks_refuses_the_creation_without_the_assertion_and_is_not_probed()
+    {
+        var destination = ConnectorOn(TwoServerFixture.Dst!, "imr" + _id);
+        var provider = Router(SourceConnector("imr" + _id), applicationEndpoint: TwoServerFixture.Src, destination: destination, isolated: false);
+        try
+        {
+            var create = () => provider.GetRequiredService<IRouter>();
+
+            create.Should().Throw<InvalidOperationException>().WithMessage("*DestinationIsolated*");
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+
+    [Fact]
+    public void A_destination_isolation_setting_that_is_not_a_boolean_breaks_no_router_that_has_no_named_destination()
+    {
+        var provider = Router(SourceConnector("imr" + _id), configure: settings => settings[Section + ":InstanceMove:DestinationIsolated"] = "perhaps", applicationEndpoint: TwoServerFixture.Src);
+
+        var create = () => provider.GetRequiredService<IRouter>();
+
+        create.Should().NotThrow();
+        provider.GetRequiredService<IRouter>().Should().BeOfType<Router>();
+    }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_destination_scan_pattern_is_given_to_the_move_only_when_the_stack_runs_a_maintainer(bool streams)
+    {
+        var app = "imr" + _id;
+        var destination = ConnectorOn(TwoServerFixture.Dst!, app);
+        var provider = Router(SourceConnector(app), configure: settings => settings[Section + ":Broadcast:RedisStreams:MaintainerSearchPattern"] = "*elsewhere*", applicationEndpoint: TwoServerFixture.Src, destination: destination, more: builder =>
+        {
+            builder.StreamsSelected = _ => streams;
+            return builder;
+        });
+        try
+        {
+            var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, _move!, destination, app);
+
+            options.DestinationStreamPattern.Should().Be(streams ? "*elsewhere*" : null, "a Pub/Sub stack runs no maintainer, so its pattern is unused");
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+    [Fact]
+    public async Task The_application_maintainers_pattern_is_given_to_the_move_when_the_destination_is_the_application_connector()
+    {
+        var app = "imr" + _id;
+        var provider = Router(SourceConnector(app), configure: settings => settings["Caching:Broadcast:RedisStreams:MaintainerSearchPattern"] = "*", applicationEndpoint: TwoServerFixture.Src);
+        try
+        {
+            var connector = provider.GetRequiredService<IRedisConnector>();
+
+            var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, _move!, connector, app);
+
+            options.DestinationStreamPattern.Should().Be("*", "the application's maintainer serves this destination, so its pattern is the one checked");
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+    [Fact]
+    public async Task A_pubsub_router_on_a_streams_application_passes_no_pattern_so_an_out_of_namespace_application_pattern_is_accepted()
+    {
+        var app = "imr" + _id;
+        static RouterBuilder PubSub(RouterBuilder builder)
+        {
+            builder.StreamsSelected = _ => false;
+            return builder;
+        }
+
+        var provider = Router(SourceConnector(app), configure: settings => settings["Caching:Broadcast:RedisStreams:MaintainerSearchPattern"] = "zzz*", applicationEndpoint: TwoServerFixture.Src, more: PubSub);
+        try
+        {
+            var router = (Router)provider.GetRequiredService<IRouter>();
+            var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, _move!, provider.GetRequiredService<IRedisConnector>(), app);
+
+            options.DestinationStreamPattern.Should().BeNull();
+            InstanceMoveHost.MaintainerOf(options, router.InstanceStreams!, (string.Empty, string.Empty))(Group).CheckDestination().Should().BeNull();
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+
+    [Fact]
+    public async Task A_retry_that_switches_from_pubsub_to_streams_without_a_named_destination_checks_the_application_pattern()
+    {
+        var app = "imr" + _id;
+        var streams = false;
+        RouterBuilder? built = null;
+        RouterBuilder Switching(RouterBuilder builder)
+        {
+            builder.StreamsSelected = _ => streams;
+            built = builder;
+            return builder;
+        }
+
+        var provider = Router(SourceConnector(app), configure: settings => settings["Caching:Broadcast:RedisStreams:MaintainerSearchPattern"] = "zzz*", applicationEndpoint: TwoServerFixture.Src, more: Switching);
+        try
+        {
+            provider.GetRequiredKeyedService<StackMaintainerFacts>(RouterServiceCollectionExtensions.StackName).BeginAttempt();
+            RouterServiceCollectionExtensions.DestinationScanPattern(provider, _move!).Should().BeNull("Pub/Sub runs no maintainer on the destination");
+
+            streams = true;
+            provider.GetRequiredKeyedService<StackMaintainerFacts>(RouterServiceCollectionExtensions.StackName).BeginAttempt();
+
+            RouterServiceCollectionExtensions.DestinationScanPattern(provider, _move!).Should().NotBeNull("the retry selects Streams, so the application's maintainer pattern is read afresh");
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+    [Theory]
+    [InlineData("   ", "imr", true)]
+    [InlineData(null, "imr", true)]
+    [InlineData(null, "imrr", false)]
+    [InlineData("*", "imr", false)]
+    public async Task The_effective_application_pattern_is_checked_as_the_maintainer_resolves_it(string? written, string stackNamespace, bool accepted)
+    {
+        var app = "imr" + _id;
+        void Configure(Dictionary<string, string?> settings)
+        {
+            settings[Section + ":KeyNamespace"] = stackNamespace + _id;
+            if (written is not null)
+            {
+                settings["Caching:Broadcast:RedisStreams:MaintainerSearchPattern"] = written;
+            }
+        }
+
+        var provider = Router(SourceConnector(app), configure: Configure, applicationEndpoint: TwoServerFixture.Src);
+        try
+        {
+            var router = (Router)provider.GetRequiredService<IRouter>();
+            var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, _move!, provider.GetRequiredService<IRedisConnector>(), app);
+
+            (InstanceMoveHost.MaintainerOf(options, router.InstanceStreams!, (string.Empty, string.Empty))(Group).CheckDestination() is null).Should().Be(accepted);
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+    [Fact]
+    public void A_missing_assertion_with_a_second_maintainer_on_pubsub_throws_at_creation_and_reaches_no_server()
+    {
+        var destination = Substitute.For<IRedisConnector>();
+        var provider = Router(SourceConnector("imr" + _id), applicationEndpoint: TwoServerFixture.Src, destination: destination, isolated: false, more: builder =>
+        {
+            builder.StreamsSelected = _ => false;
+            return builder;
+        });
+
+        var create = () => provider.GetRequiredService<IRouter>();
+
+        create.Should().Throw<InvalidOperationException>().WithMessage("*DestinationIsolated*");
+        destination.ReceivedCalls().Where(call => call.GetMethodInfo().Name == nameof(IRedisConnector.ConnectAsync)).Should().BeEmpty("a configuration error fails the creation, before anything contacts a server");
+    }
+
+    [Fact]
+    public void A_missing_assertion_with_a_cutover_throws_at_creation_before_the_destination_is_used()
+    {
+        var destination = Substitute.For<IRedisConnector>();
+        var provider = Router(SourceConnector("imr" + _id), applicationEndpoint: TwoServerFixture.Src, destination: destination, isolated: false, more: builder => builder.UseCutoverWhen(_ => true));
+
+        var create = () => provider.GetRequiredService<IRouter>();
+
+        create.Should().Throw<InvalidOperationException>().WithMessage("*DestinationIsolated*");
+        destination.ReceivedCalls().Where(call => call.GetMethodInfo().Name == nameof(IRedisConnector.ConnectAsync)).Should().BeEmpty("the cutover reads and publishes through the destination, which a refused configuration never reaches");
+    }
+
+    [Fact]
+    public async Task The_assertion_with_distinct_endpoints_starts_the_router()
+    {
+        var provider = Router(SourceConnector("imr" + _id), applicationEndpoint: TwoServerFixture.Src, destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id));
+        try
+        {
+            var router = (Router)provider.GetRequiredService<IRouter>();
+
+            await RouterTestBase.WaitForLibraryAsync(router, Ct);
+
+            router.Mode.Should().NotBe(RouterMode.BypassLibrary);
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+
+    [Fact]
+    public void The_isolation_check_resolves_no_topic_factory()
+    {
+        var asked = 0;
+        RouterBuilder? built = null;
+        var provider = Router(SourceConnector("imr" + _id), applicationEndpoint: TwoServerFixture.Src, destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id), more: builder =>
+        {
+            builder.StreamsSelected = _ =>
+            {
+                Interlocked.Increment(ref asked);
+                throw new InvalidOperationException("the topic factory is down");
+            };
+            built = builder;
+            return builder;
+        });
+        built!.DestinationIsolated = true;
+
+        var check = () => RouterServiceCollectionExtensions.RequireDestinationIsolated(provider, built);
+
+        check.Should().NotThrow();
+        asked.Should().Be(0, "the requirement rests on the registrations and the configuration alone");
+    }
+
+    [Fact]
+    public async Task The_assertion_comes_from_the_routers_section_as_well_as_the_move_options()
+    {
+        var destination = ConnectorOn(TwoServerFixture.Dst!, "imr" + _id);
+        var provider = Router(SourceConnector("imr" + _id), configure: settings => settings[Section + ":InstanceMove:DestinationIsolated"] = "true", applicationEndpoint: TwoServerFixture.Src, destination: destination, isolated: false);
+        try
+        {
+            var router = (Router)provider.GetRequiredService<IRouter>();
+
+            await RouterTestBase.WaitForLibraryAsync(router, Ct);
+
+            router.Mode.Should().NotBe(RouterMode.BypassLibrary, "the start passed on the assertion made in the router's section");
         }
         finally
         {
@@ -774,14 +1033,146 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     }
 
     [Theory]
-    [InlineData(true)]
     [InlineData(false)]
-    public void The_hold_of_the_application_maintainer_follows_whether_its_connection_serves_the_move(bool serves)
+    [InlineData(true)]
+    public void A_maintainer_registered_as_a_hosted_service_counts_as_the_applications_whatever_its_options_say(bool isolated)
     {
-        var hold = new ApplicationStreamHold(new RecordingHold(), () => serves);
+        var services = new ServiceCollection().AddHostedService<RedisStreamHealthMaintainer>();
+        services.AddOptions<RedisStreamsTopicOptions>().Configure(options =>
+        {
+            options.Enabled = false;
+            options.MaintainerEnabled = false;
+        });
+        services.AddSingleton(new ApplicationMaintainerEvidence(() => services));
+        services.AddSingleton(Substitute.For<IRedisConnector>());
+        using var root = services.BuildServiceProvider();
+        var destination = Substitute.For<IRedisConnector>();
 
-        hold.HoldsStream("s").Should().Be(serves);
-        hold.Holds("s", "g").Should().Be(serves);
+        var check = () => RouterServiceCollectionExtensions.RequireNoSecondMaintainer(root, isolated, destination);
+
+        // Without the assertion it refuses; with it the substitute connectors list no endpoint, which gives the check nothing to find.
+        if (isolated)
+        {
+            check.Should().NotThrow();
+        }
+        else
+        {
+            check.Should().Throw<InvalidOperationException>().WithMessage("*DestinationIsolated*");
+        }
+    }
+
+    [Fact]
+    public void An_application_connector_configured_with_the_destinations_endpoint_refuses_even_with_the_assertion()
+    {
+        var services = new ServiceCollection().AddHostedService<RedisStreamHealthMaintainer>();
+        services.AddSingleton(new ApplicationMaintainerEvidence(() => services));
+        var application = Substitute.For<IRedisConnector>();
+        var destination = Substitute.For<IRedisConnector>();
+        application.GetEndPoints(Arg.Any<bool>()).Returns([System.Net.IPEndPoint.Parse("10.0.0.1:6379")]);
+        destination.GetEndPoints(Arg.Any<bool>()).Returns([System.Net.IPEndPoint.Parse("10.0.0.1:6379")]);
+        services.AddSingleton(application);
+        using var root = services.BuildServiceProvider();
+
+        var check = () => RouterServiceCollectionExtensions.RequireNoSecondMaintainer(root, true, destination);
+
+        check.Should().Throw<InvalidOperationException>().WithMessage("*DestinationIsolated*");
+    }
+
+    [Theory]
+    [InlineData("instance", "ready-made instance")]
+    [InlineData("typed factory", "factory that builds the maintainer")]
+    [InlineData("derived", "derived from the maintainer")]
+    public async Task A_maintainer_registered_other_than_the_standard_way_refuses_the_router_start_while_a_move_can_run(string kind, string reason)
+    {
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            applicationEndpoint: TwoServerFixture.Src,
+            destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id),
+            caching: builder =>
+            {
+                switch (kind)
+                {
+                    case "instance":
+                        builder.Services.AddSingleton<IHostedService>((RedisStreamHealthMaintainer)RuntimeHelpers.GetUninitializedObject(typeof(RedisStreamHealthMaintainer)));
+                        break;
+                    case "typed factory":
+                        // Not AddHostedService: it would be dropped beside the library's own registration of the same type.
+                        builder.Services.AddSingleton<IHostedService>((Func<IServiceProvider, RedisStreamHealthMaintainer>)(_ => null!));
+                        break;
+                    default:
+                        builder.Services.AddHostedService<DerivedMaintainer>();
+                        break;
+                }
+            });
+        try
+        {
+            var resolve = () => provider.GetRequiredService<IRouter>();
+
+            resolve.Should().Throw<InvalidOperationException>().WithMessage($"*{reason}*Use the standard registration*");
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+
+    [Fact]
+    public async Task An_unrelated_hosted_service_registered_through_an_opaque_factory_does_not_refuse_the_start()
+    {
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            applicationEndpoint: TwoServerFixture.Src,
+            destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id),
+            caching: builder => builder.Services.AddSingleton<IHostedService>(_ => new UnrelatedService()));
+        try
+        {
+            var router = (Router)provider.GetRequiredService<IRouter>();
+
+            await RouterTestBase.WaitForLibraryAsync(router, Ct);
+
+            router.Mode.Should().NotBe(RouterMode.BypassLibrary);
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+
+    [Fact]
+    public async Task A_start_asks_the_topic_factory_once_and_a_retry_asks_again()
+    {
+        var asked = 0;
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            applicationEndpoint: TwoServerFixture.Src,
+            destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id),
+            more: builder =>
+            {
+                builder.StreamsSelected = _ => Interlocked.Increment(ref asked) > 0;
+                return builder;
+            });
+        try
+        {
+            var router = (Router)provider.GetRequiredService<IRouter>();
+            await RouterTestBase.WaitForLibraryAsync(router, Ct);
+
+            asked.Should().Be(1, "validation, key classification and the creation of the maintainer share one answer");
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+    [Fact]
+    public void No_maintainer_registration_leaves_nothing_to_refuse()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(new ApplicationMaintainerEvidence(() => services));
+        using var root = services.BuildServiceProvider();
+
+        var check = () => RouterServiceCollectionExtensions.RequireNoSecondMaintainer(root, false, Substitute.For<IRedisConnector>());
+
+        check.Should().NotThrow();
     }
     [Fact]
     public async Task A_destination_maintainer_with_a_check_interval_no_timer_takes_refuses_the_start_before_any_hold()
@@ -1064,6 +1455,275 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         guardedCache("ns:caching:metadata").Should().Be("ns:caching:metadata");
         guardedCache.Invoking(map => map("ns:caching:meta:x")).Should().Throw<InvalidOperationException>().WithMessage("*'items'*ns:caching:meta:*");
         guardedHash.Invoking(map => map("ns:caching:meta:x")).Should().Throw<InvalidOperationException>().WithMessage("*'rows'*");
+    }
+    [Fact]
+    public async Task A_stack_that_publishes_over_pubsub_runs_no_stream_maintainer_though_the_stream_provider_is_registered()
+    {
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            configure: settings =>
+            {
+                settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisPubSub;
+                settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "true";
+            },
+            applicationEndpoint: TwoServerFixture.Src,
+            destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id));
+        try
+        {
+            var facts = provider.GetRequiredKeyedService<StackMaintainerFacts>(RouterServiceCollectionExtensions.StackName);
+            var maintainer = provider.GetRequiredKeyedService<StackServices>(RouterServiceCollectionExtensions.StackName).HostedServices.OfType<RestartableHostedService>().Should().ContainSingle().Subject;
+
+            facts.IsSelected.Should().BeFalse("the stack writes no stream, so a maintainer would only trim another writer's");
+            await maintainer.StartAsync(Ct);
+            maintainer.Current.Should().BeOfType<NoMaintainer>();
+            await maintainer.StopAsync(Ct);
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task The_application_maintainer_holds_the_move_streams_only_when_a_stack_publishes_over_streams(bool pubSubOnBothSides, bool held)
+    {
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            configure: settings =>
+            {
+                if (pubSubOnBothSides)
+                {
+                    settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisPubSub;
+                    settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "true";
+                }
+            },
+            applicationEndpoint: TwoServerFixture.Src,
+            destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id));
+        try
+        {
+            var router = (Router)provider.GetRequiredService<IRouter>();
+            await RouterTestBase.WaitForLibraryAsync(router, Ct);
+
+            if (held)
+            {
+                // Whether the hold is still on depends on how soon the node's first state read finds no move record and lets the streams go, which is the node's to decide and no part of this test; the held state itself is checked on InstanceStreams alone.
+                router.InstanceStreams!.KeysOf(Group).Should().NotBeEmpty();
+                router.InstanceStreams.Rearms.Should().BePositive("the start armed the holds");
+            }
+            else
+            {
+                router.InstanceStreams!.KeysOf(Group).Should().BeEmpty("a stream of a cache's name is another writer's when no stack publishes over streams");
+                router.InstanceStreams.Caches.Should().Equal("items");
+
+                // The gates still see the cache as one that publishes over a topic, so its destination subscription readiness and its drain are asked for on Pub/Sub too.
+                var gates = router.InstanceGates!;
+                var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, TaggedSource(), provider.GetRequiredService<IRedisConnector>(), "imr" + _id) with { Gates = gates };
+                var host = await InstanceMoveHost.OpenAsync(options, router.KeyMove!, router.InstanceListening!, new ManualTimeProvider(DateTimeOffset.UnixEpoch), Ct);
+                try
+                {
+                    host.NodeParts.Gates!.StreamCaches.Should().Equal("items");
+                    host.NodeParts.Gates.ReceivingStreams(Group).Should().BeEmpty();
+                }
+                finally
+                {
+                    await host.DisposeAsync();
+                }
+            }
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+
+    [Fact]
+    public async Task A_mixed_transport_refuses_the_attempt_and_leaves_the_sets_closed()
+    {
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            applicationEndpoint: TwoServerFixture.Src,
+            destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id),
+            more: builder =>
+            {
+                // The destination stack selects Pub/Sub while the source stack's own factory selects Redis Streams.
+                builder.StreamsSelected = _ => false;
+                return builder;
+            });
+        try
+        {
+            var router = (Router)provider.GetRequiredService<IRouter>();
+
+            var wait = () => RouterTestBase.WaitForLibraryAsync(router, Ct);
+
+            await wait.Should().ThrowAsync<InvalidOperationException>().WithMessage("*both use Redis Streams or both use Pub/Sub*");
+            router.InstanceStreams!.Rearms.Should().Be(0, "a refused attempt holds nothing");
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+    [Fact]
+    public async Task The_topic_factory_is_asked_in_the_start_attempt_and_never_while_the_router_is_built()
+    {
+        var asked = 0;
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            applicationEndpoint: TwoServerFixture.Src,
+            destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id),
+            more: builder =>
+            {
+                builder.StreamsSelected = _ =>
+                {
+                    Interlocked.Increment(ref asked);
+                    return true;
+                };
+                return builder;
+            });
+        try
+        {
+            var facts = provider.GetRequiredKeyedService<StackMaintainerFacts>(RouterServiceCollectionExtensions.StackName);
+            Volatile.Read(ref asked).Should().Be(0, "building the stack's facts asks nothing of its topic factory");
+            facts.IsSelected.Should().BeTrue();
+            Volatile.Read(ref asked).Should().Be(1);
+
+            var router = (Router)provider.GetRequiredService<IRouter>();
+
+            await RouterTestBase.WaitForLibraryAsync(router, Ct);
+
+            Volatile.Read(ref asked).Should().BeGreaterThan(0, "the start attempt asks");
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+
+    [Fact]
+    public async Task A_topic_factory_that_throws_in_the_start_attempt_leaves_the_router_on_its_source()
+    {
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            applicationEndpoint: TwoServerFixture.Src,
+            destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id),
+            more: builder =>
+            {
+                builder.StreamsSelected = _ => throw new InvalidOperationException("formatter factory");
+                return builder;
+            });
+        try
+        {
+            var router = (Router)provider.GetRequiredService<IRouter>();
+
+            var wait = () => RouterTestBase.WaitForLibraryAsync(router, Ct);
+
+            await wait.Should().ThrowAsync<InvalidOperationException>().WithMessage("*formatter factory*");
+            router.Mode.Should().Be(RouterMode.BypassLibrary);
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
+    }
+
+    [Fact]
+    public void A_destination_connector_on_the_application_server_and_database_refuses_the_creation_instead_of_running_a_second_maintainer()
+    {
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            applicationEndpoint: TwoServerFixture.Dst,
+            destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id));
+
+        var create = () => provider.GetRequiredService<IRouter>();
+
+        create.Should().Throw<InvalidOperationException>().WithMessage("*both would run a stream maintainer*");
+    }
+
+    [Fact]
+    public void A_set_cache_no_move_touches_on_the_destination_refuses_the_creation()
+    {
+        var destination = ConnectorOn(TwoServerFixture.Dst!, "imr" + _id);
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            applicationEndpoint: TwoServerFixture.Src,
+            destination: destination,
+            more: builder => builder.AddSet(new RouterSetCacheRegistration { Name = "queue", Group = "plain", Cache = SetOn(destination), RedisKey = key => "free:" + key }));
+
+        var create = () => provider.GetRequiredService<IRouter>();
+
+        create.Should().Throw<InvalidOperationException>().WithMessage("*Set cache 'queue'*");
+    }
+
+    [Fact]
+    public void A_missing_assertion_for_a_set_throws_at_creation_without_asking_the_topic_factory()
+    {
+        var asked = 0;
+        var other = ConnectorOn(TwoServerFixture.Src!, "imr" + _id);
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            applicationEndpoint: TwoServerFixture.Src,
+            destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id),
+            more: builder =>
+            {
+                builder.StreamsSelected = _ =>
+                {
+                    Interlocked.Increment(ref asked);
+                    throw new InvalidOperationException("formatter factory");
+                };
+                return builder.AddSet(new RouterSetCacheRegistration { Name = "remote", Group = "plain", Cache = SetOn(other), RedisKey = key => "free:" + key });
+            },
+            isolated: false);
+
+        var create = () => provider.GetRequiredService<IRouter>();
+
+        create.Should().Throw<InvalidOperationException>().WithMessage("*Set cache 'remote'*DestinationIsolated*");
+        asked.Should().Be(0);
+    }
+
+    [Fact]
+    public void A_redis_set_cache_no_move_touches_refuses_the_creation_without_the_assertion_even_on_another_server()
+    {
+        var other = ConnectorOn(TwoServerFixture.Src!, "imr" + _id);
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            applicationEndpoint: TwoServerFixture.Src,
+            destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id),
+            more: builder => builder.AddSet(new RouterSetCacheRegistration { Name = "remote", Group = "plain", Cache = SetOn(other), RedisKey = key => "free:" + key }),
+            isolated: false);
+
+        var create = () => provider.GetRequiredService<IRouter>();
+
+        create.Should().Throw<InvalidOperationException>().WithMessage("*Set cache 'remote'*DestinationIsolated*");
+    }
+    [Fact]
+    public async Task A_set_cache_no_move_touches_on_another_server_is_open_once_the_library_has_started()
+    {
+        var other = ConnectorOn(TwoServerFixture.Src!, "imr" + _id);
+        var serializer = Substitute.For<ISerializerProxy<byte[]>>();
+        var backing = SetOn(other, serializer);
+        var provider = Router(
+            SourceConnector("imr" + _id),
+            applicationEndpoint: TwoServerFixture.Src,
+            destination: ConnectorOn(TwoServerFixture.Dst!, "imr" + _id),
+            more: builder => builder.AddSet(new RouterSetCacheRegistration { Name = "queue", Group = "plain", Cache = new RecordingSetCache(), RedisKey = key => "free:" + key }).AddSet(new RouterSetCacheRegistration { Name = "remote", Group = "plain", Cache = backing, RedisKey = key => "free:" + key }));
+        try
+        {
+            var router = (Router)provider.GetRequiredService<IRouter>();
+            await RouterTestBase.WaitForLibraryAsync(router, Ct);
+
+            var remote = router.GetSet("remote");
+            serializer.ClearReceivedCalls();
+            await remote.AddAsync("k", "a", null, Ct);
+
+            serializer.ReceivedCalls().Should().NotBeEmpty("the call reached the Redis-backed set behind 'remote', which serialized the item");
+            ((RoutedSetCache)remote).Library.Should().BeSameAs(backing);
+        }
+        finally
+        {
+            await ReleaseAsync(provider);
+        }
     }
     [Fact]
     public async Task A_start_the_destination_maintainer_checks_refuse_arms_no_hold_on_the_source_streams()
@@ -1380,7 +2040,8 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     [Fact]
     public async Task The_host_hands_its_node_the_gate_facts_of_the_router_and_the_generations_of_its_probes()
     {
-        var provider = Router();
+        // The application maintainer's derived pattern covers the router's streams only in the same namespace.
+        var provider = Router(configure: settings => settings[Section + ":KeyNamespace"] = "imr" + _id);
         var router = (Router)provider.GetRequiredService<IRouter>();
         var gates = router.InstanceGates!;
         var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, TaggedSource(), provider.GetRequiredService<IRedisConnector>(), "imr" + _id) with { Gates = gates };
@@ -1620,6 +2281,18 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         return count;
     }
 
+    private static RedisSetCache SetOn(IRedisConnector connector, ISerializerProxy<byte[]>? serializer = null) => new(
+        connector,
+        serializer ?? Substitute.For<ISerializerProxy<byte[]>>(),
+        Substitute.For<IResiliencePipelineProvider>(),
+        Substitute.For<ICachingTelemetryProvider>(),
+        new RedisCacheOptions(),
+        new CacheOptions { KeyNamespace = "ns" },
+        new RedisSetCacheOptions(),
+        Substitute.For<ICachePolicyFactory>(),
+        new ManualTimeProvider(DateTimeOffset.UnixEpoch),
+        NullLogger<RedisSetCache>.Instance);
+
     private static Dictionary<string, string?> Connection(string endpoint, string app) => new()
     {
         ["Caching:KeyNamespace"] = app,
@@ -1655,6 +2328,24 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
 
         await database.StreamCreateConsumerGroupAsync(stream, group, "0");
         await database.StreamReadGroupAsync(stream, group, "consumer", ">", 1);
+    }
+    // The identities by "host:port", as the server of each endpoint answers them.
+    private static Func<IServer, CancellationToken, Task<ServerGeneration?>> Identities(Dictionary<string, ServerGeneration?> generations) =>
+        (server, _) => Task.FromResult(generations[server.EndPoint is DnsEndPoint dns ? $"{dns.Host}:{dns.Port}" : throw new InvalidOperationException()]);
+
+    private static IConnectionMultiplexer Mux(params string[] endpoints)
+    {
+        var mux = Substitute.For<IConnectionMultiplexer>();
+        var points = endpoints.Select(text => EndPointCollection.TryParse(text)!).ToArray();
+        mux.GetEndPoints(Arg.Any<bool>()).Returns(points);
+        foreach (var point in points)
+        {
+            var server = Substitute.For<IServer>();
+            server.EndPoint.Returns(point);
+            mux.GetServer(point, Arg.Any<object>()).Returns(server);
+        }
+
+        return mux;
     }
     private static string StreamPrefixOf(string ns) => new PrefixStrategy(RedisKeyspaces.Streams, new CacheOptions { KeyNamespace = ns }).GetRedisKey(string.Empty).ToString();
 
@@ -1752,7 +2443,10 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         RedisStandardKeyFormat? standardFormat = null,
         string libraryPrefix = "lib:",
         Func<string, string>? routedKey = null,
-        bool outsideCache = false)
+        bool outsideCache = false,
+        Func<RouterBuilder, RouterBuilder>? more = null,
+        bool isolated = true,
+        Action<IServiceCollection>? afterRouter = null)
     {
         var app = "imr" + _id;
         var settings = Connection(applicationEndpoint ?? TwoServerFixture.Dst!, app);
@@ -1763,7 +2457,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "false";
         configure?.Invoke(settings);
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-        var move = new InstanceMoveOptions { Source = source ?? SourceConnector(app), StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)), Groups = [Group], ClockRegressionBound = Bound, Destination = destination };
+        var move = new InstanceMoveOptions { Source = source ?? SourceConnector(app), StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)), Groups = [Group], ClockRegressionBound = Bound, Destination = destination, DestinationIsolated = isolated };
         _move = move.ToSpec();
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         var services = new ServiceCollection().AddLogging().AddSingleton<TimeProvider>(clock);
@@ -1779,7 +2473,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
         services.AddCachingRouter(
             configuration,
-            router => WithOutsideCache(router
+            router => (more ?? (built => built))(WithOutsideCache(router
                 .UseLibraryWhen(_ => true)
                 .UseNodeIdentity("imr" + _id)
                 .Add(new RouterCacheRegistration<Item> { Name = "items", Group = Group, Source = new FakeBackend([], clock), RedisKey = routedKey ?? (key => key) })
@@ -1793,12 +2487,22 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
                 })),
                 outsideCache,
                 routedKey,
-                clock),
+                clock)),
             Section);
+        afterRouter?.Invoke(services);
         var provider = services.BuildServiceProvider();
         _providers.Add(provider);
         return provider;
     }
+
+    private sealed class UnrelatedService : IHostedService
+    {
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private sealed class DerivedMaintainer(IRedisConnector connector, ICachingTelemetryProvider telemetry, IOptions<RedisStreamsTopicOptions> streams, IOptions<RedisCacheOptions> redis, IOptions<CacheOptions> cache, ILogger<RedisStreamHealthMaintainer> logger, TimeProvider time) : RedisStreamHealthMaintainer(connector, telemetry, streams, redis, cache, logger, time);
 
     private sealed class RecordingHold : IStreamGroupHold
     {

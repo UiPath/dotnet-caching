@@ -13,7 +13,8 @@ internal sealed record InstanceKeyRegistration(
     MaintainerKeys? SourceMaintainer = null,
     MaintainerKeys? DestinationMaintainer = null,
     Func<string, RedisType, bool>? CacheClaims = null,
-    IReadOnlyList<string>? CacheScanPatterns = null)
+    IReadOnlyList<string>? CacheScanPatterns = null,
+    Func<bool>? StreamNamesOwned = null)
 {
     private const string VersionSet = "vers:";
     private const string VersionAnchors = "vers-anchor:";
@@ -76,10 +77,16 @@ internal sealed record InstanceKeyRegistration(
         return false;
     }
 
-    /// <summary>Whether a registered set cache takes the name as its key, on either side and whatever is stored there. A set cache is no part of the key space the mover reads, so its names are read from its own registration.</summary>
+    /// <summary>Whether a registered set cache takes the name as its key, on either side and whatever is stored there. A set cache is no part of the key space the mover reads, so its names are read from its own registration. A parser or predicate that throws leaves the key claimed, and each cache is asked once per key.</summary>
     public static bool ClaimedBySet(IEnumerable<KeyMoveCache> caches, string key) =>
-        caches.Any(cache => cache.Kind == KeyMoveKind.Set &&
-            ((cache.ParseStandard(key) is not null && cache.OwnsStandard?.Invoke(key) != false) || (cache.ParseInPlace(key) is not null && cache.OwnsInPlace?.Invoke(key) != false)));
+        caches.Any(cache => cache.Kind == KeyMoveKind.Set && (Claims(cache.ParseInPlace, cache.OwnsInPlace, key) || Claims(cache.ParseStandard, cache.OwnsStandard, key)));
+
+    /// <summary>Whether a set cache of one of <paramref name="groups"/> claims a key by its key map, in place or on the new side. A set is no part of the key space the data claims read, so its claim is asked here; a map that cannot say counts as claiming.</summary>
+    public static Func<string, bool> SetClaims(IEnumerable<KeyMoveCache> caches, IReadOnlyList<string> groups)
+    {
+        var sets = caches.Where(cache => cache.Kind == KeyMoveKind.Set && groups.Contains(cache.Group)).ToArray();
+        return key => sets.Any(cache => Claims(cache.ParseInPlace, cache.OwnsInPlace, key) || Claims(cache.ParseStandard, cache.OwnsStandard, key));
+    }
 
     public static string? StateGroup(string library, string logical) => TaggedGroup(library, logical, "}:state");
 
@@ -131,9 +138,9 @@ internal sealed record InstanceKeyRegistration(
         return ClaimGrammar.ValidGroup(group) ? group : null;
     }
 
-    /// <summary>Whether a key the classification took for the maintainer's lock or a quarantine hash is the maintainer's only with its own evidence, which the inventory then reads: a lease value at the lock, the owner marker in the hash.</summary>
-    public bool NeedsOwnerProof(InstanceSide side) =>
-        (side.IsDestination ? DestinationMaintainer : SourceMaintainer) is { RequiresOwnerMarker: true };
+    /// <summary>Whether a key the classification took for the maintainer's lock or a quarantine hash is the maintainer's only with its own evidence, which the inventory then reads: a lease value at the lock, the owner marker in the hash. Every maintainer writes the lease, so a lock string is always proven; only a maintainer that writes owner markers has its hashes proven.</summary>
+    public bool NeedsOwnerProof(InstanceSide side, RedisType type) =>
+        (side.IsDestination ? DestinationMaintainer : SourceMaintainer) is { Active: true } maintainer && (type == RedisType.String || maintainer.RequiresOwnerMarker);
 
     /// <summary>Whether a name under the owned prefix is one no cache claims, valid or in conflict, and no library record takes: only such a name, of a native type, may be left alone by an operator pattern.</summary>
     public bool IsUnclaimedName(InstanceSide side, string logical, RedisType type) =>
@@ -154,7 +161,9 @@ internal sealed record InstanceKeyRegistration(
         }
 
         // The physical name is rebuilt with the connector prefix: when that is the library's own, a name outside the library prefix still lands on a raw record of the move.
-        return side.IsRawRecordKey(key) || NativeTypes.Any(type => ClassifyLibrary(side, key, type) is not null) ? "library_name" : null;
+        // With no stack writing Redis Streams, a stream of the namespace is another writer's: its name is the operator's to allow, by its exact entry.
+        var streamNames = StreamNamesOwned?.Invoke() ?? true;
+        return side.IsRawRecordKey(key) || NativeTypes.Any(type => ClassifyLibrary(side, key, type, streamNames) is not null) ? "library_name" : null;
     }
 
     public InstanceKeyClass Classify(InstanceSide side, string logical, RedisType type, out string? owner)
@@ -174,6 +183,19 @@ internal sealed record InstanceKeyRegistration(
 
         owner = FinalOwner(logical, type);
         return owner is not null ? InstanceKeyClass.Data : InstanceKeyClass.Invalid;
+    }
+
+    // A cache that excludes a key by its ownership predicate does not claim it, as the drain gate reads it; a parser or predicate that throws leaves the key claimed.
+    private static bool Claims(Func<string, string?> parse, Func<string, bool>? owns, string key)
+    {
+        try
+        {
+            return parse(key) is not null && owns?.Invoke(key) != false;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return true;
+        }
     }
 
     private static bool IsWriteDeadline(string library, string logical)
@@ -267,7 +289,7 @@ internal sealed record InstanceKeyRegistration(
     // The maintainer's lock by its exact name and its quarantine hashes by the library's reserved marker, so no application key is taken for either.
     private InstanceKeyClass? ClassifyMaintainer(InstanceSide side, string key, RedisType type)
     {
-        if ((side.IsDestination ? DestinationMaintainer : SourceMaintainer) is not { } maintainer)
+        if ((side.IsDestination ? DestinationMaintainer : SourceMaintainer) is not { Active: true } maintainer)
         {
             return null;
         }
@@ -294,9 +316,11 @@ internal sealed record InstanceKeyRegistration(
 
     private bool ClaimedAs(string key, RedisType type) => CacheClaims?.Invoke(key, type) ?? FinalOwner(key, type) is not null;
 
-    private InstanceKeyClass? ClassifyLibrary(InstanceSide side, string key, RedisType type)
+    private InstanceKeyClass? ClassifyLibrary(InstanceSide side, string key, RedisType type, bool streamNames = true) =>
+        ClassifyReserved(side, key, type) ?? ClassifyMoveSpace(side.LibraryPrefix, key, type, streamNames);
+
+    private InstanceKeyClass? ClassifyReserved(InstanceSide side, string key, RedisType type)
     {
-        var prefix = side.LibraryPrefix;
         if (IsTransferRecord(side, key))
         {
             return InstanceKeyClass.TransferRecord;
@@ -317,11 +341,11 @@ internal sealed record InstanceKeyRegistration(
             return maintainer;
         }
 
-        if (Matches(LockPatterns, key))
-        {
-            return InstanceKeyClass.Lock;
-        }
+        return Matches(LockPatterns, key) ? InstanceKeyClass.Lock : null;
+    }
 
+    private InstanceKeyClass? ClassifyMoveSpace(string prefix, string key, RedisType type, bool streamNames)
+    {
         if (key.StartsWith(prefix + MoveKeyNames.Keyspace + ":", StringComparison.Ordinal))
         {
             return ClassifyMoveRecord(prefix, key, type);
@@ -332,7 +356,7 @@ internal sealed record InstanceKeyRegistration(
             return InstanceKeyClass.Claim;
         }
 
-        if (Matches(StreamPatterns, key))
+        if (streamNames && Matches(StreamPatterns, key))
         {
             return type == RedisType.Stream ? InstanceKeyClass.Stream : InstanceKeyClass.Invalid;
         }

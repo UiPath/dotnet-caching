@@ -786,6 +786,10 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
         Assert.SkipUnless(fixture.Enabled, Skip);
         await using var src = await ConnectionMultiplexer.ConnectAsync($"{fixture.ConnectionString},allowAdmin=true");
         await using var dst = await ConnectionMultiplexer.ConnectAsync($"{fixture.ConnectionString},allowAdmin=true");
+
+        // A round trip on each, so the connections are fully up and none of their first events is still to come when the counter is read.
+        await src.GetDatabase().PingAsync();
+        await dst.GetDatabase().PingAsync();
         using var changes = new ConnectionChanges(src, dst);
         var mark = changes.Current;
         changes.ChangedSince(mark).Should().BeFalse();

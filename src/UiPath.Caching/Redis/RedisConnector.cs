@@ -43,6 +43,7 @@ public sealed partial class RedisConnector : IRedisConnector
     private readonly IClusterTopologyReader _topologyReader;
     private readonly Lazy<Version> _version;
     private readonly Lock _swapLock = new();
+    private readonly Lazy<EndPoint[]> _configuredEndPoints;
 
     // Cancelled on Dispose, and disposed once no connect or reconnect still holds its token: a factory still
     // running may wait on the token's WaitHandle, which a disposed source would fail.
@@ -114,6 +115,7 @@ public sealed partial class RedisConnector : IRedisConnector
 
         _telemetryProvider = telemetryProvider;
         _redisConfigurationOptionsProvider = redisConfigurationOptionsProvider;
+        _configuredEndPoints = new Lazy<EndPoint[]>(() => ConfiguredEndPointsOf(redisConfigurationOptionsProvider));
         _connectionMultiplexerFactory = connectionMultiplexerFactory;
         _configurators = configurators;
         _clock = clock ?? TimeProvider.System;
@@ -170,10 +172,15 @@ public sealed partial class RedisConnector : IRedisConnector
     public EndPoint[] GetEndPoints(bool configuredOnly = false)
     {
         var lazy = _lazyCacheConnectionMultiplexer;
-        return lazy.IsValueCreated && lazy.Value.IsCompletedSuccessfully
-            ? lazy.Value.Result.GetEndPoints(configuredOnly)
-            : [];
+        if (lazy.IsValueCreated && lazy.Value.IsCompletedSuccessfully)
+        {
+            return lazy.Value.Result.GetEndPoints(configuredOnly);
+        }
+
+        // Before it connects, the configured endpoints are those of its configuration, read once.
+        return configuredOnly ? [.. _configuredEndPoints.Value] : [];
     }
+
 
     public IEnumerable<IServer> GetPrimaries()
     {
@@ -400,6 +407,21 @@ public sealed partial class RedisConnector : IRedisConnector
         var configuration = _redisConfigurationOptionsProvider.GetConfiguration();
         await RedisConnectionConfigurators.ApplyAsync(configuration, _configurators, _redisConfigurationOptionsProvider, cancellationToken).ConfigureAwait(false);
         return configuration;
+    }
+
+    // No hook of an IRedisConnectionConfigurator runs here: an endpoint one of them changes is seen only after the connection is made. The default ports are applied to a copy, as the client applies them on connect, so a host given with no port lists the port it connects to.
+    private static EndPoint[] ConfiguredEndPointsOf(IRedisConfigurationOptionsProvider provider)
+    {
+        try
+        {
+            var configuration = provider.GetConfiguration().Clone();
+            configuration.SetDefaultPorts();
+            return [.. configuration.EndPoints];
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return [];
+        }
     }
 
     [ExcludeFromCodeCoverage(Justification = "Only called from the excluded OnInternalConnection* event handlers.")]

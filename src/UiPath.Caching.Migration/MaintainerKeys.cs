@@ -13,6 +13,11 @@ internal sealed record MaintainerKeys(string LockKey, Func<string, string> Quara
     /// <summary>A quarantine hash of this maintainer is its own only when it carries the owner marker; the maintainer with its lock scoped to a namespace writes one into every hash it makes, and works only on a hash that has it.</summary>
     public bool RequiresOwnerMarker { get; init; }
 
+    /// <summary>Whether the maintainer these keys describe runs at all, asked when the keys are used; null for always.</summary>
+    public Func<bool>? WhenActive { get; init; }
+
+    public bool Active => WhenActive?.Invoke() ?? true;
+
     /// <summary>Whether the key is exactly the quarantine key of some stream: the marker, the stream key with its braces escaped, and the terminator, and nothing else.</summary>
     /// <param name="key">The logical key.</param>
     /// <param name="connectionPrefix">The connection prefix of the side the key is on, which the stream's physical key carries.</param>

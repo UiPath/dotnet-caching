@@ -69,6 +69,17 @@ public sealed class InstanceHostGatesTests
     }
 
     [Theory]
+    [InlineData("tenant\\[1\\]:st:*", true)]
+    [InlineData("tenant[1]:st:*", false)]
+    [InlineData("tenant\\[1\\]:other:*", false)]
+    public void A_written_pattern_names_a_destination_prefix_with_glob_characters_escaped(string written, bool matches)
+    {
+        var maintainer = InstanceMoveHost.MaintainerOf(Options(TimeSpan.Zero) with { DestinationStreamPattern = written }, Streams(), (string.Empty, "tenant[1]:"));
+
+        (maintainer(Group).CheckDestination() is null).Should().Be(matches);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("d:other:*")]
     public void With_broadcast_off_a_group_holds_no_stream_so_its_maintainer_pattern_is_not_checked(string? written)
@@ -207,7 +218,19 @@ public sealed class InstanceHostGatesTests
     {
         var options = new RedisStreamsTopicOptions { MaintainerSearchPattern = written };
 
-        (RouterServiceCollectionExtensions.StreamPatternOutsideNamespace(options, new CacheOptions { KeyNamespace = "ns" }, string.Empty, Streams(), [Group]) is not null).Should().Be(outside);
+        (RouterServiceCollectionExtensions.StreamPatternOutsideNamespace(options, new CacheOptions { KeyNamespace = "ns" }, string.Empty, Streams()) is not null).Should().Be(outside);
+    }
+
+    [Theory]
+    [InlineData("*", true)]
+    [InlineData("other:*", true)]
+    [InlineData("st:*", false)]
+    public void A_scan_pattern_is_held_to_the_namespace_even_when_no_moving_cache_has_a_topic(string written, bool outside)
+    {
+        var options = new RedisStreamsTopicOptions { MaintainerSearchPattern = written };
+        var noStreams = new InstanceStreams(new Dictionary<string, InstanceStreams.Streams>(StringComparer.Ordinal) { [Group] = new([], [], []) }, "st:");
+
+        (RouterServiceCollectionExtensions.StreamPatternOutsideNamespace(options, new CacheOptions { KeyNamespace = "ns" }, string.Empty, noStreams) is not null).Should().Be(outside);
     }
 
     [Theory]
@@ -292,6 +315,57 @@ public sealed class InstanceHostGatesTests
         (keys is not null).Should().Be(exempts);
     }
 
+    [Fact]
+    public void A_set_whose_ownership_predicates_exclude_a_key_does_not_claim_it_but_a_predicate_that_throws_does()
+    {
+        static KeyMoveCache Set(Func<string, bool>? inPlace, Func<string, bool>? standard) => new("queue", Group, false, false, false, null, "q:*", key => "q:" + key, key => key.StartsWith("q:", StringComparison.Ordinal) ? key[2..] : null, "std:*", key => "std:" + key, _ => null, OwnsInPlace: inPlace, OwnsStandard: standard, Kind: KeyMoveKind.Set);
+
+        InstanceKeyRegistration.SetClaims([Set(_ => false, _ => false)], [Group])("q:lock").Should().BeFalse("the set excludes the key by its ownership predicate");
+        InstanceKeyRegistration.SetClaims([Set(key => key != "q:lock", null)], [Group])("q:lock").Should().BeFalse();
+        InstanceKeyRegistration.SetClaims([Set(key => key == "q:lock", null)], [Group])("q:lock").Should().BeTrue();
+        InstanceKeyRegistration.SetClaims([Set(_ => throw new InvalidOperationException("no"), null)], [Group])("q:lock").Should().BeTrue("a predicate that cannot say leaves the key claimed");
+    }
+    [Fact]
+    public void A_registered_set_that_cannot_say_whether_it_owns_a_key_claims_it_and_an_unclaimed_key_is_asked_once_per_side()
+    {
+        var inPlace = 0;
+        var standard = 0;
+        static KeyMoveCache Set(Func<string, string?> parseInPlace, Func<string, string?> parseStandard) => new("queue", Group, false, false, false, null, "q:*", key => "q:" + key, parseInPlace, "std:*", key => "std:" + key, parseStandard, Kind: KeyMoveKind.Set);
+
+        InstanceKeyRegistration.ClaimedBySet([Set(_ => throw new InvalidOperationException("no"), _ => null)], "q:lock").Should().BeTrue("a parser that throws leaves the key claimed, as the inventory reads it");
+        InstanceKeyRegistration.ClaimedBySet([Set(key => { inPlace++; return null; }, key => { standard++; return null; })], "z:lock").Should().BeFalse();
+
+        (inPlace, standard).Should().Be((1, 1));
+    }
+    [Fact]
+    public void The_quarantine_keys_probed_for_claims_are_only_those_of_the_streams_the_maintainer_scans()
+    {
+        var keys = new MaintainerKeys("lock", stream => "q$" + stream + "$", (_, stream) => stream.StartsWith("scanned:", StringComparison.Ordinal));
+
+        RouterServiceCollectionExtensions.MaintainerProbeKeys(keys, ["scanned:a", "other:b"], string.Empty).Should().Equal("lock", "q$scanned:a$");
+    }
+    [Fact]
+    public void A_moved_sets_key_map_that_claims_a_key_keeps_it_from_being_the_maintainers()
+    {
+        static KeyMoveCache Set(string name, string group, KeyMoveKind kind) => new(name, group, false, false, false, null, "q:*", key => "q:" + key, key => key.StartsWith("q:", StringComparison.Ordinal) ? key[2..] : null, "std:*", key => "std:" + key, _ => null, Kind: kind);
+        var claims = InstanceKeyRegistration.SetClaims([Set("queue", Group, KeyMoveKind.Set), Set("rows", Group, KeyMoveKind.String), Set("other", "elsewhere", KeyMoveKind.Set)], [Group]);
+
+        claims("q:lock").Should().BeTrue("a set of the move's groups maps the key");
+        claims("z:lock").Should().BeFalse();
+        InstanceKeyRegistration.SetClaims([Set("rows", Group, KeyMoveKind.String), Set("other", "elsewhere", KeyMoveKind.Set)], [Group])("q:lock").Should().BeFalse("neither a data cache nor a set of another group claims it here");
+
+        var registration = InstanceMoveHost.GatesOf(
+            Options(null),
+            new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, Streams()),
+            null!,
+            Prefixes,
+            (null!, null!),
+            new CapabilitySnapshot(null, null!, null!),
+            _ => throw new InvalidOperationException("no probe in this row"),
+            caches: [Set("queue", Group, KeyMoveKind.Set)]).Registration;
+
+        registration.CacheClaims!("q:lock", RedisType.String).Should().BeTrue("the exemption check asks the set claims too");
+    }
     [Theory]
     [InlineData("st:", false)]
     [InlineData("", true)]
@@ -299,7 +373,26 @@ public sealed class InstanceHostGatesTests
     {
         var options = new RedisStreamsTopicOptions { RedisStreamKeyStrategy = new FixedStrategy(strategyPrefix) };
 
-        (RouterServiceCollectionExtensions.StreamPatternOutsideNamespace(options, new CacheOptions { KeyNamespace = "ns" }, string.Empty, Streams(), [Group]) is not null).Should().Be(outside);
+        (RouterServiceCollectionExtensions.StreamPatternOutsideNamespace(options, new CacheOptions { KeyNamespace = "ns" }, string.Empty, Streams()) is not null).Should().Be(outside);
+    }
+
+    [Theory]
+    [InlineData("a[b]:st:")]
+    [InlineData("a*b:st:")]
+    [InlineData("a?b:st:")]
+    public void A_stream_prefix_with_glob_characters_is_classified_and_checked_as_the_stream_it_names(string prefix)
+    {
+        var key = prefix + "orders";
+        var streams = new InstanceStreams(
+            new Dictionary<string, InstanceStreams.Streams>(StringComparer.Ordinal) { [Group] = new([key], [], ["orders"]) },
+            prefix);
+        var options = Options(TimeSpan.Zero);
+        var gates = new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, streams);
+        var side = LibraryTests.KeyMove.InstanceInventoryScopeTests.SideOf(RecordSide.Src, "app:");
+        var parts = InstanceMoveHost.GatesOf(options, gates, null!, Prefixes, (side, side), new CapabilitySnapshot(null, null!, null!), _ => throw new InvalidOperationException("no probe in this row"));
+
+        parts.Registration.Classify(side, key, RedisType.Stream, out _).Should().Be(InstanceKeyClass.Stream);
+        InstanceMoveHost.MaintainerOf(options, streams, Prefixes)(Group).CheckDestination().Should().BeNull();
     }
 
     [Fact]

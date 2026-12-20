@@ -101,6 +101,34 @@ public class RedisConnectorLifecycleTests
     }
 
     [Fact]
+    public void An_unconnected_connector_lists_the_endpoints_of_its_connection_string_as_configured_and_none_otherwise()
+    {
+        var options = Options.Create(new RedisConnectionOptions { ConnectionString = "redis-a,redis-b:6380", EnableHangDetection = false });
+        var factory = new SequenceFactory();
+        using var connector = new RedisConnector(NullTelemetryProvider.Instance, new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, options), factory, options);
+
+        var configured = connector.GetEndPoints(configuredOnly: true);
+
+        configured.Should().Equal(new DnsEndPoint("redis-a", 6379), new DnsEndPoint("redis-b", 6380));
+        connector.GetEndPoints().Should().BeEmpty("the endpoints it holds are none before it connects");
+        factory.CreateCount.Should().Be(0, "listing the configured endpoints makes no connection");
+        connector.GetEndPoints(configuredOnly: true).Should().Equal(configured);
+    }
+
+    [Fact]
+    public async Task A_connected_connector_lists_the_configured_endpoints_of_its_multiplexer()
+    {
+        var multiplexer = Substitute.For<IConnectionMultiplexer>();
+        var live = new DnsEndPoint("live", 6379);
+        multiplexer.GetEndPoints(true).Returns([live]);
+        var connector = NewConnector(new SequenceFactory(multiplexer));
+        await connector.ConnectAsync(TestContext.Current.CancellationToken);
+
+        connector.GetEndPoints(configuredOnly: true).Should().Equal(live);
+        connector.Dispose();
+    }
+
+    [Fact]
     public async Task Dispose_CancelsTheTokenAnInFlightConnectWasGiven()
     {
         var factory = new TokenCapturingFactory();

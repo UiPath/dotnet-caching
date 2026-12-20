@@ -31,6 +31,12 @@ public sealed class InstanceMoveOptions
     /// </summary>
     public IRedisConnector? Destination { get; init; }
 
+    /// <summary>
+    /// The operator's assertion that <see cref="Destination"/> is isolated from the application's own Redis server and database: no set cache of the application and no stream maintainer of it reaches the destination. Needed with a named destination when the application has Redis set caches the move does not touch, or registers a stream maintainer beside the router's stack, whatever transport the stack selects later (an operator on Pub/Sub may need it too); without it creating the router throws.
+    /// </summary>
+    /// <remarks>The library never proves it, and the operator guarantees it. The check runs once, when the router is created, from the registrations and the configuration alone, so it resolves no topic factory and opens no connection, and a refusal throws <see cref="InvalidOperationException"/> before anything starts: it refuses when the destination and the application are configured with an identical endpoint (host and port, whatever the database index), and catches nothing else, so aliases, proxies, replicas and DNS names are not covered. A connector that lists no endpoint gives no evidence. The router section's <c>InstanceMove:DestinationIsolated</c> sets it too.</remarks>
+    public bool DestinationIsolated { get; init; }
+
     /// <summary>The key pattern of the source's own maintainer, when one sweeps the source; null when none does.</summary>
     public string? SourceMaintainerSearchPattern { get; init; }
 
@@ -39,5 +45,6 @@ public sealed class InstanceMoveOptions
         ClockRegressionBound = ClockRegressionBound,
         SlotIndependent = SlotIndependent,
         Destination = Destination,
+        DestinationIsolated = DestinationIsolated,
     };
 }
