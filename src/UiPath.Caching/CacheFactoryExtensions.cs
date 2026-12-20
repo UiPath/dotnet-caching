@@ -15,6 +15,13 @@ public static class CacheFactoryExtensions
             return new Cache<T>(factory.CreateCache(providerName), keyStrategy, policy);
         }
 
+        /// <summary>The typed cache of <paramref name="definition"/>: its provider, key strategy and policy, as <see cref="CreateCache{T}(ICacheFactory, string, ICacheKeyStrategy?, CachePolicy?)"/> takes them. It has a name of its own, so a call such as <c>CreateCache&lt;T&gt;(null)</c> keeps binding to the overloads that take a provider name. An instance move registers the same definition, so the keys it moves are the keys this cache reads.</summary>
+        public ICache<T> CreateCacheFrom<T>(LibraryCacheDefinition<T> definition)
+        {
+            ArgumentNullException.ThrowIfNull(definition);
+            return factory.CreateCache<T>(definition.Provider, definition.KeyStrategy, definition.Policy);
+        }
+
         public IHashCache<T> CreateHashCache<T>(string? providerName = null) =>
             new HashCache<T>(factory.CreateHashCache(providerName));
 

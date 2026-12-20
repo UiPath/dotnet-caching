@@ -92,6 +92,14 @@ public sealed class RedisCacheProvider : ICacheProvider
 
     public bool Enabled { get; }
 
+    /// <summary>The connector this provider's caches use.</summary>
+    internal IRedisConnector Connector => _redis;
+
+    /// <summary>The Redis options this provider's caches name their keys with.</summary>
+    internal RedisCacheOptions RedisOptions => _redisCacheOptions;
+
+    internal CacheOptions CacheOptionsInUse => _cacheOptions;
+
     public ICache CreateCache() =>
         _cache.Value;
 

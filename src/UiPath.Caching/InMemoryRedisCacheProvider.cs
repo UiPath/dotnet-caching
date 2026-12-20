@@ -4,7 +4,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching;
 
-public sealed partial class InMemoryRedisCacheProvider : ICacheProvider, IStartupChecks
+public sealed partial class InMemoryRedisCacheProvider : ICacheProvider, IStartupChecks, IProviderKeyStrategy
 {
     private readonly InMemoryRedisCacheOptions _options;
     private readonly CacheOptions _cacheOptions;
@@ -99,6 +99,23 @@ public sealed partial class InMemoryRedisCacheProvider : ICacheProvider, IStartu
 
     public bool Enabled { get; }
 
+    ICacheKeyStrategy? IProviderKeyStrategy.ProviderKeyStrategy => _options.CacheKeyStrategy;
+
+    internal CacheOptions CacheOptionsInUse => _cacheOptions;
+
+    /// <summary>Whether the policy factory's default turns rehydration on, which takes Redis locks named outside the cache's own keyspace.</summary>
+    internal bool RehydratesByDefault => _policyFactory.Default is { RehydrateEnabled: true, Rehydrate: not null };
+
+    /// <summary>Whether the provider's caches take a distributed lock unless a call says otherwise: its own option decides when it is set, and the policy factory's default otherwise. The lock key it takes is named by the lock key strategy, which leaves out the key namespace, so it is not a key of the cache's own keyspace.</summary>
+    internal bool LocksByDefault => _options.DistributedLockEnabled ?? _policyFactory.Default?.Lock?.DistributedLockEnabled == true;
+
+    /// <summary>The factory the provider builds the Redis tier of its caches from.</summary>
+    internal ICacheFactory FactoryInUse => _cacheFactory.Value;
+
+    /// <summary>Whether this provider's caches publish and consume invalidations over Redis Streams: it is enabled with broadcast on, by the topic its own options name, resolved by the topic factory as the cache resolves it: a topic no provider is registered for falls back to the default transport, and a flavor's named Topic can point at another transport than its name says, so the resolved provider decides and neither the flavor's name nor the configured topic does.</summary>
+    internal bool BroadcastsOverStreams =>
+        Enabled && _options.BroadcastEnable && _cacheOptions.BroadcastEnabled
+        && string.Equals(_topicFactoryAccessor.Get(_options.Topic).Name, KnownTopicNames.RedisStreams, StringComparison.OrdinalIgnoreCase);
     public ICache CreateCache()
     {
         RunChecks();
