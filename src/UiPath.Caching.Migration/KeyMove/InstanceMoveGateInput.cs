@@ -19,8 +19,11 @@ internal sealed record InstanceMoveGateInput(
     /// <summary>The first operator-allowed key a cache could own or scan, or a library name, which refuses the start; null when every allowed key is one the move can never select.</summary>
     public GateFailure? AllowedKeyRefusal { get; init; }
 
-    /// <summary>The allowed keys of each side as the start stores them in the move's state record; the start writes them with its transition, and no later step reads the settings again.</summary>
+    /// <summary>The allowed keys of each side as the start writes them to the move's record, before its transition; no later step reads the settings again. Null for a move that has begun.</summary>
     public (string Source, string Destination)? ApprovedAllowedKeys { get; init; }
+
+    /// <summary>The move's record of the allowed keys, on both instances. With none, a started move has no readable keys, and every gate that needs them refuses.</summary>
+    public IInstanceAllowedKeyRecords? AllowedRecords { get; init; }
 
     public bool DestinationBarrierAllowsAdmin { get; init; }
 

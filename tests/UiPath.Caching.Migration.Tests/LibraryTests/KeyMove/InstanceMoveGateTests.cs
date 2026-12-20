@@ -864,6 +864,7 @@ public sealed partial class InstanceMoveGateTests
             Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10),
             DestinationBarrierAllowsAdmin = true,
             DestinationClockRegressionBound = TimeSpan.Zero,
+            AllowedRecords = FakeAllowedKeyRecords.Empty(Group),
         };
         return WithAdverts(input, InstanceMoveRegistrationEvidence.OldLibraryRemoved, InstanceMoveRegistrationEvidence.SlotIndependent);
     }

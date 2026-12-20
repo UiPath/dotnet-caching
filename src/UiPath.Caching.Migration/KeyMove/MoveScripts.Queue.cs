@@ -13,28 +13,34 @@ internal sealed partial class MoveScripts
             (_, true) => BoundTransitScript,
             _ => TransitScript,
         };
-        return transaction.ScriptEvaluateAsync(script, KeysOf(state, fence), GateArguments(args, gate), Master);
+        var keys = KeysOf(state, fence);
+        return transaction.ScriptEvaluateAsync(script, GateKeys(keys, gate), GateArguments(args, gate, keys.Length), Master);
     }
 
-    internal static Task<RedisResult> QueueCommitBegin(ITransaction transaction, RedisKey state, string id, LeaseFence? fence, bool guarded = false, InstanceGateWrite? gate = null, bool refreshMarkerProof = false) =>
-        transaction.ScriptEvaluateAsync(
+    internal static Task<RedisResult> QueueCommitBegin(ITransaction transaction, RedisKey state, string id, LeaseFence? fence, bool guarded = false, InstanceGateWrite? gate = null, bool refreshMarkerProof = false)
+    {
+        var keys = KeysOf(state, fence);
+        return transaction.ScriptEvaluateAsync(
             gate is null ? CommitBeginScript : GatedCommitBeginScript,
-            KeysOf(state, fence),
-            GateArguments([id, fence?.Token ?? string.Empty, guarded ? "1" : "0", refreshMarkerProof ? "1" : "0"], gate),
+            GateKeys(keys, gate),
+            GateArguments([id, fence?.Token ?? string.Empty, guarded ? "1" : "0", refreshMarkerProof ? "1" : "0"], gate, keys.Length),
             Master);
+    }
 
     internal static Task<RedisResult> QueueDurable(ITransaction transaction, RedisKey state, string id, string release, LeaseFence? fence = null, ServerGeneration? owner = null, long deadline = 0, bool stage = false, ConnectionProof? generation = null, InstanceGateWrite? gate = null, BoundControl? control = null)
     {
         var arguments = DurableArguments(id, release, fence, stage, owner?.RunId ?? generation?.RunId, owner?.ReplicationId ?? generation?.ReplicationId, deadline);
         if (control is null)
         {
-            return transaction.ScriptEvaluateAsync(gate is null ? DurableScript : GatedDurableScript, KeysOf(state, fence), GateArguments(arguments, gate), Master);
+            var keys = KeysOf(state, fence);
+            return transaction.ScriptEvaluateAsync(gate is null ? DurableScript : GatedDurableScript, GateKeys(keys, gate), GateArguments(arguments, gate, keys.Length), Master);
         }
 
+        RedisKey[] bound = [.. KeysOf(state, fence), control.Key];
         return transaction.ScriptEvaluateAsync(
             gate is null ? BoundDurableControlScript : BoundGatedDurableControlScript,
-            [.. KeysOf(state, fence), control.Key],
-            GateArguments([.. arguments, .. BoundControlArguments(control)], gate),
+            GateKeys(bound, gate),
+            GateArguments([.. arguments, .. BoundControlArguments(control)], gate, bound.Length),
             Master);
     }
 

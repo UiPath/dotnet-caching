@@ -292,7 +292,7 @@ public sealed partial class InstanceMoveGateTests
     }
 
     private static InstanceCanaryEvidence Canary(StateRecord copied, DateTimeOffset completedAt, TimeProvider time) =>
-        new(Group, copied.Identity, InstanceAllowedKeys.Persisted(copied)?.Signature ?? string.Empty, new DrainReport(true, copied.Residue!, 0), new GenerationPair(Generation, Generation), completedAt, Stamp(time, completedAt));
+        new(Group, copied.Identity, "|", new DrainReport(true, copied.Residue!, 0), new GenerationPair(Generation, Generation), completedAt, Stamp(time, completedAt));
 
     // The monotonic timestamp as far from now as the wall stamp is.
     private static long Stamp(TimeProvider time, DateTimeOffset at) =>

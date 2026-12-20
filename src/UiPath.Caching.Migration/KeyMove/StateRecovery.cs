@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace UiPath.Caching.Migration.KeyMove;
 
-internal sealed class StateRecovery(StateStore store, IStateReader samples, IRecordReader records, ITransitionSequence sequence, TimeProvider time, InstanceClaimReader? claims = null, InstanceClaimRecovery? claimRecovery = null)
+internal sealed class StateRecovery(StateStore store, IStateReader samples, IRecordReader records, ITransitionSequence sequence, TimeProvider time, InstanceClaimReader? claims = null, InstanceClaimRecovery? claimRecovery = null, IInstanceAllowedKeyRecords? allowedRecords = null)
 {
     private const string ReleaseConfirmation = "release witness quarantine ";
 
@@ -24,6 +24,11 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         if (peers.Any(p => p != identity))
         {
             return new RecoveryResult(RecoveryOutcome.PeersDisagree);
+        }
+
+        if (await AllowedKeysRefusalAsync(group, identity.State, cancellationToken).ConfigureAwait(false) is { } unreadable)
+        {
+            return unreadable;
         }
 
         var before = await ReadAdmissionGenerationAsync(cancellationToken).ConfigureAwait(false);
@@ -88,6 +93,11 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         if (failure is not null)
         {
             return failure;
+        }
+
+        if (await AllowedKeysRefusalAsync(group, evidence.State, cancellationToken).ConfigureAwait(false) is { } unreadable)
+        {
+            return unreadable;
         }
 
         var (repairId, repairConflict) = ReadRepairIdentity(read.Select(record => record.Fields), Math.Max(evidence.Highest, stored?.Ep ?? 0));
@@ -539,6 +549,20 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             HoldOp: "reassert",
             Clear: clear,
             Set: GenerationsAfterLoss(evidence.State, evidence.Direction, evidence.Fg, evidence.Rg, newId));
+    }
+
+    // Recovery never writes the allowed keys into the state: a move that is mid-flight keeps the record the start wrote, and recovery only checks that it is there and agrees on both servers.
+    // An Off state holds no move, and a Done one has had its record deleted once the sweep was confirmed.
+    private async Task<RecoveryResult?> AllowedKeysRefusalAsync(string group, string state, CancellationToken cancellationToken)
+    {
+        if (allowedRecords is null || records is not InstanceRecordReader || state is KeyMoveStates.Off or KeyMoveStates.Done)
+        {
+            return null;
+        }
+
+        return await allowedRecords.ReadAsync(group, cancellationToken).ConfigureAwait(false) is null
+            ? new RecoveryResult(RecoveryOutcome.RecordsDisagree, Detail: InstanceMover.AllowedKeysWait)
+            : null;
     }
 
     private async Task<(string Caches, (string? Fg, string? Rg) Recorded, RecoveryResult? Failure)> ReadRecreationCachesAsync(

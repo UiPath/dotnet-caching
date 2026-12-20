@@ -435,6 +435,33 @@ public sealed class InstanceHostGatesTests
         InstanceGateInputs.AllowedKeyRefusalOf(Parts(Options(TimeSpan.Zero), settings: settings)).Should().BeNull("a cache the move does not register is not known without its patterns");
     }
 
+    [Theory]
+    [InlineData("pre:", "src:prefix_cache_pattern:pre:")]
+    [InlineData("pre:l:v1:", "src:prefix_cache_pattern:pre:l:v1:")]
+    [InlineData("pre:x:", null)]
+    public void A_key_prefix_that_meets_a_cache_scan_pattern_refuses_the_start(string prefix, string? reason)
+    {
+        var patterns = new[] { "pre:l:*:*" };
+        var settings = new InstanceMoveGateSettings { AllowedKeyPrefixes = [prefix] };
+
+        InstanceGateInputs.AllowedKeyRefusalOf(Parts(Options(TimeSpan.Zero), settings: settings, routedPatterns: patterns))
+            .Should().Be(reason is null ? null : new GateFailure(KeyMoveGateIds.StartAllowedKey, reason));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_malformed_reserved_name_in_an_allow_list_is_a_start_failure_and_not_an_exception(bool source)
+    {
+        var parts = Parts(Options(TimeSpan.Zero), settings: new InstanceMoveGateSettings());
+        var key = parts.Source.LibraryPrefix + "mg:{not a group}:state:write-deadline:" + new string('a', 32);
+        var settings = source ? new InstanceMoveGateSettings(AllowedSourceKeys: [key]) : new InstanceMoveGateSettings(AllowedDestinationKeys: [key]);
+
+        var refusal = InstanceGateInputs.AllowedKeyRefusalOf(Parts(Options(TimeSpan.Zero), settings: settings));
+
+        refusal.Should().Be(new GateFailure(KeyMoveGateIds.StartAllowedKey, $"{(source ? "src" : "dst")}:malformed_library_name:{key}"));
+    }
+
     [Fact]
     public void The_dry_run_leaves_nothing_out_of_its_estimate_for_an_allow_list_the_start_would_refuse()
     {

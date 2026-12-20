@@ -55,7 +55,7 @@ internal sealed partial class KeyMoveNode
                 movers[group] = new InstanceGroupMover(group, () => BuildMover(group, parts, moving), (kind, detail) => Alert(group, kind, detail));
                 if (ScansOf(group).Count > 0)
                 {
-                    markers[group] = BuildMarkerSweeper(group, moving);
+                    markers[group] = BuildMarkerSweeper(group, parts, moving);
                 }
             }
         }
@@ -64,12 +64,12 @@ internal sealed partial class KeyMoveNode
             ? new InstanceStreamDrain(new StreamDrainGate(parts.Placement, _time, (kind, detail) => Alert(string.Empty, kind, detail), departedNodes: held.DepartedNodes, hold: held.Hold), held.StreamsOf)
             : null;
         var status = parts.Movers is null ? null : new InstanceMoverStatus(movers.GetValueOrDefault, parts.Generations);
-        var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, _time, Setup.Driver.AdvertFresh / 2, ownership: OwnershipOf);
+        var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, _time, Setup.Driver.AdvertFresh / 2, ownership: OwnershipOf, records: new InstanceAllowedKeyRecords(parts.Placement));
         var dryRun = parts.Movers is null ? null : new InstanceDryRun(parts.Movers.Sides, ScansOf, OwnershipOf, HoldsLease, _time, Setup.Driver.DryRunMaxAge, DryRunPace, maxHashFields: HashCap(), cacheOf: CacheOf, allowedKeys: AllowedKeysBeforeStart);
         return new InstanceRun(movers, markers, status, streams, canary, dryRun);
     }
 
-    private InstanceMarkerSweeper BuildMarkerSweeper(string group, InstanceMoverParts moving) => new(
+    private InstanceMarkerSweeper BuildMarkerSweeper(string group, InstanceNodeParts parts, InstanceMoverParts moving) => new(
         group,
         moving.Witness,
         moving.Sides,
@@ -80,7 +80,8 @@ internal sealed partial class KeyMoveNode
         _time,
         (kind, detail) => Alert(group, kind, detail),
         Setup.MarkerSweepScheduled,
-        hashFields: InstanceKeyOwners.HashFieldsOf(Setup.KeySpace, group, HashCap(group)));
+        hashFields: InstanceKeyOwners.HashFieldsOf(Setup.KeySpace, group, HashCap(group)),
+        records: new InstanceAllowedKeyRecords(parts.Placement));
 
     private (InstanceMover Mover, InstanceSweeper Sweeper) BuildMover(string group, InstanceNodeParts parts, InstanceMoverParts moving)
     {
@@ -96,7 +97,7 @@ internal sealed partial class KeyMoveNode
             Pace = InstancePace is { } pace ? new InstanceMoverPace(pace, _time, Setup.State.PollInterval, () => HoldsLease(group)) : null,
         };
         var guard = new InstanceHeadroomGuard((side, cancellationToken) => HeadroomAsync(parts.Connections, side, cancellationToken), options, _time);
-        var mover = new InstanceMover(group, moving.Witness, moving.Sides, ScansOf(group), ReadAsync, guard, options);
+        var mover = new InstanceMover(group, moving.Witness, moving.Sides, ScansOf(group), ReadAsync, guard, options, new InstanceAllowedKeyRecords(parts.Placement));
         var store = new InstanceSweepStore(parts.Placement.WitnessScripts(RecordSide.Dst), parts.Placement.State(group).Key, FenceOf(group), () => HoldsLease(group), Report);
         return (mover, new InstanceSweeper(group, mover, moving.Witness, parts.Generations, ReadAsync, store));
     }

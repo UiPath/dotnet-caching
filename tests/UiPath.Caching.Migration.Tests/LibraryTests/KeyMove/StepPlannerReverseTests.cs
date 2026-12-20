@@ -27,13 +27,11 @@ public class StepPlannerReverseTests
     }
 
     [Fact]
-    public async Task X6_aborts_a_move_that_stores_no_allowed_keys_because_the_way_back_to_off_never_reads_them()
+    public async Task X6_aborts_a_move_with_no_allowed_keys_record_because_the_way_back_to_off_never_reads_it()
     {
-        var legacy = Preparing with { Values = null, FieldNames = null };
-        legacy.Field(StateFields.AllowedKeysSource).Should().BeEmpty();
-        legacy.Field(StateFields.AllowedKeysDestination).Should().BeEmpty();
+        var withoutRecord = Preparing with { Values = null, FieldNames = null };
 
-        Takes(await DecideAsync(Input(legacy, flag: Verdict(min: 3, lowered: 2))), "X6", "S0", "none", 0);
+        Takes(await DecideAsync(Input(withoutRecord, flag: Verdict(min: 3, lowered: 2))), "X6", "S0", "none", 0);
 
         var freeze = State("S2", ep: 12, prev: "S1:fwd:0:11:id11") with { Values = null, FieldNames = null };
         Takes(await DecideAsync(Input(freeze, flag: Verdict(min: 3, lowered: 0))), "X6", "S0", "none", 0);

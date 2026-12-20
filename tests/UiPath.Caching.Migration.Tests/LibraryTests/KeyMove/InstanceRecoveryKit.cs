@@ -29,7 +29,7 @@ internal sealed class InstanceRecoveryKit : IAsyncDisposable
         Records = new InstanceRecordReader(new ControlRecordReader(kit.RawSrc, srcNames), new ControlRecordReader(kit.RawDst, dstNames), kit.Views.Changes);
         Recovery = new InstanceClaimRecovery(Steps, Mirror, Reader, new ClaimReleaseEvidence(Records, Store.ReadAsync), kit.Options, time, Alert, Baselines, TwoServerKit.App, Tokens, kit.Generations, Tokens, g => Fence?.Invoke(g));
         Upkeep = new InstanceControlUpkeep(Records, kit.Sequence, Store, Recovery, kit.Options, time, (kind, detail) => Reports.Add((kind, detail)));
-        StateRecovery = new StateRecovery(Store, StateReader, Records, kit.Sequence, time, Reader, Recovery);
+        StateRecovery = new StateRecovery(Store, StateReader, Records, kit.Sequence, time, Reader, Recovery, kit.AllowedRecords);
     }
 
     public TwoServerKit Kit { get; }
@@ -87,6 +87,7 @@ internal sealed class InstanceRecoveryKit : IAsyncDisposable
     public async Task<StateRecord> MoveToS1Async()
     {
         var seeded = await Kit.SeedAsync();
+        await Kit.WriteAllowedAsync();
         (await SeedPendAsync(Kit.Group, Token, InstanceMoveClaim.Descriptor, null, CancellationToken.None)).Should().Be(ClaimOutcome.Done);
         (await Steps.OpenAsync(Kit.Group, Token, false, null, CancellationToken.None)).Should().Be(ClaimOutcome.Done);
         var result = await Kit.RunAsync(seeded, TwoServerKit.Target(seeded) with { Claim = Token, Move = InstanceMoveClaim.Descriptor });

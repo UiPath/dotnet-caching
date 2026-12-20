@@ -40,7 +40,7 @@ internal sealed partial class MoveScripts
 
     private const string BoundDurableControlScript = BoundControlCheck + DurableScript;
 
-    private const string BoundGatedDurableControlScript = BoundControlCheck + GatedDurableScript;
+    private const string BoundGatedDurableControlScript = GatePrologue + BoundControlCheck + GatedDurableBody;
 
     private const string BoundLease = """
         if #KEYS > 2 and redis.call('GET', KEYS[3]) ~= ARGV[3] then return -7 end

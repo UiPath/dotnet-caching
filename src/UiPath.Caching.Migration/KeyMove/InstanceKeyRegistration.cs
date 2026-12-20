@@ -96,6 +96,8 @@ internal sealed record InstanceKeyRegistration(
 
     public static string? DryRunGroup(string library, string logical) => TaggedGroup(library, logical, "}:dry");
 
+    public static string? AllowedKeysGroup(string library, string logical) => TaggedGroup(library, logical, "}:allowed");
+
     public static string? ReverseDryRunGroup(string library, string logical) => TaggedGroup(library, logical, "}:dry:rev");
 
     /// <summary>The group of a versioned cache's version set, anchors or seed, named and typed as <see cref="MoveKeyNames"/> writes them, or null.</summary>
@@ -163,7 +165,31 @@ internal sealed record InstanceKeyRegistration(
         // The physical name is rebuilt with the connector prefix: when that is the library's own, a name outside the library prefix still lands on a raw record of the move.
         // With no stack writing Redis Streams, a stream of the namespace is another writer's: its name is the operator's to allow, by its exact entry.
         var streamNames = StreamNamesOwned?.Invoke() ?? true;
-        return side.IsRawRecordKey(key) || NativeTypes.Any(type => ClassifyLibrary(side, key, type, streamNames) is not null) ? "library_name" : null;
+        try
+        {
+            return side.IsRawRecordKey(key) || NativeTypes.Any(type => ClassifyLibrary(side, key, type, streamNames) is not null) ? "library_name" : null;
+        }
+        catch (FormatException)
+        {
+            // A reserved name with a malformed group is no key an operator may allow; it is refused, not thrown.
+            return "malformed_library_name";
+        }
+    }
+
+    /// <summary>Why a key prefix may not be allowed: it starts, or is started by, a cache scan pattern, a cache claim or a library name; null when it may be.</summary>
+    public string? AllowedPrefixRefusal(InstanceSide side, string prefix)
+    {
+        if (CacheScanPatterns?.Any(pattern => Related(GlobPatterns.Head(pattern), prefix)) == true)
+        {
+            return "cache_pattern";
+        }
+
+        if (ClaimedAsAny(prefix))
+        {
+            return "cache_claim";
+        }
+
+        return side.PrefixMeetsRawRecords(prefix) || LibraryStarts(side).Any(start => Related(start, prefix)) ? "library_name" : null;
     }
 
     public InstanceKeyClass Classify(InstanceSide side, string logical, RedisType type, out string? owner)
@@ -260,6 +286,9 @@ internal sealed record InstanceKeyRegistration(
         return suffix;
     }
 
+    private static bool Related(string first, string second) =>
+        first.StartsWith(second, StringComparison.Ordinal) || second.StartsWith(first, StringComparison.Ordinal);
+
     private static bool Matches(IReadOnlyList<string>? patterns, string key) =>
         patterns is not null && patterns.Any(pattern => GlobPatterns.Matches(pattern, key));
 
@@ -309,6 +338,34 @@ internal sealed record InstanceKeyRegistration(
 
         var expected = isLock ? RedisType.String : RedisType.Hash;
         return type == expected ? InstanceKeyClass.Maintainer : InstanceKeyClass.Invalid;
+    }
+
+    // The literal start of each name family ClassifyLibrary takes, for this side.
+    private IEnumerable<string> LibraryStarts(InstanceSide side)
+    {
+        yield return MoveKeyNames.Keyspace + ":";
+        yield return side.LibraryPrefix + MoveKeyNames.Keyspace + ":";
+        yield return side.LibraryPrefix + MoveKeyNames.ClaimKeyspace + ":";
+        foreach (var pattern in (StreamPatterns ?? []).Concat(SetPatterns ?? []).Concat(LockPatterns ?? []))
+        {
+            yield return GlobPatterns.Head(pattern);
+        }
+
+        foreach (var name in (RouterRecords?.Keys ?? []).Concat(side.IsDestination ? DestinationOnlyRecords?.Keys ?? [] : []))
+        {
+            yield return name;
+        }
+
+        if (NodeListKey is not null)
+        {
+            yield return NodeListKey;
+        }
+
+        if ((side.IsDestination ? DestinationMaintainer : SourceMaintainer) is { } maintainer)
+        {
+            yield return maintainer.LockKey;
+            yield return maintainer.QuarantineHead;
+        }
     }
 
     // A cache of any kind a move supports may own the name, so what is stored there now does not decide.

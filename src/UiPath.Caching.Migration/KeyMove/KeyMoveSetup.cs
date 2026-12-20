@@ -9,6 +9,12 @@ internal sealed record KeyMoveSetup(
     IMoveClaim? Claim,
     string LibraryPrefix)
 {
+    /// <summary>The factory cache definitions of an instance move, whose keys it leaves alone.</summary>
+    public IReadOnlyList<CacheDefinition> FactoryCaches { get; init; } = [];
+
+    /// <summary>The key prefixes of <see cref="FactoryCaches"/>, known once the router is created.</summary>
+    public IReadOnlyList<string> FactoryCachePrefixes { get; init; } = [];
+
     /// <summary>The registered caches, which the router binds a codec and a key map to.</summary>
     public IReadOnlyList<KeyMoveCache> Caches { get; init; } = [];
 

@@ -16,7 +16,8 @@ internal sealed class InstanceInventoryReader(
     IReadOnlySet<string>? receivingStreamKeys = null,
     int hashCap = 0,
     int pageSize = InstanceInventoryReader.DefaultPageSize,
-    IReadOnlyList<string>? allowedKeys = null)
+    IReadOnlyList<string>? allowedKeys = null,
+    KeyPrefixSet? allowedPrefixes = null)
 {
     /// <summary>The COUNT of one inventory SCAN call; the pace is charged once per page.</summary>
     internal const int DefaultPageSize = 2_048;
@@ -38,7 +39,7 @@ internal sealed class InstanceInventoryReader(
     public void RenewGateFence() => _cache.Renew();
 
     public InstanceInventoryReader ForDestinationGate(string claimKey, IReadOnlyCollection<string> requiredStreams) =>
-        new(scanner, side, raw, registration, TimeProvider, dependencyServers, claimKey, requiredStreams.ToHashSet(StringComparer.Ordinal), hashCap, allowedKeys: allowedKeys);
+        new(scanner, side, raw, registration, TimeProvider, dependencyServers, claimKey, requiredStreams.ToHashSet(StringComparer.Ordinal), hashCap, allowedKeys: allowedKeys, allowedPrefixes: allowedPrefixes);
 
     public Task<InstanceInventory> ReadAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
         scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken), cancellationToken);
@@ -108,9 +109,9 @@ internal sealed class InstanceInventoryReader(
         return (cursor.ToString(), parsed);
     }
 
-    // Once the move has started, the keys its start approved are the only ones left out: the stored set, held by exact physical key, whatever this node is configured to allow.
-    private static bool IsStoredAllowed(InventoryEntry entry, InstanceAllowedKeys keys, RecordSide role) =>
-        (entry.Class == InstanceKeyClass.ForeignSource || entry is { Class: InstanceKeyClass.Invalid, Unclaimed: true }) && keys.Holds(role, entry.Key);
+    // Only a key the classification found foreign, or invalid with no claim on its name, may be left out: one a cache, a set, a stream or a move record claims never is.
+    private static bool IsExemptClass(InventoryEntry entry) =>
+        entry.Class == InstanceKeyClass.ForeignSource || entry is { Class: InstanceKeyClass.Invalid, Unclaimed: true };
 
     private static RedisType? ParseType(string? name) => name switch
     {
@@ -413,10 +414,21 @@ internal sealed class InstanceInventoryReader(
     private bool IsAllowed(InventoryEntry entry, (InstanceAllowedKeys Keys, RecordSide Role)? stored) =>
         stored is { } persisted ? IsStoredAllowed(entry, persisted.Keys, persisted.Role) : IsAllowedBySettings(entry);
 
+    // Once the move has started, the keys its start approved are the only ones left out: the stored set, held by exact physical key or by prefix, whatever this node is configured to allow.
+    private bool IsStoredAllowed(InventoryEntry entry, InstanceAllowedKeys keys, RecordSide role) =>
+        IsExemptClass(entry) && (keys.Holds(role, entry.Key) || keys.HoldsByPrefix(role, side, entry.Key));
+
     private bool IsAllowedBySettings(InventoryEntry entry) =>
-        allowedKeys is { Count: > 0 } && (entry.Class == InstanceKeyClass.ForeignSource || entry is { Class: InstanceKeyClass.Invalid, Unclaimed: true }) &&
+        IsExemptClass(entry) && (IsAllowedKeyBySettings(entry) || IsUnderPrefixBySettings(entry));
+
+    private bool IsAllowedKeyBySettings(InventoryEntry entry) =>
+        allowedKeys is { Count: > 0 } &&
         side.ScopedName(entry.Key) is { } name && allowedKeys.FirstOrDefault(key => Encoding.UTF8.GetBytes(key).AsSpan().SequenceEqual(name)) is { } text &&
         registration.AllowedKeyRefusal(side, text) is null;
+
+    // The gate inputs compile the prefixes only when the start would admit them, so a refused prefix never takes a key out.
+    private bool IsUnderPrefixBySettings(InventoryEntry entry) =>
+        allowedPrefixes is { Count: > 0 } prefixes && side.TryGetScopedName((byte[]?)entry.Key, out var scoped) && prefixes.Matches(scoped);
 
     // A key with the shape of the maintainer's lock or of a quarantine key is the maintainer's only with its own evidence: a lease value at the lock, the owner marker in the hash.
     // The reads of a page's such keys are pipelined as well. One without the evidence is a foreign key, unless Redis says it is gone now (a lease that expired after its TYPE), and then it is skipped.
@@ -476,7 +488,7 @@ internal sealed class InstanceInventoryReader(
             return new InventoryEntry(key, type, InstanceKeyClass.Control, null, rawGroup);
         }
 
-        if ((type == RedisType.Hash && side.RawDryRunGroup(key) is not null) || side.RawVersionRecordGroup(key, type) is not null)
+        if ((type == RedisType.Hash && (side.RawDryRunGroup(key) is not null || side.RawAllowedKeysGroup(key) is not null)) || side.RawVersionRecordGroup(key, type) is not null)
         {
             return new InventoryEntry(key, type, InstanceKeyClass.Control, null, null);
         }
@@ -506,7 +518,7 @@ internal sealed class InstanceInventoryReader(
         };
         var admissionGroup = (category, type) switch
         {
-            (InstanceKeyClass.Control, RedisType.Hash) => group ?? InstanceKeyRegistration.EnrollmentGroup(side.LibraryPrefix, logical) ?? InstanceKeyRegistration.DryRunGroup(side.LibraryPrefix, logical),
+            (InstanceKeyClass.Control, RedisType.Hash) => group ?? InstanceKeyRegistration.EnrollmentGroup(side.LibraryPrefix, logical) ?? InstanceKeyRegistration.DryRunGroup(side.LibraryPrefix, logical) ?? InstanceKeyRegistration.AllowedKeysGroup(side.LibraryPrefix, logical),
             (InstanceKeyClass.Control, RedisType.String) => InstanceKeyRegistration.LeaderGroup(side.LibraryPrefix, logical),
             _ => null,
         };

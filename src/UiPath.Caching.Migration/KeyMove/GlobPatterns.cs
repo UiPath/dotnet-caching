@@ -59,7 +59,8 @@ internal static class GlobPatterns
         return MatchBytes(Encoding.UTF8.GetBytes(pattern), text, ref skipLongerMatches, 0);
     }
 
-    private static string Head(string pattern)
+    /// <summary>The literal text every key the pattern matches starts with: the pattern up to its first wildcard or escape.</summary>
+    public static string Head(string pattern)
     {
         var cut = pattern.AsSpan().IndexOfAny(Meta);
         return cut < 0 ? pattern : pattern[..cut];

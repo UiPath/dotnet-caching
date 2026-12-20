@@ -13,6 +13,7 @@ public sealed class KeyMoveBuilder
 
     private readonly List<(string Name, bool Listed)> _groups = [];
     private readonly List<KeyMoveCacheRegistration> _caches = [];
+    private readonly List<CacheDefinition> _factoryCaches = [];
     private readonly List<string> _excluded = [];
     private readonly Dictionary<string, TimeSpan> _moveMinTtl = [with(StringComparer.Ordinal)];
     private string? _libraryPrefix;
@@ -36,6 +37,16 @@ public sealed class KeyMoveBuilder
     public KeyMoveBuilder AddCache(KeyMoveCacheRegistration cache)
     {
         _caches.Add(cache ?? throw new ArgumentNullException(nameof(cache)));
+        return this;
+    }
+
+    /// <summary>Leaves the keys of a cache the factory builds from <paramref name="definition"/> alone on both sides of an instance move: none is copied, deleted or counted.</summary>
+    /// <remarks>The keys start with the application's Redis prefix and the definition's key strategy prefix, plain or hash-tagged. Only an instance move takes it.</remarks>
+    public KeyMoveBuilder AddFactoryCache<T>(CacheDefinition<T> definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        _ = FactoryCacheKeyspace.PrefixOf(definition);
+        _factoryCaches.Add(definition);
         return this;
     }
 
@@ -114,6 +125,11 @@ public sealed class KeyMoveBuilder
 
         var groups = ValidateGroups();
         RefuseMixedMoves(groups, instanceGroups);
+        if (_factoryCaches.Count > 0 && instanceGroups is null)
+        {
+            throw new InvalidOperationException("AddFactoryCache needs an instance move: only an instance move leaves the keys of a factory cache alone.");
+        }
+
         var caches = new List<KeyMoveCache>();
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var cache in _caches)
@@ -142,6 +158,7 @@ public sealed class KeyMoveBuilder
         {
             Alert = _alert,
             Caches = caches,
+            FactoryCaches = [.. _factoryCaches],
             RoutedScanPatterns = RoutedPatternsOf(routed),
             Values = new KeyMoveValueClasses(),
         };

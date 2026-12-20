@@ -44,7 +44,7 @@ public sealed partial class InstanceMoverTests
         var after = await GenerationsAsync(kit);
         after.Should().NotBe(before);
         run.Mover.Certificate!.Generations.Should().Be(after);
-        run.Mover.Certificate.IsCurrent(state, before, run.Mover.ScanPlan).Should().BeFalse();
+        run.Mover.Certificate.IsCurrent(state, before, run.Mover.ScanPlan, run.Mover.Certificate.AllowedSignature).Should().BeFalse();
         (await Witness(kit).ReadAsync(kit.Group, a, state, Ct)).Should().Be((RedisValue)"v-a");
     }
 
@@ -72,7 +72,7 @@ public sealed partial class InstanceMoverTests
         next.Kind.Should().Be(InstanceMoverStepKind.Moving);
         run.Mover.Certificate.Should().BeNull();
         var now = await GenerationsAsync(kit);
-        first.IsCurrent(state, now, run.Mover.ScanPlan).Should().BeFalse();
+        first.IsCurrent(state, now, run.Mover.ScanPlan, first.AllowedSignature).Should().BeFalse();
 
         await run.UntilAsync(InstanceMoverStepKind.Drained);
 

@@ -49,9 +49,9 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
 
         var generations = await GenerationsAsync(kit);
         var certificate = run.Mover.Certificate!;
-        certificate.Should().Be(new InstanceDrainCertificate(kit.Group, state.Id, state.MoveId!.Value, state.Direction, run.Mover.ScanPlan, InstanceAllowedKeys.Persisted(state)!.Signature, generations, 0));
+        certificate.Should().Be(new InstanceDrainCertificate(kit.Group, state.Id, state.MoveId!.Value, state.Direction, run.Mover.ScanPlan, (await kit.AllowedRecords.ReadAsync(kit.Group, Ct))!.Signature, generations, 0));
         steps[^1].Certificate.Should().BeSameAs(certificate);
-        certificate.IsCurrent(state, generations, run.Mover.ScanPlan).Should().BeTrue();
+        certificate.IsCurrent(state, generations, run.Mover.ScanPlan, certificate.AllowedSignature).Should().BeTrue();
         run.ScanArguments.Should().NotBeEmpty().And.OnlyContain(arguments => arguments.Contains("TYPE") == typed);
     }
 
@@ -246,7 +246,7 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
 
         next.Kind.Should().NotBe(InstanceMoverStepKind.Drained);
         run.Mover.Certificate.Should().BeNull();
-        old.IsCurrent((await kit.ReadStateAsync())! with { Id = identity, AllAck = identity }, old.Generations, run.Mover.ScanPlan).Should().BeFalse();
+        old.IsCurrent((await kit.ReadStateAsync())! with { Id = identity, AllAck = identity }, old.Generations, run.Mover.ScanPlan, old.AllowedSignature).Should().BeFalse();
     }
 
     [Fact]
@@ -380,7 +380,7 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
             options,
             kit.Time);
         scans ??= [new MoveScan(kit.LibraryPrefix + "*", KeyMoveKind.String)];
-        run.Mover = new InstanceMover(kit.Group, witness, sides, scans, async _ => readState is null ? await kit.ReadStateAsync() : await readState(), guard, options);
+        run.Mover = new InstanceMover(kit.Group, witness, sides, scans, async _ => readState is null ? await kit.ReadStateAsync() : await readState(), guard, options, kit.AllowedRecords);
         return run;
 
         MoveScripts Scripts(RecordSide side) => side == RecordSide.Src
@@ -414,6 +414,7 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
         try
         {
             var state = await kit.SeedAsync();
+            await kit.WriteAllowedAsync();
             (await kit.RunAsync(state, TwoServerKit.Target(state, KeyMoveStates.Copying) with { NPop = 1 })).Outcome.Should().Be(TransitionOutcome.Completed);
             if (reverse)
             {
