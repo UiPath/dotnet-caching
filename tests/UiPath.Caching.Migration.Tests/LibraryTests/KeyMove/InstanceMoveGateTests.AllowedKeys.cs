@@ -127,6 +127,45 @@ public sealed partial class InstanceMoveGateTests
         verdict.Failures.Should().ContainSingle().Which.Reason.Should().Be(InstanceMover.AllowedKeysWait);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Switching_a_group_whose_record_read_fails_is_refused_with_the_read_failure_on_entry_and_on_recovery(bool resume)
+    {
+        var prior = PlannerKit.State(KeyMoveStates.Preparing, claim: OwnToken);
+        var target = TwoServerKit.Target(prior, KeyMoveStates.Switching);
+        var pending = ToPending(prior, target);
+        var input = CopyInput(prior, resume ? pending : prior) with { AllowedRecords = new FakeAllowedKeyRecords { ReadFailure = new TimeoutException() } };
+        input = input with { Start = input.Start with { Facts = new FakeGroupFacts { NoOrigin = true } } };
+
+        var verdict = resume
+            ? await RecoverAsync(input, pending)
+            : await InstanceMoveGates.BeforeSwitchAsync(input, PlannerKit.Defaults, target, Ct);
+
+        verdict.Approval.Should().BeNull();
+        verdict.Failures.Should().ContainSingle().Which.Reason.Should().Be("read_timeout");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_start_whose_allowed_keys_are_not_written_gives_back_the_claim_it_took_and_stops(bool takeClaim)
+    {
+        var prior = PlannerKit.State(KeyMoveStates.Off) with { Direction = "none" };
+        var target = TwoServerKit.Target(prior);
+        var input = Ready() with { AllowedRecords = new FakeAllowedKeyRecords { WriteResult = false }, ApprovedAllowedKeys = (StoredSource, StoredDestination) };
+        var claim = new FakeMoveClaim();
+        var services = new StageDriverServices(null!, null!, null!, null!, null!, null!, null!, null!, claim, null!, null!, _ => true);
+        var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var driver = new StageDriver(services, new StageDriverOptions(), new KeyMoveStateOptions(), null!, new ViewStability(time), time);
+        var spec = new TransitionSpec("X1", KeyMoveStates.Preparing, "fwd", 0, TakeClaim: takeClaim);
+
+        var result = await driver.AllowedKeysUnwrittenAsync(Group, target, input, spec, OwnToken, Ct);
+
+        result.Should().Be(new TransitionResult(TransitionOutcome.StateChanged, Detail: StageDriver.AllowedKeysNotWritten));
+        claim.Calls.Contains("release-pend").Should().Be(takeClaim, "only a start that took the claim gives it back");
+    }
+
     [Fact]
     public async Task Close_refuses_a_canary_made_for_other_allowed_keys()
     {

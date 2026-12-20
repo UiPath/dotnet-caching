@@ -66,6 +66,16 @@ internal sealed class FakeMoveClaim : IMoveClaim
         return Record("open", Open, fence);
     }
 
+    public Task<bool> ReleasePendAsync(string group, string token, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            Calls.Add("release-pend");
+        }
+
+        return Task.FromResult(true);
+    }
+
     public Task<ClaimOutcome> ReopenAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken)
     {
         _opened |= Reopen == ClaimOutcome.Done;

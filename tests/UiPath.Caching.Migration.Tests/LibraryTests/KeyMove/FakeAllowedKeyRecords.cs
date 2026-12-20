@@ -12,6 +12,10 @@ internal sealed class FakeAllowedKeyRecords : IInstanceAllowedKeyRecords
 
     public int Deletes { get; private set; }
 
+    public Exception? ReadFailure { get; init; }
+
+    public bool WriteResult { get; init; } = true;
+
     /// <summary>A store whose record for the group is the empty sets, as a start with no allowed key writes.</summary>
     public static FakeAllowedKeyRecords Empty(string group) => new FakeAllowedKeyRecords().With(group, ("v1:", "v1:"));
 
@@ -26,11 +30,21 @@ internal sealed class FakeAllowedKeyRecords : IInstanceAllowedKeyRecords
     public Task<InstanceAllowedKeys?> ReadAsync(string group, CancellationToken cancellationToken)
     {
         Reads++;
+        if (ReadFailure is not null)
+        {
+            return Task.FromException<InstanceAllowedKeys?>(ReadFailure);
+        }
+
         return Task.FromResult(_records.GetValueOrDefault(group));
     }
 
     public Task<bool> WriteAsync(string group, long moveId, (string Source, string Destination) keys, CancellationToken cancellationToken)
     {
+        if (!WriteResult)
+        {
+            return Task.FromResult(false);
+        }
+
         With(group, keys, moveId);
         return Task.FromResult(true);
     }
