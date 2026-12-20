@@ -343,6 +343,19 @@ public sealed class InstanceHostGatesTests
     }
 
     [Theory]
+    [InlineData("pre:", "src:prefix_cache_pattern:pre:")]
+    [InlineData("pre:l:v1:", "src:prefix_cache_pattern:pre:l:v1:")]
+    [InlineData("pre:x:", null)]
+    public void A_key_prefix_that_meets_a_cache_scan_pattern_refuses_the_start(string prefix, string? reason)
+    {
+        var patterns = new[] { "pre:l:*:*" };
+        var settings = new InstanceMoveGateSettings { AllowedKeyPrefixes = [prefix] };
+
+        InstanceGateInputs.AllowedKeyRefusalOf(Parts(Options(TimeSpan.Zero), settings: settings, routedPatterns: patterns))
+            .Should().Be(reason is null ? null : new GateFailure(KeyMoveGateIds.StartAllowedKey, reason));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void A_malformed_reserved_name_in_an_allow_list_is_a_start_failure_and_not_an_exception(bool source)

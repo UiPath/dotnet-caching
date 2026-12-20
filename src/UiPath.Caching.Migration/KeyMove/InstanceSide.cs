@@ -12,6 +12,7 @@ internal sealed class InstanceSide
     private readonly SideCapabilities _capabilities;
     private readonly string _prefix;
     private readonly byte[] _connectionPrefix;
+    private readonly byte[]? _taggedPrefix;
     private readonly byte[] _rawStatePrefix;
     private readonly string[] _ownedLibraryPrefixes;
     private readonly MaintainerKeys? _maintainer;
@@ -45,6 +46,7 @@ internal sealed class InstanceSide
         _capabilities = capabilities;
         _prefix = prefix;
         _connectionPrefix = Encoding.UTF8.GetBytes(prefix);
+        _taggedPrefix = prefix.Length != 0 && prefix.AsSpan().IndexOfAny('{', '}') < 0 ? Encoding.UTF8.GetBytes("{" + prefix) : null;
         _rawStatePrefix = Encoding.UTF8.GetBytes(names.LibraryPrefix + MoveKeyNames.Keyspace + ":{");
         InventoryScopes = ScopesOf(side, prefix, _rawStatePrefix);
     }
@@ -107,6 +109,18 @@ internal sealed class InstanceSide
     /// <summary>Whether the key, given without the connection prefix, names a raw record of the move on the source once the prefix is put back: a state, a dry run report or a version record. A prefix that is the library's own puts such names under it.</summary>
     public bool IsRawRecordKey(string key) =>
         _side == RecordSide.Src && Encoding.UTF8.GetBytes(_prefix + key) is var physical && physical.AsSpan().StartsWith(_rawStatePrefix) && IsRawRecordName(physical);
+
+    /// <summary>Whether keys under <paramref name="prefix"/> could be raw records of the move on the source, or the reverse.</summary>
+    public bool PrefixMeetsRawRecords(string prefix)
+    {
+        if (_side != RecordSide.Src)
+        {
+            return false;
+        }
+
+        var physical = Encoding.UTF8.GetBytes(_prefix + prefix);
+        return physical.AsSpan().StartsWith(_rawStatePrefix) || _rawStatePrefix.AsSpan().StartsWith(physical);
+    }
 
     /// <summary>The physical names an allowed key can take on this side: with the connection prefix, and for a prefix with no brace also wrapped with it in a hash tag.</summary>
     public IEnumerable<byte[]> PhysicalForms(string key)
@@ -188,6 +202,25 @@ internal sealed class InstanceSide
             ? raw[tagged.Length..^1]
             : null;
     }
+    /// <summary>The bytes <see cref="ScopedName"/> gives, as a slice of <paramref name="raw"/> with nothing allocated; false for a key outside both forms.</summary>
+    public bool TryGetScopedName(ReadOnlySpan<byte> raw, out ReadOnlySpan<byte> scoped)
+    {
+        if (raw.StartsWith(_connectionPrefix) && raw.Length > _connectionPrefix.Length)
+        {
+            scoped = raw[_connectionPrefix.Length..];
+            return true;
+        }
+
+        if (_taggedPrefix is { } tagged && raw.Length > tagged.Length + 1 && raw.StartsWith(tagged) && raw[^1] == (byte)'}' && raw.IndexOf((byte)'}') == raw.Length - 1)
+        {
+            scoped = raw[tagged.Length..^1];
+            return true;
+        }
+
+        scoped = default;
+        return false;
+    }
+
     /// <summary>Scans a logical pattern and returns physical keys for ownership classification.</summary>
     public Task<SideScanPage> ScanPageAsync(IServer primary, MoveScan scan, string cursor, int count, CancellationToken cancellationToken) =>
         _capabilities.ScanPageAsync(primary, _views.Raw(_side), scan with { Pattern = _views.ScanPattern(_side, scan.Pattern) }, cursor, count, cancellationToken);

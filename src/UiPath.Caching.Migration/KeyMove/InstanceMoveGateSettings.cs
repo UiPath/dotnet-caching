@@ -20,6 +20,9 @@ internal sealed record InstanceMoveGateSettings(
     public const decimal DefaultCapacityGrowthFactor = 1.25m;
     public const long DefaultCapacityReserveBytes = 64 * 1024 * 1024;
 
+    /// <summary>Literal prefixes of key names, without either side's connector prefix, that both inventories leave out, from the application's library caches.</summary>
+    public IReadOnlyList<string>? AllowedKeyPrefixes { get; init; }
+
     public bool CapacityIsValid => CapacityGrowthFactor >= 1 && CapacityReserveBytes >= 0;
 
     public bool ForeignSourceListingIsValid => ForeignSourceKeyListingMaxBytes >= 0 && AllowedForeignSourceKeyCount >= 0 &&

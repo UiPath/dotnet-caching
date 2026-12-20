@@ -178,7 +178,7 @@ public sealed class InstanceInventoryScopeTests
         var strict = await ReadAsync(primary, RecordSide.Dst);
         var allowed = await ReadAsync(primary, RecordSide.Dst, allowed: ["router:inventory"]);
 
-        strict.ForeignSourceKeys.Should().BeEquivalentTo([Convert.ToHexString("{app:stray}"u8), Convert.ToHexString("{app:router:inventory}"u8)]);
+        strict.ForeignSourceKeys.Should().BeEquivalentTo(Convert.ToHexString("{app:stray}"u8), Convert.ToHexString("{app:router:inventory}"u8));
         allowed.ForeignSourceKeys.Should().Equal(Convert.ToHexString("{app:stray}"u8));
         primary.ScanPatterns.Should().Contain([AppPrefix + "*", "{" + AppPrefix + "*"]);
     }
@@ -402,6 +402,84 @@ public sealed class InstanceInventoryScopeTests
         SideOfRefusal("mg:{peer}:dry", RecordSide.Dst).Should().BeNull("the destination keeps no raw records");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_key_under_an_allowed_prefix_is_left_out_only_when_it_is_foreign_or_a_name_no_cache_claims(bool stored)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [AppPrefix + "lib:units:1"] = "string",
+            ["{" + AppPrefix + "lib:units:2}"] = "string",
+            [AppPrefix + "lib:{units:3}"] = "hash",
+            [AppPrefix + "other:units:4"] = "string",
+            [AppPrefix + "lib:a:units:5"] = "string",
+            [AppPrefix + "lib:st:units"] = "stream",
+            [AppPrefix + "lib:unitsx"] = "string",
+        };
+        string[] prefixes = ["lib:units:", "lib:{units:", "other:units:", "lib:a:units:", "lib:st:"];
+        var record = InstanceAllowedKeys.FromEncoded(1, InstanceAllowedKeys.Encode(new InstanceMoveGateSettings { AllowedKeyPrefixes = prefixes }, SideOf(RecordSide.Src, AppPrefix), SideOf(RecordSide.Dst, AppPrefix)));
+
+        var inventory = stored ? await ReadAsync(primary, RecordSide.Src, stored: record) : await ReadAsync(primary, RecordSide.Src, prefixes: prefixes);
+
+        inventory.Movable.Should().Be(1, "a key a cache owns counts under any prefix");
+        inventory.Streams.Should().Be(1, "a stream of the library counts under any prefix");
+        inventory.Invalid.Should().Be(1, "a key outside every prefix still counts");
+        inventory.ForeignSourceKeys.Should().BeEmpty("the foreign key under a prefix is left out");
+    }
+
+    [Fact]
+    public async Task A_started_moves_inventory_leaves_out_the_stored_prefixes_and_not_the_ones_this_nodes_settings_give()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [AppPrefix + "keep-stored:1"] = "string", [AppPrefix + "keep-settings:1"] = "string" };
+        var record = InstanceAllowedKeys.FromEncoded(1, ("v2:|" + Convert.ToHexString("keep-stored:"u8), "v1:"));
+
+        var inventory = await ReadAsync(primary, RecordSide.Src, prefixes: ["keep-settings:"], stored: record);
+
+        inventory.ForeignSourceKeys.Should().Equal(Convert.ToHexString("app:keep-settings:1"u8));
+    }
+
+    [Theory]
+    [InlineData("l:sets:", "cache_pattern")]
+    [InlineData("l:", "cache_pattern")]
+    [InlineData("l:sets:k1:", "cache_pattern")]
+    [InlineData("lib:c", "cache_claim")]
+    [InlineData("lib:caching:", "library_name")]
+    [InlineData("lib:caching:nodes:x", "library_name")]
+    [InlineData("lib:st:", "library_name")]
+    [InlineData("lib:mg:", "library_name")]
+    [InlineData("lib:mx:", "library_name")]
+    [InlineData("mg:", "library_name")]
+    [InlineData("lib:s:", "library_name")]
+    [InlineData("lib:h:caching:", "library_name")]
+    [InlineData("lib:", "library_name")]
+    [InlineData("lib:units:", null)]
+    [InlineData("lib:{units:", null)]
+    [InlineData("router:", null)]
+    public void The_start_refuses_a_prefix_whose_text_starts_or_is_started_by_a_cache_pattern_a_claim_or_a_library_name(string prefix, string? refusal)
+    {
+        var registration = Registration(destination: false, marker: true) with
+        {
+            CacheScanPatterns = ["l:sets:*"],
+            CacheClaims = (name, type) => name == "lib:c" && type == RedisType.String,
+        };
+
+        registration.AllowedPrefixRefusal(SideOf(RecordSide.Src, AppPrefix), prefix).Should().Be(refusal);
+    }
+
+    [Fact]
+    public void The_start_refuses_a_prefix_whose_physical_text_meets_the_raw_records_of_the_move_on_the_source_only()
+    {
+        var registration = new InstanceKeyRegistration((_, _) => null);
+
+        registration.AllowedPrefixRefusal(SideOf(RecordSide.Src, "lib:"), "m").Should().Be("library_name");
+        registration.AllowedPrefixRefusal(SideOf(RecordSide.Src, "li"), "b:units:").Should().BeNull("lib:units: neither starts nor is started by the raw record start lib:mg:");
+        registration.AllowedPrefixRefusal(SideOf(RecordSide.Src, "li"), "b").Should().Be("library_name", "lib starts the raw record names under lib:mg:");
+        registration.AllowedPrefixRefusal(SideOf(RecordSide.Dst, "li"), "b").Should().BeNull("the destination keeps no raw records");
+    }
+
     internal static InstanceSide SideOf(RecordSide role, string connectorPrefix, IDatabase? raw = null)
     {
         var source = Substitute.For<IDatabase>();
@@ -474,7 +552,7 @@ public sealed class InstanceInventoryScopeTests
     }
 
     private static Task<InstanceInventory> ReadAsync(
-        ScriptedPrimary primary, RecordSide role, string connectorPrefix = AppPrefix, IReadOnlyList<string>? allowed = null, InstanceKeyRegistration? registration = null, IReadOnlySet<string>? receiving = null, string? claimKey = null, InstanceAllowedKeys? stored = null)
+        ScriptedPrimary primary, RecordSide role, string connectorPrefix = AppPrefix, IReadOnlyList<string>? allowed = null, InstanceKeyRegistration? registration = null, IReadOnlySet<string>? receiving = null, string? claimKey = null, InstanceAllowedKeys? stored = null, IReadOnlyList<string>? prefixes = null)
     {
         var raw = Substitute.For<IDatabase>();
         raw.Database.Returns(0);
@@ -482,7 +560,7 @@ public sealed class InstanceInventoryScopeTests
         var time = new ManualTimeProvider();
         var scanner = new MasterScanner(() => [primary.Server], new ScriptedTopology(primary), 0, string.Empty, time, TimeSpan.Zero, attempts: 1);
         registration ??= Registration(role == RecordSide.Dst);
-        var reader = new InstanceInventoryReader(scanner, side, raw, registration, time, dependencyServers: () => [], destinationClaimKey: claimKey, receivingStreamKeys: receiving, allowedKeys: allowed);
+        var reader = new InstanceInventoryReader(scanner, side, raw, registration, time, dependencyServers: () => [], destinationClaimKey: claimKey, receivingStreamKeys: receiving, allowedKeys: allowed, allowedPrefixes: InstanceAllowedKeys.PrefixesOf(prefixes));
         return stored is null ? reader.ReadAsync(Budget, Ct) : reader.ReadStoredAsync(Budget, stored, role, Ct);
     }
 }

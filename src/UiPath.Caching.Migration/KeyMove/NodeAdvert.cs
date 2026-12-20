@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace UiPath.Caching.Migration.KeyMove;
 
@@ -18,6 +20,10 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     private const string CachesPrefix = "ca=";
     private const string SourcelessPrefix = "ns=";
     private const string NewSideSetsPrefix = "sn=";
+
+    // An entry of the cache list that names the node's library cache prefixes. '@' and '=' are refused in a cache name, so an older build counts it as a cache
+    // no state holds, which fails its own cache set check, and never adopts it into a state.
+    private const string LibraryPrefixMarker = "@prefixes=";
 
     public bool HasKm => Has(Km);
 
@@ -72,6 +78,19 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
 
     public static string FormatSettled(string group) => $"km_format_settled={group}";
 
+    /// <summary>The cache list entry of a set of key prefixes, which names the set by a hash of its compiled prefixes; null for none.</summary>
+    public static string? LibraryPrefixId(IReadOnlyList<string>? prefixes)
+    {
+        var compiled = InstanceAllowedKeys.PrefixesOf(prefixes);
+        if (compiled.Count == 0)
+        {
+            return null;
+        }
+
+        var text = string.Join(',', compiled.Prefixes.Select(Convert.ToHexString));
+        return LibraryPrefixMarker + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
+    }
+
     public bool HasInPlaceReaders(string group) => Has(InPlaceReaders(group));
 
     public bool KnowsNoState(string group) => Has(NoState(group));
@@ -94,7 +113,10 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     public long? Recycled(string group) => long.TryParse(Value("rc=", group), NumberStyles.None, CultureInfo.InvariantCulture, out var ep) ? ep : null;
 
     /// <summary>The registered cache ids the node advertised for the group, sorted; null when it advertised none.</summary>
-    public IReadOnlyList<string>? CachesOf(string group) => IdsOf(CachesPrefix, group);
+    public IReadOnlyList<string>? CachesOf(string group) => IdsOf(CachesPrefix, group) is { } ids ? [.. ids.Where(id => !id.StartsWith(LibraryPrefixMarker, StringComparison.Ordinal))] : null;
+
+    /// <summary>The entry the node put in the group's cache list for its library cache prefixes; null when it put none, as an older build or a node with no library cache.</summary>
+    public string? LibraryPrefixIdOf(string group) => IdsOf(CachesPrefix, group)?.FirstOrDefault(id => id.StartsWith(LibraryPrefixMarker, StringComparison.Ordinal));
 
     /// <summary>The caches of the group the node registers with no source; empty for none or an older build.</summary>
     public IReadOnlyList<string> SourcelessOf(string group) => IdsOf(SourcelessPrefix, group) ?? [];

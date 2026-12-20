@@ -97,6 +97,66 @@ public class NodeAdvertTests
     }
 
     [Fact]
+    public void A_node_with_library_caches_lists_their_prefixes_in_the_cache_set_so_an_earlier_build_sees_a_set_no_state_holds()
+    {
+        var registration = new GroupRegistration(Group, false, true, InstanceMove: true);
+        var monitor = new GroupStateMonitor(_reader, new KeyMoveStateOptions(), _time);
+        monitor.Register([registration]);
+        var poller = new StageFlagPoller(new Flags(null), _ => true, new KeyMoveStateOptions(), _time);
+        var id = NodeAdvert.LibraryPrefixId(["lib:units:"])!;
+        var tokens = new KeyMoveAdvertTokens([registration], _ => ["a"], poller, monitor, new EpochGate(), monitor, libraryPrefixId: id);
+
+        var list = new List<string>();
+        tokens.AddTo(list);
+        var advert = new NodeAdvert("n", TimeSpan.Zero, list);
+
+        advert.CachesOf(Group).Should().Equal(["a"], "this build reads the entry apart from the caches");
+        advert.LibraryPrefixIdOf(Group).Should().Be(id);
+
+        // An earlier build reads every entry of the list as a cache: the state holds only "a", so its start.cache_set check fails, and the entry is no valid cache name, so its drift repair never adopts it.
+        var earlier = list.Single(token => token.StartsWith("ca=" + Group + ":", StringComparison.Ordinal))[(Group.Length + 4)..].Split(',').Order(StringComparer.Ordinal).ToArray();
+        earlier.Should().NotEqual(["a"]);
+        earlier.Should().Contain(name => !MoveKeyNames.IsValidName(name));
+    }
+
+    [Fact]
+    public void A_node_with_no_library_cache_and_a_group_outside_an_instance_move_list_no_prefix_entry()
+    {
+        var monitor = new GroupStateMonitor(_reader, new KeyMoveStateOptions(), _time);
+        monitor.Register([new GroupRegistration(Group, false, true)]);
+        var poller = new StageFlagPoller(new Flags(null), _ => true, new KeyMoveStateOptions(), _time);
+
+        var list = new List<string>();
+        new KeyMoveAdvertTokens([new GroupRegistration(Group, false, true)], _ => ["a"], poller, monitor, new EpochGate(), monitor, libraryPrefixId: NodeAdvert.LibraryPrefixId(["lib:units:"])).AddTo(list);
+
+        list.Should().Contain("ca=g1:a");
+        new NodeAdvert("n", TimeSpan.Zero, list).LibraryPrefixIdOf(Group).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(new[] { "lib:units:" }, new[] { "lib:units:", "lib:units:" }, null)]
+    [InlineData(new[] { "lib:units:" }, new[] { "lib:units:", "" }, "n2")]
+    [InlineData(new[] { "lib:units:" }, new[] { "lib:units:", "lib:teams:" }, "n2")]
+    [InlineData(new string[0], new[] { "", "lib:units:" }, "n2")]
+    [InlineData(new string[0], new[] { "", "" }, null)]
+    public void The_start_refuses_a_fleet_whose_nodes_advertise_other_prefixes_than_the_leaders_or_none(string[] own, string[] advertised, string? refused)
+    {
+        var settings = new InstanceMoveGateSettings { AllowedKeyPrefixes = own };
+        var fresh = advertised.Select((prefix, i) => new NodeAdvert("n" + (i + 1), TimeSpan.Zero, [prefix.Length == 0 ? "ca=g1:a" : "ca=g1:a," + NodeAdvert.LibraryPrefixId([prefix])])).ToList();
+
+        var failure = InstanceGateInputs.PrefixFleetRefusal(settings, Group, fresh);
+
+        if (refused is null)
+        {
+            failure.Should().BeNull();
+        }
+        else
+        {
+            failure.Should().Be(new GateFailure(KeyMoveGateIds.StartAllowedKey, "prefix_fleet:" + refused));
+        }
+    }
+
+    [Fact]
     public void A_node_that_never_knew_a_state_of_an_instance_group_advertises_it_apart_from_one_that_withdrew_its_identity()
     {
         var registration = new GroupRegistration(Group, false, true, InstanceMove: true);

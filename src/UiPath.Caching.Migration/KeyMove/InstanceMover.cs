@@ -19,6 +19,7 @@ internal sealed class InstanceMover
     internal const string AllowedKeysAlert = "instance_allowed_keys_unreadable";
     internal const string TargetDiffersAlert = "instance_target_differs";
     internal const string HashRefusedAlert = "instance_hash_refused";
+    internal const string PrefixConflictAlert = "instance_allowed_prefix_conflict";
     private const string InstanceRunner = "instance";
     private const string PaceUnitPrefix = "instance:";
 
@@ -39,6 +40,7 @@ internal sealed class InstanceMover
     private int _unavailable;
     private bool _differing;
     private bool _hashRefusing;
+    private bool _prefixConflicting;
     private string? _unreadableAlerted;
 
     public InstanceMover(
@@ -280,6 +282,7 @@ internal sealed class InstanceMover
         Certificate = null;
         _differing = false;
         _hashRefusing = false;
+        _prefixConflicting = false;
     }
 
     // The marks come first, so a change during the reads below restarts the pass at once.
@@ -388,7 +391,15 @@ internal sealed class InstanceMover
         HashSet<string>? seen = null;
         foreach (var key in keys)
         {
-            if (!view.TryGetOwnedLogicalKey(key, out var logical) || Skips(pass, logical) || pass.Allowed!.Covers(_sides, pass.Side, key, logical))
+            // A cache's scan never selects a key under an allowed prefix when the start's checks hold; one it does is a conflict, never skipped or counted as drained.
+            if (pass.Allowed!.UnderPrefix(_sides, pass.Side, key))
+            {
+                pass.PrefixConflicts++;
+                Fail(pass);
+                continue;
+            }
+
+            if (!view.TryGetOwnedLogicalKey(key, out var logical) || Skips(pass, logical) || pass.Allowed.Covers(_sides, pass.Side, key, logical))
             {
                 continue;
             }
@@ -590,6 +601,22 @@ internal sealed class InstanceMover
         }
     }
 
+    // A key under an allowed prefix that a cache's scan returns fails every pass until an operator acts; the alert is raised once per run of such passes.
+    private void ReportPrefixConflicts(long conflicts)
+    {
+        if (conflicts == 0)
+        {
+            _prefixConflicting = false;
+            return;
+        }
+
+        if (!_prefixConflicting)
+        {
+            _options.Report?.Invoke(PrefixConflictAlert, $"{_group}:{conflicts}");
+            _prefixConflicting = true;
+        }
+    }
+
     // The counts by cache of the moving passes; the sweep after done only retires keys already moved.
     private void Count(StateRecord state, string logical, bool moved)
     {
@@ -635,6 +662,7 @@ internal sealed class InstanceMover
         _progress.End();
         ReportDiffers(ended);
         ReportHashRefused(ended);
+        ReportPrefixConflicts(pass.PrefixConflicts);
         var clean = ended.Counted && ended.Failed == 0;
         var drained = clean && ended.Confirming && ended.Moved == 0;
         Certificate = drained && pass.Allowed is { } allowed ? new InstanceDrainCertificate(_group, state.Id, state.MoveId.GetValueOrDefault(), state.Direction, ScanPlan, allowed.Signature, now, ended.Restarts) : null;
@@ -693,6 +721,8 @@ internal sealed class InstanceMover
         public long Differs { get; set; }
 
         public long HashRefused { get; set; }
+
+        public long PrefixConflicts { get; set; }
 
         public void Advance(string cursor, int scans)
         {

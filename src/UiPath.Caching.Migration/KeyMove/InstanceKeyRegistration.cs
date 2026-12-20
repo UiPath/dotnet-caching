@@ -167,6 +167,22 @@ internal sealed record InstanceKeyRegistration(
         }
     }
 
+    /// <summary>Why a key prefix may not be allowed: it starts, or is started by, a cache scan pattern, a cache claim or a library name; null when it may be.</summary>
+    public string? AllowedPrefixRefusal(InstanceSide side, string prefix)
+    {
+        if (CacheScanPatterns?.Any(pattern => Related(GlobPatterns.Head(pattern), prefix)) == true)
+        {
+            return "cache_pattern";
+        }
+
+        if (ClaimedAsAny(prefix))
+        {
+            return "cache_claim";
+        }
+
+        return side.PrefixMeetsRawRecords(prefix) || LibraryStarts(side).Any(start => Related(start, prefix)) ? "library_name" : null;
+    }
+
     public InstanceKeyClass Classify(InstanceSide side, string logical, RedisType type, out string? owner)
     {
         owner = null;
@@ -248,6 +264,9 @@ internal sealed record InstanceKeyRegistration(
         return suffix;
     }
 
+    private static bool Related(string first, string second) =>
+        first.StartsWith(second, StringComparison.Ordinal) || second.StartsWith(first, StringComparison.Ordinal);
+
     private static bool Matches(IReadOnlyList<string>? patterns, string key) =>
         patterns is not null && patterns.Any(pattern => GlobPatterns.Matches(pattern, key));
 
@@ -297,6 +316,34 @@ internal sealed record InstanceKeyRegistration(
 
         var expected = isLock ? RedisType.String : RedisType.Hash;
         return type == expected ? InstanceKeyClass.Maintainer : InstanceKeyClass.Invalid;
+    }
+
+    // The literal start of each name family ClassifyLibrary takes, for this side.
+    private IEnumerable<string> LibraryStarts(InstanceSide side)
+    {
+        yield return MoveKeyNames.Keyspace + ":";
+        yield return side.LibraryPrefix + MoveKeyNames.Keyspace + ":";
+        yield return side.LibraryPrefix + MoveKeyNames.ClaimKeyspace + ":";
+        foreach (var pattern in (StreamPatterns ?? []).Concat(SetPatterns ?? []).Concat(LockPatterns ?? []))
+        {
+            yield return GlobPatterns.Head(pattern);
+        }
+
+        foreach (var name in (RouterRecords?.Keys ?? []).Concat(side.IsDestination ? DestinationOnlyRecords?.Keys ?? [] : []))
+        {
+            yield return name;
+        }
+
+        if (NodeListKey is not null)
+        {
+            yield return NodeListKey;
+        }
+
+        if ((side.IsDestination ? DestinationMaintainer : SourceMaintainer) is { } maintainer)
+        {
+            yield return maintainer.LockKey;
+            yield return maintainer.QuarantineHead;
+        }
     }
 
     // A cache of any kind a move supports may own the name, so what is stored there now does not decide.

@@ -364,6 +364,38 @@ public static partial class RouterServiceCollectionExtensions
         stack.GetService<IServiceProviderIsService>()?.IsService(typeof(RedisPubSubTopicProvider)) == true
         || (stack.GetService<IOptions<RedisPubSubTopicOptions>>()?.Value.ConnectionMonitorEnabled ?? (stack.GetService<IOptions<CacheOptions>>()?.Value ?? new CacheOptions()).ConnectionMonitorEnabled);
 
+    // The keys of a library cache are named by the application's Redis key strategy, which its options give once the router is created.
+    internal static IReadOnlyList<string> LibraryKeyPrefixes(IServiceProvider root, KeyMoveSetup? setup)
+    {
+        if (setup is not { LibraryCaches.Count: > 0 } withLibrary)
+        {
+            return [];
+        }
+
+        var redis = root.GetService<IOptions<RedisCacheOptions>>()?.Value;
+        var cache = root.GetService<IOptions<CacheOptions>>()?.Value;
+        if (redis is null || cache is null)
+        {
+            throw new InvalidOperationException("AddLibraryCache needs the application's Redis cache for the key names of a library cache: add AddRedis to the application's caching.");
+        }
+
+        var strategy = RedisKeyStrategies.Resolve(redis, cache, typeof(RedisCache));
+        var factory = root.GetService<ICacheFactory>() as CacheFactory;
+        var prefixes = new List<string>();
+        foreach (var definition in withLibrary.LibraryCaches)
+        {
+            // A layered provider composes a key strategy of its own before the Redis tier, so the keys it writes would not start with the computed prefix.
+            if (factory?.ProviderFor(definition.Provider) is IProviderKeyStrategy { ProviderKeyStrategy: not null })
+            {
+                throw new InvalidOperationException($"The provider that builds the library cache '{definition.Name}' has a key strategy of its own (a provider-level CacheKeyStrategy), so its keys would not start with the prefix the move computes. Leave the provider's CacheKeyStrategy unset and give the definition the key strategy.");
+            }
+
+            prefixes.AddRange(LibraryKeyspace.Of(definition, strategy).HeadForms);
+        }
+
+        return [.. prefixes.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static IServiceCollection AddCachingRouterCore(IServiceCollection services, IConfiguration configuration, Action<RouterBuilder> configure, string sectionName)
     {
@@ -812,6 +844,7 @@ public static partial class RouterServiceCollectionExtensions
     private static Router CreateRouter(IServiceProvider root, RouterBuilder builder, string processId, CutoverFormatGate? gate, IConfigurationSection section, InstanceStreams? streams)
     {
         ValidateRouterSettings(root, builder, section);
+        var libraryPrefixes = LibraryKeyPrefixes(root, builder.KeyMove);
         var logger = root.GetService<ILoggerFactory>()?.CreateLogger("UiPath.Caching.Migration") ?? NullLogger.Instance;
         var clock = root.GetRequiredService<TimeProvider>();
         var core = new RouterCore(clock, new PolledGroups<bool>(builder.ListGroups(), builder.LibraryPredicate!, builder.LibraryPollInterval, clock), logger)
@@ -836,7 +869,7 @@ public static partial class RouterServiceCollectionExtensions
             var timings = builder.KeyMove is { Groups.Count: > 0 } ? ReadKeyMoveOptions(section) : null;
             var listening = builder.InstanceMove?.Groups.ToDictionary(group => group, _ => new InstanceListening(), StringComparer.Ordinal);
             var keyMove = builder.KeyMove is { } phaseSetup
-                ? CreateKeyMoveNode(root, builder, WithListening(phaseSetup, listening, streams), section, setup?.LivenessWindow, timings, core.Clock)
+                ? CreateKeyMoveNode(root, builder, WithListening(phaseSetup, listening, streams) with { LibraryKeyPrefixes = libraryPrefixes }, section, setup?.LivenessWindow, timings, core.Clock)
                 : null;
             core.KeyMoveVersions = keyMove?.Versions;
             if (streams is not null && keyMove is not null)
@@ -844,7 +877,7 @@ public static partial class RouterServiceCollectionExtensions
                 streams.ReadsOf = keyMove.Monitor.StateReads;
             }
 
-            var gates = GatesOf(root, builder, section, setup, streams);
+            var gates = GatesOf(root, builder, section, setup, streams, libraryPrefixes);
 
             // Everything that builds, starts or reaches the library is behind the factory: a throw or a hang there leaves the router on the source.
             var instanceStreams = streams is null ? null : InstanceStreamPartsOf(root, builder, section, streams);
@@ -882,9 +915,9 @@ public static partial class RouterServiceCollectionExtensions
 
     // The checks that need no connection; the tagged source prefix is read at library start.
     // The settings were read once when the router was built, so a bad one already failed the host.
-    private static InstanceHostGates? GatesOf(IServiceProvider root, RouterBuilder builder, IConfigurationSection section, AdvertisementSetup? setup, InstanceStreams? streams) =>
+    private static InstanceHostGates? GatesOf(IServiceProvider root, RouterBuilder builder, IConfigurationSection section, AdvertisementSetup? setup, InstanceStreams? streams, IReadOnlyList<string> libraryPrefixes) =>
         builder.InstanceMove is not null && setup?.SourceStore is { } source && streams is not null
-            ? new InstanceHostGates(new RouterAdvertSource(source), source.Key.ToString(), InstanceMoveGateConfiguration.Read(section), InstanceMoveGateConfiguration.DestinationPubSubOptIn(section), streams)
+            ? new InstanceHostGates(new RouterAdvertSource(source), source.Key.ToString(), InstanceMoveGateConfiguration.Read(section) with { AllowedKeyPrefixes = libraryPrefixes }, InstanceMoveGateConfiguration.DestinationPubSubOptIn(section), streams)
             {
                 RouterRecords = RouterRecordsOf(builder.InstanceMove.Groups, setup.Scope),
                 DestinationOnlyRecords = RouterRecordsOf(GroupsOutsideMove(builder), setup.Scope),

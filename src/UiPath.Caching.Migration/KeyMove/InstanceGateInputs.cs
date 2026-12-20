@@ -47,7 +47,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         {
             Settings = gates.Settings,
             DestinationBarrierAllowsAdmin = AllowsAdmin(node.Connections.Barrier(RecordSide.Dst).Multiplexer),
-            AllowedKeyRefusal = fresh ? AllowedKeyRefusalOf(gates) : null,
+            AllowedKeyRefusal = fresh ? AllowedKeyRefusalOf(gates) ?? PrefixFleetRefusal(gates.Settings, group, start.Fresh) : null,
             ApprovedAllowedKeys = fresh ? InstanceAllowedKeys.Encode(gates.Settings, gates.Source, gates.Destination) : null,
             AllowedRecords = AllowedRecords,
             SourceControlSplit = SplitsControl(node.Placement.Names(RecordSide.Src), capabilities.Source),
@@ -71,7 +71,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             (advert.Acknowledges(group, state) || (prior is not null && advert.Acknowledges(group, prior))));
     }
 
-    /// <summary>The start failure for the first allowed key, source list first, that a cache could own or scan or that is a library name; null when there is none.</summary>
+    /// <summary>The start failure for the first allowed key, source list first, that a cache could own or scan or that is a library name, then for the first such key prefix; null when there is none.</summary>
     internal static GateFailure? AllowedKeyRefusalOf(InstanceGateParts gates)
     {
         foreach (var (label, keys, side) in new[] { ("src", gates.Settings.AllowedSourceKeys, gates.Source), ("dst", gates.Settings.AllowedDestinationKeys, gates.Destination) })
@@ -85,12 +85,35 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             }
         }
 
+        foreach (var (label, side) in new[] { ("src", gates.Source), ("dst", gates.Destination) })
+        {
+            foreach (var prefix in gates.Settings.AllowedKeyPrefixes ?? [])
+            {
+                if (gates.Registration.AllowedPrefixRefusal(side, prefix) is { } why)
+                {
+                    return new GateFailure(KeyMoveGateIds.StartAllowedKey, $"{label}:prefix_{why}:{prefix}");
+                }
+            }
+        }
+
         return null;
+    }
+
+    /// <summary>The start failure when a fresh node, an older one included, advertises other library prefixes than this node's.</summary>
+    internal static GateFailure? PrefixFleetRefusal(InstanceMoveGateSettings settings, string group, IReadOnlyList<NodeAdvert> fresh)
+    {
+        var expected = NodeAdvert.LibraryPrefixId(settings.AllowedKeyPrefixes);
+        var differing = string.Join(',', fresh.Where(advert => advert.LibraryPrefixIdOf(group) != expected).Select(advert => advert.Node));
+        return differing.Length == 0 ? null : new GateFailure(KeyMoveGateIds.StartAllowedKey, $"prefix_fleet:{differing}");
     }
 
     /// <summary>The keys the settings allow, for the dry run, which runs before any record holds them; null when the start gate would refuse the list, so an invalid list never takes a cache-owned key out of the estimate.</summary>
     internal static InstanceAllowedKeys? AllowedKeysForDryRun(InstanceGateParts gates) =>
         AllowedKeyRefusalOf(gates) is null ? InstanceAllowedKeys.FromSettings(gates.Settings, gates.Source, gates.Destination) : null;
+
+    /// <summary>The prefixes a start inventory leaves out: none while the start refuses one.</summary>
+    internal static KeyPrefixSet AllowedPrefixesBeforeStart(InstanceGateParts gates) =>
+        gates.Settings.AllowedKeyPrefixes is { Count: > 0 } prefixes && AllowedKeyRefusalOf(gates) is null ? InstanceAllowedKeys.PrefixesOf(prefixes) : KeyPrefixSet.Empty;
 
     internal static bool AllowsAdmin(IConnectionMultiplexer connection) => ConfigurationOptions.Parse(connection.Configuration).AllowAdmin;
 
@@ -180,7 +203,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             source ? new PerReadState(readers.SourceState) : readers.DestinationState,
             source ? gates.SourceAdverts : readers.DestinationAdverts,
             (g, fleet) => stability.Observe(g, fleet, options.AdvertFresh),
-            new InstanceInventoryReader(scanner, source ? gates.Source : gates.Destination, raw, gates.Registration, time, hashCap: hashCap, allowedKeys: source ? gates.Settings.AllowedSourceKeys : gates.Settings.AllowedDestinationKeys),
+            new InstanceInventoryReader(scanner, source ? gates.Source : gates.Destination, raw, gates.Registration, time, hashCap: hashCap, allowedKeys: source ? gates.Settings.AllowedSourceKeys : gates.Settings.AllowedDestinationKeys, allowedPrefixes: AllowedPrefixesBeforeStart(gates)),
             node.Generations,
             new PreflightChecker(topology, state, time),
             capabilities.Of(side),

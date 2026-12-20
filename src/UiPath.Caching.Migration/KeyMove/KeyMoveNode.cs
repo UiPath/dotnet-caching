@@ -58,7 +58,8 @@ internal sealed partial class KeyMoveNode
             group => _recycled.TryGetValue(group, out var ep) ? ep : null,
             Versions.Own,
             setup.Facts.SourcelessCaches,
-            NewSideSets(setup.Caches, setup.Groups));
+            NewSideSets(setup.Caches, setup.Groups),
+            NodeAdvert.LibraryPrefixId(setup.LibraryKeyPrefixes));
     }
 
     public KeyMoveAdvertTokens Tokens { get; }
