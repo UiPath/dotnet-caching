@@ -33,6 +33,7 @@ internal sealed class InstanceMover
     private readonly InstancePromotionOptions _promotion;
     private readonly InstanceMoverPace? _pace;
     private readonly string _paceUnit;
+    private readonly IInstanceAllowedKeyRecords? _records;
     private Pass? _pass;
     private bool _paid;
     private int _unavailable;
@@ -47,8 +48,10 @@ internal sealed class InstanceMover
         IReadOnlyList<MoveScan> scans,
         Func<CancellationToken, Task<StateRecord?>> readState,
         InstanceHeadroomGuard headroom,
-        InstanceMoverOptions options)
+        InstanceMoverOptions options,
+        IInstanceAllowedKeyRecords? records = null)
     {
+        _records = records;
         ArgumentException.ThrowIfNullOrEmpty(group);
         ArgumentNullException.ThrowIfNull(scans);
         ArgumentNullException.ThrowIfNull(options);
@@ -111,6 +114,10 @@ internal sealed class InstanceMover
         _progress.Stop();
     }
 
+    /// <summary>The allowed keys of the move, read from the record on both servers; null when it is missing, differs between them or no record store is wired.</summary>
+    public async Task<InstanceAllowedKeys?> ReadAllowedAsync(CancellationToken cancellationToken) =>
+        _records is null ? null : await _records.ReadAsync(_group, cancellationToken).ConfigureAwait(false);
+
     private static KeyResult Classify(InstancePromotionOutcome outcome) => outcome switch
     {
         InstancePromotionOutcome.Moved or InstancePromotionOutcome.SourceRetired or InstancePromotionOutcome.MarkerCleaned => KeyResult.Moved,
@@ -150,7 +157,7 @@ internal sealed class InstanceMover
         }
 
         // The stored keys are read again with every state: a pass keeps going only while they are the ones it began with, and a record that no longer reads stops it.
-        if (InstanceAllowedKeys.Persisted(state) is not { } stored)
+        if (await ReadAllowedAsync(cancellationToken).ConfigureAwait(false) is not { } stored)
         {
             Drop();
             return Unreadable(state);
@@ -238,7 +245,12 @@ internal sealed class InstanceMover
         }
 
         var now = await _readState(cancellationToken).ConfigureAwait(false);
-        if (!IsMovingState(now) || now.Id != state.Id || InstanceAllowedKeys.Persisted(now)?.Signature != InstanceAllowedKeys.Persisted(state)?.Signature)
+        if (!IsMovingState(now) || now.Id != state.Id)
+        {
+            return InstanceMoverStep.Moving;
+        }
+
+        if (_pass?.Allowed?.Signature is not { } held || await ReadAllowedAsync(cancellationToken).ConfigureAwait(false) is not { } current || current.Signature != held)
         {
             return InstanceMoverStep.Moving;
         }
@@ -273,8 +285,8 @@ internal sealed class InstanceMover
     // The marks come first, so a change during the reads below restarts the pass at once.
     private async Task<(Pass? Pass, string Wait)> BeginAsync(StateRecord state, bool confirming, int restarts, CancellationToken cancellationToken, GenerationPair? generations = null)
     {
-        // The allowed keys are the ones the start stored with the move. A record that is missing or unreadable leaves the mover touching nothing.
-        if (InstanceAllowedKeys.Persisted(state) is not { } allowed)
+        // The allowed keys are the ones the start wrote to the move's record on both servers. A record that is missing, unreadable or different leaves the mover touching nothing.
+        if (await ReadAllowedAsync(cancellationToken).ConfigureAwait(false) is not { } allowed)
         {
             _ = Unreadable(state);
             return (null, AllowedKeysWait);

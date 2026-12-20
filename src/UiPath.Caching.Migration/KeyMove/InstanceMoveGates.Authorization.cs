@@ -59,16 +59,30 @@ internal static partial class InstanceMoveGates
         }
 
         var prior = input.Start.State;
+        var allowed = AllowedBinding(input, window, transition);
         if (window.Pending is { } pending)
         {
-            return Approved(input, InstanceGateApproval.ForPending(input.Start.Group, pending, pair, expiresAt, input.Time, clockRegressionBound));
+            return Approved(input, InstanceGateApproval.ForPending(input.Start.Group, pending, pair, expiresAt, input.Time, clockRegressionBound, allowed));
         }
 
         return window.Target is { } target && prior is { Durable: true, HoldAuto.Length: 0, HoldOp.Length: 0 } &&
             InstanceGateApproval.Transition(target.Prev, target.State, target.Direction, target.NPop) == transition && target.Ep - 1 == prior.Ep &&
             target.Prev == StateRecord.FormatPrev(prior.State, prior.Direction, prior.NPop, prior.Ep, prior.Id)
-            ? Approved(input, InstanceGateApproval.ForTarget(input.Start.Group, prior, target, pair, expiresAt, input.Time, clockRegressionBound))
+            ? Approved(input, InstanceGateApproval.ForTarget(input.Start.Group, prior, target, pair, expiresAt, input.Time, clockRegressionBound, allowed))
             : InvalidTransition();
+    }
+
+    // The write the approval allows is bound to the record's checksum, which is fixed for the move's life: the read one for a started move, the one the start is about to write for a fresh start.
+    private static (RedisKey Key, string Sum)? AllowedBinding(InstanceMoveGateInput input, GateWindow window, string transition)
+    {
+        if (window.Allowed is { } read)
+        {
+            return (read.RecordKey, read.Sum);
+        }
+
+        return transition == "X1" && window.Target is { } target && input.AllowedRecords is { } records && input.ApprovedAllowedKeys is { } approved
+            ? (records.Key(input.Start.Group), InstanceAllowedKeys.Checksum(target.MoveId ?? target.Ep, approved.Source, approved.Destination))
+            : null;
     }
 
     private static InstanceGateDecision Approved(InstanceMoveGateInput input, InstanceGateApproval approval) =>
@@ -106,8 +120,7 @@ internal static partial class InstanceMoveGates
         observed is not null && expected.HoldAuto == observed.HoldAuto && expected.HoldOp == observed.HoldOp && expected.Identity == observed.Identity &&
         expected.State == observed.State && expected.Direction == observed.Direction && expected.Durable == observed.Durable &&
         expected.NPop == observed.NPop && expected.MoveId == observed.MoveId && expected.Claim == observed.Claim &&
-        expected.Prev == observed.Prev && expected.CacheSet == observed.CacheSet &&
-        expected.Field(StateFields.AllowedKeysSource) == observed.Field(StateFields.AllowedKeysSource) && expected.Field(StateFields.AllowedKeysDestination) == observed.Field(StateFields.AllowedKeysDestination);
+        expected.Prev == observed.Prev && expected.CacheSet == observed.CacheSet;
 
     private static bool SameCloseFields(StateRecord expected, StateRecord observed) =>
         expected.Field(StateFields.CopiedAt) == observed.Field(StateFields.CopiedAt) && expected.Field(StateFields.CanaryAt) == observed.Field(StateFields.CanaryAt) &&
@@ -119,7 +132,7 @@ internal static partial class InstanceMoveGates
     {
         window.IncludeClaimRead(input.Time, options);
         await CheckExclusivityAsync(input, inventory, null, input.Start.State.Claim, failures, cancellationToken, requireOwn: true).ConfigureAwait(false);
-        var canary = await ReadCloseCanaryAsync(input, options, generations, failures, cancellationToken).ConfigureAwait(false);
+        var canary = await ReadCloseCanaryAsync(input, options, window, generations, failures, cancellationToken).ConfigureAwait(false);
         if (canary is null)
         {
             return;
@@ -160,13 +173,13 @@ internal static partial class InstanceMoveGates
     }
 
     private static async Task<InstanceCanaryEvidence?> ReadCloseCanaryAsync(
-        InstanceMoveGateInput input, StageDriverOptions options, GenerationPair generations, List<GateFailure> failures, CancellationToken cancellationToken)
+        InstanceMoveGateInput input, StageDriverOptions options, GateWindow window, GenerationPair generations, List<GateFailure> failures, CancellationToken cancellationToken)
     {
         var canary = input.ReadCanary is { } read
             ? await ReadAsync(KeyMoveGateIds.CloseCanary, () => read(input.Start.Group, input.Start.State, cancellationToken), failures).ConfigureAwait(false)
             : null;
         if (canary is null || canary.Group != input.Start.Group || canary.StateIdentity != input.Start.State.Identity || !canary.Report.Passed || canary.Generations != generations ||
-            InstanceAllowedKeys.Persisted(input.Start.State)?.Signature != canary.AllowedSignature)
+            window.Allowed?.Signature != canary.AllowedSignature)
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseCanary, CanaryUnbound));
             return null;
@@ -209,6 +222,9 @@ internal static partial class InstanceMoveGates
     private sealed record GateWindow(StateTarget? Target = null, StateRecord? Pending = null, TimeProvider? Clock = null)
     {
         public bool AuthorizesTransition => Target is not null || Pending is not null;
+
+        /// <summary>The allowed keys of the move's record, read once at the head of the gate; null for a fresh start, which has none.</summary>
+        public InstanceAllowedKeys? Allowed { get; set; }
 
         public DateTimeOffset StartedAt { get; } = Clock?.GetUtcNow() ?? default;
 

@@ -7,6 +7,8 @@ internal sealed partial class StageDriver
     internal const string ViewsFell = "the views fell before the commit";
     internal const string ClaimRefused = "the move claim refused to open";
 
+    internal const string AllowedKeysNotWritten = "allowed_keys_record_not_written";
+
     private const string StartBlockedAlert = "start_blocked";
     private const string StagePending = "stage_pending";
     private const string StandardKeysRemain = "standard_keys_remain";
@@ -15,11 +17,25 @@ internal sealed partial class StageDriver
     private const string DrainDiscardVoid = "drain_discard_void";
     private const string ExitNotPublishedAlert = "exit_not_published";
 
-    // The start stores the allowed keys it approved with its own transition, so every later node and leader enforces them from the move.
-    internal static StateTarget WithAllowedKeys(StateTarget target, InstanceMoveGateInput? gate) =>
-        gate?.ApprovedAllowedKeys is { } approved && InstanceGateApproval.ClassifyTransition(target.Prev, target.State, target.Direction, target.NPop).Name == "X1"
-            ? target with { Set = [.. target.Set ?? [], (StateFields.AllowedKeysSource, approved.Source), (StateFields.AllowedKeysDestination, approved.Destination)] }
-            : target;
+    // The start writes the allowed keys it approved to the move's record on both instances before its transition leaves off, so no state past off exists without them and every later node and leader enforces them from the record.
+    // The record is never written again: a start that fails after this leaves a record the next off step deletes, and the next start replaces.
+    internal static async Task<bool> WriteAllowedKeysAsync(string group, StateTarget target, InstanceMoveGateInput? gate, CancellationToken cancellationToken)
+    {
+        if (gate is not { AllowedRecords: { } records, ApprovedAllowedKeys: { } approved } ||
+            InstanceGateApproval.ClassifyTransition(target.Prev, target.State, target.Direction, target.NPop).Name != "X1")
+        {
+            return true;
+        }
+
+        try
+        {
+            return await records.WriteAsync(group, target.MoveId ?? target.Ep, approved, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return false;
+        }
+    }
 
     private static bool? CheckedJournal(StateRecord state) => state.ContractJournalChecked ? !state.ContractJournalUnavailable : null;
 
@@ -216,10 +232,20 @@ internal sealed partial class StageDriver
         }
 
         var ep = state.Ep + 1;
-        var target = WithAllowedKeys(CreateTransitTarget(group, state, spec, token, ep, plan.OverriddenGates), gate);
+        var target = CreateTransitTarget(group, state, spec, token, ep, plan.OverriddenGates);
         if (await ApproveTransitAsync(group, state, gate, target, SequenceFor(group, spec, token, ep, state), spec, token, cancellationToken).ConfigureAwait(false) is not { } sequence)
         {
             return null;
+        }
+
+        if (!await WriteAllowedKeysAsync(group, target, gate, cancellationToken).ConfigureAwait(false))
+        {
+            if (spec.TakeClaim)
+            {
+                await services.Claim.ReleasePendAsync(group, token, cancellationToken).ConfigureAwait(false);
+            }
+
+            return new TransitionResult(TransitionOutcome.StateChanged, Detail: AllowedKeysNotWritten);
         }
 
         var result = await RunTransitAsync(group, state, target, sequence, prefence, spec.WayBack, cancellationToken).ConfigureAwait(false);

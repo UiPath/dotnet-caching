@@ -15,6 +15,9 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
     private readonly FlagViews _dstFlags = new(options, time);
     private CapabilitySnapshot _capabilities = gates.Capabilities;
 
+    /// <summary>The move's record of the allowed keys on both instances.</summary>
+    public IInstanceAllowedKeyRecords AllowedRecords { get; } = new InstanceAllowedKeyRecords(node.Placement);
+
     /// <summary>The gate input of the group whose leader pass read <paramref name="start"/>.</summary>
     public async Task<InstanceMoveGateInput> ForAsync(StepInput start, CancellationToken cancellationToken)
     {
@@ -46,6 +49,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             DestinationBarrierAllowsAdmin = AllowsAdmin(node.Connections.Barrier(RecordSide.Dst).Multiplexer),
             AllowedKeyRefusal = fresh ? AllowedKeyRefusalOf(gates) : null,
             ApprovedAllowedKeys = fresh ? InstanceAllowedKeys.Encode(gates.Settings, gates.Source, gates.Destination) : null,
+            AllowedRecords = AllowedRecords,
             SourceControlSplit = SplitsControl(node.Placement.Names(RecordSide.Src), capabilities.Source),
             DestinationClockRegressionBound = gates.ClockRegressionBound,
             ReadPlainWritesDrained = ct => PlainWritesDrainedAsync(group, ct),

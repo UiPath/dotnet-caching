@@ -269,9 +269,7 @@ public sealed class InstanceInventoryScopeTests
     {
         var primary = new ScriptedPrimary(First);
         primary.Databases[0] = new() { [AppPrefix + "keep-stored"] = "string", [AppPrefix + "keep-settings"] = "string" };
-        var stored = InstanceAllowedKeys.Persisted(PlannerKit.State(
-            KeyMoveStates.Copying,
-            fields: [(StateFields.AllowedKeysSource, "v1:" + Convert.ToHexString("app:keep-stored"u8)), (StateFields.AllowedKeysDestination, "v1:")]))!;
+        var stored = InstanceAllowedKeys.FromEncoded(1, ("v1:" + Convert.ToHexString("app:keep-stored"u8), "v1:"));
 
         var inventory = await ReadAsync(primary, RecordSide.Src, allowed: ["keep-settings"], stored: stored);
 
@@ -299,11 +297,12 @@ public sealed class InstanceInventoryScopeTests
             ["lib:mg:{bad group}:state"] = "hash",
             ["lib:mg:{ok}:state"] = "hash",
             ["lib:mg:{ok}:dry"] = "hash",
+            ["lib:mg:{ok}:allowed"] = "hash",
         };
 
         var inventory = await ReadAsync(primary, RecordSide.Src);
 
-        inventory.ForeignSourceKeys.Should().BeEmpty();
+        inventory.ForeignSourceKeys.Should().BeEmpty("the allowed-keys record of the move is one of its control records");
         inventory.Invalid.Should().Be(1, "a malformed record of this move is still validated");
         inventory.StateGroups.Should().Equal("ok");
     }

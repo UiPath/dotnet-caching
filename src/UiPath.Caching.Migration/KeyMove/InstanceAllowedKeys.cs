@@ -1,12 +1,22 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>
-/// The keys the operator allowed to stay on each side of an instance move, as exact physical keys. The start stores them in the move's state record, so every node that
-/// adopts the move enforces the set the start approved, whatever its own configuration says.
+/// The keys the operator allowed to stay on each side of an instance move, as exact physical keys. The start writes them once to a record of the move on both instances;
+/// every node that adopts the move enforces that record, whatever its own configuration says.
 /// </summary>
 internal sealed class InstanceAllowedKeys
 {
+    internal const string SourceField = "src";
+    internal const string DestinationField = "dst";
+    internal const string MoveField = "mv";
+    internal const string VersionField = "v";
+    internal const string SumField = "sum";
+
     private const string Version = "v1:";
+    private const string RecordVersion = "1";
 
     private readonly HashSet<string> _source;
     private readonly HashSet<string> _destination;
@@ -20,6 +30,12 @@ internal sealed class InstanceAllowedKeys
     /// <summary>The set's content as one string, so a scan made for another set is told apart.</summary>
     public string Signature => string.Join(',', _source.Order(StringComparer.Ordinal)) + "|" + string.Join(',', _destination.Order(StringComparer.Ordinal));
 
+    /// <summary>The checksum the record carries, fixed for the move's life; empty for a set read from the settings, which has no record.</summary>
+    public string Sum { get; private init; } = string.Empty;
+
+    /// <summary>The logical name of the record on the destination, which a guarded write binds; empty for a set read from the settings.</summary>
+    public RedisKey RecordKey { get; private init; }
+
     /// <summary>The set the start admits, from the settings and the sides' prefixes; each side's value is <c>v1:</c> and its sorted upper-case hex keys, comma separated.</summary>
     public static (string Source, string Destination) Encode(InstanceMoveGateSettings settings, InstanceSide source, InstanceSide destination) =>
         (Encode(settings.AllowedSourceKeys, source), Encode(settings.AllowedDestinationKeys, destination));
@@ -28,11 +44,45 @@ internal sealed class InstanceAllowedKeys
     public static InstanceAllowedKeys FromSettings(InstanceMoveGateSettings settings, InstanceSide source, InstanceSide destination) =>
         new(Hexes(settings.AllowedSourceKeys, source), Hexes(settings.AllowedDestinationKeys, destination));
 
-    /// <summary>The set stored with the move; null when the record is missing or unreadable on either side, which every user takes as a reason to touch nothing.</summary>
-    public static InstanceAllowedKeys? Persisted(StateRecord? state) =>
-        state is not null && Parse(state.Field(StateFields.AllowedKeysSource)) is { } source && Parse(state.Field(StateFields.AllowedKeysDestination)) is { } destination
-            ? new InstanceAllowedKeys(source, destination)
+    /// <summary>The checksum of a record's content: its version, the move that wrote it and both encoded sets.</summary>
+    public static string Checksum(long moveId, string source, string destination) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{RecordVersion}\n{moveId}\n{source}\n{destination}")));
+
+    /// <summary>The fields of the record the start writes.</summary>
+    public static HashEntry[] ToRecord(long moveId, (string Source, string Destination) keys) =>
+    [
+        new(VersionField, RecordVersion),
+        new(MoveField, moveId),
+        new(SourceField, keys.Source),
+        new(DestinationField, keys.Destination),
+        new(SumField, Checksum(moveId, keys.Source, keys.Destination)),
+    ];
+
+    /// <summary>The set the record of <paramref name="keys"/> holds, as a reader of that record sees it.</summary>
+    public static InstanceAllowedKeys FromEncoded(long moveId, (string Source, string Destination) keys, RedisKey key = default) =>
+        FromRecord(ToRecord(moveId, keys), key) ?? throw new FormatException("The allowed keys are not a readable set.");
+
+    /// <summary>The set a record holds; null when the hash is empty, has another version or fields, holds a set that does not parse, or its checksum does not match.</summary>
+    public static InstanceAllowedKeys? FromRecord(HashEntry[] entries, RedisKey key = default)
+    {
+        if (entries.Length != 5)
+        {
+            return null;
+        }
+
+        var fields = entries.ToDictionary(entry => entry.Name.ToString(), entry => entry.Value.ToString(), StringComparer.Ordinal);
+        if (!fields.TryGetValue(VersionField, out var version) || version != RecordVersion ||
+            !fields.TryGetValue(MoveField, out var move) || !long.TryParse(move, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var moveId) ||
+            !fields.TryGetValue(SourceField, out var source) || !fields.TryGetValue(DestinationField, out var destination) ||
+            !fields.TryGetValue(SumField, out var sum) || sum != Checksum(moveId, source, destination))
+        {
+            return null;
+        }
+
+        return Parse(source) is { } parsedSource && Parse(destination) is { } parsedDestination
+            ? new InstanceAllowedKeys(parsedSource, parsedDestination) { Sum = sum, RecordKey = key }
             : null;
+    }
 
     /// <summary>Whether the physical key is an allowed key of <paramref name="side"/>, compared by its bytes.</summary>
     public bool Holds(RecordSide side, RedisKey physical) => Holds(side == RecordSide.Src ? _source : _destination, physical);

@@ -172,8 +172,6 @@ public sealed partial class InstanceMoveGateTests
     [InlineData("drained_at_moved", false)]
     [InlineData("residue_grew", false)]
     [InlineData("residue_removed", false)]
-    [InlineData("allowed_source_changed", false)]
-    [InlineData("allowed_destination_removed", false)]
     public async Task Close_refuses_when_the_stored_close_fields_changed_after_the_state_was_captured(string change, bool allowed)
     {
         var (input, target) = CloseCase();
@@ -184,8 +182,6 @@ public sealed partial class InstanceMoveGateTests
             "drained_at_moved" => captured.With((StateFields.CopiedAt, "2")),
             "residue_grew" => captured with { Residue = new Dictionary<string, long> { ["a"] = 3 } },
             "residue_removed" => captured with { Residue = null },
-            "allowed_source_changed" => captured.With((StateFields.AllowedKeysSource, "v1:AA")),
-            "allowed_destination_removed" => Stored(captured, StoredSource, null),
             _ => captured,
         };
         var view = new InstanceSideView(stored, input.Start.Advertised, input.Start.ViewStable);
@@ -296,7 +292,7 @@ public sealed partial class InstanceMoveGateTests
     }
 
     private static InstanceCanaryEvidence Canary(StateRecord copied, DateTimeOffset completedAt, TimeProvider time) =>
-        new(Group, copied.Identity, InstanceAllowedKeys.Persisted(copied)?.Signature ?? string.Empty, new DrainReport(true, copied.Residue!, 0), new GenerationPair(Generation, Generation), completedAt, Stamp(time, completedAt));
+        new(Group, copied.Identity, "|", new DrainReport(true, copied.Residue!, 0), new GenerationPair(Generation, Generation), completedAt, Stamp(time, completedAt));
 
     // The monotonic timestamp as far from now as the wall stamp is.
     private static long Stamp(TimeProvider time, DateTimeOffset at) =>

@@ -21,12 +21,6 @@ internal static class StateFields
 
     public const string RecoveryHoldIdentity = "wr:recovery";
 
-    /// <summary>The exact physical keys the start admitted as allowed to stay on the source, as <c>v1:</c> and sorted hex keys; the mover, the sweeps and the canary read them from here, never from a node's settings.</summary>
-    public const string AllowedKeysSource = "ak:src";
-
-    /// <summary>The same for the destination.</summary>
-    public const string AllowedKeysDestination = "ak:dst";
-
     public const string State = "st";
     public const string Direction = "dir";
     public const string Ep = "ep";

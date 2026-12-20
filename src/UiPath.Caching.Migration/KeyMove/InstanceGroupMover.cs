@@ -64,6 +64,9 @@ internal sealed class InstanceGroupMover(string group, Func<(InstanceMover Mover
         }
     }
 
+    /// <summary>The allowed keys the move's record holds now; null when it is missing or differs between the servers.</summary>
+    public Task<InstanceAllowedKeys?> ReadAllowedAsync(CancellationToken cancellationToken) => _parts.Mover.ReadAllowedAsync(cancellationToken);
+
     public void Dispose() => _gate.Dispose();
 
     // The mover handles Redis and timeout errors itself; anything else, such as a disposed connection under the step, gets a new mover.

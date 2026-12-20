@@ -89,6 +89,8 @@ internal sealed record InstanceKeyRegistration(
 
     public static string? DryRunGroup(string library, string logical) => TaggedGroup(library, logical, "}:dry");
 
+    public static string? AllowedKeysGroup(string library, string logical) => TaggedGroup(library, logical, "}:allowed");
+
     public static string? ReverseDryRunGroup(string library, string logical) => TaggedGroup(library, logical, "}:dry:rev");
 
     /// <summary>The group of a versioned cache's version set, anchors or seed, named and typed as <see cref="MoveKeyNames"/> writes them, or null.</summary>

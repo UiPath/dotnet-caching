@@ -405,7 +405,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         var state = await CopiedAsync(kit);
         var key = Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:allowed");
         await kit.RawSrc.StringSetAsync(key, "v1");
-        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.AllowedKeysSource, "v1:" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(kit.SrcPrefix + (string)key!)));
+        await kit.WriteAllowedAsync(keys: ("v1:" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(kit.SrcPrefix + (string)key!)), "v1:"));
         var allowed = (await kit.ReadStateAsync())!;
         var node = Node(kit);
         using var connector = Connector(kit);
@@ -413,7 +413,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         try
         {
             var evidence = await node.ReadCanary!(kit.Group, allowed, Ct);
-            await kit.RawDst.HashDeleteAsync(kit.StateKey, StateFields.AllowedKeysSource);
+            await kit.RawSrc.KeyDeleteAsync(kit.AllowedKey(RecordSide.Src));
             var unreadable = await node.ReadCanary(kit.Group, (await kit.ReadStateAsync())!, Ct);
 
             evidence!.Report.Passed.Should().BeTrue("the move leaves an allowed key where it is, so it is no late write");
@@ -439,13 +439,14 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         try
         {
             var late = (await node.ReadCanary!(kit.Group, before, Ct))!;
-            await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.AllowedKeysSource, "v1:" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(kit.SrcPrefix + (string)key!)));
+            var keys = ("v1:" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(kit.SrcPrefix + (string)key!)), "v1:");
+            await kit.WriteAllowedAsync(keys: keys);
             var allowed = (await kit.ReadStateAsync())!;
             var other = (await node.ReadCanary(kit.Group, allowed, Ct))!;
             var reused = (await node.ReadCanary(kit.Group, allowed, Ct))!;
-            await kit.RawDst.HashDeleteAsync(kit.StateKey, StateFields.AllowedKeysSource);
+            await kit.AllowedRecords.DeleteAsync(kit.Group, Ct);
             var unreadable = await node.ReadCanary(kit.Group, (await kit.ReadStateAsync())!, Ct);
-            await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.AllowedKeysSource, "v1:" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(kit.SrcPrefix + (string)key!)));
+            await kit.WriteAllowedAsync(keys: keys);
             var restored = (await node.ReadCanary(kit.Group, (await kit.ReadStateAsync())!, Ct))!;
 
             late.Report.Canary.Should().Be(1);
@@ -929,7 +930,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         (InstanceMover, InstanceSweeper) Build()
         {
             var guard = new InstanceHeadroomGuard((_, _) => Task.FromResult<IReadOnlyList<PrimaryMemory>>([Roomy]), options, kit.Time);
-            var mover = new InstanceMover(kit.Group, witness, sides, MoveScan.For(new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix), kit.Group, MoveSide.Standard), readState, guard, options);
+            var mover = new InstanceMover(kit.Group, witness, sides, MoveScan.For(new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix), kit.Group, MoveSide.Standard), readState, guard, options, kit.AllowedRecords);
             return (mover, new InstanceSweeper(kit.Group, mover, witness, kit.Generations, readState, new InstanceSweepStore(kit.Placement.WitnessScripts(RecordSide.Dst), kit.StateKey, null, () => true)));
         }
 
@@ -991,8 +992,9 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     private static async Task<StateRecord> CopiedAsync(TwoServerKit kit)
     {
         var seeded = await kit.SeedAsync();
-        HashEntry[] fields = [new(StateFields.State, KeyMoveStates.Copied), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.NPop, 1), new(StateFields.MoveId, "7"), new(StateFields.AllAck, seeded.Id), new(StateFields.AllowedKeysSource, "v1:"), new(StateFields.AllowedKeysDestination, "v1:")];
+        HashEntry[] fields = [new(StateFields.State, KeyMoveStates.Copied), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.NPop, 1), new(StateFields.MoveId, "7"), new(StateFields.AllAck, seeded.Id)];
         await kit.RawDst.HashSetAsync(kit.StateKey, fields);
+        await kit.WriteAllowedAsync();
         HashEntry[] control = [new(StateFields.Id, seeded.Id), new(StateFields.Durable, "1"), new(StateFields.RecordNPop, "1"), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.State, KeyMoveStates.Copied)];
         await kit.RawSrc.HashSetAsync(kit.SrcRecord, control);
         return (await kit.ReadStateAsync())!;

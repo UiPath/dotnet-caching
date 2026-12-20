@@ -12,7 +12,7 @@ internal sealed partial class MoveScripts
 
     // ARGV 1 ep, 2 id, 3 state, 4 direction, 5 np, 6 to 10 the previous state, 11 cl (the sorted cache ids joined by '+', which no cache id holds), 12 lim (empty leaves the record's own),
     // 13 require a fresh slot, 14 bf, 15 fg, 16 rg, 17 wr:off-prior, 18 wr:id (set as given, removed when empty),
-    // 19 admission mode, 20 to 25 exact admitted fields, 26 control receipt, 27 admitted generation, 28 and 29 the stored allowed keys of the two sides (set as given, removed when empty), then pairs of cache id and nonce.
+    // 19 admission mode, 20 to 25 exact admitted fields, 26 control receipt, 27 admitted generation, then pairs of cache id and nonce.
     // The gates of the previous transition are the ids in cl, so the cost does not grow with the markers of the record; a record that has no cl is scanned.
     private const string CtlSyncScript = """
         if ARGV[27] ~= '' then
@@ -41,17 +41,6 @@ internal sealed partial class MoveScripts
           if e < c then return 0 end
           if e == c then
             if id == ARGV[2] then
-              -- A record an earlier version synced has no allowed keys: they are filled in here, never over a set that differs, and the gates stay as they are.
-              for k, f in ipairs({'ak:src', 'ak:dst'}) do
-                local want = ARGV[27 + k]
-                if want ~= '' then
-                  local held = redis.call('HGET', KEYS[1], f)
-                  if held and held ~= want then return -5 end
-                end
-              end
-              for k, f in ipairs({'ak:src', 'ak:dst'}) do
-                if ARGV[27 + k] ~= '' then redis.call('HSETNX', KEYS[1], f, ARGV[27 + k]) end
-              end
               redis.call('HSET', KEYS[1], 'id', ARGV[2])
               return 0
             end
@@ -77,10 +66,7 @@ internal sealed partial class MoveScripts
         end
         if ARGV[26] ~= '' then redis.call('HSET', KEYS[1], 'wr:admitted-control', ARGV[26])
         else redis.call('HDEL', KEYS[1], 'wr:admitted-control') end
-        for k, f in ipairs({'ak:src', 'ak:dst'}) do
-          if ARGV[27 + k] ~= '' then redis.call('HSET', KEYS[1], f, ARGV[27 + k]) else redis.call('HDEL', KEYS[1], f) end
-        end
-        for i = 30, #ARGV, 2 do redis.call('HSET', KEYS[1], 'c:' .. ARGV[i], 'OPEN:' .. ARGV[i + 1]) end
+        for i = 28, #ARGV, 2 do redis.call('HSET', KEYS[1], 'c:' .. ARGV[i], 'OPEN:' .. ARGV[i + 1]) end
         return 1
         """;
 
@@ -203,7 +189,7 @@ internal sealed partial class MoveScripts
         }
 
         var admission = record.RecoveryExpectation;
-        var args = new List<RedisValue>(29 + (record.Gates.Count * 2))
+        var args = new List<RedisValue>(27 + (record.Gates.Count * 2))
         {
             record.Ep, record.Id, record.State, record.Direction, record.NPop,
             record.PreviousState, record.PreviousDirection, record.PreviousNPop, record.PreviousEp, record.PreviousId, GateList(record),
@@ -215,8 +201,6 @@ internal sealed partial class MoveScripts
         args.AddRange((admission ?? RecoveryControlIdentity.Absent).Fields().Select(static field => (RedisValue)(field is null ? "-" : "+" + field)));
         args.Add(record.RecoveryReceipt);
         args.Add(record.RecoveryGeneration?.ControlProof() ?? string.Empty);
-        args.Add(record.AllowedKeysSource);
-        args.Add(record.AllowedKeysDestination);
         foreach (var (cid, nonce) in record.Gates)
         {
             args.Add(cid);
@@ -308,7 +292,6 @@ internal sealed partial class MoveScripts
             (MarkerBinding.RetiringField, record.RetiringGeneration), (StateFields.OffPredecessorProof, record.OffPredecessorProof),
             (StateFields.RecoveryControlReceipt, record.RecoveryReceipt),
             (InstanceWitness.RepairIdentity, record.WitnessRepairId),
-            (StateFields.AllowedKeysSource, record.AllowedKeysSource), (StateFields.AllowedKeysDestination, record.AllowedKeysDestination),
         })
         {
             if (value.Length > 0)
@@ -357,32 +340,10 @@ internal sealed partial class MoveScripts
                     return new FallbackPlan(IdentityConflict, null);
                 }
 
-                var names = new RedisValue[] { StateFields.AllowedKeysSource, StateFields.AllowedKeysDestination };
-                var wanted = new[] { record.AllowedKeysSource, record.AllowedKeysDestination };
-                var allowed = await _db.HashGetAsync(control, names, Master).ConfigureAwait(false);
-                if (Enumerable.Range(0, 2).Any(i => wanted[i].Length > 0 && !allowed[i].IsNull && allowed[i] != wanted[i]))
-                {
-                    return new FallbackPlan(IdentityConflict, null);
-                }
-
                 return new FallbackPlan(AlreadyWrittenOrOlder, (transaction, queued) =>
                 {
                     AddIdentityConditions(transaction, control, ep, heldId);
                     queued.Add(transaction.HashSetAsync(control, "id", record.Id, When.Always, Master));
-                    for (var i = 0; i < 2; i++)
-                    {
-                        if (wanted[i].Length == 0)
-                        {
-                            continue;
-                        }
-
-                        // A held field must not change before the commit, and a missing one is only filled while it is still missing.
-                        transaction.AddCondition(allowed[i].IsNull ? Condition.HashNotExists(control, names[i]) : Condition.HashEqual(control, names[i], allowed[i]));
-                        if (allowed[i].IsNull)
-                        {
-                            queued.Add(transaction.HashSetAsync(control, names[i], wanted[i], When.Always, Master));
-                        }
-                    }
                 });
             }
         }

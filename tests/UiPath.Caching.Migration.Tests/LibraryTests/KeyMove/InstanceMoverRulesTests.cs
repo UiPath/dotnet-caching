@@ -211,28 +211,25 @@ public sealed class InstanceMoverRulesTests
     {
         var generations = new GenerationPair(new ServerGeneration("run-src", "repl-src"), new ServerGeneration("run-dst", "repl-dst"));
         var state = new StateRecord(KeyMoveStates.Copying, MoverPasses.Forward, 3, "id-1", true, 1, string.Empty, 7, string.Empty, string.Empty, "id-1", string.Empty, string.Empty, string.Empty);
-        var values = new Dictionary<string, string> { [StateFields.AllowedKeysSource] = "v1:AA", [StateFields.AllowedKeysDestination] = "v1:BB" };
-        state = state with { Values = values };
-        var certificate = new InstanceDrainCertificate("g", "id-1", 7, MoverPasses.Forward, "plan", InstanceAllowedKeys.Persisted(state)!.Signature, generations, 0);
-        certificate.IsCurrent(state, generations, "plan").Should().BeTrue();
+        var certificate = new InstanceDrainCertificate("g", "id-1", 7, MoverPasses.Forward, "plan", "AA|BB", generations, 0);
+        certificate.IsCurrent(state, generations, "plan", "AA|BB").Should().BeTrue();
 
         var changed = change switch
         {
-            "state" => (state with { State = KeyMoveStates.Copied }, generations, "plan"),
-            "durable" => (state with { Durable = false }, generations, "plan"),
-            "id" => (state with { Id = "id-2", AllAck = "id-2" }, generations, "plan"),
-            "move" => (state with { MoveId = 8 }, generations, "plan"),
-            "direction" => (state with { Direction = MoverPasses.Reverse }, generations, "plan"),
-            "ack" => (state with { AllAck = string.Empty }, generations, "plan"),
-            "plan" => (state, generations, "other"),
-            "allowed" => (state with { Values = new Dictionary<string, string>(values) { [StateFields.AllowedKeysSource] = "v1:AA,CC" } }, generations, "plan"),
-            "allowed_missing" => (state with { Values = new Dictionary<string, string> { [StateFields.AllowedKeysDestination] = "v1:BB" } }, generations, "plan"),
-            "src" => (state, generations with { Src = new ServerGeneration("run-src-2", "repl-src") }, "plan"),
-            _ => (state, generations with { Dst = new ServerGeneration("run-dst", "repl-dst-2") }, "plan"),
+            "state" => (state with { State = KeyMoveStates.Copied }, generations, "plan", "AA|BB"),
+            "durable" => (state with { Durable = false }, generations, "plan", "AA|BB"),
+            "id" => (state with { Id = "id-2", AllAck = "id-2" }, generations, "plan", "AA|BB"),
+            "move" => (state with { MoveId = 8 }, generations, "plan", "AA|BB"),
+            "direction" => (state with { Direction = MoverPasses.Reverse }, generations, "plan", "AA|BB"),
+            "ack" => (state with { AllAck = string.Empty }, generations, "plan", "AA|BB"),
+            "plan" => (state, generations, "other", "AA|BB"),
+            "allowed" => (state, generations, "plan", "AA,CC|BB"),
+            "allowed_missing" => (state, generations, "plan", (string?)null),
+            "src" => (state, generations with { Src = new ServerGeneration("run-src-2", "repl-src") }, "plan", "AA|BB"),
+            _ => (state, generations with { Dst = new ServerGeneration("run-dst", "repl-dst-2") }, "plan", "AA|BB"),
         };
 
-        certificate.IsCurrent(changed.Item1, changed.Item2, changed.Item3).Should().BeFalse();
-        certificate.Evidence.Should().Be("g|id-1|7|fwd|plan|run-src:repl-src|run-dst:repl-dst");
+        certificate.IsCurrent(changed.Item1, changed.Item2, changed.Item3, changed.Item4).Should().BeFalse();        certificate.Evidence.Should().Be("g|id-1|7|fwd|plan|run-src:repl-src|run-dst:repl-dst");
     }
 
     private static InstanceMoverOptions Options() => new(new InstancePromotionOptions(TimeSpan.FromHours(1), TimeSpan.FromSeconds(5)));

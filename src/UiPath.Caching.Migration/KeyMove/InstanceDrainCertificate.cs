@@ -10,14 +10,14 @@ internal sealed record InstanceDrainCertificate(string Group, string StateId, lo
         CultureInfo.InvariantCulture,
         $"{Group}|{StateId}|{MoveId}|{Direction}|{ScanPlan}|{Generations.Src.RunId}:{Generations.Src.ReplicationId}|{Generations.Dst.RunId}:{Generations.Dst.ReplicationId}");
 
-    /// <summary>Whether the certificate still holds for this state, the instances as they are now, the scan plan in force and the allowed keys the record stores now; a set that no longer reads never matches.</summary>
-    public bool IsCurrent(StateRecord state, GenerationPair generations, string scanPlan) =>
+    /// <summary>Whether the certificate still holds for this state, the instances as they are now, the scan plan in force and the signature of the allowed keys the move's record holds now; a record that no longer reads (a null signature) never matches.</summary>
+    public bool IsCurrent(StateRecord state, GenerationPair generations, string scanPlan, string? allowedSignature) =>
         state is { Durable: true, State: KeyMoveStates.Copying or KeyMoveStates.Done }
         && state.Id == StateId
         && state.MoveId == MoveId
         && state.Direction == Direction
         && state.AllAck == state.Id
         && scanPlan == ScanPlan
-        && InstanceAllowedKeys.Persisted(state) is { } allowed && allowed.Signature == AllowedSignature
+        && allowedSignature is not null && allowedSignature == AllowedSignature
         && generations == Generations;
 }

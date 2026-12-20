@@ -197,6 +197,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     public RedisKey DstRecord => Placement.Control(RecordSide.Dst, Group)[0].Key;
 
+    /// <summary>The store of the allowed-keys record on the two servers, as the node wires it.</summary>
+    public InstanceAllowedKeyRecords AllowedRecords => new(Placement);
+
     public static async Task<TwoServerKit> CreateAsync(TwoServerFixture fixture, KitOptions? options = null)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
@@ -210,7 +213,18 @@ internal sealed class TwoServerKit : IAsyncDisposable
     }
 
     public static StateTarget Target(StateRecord from, string state = "S1", string direction = "fwd") =>
-        new(state, direction, 0, from.Ep + 1, MoveScripts.NewNonce(), StateRecord.FormatPrev(from.State, from.Direction, from.NPop, from.Ep, from.Id), 2, Set: [(StateFields.AllowedKeysSource, "v1:"), (StateFields.AllowedKeysDestination, "v1:")]);
+        new(state, direction, 0, from.Ep + 1, MoveScripts.NewNonce(), StateRecord.FormatPrev(from.State, from.Direction, from.NPop, from.Ep, from.Id), 2);
+
+    /// <summary>The physical key of the group's allowed-keys record on a side's raw server.</summary>
+    public RedisKey AllowedKey(RecordSide side) => Placement.Names(side).AllowedKeys(Group);
+
+    /// <summary>Writes the move's record to both servers, the empty sets by default, as the start does.</summary>
+    public async Task WriteAllowedAsync(long moveId = 1, (string Source, string Destination)? keys = null) =>
+        (await AllowedRecords.WriteAsync(Group, moveId, keys ?? ("v1:", "v1:"), TestContext.Current.CancellationToken)).Should().BeTrue();
+
+    /// <summary>The record key and checksum a guarded write binds, for the record <see cref="WriteAllowedAsync"/> writes.</summary>
+    public (RedisKey Key, string Sum) AllowedBinding(long moveId = 1, (string Source, string Destination)? keys = null) =>
+        (AllowedRecords.Key(Group), InstanceAllowedKeys.Checksum(moveId, (keys ?? ("v1:", "v1:")).Source, (keys ?? ("v1:", "v1:")).Destination));
 
     /// <summary>The off state, <c>dur=1</c>, with one managed cache, created on the Dst.</summary>
     public async Task<StateRecord> SeedAsync()
@@ -219,6 +233,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
         var caches = StateRecord.EncodeCaches(["c1"]);
         var init = await scripts.InitAsync(StateKey, caches, StateRecord.HashOfCaches(caches), 0, 1);
         init.Code.Should().Be(MoveScripts.StateCreated);
+
+        // The start writes the allowed-keys record before the state leaves off; a seeded move has the record of a start that allowed no key. A test that needs other keys, or none, writes or deletes it.
+        await WriteAllowedAsync();
         return (await ReadStateAsync())!;
     }
 

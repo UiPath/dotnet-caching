@@ -554,7 +554,7 @@ public sealed class InstanceMoverPaceTests(TwoServerFixture fixture)
             Pace = new InstanceMoverPace(pace ?? new SpinGuard(new MoveRatePace(rate), kit.Time), kit.Time, slice, leads),
         };
         var guard = new InstanceHeadroomGuard((_, _) => Task.FromResult<IReadOnlyList<PrimaryMemory>>([memory?.Invoke() ?? Ample]), options, kit.Time);
-        return new InstanceMover(kit.Group, witness, sides, [new MoveScan(kit.LibraryPrefix + "*", kind)], async _ => await kit.ReadStateAsync(), guard, options);
+        return new InstanceMover(kit.Group, witness, sides, [new MoveScan(kit.LibraryPrefix + "*", kind)], async _ => await kit.ReadStateAsync(), guard, options, kit.AllowedRecords);
 
         MoveScripts Scripts(RecordSide side) => side == RecordSide.Src ? kit.SrcCapabilities.MoveScriptsOn(kit.RawSrc, "src") : kit.DstCapabilities.MoveScriptsOn(kit.RawDst, "dst");
 

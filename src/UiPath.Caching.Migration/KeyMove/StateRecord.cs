@@ -151,8 +151,6 @@ internal sealed record StateRecord(
             ForwardGeneration = ForwardGeneration,
             RetiringGeneration = RetiringGeneration,
             OffPredecessorProof = Field(StateFields.OffPredecessorProof) == prev[4] ? prev[4] : string.Empty,
-            AllowedKeysSource = Field(StateFields.AllowedKeysSource),
-            AllowedKeysDestination = Field(StateFields.AllowedKeysDestination),
             RequireFreshSlot = Field(StateFields.FreshInstance) == Id,
             WitnessRepairId = Field(InstanceWitness.RepairIdentity) == Id || InstanceWitness.IsQuarantined(this) || Field(InstanceWitness.QuarantineRelease) == Id ? Id : string.Empty,
         };

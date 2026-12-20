@@ -127,6 +127,10 @@ internal sealed class InstanceSide
             ? InstanceKeyRegistration.DryRunGroup(LibraryPrefix, name) ?? InstanceKeyRegistration.ReverseDryRunGroup(LibraryPrefix, name)
             : null;
 
+    /// <summary>The group of the allowed-keys record of a move, or null.</summary>
+    public string? RawAllowedKeysGroup(RedisKey physical) =>
+        RawRecordName(physical) is { } name ? InstanceKeyRegistration.AllowedKeysGroup(LibraryPrefix, name) : null;
+
     /// <summary>The group of a version record an in-place node with a versioned cache keeps beside the state on the source, or null.</summary>
     public string? RawVersionRecordGroup(RedisKey physical, RedisType type) =>
         RawRecordName(physical) is { } name ? InstanceKeyRegistration.VersionRecordGroup(LibraryPrefix, name, type) : null;
@@ -240,7 +244,7 @@ internal sealed class InstanceSide
 
         var text = Encoding.UTF8.GetString(key);
         return text.EndsWith("}:state", StringComparison.Ordinal) ||
-            text.EndsWith("}:dry", StringComparison.Ordinal) || text.EndsWith("}:dry:rev", StringComparison.Ordinal) ||
+            text.EndsWith("}:dry", StringComparison.Ordinal) || text.EndsWith("}:dry:rev", StringComparison.Ordinal) || text.EndsWith("}:allowed", StringComparison.Ordinal) ||
             text.Contains("}:vers:", StringComparison.Ordinal) || text.Contains("}:vers-anchor:", StringComparison.Ordinal) || text.Contains("}:vers-seed:", StringComparison.Ordinal);
     }
 

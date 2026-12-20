@@ -203,7 +203,10 @@ public sealed class InstanceMoveGateConfigurationTests
             new InstanceMaintainerPatterns("{old}:", null, "app:st:*", "app:st:", "app:st:stream"),
             true,
             true,
-            clock);
+            clock)
+        {
+            AllowedRecords = LibraryTests.KeyMove.FakeAllowedKeyRecords.Empty("group"),
+        };
     }
 
     private static IConfiguration Configuration(string? count = null, string? sha = null, string? bytes = null, string? growth = null, string? reserve = null) =>

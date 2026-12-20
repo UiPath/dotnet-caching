@@ -455,7 +455,7 @@ internal sealed class InstanceInventoryReader(
             return new InventoryEntry(key, type, InstanceKeyClass.Control, null, rawGroup);
         }
 
-        if ((type == RedisType.Hash && side.RawDryRunGroup(key) is not null) || side.RawVersionRecordGroup(key, type) is not null)
+        if ((type == RedisType.Hash && (side.RawDryRunGroup(key) is not null || side.RawAllowedKeysGroup(key) is not null)) || side.RawVersionRecordGroup(key, type) is not null)
         {
             return new InventoryEntry(key, type, InstanceKeyClass.Control, null, null);
         }
@@ -485,7 +485,7 @@ internal sealed class InstanceInventoryReader(
         };
         var admissionGroup = (category, type) switch
         {
-            (InstanceKeyClass.Control, RedisType.Hash) => group ?? InstanceKeyRegistration.EnrollmentGroup(side.LibraryPrefix, logical) ?? InstanceKeyRegistration.DryRunGroup(side.LibraryPrefix, logical),
+            (InstanceKeyClass.Control, RedisType.Hash) => group ?? InstanceKeyRegistration.EnrollmentGroup(side.LibraryPrefix, logical) ?? InstanceKeyRegistration.DryRunGroup(side.LibraryPrefix, logical) ?? InstanceKeyRegistration.AllowedKeysGroup(side.LibraryPrefix, logical),
             (InstanceKeyClass.Control, RedisType.String) => InstanceKeyRegistration.LeaderGroup(side.LibraryPrefix, logical),
             _ => null,
         };

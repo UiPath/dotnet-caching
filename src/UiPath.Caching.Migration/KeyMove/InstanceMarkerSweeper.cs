@@ -17,6 +17,7 @@ internal sealed class InstanceMarkerSweeper
     private readonly Action<Task>? _scheduled;
     private readonly int _count;
     private readonly Func<string, int>? _hashFields;
+    private readonly IInstanceAllowedKeyRecords? _records;
     private readonly Dictionary<string, long> _firstSeen = [with(StringComparer.Ordinal)];
     private readonly HashSet<string> _seen = [with(StringComparer.Ordinal)];
     private Pass? _pass;
@@ -36,8 +37,10 @@ internal sealed class InstanceMarkerSweeper
         Action<string, string>? report = null,
         Action<Task>? scheduled = null,
         int count = 500,
-        Func<string, int>? hashFields = null)
+        Func<string, int>? hashFields = null,
+        IInstanceAllowedKeyRecords? records = null)
     {
+        _records = records;
         ArgumentException.ThrowIfNullOrEmpty(group);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
         _group = group;
@@ -78,8 +81,8 @@ internal sealed class InstanceMarkerSweeper
             return false;
         }
 
-        // A move whose stored allowed keys cannot be read has no key this sweep may judge, so it waits.
-        if (InstanceAllowedKeys.Persisted(state) is not { } allowed)
+        // A move whose allowed-keys record cannot be read has no key this sweep may judge, so it waits.
+        if (_records is null || await _records.ReadAsync(_group, cancellationToken).ConfigureAwait(false) is not { } allowed)
         {
             if (_unreadableAlerted != state.Id)
             {

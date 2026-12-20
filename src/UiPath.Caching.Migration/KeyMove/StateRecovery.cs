@@ -2,10 +2,9 @@ using System.Globalization;
 
 namespace UiPath.Caching.Migration.KeyMove;
 
-internal sealed class StateRecovery(StateStore store, IStateReader samples, IRecordReader records, ITransitionSequence sequence, TimeProvider time, InstanceClaimReader? claims = null, InstanceClaimRecovery? claimRecovery = null)
+internal sealed class StateRecovery(StateStore store, IStateReader samples, IRecordReader records, ITransitionSequence sequence, TimeProvider time, InstanceClaimReader? claims = null, InstanceClaimRecovery? claimRecovery = null, IInstanceAllowedKeyRecords? allowedRecords = null)
 {
     private const string ReleaseConfirmation = "release witness quarantine ";
-    private const string AllowedKeysConflict = "the recovery evidence holds different allowed keys";
 
     private static readonly string[] AlwaysCleared = [StateFields.Fg, StateFields.Rg, StateFields.PrevFg, StateFields.PrevRg, StateFields.AllAck, StateFields.T3At, StateFields.Swept, StateFields.CopiedAt, StateFields.DoneAt, StateFields.DryRun, StateFields.HoldAuto];
 
@@ -27,6 +26,11 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             return new RecoveryResult(RecoveryOutcome.PeersDisagree);
         }
 
+        if (await AllowedKeysRefusalAsync(group, identity.State, cancellationToken).ConfigureAwait(false) is { } unreadable)
+        {
+            return unreadable;
+        }
+
         var before = await ReadAdmissionGenerationAsync(cancellationToken).ConfigureAwait(false);
         var sample = await samples.SampleAsync(group, cancellationToken).ConfigureAwait(false);
         var moved = sample is not null && !Matches(sample, identity);
@@ -37,17 +41,17 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             return new RecoveryResult(RecoveryOutcome.RecordsDisagree);
         }
 
-        var (caches, recorded, allowed, failure) = await ReadRecreationCachesAsync(group, identity, sample, registeredCaches, cancellationToken).ConfigureAwait(false);
+        var (caches, recorded, failure) = await ReadRecreationCachesAsync(group, identity, sample, registeredCaches, cancellationToken).ConfigureAwait(false);
         if (failure is not null)
         {
             return failure;
         }
 
         claim ??= await ClaimAsync(group, cancellationToken).ConfigureAwait(false);
-        var target = RecreatedTarget(identity, sample, caches, recorded, allowed, claim);
+        var target = RecreatedTarget(identity, sample, caches, recorded, claim);
         if (records is InstanceRecordReader)
         {
-            var (guarded, refusal) = await CheckRecreateWitnessesAsync(group, identity, sample?.Ep ?? identity.Ep, moved, target, allowed, before, cancellationToken).ConfigureAwait(false);
+            var (guarded, refusal) = await CheckRecreateWitnessesAsync(group, identity, sample?.Ep ?? identity.Ep, moved, target, before, cancellationToken).ConfigureAwait(false);
             if (refusal is not null)
             {
                 return refusal;
@@ -89,6 +93,11 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         if (failure is not null)
         {
             return failure;
+        }
+
+        if (await AllowedKeysRefusalAsync(group, evidence.State, cancellationToken).ConfigureAwait(false) is { } unreadable)
+        {
+            return unreadable;
         }
 
         var (repairId, repairConflict) = ReadRepairIdentity(read.Select(record => record.Fields), Math.Max(evidence.Highest, stored?.Ep ?? 0));
@@ -335,18 +344,6 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         return set;
     }
 
-    // The sets the control evidence holds for a move that is not Off; an Off state keeps none, the next start stores its own.
-    private static (string Source, string Destination)? AllowedKeysOf(string state, IReadOnlyDictionary<string, string> fields) =>
-        state != KeyMoveStates.Off && fields.GetValueOrDefault(StateFields.AllowedKeysSource) is { Length: > 0 } source && fields.GetValueOrDefault(StateFields.AllowedKeysDestination) is { Length: > 0 } destination
-            ? (source, destination)
-            : null;
-
-    private static (string Source, string Destination)? AllowedKeysOf(StateRecord state) =>
-        state.Field(StateFields.AllowedKeysSource) is { Length: > 0 } source && state.Field(StateFields.AllowedKeysDestination) is { Length: > 0 } destination ? (source, destination) : null;
-
-    private static (string Field, string Value)[] AllowedKeysSet((string Source, string Destination)? allowed) =>
-        allowed is { } keys ? [(StateFields.AllowedKeysSource, keys.Source), (StateFields.AllowedKeysDestination, keys.Destination)] : [];
-
     private static int ParseNPop(IReadOnlyDictionary<string, string> record, string field) =>
         record.TryGetValue(field, out var v) && int.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
 
@@ -368,10 +365,10 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         (string State, string Direction)? named, IReadOnlyList<string>? caches, StateRecord? stored, IReadOnlyDictionary<string, string>[] found)
     {
         var highestControl = found.Select(record => long.Parse(record[StateFields.Ep], CultureInfo.InvariantCulture)).DefaultIfEmpty().Max();
-        var basis = NewestDurableEvidence(stored, found, highestControl, out var agrees, out var allowedConflict);
-        if (!agrees || allowedConflict)
+        var basis = NewestDurableEvidence(stored, found, highestControl, out var agrees);
+        if (!agrees)
         {
-            return (default, new RecoveryResult(RecoveryOutcome.RecordsDisagree, Detail: agrees ? AllowedKeysConflict : null));
+            return (default, new RecoveryResult(RecoveryOutcome.RecordsDisagree));
         }
 
         var highest = Math.Max(stored?.Ep ?? 0, highestControl);
@@ -382,18 +379,12 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
                 : (default, new RecoveryResult(RecoveryOutcome.NoRecords));
         }
 
-        return NamedInstanceReassertEvidence(named.Value, caches, stored, found.Length, basis, highest);
-    }
-
-    private static (RecoveryEvidence Evidence, RecoveryResult? Failure) NamedInstanceReassertEvidence(
-        (string State, string Direction) named, IReadOnlyList<string>? caches, StateRecord? stored, int controls, RecoveryEvidence? basis, long highest)
-    {
-        if (controls > 0 && (basis is not { } survives || (survives.State, survives.Direction) != named))
+        if (found.Length > 0 && (basis is not { } survives || (survives.State, survives.Direction) != named.Value))
         {
             return (default, new RecoveryResult(RecoveryOutcome.StateChanged, Detail: "the named stage differs from the surviving control evidence"));
         }
 
-        if (basis is null && stored is null && named.State is not (KeyMoveStates.Off or KeyMoveStates.Done))
+        if (basis is null && stored is null && named.Value.State is not (KeyMoveStates.Off or KeyMoveStates.Done))
         {
             return (default, new RecoveryResult(RecoveryOutcome.NoRecords, Detail: "the named stage has no surviving durable evidence"));
         }
@@ -404,31 +395,25 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             return (default, new RecoveryResult(RecoveryOutcome.NoRecords));
         }
 
-        var (state, direction) = named;
+        var (state, direction) = named.Value;
         var nPop = basis is { } held && (held.State, held.Direction) == named ? held.NPop : DerivedNPop(state, direction);
         var previous = basis is { } prior ? StateRecord.FormatPrev(prior.State, prior.Direction, prior.NPop, prior.CommittedEp, prior.CommittedId) : null;
-        return (new RecoveryEvidence(state, direction, nPop, encoded, highest, basis?.CommittedEp ?? 0, basis?.CommittedId ?? "0", basis?.Fg, basis?.Rg, previous, state == KeyMoveStates.Off ? null : basis?.Allowed), null);
+        return (new RecoveryEvidence(state, direction, nPop, encoded, highest, basis?.CommittedEp ?? 0, basis?.CommittedId ?? "0", basis?.Fg, basis?.Rg, previous), null);
     }
 
-    private static RecoveryEvidence? NewestDurableEvidence(StateRecord? stored, IReadOnlyDictionary<string, string>[] found, long highestControl, out bool agrees, out bool allowedConflict)
+    private static RecoveryEvidence? NewestDurableEvidence(StateRecord? stored, IReadOnlyDictionary<string, string>[] found, long highestControl, out bool agrees)
     {
         var candidates = found.Select(DurableControlEvidence).OfType<RecoveryEvidence>().ToList();
         if (stored is { Durable: true })
         {
-            candidates.Add(new RecoveryEvidence(stored.State, stored.Direction, stored.NPop, stored.Caches, stored.Ep, stored.Ep, stored.Id, stored.Field(StateFields.Fg), stored.Field(StateFields.Rg), Allowed: stored.State == KeyMoveStates.Off ? null : AllowedKeysOf(stored)));
+            candidates.Add(new RecoveryEvidence(stored.State, stored.Direction, stored.NPop, stored.Caches, stored.Ep, stored.Ep, stored.Id, stored.Field(StateFields.Fg), stored.Field(StateFields.Rg)));
         }
 
         var newest = candidates.OrderByDescending(item => item.CommittedEp).ToArray();
         var committed = newest.FirstOrDefault().CommittedEp;
-        var atCommitted = newest.Where(item => item.CommittedEp == committed).ToArray();
-        agrees = !ConflictingInstanceEvidence(found, highestControl, committed) &&
-            atCommitted.Select(item => (item.CommittedId, item.State, item.Direction, item.NPop)).Distinct().Take(2).Count() <= 1;
-
-        // A piece of evidence that holds no sets agrees with one that does; two that hold different sets never do, a surviving state included.
-        var sets = atCommitted.Select(item => item.Allowed).OfType<(string Source, string Destination)>().Distinct().Take(2).ToArray();
-        allowedConflict = sets.Length > 1;
-        (string Source, string Destination)? common = sets.Length == 1 ? sets[0] : null;
-        return newest.Length > 0 ? newest[0] with { Allowed = newest[0].Allowed ?? common } : null;
+        agrees = !ConflictingInstanceEvidence(found, highestControl, committed) && newest.Where(item => item.CommittedEp == committed)
+            .Select(item => (item.CommittedId, item.State, item.Direction, item.NPop)).Distinct().Take(2).Count() <= 1;
+        return newest.Length > 0 ? newest[0] : null;
     }
 
     private static RecoveryEvidence? DurableControlEvidence(IReadOnlyDictionary<string, string> record)
@@ -444,11 +429,11 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         }
 
         var encoded = StateRecord.EncodeCaches(record.Keys.Where(key => key.StartsWith("c:", StringComparison.Ordinal)).Select(key => key[2..]));
-        return new RecoveryEvidence(state, direction, ParseNPop(record, durable ? StateFields.RecordNPop : "pnp"), encoded, epoch, epoch, id, durable ? record.GetValueOrDefault(StateFields.Fg) : null, durable ? record.GetValueOrDefault(StateFields.Rg) : null, Allowed: AllowedKeysOf(state, record));
+        return new RecoveryEvidence(state, direction, ParseNPop(record, durable ? StateFields.RecordNPop : "pnp"), encoded, epoch, epoch, id, durable ? record.GetValueOrDefault(StateFields.Fg) : null, durable ? record.GetValueOrDefault(StateFields.Rg) : null);
     }
 
     private async Task<(StateTarget Target, RecoveryResult? Refusal)> CheckRecreateWitnessesAsync(
-        string group, PeerIdentity identity, long highest, bool moved, StateTarget target, (string Source, string Destination)? allowed, GenerationPair? before, CancellationToken cancellationToken)
+        string group, PeerIdentity identity, long highest, bool moved, StateTarget target, GenerationPair? before, CancellationToken cancellationToken)
     {
         var (read, admission, readFailure) = await ReadRecoveryControlsAsync(group, before, cancellationToken).ConfigureAwait(false);
         if (readFailure is not null)
@@ -465,19 +450,6 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         if (moved ? !CanRecreatePreviousOff(target, identity, highest, evidence) : evidence.Any(record => NewerOrConflicting(record, identity)))
         {
             return (target, new RecoveryResult(RecoveryOutcome.RecordsDisagree));
-        }
-
-        // Every control of this identity must hold the same sets as the one sampled; one that lacks them is no disagreement, and a set that differs is never chosen between.
-        var sets = evidence.Where(record => record[StateFields.Ep] == identity.Ep.ToString(CultureInfo.InvariantCulture) && record.GetValueOrDefault(StateFields.Id) == identity.Id)
-            .Select(record => AllowedKeysOf(identity.State, record)).OfType<(string Source, string Destination)>().Concat(allowed is { } sampled ? [sampled] : []).Distinct().Take(2).ToArray();
-        if (sets.Length > 1)
-        {
-            return (target, new RecoveryResult(RecoveryOutcome.RecordsDisagree, Detail: AllowedKeysConflict));
-        }
-
-        if (sets.Length == 1 && allowed is null)
-        {
-            target = target with { Set = [.. (target.Set ?? []).Where(entry => entry.Field is not (StateFields.AllowedKeysSource or StateFields.AllowedKeysDestination)), .. AllowedKeysSet(sets[0])] };
         }
 
         var recorded = RecordWitnessEvidence(target with { Recovery = true }, null, identity.Id, evidence);
@@ -576,20 +548,34 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             Release: claim?.Release,
             HoldOp: "reassert",
             Clear: clear,
-            Set: [.. GenerationsAfterLoss(evidence.State, evidence.Direction, evidence.Fg, evidence.Rg, newId), .. AllowedKeysSet(evidence.Allowed)]);
+            Set: GenerationsAfterLoss(evidence.State, evidence.Direction, evidence.Fg, evidence.Rg, newId));
     }
 
-    private async Task<(string Caches, (string? Fg, string? Rg) Recorded, (string Source, string Destination)? Allowed, RecoveryResult? Failure)> ReadRecreationCachesAsync(
+    // Recovery never writes the allowed keys into the state: a move that is mid-flight keeps the record the start wrote, and recovery only checks that it is there and agrees on both servers.
+    // An Off state holds no move, and a Done one has had its record deleted once the sweep was confirmed.
+    private async Task<RecoveryResult?> AllowedKeysRefusalAsync(string group, string state, CancellationToken cancellationToken)
+    {
+        if (allowedRecords is null || records is not InstanceRecordReader || state is KeyMoveStates.Off or KeyMoveStates.Done)
+        {
+            return null;
+        }
+
+        return await allowedRecords.ReadAsync(group, cancellationToken).ConfigureAwait(false) is null
+            ? new RecoveryResult(RecoveryOutcome.RecordsDisagree, Detail: InstanceMover.AllowedKeysWait)
+            : null;
+    }
+
+    private async Task<(string Caches, (string? Fg, string? Rg) Recorded, RecoveryResult? Failure)> ReadRecreationCachesAsync(
         string group, PeerIdentity identity, ControlSample? sample, IReadOnlyList<string> registeredCaches, CancellationToken cancellationToken)
     {
         if (identity.State == KeyMoveStates.Off)
         {
-            return (StateRecord.EncodeCaches(registeredCaches), default, null, null);
+            return (StateRecord.EncodeCaches(registeredCaches), default, null);
         }
 
         if (sample is null)
         {
-            return (string.Empty, default, null, new RecoveryResult(RecoveryOutcome.NeedsReassert));
+            return (string.Empty, default, new RecoveryResult(RecoveryOutcome.NeedsReassert));
         }
 
         // The identity and gates must come from one record read to reject a replacement or empty set.
@@ -597,16 +583,15 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         var gates = fields.Keys.Where(k => k.StartsWith("c:", StringComparison.Ordinal)).Select(k => k[2..]).ToArray();
         if (fields.GetValueOrDefault(StateFields.Ep) != identity.Ep.ToString(CultureInfo.InvariantCulture) || fields.GetValueOrDefault(StateFields.Id) != identity.Id || gates.Length == 0)
         {
-            return (string.Empty, default, null, new RecoveryResult(RecoveryOutcome.NeedsReassert, Detail: "the record that named the managed set is gone, changed or holds no gate"));
+            return (string.Empty, default, new RecoveryResult(RecoveryOutcome.NeedsReassert, Detail: "the record that named the managed set is gone, changed or holds no gate"));
         }
 
         // Only a committed record hands its generations on.
         var committed = fields.GetValueOrDefault(StateFields.Durable) == "1";
-        // The stored allowed keys come from the same record, committed or not: the pending transition carries the set of the move it belongs to, never this node's settings.
-        return (StateRecord.EncodeCaches(gates), committed ? (fields.GetValueOrDefault(StateFields.Fg), fields.GetValueOrDefault(StateFields.Rg)) : default, AllowedKeysOf(identity.State, fields), null);
+        return (StateRecord.EncodeCaches(gates), committed ? (fields.GetValueOrDefault(StateFields.Fg), fields.GetValueOrDefault(StateFields.Rg)) : default, null);
     }
 
-    private StateTarget RecreatedTarget(PeerIdentity identity, ControlSample? sample, string caches, (string? Fg, string? Rg) recorded, (string Source, string Destination)? allowed, ClaimFields? claim)
+    private StateTarget RecreatedTarget(PeerIdentity identity, ControlSample? sample, string caches, (string? Fg, string? Rg) recorded, ClaimFields? claim)
     {
         var newEp = Math.Max(identity.Ep, sample?.Ep ?? 0) + 1;
         var newId = MoveScripts.NewNonce();
@@ -624,7 +609,7 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             Move: claim?.Move,
             Release: claim?.Release,
             HoldOp: "recreated",
-            Set: [.. GenerationsAfterLoss(identity.State, identity.Direction, recorded.Fg, recorded.Rg, newId), .. AllowedKeysSet(allowed)]);
+            Set: GenerationsAfterLoss(identity.State, identity.Direction, recorded.Fg, recorded.Rg, newId));
     }
 
     private Task<ClaimFields?> ClaimAsync(string group, CancellationToken cancellationToken) =>
@@ -638,5 +623,5 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         }
     }
 
-    private readonly record struct RecoveryEvidence(string State, string Direction, int NPop, string Encoded, long Highest, long CommittedEp, string CommittedId, string? Fg = null, string? Rg = null, string? Previous = null, (string Source, string Destination)? Allowed = null);
+    private readonly record struct RecoveryEvidence(string State, string Direction, int NPop, string Encoded, long Highest, long CommittedEp, string CommittedId, string? Fg = null, string? Rg = null, string? Previous = null);
 }

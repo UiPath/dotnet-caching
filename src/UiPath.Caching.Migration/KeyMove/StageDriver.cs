@@ -24,6 +24,10 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         return () => task ??= read(cancellationToken);
     }
 
+    /// <summary>Whether nothing reads the move's allowed-keys record any more: the state is back at off, or the sweep of a finished move is confirmed.</summary>
+    public static bool AllowedKeysAreOver(StateRecord state, bool sweepConfirmed) =>
+        state is { State: KeyMoveStates.Off, Durable: true } || (state is { State: KeyMoveStates.Done } && state.Swept == state.Id && sweepConfirmed);
+
     public void Start(IEnumerable<string> groups, CancellationToken cancellationToken) =>
         _loops.Start(groups, RunAsync, AlreadyRunning, cancellationToken);
 
@@ -120,6 +124,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         state = paused;
 
         await RetireSweepAsync(group, state, cancellationToken).ConfigureAwait(false);
+        await DeleteAllowedKeysAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
         var input = await InputAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
         var plan = WithDryRunPause(await StepPlanner.DecideAsync(input, options).ConfigureAwait(false), state, memory);
         if (plan.Kind != StepKind.ColdStart)
@@ -172,6 +177,26 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             InstancePassOutcome.Written => await ReadStepStateAsync(group, cancellationToken).ConfigureAwait(false),
             _ => null,
         };
+    }
+
+    // The allowed-keys record of an instance move goes with the move: when the state is back at Off, or the Done sweep is confirmed, nothing reads it again.
+    // The delete is repeated until it lands, once per state identity.
+    private async Task DeleteAllowedKeysAsync(string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)
+    {
+        if (!AllowedKeysAreOver(state, memory.ConfirmedSweep == state.Id) || memory.AllowedCleared == state.Id || !IsInstanceGroup(group) || services.Gates is not { } gates)
+        {
+            return;
+        }
+
+        try
+        {
+            await gates.AllowedRecords.DeleteAsync(group, cancellationToken).ConfigureAwait(false);
+            memory.AllowedCleared = state.Id;
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            // The next step deletes it again.
+        }
     }
 
     private async Task CompleteSweepAsync(string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)
@@ -479,6 +504,8 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         public string? TotalsDirection { get; set; }
 
         public string? ConfirmedSweep { get; set; }
+
+        public string? AllowedCleared { get; set; }
 
         /// <summary>The exit witness scan of one Copied identity, so the step pays for it once and not on each gate attempt.</summary>
         public (string Identity, GenerationPair Pair)? ExitPrefence { get; set; }

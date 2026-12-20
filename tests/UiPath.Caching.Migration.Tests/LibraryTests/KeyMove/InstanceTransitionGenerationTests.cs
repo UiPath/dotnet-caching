@@ -453,16 +453,17 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
     }
 
     [Theory]
-    [InlineData(true, true, StateFields.AllowedKeysSource)]
-    [InlineData(true, true, StateFields.AllowedKeysDestination)]
-    [InlineData(false, true, StateFields.AllowedKeysSource)]
-    [InlineData(true, false, StateFields.AllowedKeysSource)]
-    [InlineData(true, false, StateFields.AllowedKeysDestination)]
-    [InlineData(false, false, StateFields.AllowedKeysDestination)]
-    public async Task A_stored_allowed_key_set_changed_at_the_commit_marker_refuses_the_gated_marker(bool scripts, bool close, string field)
+    [InlineData(true, true, "sum")]
+    [InlineData(false, true, "sum")]
+    [InlineData(true, false, "sum")]
+    [InlineData(false, false, "sum")]
+    [InlineData(true, true, "")]
+    [InlineData(false, false, "")]
+    public async Task An_allowed_keys_record_changed_or_deleted_at_the_commit_marker_refuses_the_gated_marker(bool scripts, bool close, string field)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
         _ = await kit.SeedAsync();
+        await kit.WriteAllowedAsync(keys: ("v1:AA", "v1:BB"));
         await kit.RawDst.HashSetAsync(
             kit.StateKey,
             [
@@ -471,30 +472,51 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
                 new HashEntry(StateFields.NPop, close ? 1 : 0),
                 new HashEntry(StateFields.CanaryAt, "10"),
                 new HashEntry(StateFields.CopiedAt, "8"),
-                new HashEntry(StateFields.AllowedKeysSource, "v1:AA"),
-                new HashEntry(StateFields.AllowedKeysDestination, "v1:BB"),
             ]);
         var prior = (await kit.ReadStateAsync())!;
-        var target = TwoServerKit.Target(prior, close ? KeyMoveStates.Done : KeyMoveStates.Switching) with
-        {
-            NPop = close ? 1 : 0,
-            Set = [(StateFields.AllowedKeysSource, "v1:AA"), (StateFields.AllowedKeysDestination, "v1:BB")],
-        };
+        var target = TwoServerKit.Target(prior, close ? KeyMoveStates.Done : KeyMoveStates.Switching) with { NPop = close ? 1 : 0 };
         var ct = TestContext.Current.CancellationToken;
-        var approval = Approve(kit, prior, target, (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value).Approval!;
+        var approval = InstanceGateApproval.ForTarget(kit.Group, prior, target, (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value, kit.Time.GetUtcNow().AddSeconds(6), kit.Time, TimeSpan.FromSeconds(2), kit.AllowedBinding(keys: ("v1:AA", "v1:BB"))) with { ReadOpenClaims = _ => Task.FromResult(true) };
         var plain = new MoveScripts(kit.RawDst, useScripts: true, kit.DstCapabilities.Version);
         (await plain.TransitAsync(kit.StateKey, StateExpectation.Holding(prior.Ep, prior.Id, 1), target)).Should().Be(MoveScripts.Written);
         kit.AfterCommitBeginAsync = () => Task.CompletedTask;
-        kit.BeforeExecAsync = step => step == "dst:cmt" ? kit.RawDst.HashSetAsync(kit.StateKey, field, "v1:CC") : Task.CompletedTask;
+        kit.BeforeExecAsync = step => step != "dst:cmt" ? Task.CompletedTask
+            : field.Length == 0 ? kit.RawDst.KeyDeleteAsync(kit.AllowedKey(RecordSide.Dst))
+            : kit.RawDst.HashSetAsync(kit.AllowedKey(RecordSide.Dst), field, "00");
         var gate = approval.ForWrite((await kit.DstState.ReadOwnerTimeAsync(ct))!.Value)!;
 
         var written = await kit.DstState.RunAsync(MoveScripts.CommitBeginOp(kit.StateKey, target.Id, null, gate: gate), wayBack: false);
 
         kit.Trace.Should().Contain("dst:cmt");
         written.Code.Should().NotBe(MoveScripts.Written);
+        if (scripts)
+        {
+            written.Code.Should().NotBe(RecordWrite.NoCode, "the script's own guard refused the write; the transaction did not fail");
+        }
         (await kit.ReadStateAsync())!.Field(StateFields.CommitBegun).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_gated_commit_marker_goes_through_while_the_allowed_keys_record_still_holds_the_approved_sum(bool scripts)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: scripts));
+        _ = await kit.SeedAsync();
+        await kit.WriteAllowedAsync(keys: ("v1:AA", "v1:BB"));
+        var prior = (await kit.ReadStateAsync())!;
+        var target = TwoServerKit.Target(prior, KeyMoveStates.Switching);
+        var ct = TestContext.Current.CancellationToken;
+        var approval = InstanceGateApproval.ForTarget(kit.Group, prior, target, (await ((IGenerationSource)kit.Generations).ReadPairAsync(ct))!.Value, kit.Time.GetUtcNow().AddSeconds(6), kit.Time, TimeSpan.FromSeconds(2), kit.AllowedBinding(keys: ("v1:AA", "v1:BB"))) with { ReadOpenClaims = _ => Task.FromResult(true) };
+        var plain = new MoveScripts(kit.RawDst, useScripts: true, kit.DstCapabilities.Version);
+        (await plain.TransitAsync(kit.StateKey, StateExpectation.Holding(prior.Ep, prior.Id, 1), target)).Should().Be(MoveScripts.Written);
+        kit.AfterCommitBeginAsync = () => Task.CompletedTask;
+        var gate = approval.ForWrite((await kit.DstState.ReadOwnerTimeAsync(ct))!.Value)!;
+
+        var written = await kit.DstState.RunAsync(MoveScripts.CommitBeginOp(kit.StateKey, target.Id, null, gate: gate), wayBack: false);
+
+        written.Code.Should().Be(MoveScripts.Written);
+    }
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
