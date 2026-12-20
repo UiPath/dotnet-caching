@@ -4,7 +4,7 @@ using UiPath.Caching.Migration.KeyMove;
 namespace UiPath.Caching.Migration;
 
 /// <summary>The streams of each instance move group, which the stream maintainers on both instances leave alone while the group's move lasts.</summary>
-internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams> streams, string prefix)
+internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams> streams, string prefix, KeyComposer? composer = null)
 {
     private readonly Dictionary<string, bool> _lasts = [with(StringComparer.Ordinal)];
     private readonly HashSet<string> _caches = new(streams.Values.SelectMany(held => held.Caches), StringComparer.Ordinal);
@@ -25,6 +25,9 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
     /// <summary>The start of every stream key of the stack, before any connection prefix.</summary>
     public string Prefix => prefix;
 
+    /// <summary>The composer of the stream keys, as their strategy reports it; null when none is known and <see cref="Prefix"/> is read as a leading prefix.</summary>
+    public KeyComposer? Composer => composer;
+
     /// <summary>The caches of the moved groups, whose invalidations go through a topic, whatever the transport: the subscription readiness and the drain need follow them. Only the ownership of stream keys (<see cref="KeysOf"/>) ends when no stack writes Redis Streams.</summary>
     public IReadOnlySet<string> Caches => _caches;
 
@@ -38,10 +41,12 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
     public static InstanceStreams Of(IEnumerable<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed, CacheOptions options)
     {
         var keys = new PrefixStrategy(RedisKeyspaces.Streams, options);
+        var layout = keys.Layout;
+        var composer = KeyComposer.From(layout);
         if (!options.BroadcastEnabled)
         {
             // With broadcast off no invalidation reaches a stream, so a group holds and drains none: its caches move as plain caches.
-            return new InstanceStreams([with(StringComparer.Ordinal)], keys.GetRedisKey(string.Empty).ToString());
+            return new InstanceStreams([with(StringComparer.Ordinal)], layout.Affix, composer);
         }
 
         var moved = groups.ToHashSet(StringComparer.Ordinal);
@@ -55,7 +60,7 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
                     [],
                     [.. g.Select(entry => entry.Key)]),
                 StringComparer.Ordinal);
-        return new InstanceStreams(byGroup, keys.GetRedisKey(string.Empty).ToString());
+        return new InstanceStreams(byGroup, layout.Affix, composer);
     }
 
     /// <summary>For <see cref="KeyMoveSetup.BeforeAck"/>: holds the group's streams from the start of its move until it is closed.</summary>

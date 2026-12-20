@@ -91,11 +91,15 @@ public sealed class FactoryCacheKeyspaceTests
 
     private sealed class NoPrefix : ICacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Verbatim;
+
         public CacheKey GetCacheKey<T>(CacheKey key) => key;
     }
 
     private sealed class RegionOnSomeKeys : IRedisKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public RedisKey GetRedisKey(CacheKey key) => key.Name.Contains("-eu", StringComparison.Ordinal) ? "eu:app:s:" + key.Name : "app:s:" + key.Name;
     }
 

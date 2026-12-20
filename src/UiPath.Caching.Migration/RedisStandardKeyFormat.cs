@@ -1,5 +1,3 @@
-using UiPath.Caching.Migration.KeyMove;
-
 namespace UiPath.Caching.Migration;
 
 /// <summary>A Redis key format that writes named parts between the application separator and the keyspace.</summary>
@@ -31,7 +29,8 @@ public sealed class RedisStandardKeyFormat : IStandardKeyFormat
         _names = names;
         Parts = Array.AsReadOnly(names);
         UnversionedPrefix = format.Prefix(app, keyspace).ToString();
-        var boundary = app.Length + 1;
+        var composer = format.Composer;
+        var boundary = composer.Affix(composer.CachePart(app)).Length;
         _head = Parts.Count == 0 ? UnversionedPrefix : UnversionedPrefix[..boundary] + Delimiter;
         _tail = Parts.Count == 0 ? string.Empty : UnversionedPrefix[boundary..];
         Identity = (_head, _tail, format.ShardKey, string.Join(Delimiter, names));
@@ -95,9 +94,9 @@ public sealed class RedisStandardKeyFormat : IStandardKeyFormat
             ValidateParts(parts);
         }
 
-        return MasterScanner.EscapeGlob(_head)
+        return KeyComposer.EscapeGlob(_head)
             + string.Concat(Enumerable.Range(0, Parts.Count).Select(i => (parts[i] ?? "*") + Delimiter))
-            + MasterScanner.EscapeGlob(_tail) + "*";
+            + KeyComposer.EscapeGlob(_tail) + "*";
     }
 
     /// <inheritdoc/>

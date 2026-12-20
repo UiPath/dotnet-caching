@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Broadcast.Redis;
 
-public interface IRedisStreamKeyStrategy
+public interface IRedisStreamKeyStrategy : IKeyLayoutSource
 {
     RedisKey GetRedisKey(TopicKey topicKey);
 }

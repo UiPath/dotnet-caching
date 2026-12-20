@@ -17,6 +17,7 @@ public sealed class KeyMoveBuilder
     private readonly List<string> _excluded = [];
     private readonly Dictionary<string, TimeSpan> _moveMinTtl = [with(StringComparer.Ordinal)];
     private string? _libraryPrefix;
+    private KeyComposer? _composer;
     private Action<KeyMoveAlert>? _alert;
 
     internal KeyMoveBuilder()
@@ -60,6 +61,7 @@ public sealed class KeyMoveBuilder
     }
 
     /// <summary>A glob over the keys of caches the app uses directly, outside the router, which the key move never purges, counts or moves; no moving cache may have a pattern that can overlap it.</summary>
+
     public KeyMoveBuilder ExcludeKeyspace(string pattern)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pattern);
@@ -107,14 +109,23 @@ public sealed class KeyMoveBuilder
         return this;
     }
 
+
     // The keys of every version of a versioned routed cache, the previous one included, are what the cache's clear sweeps, so no allowed key may match them.
     internal static string[] RoutedPatternsOf(IReadOnlyDictionary<string, RoutedEntry> routed) =>
         [.. routed.Where(entry => entry.Value is { Version: not null, Format: not null })
             .Select(entry => VersionedRedisKeys.Create(entry.Value.Format!, entry.Value.Parts, entry.Value.Version!, entry.Value.InPlaceKey, entry.Key, nameof(routed)).SweepPattern)
             .Distinct(StringComparer.Ordinal)];
 
-    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null, IReadOnlySet<string>? instanceGroups = null, IReadOnlyDictionary<string, int>? hashMaxFields = null)
+    /// <summary>Tells the move how the library prefix sits against a key name, from the layout the cache key strategy reports; without it the prefix leads.</summary>
+    /// <exception cref="InvalidOperationException">The strategy reports an opaque layout, so the move cannot tell which keys are the library's.</exception>
+    internal KeyMoveBuilder UseKeyStrategy(IKeyLayoutSource strategy)
     {
+        _composer = KeyOwnership.ComposerOf(strategy);
+        return this;
+    }
+    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null, IReadOnlySet<string>? instanceGroups = null, IReadOnlyDictionary<string, int>? hashMaxFields = null, KeyComposer? composer = null, bool deferPlacement = false)
+    {
+        composer ??= _composer;
         var prefix = _libraryPrefix ?? throw new InvalidOperationException("Key move needs UseLibraryKeyPrefix.");
         RefuseGlob(prefix);
         _ = new MoveKeyNames(string.Empty, prefix, false);
@@ -140,7 +151,7 @@ public sealed class KeyMoveBuilder
                 throw new InvalidOperationException($"The key move cache '{cache.Name}' is added twice; a cache belongs to one group and is registered once.");
             }
 
-            caches.Add(Convert(cache, groups, routed, readVersion, prefix, hashNames, setNames, hashMaxFields));
+            caches.Add(Convert(cache, groups, routed, readVersion, prefix, hashNames, setNames, hashMaxFields, composer, deferPlacement));
         }
 
         ValidateRelationships(groups, caches, names, routed);
@@ -153,9 +164,10 @@ public sealed class KeyMoveBuilder
             .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g.Select(r => r.Key).Order(StringComparer.Ordinal)], StringComparer.Ordinal);
         var facts = new RegisteredGroupFacts(caches, claimWired: true, sourceless, [.. registrations.Where(r => r.InstanceMove).Select(r => r.Name)]);
         // A set is never copied, so the scans, sweeps, purges and inventories of the key space never see its keys.
-        var keySpace = new RegisteredKeySpace([.. caches.Where(c => c.Kind != KeyMoveKind.Set)], prefix, _alert, [.. _excluded], new Dictionary<string, TimeSpan>(_moveMinTtl));
+        var keySpace = new RegisteredKeySpace([.. caches.Where(c => c.Kind != KeyMoveKind.Set)], prefix, _alert, [.. _excluded], new Dictionary<string, TimeSpan>(_moveMinTtl), composer);
         return new KeyMoveSetup(registrations, stages, facts, keySpace, Claim: null, prefix)
         {
+            Composer = composer,
             Alert = _alert,
             Caches = caches,
             FactoryCaches = [.. _factoryCaches],
@@ -177,17 +189,17 @@ public sealed class KeyMoveBuilder
     private static int HashCapOf(string name, IReadOnlyDictionary<string, int>? hashMaxFields) =>
         hashMaxFields is not null && hashMaxFields.TryGetValue(name, out var cap) ? cap : InstancePromotionOptions.DefaultMaxHashFields;
 
-    private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, string prefix, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? setNames, IReadOnlyDictionary<string, int>? hashMaxFields)
+    private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, string prefix, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? setNames, IReadOnlyDictionary<string, int>? hashMaxFields, KeyComposer? composer, bool deferPlacement)
     {
         var router = RequireRoutedCache(cache, groups, routed);
         RefuseOtherParts(cache, router);
         var parts = CurrentParts(cache, router.Version, router.InPlaceKey, readVersion);
         var format = cache.StandardKeyFormat;
         var pattern = format.Pattern(StandardKeyParts.None);
-        ValidateKeyspace(cache, prefix, pattern);
+        ValidateKeyspace(cache, prefix, pattern, composer, deferPlacement);
         var nameOf = CompatibleVersions.NameOf(cache, parts.TryGet(VersionPart, out var own) ? own : null);
         var keys = new StandardKeys(format, parts, own, nameOf);
-        ValidateStandardFormat(cache, keys.OwnParts, prefix, pattern);
+        ValidateStandardFormat(cache, keys.OwnParts, prefix, pattern, composer, deferPlacement);
         var inPlace = InPlaceKeysOf(cache, router);
         var kind = KindOf(cache, hashNames, setNames);
 
@@ -466,21 +478,17 @@ public sealed class KeyMoveBuilder
         _ => "a string cache",
     };
 
-    private static void ValidateKeyspace(KeyMoveCacheRegistration cache, string prefix, string pattern)
+    // Where the library prefix sits against a key name is the composer's to say, so the checks that read a pattern or a key against it wait (deferPlacement) until the application's layout is known.
+    private static void ValidateKeyspace(KeyMoveCacheRegistration cache, string prefix, string pattern, KeyComposer? composer, bool deferPlacement)
     {
         if (string.IsNullOrWhiteSpace(cache.InPlacePattern) || string.IsNullOrWhiteSpace(pattern))
         {
             throw new InvalidOperationException($"The key move cache '{cache.Name}' needs a scan pattern for each side.");
         }
 
-        if (cache.InPlacePattern.AsSpan().IndexOfAny("*?[\\") == 0)
+        if (!deferPlacement)
         {
-            throw new InvalidOperationException($"The in-place pattern '{cache.InPlacePattern}' of the key move cache '{cache.Name}' starts with a wildcard, so it would cover the whole keyspace; it must start with the application's own key text.");
-        }
-
-        if (!pattern.StartsWith(prefix, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException($"The standard pattern '{pattern}' of the key move cache '{cache.Name}' is outside the application's namespace '{prefix}'.");
+            CheckPlacement(cache, prefix, pattern, composer);
         }
 
         var claimSpace = $"{prefix}{MoveKeyNames.ClaimKeyspace}:*";
@@ -495,8 +503,28 @@ public sealed class KeyMoveBuilder
         }
     }
 
+    private static void CheckPlacement(KeyMoveCacheRegistration cache, string prefix, string pattern, KeyComposer? composer)
+    {
+        if (composer is not { Placement: KeyPlacement.Suffix })
+        {
+            if (cache.InPlacePattern.AsSpan().IndexOfAny("*?[\\") == 0)
+            {
+                throw new InvalidOperationException($"The in-place pattern '{cache.InPlacePattern}' of the key move cache '{cache.Name}' starts with a wildcard, so it would cover the whole keyspace; it must start with the application's own key text.");
+            }
+        }
+        else if (!composer.GlobStaysInside(cache.InPlacePattern, prefix))
+        {
+            throw new InvalidOperationException($"The in-place pattern '{cache.InPlacePattern}' of the key move cache '{cache.Name}' can cover keys that do not end with the application's own key text '{prefix}', so it would cover more than the application's keys.");
+        }
+
+        if (!composer.GlobStaysInside(pattern, prefix))
+        {
+            throw new InvalidOperationException($"The standard pattern '{pattern}' of the key move cache '{cache.Name}' is outside the application's namespace '{prefix}'.");
+        }
+    }
+
     // A formatted key is checked on probes, since a function cannot be proved for every key; the key space checks every key it meets again.
-    private static void ValidateStandardFormat(KeyMoveCacheRegistration cache, StandardKeyParts parts, string prefix, string pattern)
+    private static void ValidateStandardFormat(KeyMoveCacheRegistration cache, StandardKeyParts parts, string prefix, string pattern, KeyComposer? composer, bool deferPlacement)
     {
         var format = cache.StandardKeyFormat;
         var sample = cache.SampleKey;
@@ -517,13 +545,13 @@ public sealed class KeyMoveBuilder
                 continue;
             }
 
-            CheckProbeKey(cache, format, parts, prefix, pattern, made);
+            CheckProbeKey(cache, format, parts, prefix, pattern, made, composer, deferPlacement);
         }
     }
 
-    private static void CheckProbeKey(KeyMoveCacheRegistration cache, IStandardKeyFormat format, StandardKeyParts parts, string prefix, string pattern, string made)
+    private static void CheckProbeKey(KeyMoveCacheRegistration cache, IStandardKeyFormat format, StandardKeyParts parts, string prefix, string pattern, string made, KeyComposer? composer, bool deferPlacement)
     {
-        if (made is null || !made.StartsWith(prefix, StringComparison.Ordinal))
+        if (made is null || (!deferPlacement && !composer.OwnsKey(made, prefix)))
         {
             throw new InvalidOperationException($"StandardKeyFormat of the key move cache '{cache.Name}' makes a key outside the application's namespace '{prefix}'.");
         }

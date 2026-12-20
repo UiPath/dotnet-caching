@@ -558,6 +558,22 @@ public sealed class InstanceSideTests
         read.Should().Throw<FormatException>();
     }
 
+    [Theory]
+    [InlineData('.', true, "app.x", true)]
+    [InlineData('.', true, "app:x", false)]
+    [InlineData('.', true, "x.app", false)]
+    [InlineData('|', false, "x|app", true)]
+    [InlineData('|', false, "app|x", false)]
+    public void An_owned_key_carries_the_library_affix_where_the_layout_puts_it(char separator, bool leads, string logical, bool owned)
+    {
+        using var views = Views(out _, out _);
+        var composer = new KeyComposer(separator, leads ? KeyPlacement.Prefix : KeyPlacement.Suffix, shardKey: false);
+        var affix = composer.Affix("app");
+        var caps = new SideCapabilities([], ScanMode.PerShard, false, [], []);
+        var side = new InstanceSide(views, RecordSide.Dst, new MoveKeyNames(string.Empty, affix, false), caps, [affix], composer: composer);
+
+        side.IsOwnedLogicalKey(logical).Should().Be(owned);
+    }
     private static InstanceMoverSides ScanningSides(MoveViews views, out List<int> counts)
     {
         var server = Substitute.For<IServer>();

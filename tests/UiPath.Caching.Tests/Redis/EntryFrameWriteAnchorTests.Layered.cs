@@ -455,6 +455,8 @@ public sealed partial class EntryFrameWriteAnchorTests
     {
         private readonly DefaultCacheKeyStrategy _inner = new();
 
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public bool Armed { get; set; }
 
         public CacheKey GetCacheKey<T>(CacheKey key)

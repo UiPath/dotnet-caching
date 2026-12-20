@@ -313,7 +313,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
     // Never sharded: a lock or a quarantine key does not depend on how the cache's data is.
     private static PrefixRedisKeyStrategy MetaKeyStrategy(CacheOptions cacheOptions) =>
-        new(string.Join(Guard.NotWhiteSpace(cacheOptions.Separator, nameof(cacheOptions.Separator)), Guard.NotNullOrWhiteSpace(cacheOptions.KeyNamespace, nameof(cacheOptions.KeyNamespace)), "caching", "meta"), cacheOptions.Separator);
+        new(KeyComposer.Join(Guard.NotWhiteSpace(cacheOptions.Separator, nameof(cacheOptions.Separator)), Guard.NotNullOrWhiteSpace(cacheOptions.KeyNamespace, nameof(cacheOptions.KeyNamespace)), "caching", "meta"), cacheOptions.Separator);
 
     private static void RequireTimerPeriod(TimeSpan maintainerCheckInterval)
     {

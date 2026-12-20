@@ -2,11 +2,20 @@ namespace UiPath.Caching.Tests;
 
 public class PrefixCacheKeyStrategyTests
 {
-
     public string _prefix = default!;
     public char? _separator = default!;
 
     private PrefixCacheKeyStrategy Sut { get => field ??= new PrefixCacheKeyStrategy(_prefix, _separator); set; } = null;
+
+    [Theory]
+    [InlineData(" App")]
+    [InlineData("App ")]
+    public void A_prefix_with_edge_whitespace_reports_an_opaque_layout(string prefix) =>
+        new PrefixCacheKeyStrategy(prefix).Layout.IsOpaque.Should().BeTrue("the key trims what the layout would describe");
+
+    [Fact]
+    public void A_plain_prefix_reports_its_layout() =>
+        new PrefixCacheKeyStrategy("App", '.').Layout.Affix.Should().Be("app.");
 
     [Theory]
     [InlineData("app", ' ')]

@@ -387,6 +387,8 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
     {
         public static readonly UiPath.Caching.Broadcast.TopicKey Key = new("Item");
 
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public UiPath.Caching.Broadcast.TopicKey GetTopicKey(Type topicType) => Key;
     }
 }

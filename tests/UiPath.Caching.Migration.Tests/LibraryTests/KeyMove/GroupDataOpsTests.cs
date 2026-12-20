@@ -339,5 +339,5 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
     [InlineData("a[b]?", "a\\[b\\]\\?")]
     [InlineData("plain:", "plain:")]
     public void The_connector_prefix_is_escaped_in_the_scan_pattern(string prefix, string escaped) =>
-        MasterScanner.EscapeGlob(prefix).Should().Be(escaped);
+        KeyComposer.EscapeGlob(prefix).Should().Be(escaped);
 }

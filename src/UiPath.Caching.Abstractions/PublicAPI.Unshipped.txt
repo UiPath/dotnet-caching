@@ -374,3 +374,19 @@ UiPath.Caching.StartupWarmUpMode
 UiPath.Caching.StartupWarmUpMode.Background = 1 -> UiPath.Caching.StartupWarmUpMode
 UiPath.Caching.StartupWarmUpMode.BeforeReady = 2 -> UiPath.Caching.StartupWarmUpMode
 UiPath.Caching.StartupWarmUpMode.Off = 0 -> UiPath.Caching.StartupWarmUpMode
+static UiPath.Caching.KeyLayout.Opaque.get -> UiPath.Caching.KeyLayout!
+static UiPath.Caching.KeyLayout.Verbatim.get -> UiPath.Caching.KeyLayout!
+UiPath.Caching.DefaultCacheKeyStrategy.Layout.get -> UiPath.Caching.KeyLayout!
+UiPath.Caching.IKeyLayoutSource
+UiPath.Caching.IKeyLayoutSource.Layout.get -> UiPath.Caching.KeyLayout!
+UiPath.Caching.KeyLayout
+UiPath.Caching.KeyLayout.Affix.get -> string!
+UiPath.Caching.KeyLayout.CachePart.get -> string!
+UiPath.Caching.KeyLayout.IsOpaque.get -> bool
+UiPath.Caching.KeyLayout.KeyLayout(char separator, UiPath.Caching.KeyPlacement placement, string! cachePart, bool shardKey = false) -> void
+UiPath.Caching.KeyLayout.Placement.get -> UiPath.Caching.KeyPlacement
+UiPath.Caching.KeyLayout.Separator.get -> char
+UiPath.Caching.KeyLayout.ShardKey.get -> bool
+UiPath.Caching.KeyPlacement
+UiPath.Caching.KeyPlacement.Prefix = 0 -> UiPath.Caching.KeyPlacement
+UiPath.Caching.KeyPlacement.Suffix = 1 -> UiPath.Caching.KeyPlacement

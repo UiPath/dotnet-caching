@@ -1,5 +1,5 @@
 namespace UiPath.Caching.Broadcast;
-public interface ITopicKeyStrategy
+public interface ITopicKeyStrategy : IKeyLayoutSource
 {
     TopicKey GetTopicKey(Type topicType);
 

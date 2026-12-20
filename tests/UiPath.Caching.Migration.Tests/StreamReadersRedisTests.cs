@@ -541,16 +541,22 @@ public sealed class StreamReadersRedisTests(RedisFixture fixture) : IAsyncLifeti
 
     private sealed class CustomKeys(string prefix, string suffix = "") : IRedisStreamKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public RedisKey GetRedisKey(TopicKey topicKey) => prefix + topicKey.Name + suffix;
     }
 
     private sealed class BinaryKeys(byte[] prefix) : IRedisStreamKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public RedisKey GetRedisKey(TopicKey topicKey) => (byte[])[.. prefix, .. Encoding.UTF8.GetBytes(topicKey.Name)];
     }
 
     private sealed class HashedKeys : IRedisStreamKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public RedisKey GetRedisKey(TopicKey topicKey) => "hashed:" + Convert.ToHexString(Encoding.UTF8.GetBytes(topicKey.Name));
     }
 }

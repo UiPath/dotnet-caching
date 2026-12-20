@@ -100,10 +100,7 @@ public static partial class RouterServiceCollectionExtensions
     /// <summary>The key the stack's node list store uses: the same name, with braces escaped, through the stack's key strategy.</summary>
     internal static RedisKey NodeListKey(CacheOptions cacheOptions, RedisCacheOptions redisOptions)
     {
-        var name = string.Join(cacheOptions.Separator, "Caching", "Nodes")
-            .Replace("%", "%25", StringComparison.Ordinal)
-            .Replace("{", "%7B", StringComparison.Ordinal)
-            .Replace("}", "%7D", StringComparison.Ordinal);
+        var name = LibraryKeyNames.NodeList(cacheOptions.Separator);
         return (redisOptions.RedisKeyStrategyFactory ?? new DefaultRedisKeyStrategyFactory()).Create(cacheOptions, RedisKeyspaces.String).GetRedisKey(name);
     }
 
@@ -149,7 +146,7 @@ public static partial class RouterServiceCollectionExtensions
         var pattern = derived ? resolved : InstanceMoveHost.Unprefixed(resolved, connectorPrefix);
 
         // Containment is the hard line, asked whenever the destination maintainer runs, whether or not a moving cache has a topic; whether the pattern covers each group's streams stays with the move's own gate.
-        return !(streams.Prefix.Length > 0 && pattern.StartsWith(MasterScanner.EscapeGlob(streams.Prefix), StringComparison.Ordinal)) ? resolved : null;
+        return !(streams.Prefix.Length > 0 && streams.Composer.GlobStaysInside(pattern, streams.Prefix)) ? resolved : null;
     }
 
     /// <summary>The keys of the maintainer the router's stack runs on a named destination: its lock is keyed by the stack's namespace, and its quarantine hashes follow the stack's key strategy.</summary>
@@ -163,7 +160,7 @@ public static partial class RouterServiceCollectionExtensions
         }
 
         var written = facts.SearchPattern;
-        return MaintainerKeysOf(root.GetRequiredKeyedService<IOptions<RedisCacheOptions>>(StackName).Value, root.GetRequiredKeyedService<IOptions<CacheOptions>>(StackName).Value, scopeToNamespace: true, (connectionPrefix, stream) => stream.StartsWith(streams.Prefix, StringComparison.Ordinal) && (facts.Owns?.Invoke(stream) ?? true) && (string.IsNullOrWhiteSpace(written) || GlobPatterns.Matches(written, connectionPrefix + stream))) with { WhenActive = () => facts.IsSelected };
+        return MaintainerKeysOf(root.GetRequiredKeyedService<IOptions<RedisCacheOptions>>(StackName).Value, root.GetRequiredKeyedService<IOptions<CacheOptions>>(StackName).Value, scopeToNamespace: true, (connectionPrefix, stream) => streams.Composer.OwnsKey(stream, streams.Prefix) && (facts.Owns?.Invoke(stream) ?? true) && (string.IsNullOrWhiteSpace(written) || GlobPatterns.Matches(written, connectionPrefix + stream))) with { WhenActive = () => facts.IsSelected };
     }
 
     // The keys the maintainer can write: its lock, and a quarantine hash for each of the stack's own topics its scan pattern reaches, as it judges a stream in scope against the physical key.
@@ -532,6 +529,15 @@ public static partial class RouterServiceCollectionExtensions
         }
     }
 
+    /// <summary>The composer of the layout the application's Redis key strategy reports; null when the application has no Redis cache options, which leaves the library prefix leading.</summary>
+    /// <exception cref="InvalidOperationException">The strategy reports an opaque layout, so the key move cannot tell which keys are the application's.</exception>
+    internal static KeyComposer? ApplicationKeyComposer(IServiceProvider root)
+    {
+        var redis = root.GetService<IOptions<RedisCacheOptions>>()?.Value;
+        var cache = root.GetService<IOptions<CacheOptions>>()?.Value;
+        return redis is null || cache is null ? null : KeyOwnership.ComposerOf(RedisKeyStrategies.Resolve(redis, cache, typeof(RedisCache)));
+    }
+
     // The keys of a factory cache are named by the application's Redis key strategy, which its options give once the router is created.
     internal static IReadOnlyList<string> FactoryCachePrefixes(IServiceProvider root, KeyMoveSetup? setup)
     {
@@ -564,13 +570,24 @@ public static partial class RouterServiceCollectionExtensions
         return [.. prefixes.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
     }
 
+    // The registration could not tell how the application's key strategy lays a name out, since its options resolve with the provider; the move is checked against that layout now.
+    private static void PlaceKeyMove(IServiceProvider root, RouterBuilder builder)
+    {
+        if (builder.KeyMove is not { Groups.Count: > 0 })
+        {
+            return;
+        }
+
+        builder.PlaceKeyMove(ApplicationKeyComposer(root));
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static IServiceCollection AddCachingRouterCore(IServiceCollection services, IConfiguration configuration, Action<RouterBuilder> configure, string sectionName)
     {
         var builder = new RouterBuilder();
         configure(builder);
         RequireComplete(builder);
-        builder.BuildKeyMove();
+        builder.BuildKeyMove(deferPlacement: true);
         if (builder.KeyMove is { Groups.Count: > 0 })
         {
             // The mover scans the router's connection, the one the key move node runs on.
@@ -979,6 +996,7 @@ public static partial class RouterServiceCollectionExtensions
         ValidateRouterSettings(root, builder, section);
         RequireStandardMaintainerRegistration(root, builder);
 
+        PlaceKeyMove(root, builder);
         var factoryCachePrefixes = FactoryCachePrefixes(root, builder.KeyMove);
         var logger = root.GetService<ILoggerFactory>()?.CreateLogger("UiPath.Caching.Migration") ?? NullLogger.Instance;
         var clock = root.GetRequiredService<TimeProvider>();

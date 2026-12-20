@@ -927,6 +927,8 @@ public class DistributedCacheRegistrationTests
 
         private sealed class ThrowingRedisKeyStrategy(string keyspace) : IRedisKeyStrategy
         {
+            public KeyLayout Layout => KeyLayout.Opaque;
+
             public RedisKey GetRedisKey(CacheKey key) =>
                 throw new InvalidOperationException($"cannot render a key for {keyspace}");
         }
@@ -992,6 +994,8 @@ public class DistributedCacheRegistrationTests
 
     private sealed class LowercasingCacheKeyStrategy : ICacheKeyStrategy, ISpanCacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public CacheKey GetCacheKey<T>(CacheKey key) => new(key.Name, CacheKeyCasing.Insensitive);
 
         public bool TryGetCacheKey<T>(ReadOnlySpan<char> key, Span<char> destination, out int written)

@@ -5,6 +5,8 @@ internal sealed class PassThroughKeyStrategyFactory : IRedisKeyStrategyFactory, 
 {
     public static PassThroughKeyStrategyFactory Instance { get; } = new();
 
+    public KeyLayout Layout => KeyLayout.Verbatim;
+
     public IRedisKeyStrategy Create(CacheOptions options, Type cacheType) => this;
 
     public IRedisKeyStrategy Create(CacheOptions options, string differentiator) => this;

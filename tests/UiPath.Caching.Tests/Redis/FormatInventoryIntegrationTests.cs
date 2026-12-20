@@ -663,6 +663,8 @@ public class FormatInventoryIntegrationTests(RedisContainerFixture fixture)
 
         private sealed class Bracketed(string prefix) : IRedisKeyStrategy
         {
+            public KeyLayout Layout => KeyLayout.Opaque;
+
             public RedisKey GetRedisKey(CacheKey key) => $"{prefix}{key.Name}:[tail]";
         }
     }

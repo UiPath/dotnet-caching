@@ -15,6 +15,9 @@ internal sealed record KeyMoveSetup(
     /// <summary>The key prefixes of <see cref="FactoryCaches"/>, known once the router is created.</summary>
     public IReadOnlyList<string> FactoryCachePrefixes { get; init; } = [];
 
+    /// <summary>The composer of the application's cache keys, as its key strategy reports it; null when none is known and <see cref="LibraryPrefix"/> is read as a leading prefix.</summary>
+    public KeyComposer? Composer { get; init; }
+
     /// <summary>The registered caches, which the router binds a codec and a key map to.</summary>
     public IReadOnlyList<KeyMoveCache> Caches { get; init; } = [];
 

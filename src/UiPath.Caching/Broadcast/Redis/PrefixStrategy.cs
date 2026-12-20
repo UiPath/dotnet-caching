@@ -3,13 +3,16 @@ namespace UiPath.Caching.Broadcast.Redis;
 public class PrefixStrategy : IRedisChannelStrategy, IRedisStreamKeyStrategy
 {
     private readonly string _prefix;
-    private readonly char _separator;
+    private readonly KeyComposer _composer;
 
     public PrefixStrategy(string prefix, CacheOptions options)
     {
-        _separator = char.ToLowerInvariant(Guard.NotWhiteSpace(options.Separator, nameof(options.Separator)));
-        _prefix = string.Join(_separator, Guard.NotNullOrWhiteSpace(options.KeyNamespace, nameof(options.KeyNamespace)), Guard.NotNullOrWhiteSpace(prefix, nameof(prefix))).ToLowerInvariant();
+        _composer = new KeyComposer(char.ToLowerInvariant(Guard.NotWhiteSpace(options.Separator, nameof(options.Separator))), KeyPlacement.Prefix, shardKey: false);
+        _prefix = _composer.CachePart(Guard.NotNullOrWhiteSpace(options.KeyNamespace, nameof(options.KeyNamespace)), Guard.NotNullOrWhiteSpace(prefix, nameof(prefix)));
+        Layout = new KeyLayout(_composer.Separator, KeyPlacement.Prefix, _prefix);
     }
+
+    public KeyLayout Layout { get; }
 
     public RedisChannel GetRedisChannel(TopicKey topicKey) =>
         RedisChannel.Literal(GetKey(topicKey));
@@ -18,6 +21,6 @@ public class PrefixStrategy : IRedisChannelStrategy, IRedisStreamKeyStrategy
         GetKey(topicKey);
 
     private string GetKey(string key) =>
-        string.Join(_separator, _prefix, key);
+        _composer.Key(_prefix, key);
 }
 

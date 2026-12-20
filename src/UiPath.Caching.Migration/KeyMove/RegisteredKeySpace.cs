@@ -3,7 +3,7 @@ using System.Collections.Concurrent;
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The registered scan patterns, ownership predicates and caller key mappings.</summary>
-internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, string libraryPrefix, Action<KeyMoveAlert>? alert = null, IReadOnlyList<string>? excluded = null, IReadOnlyDictionary<string, TimeSpan>? groupMinTtl = null) : IGroupKeySpace
+internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, string libraryPrefix, Action<KeyMoveAlert>? alert = null, IReadOnlyList<string>? excluded = null, IReadOnlyDictionary<string, TimeSpan>? groupMinTtl = null, KeyComposer? composer = null) : IGroupKeySpace
 {
     internal const string UnownedKey = "unowned_source_key";
     internal const string UnparseableStandardKey = "unparseable_standard_key";
@@ -64,7 +64,7 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
     {
         var versioned = caches.Where(c => c.HasStandardParts && c.Group == group && cacheIds.Contains(c.Name));
         return source == scanSide
-            ? [.. versioned.Select(c => c.StandardBinding?.UnversionedPrefix).OfType<string>().Select(p => MasterScanner.EscapeGlob(p) + "*").Distinct(StringComparer.Ordinal)]
+            ? [.. versioned.Select(c => c.StandardBinding?.UnversionedPrefix).OfType<string>().Select(p => KeyComposer.EscapeGlob(p) + "*").Distinct(StringComparer.Ordinal)]
             : [.. versioned.Select(c => c.PatternOf(scanSide)).Distinct(StringComparer.Ordinal)];
     }
 
@@ -98,7 +98,7 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
             return new KeyInspection([], []);
         }
 
-        var underLibrary = key.StartsWith(libraryPrefix, StringComparison.Ordinal);
+        var underLibrary = composer.OwnsKey(key, libraryPrefix);
         var owners = caches.Select(cache => SweepOwner(cache, key, underLibrary)).OfType<Claim>().ToArray();
         if (owners is not [var owner] || owner.Cache.Group != group)
         {
@@ -392,7 +392,7 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
             return matches;
         }
 
-        var underLibrary = side == MoveSide.InPlace && key.StartsWith(libraryPrefix, StringComparison.Ordinal);
+        var underLibrary = side == MoveSide.InPlace && composer.OwnsKey(key, libraryPrefix);
         foreach (var format in _formats)
         {
             CollectMatches(matches, group, side, key, kind, underLibrary, includeUnversionedStandard, format);
@@ -473,7 +473,7 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
 
     private bool IsInKeySpace(MoveSide side, string key) =>
         !ReservedKeys.IsReserved(libraryPrefix, key) && !IsExcluded(key)
-        && (side != MoveSide.Standard || key.StartsWith(libraryPrefix, StringComparison.Ordinal));
+        && (side != MoveSide.Standard || composer.OwnsKey(key, libraryPrefix));
 
     private readonly record struct Match(Claim? Owner = null, string? Blocker = null, bool ForeignVersion = false, bool Dead = false, bool Obsolete = false);
 

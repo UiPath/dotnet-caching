@@ -97,8 +97,8 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             // The replica wait of a durable write goes on the connection that sent its effect.
             var wait = placement.DurableWait(new InstanceDurableWaitOptions(), time, effectScripts.Of, effectChanges);
             bool Claimed(string key, RedisType type) => InstanceKeyRegistration.ClaimedBySet(node.Setup.Caches, key) || InstanceKeyRegistration.ClaimedByCache(node.Setup.KeySpace, options.Move.Groups, key, type);
-            var srcSide = new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, [prefix], options.Gates?.SourceMaintainer, Claimed);
-            var dstSide = new InstanceSide(views, RecordSide.Dst, placement.Names(RecordSide.Dst), dstCaps, [prefix], options.Gates?.DestinationMaintainer, Claimed);
+            var srcSide = new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, [prefix], options.Gates?.SourceMaintainer, Claimed, node.Setup.Composer);
+            var dstSide = new InstanceSide(views, RecordSide.Dst, placement.Names(RecordSide.Dst), dstCaps, [prefix], options.Gates?.DestinationMaintainer, Claimed, node.Setup.Composer);
             var sides = new InstanceMoverSides(
                 srcSide,
                 dstSide,
@@ -212,7 +212,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         var streams = gates.Streams;
         var registration = new InstanceKeyRegistration(
             (key, type) => InstanceKeyRegistration.FinalDataOwner(keySpace, groups, key, type),
-            StreamPatterns: [MasterScanner.EscapeGlob(streams.Prefix) + "*"],
+            StreamPatterns: [streams.Composer.GlobOf(streams.Prefix)],
             NodeListKey: gates.NodeListKey,
             RouterRecords: gates.RouterRecords,
             DestinationOnlyRecords: gates.DestinationOnlyRecords,
@@ -250,7 +250,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             return patterns.Find(pattern => pattern.Check() is not null) ?? (patterns.Count > 0 ? patterns[0] : Patterns(string.Empty));
         };
 
-        InstanceMaintainerPatterns Patterns(string key) => new(prefixes.Source, options.Move.SourceMaintainerSearchPattern, destination, streams.Prefix, key);
+        InstanceMaintainerPatterns Patterns(string key) => new(prefixes.Source, options.Move.SourceMaintainerSearchPattern, destination, streams.Prefix, key, streams.Composer);
     }
 
     // A Pub/Sub message sent while a listener is down never arrives. Only layered caches that clear on a monitored reconnect cover that gap; memory-only caches never clear.
@@ -274,14 +274,14 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         }
 
         // A written pattern is a glob, so it names the prefix escaped.
-        var escaped = MasterScanner.EscapeGlob(prefix);
+        var escaped = KeyComposer.EscapeGlob(prefix);
         return pattern.StartsWith(escaped, StringComparison.Ordinal) ? pattern[escaped.Length..] : string.Empty;
     }
 
     // The maintainer takes a written pattern with the destination's prefix, a derived one as the key strategy gives it, and none (no maintainer serves the destination) as the stream namespace itself, escaped so a namespace with glob characters names only itself.
     private static string DestinationPatternOf(InstanceHostOptions options, InstanceStreams streams, string destinationPrefix) => options.DestinationStreamPattern switch
     {
-        null => MasterScanner.EscapeGlob(streams.Prefix) + "*",
+        null => streams.Composer.GlobOf(streams.Prefix),
         { } derived when options.DestinationStreamPatternDerived => derived,
         { } written => Unprefixed(written, destinationPrefix),
     };

@@ -498,6 +498,8 @@ public sealed class InstanceHostGatesTests
 
     private sealed class FixedStrategy(string prefix) : UiPath.Caching.Broadcast.Redis.IRedisStreamKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public RedisKey GetRedisKey(TopicKey topicKey) => prefix + topicKey.Name;
     }
 }

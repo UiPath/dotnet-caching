@@ -897,6 +897,8 @@ public class NamedCachingTests
     /// <summary>Throws where a real strategy would compose the key, before the cache reaches Redis.</summary>
     private sealed class ThrowingCacheKeyStrategy : ICacheKeyStrategy, ISpanCacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public CacheKey GetCacheKey<T>(CacheKey key) => throw new NotSupportedException($"strategy reached for '{key}'");
 
         public bool TryGetCacheKey<T>(ReadOnlySpan<char> key, Span<char> destination, out int written)

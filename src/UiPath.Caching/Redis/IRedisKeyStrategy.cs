@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Redis;
 
-public interface IRedisKeyStrategy
+public interface IRedisKeyStrategy : IKeyLayoutSource
 {
     RedisKey GetRedisKey(CacheKey key);
 }
