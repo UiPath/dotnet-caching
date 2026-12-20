@@ -138,6 +138,20 @@ public class RegisteredKeySpaceTests
     }
 
     [Fact]
+    public void A_suffix_move_leaves_the_standard_keys_of_a_cache_it_does_not_move_to_their_own_cache()
+    {
+        var layout = KeyComposer.From(new KeyLayout('.', KeyPlacement.Suffix, "app.s"));
+        var items = SuffixCache("a", "old:", "new:");
+        var guarded = new RegisteredKeySpace([items], Library, composer: layout, guardedPatterns: ["old:queue:*.app.s"]);
+        var open = new RegisteredKeySpace([items], Library, composer: layout);
+
+        open.OwnersOf("g1", MoveSide.InPlace, "old:queue:1.app.s").Should().Equal(["a"], "without the guard the parser reads the set key");
+        guarded.OwnersOf("g1", MoveSide.InPlace, "old:queue:1.app.s").Should().BeEmpty();
+        guarded.InspectForSweep("g1", "old:queue:1.app.s").Owners.Should().BeEmpty();
+        guarded.OwnersOf("g1", MoveSide.InPlace, "old:orders:1.app.s").Should().Equal("a");
+    }
+
+    [Fact]
     public void A_key_that_does_not_round_trip_is_owned_but_not_movable()
     {
         var head = $"{Library}n:a:";

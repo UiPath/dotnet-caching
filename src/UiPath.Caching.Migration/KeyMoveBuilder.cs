@@ -123,7 +123,7 @@ public sealed class KeyMoveBuilder
         _composer = KeyOwnership.ComposerOf(strategy);
         return this;
     }
-    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null, IReadOnlySet<string>? instanceGroups = null, IReadOnlyDictionary<string, int>? hashMaxFields = null, KeyComposer? composer = null, bool deferPlacement = false)
+    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null, IReadOnlySet<string>? instanceGroups = null, IReadOnlyDictionary<string, int>? hashMaxFields = null, KeyComposer? composer = null, bool deferPlacement = false, KeyComposer? setComposer = null)
     {
         composer ??= _composer;
         var prefix = _libraryPrefix ?? throw new InvalidOperationException("Key move needs UseLibraryKeyPrefix.");
@@ -151,7 +151,7 @@ public sealed class KeyMoveBuilder
                 throw new InvalidOperationException($"The key move cache '{cache.Name}' is added twice; a cache belongs to one group and is registered once.");
             }
 
-            caches.Add(Convert(cache, groups, routed, readVersion, prefix, hashNames, setNames, hashMaxFields, composer, deferPlacement));
+            caches.Add(Convert(cache, groups, routed, readVersion, prefix, hashNames, setNames, hashMaxFields, composer, deferPlacement, setComposer));
         }
 
         ValidateRelationships(groups, caches, names, routed);
@@ -164,7 +164,7 @@ public sealed class KeyMoveBuilder
             .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g.Select(r => r.Key).Order(StringComparer.Ordinal)], StringComparer.Ordinal);
         var facts = new RegisteredGroupFacts(caches, claimWired: true, sourceless, [.. registrations.Where(r => r.InstanceMove).Select(r => r.Name)]);
         // A set is never copied, so the scans, sweeps, purges and inventories of the key space never see its keys.
-        var keySpace = new RegisteredKeySpace([.. caches.Where(c => c.Kind != KeyMoveKind.Set)], prefix, _alert, [.. _excluded], new Dictionary<string, TimeSpan>(_moveMinTtl), composer);
+        var keySpace = new RegisteredKeySpace([.. caches.Where(c => c.Kind != KeyMoveKind.Set)], prefix, _alert, [.. _excluded], new Dictionary<string, TimeSpan>(_moveMinTtl), composer, [.. caches.Where(c => c.Kind == KeyMoveKind.Set).Select(c => c.PatternOf(MoveSide.Standard))]);
         return new KeyMoveSetup(registrations, stages, facts, keySpace, Claim: null, prefix)
         {
             Composer = composer,
@@ -189,8 +189,12 @@ public sealed class KeyMoveBuilder
     private static int HashCapOf(string name, IReadOnlyDictionary<string, int>? hashMaxFields) =>
         hashMaxFields is not null && hashMaxFields.TryGetValue(name, out var cap) ? cap : InstancePromotionOptions.DefaultMaxHashFields;
 
-    private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, string prefix, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? setNames, IReadOnlyDictionary<string, int>? hashMaxFields, KeyComposer? composer, bool deferPlacement)
+    private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, string prefix, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? setNames, IReadOnlyDictionary<string, int>? hashMaxFields, KeyComposer? composer, bool deferPlacement, KeyComposer? setComposer)
     {
+        var kind = KindOf(cache, hashNames, setNames);
+
+        // A set cache resolves its own key strategy, so its keys are placed by that layout and not by the string and hash caches'.
+        composer = kind == KeyMoveKind.Set ? setComposer ?? composer : composer;
         var router = RequireRoutedCache(cache, groups, routed);
         RefuseOtherParts(cache, router);
         var parts = CurrentParts(cache, router.Version, router.InPlaceKey, readVersion);
@@ -201,7 +205,6 @@ public sealed class KeyMoveBuilder
         var keys = new StandardKeys(format, parts, own, nameOf);
         ValidateStandardFormat(cache, keys.OwnParts, prefix, pattern, composer, deferPlacement);
         var inPlace = InPlaceKeysOf(cache, router);
-        var kind = KindOf(cache, hashNames, setNames);
 
         return new KeyMoveCache(cache.Name, cache.Group, cache.NoOrigin || cache.AtMostOnce, cache.AtMostOnce, cache.AcceptRefill, cache.MaxSourceTtl, cache.InPlacePattern, router.InPlaceKey, cache.ParseInPlaceKey, pattern, keys.Format, keys.Parse, InPlaceOwnership(cache.OwnsInPlaceKey, router.SourceOwnership), cache.OwnsStandardKey, cache.MoveMinTtl, Kind: kind)
         {
@@ -505,16 +508,11 @@ public sealed class KeyMoveBuilder
 
     private static void CheckPlacement(KeyMoveCacheRegistration cache, string prefix, string pattern, KeyComposer? composer)
     {
-        if (composer is not { Placement: KeyPlacement.Suffix })
+        // The source keys keep the boundary they always had: a pattern may not start with a wildcard, unless the layout puts the application's text at the end and the pattern ends with it.
+        // Only the standard keys are held to the layout's affix.
+        if (cache.InPlacePattern.AsSpan().IndexOfAny("*?[\\") == 0 && !(composer is { Placement: KeyPlacement.Suffix } && composer.GlobStaysInside(cache.InPlacePattern, prefix)))
         {
-            if (cache.InPlacePattern.AsSpan().IndexOfAny("*?[\\") == 0)
-            {
-                throw new InvalidOperationException($"The in-place pattern '{cache.InPlacePattern}' of the key move cache '{cache.Name}' starts with a wildcard, so it would cover the whole keyspace; it must start with the application's own key text.");
-            }
-        }
-        else if (!composer.GlobStaysInside(cache.InPlacePattern, prefix))
-        {
-            throw new InvalidOperationException($"The in-place pattern '{cache.InPlacePattern}' of the key move cache '{cache.Name}' can cover keys that do not end with the application's own key text '{prefix}', so it would cover more than the application's keys.");
+            throw new InvalidOperationException($"The in-place pattern '{cache.InPlacePattern}' of the key move cache '{cache.Name}' starts with a wildcard, so it would cover the whole keyspace; it must start with the application's own key text.");
         }
 
         if (!composer.GlobStaysInside(pattern, prefix))

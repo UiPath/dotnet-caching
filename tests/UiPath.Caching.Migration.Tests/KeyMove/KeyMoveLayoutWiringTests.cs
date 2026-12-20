@@ -51,15 +51,18 @@ public sealed class KeyMoveLayoutWiringTests
     }
 
     [Fact]
-    public void A_suffix_layout_refuses_a_pattern_that_can_match_keys_without_the_suffix()
+    public void A_suffix_move_keeps_the_source_boundary_it_had_and_holds_only_the_standard_keys_to_the_new_layout()
     {
-        using var provider = Build(o => o.RedisKeyStrategyFactory = new Factory(new SuffixStrategy()));
-        var builder = SuffixRegistration(inPlacePattern: "l:a:*");
+        using var provider = Build(o => o.RedisKeyStrategyFactory = new Factory(new LayoutStrategy(new KeyLayout(':', KeyPlacement.Suffix, "v2:app"))));
+        var builder = Register(":app", "old:*:v1:app", "new:*:v2:app", key => "new:" + key + ":v2:app", key => key.StartsWith("new:", StringComparison.Ordinal) && key.EndsWith(":v2:app", StringComparison.Ordinal) ? key["new:".Length..^":v2:app".Length] : null);
 
         builder.BuildKeyMove(deferPlacement: true);
-        var act = () => builder.PlaceKeyMove(RouterServiceCollectionExtensions.ApplicationKeyComposer(provider));
+        builder.PlaceKeyMove(RouterServiceCollectionExtensions.ApplicationKeyComposer(provider));
 
-        act.Should().Throw<InvalidOperationException>().WithMessage("*do not end with the application's own key text*");
+        var setup = builder.KeyMove!;
+        setup.LibraryPrefix.Should().Be(":app");
+        setup.DataAffix.Should().Be(":v2:app");
+        setup.Caches.Should().ContainSingle().Which.InPlacePattern.Should().Be("old:*:v1:app");
     }
 
     [Fact]
@@ -171,6 +174,13 @@ public sealed class KeyMoveLayoutWiringTests
         public KeyLayout Layout => new('.', KeyPlacement.Suffix, "app.s");
 
         public RedisKey GetRedisKey(CacheKey key) => key.Name + Affix;
+    }
+
+    private sealed class LayoutStrategy(KeyLayout layout) : IRedisKeyStrategy
+    {
+        public KeyLayout Layout => layout;
+
+        public RedisKey GetRedisKey(CacheKey key) => key.Name;
     }
 
     private sealed class OpaqueStrategy : IRedisKeyStrategy

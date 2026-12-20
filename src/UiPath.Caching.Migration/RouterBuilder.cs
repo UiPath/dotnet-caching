@@ -512,11 +512,11 @@ public sealed class RouterBuilder
     }
 
     /// <summary>Builds the key move registration again for the application's key layout, with every check the registration time deferred. Null keeps the library prefix leading.</summary>
-    internal void PlaceKeyMove(KeyComposer? composer)
+    internal void PlaceKeyMove(KeyComposer? composer, KeyComposer? setComposer = null)
     {
         if (_keyMove is { } given)
         {
-            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames, InstanceMove is null ? null : InstanceMoveGroups, _hashMaxFields, composer);
+            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames, InstanceMove is null ? null : InstanceMoveGroups, _hashMaxFields, composer, setComposer: setComposer);
         }
     }
 

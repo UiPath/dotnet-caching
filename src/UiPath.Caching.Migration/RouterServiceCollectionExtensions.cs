@@ -540,10 +540,10 @@ public static partial class RouterServiceCollectionExtensions
             return null;
         }
 
-        var wanted = (kinds ?? []).Where(kind => kind != KeyMoveKind.Set).Distinct().ToList();
+        var wanted = (kinds ?? [KeyMoveKind.String]).Where(kind => kind != KeyMoveKind.Set).Distinct().ToList();
         if (wanted.Count == 0)
         {
-            wanted.Add(KeyMoveKind.String);
+            return null;
         }
 
         // A hash cache resolves its key strategy by its own type, so a factory can lay its keys out differently from a string cache's.
@@ -558,6 +558,15 @@ public static partial class RouterServiceCollectionExtensions
         }
 
         return first.Composer;
+    }
+
+    /// <summary>The composer of the layout the application's Redis key strategy reports for its set caches, which resolve a strategy of their own; null when the application has no Redis cache options.</summary>
+    /// <exception cref="InvalidOperationException">The strategy reports an opaque layout, so the key move cannot tell which keys are the set caches'.</exception>
+    internal static KeyComposer? ApplicationSetComposer(IServiceProvider root)
+    {
+        var redis = root.GetService<IOptions<RedisCacheOptions>>()?.Value;
+        var cache = root.GetService<IOptions<CacheOptions>>()?.Value;
+        return redis is null || cache is null ? null : KeyOwnership.ComposerOf(RedisKeyStrategies.Resolve(redis, cache, RedisSetCache.RedisSetKeyspace));
     }
 
     // The keys of a factory cache are named by the application's Redis key strategy, which its options give once the router is created.
@@ -600,7 +609,8 @@ public static partial class RouterServiceCollectionExtensions
             return;
         }
 
-        builder.PlaceKeyMove(ApplicationKeyComposer(root, builder.KeyMove.Caches.Select(cache => cache.Kind)));
+        var kinds = builder.KeyMove.Caches.Select(cache => cache.Kind).ToList();
+        builder.PlaceKeyMove(ApplicationKeyComposer(root, kinds), kinds.Contains(KeyMoveKind.Set) ? ApplicationSetComposer(root) : null);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
