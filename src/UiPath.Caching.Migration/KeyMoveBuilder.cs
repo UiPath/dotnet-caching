@@ -123,7 +123,7 @@ public sealed class KeyMoveBuilder
         _composer = KeyOwnership.ComposerOf(strategy);
         return this;
     }
-    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null, IReadOnlySet<string>? instanceGroups = null, IReadOnlyDictionary<string, int>? hashMaxFields = null, KeyComposer? composer = null, bool deferPlacement = false)
+    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null, IReadOnlySet<string>? instanceGroups = null, IReadOnlyDictionary<string, int>? hashMaxFields = null, KeyComposer? composer = null, bool deferPlacement = false, IReadOnlyDictionary<string, KeyComposer>? composers = null)
     {
         composer ??= _composer;
         var prefix = _libraryPrefix ?? throw new InvalidOperationException("Key move needs UseLibraryKeyPrefix.");
@@ -151,7 +151,7 @@ public sealed class KeyMoveBuilder
                 throw new InvalidOperationException($"The key move cache '{cache.Name}' is added twice; a cache belongs to one group and is registered once.");
             }
 
-            caches.Add(Convert(cache, groups, routed, readVersion, prefix, hashNames, setNames, hashMaxFields, composer, deferPlacement));
+            caches.Add(Convert(cache, groups, routed, readVersion, prefix, hashNames, setNames, hashMaxFields, composers?.GetValueOrDefault(cache.Name) ?? composer, deferPlacement));
         }
 
         ValidateRelationships(groups, caches, names, routed);
@@ -164,10 +164,11 @@ public sealed class KeyMoveBuilder
             .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g.Select(r => r.Key).Order(StringComparer.Ordinal)], StringComparer.Ordinal);
         var facts = new RegisteredGroupFacts(caches, claimWired: true, sourceless, [.. registrations.Where(r => r.InstanceMove).Select(r => r.Name)]);
         // A set is never copied, so the scans, sweeps, purges and inventories of the key space never see its keys.
-        var keySpace = new RegisteredKeySpace([.. caches.Where(c => c.Kind != KeyMoveKind.Set)], prefix, _alert, [.. _excluded], new Dictionary<string, TimeSpan>(_moveMinTtl), composer, [.. caches.Where(c => c.Kind == KeyMoveKind.Set).Select(c => c.PatternOf(MoveSide.Standard))]);
+        var keySpace = new RegisteredKeySpace([.. caches.Where(c => c.Kind != KeyMoveKind.Set)], prefix, _alert, [.. _excluded], new Dictionary<string, TimeSpan>(_moveMinTtl), composer, [.. caches.Where(c => c.Kind == KeyMoveKind.Set).Select(c => c.PatternOf(MoveSide.Standard))], composers is { Count: > 0 } ? [.. composers.Values] : null);
         return new KeyMoveSetup(registrations, stages, facts, keySpace, Claim: null, prefix)
         {
             Composer = composer,
+            KindComposers = composers is { Count: > 0 } ? [.. composers.Values] : [],
             Alert = _alert,
             Caches = caches,
             FactoryCaches = [.. _factoryCaches],

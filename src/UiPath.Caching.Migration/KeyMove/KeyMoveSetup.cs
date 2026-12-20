@@ -21,6 +21,12 @@ internal sealed record KeyMoveSetup(
     /// <summary>The text the data keys of the library carry; see <see cref="KeyOwnership.DataAffix"/>.</summary>
     public string DataAffix => Composer.DataAffix(LibraryPrefix);
 
+    /// <summary>The composer of each registered cache's own layout, which differ only in the affix their strategies report; empty when the move was placed against one composer.</summary>
+    public IReadOnlyList<KeyComposer> KindComposers { get; init; } = [];
+
+    /// <summary>Every text the data keys of the library carry: one per distinct affix of <see cref="KindComposers"/>, or <see cref="DataAffix"/> alone.</summary>
+    public IReadOnlyList<string> DataAffixes => KindComposers.Count == 0 ? [DataAffix] : [.. KindComposers.Select(composer => composer.DataAffix(LibraryPrefix)).Distinct(StringComparer.Ordinal)];
+
     /// <summary>The registered caches, which the router binds a codec and a key map to.</summary>
     public IReadOnlyList<KeyMoveCache> Caches { get; init; } = [];
 

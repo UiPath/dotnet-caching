@@ -97,8 +97,8 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             // The replica wait of a durable write goes on the connection that sent its effect.
             var wait = placement.DurableWait(new InstanceDurableWaitOptions(), time, effectScripts.Of, effectChanges);
             bool Claimed(string key, RedisType type) => InstanceKeyRegistration.ClaimedBySet(node.Setup.Caches, key) || InstanceKeyRegistration.ClaimedByCache(node.Setup.KeySpace, options.Move.Groups, key, type);
-            var srcSide = new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, [node.Setup.DataAffix], options.Gates?.SourceMaintainer, Claimed, node.Setup.Composer);
-            var dstSide = new InstanceSide(views, RecordSide.Dst, placement.Names(RecordSide.Dst), dstCaps, [node.Setup.DataAffix], options.Gates?.DestinationMaintainer, Claimed, node.Setup.Composer);
+            var srcSide = new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, [.. node.Setup.DataAffixes], options.Gates?.SourceMaintainer, Claimed, node.Setup.Composer);
+            var dstSide = new InstanceSide(views, RecordSide.Dst, placement.Names(RecordSide.Dst), dstCaps, [.. node.Setup.DataAffixes], options.Gates?.DestinationMaintainer, Claimed, node.Setup.Composer);
             var sides = new InstanceMoverSides(
                 srcSide,
                 dstSide,

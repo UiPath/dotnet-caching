@@ -3,7 +3,7 @@ using System.Collections.Concurrent;
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The registered scan patterns, ownership predicates and caller key mappings.</summary>
-internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, string libraryPrefix, Action<KeyMoveAlert>? alert = null, IReadOnlyList<string>? excluded = null, IReadOnlyDictionary<string, TimeSpan>? groupMinTtl = null, KeyComposer? composer = null, IReadOnlyList<string>? guardedPatterns = null) : IGroupKeySpace
+internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, string libraryPrefix, Action<KeyMoveAlert>? alert = null, IReadOnlyList<string>? excluded = null, IReadOnlyDictionary<string, TimeSpan>? groupMinTtl = null, KeyComposer? composer = null, IReadOnlyList<string>? guardedPatterns = null, IReadOnlyList<KeyComposer>? kindComposers = null) : IGroupKeySpace
 {
     internal const string UnownedKey = "unowned_source_key";
     internal const string UnparseableStandardKey = "unparseable_standard_key";
@@ -473,7 +473,13 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
 
     private bool IsInKeySpace(MoveSide side, string key) =>
         !ReservedKeys.IsReserved(libraryPrefix, key) && !IsExcluded(key)
-        && (side != MoveSide.Standard || composer.OwnsKey(key, composer.DataAffix(libraryPrefix)));
+        && (side != MoveSide.Standard || OwnedByALayout(key));
+
+    // Each kind of cache keeps the affix its own strategy reports, so a standard key is in the key space when any of those layouts owns it.
+    private bool OwnedByALayout(string key) =>
+        kindComposers is { Count: > 0 }
+            ? kindComposers.Any(layout => layout.OwnsKey(key, layout.DataAffix(libraryPrefix)))
+            : composer.OwnsKey(key, composer.DataAffix(libraryPrefix));
 
     // A source key needs a predicate of its own only where it can be one of the library's: under the library prefix, or, when the data keys end with an affix, inside a standard keyspace
     // of a cache the move does not move (a set), whose keys no scan may claim. Every such data key ends with the affix, so the affix alone says nothing.
