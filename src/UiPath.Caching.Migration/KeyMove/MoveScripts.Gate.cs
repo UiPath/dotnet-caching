@@ -9,14 +9,15 @@ internal sealed partial class MoveScripts
         local guard = tonumber(ARGV[#ARGV])
         local holds = redis.call('HMGET', KEYS[1], 'hold:op', 'hold:auto')
         if (holds[1] and holds[1] ~= '') or (holds[2] and holds[2] ~= '') then return 0 end
-        local residueCount = tonumber(ARGV[guard + 1])
+        if allowed_key and redis.call('HGET', allowed_key, 'sum') ~= ARGV[guard + 2] then return 0 end
+        local residueCount = tonumber(ARGV[guard + 3])
         if residueCount >= 0 then
           local actualCount = 0
           for _, field in ipairs(redis.call('HKEYS', KEYS[1])) do
             if string.sub(field, 1, 4) == 'res:' then actualCount = actualCount + 1 end
           end
           if actualCount ~= residueCount then return 0 end
-          for i = guard + 2, #ARGV - 1, 2 do
+          for i = guard + 4, #ARGV - 1, 2 do
             local stored = redis.call('HGET', KEYS[1], ARGV[i])
             if not stored and string.sub(ARGV[i], 1, 4) == 'res:' then return 0 end
             if (stored or '') ~= ARGV[i + 1] then return 0 end
@@ -25,6 +26,19 @@ internal sealed partial class MoveScripts
         local now = redis.call('TIME')
         if now[1] * 1000 + math.floor(now[2] / 1000) >= tonumber(ARGV[guard]) then return -11 end
         for i = #ARGV, guard, -1 do ARGV[i] = nil end
+        """ + "\n";
+
+    // The allowed-keys record, when the write is bound to one, is the last key. A gated script takes it off KEYS before anything else reads them, so the lease and fence checks
+    // that count the keys, and a bound control key that follows the state keys, see the keys an ungated script is given.
+    private const string GatePrologue = """
+        local allowed_key = nil
+        do
+          local at = tonumber(ARGV[tonumber(ARGV[#ARGV]) + 1])
+          if at then
+            allowed_key = KEYS[at]
+            KEYS[at] = nil
+          end
+        end
         """ + "\n";
 
     // A repeat only reports an already-applied write. It must not change the hash under a hold.
@@ -36,11 +50,16 @@ internal sealed partial class MoveScripts
         if ARGV[4] ~= '1' and redis.call('HGET', KEYS[1], 'cmt') == ARGV[1] then return 2 end
         """ + "\n";
 
-    private const string GatedTransitScript = TransitLease + BoundPredecessor + GatedTransitRepeat + ExitPublicationCheck + InstanceGateScript + TransitMutation;
-    private const string GatedCommitBeginScript = CommitBeginExpectation + GatedCommitBeginRepeat + InstanceGateScript + CommitBeginMutation;
-    private const string GatedDurableScript = DurableLease + DurableChecks + InstanceGateScript + DurableMutation;
+    private const string GatedTransitScript = GatePrologue + TransitLease + BoundPredecessor + GatedTransitRepeat + ExitPublicationCheck + InstanceGateScript + TransitMutation;
+    private const string GatedCommitBeginScript = GatePrologue + CommitBeginExpectation + GatedCommitBeginRepeat + InstanceGateScript + CommitBeginMutation;
+    private const string GatedDurableBody = DurableLease + DurableChecks + InstanceGateScript + DurableMutation;
+    private const string GatedDurableScript = GatePrologue + GatedDurableBody;
 
-    private static RedisValue[] GateArguments(RedisValue[] basic, InstanceGateWrite? gate)
+    // The allowed-keys record, when the write is bound to one, is the last key; the guard names its place in KEYS.
+    private static RedisKey[] GateKeys(RedisKey[] keys, InstanceGateWrite? gate) =>
+        gate?.AllowedRecord is { } record ? [.. keys, record.Key] : keys;
+
+    private static RedisValue[] GateArguments(RedisValue[] basic, InstanceGateWrite? gate, int keyCount)
     {
         if (gate is null)
         {
@@ -49,7 +68,7 @@ internal sealed partial class MoveScripts
 
         var fields = gate.CloseFields;
         var residueCount = fields is null ? -1 : fields.Length - 2;
-        return [.. basic, gate.Deadline, residueCount, .. (fields ?? []).SelectMany(field => new[] { field.Name, field.Value }), basic.Length + 1];
+        return [.. basic, gate.Deadline, gate.AllowedRecord is null ? RedisValue.EmptyString : (RedisValue)(keyCount + 1), gate.AllowedRecord?.Sum ?? string.Empty, residueCount, .. (fields ?? []).SelectMany(field => new[] { field.Name, field.Value }), basic.Length + 1];
     }
 
     private static ConditionPlan GuardStateWrite(ConditionPlan plan, RedisKey state, HashEntry[] held, InstanceGateWrite? gate)
@@ -71,6 +90,8 @@ internal sealed partial class MoveScripts
 
         var conditions = gate.CloseFields is { } close ? CloseStateConditions(state, held, close) :
             new[] { FieldCondition(state, held, StateFields.HoldOp), FieldCondition(state, held, StateFields.HoldAuto) };
+        // The checksum is fixed for the move's life, so a record that is missing or changed fails the commit, as on the script path.
+        conditions = gate.AllowedRecord is not { } record || conditions is null ? conditions : [.. conditions, Condition.HashEqual(record.Key, InstanceAllowedKeys.SumField, record.Sum)];
         return conditions is null
             ? new ConditionPlan(ExpectationFailed, [], null)
             : plan with { Conditions = [.. plan.Conditions, .. conditions] };

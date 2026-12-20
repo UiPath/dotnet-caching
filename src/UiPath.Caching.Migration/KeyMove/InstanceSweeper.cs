@@ -49,7 +49,8 @@ internal sealed class InstanceSweeper(
             return InstanceMoverStep.Waiting(InstanceMover.HeldWait);
         }
 
-        if (await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is not { } now || !certificate.IsCurrent(state, now, mover.ScanPlan))
+        var allowed = await mover.ReadAllowedAsync(cancellationToken).ConfigureAwait(false);
+        if (await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is not { } now || !certificate.IsCurrent(state, now, mover.ScanPlan, allowed?.Signature))
         {
             return InstanceMoverStep.Waiting(StaleWait);
         }

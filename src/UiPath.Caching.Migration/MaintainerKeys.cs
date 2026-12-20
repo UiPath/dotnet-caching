@@ -18,6 +18,9 @@ internal sealed record MaintainerKeys(string LockKey, Func<string, string> Quara
 
     public bool Active => WhenActive?.Invoke() ?? true;
 
+    /// <summary>The literal text every quarantine key of this maintainer starts with.</summary>
+    public string QuarantineHead => _shape.Value.Head;
+
     /// <summary>Whether the key is exactly the quarantine key of some stream: the marker, the stream key with its braces escaped, and the terminator, and nothing else.</summary>
     /// <param name="key">The logical key.</param>
     /// <param name="connectionPrefix">The connection prefix of the side the key is on, which the stream's physical key carries.</param>

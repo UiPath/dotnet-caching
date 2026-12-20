@@ -23,7 +23,8 @@ internal sealed class InstanceMoverStatus(Func<string, InstanceGroupMover?> move
 
         try
         {
-            return await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } now && certificate.IsCurrent(state, now, mover.ScanPlan);
+            var allowed = await mover.ReadAllowedAsync(cancellationToken).ConfigureAwait(false);
+            return await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false) is { } now && certificate.IsCurrent(state, now, mover.ScanPlan, allowed?.Signature);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {

@@ -16,6 +16,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public const string Group = "g1";
     public const string CacheName = "items";
     public const string HashCacheName = "fields";
+    public const string FactoryCacheName = "units";
 
     /// <summary>The flag of a group that does not move.</summary>
     public const int Off = 2;
@@ -61,6 +62,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         Clock = new ManualTimeProvider(now, TimerCreated);
     }
 
+    /// <summary>The definition the app's factory builds its factory cache from.</summary>
+    public static CacheDefinition<Item> FactoryCacheDefinition => CacheDefinition.Create<Item>(FactoryCacheName, KnownCacheProviderNames.Redis, new PrefixCacheKeyStrategy("lc"));
+
     public ManualTimeProvider Clock { get; }
 
     public IReadOnlyCollection<KeyMoveAlert> Alerts => _alerts;
@@ -71,7 +75,12 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public string LibraryPrefix => $"lib{_id}:";
 
     /// <summary>The key prefix of the app's connector on the source, and with <see cref="FleetOptions.SharedPrefix"/> on the destination too.</summary>
-    public string SourcePrefix => _options.SharedPrefix ? $"app{_id}:" : _options.UntaggedSource ? $"s{_id}:" : $"{{s{_id}}}:";
+    public string SourcePrefix => _options switch
+    {
+        { SharedPrefix: true } => $"app{_id}:",
+        { UntaggedSource: true } => $"s{_id}:",
+        _ => $"{{s{_id}}}:",
+    };
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -154,6 +163,46 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public ICache<Item> Cache(int node) => _nodes[node].Get<Item>(CacheName);
 
     public ICache<Item> Cache(int node, string name) => _nodes[node].Get<Item>(name);
+
+    /// <summary>The cache the app's factory builds on <paramref name="node"/> from the cache definition; it reads and writes the destination.</summary>
+    public ICache<Item> FactoryCache(int node) => _providers[node].GetRequiredService<ICacheFactory>().CreateCacheFrom(FactoryCacheDefinition);
+
+    /// <summary>The key of <paramref name="key"/> in the factory cache as Redis holds it, without a connector prefix: the default key casing lowers it.</summary>
+    public string FactoryCacheKey(string key) => $"ime{_id}:s:lc:{key.ToLowerInvariant()}";
+
+    /// <summary>Copies the bytes the factory wrote for <paramref name="key"/> to the source, under the source connector prefix, and keeps the destination copy only when asked.</summary>
+    public async Task SeedFactoryCacheSourceAsync(string key, Item value, bool keepOnDestination)
+    {
+        (await FactoryCache(0).SetAsync(key, value, Ct)).Should().BeTrue();
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        await using var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        var bytes = await dst.GetDatabase().StringGetAsync(FactoryCacheKey(key));
+        bytes.HasValue.Should().BeTrue("the factory cache wrote " + FactoryCacheKey(key));
+        await src.GetDatabase().StringSetAsync(SourcePrefix + FactoryCacheKey(key), bytes);
+        if (!keepOnDestination)
+        {
+            await dst.GetDatabase().KeyDeleteAsync(FactoryCacheKey(key));
+        }
+    }
+
+    /// <summary>Writes bytes under a factory cache key on the source, as an app still on the source writes them.</summary>
+    public async Task WriteSourceFactoryCacheAsync(string key, byte[] bytes)
+    {
+        await using var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        await src.GetDatabase().StringSetAsync(SourcePrefix + FactoryCacheKey(key), bytes);
+    }
+
+    public async Task<byte[]?> SourceFactoryCacheBytesAsync(string key)
+    {
+        await using var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        return (byte[]?)await src.GetDatabase().StringGetAsync(SourcePrefix + FactoryCacheKey(key));
+    }
+
+    public async Task<byte[]?> DestinationFactoryCacheBytesAsync(string key)
+    {
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        return (byte[]?)await dst.GetDatabase().StringGetAsync(FactoryCacheKey(key));
+    }
 
     public Task<StateRecord?> TryStateAsync() => LeaderNode.Runtime!.Store.ReadAsync(Group, Ct);
 
@@ -547,7 +596,12 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             configuration,
             builder => builder.AddRedisConnection().AddRedis(options =>
             {
-                options.RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance;
+                // The move reads the factory cache prefix through the app's own Redis key strategy, which a pass-through factory does not name.
+                if (!_options.FactoryCache)
+                {
+                    options.RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance;
+                }
+
                 if (_options.SharedPrefix)
                 {
                     options.KeyPrefix = SourcePrefix;
@@ -567,7 +621,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
                 .UseLibraryWhen(_ => true)
                 .UseCutoverWhen(_ => true)
                 .UseNodeIdentity($"ime{_id}{name}")))
-                .UseInstanceMove(move, moves => WithHashMove(WithMoveCaches(moves.UseLibraryKeyPrefix(LibraryPrefix).OnAlert(_alerts.Enqueue).AddGroup(Group, listed: true)))),
+                .UseInstanceMove(move, moves => WithFactoryCache(WithHashMove(WithMoveCaches(moves.UseLibraryKeyPrefix(LibraryPrefix).OnAlert(_alerts.Enqueue).AddGroup(Group, listed: true))))),
             Section);
         var provider = services.BuildServiceProvider();
         _providers.Add(provider);
@@ -606,11 +660,13 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     private RouterBuilder WithHashCache(RouterBuilder router) =>
         _options.HashCache ? router.AddHash(new RouterHashCacheRegistration<Item> { Name = HashCacheName, Group = Group, WithoutSource = true, RedisKey = key => key }) : router;
 
-    private void WithHashMove(KeyMoveBuilder moves)
+    private KeyMoveBuilder WithHashMove(KeyMoveBuilder moves) => _options.HashCache ? moves.AddCache(MoveCache(HashCacheName)) : moves;
+
+    private void WithFactoryCache(KeyMoveBuilder moves)
     {
-        if (_options.HashCache)
+        if (_options.FactoryCache)
         {
-            moves.AddCache(MoveCache(HashCacheName));
+            moves.AddFactoryCache(FactoryCacheDefinition);
         }
     }
 
@@ -702,6 +758,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>Also registers a hash cache with no field cap of its own.</summary>
         public bool HashCache { get; init; }
+
+        /// <summary>The app's factory builds a factory cache, which the move registers with AddFactoryCache.</summary>
+        public bool FactoryCache { get; init; }
 
         /// <summary>The node cap of the mover rate in keys a second; null leaves it off.</summary>
         public double? GlobalKeysPerSecond { get; init; }

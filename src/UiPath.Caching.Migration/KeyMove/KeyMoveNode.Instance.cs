@@ -99,7 +99,7 @@ internal sealed partial class KeyMoveNode
             stateScripts,
             sequence,
             new InstanceControlUpkeep(records, sequence, store, recovery, state, _time, report),
-            new StateRecovery(store, samples, records, sequence, _time, reader, recovery),
+            new StateRecovery(store, samples, records, sequence, _time, reader, recovery, new InstanceAllowedKeyRecords(parts.Placement)),
             steps,
             new InstanceMonitorReader(store, samples),
             pause,

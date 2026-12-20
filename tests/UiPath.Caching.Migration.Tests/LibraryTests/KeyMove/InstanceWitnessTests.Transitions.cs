@@ -453,6 +453,86 @@ public sealed partial class InstanceWitnessTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task A_state_rebuilt_from_the_controls_goes_on_with_the_allowed_keys_of_the_record_and_never_stores_them(bool recreate)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var seed = await kit.SeedAsync();
+        await kit.WriteAllowedAsync(keys: ("v1:AA", "v1:BB"));
+        (await kit.RunAsync(seed, TwoServerKit.Target(seed))).Outcome.Should().Be(TransitionOutcome.Completed);
+        var state = (await kit.ReadStateAsync())!;
+        var copying = TwoServerKit.Target(state, KeyMoveStates.Copying) with { NPop = 1 };
+        (await kit.RunAsync(state, copying)).Outcome.Should().Be(TransitionOutcome.Completed);
+        (await kit.RecordAsync(RecordSide.Src)).Keys.Should().NotContain(["ak:src", "ak:dst"], "the control record holds no allowed keys");
+        await kit.RawDst.KeyDeleteAsync(kit.StateKey);
+
+        var result = recreate
+            ? await recovery.StateRecovery.RecreateAsync(kit.Group, [new PeerIdentity(copying.State, copying.Direction, copying.Ep, copying.Id)], ["c1"], null, Ct)
+            : await recovery.StateRecovery.ReassertAsync(kit.Group, "confirmed", null, null, null, Ct);
+
+        result.Transition!.Outcome.Should().Be(TransitionOutcome.Completed);
+        var rebuilt = (await kit.ReadStateAsync())!;
+        rebuilt.State.Should().Be(KeyMoveStates.Copying);
+        rebuilt.FieldNames.Should().NotContain(["ak:src", "ak:dst"], "recovery never restores the allowed keys into the state");
+        (await kit.AllowedRecords.ReadAsync(kit.Group, Ct))!.Signature.Should().Be("AA|BB", "the move goes on with the keys of the record, not the ones a current leader would approve");
+    }
+
+    [Theory]
+    [InlineData(true, true, "")]
+    [InlineData(true, false, "")]
+    [InlineData(true, true, "differs")]
+    [InlineData(false, true, "")]
+    [InlineData(false, false, "")]
+    [InlineData(false, true, "differs")]
+    [InlineData(false, false, "differs")]
+    public async Task Recovery_of_a_move_in_flight_is_refused_while_its_allowed_keys_record_is_missing_or_differs_between_the_servers(bool recreate, bool onSource, string change)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var seed = await kit.SeedAsync();
+        await kit.WriteAllowedAsync(keys: ("v1:AA", "v1:BB"));
+        (await kit.RunAsync(seed, TwoServerKit.Target(seed))).Outcome.Should().Be(TransitionOutcome.Completed);
+        var state = (await kit.ReadStateAsync())!;
+        var copying = TwoServerKit.Target(state, KeyMoveStates.Copying) with { NPop = 1 };
+        (await kit.RunAsync(state, copying)).Outcome.Should().Be(TransitionOutcome.Completed);
+        var side = onSource ? RecordSide.Src : RecordSide.Dst;
+        var raw = onSource ? kit.RawSrc : kit.RawDst;
+        if (change.Length == 0)
+        {
+            await raw.KeyDeleteAsync(kit.AllowedKey(side));
+        }
+        else
+        {
+            await raw.HashSetAsync(kit.AllowedKey(side), "dst", "v1:CC");
+        }
+
+        await kit.RawDst.KeyDeleteAsync(kit.StateKey);
+
+        var result = recreate
+            ? await recovery.StateRecovery.RecreateAsync(kit.Group, [new PeerIdentity(copying.State, copying.Direction, copying.Ep, copying.Id)], ["c1"], null, Ct)
+            : await recovery.StateRecovery.ReassertAsync(kit.Group, "confirmed", null, null, null, Ct);
+
+        result.Outcome.Should().Be(RecoveryOutcome.RecordsDisagree);
+        result.Detail.Should().Be(InstanceMover.AllowedKeysWait);
+        (await kit.ReadStateAsync()).Should().BeNull("nothing is rebuilt over a record that cannot be read");
+    }
+
+    [Fact]
+    public async Task Recovery_of_an_off_state_needs_no_allowed_keys_record()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        var seed = await kit.SeedAsync();
+        await kit.AllowedRecords.DeleteAsync(kit.Group, Ct);
+        await kit.RawDst.KeyDeleteAsync(kit.StateKey);
+
+        var result = await recovery.StateRecovery.RecreateAsync(kit.Group, [new PeerIdentity(seed.State, seed.Direction, seed.Ep, seed.Id)], ["c1"], null, Ct);
+
+        result.Outcome.Should().Be(RecoveryOutcome.Done);
+    }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task A_lost_previously_adopted_exit_has_a_distinct_recovery_alert(bool reassert)
     {
         await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);

@@ -12,21 +12,26 @@ internal sealed record InstanceGateApproval(
 
     private StateTarget? RequestedTarget { get; init; }
 
+    /// <summary>The record of the allowed keys the evidence was read under and its checksum, which is fixed for the move's life; a state write is refused unless the record still holds it. Null where no record is kept.</summary>
+    private (RedisKey Key, string Sum)? AllowedRecord { get; init; }
+
     private long IssuedAt { get; } = Clock.GetTimestamp();
 
     private TimeSpan Lifetime { get; } = ExpiresAt - Clock.GetUtcNow();
 
-    public static InstanceGateApproval ForTarget(string group, StateRecord prior, StateTarget target, GenerationPair generations, DateTimeOffset expiresAt, TimeProvider clock, TimeSpan clockRegressionBound) =>
+    public static InstanceGateApproval ForTarget(string group, StateRecord prior, StateTarget target, GenerationPair generations, DateTimeOffset expiresAt, TimeProvider clock, TimeSpan clockRegressionBound, (RedisKey Key, string Sum)? allowed = null) =>
         new(group, StateRecord.FormatPrev(prior.State, prior.Direction, prior.NPop, prior.Ep, prior.Id), target.State, target.Direction, target.NPop, target.Ep, target.Id, target.MoveId ?? prior.MoveId, target.Claim ?? prior.Claim, generations, expiresAt, clock, clockRegressionBound)
         {
             RequestedTarget = target,
             CloseFields = target.State == KeyMoveStates.Done ? InstanceGateWrite.ReadCloseFields(prior) : null,
+            AllowedRecord = allowed,
         };
 
-    public static InstanceGateApproval ForPending(string group, StateRecord pending, GenerationPair generations, DateTimeOffset expiresAt, TimeProvider clock, TimeSpan clockRegressionBound) =>
+    public static InstanceGateApproval ForPending(string group, StateRecord pending, GenerationPair generations, DateTimeOffset expiresAt, TimeProvider clock, TimeSpan clockRegressionBound, (RedisKey Key, string Sum)? allowed = null) =>
         new(group, pending.Prev, pending.State, pending.Direction, pending.NPop, pending.Ep, pending.Id, pending.MoveId, pending.Claim, generations, expiresAt, clock, clockRegressionBound)
         {
             CloseFields = pending.State == KeyMoveStates.Done ? InstanceGateWrite.ReadCloseFields(pending) : null,
+            AllowedRecord = allowed,
         };
 
     public static string? Transition(string previous, string state, string direction, int nPop)
@@ -99,7 +104,7 @@ internal sealed record InstanceGateApproval(
         // shortfall through execution, even if the leader and Redis wall clocks move together.
         // Redis expiration can still see the key in the deadline millisecond itself.
         var deadline = (redisTime + (remaining - ClockRegressionBound)).ToUnixTimeMilliseconds() - 1;
-        return deadline > 0 ? new InstanceGateWrite(deadline, CloseFields) : null;
+        return deadline > 0 ? new InstanceGateWrite(deadline, CloseFields, AllowedRecord) : null;
     }
 
     public bool Matches(string group, StateExpectation expected, StateTarget target)

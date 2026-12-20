@@ -282,8 +282,8 @@ public sealed class InstanceMarkerSweeperTests(TwoServerFixture fixture)
         var ordinary = kit.LibraryPrefix + "c1:ordinary";
         await MarkAsync(kit, marking, other, allowed, "m1");
         await MarkAsync(kit, marking, other, ordinary, "m1");
-        var field = marking == RecordSide.Src ? StateFields.AllowedKeysSource : StateFields.AllowedKeysDestination;
-        await kit.RawDst.HashSetAsync(kit.StateKey, field, "v1:" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes((marking == RecordSide.Src ? kit.SrcPrefix : kit.DstPrefix) + (string)Records(kit, marking, allowed).Effect.Data!)));
+        var hex = "v1:" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes((marking == RecordSide.Src ? kit.SrcPrefix : kit.DstPrefix) + (string)Records(kit, marking, allowed).Effect.Data!));
+        await kit.WriteAllowedAsync(keys: marking == RecordSide.Src ? (hex, "v1:") : ("v1:", hex));
         var sweeper = Sweeper(kit, _ => kit.ReadStateAsync());
 
         await PassAsync(sweeper);
@@ -301,7 +301,7 @@ public sealed class InstanceMarkerSweeperTests(TwoServerFixture fixture)
         await using var kit = await OpenAsync(reverse: false);
         var logical = kit.LibraryPrefix + "c1:marked";
         await MarkAsync(kit, RecordSide.Dst, RecordSide.Src, logical, "m1");
-        await kit.RawDst.HashDeleteAsync(kit.StateKey, StateFields.AllowedKeysDestination);
+        await kit.RawDst.KeyDeleteAsync(kit.AllowedKey(RecordSide.Dst));
         var reports = new List<(string Kind, string Detail)>();
         var sweeper = Sweeper(kit, _ => kit.ReadStateAsync(), report: (kind, detail) => reports.Add((kind, detail)));
 
@@ -389,7 +389,7 @@ public sealed class InstanceMarkerSweeperTests(TwoServerFixture fixture)
         }
 
         return new InstanceMarkerSweeper(
-            kit.Group, witness, sides, InstanceKeyOwners.Of(space, kit.Group), readState, kit.Views.Changes, OrphanAfter, kit.Time, report, hashFields: InstanceKeyOwners.HashFieldsOf(space, kit.Group, hashFields));
+            kit.Group, witness, sides, InstanceKeyOwners.Of(space, kit.Group), readState, kit.Views.Changes, OrphanAfter, kit.Time, report, hashFields: InstanceKeyOwners.HashFieldsOf(space, kit.Group, hashFields), records: kit.AllowedRecords);
     }
 
     private async Task<TwoServerKit> OpenAsync(bool reverse)
@@ -398,6 +398,7 @@ public sealed class InstanceMarkerSweeperTests(TwoServerFixture fixture)
         try
         {
             var state = await kit.SeedAsync();
+            await kit.WriteAllowedAsync();
             (await kit.RunAsync(state, TwoServerKit.Target(state, KeyMoveStates.Copying) with { NPop = 1 })).Outcome.Should().Be(TransitionOutcome.Completed);
             if (reverse)
             {

@@ -198,6 +198,7 @@ UiPath.Caching.Migration.RouterBuilder.UseWriteFormatWhen(System.Func<string!, S
 UiPath.Caching.Migration.KeyMoveBuilder
 UiPath.Caching.Migration.KeyMoveBuilder.AddCache(UiPath.Caching.Migration.KeyMoveCacheRegistration! cache) -> UiPath.Caching.Migration.KeyMoveBuilder!
 UiPath.Caching.Migration.KeyMoveBuilder.AddGroup(string! name, bool listed = false) -> UiPath.Caching.Migration.KeyMoveBuilder!
+UiPath.Caching.Migration.KeyMoveBuilder.AddFactoryCache<T>(UiPath.Caching.CacheDefinition<T>! definition) -> UiPath.Caching.Migration.KeyMoveBuilder!
 UiPath.Caching.Migration.KeyMoveBuilder.UseLibraryKeyPrefix(string! prefix) -> UiPath.Caching.Migration.KeyMoveBuilder!
 UiPath.Caching.Migration.KeyMoveCacheRegistration
 UiPath.Caching.Migration.KeyMoveCacheRegistration.AcceptRefill.get -> bool

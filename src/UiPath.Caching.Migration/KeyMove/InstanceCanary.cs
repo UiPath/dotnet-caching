@@ -9,7 +9,8 @@ internal sealed class InstanceCanary(
     TimeProvider time,
     TimeSpan reuseFor,
     int count = 500,
-    Func<string, Func<string, InstanceKeyOwnership>>? ownership = null)
+    Func<string, Func<string, InstanceKeyOwnership>>? ownership = null,
+    IInstanceAllowedKeyRecords? records = null)
 {
     private const string EndCursor = "0";
 
@@ -25,7 +26,7 @@ internal sealed class InstanceCanary(
         }
 
         // The keys the start allowed come with the move; with no readable record the canary cannot tell which source keys the move leaves, so it gives no evidence.
-        if (InstanceAllowedKeys.Persisted(state) is not { } allowed)
+        if (records is null || await records.ReadAsync(group, cancellationToken).ConfigureAwait(false) is not { } allowed)
         {
             _last.TryRemove(group, out _);
             return null;

@@ -2,18 +2,18 @@ using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
-// Once a move has started, every inventory leaves out the keys the start stored with it, whatever the leader that reads it is configured to allow.
+// Once a move has started, every inventory leaves out the keys the start wrote to the move's record, whatever the leader that reads it is configured to allow.
 public sealed partial class InstanceMoveGateTests
 {
     private const string StoredSource = "v1:AA";
     private const string StoredDestination = "v1:BB";
 
     [Fact]
-    public async Task The_close_inventory_of_a_started_move_reads_the_stored_keys_and_not_this_leaders_settings()
+    public async Task The_close_inventory_of_a_started_move_reads_the_record_and_not_this_leaders_settings()
     {
         var requests = new List<(RecordSide Role, GateInventoryRead Request)>();
         var (input, _) = CloseCase();
-        input = Recording(input with { Start = input.Start with { State = Stored(input.Start.State) } }, requests) with
+        input = Recording(input with { AllowedRecords = Record(StoredSource, StoredDestination) }, requests) with
         {
             Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10, AllowedSourceKeys: ["from-this-leaders-settings"]),
         };
@@ -25,11 +25,11 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Fact]
-    public async Task The_copy_inventories_of_a_started_move_read_the_stored_keys_on_both_sides()
+    public async Task The_copy_inventories_of_a_started_move_read_the_record_on_both_sides()
     {
         var requests = new List<(RecordSide Role, GateInventoryRead Request)>();
         var (input, target) = CopyCase();
-        input = Recording(input with { Start = input.Start with { State = Stored(input.Start.State) } }, requests);
+        input = Recording(input with { AllowedRecords = Record(StoredSource, StoredDestination) }, requests);
 
         await InstanceMoveGates.BeforeCopyAsync(input, PlannerKit.Defaults, Ct, target);
 
@@ -37,18 +37,12 @@ public sealed partial class InstanceMoveGateTests
         requests.Should().OnlyContain(read => read.Request.Allowed != null && read.Request.Allowed.Signature == "AA|BB");
     }
 
-    [Theory]
-    [InlineData(null, null)]
-    [InlineData(null, StoredDestination)]
-    [InlineData(StoredSource, null)]
-    [InlineData("garbage", StoredDestination)]
-    public async Task A_started_move_whose_stored_keys_are_missing_or_unreadable_has_no_inventory(string? source, string? destination)
+    [Fact]
+    public async Task A_started_move_with_no_readable_record_has_no_inventory()
     {
         var requests = new List<(RecordSide Role, GateInventoryRead Request)>();
         var (input, _) = CloseCase();
-        var state = input.Start.State;
-        state = Stored(state, source, destination);
-        input = Recording(input with { Start = input.Start with { State = state } }, requests);
+        input = Recording(input with { AllowedRecords = new FakeAllowedKeyRecords() }, requests);
 
         var failures = await InstanceMoveGates.CloseInventoryAsync(input, Ct);
 
@@ -57,22 +51,37 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Fact]
+    public async Task A_started_move_whose_record_store_cannot_be_read_has_no_inventory()
+    {
+        var requests = new List<(RecordSide Role, GateInventoryRead Request)>();
+        var (input, _) = CloseCase();
+        input = Recording(input with { AllowedRecords = null }, requests);
+
+        var failures = await InstanceMoveGates.CloseInventoryAsync(input, Ct);
+
+        requests.Should().BeEmpty();
+        failures.Should().Contain(failure => failure.Reason == InstanceMover.AllowedKeysWait);
+    }
+
+    [Fact]
     public async Task Before_the_start_the_inventory_still_takes_this_nodes_settings()
     {
         var requests = new List<(RecordSide Role, GateInventoryRead Request)>();
-        var input = Recording(Ready(), requests);
+        var records = new FakeAllowedKeyRecords();
+        var input = Recording(Ready() with { AllowedRecords = records }, requests);
 
         await CheckAsync(input);
 
         requests.Should().NotBeEmpty();
         requests.Should().OnlyContain(read => read.Request.Allowed == null);
+        records.Reads.Should().Be(0, "a fresh start has no record to read");
     }
 
     [Fact]
-    public async Task A_new_leader_recovering_a_pending_start_reads_the_keys_the_start_stored_and_not_its_own_settings()
+    public async Task A_new_leader_recovering_a_pending_start_reads_the_keys_the_start_wrote_and_not_its_own_settings()
     {
         var requests = new List<(RecordSide Role, GateInventoryRead Request)>();
-        var (input, pending) = PendingStart(StoredSource, StoredDestination, requests);
+        var (input, pending) = PendingStart(Record(StoredSource, StoredDestination), requests);
         input = input with
         {
             Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10, AllowedSourceKeys: ["app:newly-allowed"]),
@@ -86,48 +95,106 @@ public sealed partial class InstanceMoveGateTests
         requests.Should().OnlyContain(read => read.Request.Allowed != null && read.Request.Allowed.Signature == "AA|BB");
     }
 
-    [Theory]
-    [InlineData(null, null)]
-    [InlineData(null, StoredDestination)]
-    [InlineData(StoredSource, null)]
-    [InlineData("garbage", StoredDestination)]
-    public async Task A_new_leader_recovering_a_pending_start_without_readable_stored_keys_fails_closed(string? source, string? destination)
+    [Fact]
+    public async Task A_new_leader_recovering_a_pending_start_without_a_readable_record_fails_closed()
     {
         var requests = new List<(RecordSide Role, GateInventoryRead Request)>();
-        var (input, pending) = PendingStart(source, destination, requests);
+        var (input, pending) = PendingStart(new FakeAllowedKeyRecords(), requests);
 
         var decision = await RecoverAsync(input, pending);
 
-        requests.Should().BeEmpty("a start that stored no readable keys has no inventory to approve");
+        requests.Should().BeEmpty("a start that wrote no readable record has no inventory to approve");
         decision.Approval.Should().BeNull();
         decision.Failures.Should().Contain(failure => failure.Reason == InstanceMover.AllowedKeysWait);
     }
 
-    private static (InstanceMoveGateInput Input, StateRecord Pending) PendingStart(
-        string? source, string? destination, List<(RecordSide Role, GateInventoryRead Request)> requests)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Switching_a_group_whose_record_cannot_be_read_is_refused_on_entry_and_on_recovery(bool resume)
+    {
+        var prior = PlannerKit.State(KeyMoveStates.Preparing, claim: OwnToken);
+        var target = TwoServerKit.Target(prior, KeyMoveStates.Switching);
+        var pending = ToPending(prior, target);
+        var input = CopyInput(prior, resume ? pending : prior) with { AllowedRecords = new FakeAllowedKeyRecords() };
+        input = input with { Start = input.Start with { Facts = new FakeGroupFacts { NoOrigin = true } } };
+
+        var verdict = resume
+            ? await RecoverAsync(input, pending)
+            : await InstanceMoveGates.BeforeSwitchAsync(input, PlannerKit.Defaults, target, Ct);
+
+        verdict.Approval.Should().BeNull("no approval lets the NoOrigin writes close for a group whose keys cannot be read");
+        verdict.Failures.Should().ContainSingle().Which.Reason.Should().Be(InstanceMover.AllowedKeysWait);
+    }
+
+    [Fact]
+    public async Task Close_refuses_a_canary_made_for_other_allowed_keys()
+    {
+        var (input, target) = CloseCase();
+        var copied = input.Start.State;
+        input = input with
+        {
+            AllowedRecords = Record(StoredSource, StoredDestination),
+            ReadCanary = (_, _, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, input.Time.GetUtcNow(), input.Time) with { AllowedSignature = "CC|BB" }),
+        };
+
+        var decision = await InstanceMoveGates.BeforeCloseAsync(input, CloseOptions, target, Ct);
+
+        decision.Approval.Should().BeNull();
+        decision.Failures.Should().Contain(failure => failure.Gate == KeyMoveGateIds.CloseCanary);
+    }
+
+    [Fact]
+    public async Task The_approval_of_a_later_step_binds_the_sum_of_the_record_it_read()
+    {
+        var (input, target) = CopyCase();
+        var records = Record(StoredSource, StoredDestination);
+        input = Recording(input with { AllowedRecords = records }, []);
+
+        var decision = await InstanceMoveGates.BeforeCopyAsync(input, PlannerKit.Defaults, Ct, target);
+
+        var write = decision.Approval!.ForWrite(input.Time.GetUtcNow());
+        write!.AllowedRecord.Should().Be((records.Key(Group), InstanceAllowedKeys.FromEncoded(1, (StoredSource, StoredDestination)).Sum));
+    }
+
+    [Fact]
+    public async Task The_start_approval_binds_the_checksum_of_the_record_it_will_write_before_the_state_leaves_off()
     {
         var input = Ready();
         var prior = input.Start.State with { Direction = "none" };
         var target = TwoServerKit.Target(prior);
-        var pending = Stored(ToPending(prior, target), source, destination);
-        return (Recording(input with { Start = input.Start with { State = prior } }, requests), pending);
+        var records = new FakeAllowedKeyRecords();
+        input = WithViews(input with { Start = input.Start with { State = prior }, AllowedRecords = records, ApprovedAllowedKeys = (StoredSource, StoredDestination) });
+
+        var decision = await InstanceMoveGates.BeforeStartAsync(input, PlannerKit.Defaults, Ct, target);
+
+        decision.Failures.Should().BeEmpty();
+        decision.Approval!.ForWrite(input.Time.GetUtcNow())!.AllowedRecord.Should().Be((records.Key(Group), InstanceAllowedKeys.Checksum(target.MoveId ?? target.Ep, StoredSource, StoredDestination)));
+        records.Reads.Should().Be(0, "the record does not exist yet; the start writes it");
     }
-    private static StateRecord Stored(StateRecord state, string? source = StoredSource, string? destination = StoredDestination)
+
+    [Fact]
+    public async Task A_pending_hash_matches_its_approval_whatever_old_allowed_key_fields_it_holds()
     {
-        var values = state.Values!.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
-        values.Remove(StateFields.AllowedKeysSource);
-        values.Remove(StateFields.AllowedKeysDestination);
-        if (source is not null)
-        {
-            values[StateFields.AllowedKeysSource] = source;
-        }
+        var time = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var prior = PlannerKit.State(KeyMoveStates.Preparing, claim: OwnToken);
+        var pending = ToPending(prior, TwoServerKit.Target(prior, KeyMoveStates.Switching));
+        var approval = InstanceGateApproval.ForPending(Group, pending, new GenerationPair(Generation, Generation), time.GetUtcNow().AddSeconds(6), time, TimeSpan.FromSeconds(1));
 
-        if (destination is not null)
-        {
-            values[StateFields.AllowedKeysDestination] = destination;
-        }
+        approval.Matches(Group, pending).Should().BeTrue();
+        approval.Matches(Group, pending.With(("ak:src", "v1:CC"))).Should().BeTrue("the state no longer carries the allowed keys, so a field of an older move is no part of the match");
+    }
 
-        return state with { Values = values };
+    private static FakeAllowedKeyRecords Record(string source, string destination) => new FakeAllowedKeyRecords().With(Group, (source, destination));
+
+    private static (InstanceMoveGateInput Input, StateRecord Pending) PendingStart(
+        FakeAllowedKeyRecords records, List<(RecordSide Role, GateInventoryRead Request)> requests)
+    {
+        var input = Ready() with { AllowedRecords = records };
+        var prior = input.Start.State with { Direction = "none" };
+        var target = TwoServerKit.Target(prior);
+        var pending = ToPending(prior, target);
+        return (Recording(input with { Start = input.Start with { State = prior } }, requests), pending);
     }
 
     private static InstanceMoveGateInput Recording(InstanceMoveGateInput input, List<(RecordSide Role, GateInventoryRead Request)> requests) => input with

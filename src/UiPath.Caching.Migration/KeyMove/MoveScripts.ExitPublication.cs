@@ -30,11 +30,12 @@ internal sealed partial class MoveScripts
     internal static RecordOp ExitTransitOp(RedisKey state, RedisKey control, StateExpectation expected, StateTarget target, LeaseFence fence, ExitPublication exit, InstanceGateWrite? gate = null)
     {
         var (args, _, _) = TransitArguments(expected, target, fence);
-        RedisValue[] arguments = [.. GateArguments(args, gate), exit.Destination.FencedGeneration, exit.Source.Ep];
+        RedisKey[] keys = [state, fence.Key, control];
+        RedisValue[] arguments = [.. GateArguments(args, gate, keys.Length), exit.Destination.FencedGeneration, exit.Source.Ep];
         var script = gate is null ? BoundTransitScript : GatedTransitScript;
         return new RecordOp(
             state,
-            t => t.ScriptEvaluateAsync(script, [state, fence.Key, control], arguments, Master),
+            t => t.ScriptEvaluateAsync(script, GateKeys(keys, gate), arguments, Master),
             _ => new ConditionPlan(ExitPublicationRefused, [], null),
             held => Field(held, StateFields.Ep) == target.Ep.ToString(CultureInfo.InvariantCulture) && Field(held, StateFields.Id) == target.Id &&
                 (Field(held, StateFields.Durable) == "1" || Field(held, StateFields.Prev) == target.Prev),

@@ -173,6 +173,13 @@ internal sealed class MoveKeyNames
         };
     }
 
+    /// <summary>The allowed keys the group's move started with, written once at the start on both instances and never changed or synced; in the slot of the state hash.</summary>
+    public RedisKey AllowedKeys(string group)
+    {
+        ValidateName(group, nameof(group));
+        return $"{LibraryPrefix}{Keyspace}:{{{group}}}:allowed";
+    }
+
     /// <summary>The leader lease of the group, in the slot of its state hash.</summary>
     public RedisKey Lead(string group)
     {
