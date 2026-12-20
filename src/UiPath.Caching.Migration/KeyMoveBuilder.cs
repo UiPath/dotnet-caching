@@ -123,7 +123,7 @@ public sealed class KeyMoveBuilder
         _composer = KeyOwnership.ComposerOf(strategy);
         return this;
     }
-    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null, IReadOnlySet<string>? instanceGroups = null, IReadOnlyDictionary<string, int>? hashMaxFields = null, KeyComposer? composer = null, bool deferPlacement = false, KeyComposer? setComposer = null)
+    internal KeyMoveSetup Build(IMigrationStageSource stages, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, IReadOnlySet<string>? hashNames = null, IReadOnlySet<string>? setNames = null, IReadOnlySet<string>? instanceGroups = null, IReadOnlyDictionary<string, int>? hashMaxFields = null, KeyComposer? composer = null, bool deferPlacement = false)
     {
         composer ??= _composer;
         var prefix = _libraryPrefix ?? throw new InvalidOperationException("Key move needs UseLibraryKeyPrefix.");
@@ -151,7 +151,7 @@ public sealed class KeyMoveBuilder
                 throw new InvalidOperationException($"The key move cache '{cache.Name}' is added twice; a cache belongs to one group and is registered once.");
             }
 
-            caches.Add(Convert(cache, groups, routed, readVersion, prefix, hashNames, setNames, hashMaxFields, composer, deferPlacement, setComposer));
+            caches.Add(Convert(cache, groups, routed, readVersion, prefix, hashNames, setNames, hashMaxFields, composer, deferPlacement));
         }
 
         ValidateRelationships(groups, caches, names, routed);
@@ -189,12 +189,10 @@ public sealed class KeyMoveBuilder
     private static int HashCapOf(string name, IReadOnlyDictionary<string, int>? hashMaxFields) =>
         hashMaxFields is not null && hashMaxFields.TryGetValue(name, out var cap) ? cap : InstancePromotionOptions.DefaultMaxHashFields;
 
-    private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, string prefix, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? setNames, IReadOnlyDictionary<string, int>? hashMaxFields, KeyComposer? composer, bool deferPlacement, KeyComposer? setComposer)
+    private static KeyMoveCache Convert(KeyMoveCacheRegistration cache, HashSet<string> groups, IReadOnlyDictionary<string, RoutedEntry> routed, Func<Func<string>, string?> readVersion, string prefix, IReadOnlySet<string>? hashNames, IReadOnlySet<string>? setNames, IReadOnlyDictionary<string, int>? hashMaxFields, KeyComposer? composer, bool deferPlacement)
     {
         var kind = KindOf(cache, hashNames, setNames);
 
-        // A set cache resolves its own key strategy, so its keys are placed by that layout and not by the string and hash caches'.
-        composer = kind == KeyMoveKind.Set ? setComposer ?? composer : composer;
         var router = RequireRoutedCache(cache, groups, routed);
         RefuseOtherParts(cache, router);
         var parts = CurrentParts(cache, router.Version, router.InPlaceKey, readVersion);

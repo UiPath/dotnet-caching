@@ -547,28 +547,28 @@ public static partial class RouterServiceCollectionExtensions
         }
 
         // A hash cache resolves its key strategy by its own type, so a factory can lay its keys out differently from a string cache's.
-        var layouts = wanted.Select(kind => (Kind: kind, Composer: KeyOwnership.ComposerOf(RedisKeyStrategies.Resolve(redis, cache, kind == KeyMoveKind.Hash ? typeof(RedisHashCache) : typeof(RedisCache))))).ToList();
-        var first = layouts[0];
-        foreach (var other in layouts.Skip(1))
+        return OneLayout(KindLayouts(redis, cache, wanted));
+    }
+
+    internal static List<(string Name, KeyComposer Composer)> KindLayouts(RedisCacheOptions redis, CacheOptions cache, IEnumerable<KeyMoveKind> wanted) =>
+        [.. wanted.Select(kind => (Name: kind == KeyMoveKind.Hash ? "hash caches" : "string caches", Composer: KeyOwnership.ComposerOf(RedisKeyStrategies.Resolve(redis, cache, kind == KeyMoveKind.Hash ? typeof(RedisHashCache) : typeof(RedisCache)))))];
+
+    /// <summary>The one composer every layout of a move shares.</summary>
+    /// <exception cref="InvalidOperationException">The layouts differ in placement, separator or affix; the message names each kind and its layout.</exception>
+    internal static KeyComposer OneLayout(IReadOnlyList<(string Name, KeyComposer Composer)> layouts)
+    {
+        var (_, first) = layouts[0];
+        foreach (var (_, other) in layouts.Skip(1))
         {
-            if (other.Composer.Placement != first.Composer.Placement || (first.Composer.Placement == KeyPlacement.Suffix && other.Composer.LayoutAffix != first.Composer.LayoutAffix))
+            if (other.Placement != first.Placement || other.Separator != first.Separator || other.LayoutAffix != first.LayoutAffix)
             {
-                throw new InvalidOperationException($"The key strategies of the caches in the key move lay their keys out differently ({first.Kind}: {first.Composer.Placement} '{first.Composer.LayoutAffix}', {other.Kind}: {other.Composer.Placement} '{other.Composer.LayoutAffix}'), which one key space cannot express. Move the cache kinds in separate groups of an application that gives them one layout, or give them one.");
+                var described = string.Join(" while ", layouts.Select(layout => $"the {layout.Name} use {layout.Composer.Placement.ToString().ToLowerInvariant()} '{layout.Composer.LayoutAffix}' (separator '{layout.Composer.Separator}')"));
+                throw new InvalidOperationException($"A key move needs one key layout across its caches and sets, and {described}. Give the caches and sets of the move one key strategy layout, or move them in separate applications.");
             }
         }
 
-        return first.Composer;
+        return first;
     }
-
-    /// <summary>The composer of the layout the application's Redis key strategy reports for its set caches, which resolve a strategy of their own; null when the application has no Redis cache options.</summary>
-    /// <exception cref="InvalidOperationException">The strategy reports an opaque layout, so the key move cannot tell which keys are the set caches'.</exception>
-    internal static KeyComposer? ApplicationSetComposer(IServiceProvider root)
-    {
-        var redis = root.GetService<IOptions<RedisCacheOptions>>()?.Value;
-        var cache = root.GetService<IOptions<CacheOptions>>()?.Value;
-        return redis is null || cache is null ? null : KeyOwnership.ComposerOf(RedisKeyStrategies.Resolve(redis, cache, RedisSetCache.RedisSetKeyspace));
-    }
-
     // The keys of a factory cache are named by the application's Redis key strategy, which its options give once the router is created.
     internal static IReadOnlyList<string> FactoryCachePrefixes(IServiceProvider root, KeyMoveSetup? setup)
     {
@@ -609,8 +609,25 @@ public static partial class RouterServiceCollectionExtensions
             return;
         }
 
+        // Factory-built sets are resolved first: their own options give their layout, not the application's.
+        builder.ResolveSets(root);
         var kinds = builder.KeyMove.Caches.Select(cache => cache.Kind).ToList();
-        builder.PlaceKeyMove(ApplicationKeyComposer(root, kinds), kinds.Contains(KeyMoveKind.Set) ? ApplicationSetComposer(root) : null);
+        var redis = root.GetService<IOptions<RedisCacheOptions>>()?.Value;
+        var options = root.GetService<IOptions<CacheOptions>>()?.Value;
+        KeyComposer? composer = null;
+        if (redis is not null && options is not null)
+        {
+            var layouts = KindLayouts(redis, options, kinds.Where(kind => kind != KeyMoveKind.Set).Distinct());
+            foreach (var set in builder.KeyMove.Caches.Where(cache => cache.Kind == KeyMoveKind.Set))
+            {
+                var strategy = builder.SetCacheOf(set.Name) is RedisSetCache own ? own.RedisKeyStrategy : RedisKeyStrategies.Resolve(redis, options, RedisSetCache.RedisSetKeyspace);
+                layouts.Add(($"sets ({set.Name})", KeyOwnership.ComposerOf(strategy)));
+            }
+
+            composer = layouts.Count > 0 ? OneLayout(layouts) : null;
+        }
+
+        builder.PlaceKeyMove(composer);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

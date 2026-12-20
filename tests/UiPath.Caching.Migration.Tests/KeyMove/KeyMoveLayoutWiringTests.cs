@@ -94,7 +94,7 @@ public sealed class KeyMoveLayoutWiringTests
 
         var act = () => RouterServiceCollectionExtensions.ApplicationKeyComposer(provider, [KeyMoveKind.String, KeyMoveKind.Hash]);
 
-        act.Should().Throw<InvalidOperationException>().WithMessage("*lay their keys out differently*");
+        act.Should().Throw<InvalidOperationException>().WithMessage("*one key layout*the string caches use*the hash caches use*");
     }
 
     [Fact]

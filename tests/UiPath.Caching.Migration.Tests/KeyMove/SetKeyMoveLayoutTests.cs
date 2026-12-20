@@ -18,8 +18,9 @@ public sealed class SetKeyMoveLayoutTests
     [Fact]
     public void A_set_key_is_never_claimed_or_swept_by_a_string_cache_whose_parser_reads_it()
     {
-        using var provider = Build(new SetFactory(new LayoutStrategy(Suffix()), new LayoutStrategy(Suffix())));
-        var builder = Move(StringCache("old:", "new:"), SetRegistration("q:", "old:queue:"));
+        var factory = new SetFactory(new LayoutStrategy(Suffix()), new LayoutStrategy(Suffix()));
+        using var provider = Build(factory);
+        var builder = Move(StringCache("old:", "new:"), SetRegistration("q:", "old:queue:"), factory);
 
         builder.BuildKeyMove(deferPlacement: true);
         RouterServiceCollectionExtensions.PlaceKeyMove(provider, builder);
@@ -31,37 +32,53 @@ public sealed class SetKeyMoveLayoutTests
     }
 
     [Fact]
-    public void Suffix_hashes_beside_prefix_sets_are_each_placed_by_their_own_layout()
+    public void Suffix_caches_beside_prefix_sets_are_refused_naming_each_layout()
     {
-        var sets = new PrefixRedisKeyStrategy("app:se", ':');
-        using var provider = Build(new SetFactory(new LayoutStrategy(Suffix()), sets));
-        var builder = Move(StringCache("old:", "new:"), SetRegistration("queue:", "lib:n:queue:"));
-
-        builder.BuildKeyMove(deferPlacement: true);
-        RouterServiceCollectionExtensions.PlaceKeyMove(provider, builder);
-
-        var setup = builder.KeyMove!;
-        setup.Composer.Should().NotBeNull().And.Match<KeyComposer>(composer => composer.Placement == KeyPlacement.Suffix);
-        setup.Caches.Should().HaveCount(2).And.Contain(cache => cache.Name == "queue" && cache.Kind == KeyMoveKind.Set);
-    }
-
-    [Fact]
-    public void A_set_registration_is_held_to_the_set_layout_and_not_to_the_string_layout()
-    {
-        using var provider = Build(new SetFactory(new LayoutStrategy(Suffix()), new PrefixRedisKeyStrategy("app:se", ':')));
-        var builder = Move(StringCache("old:", "new:"), SetRegistration("queue:", "old:queue:"));
+        var factory = new SetFactory(new LayoutStrategy(Suffix()), new PrefixRedisKeyStrategy("app:se", ':'));
+        using var provider = Build(factory);
+        var builder = Move(StringCache("old:", "new:"), SetRegistration("queue:", "lib:n:queue:"), factory);
 
         builder.BuildKeyMove(deferPlacement: true);
         var act = () => RouterServiceCollectionExtensions.PlaceKeyMove(provider, builder);
 
-        act.Should().Throw<InvalidOperationException>().WithMessage("*outside the application's namespace*");
+        act.Should().Throw<InvalidOperationException>().WithMessage("*one key layout*the string caches use suffix '.app.s'*the sets (queue) use prefix*");
+    }
+
+    [Fact]
+    public void A_set_built_by_a_factory_is_checked_against_its_own_layout_and_a_different_one_is_refused()
+    {
+        var application = new SetFactory(new LayoutStrategy(Suffix()), new LayoutStrategy(Suffix()));
+        using var provider = Build(application);
+        var own = new SetFactory(new PrefixRedisKeyStrategy("app:se", ':'), new PrefixRedisKeyStrategy("app:se", ':'));
+        var builder = Move(StringCache("old:", "new:"), SetRegistration("q:", "old:queue:"), own, viaFactory: true);
+
+        builder.BuildKeyMove(deferPlacement: true);
+        var act = () => RouterServiceCollectionExtensions.PlaceKeyMove(provider, builder);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*one key layout*");
+    }
+
+    [Fact]
+    public void A_set_built_by_a_factory_with_the_same_suffix_layout_is_accepted_even_when_the_application_default_for_sets_differs()
+    {
+        var application = new SetFactory(new LayoutStrategy(Suffix()), new PrefixRedisKeyStrategy("app:se", ':'));
+        using var provider = Build(application);
+        var own = new SetFactory(new LayoutStrategy(Suffix()), new LayoutStrategy(Suffix()));
+        var builder = Move(StringCache("old:", "new:"), SetRegistration("q:", "old:queue:"), own, viaFactory: true);
+
+        builder.BuildKeyMove(deferPlacement: true);
+        RouterServiceCollectionExtensions.PlaceKeyMove(provider, builder);
+
+        builder.KeyMove!.Composer.Should().NotBeNull().And.Match<KeyComposer>(composer => composer.Placement == KeyPlacement.Suffix);
+        builder.KeyMove.Caches.Should().Contain(cache => cache.Name == "queue" && cache.Kind == KeyMoveKind.Set);
     }
 
     [Fact]
     public void An_opaque_set_layout_refuses_a_move_that_holds_a_set_and_names_the_strategy()
     {
-        using var provider = Build(new SetFactory(new LayoutStrategy(Suffix()), new LayoutStrategy(KeyLayout.Opaque)));
-        var builder = Move(StringCache("old:", "new:"), SetRegistration("queue:", "lib:n:queue:"));
+        var factory = new SetFactory(new LayoutStrategy(Suffix()), new LayoutStrategy(KeyLayout.Opaque));
+        using var provider = Build(factory);
+        var builder = Move(StringCache("old:", "new:"), SetRegistration("queue:", "lib:n:queue:"), factory);
 
         builder.BuildKeyMove(deferPlacement: true);
         var act = () => RouterServiceCollectionExtensions.PlaceKeyMove(provider, builder);
@@ -80,7 +97,6 @@ public sealed class SetKeyMoveLayoutTests
 
         builder.KeyMove!.Composer.Should().NotBeNull();
     }
-
     private static KeyLayout Suffix() => new('.', KeyPlacement.Suffix, "app.s");
 
     private static KeyMoveCacheRegistration StringCache(string inPlaceHead, string standardHead) => new()
@@ -106,12 +122,19 @@ public sealed class SetKeyMoveLayoutTests
 
     private static string? Strip(string key, string head) => key.StartsWith(head, StringComparison.Ordinal) && key.EndsWith(Tail, StringComparison.Ordinal) ? key[head.Length..^Tail.Length] : null;
 
-    private static RouterBuilder Move(KeyMoveCacheRegistration items, KeyMoveCacheRegistration? set = null)
+    private static RouterBuilder Move(KeyMoveCacheRegistration items, KeyMoveCacheRegistration? set = null, IRedisKeyStrategyFactory? setStrategies = null, bool viaFactory = false)
     {
         var builder = new RouterBuilder().Add(new RouterCacheRegistration<Item> { Name = "items", Group = Group, Source = new FakeBackend([], new ManualTimeProvider(DateTimeOffset.UnixEpoch)), RedisKey = key => key });
         if (set is not null)
         {
-            builder.AddSet(new RouterSetCacheRegistration { Name = "queue", Group = Group, Cache = SetCache(), RedisKey = key => key });
+            if (viaFactory)
+            {
+                builder.AddSet(new RouterSetCacheRegistration { Name = "queue", Group = Group, RedisKey = key => key }, _ => SetCache(setStrategies));
+            }
+            else
+            {
+                builder.AddSet(new RouterSetCacheRegistration { Name = "queue", Group = Group, Cache = SetCache(setStrategies), RedisKey = key => key });
+            }
         }
 
         var options = new InstanceMoveOptions { Source = InterceptingProxy.Wrap<IRedisConnector>(null!, (_, _) => null), StageSource = new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)), Groups = [Group], ClockRegressionBound = TimeSpan.Zero };
@@ -127,12 +150,12 @@ public sealed class SetKeyMoveLayoutTests
         });
     }
 
-    private static RedisSetCache SetCache() => new(
+    private static RedisSetCache SetCache(IRedisKeyStrategyFactory? strategies) => new(
         Substitute.For<IRedisConnector>(),
         Substitute.For<ISerializerProxy<byte[]>>(),
         Substitute.For<IResiliencePipelineProvider>(),
         Substitute.For<ICachingTelemetryProvider>(),
-        new RedisCacheOptions(),
+        new RedisCacheOptions { RedisKeyStrategyFactory = strategies },
         new CacheOptions { KeyNamespace = "app" },
         new RedisSetCacheOptions(),
         Substitute.For<ICachePolicyFactory>(),

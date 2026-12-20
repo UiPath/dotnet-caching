@@ -62,7 +62,7 @@ public sealed class HashKeyMoveLayoutTests
         builder.BuildKeyMove(deferPlacement: true);
         var act = () => RouterServiceCollectionExtensions.PlaceKeyMove(provider, builder);
 
-        act.Should().Throw<InvalidOperationException>().WithMessage("*lay their keys out differently*");
+        act.Should().Throw<InvalidOperationException>().WithMessage("*one key layout*the string caches use*the hash caches use*");
     }
 
     [Fact]

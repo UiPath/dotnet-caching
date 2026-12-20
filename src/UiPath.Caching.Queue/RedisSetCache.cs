@@ -57,6 +57,9 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
 
     internal IResiliencePipeline PopPipeline { get; }
 
+    // The key layout this cache's own options give, which a key move checks against the layout of the other caches in the move.
+    internal IRedisKeyStrategy RedisKeyStrategy => _redisKeyStrategy;
+
     internal ICachingTelemetryProvider TelemetryProvider => Telemetry;
 
     internal Action<Exception> LogFailure { get; }
