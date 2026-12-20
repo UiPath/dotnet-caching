@@ -162,6 +162,9 @@ public class KeyComposerTests
     [InlineData("*[\\]|app|st", false)]
     [InlineData("*[^a-]|app|st", false)]
     [InlineData("*[^a]|app|st", true)]
+    [InlineData("*[a-é-]|app|st", false)]
+    [InlineData("*[é]|app|st", false)]
+    [InlineData("é*|app|st", true)]
     public void A_suffix_glob_must_end_in_the_literal_tail_and_leave_no_bracket_open(string pattern, bool stays) =>
         new KeyComposer('|', KeyPlacement.Suffix, shardKey: false).GlobStaysIn(pattern, "|app|st").Should().Be(stays);
 

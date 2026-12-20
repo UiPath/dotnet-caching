@@ -512,11 +512,11 @@ public sealed class RouterBuilder
     }
 
     /// <summary>Builds the key move registration again for the application's key layout, with every check the registration time deferred. Null keeps the library prefix leading.</summary>
-    internal void PlaceKeyMove(KeyComposer? composer)
+    internal void PlaceKeyMove(KeyComposer? composer, IReadOnlyDictionary<string, KeyComposer>? composers = null)
     {
         if (_keyMove is { } given)
         {
-            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames, InstanceMove is null ? null : InstanceMoveGroups, _hashMaxFields, composer);
+            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames, InstanceMove is null ? null : InstanceMoveGroups, _hashMaxFields, composer, composers: composers);
         }
     }
 
@@ -535,11 +535,19 @@ public sealed class RouterBuilder
         }
     }
 
-    /// <summary>Builds the set caches registered with a factory and checks them as <see cref="BuildKeyMove"/> checks the others; the router is created only after. </summary>
+    /// <summary>The set cache registered under a name, once it is built; null before a factory-built one is.</summary>
+    internal ISetCache? SetCacheOf(string name) => _setCaches.GetValueOrDefault(name);
+
+    /// <summary>Builds the set caches registered with a factory (once) and checks them as <see cref="BuildKeyMove"/> checks the others; the router is created only after. </summary>
     internal void ResolveSets(IServiceProvider services)
     {
         foreach (var (name, factory) in _setFactories)
         {
+            if (_setCaches.ContainsKey(name))
+            {
+                continue;
+            }
+
             _setCaches[name] = factory(services) ?? throw new InvalidOperationException($"The factory of set cache '{name}' returned no cache.");
         }
 

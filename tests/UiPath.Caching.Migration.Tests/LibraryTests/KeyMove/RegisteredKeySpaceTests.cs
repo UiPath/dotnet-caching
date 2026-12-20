@@ -108,6 +108,50 @@ public class RegisteredKeySpaceTests
         space.OwnersOf("g1", MoveSide.Standard, key).Should().Equal(owned ? ["a"] : []);
     }
     [Fact]
+    public void A_suffix_move_finds_the_in_place_keys_its_parser_reads_and_owns_its_standard_keys_by_the_layout_affix()
+    {
+        var space = SuffixSpace(SuffixCache("a", "l:a:", "n:a:"));
+
+        space.OwnersOf("g1", MoveSide.InPlace, "l:a:x.app.s").Should().Equal("a");
+        space.InspectForSweep("g1", "l:a:x.app.s").Owners.Should().Equal("a");
+        space.OwnersOf("g1", MoveSide.Standard, "n:a:x.app.s").Should().Equal("a");
+        space.OwnersOf("g1", MoveSide.Standard, "n:a:x").Should().BeEmpty("a standard key carries the layout affix, not the record prefix");
+    }
+
+    [Fact]
+    public void A_suffix_move_with_disjoint_patterns_migrates_with_parser_only_ownership()
+    {
+        var space = SuffixSpace(SuffixCache("a", "old:", "new:"));
+
+        space.OwnersOf("g1", MoveSide.InPlace, "old:k.app.s").Should().Equal("a");
+        space.IsMovable("g1", MoveSide.InPlace, "a", "old:k.app.s", null).Should().BeTrue();
+        space.OwnersOf("g1", MoveSide.InPlace, "new:k.app.s").Should().BeEmpty("a key of the standard side is not a source key");
+    }
+
+    [Fact]
+    public void A_suffix_source_key_inside_the_standard_keyspace_still_needs_a_predicate_of_its_own()
+    {
+        var overlapping = SuffixCache("a", "n:a:", "n:a:");
+
+        SuffixSpace(overlapping).OwnersOf("g1", MoveSide.InPlace, "n:a:x.app.s").Should().BeEmpty();
+        SuffixSpace(overlapping with { OwnsInPlace = _ => true }).OwnersOf("g1", MoveSide.InPlace, "n:a:x.app.s").Should().Equal("a");
+    }
+
+    [Fact]
+    public void A_suffix_move_leaves_the_standard_keys_of_a_cache_it_does_not_move_to_their_own_cache()
+    {
+        var layout = KeyComposer.From(new KeyLayout('.', KeyPlacement.Suffix, "app.s"));
+        var items = SuffixCache("a", "old:", "new:");
+        var guarded = new RegisteredKeySpace([items], Library, composer: layout, guardedPatterns: ["old:queue:*.app.s"]);
+        var open = new RegisteredKeySpace([items], Library, composer: layout);
+
+        open.OwnersOf("g1", MoveSide.InPlace, "old:queue:1.app.s").Should().Equal(["a"], "without the guard the parser reads the set key");
+        guarded.OwnersOf("g1", MoveSide.InPlace, "old:queue:1.app.s").Should().BeEmpty();
+        guarded.InspectForSweep("g1", "old:queue:1.app.s").Owners.Should().BeEmpty();
+        guarded.OwnersOf("g1", MoveSide.InPlace, "old:orders:1.app.s").Should().Equal("a");
+    }
+
+    [Fact]
     public void A_key_that_does_not_round_trip_is_owned_but_not_movable()
     {
         var head = $"{Library}n:a:";
@@ -204,4 +248,14 @@ public class RegisteredKeySpaceTests
     }
 
     private static RegisteredKeySpace Space(params KeyMoveCache[] caches) => new(caches, Library);
+
+    // The library prefix names the move's records only; the data keys end with the layout's affix.
+    private static RegisteredKeySpace SuffixSpace(params KeyMoveCache[] caches) =>
+        new(caches, Library, composer: KeyComposer.From(new KeyLayout('.', KeyPlacement.Suffix, "app.s")));
+
+    private static KeyMoveCache SuffixCache(string name, string inPlaceHead, string standardHead)
+    {
+        static string? Strip(string key, string head) => key.StartsWith(head, StringComparison.Ordinal) && key.EndsWith(".app.s", StringComparison.Ordinal) ? key[head.Length..^".app.s".Length] : null;
+        return new(name, "g1", false, false, false, null, inPlaceHead + "*.app.s", k => inPlaceHead + k + ".app.s", k => Strip(k, inPlaceHead), standardHead + "*.app.s", k => standardHead + k + ".app.s", k => Strip(k, standardHead));
+    }
 }

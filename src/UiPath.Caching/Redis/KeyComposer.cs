@@ -21,6 +21,9 @@ internal sealed class KeyComposer(char separator, KeyPlacement placement, bool s
     /// <summary>Wraps a name that carries no hash tag in one, so every key of the name sits in one cluster slot.</summary>
     public bool ShardKey => shardKey;
 
+    /// <summary>The affix the layout this composer was built from adds to a name, as <see cref="KeyLayout.Affix"/> gives it; empty for a composer not built from a layout.</summary>
+    public string LayoutAffix { get; init; } = string.Empty;
+
     /// <summary>A composer for a separator a key strategy accepts: not whitespace, and not a surrogate once lowercased. Keys are joined with the lowercase separator.</summary>
     /// <exception cref="ArgumentException">The separator is whitespace or a surrogate.</exception>
     public static KeyComposer Checked(char separator, KeyPlacement placement, bool shardKey)
@@ -40,7 +43,7 @@ internal sealed class KeyComposer(char separator, KeyPlacement placement, bool s
     public static KeyComposer From(KeyLayout layout) =>
         layout.IsOpaque
             ? throw new InvalidOperationException("An opaque key layout has no composer.")
-            : new KeyComposer(layout.Separator, layout.Placement, layout.ShardKey);
+            : new KeyComposer(layout.Separator, layout.Placement, layout.ShardKey) { LayoutAffix = layout.Affix };
 
     /// <summary>Escapes the characters a SCAN pattern reads as syntax, so the text matches only itself.</summary>
     public static string EscapeGlob(string text)
@@ -74,10 +77,15 @@ internal sealed class KeyComposer(char separator, KeyPlacement placement, bool s
     public string CachePart(params string[] segments) => string.Join(Separator, segments).ToLowerInvariant();
 
     /// <summary>The literal text a cache part adds to a name: the cache part and a separator for <see cref="KeyPlacement.Prefix"/>, a separator and the cache part for <see cref="KeyPlacement.Suffix"/>.</summary>
-    public string Affix(string cachePart) =>
-        cachePart.Length == 0 ? string.Empty
-        : Placement == KeyPlacement.Prefix ? cachePart + Separator
-        : Separator + cachePart;
+    public string Affix(string cachePart)
+    {
+        if (cachePart.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        return Placement == KeyPlacement.Prefix ? cachePart + Separator : Separator + cachePart;
+    }
 
     /// <summary>The key of a name under a cache part. A sharded composer wraps the name in a hash tag first, unless it already has one.</summary>
     /// <exception cref="ArgumentException">The composer is sharded and the name has braces that form no tag.</exception>
@@ -157,7 +165,7 @@ internal sealed class KeyComposer(char separator, KeyPlacement placement, bool s
         return true;
     }
 
-    /// <summary>Reads a glob as Redis stringmatchlen does. A backslash makes the next character a literal (a lone trailing one is a literal itself), '*' and '?' match, and '[' opens a set. False when a set is left open, as it then runs to the end of the pattern.</summary>
+    /// <summary>Reads a glob as Redis stringmatchlen does. A backslash makes the next character a literal (a lone trailing one is a literal itself), '*' and '?' match, and '[' opens a set. False when a set is left open, as it then runs to the end of the pattern, or holds a character outside ASCII, which Redis would read as several bytes.</summary>
     private static bool TryTokenize(string pattern, out List<(char Char, bool Literal)> tokens)
     {
         tokens = [];
@@ -214,7 +222,8 @@ internal sealed class KeyComposer(char separator, KeyPlacement placement, bool s
             }
             else if (pattern[j] == ']')
             {
-                return j + 1;
+                // Redis reads the set byte by byte, so a character outside ASCII would shift the ranges and the end this reads by character: such a set is refused.
+                return pattern.AsSpan(start, j - start).IndexOfAnyExceptInRange('\0', '\u007f') < 0 ? j + 1 : -1;
             }
             else if (left >= 3 && pattern[j + 1] == '-')
             {
