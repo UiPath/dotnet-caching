@@ -152,6 +152,39 @@ public class RegisteredKeySpaceTests
     }
 
     [Fact]
+    public void A_cache_whose_formatter_emits_another_kinds_affix_does_not_own_the_key_it_makes()
+    {
+        var layouts = new Dictionary<string, KeyComposer>
+        {
+            ["a"] = KeyComposer.From(new KeyLayout('.', KeyPlacement.Suffix, "app.s")),
+            ["b"] = KeyComposer.From(new KeyLayout('.', KeyPlacement.Suffix, "app.h")),
+        };
+        var alerts = new List<KeyMoveAlert>();
+        var honest = SuffixCache("a", "old:", "new:");
+        var straying = honest with
+        {
+            FormatStandard = k => "new:" + k + ".app.h",
+            ParseStandard = k => k.StartsWith("new:", StringComparison.Ordinal) && k.EndsWith(".app.h", StringComparison.Ordinal) ? k["new:".Length..^".app.h".Length] : null,
+        };
+        var hashes = SuffixCache("b", "hold:", "hash:") with
+        {
+            FormatStandard = k => "hash:" + k + ".app.h",
+            ParseStandard = k => k.StartsWith("hash:", StringComparison.Ordinal) && k.EndsWith(".app.h", StringComparison.Ordinal) ? k["hash:".Length..^".app.h".Length] : null,
+        };
+        var composer = layouts["a"];
+        RegisteredKeySpace Space(KeyMoveCache cache, Action<KeyMoveAlert>? alert = null) => new([cache, hashes], Library, alert, composer: composer, kindComposers: layouts);
+
+        Space(honest).OwnersOf("g1", MoveSide.Standard, "new:x.app.s").Should().Equal("a");
+        Space(honest).IsMovable("g1", MoveSide.InPlace, "a", "old:x.app.s", null).Should().BeTrue();
+
+        var space = Space(straying, alerts.Add);
+        space.OwnersOf("g1", MoveSide.Standard, "new:x.app.h").Should().BeEmpty("the key carries the affix of the hash caches, which the string cache does not own");
+        space.IsMovable("g1", MoveSide.InPlace, "a", "old:x.app.s", null).Should().BeFalse();
+        alerts.Should().ContainSingle(alert => alert.Code == "unmovable_destination");
+        space.OwnersOf("g1", MoveSide.Standard, "hash:x.app.h").Should().Equal(["b"], "a hash cache still owns its own affix");
+    }
+
+    [Fact]
     public void A_key_that_does_not_round_trip_is_owned_but_not_movable()
     {
         var head = $"{Library}n:a:";

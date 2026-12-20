@@ -625,12 +625,14 @@ public static partial class RouterServiceCollectionExtensions
             // Each cache is checked against the composer of its own kind, which carries that kind's affix.
             composers = builder.KeyMove.Caches.Where(cache => cache.Kind != KeyMoveKind.Set).ToDictionary(cache => cache.Name, cache => layouts[wanted.IndexOf(cache.Kind)].Composer, StringComparer.Ordinal);
 
-            foreach (var set in builder.KeyMove.Caches.Where(cache => cache.Kind == KeyMoveKind.Set))
+            var setComposers = builder.KeyMove.Caches
+                .Where(cache => cache.Kind == KeyMoveKind.Set)
+                .Select(set => (set.Name, Composer: KeyOwnership.ComposerOf(builder.SetCacheOf(set.Name) is RedisSetCache own ? own.RedisKeyStrategy : RedisKeyStrategies.Resolve(redis, options, RedisSetCache.RedisSetKeyspace))))
+                .ToList();
+            foreach (var (name, setComposer) in setComposers)
             {
-                var strategy = builder.SetCacheOf(set.Name) is RedisSetCache own ? own.RedisKeyStrategy : RedisKeyStrategies.Resolve(redis, options, RedisSetCache.RedisSetKeyspace);
-                var setComposer = KeyOwnership.ComposerOf(strategy);
-                layouts.Add(($"sets ({set.Name})", setComposer));
-                composers[set.Name] = setComposer;
+                layouts.Add(($"sets ({name})", setComposer));
+                composers[name] = setComposer;
             }
 
             composer = layouts.Count > 0 ? OneLayout(layouts) : null;

@@ -29,7 +29,7 @@ public sealed class KindAffixLayoutTests
         var setup = builder.KeyMove!;
         setup.Composer.Should().NotBeNull().And.Match<KeyComposer>(composer => composer.Placement == KeyPlacement.Prefix);
         setup.Caches.Select(cache => cache.Kind).Should().BeEquivalentTo([KeyMoveKind.String, KeyMoveKind.Hash, KeyMoveKind.Set]);
-        setup.DataAffixes.Should().Equal(["lib:"], "a prefix layout reads the library prefix");
+        setup.DataAffixes().Should().Equal(["lib:"], "a prefix layout reads the library prefix");
     }
 
     [Fact]
@@ -44,7 +44,7 @@ public sealed class KindAffixLayoutTests
 
         var setup = builder.KeyMove!;
         setup.Composer.Should().NotBeNull().And.Match<KeyComposer>(composer => composer.Placement == KeyPlacement.Suffix);
-        setup.DataAffixes.Should().BeEquivalentTo([".app.s", ".app.h", ".app.se"]);
+        setup.DataAffixes().Should().BeEquivalentTo([".app.s", ".app.h", ".app.se"]);
         var space = (RegisteredKeySpace)setup.KeySpace;
         space.OwnersOf(Group, MoveSide.InPlace, "items:1.app.s").Should().Equal(["items"]);
         space.OwnersOf(Group, MoveSide.InPlace, "fields:1.app.h").Should().Equal(["fields"]);
