@@ -114,6 +114,96 @@ public sealed class InstanceMoveOptionsTests
         read().FailureLimit.Should().Be(6);
     }
 
+    [Fact]
+    public void A_group_holds_and_exempts_the_streams_of_its_caches_that_have_a_topic_only()
+    {
+        var builder = new RouterBuilder()
+            .Add(Cache("items"))
+            .AddHash(new RouterHashCacheRegistration<Item> { Name = "rows", Group = Group, WithoutSource = true, RedisKey = key => key })
+            .AddSet(new RouterSetCacheRegistration { Name = "queue", Group = Group, Cache = new RecordingSetCache(), RedisKey = key => key });
+
+        var streams = InstanceStreams.Of([Group], RouterServiceCollectionExtensions.RoutedWithTopics(builder), new CacheOptions { KeyNamespace = "app" });
+
+        streams.Caches.Should().Equal("items");
+        streams.KeysOf(Group).Should().ContainSingle().Which.Should().EndWith("router:items", "a stream named for a hash or set cache is another writer's");
+    }
+    [Theory]
+    [InlineData("app")]
+    [InlineData("a[b")]
+    [InlineData("a*b")]
+    public void A_destination_with_no_maintainer_names_the_stream_namespace_itself_whatever_glob_characters_it_has(string keyNamespace)
+    {
+        var builder = new RouterBuilder().Add(Cache("orders"));
+        var streams = InstanceStreams.Of([Group], builder.Routed, new CacheOptions { KeyNamespace = keyNamespace });
+        var options = new InstanceHostOptions(new InstanceMoveSpec([Group], null!, new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0))), Substitute.For<IRedisConnector>(), RedisReadFrom.Master, "app", Substitute.For<ITopicProvider>(), Substitute.For<ITopicProvider>(), NullLogger.Instance);
+
+        InstanceMoveHost.MaintainerOf(options, streams, (string.Empty, string.Empty))(Group).CheckDestination().Should().BeNull();
+    }
+    [Fact]
+    public void A_group_holds_the_topic_stream_of_each_moved_cache_and_not_the_streams_that_share_its_prefix()
+    {
+        var builder = new RouterBuilder().Add(Cache("orders"));
+        var streams = InstanceStreams.Of([Group], builder.Routed, new CacheOptions { KeyNamespace = "app" });
+
+        streams.Rearm();
+
+        var topic = streams.KeysOf(Group).Should().ContainSingle().Which;
+        streams.Hold.HoldsStream(topic).Should().BeTrue();
+        streams.Hold.HoldsStream(topic + "@v2").Should().BeFalse("a stream of an unrelated topic that shares the prefix is not the move's to hold back from cleanup");
+    }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_start_holds_the_streams_only_when_a_stack_publishes_over_them(bool selected)
+    {
+        var builder = new RouterBuilder().Add(Cache("orders"));
+        var streams = InstanceStreams.Of([Group], builder.Routed, new CacheOptions { KeyNamespace = "app" });
+        var topic = streams.KeysOf(Group)[0];
+
+        streams.Select(selected);
+        streams.Rearm();
+
+        streams.Hold.HoldsStream(topic).Should().Be(selected);
+    }
+
+    [Fact]
+    public void With_no_stack_publishing_over_streams_a_stream_of_a_cache_name_is_neither_exempted_nor_drained()
+    {
+        var builder = new RouterBuilder().Add(Cache("orders"));
+        var streams = InstanceStreams.Of([Group], builder.Routed, new CacheOptions { KeyNamespace = "app" });
+
+        streams.Select(false);
+
+        streams.KeysOf(Group).Should().BeEmpty("a stream of the name belongs to another writer, which the drain would otherwise retire");
+        streams.Caches.Should().Equal("orders");
+        streams.StreamsWritten.Should().BeFalse();
+
+        streams.Select(true);
+
+        streams.KeysOf(Group).Should().ContainSingle();
+        streams.Caches.Should().Equal("orders");
+    }
+
+    [Fact]
+    public void A_pubsub_retry_leaves_the_hold_an_earlier_streams_attempt_took_until_the_state_confirms_its_release()
+    {
+        var builder = new RouterBuilder().Add(Cache("orders"));
+        var streams = InstanceStreams.Of([Group], builder.Routed, new CacheOptions { KeyNamespace = "app" });
+        var topic = streams.KeysOf(Group)[0];
+        streams.Select(true);
+        streams.Rearm();
+        streams.Hold.HoldsStream(topic).Should().BeTrue();
+
+        streams.Select(false);
+        streams.Rearm();
+
+        streams.Hold.HoldsStream(topic).Should().BeTrue("a hold is let go by the state-confirmed path only, never by an attempt that selects no streams");
+
+        streams.Release(Group, 1);
+
+        streams.Hold.HoldsStream(topic).Should().BeFalse();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

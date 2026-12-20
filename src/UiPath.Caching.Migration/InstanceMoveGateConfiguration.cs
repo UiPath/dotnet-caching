@@ -6,6 +6,7 @@ internal static class InstanceMoveGateConfiguration
 {
     private const string SectionName = "InstanceMove";
     private const string DestinationPubSub = "DestinationPubSub";
+    private const string DestinationIsolatedSetting = "DestinationIsolated";
 
     public static InstanceMoveGateInput Bind(InstanceMoveGateInput input, IConfigurationSection router) =>
         input with
@@ -16,6 +17,9 @@ internal static class InstanceMoveGateConfiguration
 
     /// <summary>The application's opt-in to Pub/Sub invalidation on the destination.</summary>
     public static bool DestinationPubSubOptIn(IConfigurationSection router) => router.GetSection(SectionName).GetValue<bool>(DestinationPubSub);
+
+    /// <summary>The operator's assertion that the destination is isolated from the application, set in the router's section.</summary>
+    public static bool DestinationIsolated(IConfigurationSection router) => router.GetSection(SectionName).GetValue<bool>(DestinationIsolatedSetting);
 
     public static InstanceMoveGateSettings Read(IConfigurationSection router)
     {

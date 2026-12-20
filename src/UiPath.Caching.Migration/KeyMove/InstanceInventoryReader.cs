@@ -146,7 +146,19 @@ internal sealed class InstanceInventoryReader(
         try
         {
             var value = (string?)await primary.ExecuteAsync(database, isLock ? "GET" : "HGET", isLock ? [entry.Key] : [entry.Key, RedisStreamHealthMaintainer.OwnerField], CommandFlags.DemandMaster | CommandFlags.NoRedirect).ConfigureAwait(false);
-            return isLock ? RedisStreamHealthMaintainer.IsLeaseValue(value) : value == RedisStreamHealthMaintainer.OwnerValue;
+            if (!isLock)
+            {
+                return value == RedisStreamHealthMaintainer.OwnerValue;
+            }
+
+            // The maintainer always takes its lock with an expiry, so a lease with no expiry (-1 persistent) or a missing key (-2) is a string it did not write and could never take; 0 is a lease on its last millisecond.
+            if (!RedisStreamHealthMaintainer.IsLeaseValue(value) || (long)await primary.ExecuteAsync(database, "PTTL", new object[] { entry.Key }, CommandFlags.DemandMaster | CommandFlags.NoRedirect).ConfigureAwait(false) < 0)
+            {
+                return false;
+            }
+
+            // A lease carries a unique token: the value read again must be the one the expiry was read for, or the expiry may belong to another writer's key.
+            return (string?)await primary.ExecuteAsync(database, "GET", [entry.Key], CommandFlags.DemandMaster | CommandFlags.NoRedirect).ConfigureAwait(false) == value;
         }
         catch (RedisServerException ex) when (ex.Kind is RedisErrorKind.Moved or RedisErrorKind.Ask || ex.Message.StartsWith("MOVED ", StringComparison.Ordinal) || ex.Message.StartsWith("ASK ", StringComparison.Ordinal))
         {
@@ -410,7 +422,7 @@ internal sealed class InstanceInventoryReader(
     // The reads of a page's such keys are pipelined as well. One without the evidence is a foreign key, unless Redis says it is gone now (a lease that expired after its TYPE), and then it is skipped.
     private async Task<List<InventoryEntry>> ProveMaintainerKeysAsync(IServer primary, int database, List<InventoryEntry> entries, CancellationToken cancellationToken)
     {
-        var proven = entries.Where(entry => entry is { Class: InstanceKeyClass.Maintainer, Type: RedisType.Hash or RedisType.String } && NeedsOwnerProof()).ToArray();
+        var proven = entries.Where(entry => entry is { Class: InstanceKeyClass.Maintainer, Type: RedisType.Hash or RedisType.String } && registration.NeedsOwnerProof(side, entry.Type)).ToArray();
         if (proven.Length == 0)
         {
             return entries;
@@ -425,10 +437,19 @@ internal sealed class InstanceInventoryReader(
 
         var types = await Task.WhenAll(unproven.Select(entry => ReadTypeAsync(primary, database, entry.Key))).WaitAsync(cancellationToken).ConfigureAwait(false);
         var gone = unproven.Zip(types).Where(pair => pair.Second is null).Select(pair => pair.First.Key).ToHashSet();
-        var foreign = unproven.Select(entry => entry.Key).Where(key => !gone.Contains(key)).ToHashSet();
+
+        // A lease can expire between its GET and its PTTL and be replaced by the next holder before the TYPE: a string still there is read once more, and a lease it now holds is the maintainer's.
+        var replaced = unproven.Zip(types).Where(pair => pair.Second == RedisType.String && pair.First.Type == RedisType.String).Select(pair => pair.First).ToArray();
+        var again = await Task.WhenAll(replaced.Select(entry => ReadEvidenceAsync(primary, database, entry))).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var held = replaced.Zip(again).Where(pair => pair.Second).Select(pair => pair.First.Key).ToHashSet();
+
+        // A replacement that failed its proof may itself have expired or been released since: a key that is gone now is skipped like the others.
+        var unheld = replaced.Where(entry => !held.Contains(entry.Key)).ToArray();
+        var after = await Task.WhenAll(unheld.Select(entry => ReadTypeAsync(primary, database, entry.Key))).WaitAsync(cancellationToken).ConfigureAwait(false);
+        gone.UnionWith(unheld.Zip(after).Where(pair => pair.Second is null).Select(pair => pair.First.Key));
+        var foreign = unproven.Select(entry => entry.Key).Where(key => !gone.Contains(key) && !held.Contains(key)).ToHashSet();
         return [.. entries.Where(entry => !gone.Contains(entry.Key)).Select(entry => foreign.Contains(entry.Key) ? entry with { Class = InstanceKeyClass.Invalid } : entry)];
     }
-    private bool NeedsOwnerProof() => registration.NeedsOwnerProof(side);
 
     private InventoryEntry Classify(int database, RedisKey key, RedisType type)
     {

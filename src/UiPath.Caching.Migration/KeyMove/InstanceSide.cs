@@ -246,7 +246,7 @@ internal sealed class InstanceSide
 
     private bool IsMaintainerKey(string logical)
     {
-        if (_maintainer is not { } keys)
+        if (_maintainer is not { Active: true } keys)
         {
             return false;
         }

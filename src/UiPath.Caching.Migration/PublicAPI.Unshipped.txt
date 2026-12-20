@@ -519,3 +519,5 @@ UiPath.Caching.Migration.KeyMove.KeyMoveAlert.Group.get -> string!
 UiPath.Caching.Migration.KeyMove.StringFlagStageSource
 UiPath.Caching.Migration.KeyMove.StringFlagStageSource.GetStageAsync(string! group, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int?>
 UiPath.Caching.Migration.KeyMove.StringFlagStageSource.StringFlagStageSource(System.Func<string!, string!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<string?>>! getString) -> void
+UiPath.Caching.Migration.InstanceMoveOptions.DestinationIsolated.get -> bool
+UiPath.Caching.Migration.InstanceMoveOptions.DestinationIsolated.init -> void

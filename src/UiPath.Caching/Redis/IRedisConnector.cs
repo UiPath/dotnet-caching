@@ -23,6 +23,8 @@ public interface IRedisConnector : IConnectionState, IDisposable
 
     void ForceReconnect();
 
+    /// <summary>The endpoints of the connection.</summary>
+    /// <param name="configuredOnly">True for the endpoints the connection was configured with, leaving out those it discovered from the topology (such as replicas). Before the connection is made <see cref="RedisConnector"/> answers these from its configuration; an endpoint an <see cref="IRedisConnectionConfigurator"/> hook adds or changes is seen only after it connects. False lists none before the connection is made.</param>
     EndPoint[] GetEndPoints(bool configuredOnly = false);
 
     /// <summary>The connected primaries, for a server-scoped command such as <c>SCAN</c>.</summary>

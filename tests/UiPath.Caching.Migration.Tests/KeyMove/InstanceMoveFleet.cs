@@ -512,7 +512,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     private async Task<Router> StartNodeAsync(string name)
     {
         var settings = Connection(_destinationEndpoint);
-        settings[$"{Section}:KeyNamespace"] = "imer" + _id;
+        settings[$"{Section}:KeyNamespace"] = "ime" + _id;
         settings[$"{Section}:SourceUri"] = $"urn:ime-{_id}-{name}";
         settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisStreams;
         settings[$"{Section}:Broadcast:RedisStreams:Enabled"] = "true";

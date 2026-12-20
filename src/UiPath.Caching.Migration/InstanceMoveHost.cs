@@ -212,14 +212,15 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         var streams = gates.Streams;
         var registration = new InstanceKeyRegistration(
             (key, type) => InstanceKeyRegistration.FinalDataOwner(keySpace, groups, key, type),
-            StreamPatterns: [streams.Prefix + "*"],
+            StreamPatterns: [MasterScanner.EscapeGlob(streams.Prefix) + "*"],
             NodeListKey: gates.NodeListKey,
             RouterRecords: gates.RouterRecords,
             DestinationOnlyRecords: gates.DestinationOnlyRecords,
             SourceMaintainer: gates.SourceMaintainer,
             DestinationMaintainer: gates.DestinationMaintainer,
             CacheClaims: (key, type) => InstanceKeyRegistration.ClaimedBySet(registered, key) || InstanceKeyRegistration.ClaimedByCache(keySpace, groups, key, type),
-            CacheScanPatterns: [.. registered.SelectMany(cache => new[] { cache.StandardPattern, cache.InPlacePattern }), .. routedPatterns ?? []]);
+            CacheScanPatterns: [.. registered.SelectMany(cache => new[] { cache.StandardPattern, cache.InPlacePattern }), .. routedPatterns ?? []],
+            StreamNamesOwned: () => streams.StreamsWritten);
 
         var broadcast = new InstanceMoveBroadcast(BroadcastOf(options.SourceTopics), BroadcastOf(options.DestinationTopics), gates.DestinationPubSubOptIn, options.DestinationClearsOnGap);
         return new InstanceGateParts(
@@ -242,7 +243,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
     // The maintainer takes an explicit pattern as written, with the destination's prefix; every stream key of a group must match, so the first that fails is the one checked.
     internal static Func<string, InstanceMaintainerPatterns> MaintainerOf(InstanceHostOptions options, InstanceStreams streams, (string Source, string Destination) prefixes)
     {
-        var destination = options.DestinationStreamPattern is { } written ? Unprefixed(written, prefixes.Destination) : streams.Prefix + "*";
+        var destination = DestinationPatternOf(options, streams, prefixes.Destination);
         return group =>
         {
             var patterns = streams.KeysOf(group).Select(key => Patterns(key)).ToList();
@@ -272,8 +273,18 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             return pattern;
         }
 
-        return pattern.StartsWith(prefix, StringComparison.Ordinal) ? pattern[prefix.Length..] : string.Empty;
+        // A written pattern is a glob, so it names the prefix escaped.
+        var escaped = MasterScanner.EscapeGlob(prefix);
+        return pattern.StartsWith(escaped, StringComparison.Ordinal) ? pattern[escaped.Length..] : string.Empty;
     }
+
+    // The maintainer takes a written pattern with the destination's prefix, a derived one as the key strategy gives it, and none (no maintainer serves the destination) as the stream namespace itself, escaped so a namespace with glob characters names only itself.
+    private static string DestinationPatternOf(InstanceHostOptions options, InstanceStreams streams, string destinationPrefix) => options.DestinationStreamPattern switch
+    {
+        null => MasterScanner.EscapeGlob(streams.Prefix) + "*",
+        { } derived when options.DestinationStreamPatternDerived => derived,
+        { } written => Unprefixed(written, destinationPrefix),
+    };
 
     private static bool IsCluster(IRedisConnector connector) =>
         connector.Database.Multiplexer.GetServers().Any(server => server.ServerType == ServerType.Cluster);

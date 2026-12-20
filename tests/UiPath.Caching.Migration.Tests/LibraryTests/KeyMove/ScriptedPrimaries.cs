@@ -49,8 +49,20 @@ internal sealed class ScriptedPrimary
     // The value GET answers for a string key; a key with no entry answers nil.
     public Dictionary<RedisKey, string> StringValues { get; } = [];
 
+    // The milliseconds PTTL answers for a key: -1 for a key with no expiry; a key with no entry has a long one.
+    public Dictionary<RedisKey, long> RemainingLifetimes { get; } = [];
+
     // Keys that expire right after the first TYPE that reads them: a later TYPE, GET or HGET finds them gone.
     public HashSet<RedisKey> VanishAfterType { get; } = [];
+
+    // Keys whose lease expires between GET and PTTL: the first PTTL says -2, and a later read finds whatever replaced it.
+    public HashSet<RedisKey> ExpireAtFirstPttl { get; } = [];
+
+    // Keys whose value another writer changes right after the first PTTL: the value is replaced by the one given.
+    public Dictionary<RedisKey, string> ReplaceAtFirstPttl { get; } = [];
+
+    // Keys that vanish after the given number of TYPE reads of them (the first read counts as 1).
+    public Dictionary<RedisKey, int> VanishAfterTypeReads { get; } = [];
 
     public int ScanCountHint { get; private set; }
 
@@ -117,14 +129,38 @@ internal sealed class ScriptedPrimary
             "TYPE" => RedisResult.Create((RedisValue)TypeOf(keys, (RedisKey)args.First())),
             "HLEN" => RedisResult.Create(HashLength((RedisKey)args.First())),
             "GET" => RedisResult.Create(StringValues.TryGetValue((RedisKey)args.First(), out var text) ? (RedisValue)text : RedisValue.Null),
+            "PTTL" => Pttl((RedisKey)args.First()),
             "HGET" => RedisResult.Create(OwnerMarkers.TryGetValue((RedisKey)args.First(), out var marker) ? (RedisValue)marker : RedisValue.Null),
             _ => throw new NotSupportedException(command),
         };
     }
 
+    private RedisResult Pttl(RedisKey key)
+    {
+        var remaining = ExpireAtFirstPttl.Remove(key) ? -2 : RemainingLifetimes.GetValueOrDefault(key, 600_000);
+        if (ReplaceAtFirstPttl.Remove(key, out var replacement))
+        {
+            StringValues[key] = replacement;
+        }
+
+        return RedisResult.Create(remaining);
+    }
+
     private string TypeOf(Dictionary<RedisKey, string> keys, RedisKey key)
     {
         var type = keys.GetValueOrDefault(key) ?? "none";
+        if (VanishAfterTypeReads.TryGetValue(key, out var reads) && --reads <= 0)
+        {
+            VanishAfterTypeReads.Remove(key);
+            keys.Remove(key);
+            StringValues.Remove(key);
+            OwnerMarkers.Remove(key);
+        }
+        else if (reads > 0)
+        {
+            VanishAfterTypeReads[key] = reads;
+        }
+
         if (VanishAfterType.Remove(key))
         {
             keys.Remove(key);

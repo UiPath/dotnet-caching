@@ -16,6 +16,9 @@ internal sealed record InstanceMoveSpec(
     /// <summary>The application's promise that no code relies on its keys sharing one slot, which a move to another instance can break; false until the application makes it.</summary>
     public bool SlotIndependent { get; init; }
 
+    /// <summary>The operator's assertion that the destination is isolated from the application's server and database; never proved, only refuted by a start probe.</summary>
+    public bool DestinationIsolated { get; init; }
+
     /// <summary>The connection to the destination instance; null for the application's own connector.</summary>
     public IRedisConnector? Destination { get; init; }
 
