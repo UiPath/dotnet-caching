@@ -723,7 +723,12 @@ internal static partial class InstanceMoveGates
         window.Allowed = input.AllowedRecords is { } records
             ? await ReadAsync(gate, () => records.ReadAsync(input.Start.Group, cancellationToken), failures).ConfigureAwait(false)
             : null;
-        return failures.Count > 0 ? failures[0] : window.Allowed is null ? new GateFailure(gate, InstanceMover.AllowedKeysWait) : null;
+        if (failures.Count > 0)
+        {
+            return failures[0];
+        }
+
+        return window.Allowed is null ? new GateFailure(gate, InstanceMover.AllowedKeysWait) : null;
     }
 
     private static Task<bool> ReadAsync(string gate, Func<Task> read, List<GateFailure> failures, string? side = null) =>

@@ -37,6 +37,22 @@ internal sealed partial class StageDriver
         }
     }
 
+    // A start whose allowed keys are not written gives back the claim it took and stops.
+    internal async Task<TransitionResult?> AllowedKeysUnwrittenAsync(string group, StateTarget target, InstanceMoveGateInput? gate, TransitionSpec spec, string token, CancellationToken cancellationToken)
+    {
+        if (await WriteAllowedKeysAsync(group, target, gate, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        if (spec.TakeClaim)
+        {
+            await services.Claim.ReleasePendAsync(group, token, cancellationToken).ConfigureAwait(false);
+        }
+
+        return new TransitionResult(TransitionOutcome.StateChanged, Detail: AllowedKeysNotWritten);
+    }
+
     private static bool? CheckedJournal(StateRecord state) => state.ContractJournalChecked ? !state.ContractJournalUnavailable : null;
 
     private static void CountForceReverse(string group, IReadOnlyList<string>? gates)
@@ -238,14 +254,9 @@ internal sealed partial class StageDriver
             return null;
         }
 
-        if (!await WriteAllowedKeysAsync(group, target, gate, cancellationToken).ConfigureAwait(false))
+        if (await AllowedKeysUnwrittenAsync(group, target, gate, spec, token, cancellationToken).ConfigureAwait(false) is { } unwritten)
         {
-            if (spec.TakeClaim)
-            {
-                await services.Claim.ReleasePendAsync(group, token, cancellationToken).ConfigureAwait(false);
-            }
-
-            return new TransitionResult(TransitionOutcome.StateChanged, Detail: AllowedKeysNotWritten);
+            return unwritten;
         }
 
         var result = await RunTransitAsync(group, state, target, sequence, prefence, spec.WayBack, cancellationToken).ConfigureAwait(false);
