@@ -15,6 +15,31 @@ public sealed class InstanceMoveOptionsTests
     private const string Pause = "Router:KeyMove:Pause";
 
     [Theory]
+    [InlineData("Streams", "Streams")]
+    [InlineData("PubSub", "PubSub")]
+    [InlineData("Disabled", "Disabled")]
+    public void Two_stacks_on_the_same_transport_pass_the_one_transport_check(string source, string destination)
+    {
+        var check = () => RouterServiceCollectionExtensions.RequireOneTransport(Enum.Parse<InstanceBroadcast>(source), Enum.Parse<InstanceBroadcast>(destination));
+
+        check.Should().NotThrow();
+    }
+
+    [Theory]
+    [InlineData("PubSub", "Disabled", "Pub/Sub", "broadcast off")]
+    [InlineData("Disabled", "PubSub", "broadcast off", "Pub/Sub")]
+    [InlineData("Streams", "PubSub", "Redis Streams", "Pub/Sub")]
+    [InlineData("PubSub", "Streams", "Pub/Sub", "Redis Streams")]
+    [InlineData("Streams", "Disabled", "Redis Streams", "broadcast off")]
+    [InlineData("Unknown", "Unknown", "an unknown transport", "an unknown transport")]
+    [InlineData("Unknown", "PubSub", "an unknown transport", "Pub/Sub")]
+    public void Two_stacks_on_different_or_unknown_transports_refuse_the_attempt_and_name_both(string source, string destination, string sourceName, string destinationName)
+    {
+        var check = () => RouterServiceCollectionExtensions.RequireOneTransport(Enum.Parse<InstanceBroadcast>(source), Enum.Parse<InstanceBroadcast>(destination));
+
+        check.Should().Throw<InvalidOperationException>().WithMessage($"*the source uses {sourceName} while the destination uses {destinationName}*");
+    }
+    [Theory]
     [InlineData(false, null)]
     [InlineData(true, "app:maint:*")]
     public void The_public_options_reach_the_registered_move(bool slotIndependent, string? maintainer)

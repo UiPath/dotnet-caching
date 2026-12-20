@@ -396,6 +396,21 @@ public sealed class InstanceInventoryScopeTests
     }
 
     [Theory]
+    [InlineData(true, 1, 0)]
+    [InlineData(false, 0, 0)]
+    public async Task An_allowed_stream_of_the_namespace_is_counted_only_when_a_stack_writes_streams(bool streamsWritten, int streams, int invalid)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [AppPrefix + "lib:st:t1"] = "stream" };
+        var registration = Registration(destination: false, marker: true) with { StreamNamesOwned = () => streamsWritten };
+
+        var inventory = await ReadAsync(primary, RecordSide.Src, allowed: ["lib:st:t1"], registration: registration);
+
+        inventory.Streams.Should().Be(streams);
+        inventory.Invalid.Should().Be(invalid);
+        inventory.ForeignSourceKeys.Should().BeEmpty();
+    }
+    [Theory]
     [InlineData("mg:{peer}:state")]
     [InlineData("mg:{peer}:dry")]
     [InlineData("mg:{peer}:dry:rev")]
