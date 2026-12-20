@@ -207,6 +207,15 @@ public static partial class RouterServiceCollectionExtensions
         RequireOneTransport(InstanceMoveHost.BroadcastOf(root.GetRequiredKeyedService<StackTopics>(SourceStackName).Provider), destination);
     }
 
+    // The two stacks must publish over one transport, and an unknown one cannot be matched to anything.
+    internal static void RequireOneTransport(InstanceBroadcast source, InstanceBroadcast destination)
+    {
+        if (destination != source || source == InstanceBroadcast.Unknown)
+        {
+            throw new InvalidOperationException($"The source and destination stacks must both use Redis Streams, both use Pub/Sub or both have broadcast off for an instance move, and the source uses {Describe(source)} while the destination uses {Describe(destination)}. Select the same transport for both.");
+        }
+    }
+
     // A test override of the selection says only whether the destination uses Streams; when it says no, the transport is the provider's, never Streams.
     internal static InstanceBroadcast SelectedBroadcast(bool streams, InstanceBroadcast real)
     {
@@ -216,15 +225,6 @@ public static partial class RouterServiceCollectionExtensions
         }
 
         return real == InstanceBroadcast.Streams ? InstanceBroadcast.PubSub : real;
-    }
-
-    // The two stacks must publish over one transport, and an unknown one cannot be matched to anything.
-    internal static void RequireOneTransport(InstanceBroadcast source, InstanceBroadcast destination)
-    {
-        if (destination != source || source == InstanceBroadcast.Unknown)
-        {
-            throw new InvalidOperationException($"The source and destination stacks must both use Redis Streams, both use Pub/Sub or both have broadcast off for an instance move, and the source uses {Describe(source)} while the destination uses {Describe(destination)}. Select the same transport for both.");
-        }
     }
 
     internal static string Describe(InstanceBroadcast broadcast) => broadcast switch
