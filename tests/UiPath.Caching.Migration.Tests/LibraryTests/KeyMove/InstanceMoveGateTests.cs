@@ -336,6 +336,18 @@ public sealed partial class InstanceMoveGateTests
             .Should().Contain(failure => failure.Gate == KeyMoveGateIds.CloseInventory);
     }
 
+    // The inventory reads the whole source, so a key owned by a cache of another group is that group's to count; only a key no cache of the move owns is unclassified.
+    [Fact]
+    public async Task A_residue_key_owned_by_a_cache_of_another_group_does_not_refuse_the_close()
+    {
+        var input = Ready();
+        input = input with { Start = input.Start with { State = PlannerKit.State(KeyMoveStates.Copied, residue: new Dictionary<string, long> { ["a"] = 0 }) } };
+        var owned = WithSource(input, Inventory(movable: 1) with { Residue = new Dictionary<string, long> { ["other"] = 1 } }) with { OtherGroupCaches = ["other"] };
+        var unowned = WithSource(input, Inventory(movable: 1) with { Residue = new Dictionary<string, long> { ["other"] = 1 } });
+
+        (await InstanceMoveGates.CloseInventoryAsync(owned, TestContext.Current.CancellationToken)).Should().NotContain(failure => failure.Reason == "unclassified_source_residue");
+        (await InstanceMoveGates.CloseInventoryAsync(unowned, TestContext.Current.CancellationToken)).Should().Contain(failure => failure.Reason == "unclassified_source_residue");
+    }
     [Theory]
     [InlineData("replica_unhealthy", true)]
     [InlineData("replicas_unknown", false)]

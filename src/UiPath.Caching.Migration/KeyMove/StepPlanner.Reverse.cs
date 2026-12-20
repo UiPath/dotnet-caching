@@ -3,6 +3,7 @@ namespace UiPath.Caching.Migration.KeyMove;
 internal static partial class StepPlanner
 {
     private const string StagePending = "stage_pending";
+    private const string ReverseBlocked = "reverse_blocked";
 
     // The abort: preparing or switching back to off; nothing was moved, so the new side holds no set. A group releases any held claim on the way.
     private static async Task<StepPlan> Reverse6Async(StepInput i) =>
@@ -12,10 +13,17 @@ internal static partial class StepPlanner
     // The turn back: copying or copied to returning through the reverse gates, or a stored forced reverse.
     private static StepPlan Reverse7(StepInput i, StageDriverOptions options)
     {
+        // Not a gate a forced reverse can waive: a factory cache reads and writes the destination whatever the move does, so keys drained back to the source would be missed and the cache could refill the destination.
+        // Nor is it enough that this node has none: a node that registers one, as one does during a rolling deploy, would have its keys deleted from the source.
+        if (StartGates.LibraryCaches(i) is { Length: > 0 } library)
+        {
+            return StepPlan.Wait(ReverseBlocked, $"{KeyMoveGateIds.ReverseLibraryCache}:{library}");
+        }
+
         var (failures, overrides) = StartGates.Reverse(i, options);
         if (failures.Count > 0)
         {
-            return StepPlan.Wait("reverse_blocked", string.Join(',', failures));
+            return StepPlan.Wait(ReverseBlocked, string.Join(',', failures));
         }
 
         var plan = new StepPlan(StepKind.Transit, new TransitionSpec("X7", KeyMoveStates.Preparing, "rev", 1, NewMoveId: true, WayBack: true, Binding: BindingChange.Retire));
@@ -39,7 +47,7 @@ internal static partial class StepPlanner
         // Blocked is said only by complete passes that found markers, and only after they kept finding them for RetireWait.
         if (verdict.Complete && verdict.BlockedFor >= options.RetireWait)
         {
-            return StepPlan.Wait("reverse_blocked", $"{KeyMoveGateIds.ReverseRetire}:{verdict.Remaining}");
+            return StepPlan.Wait(ReverseBlocked, $"{KeyMoveGateIds.ReverseRetire}:{verdict.Remaining}");
         }
 
         return StepPlan.Wait(StagePending, verdict.Complete ? $"{KeyMoveGateIds.ReverseRetire}:{verdict.Remaining}" : $"{KeyMoveGateIds.ReverseRetire}:scanning");
@@ -91,7 +99,7 @@ internal static partial class StepPlanner
         var withoutRefill = i.State.CacheIds.Where(c => inventory.Residue[c] > 0 && i.Facts.HasNoOrigin(i.Group, [c]) && !i.Facts.AllAcceptRefill(i.Group, [c])).ToArray();
         if (withoutRefill.Length > 0)
         {
-            return StepPlan.Wait("reverse_blocked", $"release_noorigin_residue:{string.Join(',', withoutRefill)}");
+            return StepPlan.Wait(ReverseBlocked, $"release_noorigin_residue:{string.Join(',', withoutRefill)}");
         }
 
         if (await SetsLeftAsync(i, DrainSides.New, ReceivingNotEmpty, KeyMoveGateIds.WayBackSetsDrained).ConfigureAwait(false) is { } sets)

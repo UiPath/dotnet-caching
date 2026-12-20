@@ -39,8 +39,8 @@ internal static class GlobPatterns
     /// <summary>False only when the literal heads of the patterns differ, so no key can match both; anything else may overlap.</summary>
     public static bool MayOverlap(string first, string second)
     {
-        var a = Head(first);
-        var b = Head(second);
+        var a = LiteralHead(first);
+        var b = LiteralHead(second);
         var common = Math.Min(a.Length, b.Length);
         return string.CompareOrdinal(a, 0, b, 0, common) == 0;
     }
@@ -59,10 +59,31 @@ internal static class GlobPatterns
         return MatchBytes(Encoding.UTF8.GetBytes(pattern), text, ref skipLongerMatches, 0);
     }
 
-    private static string Head(string pattern)
+    /// <summary>The literal text a pattern starts with: an escaped character is the character itself, not a wildcard, and the head ends at the first character that is one.</summary>
+    internal static string LiteralHead(string pattern)
     {
-        var cut = pattern.AsSpan().IndexOfAny(Meta);
-        return cut < 0 ? pattern : pattern[..cut];
+        var head = new StringBuilder(pattern.Length);
+        var index = 0;
+        while (index < pattern.Length)
+        {
+            var current = pattern[index];
+            if (current == '\\' && index + 1 < pattern.Length)
+            {
+                head.Append(pattern[index + 1]);
+                index += 2;
+            }
+            else if (Meta.Contains(current))
+            {
+                break;
+            }
+            else
+            {
+                head.Append(current);
+                index++;
+            }
+        }
+
+        return head.ToString();
     }
 
     // A port of stringmatchlen from src/util.c of Redis 7.2 (nocase off), over the UTF-8 bytes as the server sees them.

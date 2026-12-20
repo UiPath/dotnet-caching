@@ -34,6 +34,26 @@ public sealed partial class InstanceMoverTests
     }
 
     [Fact]
+    public async Task The_sweep_leaves_a_key_with_an_ambiguous_owner_in_place_and_reports_it()
+    {
+        await using var kit = await OpenDoneAsync();
+        await AcknowledgeAsync(kit);
+        var key = kit.LibraryPrefix + "claimed";
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, key), "old");
+        var run = Run(kit, retires: _ => null);
+        var sweeper = Sweeper(kit, run);
+
+        for (var step = 0; step < 3; step++)
+        {
+            await sweeper.RunOnceAsync(Ct);
+        }
+
+        (await kit.RawSrc.KeyExistsAsync(Data(kit, RecordSide.Src, key))).Should().BeTrue("a key two kinds of cache claim is neither copied nor deleted");
+        run.Reports.Should().Contain(report => report.Kind == InstanceMover.AmbiguousLibraryKeyAlert && report.Detail == $"{kit.Group}:{key}");
+        (await kit.ReadStateAsync())!.Swept.Should().BeEmpty("the sweep did not finish over a key it could not settle");
+    }
+
+    [Fact]
     public async Task The_sweep_deletes_a_source_hash_and_keeps_its_destination_copy()
     {
         await using var kit = await OpenDoneAsync();

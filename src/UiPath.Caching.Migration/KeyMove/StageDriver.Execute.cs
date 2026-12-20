@@ -21,6 +21,12 @@ internal sealed partial class StageDriver
             ? target with { Set = [.. target.Set ?? [], (StateFields.AllowedKeysSource, approved.Source), (StateFields.AllowedKeysDestination, approved.Destination)] }
             : target;
 
+    // The start also stores the signature of the library caches it approved, so no later leader or node can move another set under the same move.
+    internal static StateTarget WithLibrarySignature(StateTarget target, string signature) =>
+        signature.Length > 0 && InstanceGateApproval.ClassifyTransition(target.Prev, target.State, target.Direction, target.NPop).Name == "X1"
+            ? target with { Set = [.. target.Set ?? [], (StateFields.LibrarySignature, signature)] }
+            : target;
+
     private static bool? CheckedJournal(StateRecord state) => state.ContractJournalChecked ? !state.ContractJournalUnavailable : null;
 
     private static void CountForceReverse(string group, IReadOnlyList<string>? gates)
@@ -216,7 +222,7 @@ internal sealed partial class StageDriver
         }
 
         var ep = state.Ep + 1;
-        var target = WithAllowedKeys(CreateTransitTarget(group, state, spec, token, ep, plan.OverriddenGates), gate);
+        var target = WithLibrarySignature(WithAllowedKeys(CreateTransitTarget(group, state, spec, token, ep, plan.OverriddenGates), gate), services.Facts.LibrarySignature(group));
         if (await ApproveTransitAsync(group, state, gate, target, SequenceFor(group, spec, token, ep, state), spec, token, cancellationToken).ConfigureAwait(false) is not { } sequence)
         {
             return null;

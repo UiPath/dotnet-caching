@@ -27,6 +27,12 @@ internal interface IGroupFacts
     /// <summary>The set caches of the group keyed on the new side, in name order.</summary>
     IReadOnlyList<string> NewSideSetCaches(string group);
 
+    /// <summary>The caches of the group built from library cache definitions, in name order. Their factory caches keep reading and writing the destination, so the group cannot move back to the source.</summary>
+    IReadOnlyList<string> LibraryCaches(string group);
+
+    /// <summary>The signature of the group's library caches (names, every form of their head, wrap rule); empty when it has none. Every node, and the persisted move, must carry the same one.</summary>
+    string LibrarySignature(string group);
+
     /// <summary>The group's sides are two instances, where a set keys the same on both, so the new-side checks do not apply.</summary>
     bool SidesOnInstances(string group);
 }

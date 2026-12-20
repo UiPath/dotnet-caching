@@ -17,7 +17,11 @@ internal sealed class InstanceMover
     internal const string GenerationRestart = "generation";
     internal const string UnavailableAlert = "instance_mover_unavailable";
     internal const string AllowedKeysAlert = "instance_allowed_keys_unreadable";
+    internal const string LibrarySetAlert = "instance_library_set_changed";
+    internal const string LibrarySetWait = "library_set_changed:abort_the_move_and_start_it_again";
     internal const string TargetDiffersAlert = "instance_target_differs";
+
+    internal const string AmbiguousLibraryKeyAlert = "instance_library_key_ambiguous";
     internal const string HashRefusedAlert = "instance_hash_refused";
     private const string InstanceRunner = "instance";
     private const string PaceUnitPrefix = "instance:";
@@ -39,6 +43,7 @@ internal sealed class InstanceMover
     private bool _differing;
     private bool _hashRefusing;
     private string? _unreadableAlerted;
+    private string? _libraryAlerted;
 
     public InstanceMover(
         string group,
@@ -142,6 +147,13 @@ internal sealed class InstanceMover
         if (state.HoldOp.Length != 0 || state.HoldAuto.Length != 0)
         {
             return InstanceMoverStep.Waiting(HeldWait);
+        }
+
+        // Nothing of a library cache is copied or deleted under a set other than the one the start approved; the abort stays open to the planner.
+        if (!LibrarySetHolds(state))
+        {
+            Drop();
+            return LibrarySetChanged(state);
         }
 
         if (await PauseReasonAsync(state, cancellationToken).ConfigureAwait(false) is { } paused)
@@ -250,6 +262,23 @@ internal sealed class InstanceMover
 
         return await PauseReasonAsync(now, cancellationToken).ConfigureAwait(false) is { } paused ? InstanceMoverStep.Waiting(paused) : null;
     }
+
+    // The signature of the library caches the start approved is the one this node registers; a move with no library caches stores none and registers none.
+    private bool LibrarySetHolds(StateRecord state) => state.Field(StateFields.LibrarySignature) == (_options.LibrarySignature ?? string.Empty);
+
+    private InstanceMoverStep LibrarySetChanged(StateRecord state)
+    {
+        if (_libraryAlerted != state.Id)
+        {
+            _libraryAlerted = state.Id;
+            ReportLibrarySetChanged(state);
+        }
+
+        return InstanceMoverStep.Waiting(LibrarySetWait);
+    }
+
+    private void ReportLibrarySetChanged(StateRecord state) =>
+        _options.Report?.Invoke(LibrarySetAlert, $"{_group}:{state.Id}:{(state.Field(StateFields.LibrarySignature).Length == 0 ? "none_approved" : "differs")}");
 
     private InstanceMoverStep Unreadable(StateRecord state)
     {
@@ -396,6 +425,12 @@ internal sealed class InstanceMover
         var ownership = _options.Ownership?.Invoke(logical) ?? InstanceKeyOwnership.Group;
         if (ownership == InstanceKeyOwnership.Shared)
         {
+            // A library cache and another cache of a group claiming one key is the ambiguity the delete refuses, whatever the groups: it is reported here as well, since this key is never offered to the move.
+            if (_options.Retires is { } retires && retires(logical) is null)
+            {
+                ReportAmbiguousLibraryKey(logical);
+            }
+
             Fail(pass);
         }
 
@@ -531,19 +566,51 @@ internal sealed class InstanceMover
         }
     }
 
+    private void ReportAmbiguousLibraryKey(string logical)
+    {
+        var owners = _options.OwnersOf?.Invoke(logical);
+        _options.Report?.Invoke(AmbiguousLibraryKeyAlert, owners is { Count: > 0 } ? $"{_group}:{logical} owners={string.Join(",", owners.Order(StringComparer.Ordinal))}" : $"{_group}:{logical}");
+    }
+
     private async Task<InstancePromotionOutcome> DispatchKeyAsync(StateRecord state, KeyMoveKind kind, string logical, CancellationToken cancellationToken)
     {
         _pace?.Rate.Begin(_paceUnit);
         var began = _pace?.Time.GetTimestamp() ?? 0;
-        var outcome = state.State == KeyMoveStates.Done
-            ? await _witness.SweepAsync(_group, logical, kind, state, _promotion, cancellationToken).ConfigureAwait(false)
-            : await _witness.PromoteAsync(_group, logical, kind, state, _promotion, cancellationToken).ConfigureAwait(false);
+        var outcome = await DispatchAsync(state, kind, logical, cancellationToken).ConfigureAwait(false);
         if (_pace is { } pace)
         {
             pace.Rate.Observed(_paceUnit, Classify(outcome) == KeyResult.Moved, pace.Time.GetElapsedTime(began));
         }
 
         return outcome;
+    }
+
+    private async Task<InstancePromotionOutcome> DispatchAsync(StateRecord state, KeyMoveKind kind, string logical, CancellationToken cancellationToken)
+    {
+        // The set of library caches is checked again before any delete or copy, whichever step led here.
+        if (!LibrarySetHolds(state))
+        {
+            ReportLibrarySetChanged(state);
+            return InstancePromotionOutcome.Refused;
+        }
+
+        // The ownership is settled before any delete, in Done as well: a key that appeared after the close inventory can be claimed by a library cache and another cache both.
+        var retires = _options.Retires?.Invoke(logical);
+        if (retires is null && _options.Retires is not null)
+        {
+            // Nothing is deleted, whichever of the caches is right.
+            ReportAmbiguousLibraryKey(logical);
+            return InstancePromotionOutcome.Refused;
+        }
+
+        if (state.State == KeyMoveStates.Done)
+        {
+            return await _witness.SweepAsync(_group, logical, kind, state, _promotion, cancellationToken).ConfigureAwait(false);
+        }
+
+        return retires == true
+            ? await _witness.RetireAsync(_group, logical, state, _promotion, cancellationToken).ConfigureAwait(false)
+            : await _witness.PromoteAsync(_group, logical, kind, state, _promotion, cancellationToken).ConfigureAwait(false);
     }
 
     // A destination that holds another value keeps both copies, so the drain waits until an operator acts; the alert is raised once per run of such passes.

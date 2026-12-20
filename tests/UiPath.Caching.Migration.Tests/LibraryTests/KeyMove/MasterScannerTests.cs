@@ -104,6 +104,10 @@ public class MasterScannerTests(RedisContainerFixture fixture)
     [InlineData("app:~*~cache:*", "app:cache:*", false)]
     [InlineData("app:~2~*~cache:*", "app:cache:*", false)]
     [InlineData("app:~*~cache:*", "app:~1~*~cache:*", true)]
+    [InlineData("lib:tenant\\[1\\]*", "lib:tenant-other:*", false)]
+    [InlineData("lib:tenant\\[1\\]*", "lib:tenant[1]:x", true)]
+    [InlineData("lib:a\\*b*", "lib:a*bc", true)]
+    [InlineData("lib:a\\*b*", "lib:aab*", false)]
     public void Two_patterns_can_overlap_unless_their_literal_heads_differ(string first, string second, bool overlap) =>
         GlobPatterns.MayOverlap(first, second).Should().Be(overlap);
 

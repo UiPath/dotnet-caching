@@ -33,4 +33,10 @@ internal sealed record InstanceMoveGateInput(
     public Func<CancellationToken, Task<bool>>? ReadPlainWritesDrained { get; init; }
 
     public Func<string, StateRecord, CancellationToken, Task<InstanceCanaryEvidence?>>? ReadCanary { get; init; }
+
+    /// <summary>The library cache definitions of every group of the move, which must keep their keyspaces apart across groups too.</summary>
+    public IReadOnlyList<(string Cache, LibraryKeyspace Keyspace)> LibraryKeyspaces { get; init; } = [];
+
+    /// <summary>The caches of the other groups of the move: a residue key one of them owns is theirs to count, not an unknown owner of this group's close.</summary>
+    public IReadOnlyCollection<string> OtherGroupCaches { get; init; } = [];
 }

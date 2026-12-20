@@ -42,15 +42,15 @@ internal static partial class InstanceMoveGates
     public static async Task<IReadOnlyList<GateFailure>> CloseInventoryAsync(InstanceMoveGateInput input, CancellationToken cancellationToken) =>
         (await CloseAsync(input, new StageDriverOptions(), new GateWindow(Clock: input.Time), cancellationToken).ConfigureAwait(false)).Failures;
 
-    /// <summary>The destination's standard keys, less the group's own records: its admission and slot controls and, when allowed, its receiving streams.</summary>
-    internal static GateFailure? DestinationNotEmpty(InstanceInventory destination, string group, bool allowStreams)
+    /// <summary>The destination's standard keys, less the group's own records: its admission and slot controls and, when allowed, its receiving streams, and the keys of <paramref name="liveOwners"/>, the library caches whose factory writes the destination while the group prepares.</summary>
+    internal static GateFailure? DestinationNotEmpty(InstanceInventory destination, string group, bool allowStreams, IReadOnlyCollection<string>? liveOwners = null)
     {
         var slots = destination.SlotControlsByGroup.GetValueOrDefault(group);
         var extraControls = destination.Classes.GetValueOrDefault(InstanceKeyClass.Control) - destination.AdmissionControlsByGroup.GetValueOrDefault(group);
         var records = destination.TransferRecords + destination.SlotControls - slots + extraControls + destination.Classes.GetValueOrDefault(InstanceKeyClass.Lock);
         var foreign = destination.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource);
         var drainKeys = destination.DrainKeys - (allowStreams ? destination.ReceivingStreams : 0);
-        return StartGates.StandardEmpty((destination.Movable + drainKeys + records + foreign, destination.Invalid > 0), DestinationEmpty);
+        return StartGates.StandardEmpty((destination.Movable - (liveOwners?.Sum(owner => destination.Residue.GetValueOrDefault(owner)) ?? 0) + drainKeys + records + foreign, destination.Invalid > 0), DestinationEmpty);
     }
 
     private static async Task<InstanceGateDecision> StartAsync(
@@ -82,6 +82,11 @@ internal static partial class InstanceMoveGates
         if (input.Maintainer.Check() is { } pattern)
         {
             return new InstanceGateDecision([pattern]);
+        }
+
+        if (LibraryKeyspaceGates.Check(input.LibraryKeyspaces) is { } keyspaces)
+        {
+            return new InstanceGateDecision(keyspaces);
         }
 
         var generations = await ReadGenerationsAsync(input, failures, cancellationToken).ConfigureAwait(false);
@@ -401,7 +406,7 @@ internal static partial class InstanceMoveGates
             }
             else
             {
-                CheckCloseResidue(input.Caches, input.Start.State, inventory, failures);
+                CheckCloseResidue(input, input.Start.State, inventory, failures);
             }
 
             await SameGenerationsAsync(input, generations, failures, cancellationToken).ConfigureAwait(false);
@@ -452,9 +457,10 @@ internal static partial class InstanceMoveGates
         }
     }
 
-    private static void CheckCloseResidue(IReadOnlyList<InstanceMoveCacheRequirements> caches, StateRecord state, InstanceInventory inventory, List<GateFailure> failures)
+    private static void CheckCloseResidue(InstanceMoveGateInput input, StateRecord state, InstanceInventory inventory, List<GateFailure> failures)
     {
-        if (inventory.Invalid > 0 || !CloseCachesKnown(caches, state, inventory))
+        var caches = input.Caches;
+        if (inventory.Invalid > 0 || !CloseCachesKnown(caches, input.OtherGroupCaches, state, inventory))
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseInventory, "unclassified_source_residue"));
         }
@@ -469,10 +475,11 @@ internal static partial class InstanceMoveGates
         }
     }
 
-    private static bool CloseCachesKnown(IReadOnlyList<InstanceMoveCacheRequirements> caches, StateRecord state, InstanceInventory inventory) =>
+    // The inventory reads the whole source: a key owned by a cache of another group counts in that group's close, so only this group's caches are held to its records.
+    private static bool CloseCachesKnown(IReadOnlyList<InstanceMoveCacheRequirements> caches, IReadOnlyCollection<string> others, StateRecord state, InstanceInventory inventory) =>
         state.CacheIds.ToHashSet(StringComparer.Ordinal).SetEquals(caches.Select(cache => cache.Cache)) &&
         state.CacheIds.All(cache => state.Residue?.ContainsKey(cache) == true) &&
-        inventory.Residue.Keys.All(state.CacheIds.Contains) && inventory.Residue.Values.Sum() == inventory.Movable;
+        inventory.Residue.Keys.All(owner => state.CacheIds.Contains(owner) || others.Contains(owner)) && inventory.Residue.Values.Sum() == inventory.Movable;
 
     private static void CheckCapabilityGenerations(InstanceMoveGateInput input, GenerationPair generations, List<GateFailure> failures)
     {
@@ -620,7 +627,7 @@ internal static partial class InstanceMoveGates
             CheckHashSizes(input, source, failures);
         }
 
-        if (destination is not null && DestinationNotEmpty(destination, input.Start.Group, allowStreams) is { } empty)
+        if (destination is not null && DestinationNotEmpty(destination, input.Start.Group, allowStreams, [.. input.LibraryKeyspaces.Select(library => library.Cache)]) is { } empty)
         {
             failures.Add(empty);
         }

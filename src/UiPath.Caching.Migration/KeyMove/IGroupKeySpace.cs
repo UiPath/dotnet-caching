@@ -48,6 +48,12 @@ internal interface IGroupKeySpace
     /// <summary>A cache of the group that stores strings, or none at all, owns <paramref name="pattern"/>, so the mover scans it for strings.</summary>
     bool HoldsStrings(string group, MoveSide side, string pattern);
 
+    /// <summary>The key is in the scan of a library cache definition of the group, whose keys belong to the group only while a definition owns them.</summary>
+    bool IsLibraryKey(string group, string key);
+
+    /// <summary>The key is exactly a key a library cache definition can write. Such a key is the factory cache's own data: it is never copied, never purged and never counted as residue on the destination, and a key that is only in a library scan is not one.</summary>
+    bool OwnsLibraryKey(string group, string key);
+
     /// <summary>The cache's standard key kind.</summary>
     KeyMoveKind KindOf(string group, string cacheId);
 

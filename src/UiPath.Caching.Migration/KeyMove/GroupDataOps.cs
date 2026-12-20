@@ -59,6 +59,12 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
                     return (found, blocked, true);
                 }
 
+                // A library cache's factory writes the destination at any time, so its keys are its own data and no residue.
+                if (space.OwnsLibraryKey(group, key))
+                {
+                    continue;
+                }
+
                 // A key a managed cache owns is counted as present, and one that two caches claim, managed or not, is reported, so the standard inventory never passes over it.
                 var inspection = space.Inspect(group, MoveSide.Standard, key);
                 blocked |= ReportBlockers(group, key, inspection.Blockers, cacheIds);
@@ -154,7 +160,7 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
                 }
 
                 var owners = space.OwnersOf(group, side, key);
-                if (Managed(owners, cacheIds).Count == 0)
+                if (Managed(owners, cacheIds).Count == 0 || space.OwnsLibraryKey(group, key))
                 {
                     continue;
                 }

@@ -16,9 +16,11 @@ internal sealed class InstanceSide
     private readonly string[] _ownedLibraryPrefixes;
     private readonly MaintainerKeys? _maintainer;
     private readonly Func<string, RedisType, bool>? _claimedByCache;
+    private readonly Func<string, bool>? _libraryOwns;
 
-    public InstanceSide(MoveViews views, RecordSide side, MoveKeyNames names, SideCapabilities capabilities, IEnumerable<string> ownedLibraryPrefixes, MaintainerKeys? maintainer = null, Func<string, RedisType, bool>? claimedByCache = null)
+    public InstanceSide(MoveViews views, RecordSide side, MoveKeyNames names, SideCapabilities capabilities, IEnumerable<string> ownedLibraryPrefixes, MaintainerKeys? maintainer = null, Func<string, RedisType, bool>? claimedByCache = null, Func<string, bool>? libraryOwns = null)
     {
+        _libraryOwns = libraryOwns;
         _maintainer = maintainer;
         _claimedByCache = claimedByCache;
         var prefix = views.Prefix(side);
@@ -85,7 +87,8 @@ internal sealed class InstanceSide
 
     public bool IsOwnedLogicalKey(string logical)
     {
-        if (ReservedKeys.IsReserved(_names.LibraryPrefix, logical))
+        // A key a library cache owns exactly is its data, though it ends as a staging record does: the factory cache of an unsharded format can write it.
+        if (ReservedKeys.IsReserved(_names.LibraryPrefix, logical) && !(_libraryOwns is not null && ReservedKeys.TryStagedKey(logical, out _) && _libraryOwns(logical)))
         {
             return false;
         }

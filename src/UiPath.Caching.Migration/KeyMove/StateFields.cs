@@ -27,6 +27,9 @@ internal static class StateFields
     /// <summary>The same for the destination.</summary>
     public const string AllowedKeysDestination = "ak:dst";
 
+    /// <summary>The signature of the group's library caches the start approved, written once with the start and never rewritten; absent for a move with no library caches and for a move an older version began.</summary>
+    public const string LibrarySignature = "ls:sig";
+
     public const string State = "st";
     public const string Direction = "dir";
     public const string Ep = "ep";

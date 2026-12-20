@@ -200,6 +200,67 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task A_library_key_that_caches_of_two_groups_claim_is_reported_with_its_owners_and_never_deleted_or_copied()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        await AcknowledgeAsync(kit);
+        var claimed = kit.LibraryPrefix + "units:claimed";
+        var space = new FakeKeySpace(kit.LibraryPrefix, kit.LibraryPrefix);
+        space.CachesByGroup[kit.Group] = ["units"];
+        space.OwnersByKey[claimed] = ["roles", "units"];
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, claimed), "v1");
+        var run = Run(
+            kit,
+            ownership: InstanceKeyOwners.Of(space, kit.Group),
+            retires: InstanceKeyOwners.RetirementOf(space, kit.Group, new HashSet<string>(["units", "roles"])),
+            owners: key => space.OwnersOf(kit.Group, MoveSide.Standard, key));
+
+        var passes = await run.PassesAsync(1);
+
+        passes.Select(step => step.Ended!.Failed).Should().Equal(1);
+        run.Reports.Should().Contain(report => report.Kind == InstanceMover.AmbiguousLibraryKeyAlert && report.Detail == $"{kit.Group}:{claimed} owners=roles,units");
+        (await kit.RawSrc.StringGetAsync(Data(kit, RecordSide.Src, claimed))).Should().Be((RedisValue)"v1", "a key two caches claim is not deleted");
+        (await kit.RawDst.KeyExistsAsync(Data(kit, RecordSide.Dst, claimed))).Should().BeFalse("nor copied");
+    }
+
+    [Theory]
+    [InlineData("approved", "approved", true)]
+    [InlineData("approved", "other", false)]
+    [InlineData(null, "mine", false)]
+    [InlineData("approved", null, false)]
+    [InlineData(null, null, true)]
+    public async Task The_mover_copies_and_deletes_only_under_the_library_set_the_start_approved(string? stored, string? local, bool moves)
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        await AcknowledgeAsync(kit);
+        var key = kit.LibraryPrefix + "units:k";
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, key), "v");
+        if (stored is not null)
+        {
+            await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.LibrarySignature, stored);
+        }
+
+        var run = Run(kit, librarySignature: local);
+
+        if (moves)
+        {
+            await run.UntilAsync(InstanceMoverStepKind.Drained);
+            (await kit.RawDst.StringGetAsync(Data(kit, RecordSide.Dst, key))).Should().Be((RedisValue)"v");
+            run.Reports.Should().NotContain(report => report.Kind == InstanceMover.LibrarySetAlert);
+            return;
+        }
+
+        for (var i = 0; i < 10; i++)
+        {
+            (await run.Mover.RunOnceAsync(Ct)).Should().Be(InstanceMoverStep.Waiting(InstanceMover.LibrarySetWait));
+        }
+
+        (await kit.RawSrc.StringGetAsync(Data(kit, RecordSide.Src, key))).Should().Be((RedisValue)"v", "nothing is deleted under another set");
+        (await kit.RawDst.KeyExistsAsync(Data(kit, RecordSide.Dst, key))).Should().BeFalse("nor copied");
+        run.Reports.Should().ContainSingle(report => report.Kind == InstanceMover.LibrarySetAlert);
+    }
+
+    [Fact]
     public async Task A_destination_that_holds_another_value_fails_the_pass_and_raises_its_alert_once_per_run_of_such_passes_and_after_a_reset()
     {
         await using var kit = await OpenAsync(scripts: true);
@@ -352,7 +413,10 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
         int maxHashFields = InstancePromotionOptions.DefaultMaxHashFields,
         Func<string, string>? cacheOf = null,
         Action<string>? moved = null,
-        int keyConcurrency = 1)
+        int keyConcurrency = 1,
+        Func<string, bool?>? retires = null,
+        Func<string, IReadOnlyList<string>>? owners = null,
+        string? librarySignature = null)
     {
         var run = new MoverRun();
         var rolls = run.Rolls;
@@ -370,6 +434,9 @@ public sealed partial class InstanceMoverTests(TwoServerFixture fixture)
             Ownership = ownership,
             CacheOf = cacheOf,
             Moved = moved,
+            Retires = retires,
+            OwnersOf = owners,
+            LibrarySignature = librarySignature,
         };
         var guard = new InstanceHeadroomGuard(
             (side, _) =>

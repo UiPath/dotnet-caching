@@ -23,6 +23,7 @@ public sealed class RouterBuilder
     private readonly Dictionary<string, Func<IServiceProvider, ISetCache>> _setFactories = [with(StringComparer.Ordinal)];
     private readonly Dictionary<Func<string>, string?> _versions = [];
     private (IMigrationStageSource Stages, KeyMoveBuilder Builder)? _keyMove;
+    private IServiceProvider? _provider;
 
     internal IReadOnlyList<Func<RouterCore, (string Name, Type Type, object Cache)>> Registrations => _registrations;
 
@@ -93,6 +94,19 @@ public sealed class RouterBuilder
 
     /// <summary>Whether any registered cache keeps a source.</summary>
     internal bool HasSource => _routed.Values.Any(entry => !entry.Sourceless);
+
+    /// <summary>Whether the key move registration holds a library cache definition, whose setup is built only once the application's Redis key strategy is known.</summary>
+    internal bool HasLibraryCaches => _keyMove?.Builder.HasLibraryCaches == true;
+
+    /// <summary>The groups of the library cache definitions of the key move registration, which may hold no routed cache.</summary>
+    internal IEnumerable<string> LibraryGroups => _keyMove?.Builder.LibraryGroups ?? [];
+
+    /// <summary>The library cache definitions of the key move registration.</summary>
+    internal IEnumerable<LibraryCacheDefinition> LibraryDefinitions => _keyMove?.Builder.LibraryDefinitions ?? [];
+
+
+    /// <summary>The groups the key move registration adds, before its setup is built.</summary>
+    internal int KeyMoveGroupCount => KeyMove?.Groups.Count ?? _keyMove?.Builder.GroupCount ?? 0;
 
     /// <summary>The groups with a cache registered with no source.</summary>
     internal IReadOnlyCollection<string> SourcelessGroups => _sourcelessGroups;
@@ -464,7 +478,8 @@ public sealed class RouterBuilder
     }
 
     /// <summary>The groups of the registered caches, which the per-group settings are polled for.</summary>
-    internal IReadOnlyList<string> ListGroups() => [.. _routed.Values.Select(entry => entry.Group).Distinct(StringComparer.Ordinal)];
+    internal IReadOnlyList<string> ListGroups() =>
+        [.. _routed.Values.Select(entry => entry.Group).Concat(LibraryGroups).Distinct(StringComparer.Ordinal)];
 
     /// <summary>From now on a routed cache whose key map gives a key that starts with <paramref name="prefix"/> fails with an <see cref="InvalidOperationException"/> instead of reaching Redis: the stack's own maintainer keeps its lock and quarantine hashes there.</summary>
     internal void ReserveKeys(string prefix, IRedisConnector? destination = null) => _reserved.Reserve(prefix, destination);
@@ -476,20 +491,44 @@ public sealed class RouterBuilder
     }
 
     /// <summary>Checks the key move registration against the router's and builds its setup; null when none was given.</summary>
-    internal KeyMoveSetup? BuildKeyMove()
+    /// <param name="libraryKeys">The application's Redis key strategy of its string caches, which names the keys of the library cache definitions.</param>
+    /// <param name="validate">Further checks of the setup, run before it is published, so a refusal leaves no setup behind.</param>
+    internal KeyMoveSetup? BuildKeyMove(IRedisKeyStrategy? libraryKeys = null, Action<KeyMoveSetup>? validate = null)
     {
-        if (_keyMove is { } given)
-        {
-            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames, InstanceMove is null ? null : InstanceMoveGroups, _hashMaxFields);
-        }
-
-        if (KeyMove?.Caches.FirstOrDefault(cache => _routed.TryGetValue(cache.Name, out var entry) && entry is { SourceOwnsLayout: true, SourceKeyKind: null }) is { } sourceCache)
+        // The setup is published only after every check passed: a router created after a refusal must be refused again, not skip the validation because a setup is already there.
+        var instanceGroups = InstanceMove is null ? null : InstanceMoveGroups;
+        var setup = _keyMove is { } given ? given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames, instanceGroups, _hashMaxFields, libraryKeys) : KeyMove;
+        if (setup?.Caches.FirstOrDefault(cache => _routed.TryGetValue(cache.Name, out var entry) && entry is { SourceOwnsLayout: true, SourceKeyKind: null }) is { } sourceCache)
         {
             throw new NotSupportedException($"Cache '{sourceCache.Name}' uses an in-place source and cannot join a key move.");
         }
 
-        RequireRedisSets();
+        if (setup is not null)
+        {
+            validate?.Invoke(setup);
+        }
+
+        var previous = KeyMove;
+        KeyMove = setup;
+        try
+        {
+            RequireRedisSets();
+        }
+        catch
+        {
+            KeyMove = previous;
+            throw;
+        }
+
         return KeyMove;
+    }
+    /// <summary>Binds the builder to the first service provider that resolves the router: it holds one validated setup, so a registration serves one provider. Another provider is refused, by reference.</summary>
+    internal void BindToProvider(IServiceProvider provider)
+    {
+        if (Interlocked.CompareExchange(ref _provider, provider, null) is { } bound && !ReferenceEquals(bound, provider))
+        {
+            throw new InvalidOperationException("A caching router registration serves one service provider, and another provider resolved the router: build a new service collection for each provider.");
+        }
     }
 
     /// <summary>Builds the set caches registered with a factory and checks them as <see cref="BuildKeyMove"/> checks the others; the router is created only after.</summary>

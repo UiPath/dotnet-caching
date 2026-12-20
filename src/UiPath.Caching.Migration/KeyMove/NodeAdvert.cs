@@ -18,6 +18,8 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     private const string CachesPrefix = "ca=";
     private const string SourcelessPrefix = "ns=";
     private const string NewSideSetsPrefix = "sn=";
+    private const string LibraryPrefix = "lc=";
+    private const string LibrarySignaturePrefix = "ls=";
 
     public bool HasKm => Has(Km);
 
@@ -67,6 +69,12 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
     /// <summary>The token of the caches of the group this node registers with no source.</summary>
     public static string Sourceless(string group, IEnumerable<string> cacheIds) => Ids(SourcelessPrefix, group, cacheIds);
 
+    /// <summary>The token of the caches of the group this node registers as library caches, whose keys the move deletes from the source instead of copying.</summary>
+    public static string Library(string group, IEnumerable<string> cacheIds) => Ids(LibraryPrefix, group, cacheIds);
+
+    /// <summary>The token of the signature of the library caches of the group this node registers.</summary>
+    public static string LibrarySignature(string group, string signature) => $"{LibrarySignaturePrefix}{group}:{signature}";
+
     /// <summary>The token of the set caches of the group this node keys on the new side.</summary>
     public static string NewSideSets(string group, IEnumerable<string> cacheIds) => Ids(NewSideSetsPrefix, group, cacheIds);
 
@@ -98,6 +106,12 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
 
     /// <summary>The caches of the group the node registers with no source; empty for none or an older build.</summary>
     public IReadOnlyList<string> SourcelessOf(string group) => IdsOf(SourcelessPrefix, group) ?? [];
+
+    /// <summary>The caches of the group the node registers as library caches; empty for none or an older build, which has no such cache.</summary>
+    public IReadOnlyList<string> LibraryOf(string group) => IdsOf(LibraryPrefix, group) ?? [];
+
+    /// <summary>The signature of the library caches of the group the node registers; empty for none or an older build.</summary>
+    public string LibrarySignatureOf(string group) => Value(LibrarySignaturePrefix, group) ?? string.Empty;
 
     /// <summary>The set caches of the group the node keys on the new side; empty for none or an older build, which keys the old side.</summary>
     public IReadOnlyList<string> NewSideSetsOf(string group) => IdsOf(NewSideSetsPrefix, group) ?? [];

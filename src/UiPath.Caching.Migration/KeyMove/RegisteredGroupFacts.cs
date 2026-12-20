@@ -25,6 +25,11 @@ internal sealed class RegisteredGroupFacts(
         ? []
         : [.. caches.Where(c => c.Group == group && c.Kind == KeyMoveKind.Set && c.KeysOnNewSide).Select(c => c.Name).Order(StringComparer.Ordinal)];
 
+    public IReadOnlyList<string> LibraryCaches(string group) =>
+        [.. caches.Where(c => c.Group == group && c.Library is not null).Select(c => c.Name).Order(StringComparer.Ordinal)];
+
+    public string LibrarySignature(string group) => KeyMove.LibrarySignature.Of(caches, group);
+
     public bool SidesOnInstances(string group) => instanceGroups?.Contains(group, StringComparer.Ordinal) == true;
 
     public TimeSpan? LongestSourceTtl(string group)

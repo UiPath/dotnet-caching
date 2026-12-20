@@ -196,6 +196,31 @@ public class StepPlannerStartTests
     }
 
     [Fact]
+    public async Task A_cache_that_one_node_registers_as_a_library_cache_and_another_as_a_routed_one_blocks_the_start()
+    {
+        var library = new FakeGroupFacts { Libraries = ["a"] };
+        var routedHere = LibraryOn(Input(ReadyOff()), "n2", "a");
+        var libraryHere = Input(ReadyOff(), facts: library);
+        var agreeing = LibraryOn(LibraryOn(Input(ReadyOff(), facts: library), "n1", "a"), "n2", "a");
+
+        Blocked(await DecideAsync(routedHere), KeyMoveGateIds.StartCacheKind);
+        Blocked(await DecideAsync(libraryHere), KeyMoveGateIds.StartCacheKind);
+        Started(await DecideAsync(agreeing));
+    }
+
+    [Fact]
+    public async Task Nodes_that_register_the_same_library_names_with_other_prefixes_block_the_start()
+    {
+        var library = new FakeGroupFacts { Libraries = ["a", "b"], LibrarySigned = "mine" };
+        var swapped = Advertising(Advertising(Input(ReadyOff(), facts: library), "n1", NodeAdvert.Library(Group, ["a", "b"])), "n1", NodeAdvert.LibrarySignature(Group, "swapped"));
+        var same = Advertising(Advertising(Advertising(Advertising(Input(ReadyOff(), facts: library), "n1", NodeAdvert.Library(Group, ["a", "b"])), "n1", NodeAdvert.LibrarySignature(Group, "mine")), "n2", NodeAdvert.Library(Group, ["a", "b"])), "n2", NodeAdvert.LibrarySignature(Group, "mine"));
+
+        Blocked(await DecideAsync(swapped), KeyMoveGateIds.StartCacheKind);
+        Started(await DecideAsync(same));
+    }
+
+
+    [Fact]
     public async Task A_standard_key_blocks_the_start_with_no_override_and_the_inventory_runs_only_when_the_other_gates_hold()
     {
         var data = new FakeGroupData { Standard = 3 };
@@ -237,6 +262,9 @@ public class StepPlannerStartTests
         var noDryRun = await DecideAsync(Input(State(holdOp: "wait")));
         noDryRun.Kind.Should().Be(StepKind.None);
     }
+
+    private static StepInput LibraryOn(StepInput input, string node, string name) =>
+        Advertising(Advertising(input, node, NodeAdvert.Library(Group, [name])), node, NodeAdvert.LibrarySignature(Group, "sig:" + name));
 
     private static Task<StepPlan> DecideAsync(StepInput input) => StepPlanner.DecideAsync(input, Defaults);
 

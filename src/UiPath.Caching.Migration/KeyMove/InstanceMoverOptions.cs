@@ -36,6 +36,15 @@ internal sealed record InstanceMoverOptions(InstancePromotionOptions Promotion)
     /// <summary>The ownership of a scanned key for the group; null moves every key of the scans.</summary>
     public Func<string, InstanceKeyOwnership>? Ownership { get; init; }
 
+    /// <summary>Whether a scanned key is one that only a library cache owns: its source copy is deleted and nothing is copied, as the factory cache serves the destination itself and fills it again on a miss. Null when a library cache and another cache both claim it: the key is neither copied nor deleted and the pass fails.</summary>
+    public Func<string, bool?>? Retires { get; init; }
+
+    /// <summary>The signature of the library caches this node registers for the group, which must be the one the start stored with the move before the mover copies or deletes a key; null for none.</summary>
+    public string? LibrarySignature { get; init; }
+
+    /// <summary>The caches that own a scanned key, named in the report of a key two groups' caches claim; null reports the key alone.</summary>
+    public Func<string, IReadOnlyList<string>>? OwnersOf { get; init; }
+
     /// <summary>The cache of a key, for the counts by cache; empty when no single cache owns it.</summary>
     public Func<string, string>? CacheOf { get; init; }
 

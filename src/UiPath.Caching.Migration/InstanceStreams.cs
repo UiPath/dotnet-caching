@@ -24,6 +24,14 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
     /// <summary>The start of every stream key of the stack, before any connection prefix.</summary>
     public string Prefix => prefix;
 
+    /// <summary>The start of the stream keys the application's own broadcast writes, when the application's key namespace is not the stack's: set once a library cache definition makes the application's factory caches part of the move; null otherwise.</summary>
+    public string? ApplicationPrefix { get; set; }
+
+    /// <summary>The globs of every stream key of the move's instances, the stack's and the application's.</summary>
+    public IReadOnlyList<string> StreamPatterns => ApplicationPrefix is { Length: > 0 } application && !string.Equals(application, prefix, StringComparison.Ordinal)
+        ? [Glob(prefix), Glob(application)]
+        : [Glob(prefix)];
+
     /// <summary>The caches of the moved groups, whose invalidations go through these streams.</summary>
     public IReadOnlySet<string> Caches => _caches;
 
@@ -137,6 +145,9 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
 
     /// <summary>The stream keys of a group's caches; empty for any other group.</summary>
     public IReadOnlyList<string> KeysOf(string group) => streams.TryGetValue(group, out var held) ? held.Keys : [];
+
+    /// <summary>The glob of every key that starts with <paramref name="literal"/>: a namespace such as <c>app:tenant[1]</c> holds glob characters that must match themselves.</summary>
+    internal static string Glob(string literal) => MasterScanner.EscapeGlob(literal) + "*";
 
     // The reads the rules stand on, not the count now: rules evaluated from an earlier attempt's read stay refused however many reads come after.
     private bool ReadSinceRearm(string group, long stamped) => ReadsOf is null || stamped > _reads.GetValueOrDefault(group);

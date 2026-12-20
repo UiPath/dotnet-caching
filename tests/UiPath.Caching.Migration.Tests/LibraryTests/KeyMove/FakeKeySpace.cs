@@ -77,6 +77,10 @@ internal sealed class FakeKeySpace(string standardPrefix, string inPlacePrefix) 
 
     public bool HoldsStrings(string group, MoveSide side, string pattern) => true;
 
+    public bool IsLibraryKey(string group, string key) => false;
+
+    public bool OwnsLibraryKey(string group, string key) => false;
+
     public IReadOnlyList<string> CacheIds(string group) => CachesByGroup.GetValueOrDefault(group) ?? [];
 
     public IReadOnlyList<string> AdditionalBlockerPatterns(string group, MoveSide source, IReadOnlyList<string> cacheIds, MoveSide scanSide) => [];

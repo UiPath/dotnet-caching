@@ -11,6 +11,9 @@ internal sealed record InstanceHostGates(IAdvertSource SourceAdverts, string Nod
     /// <summary>The keys of the maintainer that runs on the destination: the application's own, or the router stack's on a named destination.</summary>
     public MaintainerKeys? DestinationMaintainer { get; init; }
 
+    /// <summary>The node hash of the application's own format negotiation, when the application keeps library caches: a hash the application writes, whatever the router's own node list is.</summary>
+    public string? ApplicationNodeListKey { get; init; }
+
     /// <summary>The router's own cutover records of the moved groups, as the destination's logical keys.</summary>
     public IReadOnlyDictionary<string, RedisType> RouterRecords { get; init; } = new Dictionary<string, RedisType>(StringComparer.Ordinal);
 

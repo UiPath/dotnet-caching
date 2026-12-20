@@ -56,6 +56,29 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
+    [InlineData(0L, 30_000L, "per primary:source_bytes=100000")]
+    [InlineData(100L, 30_000L, "per primary:source_bytes=125600")]
+    [InlineData(100L, 200_000L, null)]
+    public void A_source_of_library_keys_is_budgeted_at_its_whole_dataset_plus_a_record_for_each_retired_key(long retired, long destinationBytes, string? reason)
+    {
+        var endpoint = PlannerKit.UnlimitedPrimary.Endpoint;
+        var source = new InstanceMemoryReading(RecordSide.Src, DateTimeOffset.UnixEpoch, new PrimaryMemory(endpoint, 0, 1_000_000)) { DatasetBytes = 100_000, DatasetKeys = 100 };
+        var destination = new InstanceMemoryReading(RecordSide.Dst, DateTimeOffset.UnixEpoch, new PrimaryMemory(endpoint, 0, destinationBytes));
+        var inventory = Inventory(movable: 100) with { Retired = retired };
+
+        var failures = InstanceMoveCapacity.Check(new InstanceMoveGateSettings(CapacityReserveBytes: 0, CapacityGrowthFactor: 1m), [source], [destination], inventory, slotEnforced: false).ToArray();
+
+        if (reason is null)
+        {
+            failures.Should().BeEmpty();
+        }
+        else
+        {
+            failures.Should().ContainSingle().Which.Reason.Should().Contain(reason, "retired keys earn no credit: a few large values could hide among many small cache keys");
+        }
+    }
+
+    [Theory]
     [InlineData(800L, 1, null)]
     [InlineData(400L, 1, "per primary:source_bytes=500")]
     [InlineData(800L, 15, "hot_slot=1,keys=15,capacity=800")]

@@ -6,17 +6,25 @@ internal sealed partial class InstanceWitness
     internal static bool IsSweepState(StateRecord state) =>
         state is { Durable: true, State: KeyMoveStates.Done, Direction: MoverPasses.Forward } && state.Swept != state.Id;
 
+    /// <summary>The forward copying state, in which a library cache's source keys are retired.</summary>
+    internal static bool IsRetireState(StateRecord state) =>
+        state is { Durable: true, State: KeyMoveStates.Copying, Direction: MoverPasses.Forward };
+
+    /// <summary>Deletes the source copy of a key of a library cache in the forward copying state and copies nothing: the factory cache reads and writes the destination itself, so a source value is cache data it fills again on a miss, and publishing it could bring back one that expired or was replaced there. The delete is checked as a sweep is.</summary>
+    internal Task<InstancePromotionOutcome> RetireAsync(string group, string logical, StateRecord adopted, InstancePromotionOptions options, CancellationToken cancellationToken) =>
+        SweepAsync(group, logical, KeyMoveKind.String, adopted, options, cancellationToken, retire: true);
+
     /// <summary>Deletes the in-place copy of one key in the done state, before <c>lswept</c>: SNAP on the source under the done identity, VCHK against the destination's witness, then CMPDEL as a checked effect witnessed on the destination. The destination copy is the only one a done read uses, so the source copy is residue and goes whatever it holds.</summary>
     internal Task<InstancePromotionOutcome> SweepAsync(string group, string logical, StateRecord adopted, InstancePromotionOptions options, CancellationToken cancellationToken) =>
         SweepAsync(group, logical, KeyMoveKind.String, adopted, options, cancellationToken);
 
     /// <summary><see cref="SweepAsync(string, string, StateRecord, InstancePromotionOptions, CancellationToken)"/> of a key of <paramref name="kind"/>. A hash compares by its digest, which only the scripts compute, so a source without scripts sweeps no hash.</summary>
     internal async Task<InstancePromotionOutcome> SweepAsync(
-        string group, string logical, KeyMoveKind kind, StateRecord adopted, InstancePromotionOptions options, CancellationToken cancellationToken)
+        string group, string logical, KeyMoveKind kind, StateRecord adopted, InstancePromotionOptions options, CancellationToken cancellationToken, bool retire = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(logical);
         ArgumentNullException.ThrowIfNull(options);
-        if (!IsSweepState(adopted) || (kind == KeyMoveKind.Hash && !scripts(RecordSide.Src).UsesScripts))
+        if (!(retire ? IsRetireState(adopted) : IsSweepState(adopted)) || (kind == KeyMoveKind.Hash && !scripts(RecordSide.Src).UsesScripts))
         {
             return InstancePromotionOutcome.Refused;
         }

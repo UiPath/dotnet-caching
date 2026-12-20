@@ -8,6 +8,10 @@ internal sealed class FakeGroupFacts : IGroupFacts
 
     public IReadOnlyList<string> NewSideSets { get; set; } = [];
 
+    public IReadOnlyList<string> Libraries { get; set; } = [];
+
+    public string? LibrarySigned { get; set; }
+
     public bool OnInstances { get; set; }
 
     public bool NoOrigin { get; set; }
@@ -25,6 +29,10 @@ internal sealed class FakeGroupFacts : IGroupFacts
     public bool HasNoOrigin(string group, IReadOnlyList<string> cacheIds) => NoOrigin;
 
     public IReadOnlyList<string> NewSideSetCaches(string group) => NewSideSets;
+
+    public IReadOnlyList<string> LibraryCaches(string group) => Libraries;
+
+    public string LibrarySignature(string group) => LibrarySigned ?? (Libraries.Count == 0 ? string.Empty : "sig:" + string.Join(",", Libraries));
 
     public bool SidesOnInstances(string group) => OnInstances;
 

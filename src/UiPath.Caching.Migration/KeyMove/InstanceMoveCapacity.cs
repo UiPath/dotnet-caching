@@ -4,6 +4,9 @@ internal static class InstanceMoveCapacity
 {
     internal const string Gate = "instance.capacity";
 
+    /// <summary>The room budgeted on the destination for the record of one retired key.</summary>
+    internal const long RetireRecordBytes = 256;
+
     public static IEnumerable<GateFailure> Check(
         InstanceMoveGateSettings settings, IReadOnlyList<InstanceMemoryReading> source, IReadOnlyList<InstanceMemoryReading> destination, InstanceInventory inventory, bool slotEnforced, long? capacityBytes = null)
     {
@@ -19,7 +22,7 @@ internal static class InstanceMoveCapacity
             yield break;
         }
 
-        var dataset = source.Sum(reading => (decimal)reading.DatasetBytes!.Value);
+        var dataset = BudgetedBytes(source, inventory.Retired);
         foreach (var primary in destination.Select(reading => reading.Memory))
         {
             if (Limit(primary, capacityBytes) is not > 0 || primary.UsedBytes is not >= 0)
@@ -41,6 +44,10 @@ internal static class InstanceMoveCapacity
             yield return hotSlot;
         }
     }
+
+    // The whole dataset is budgeted, with no credit for the keys a library cache owns and the move deletes: the bytes of a key are not known, and sharing the dataset out by key count would let a few large values hide among many small cache keys. A record is added for each key that is retired.
+    private static decimal BudgetedBytes(IReadOnlyList<InstanceMemoryReading> source, long retired) =>
+        source.Sum(reading => (decimal)reading.DatasetBytes!.Value) + (Math.Max(retired, 0) * RetireRecordBytes);
 
     private static long? Limit(PrimaryMemory primary, long? capacityBytes) => capacityBytes ?? primary.MaxBytes;
 

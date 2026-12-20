@@ -10,6 +10,9 @@ internal sealed record MaintainerKeys(string LockKey, Func<string, string> Quara
 
     private readonly Lazy<(string Head, string Tail)> _shape = new(() => ShapeOf(QuarantineKeyOf));
 
+    /// <summary>The text every quarantine key of this maintainer starts with.</summary>
+    public string QuarantineHead => _shape.Value.Head;
+
     /// <summary>A quarantine hash of this maintainer is its own only when it carries the owner marker; the maintainer with its lock scoped to a namespace writes one into every hash it makes, and works only on a hash that has it.</summary>
     public bool RequiresOwnerMarker { get; init; }
 

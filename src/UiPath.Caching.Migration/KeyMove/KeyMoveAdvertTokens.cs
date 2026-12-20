@@ -12,7 +12,9 @@ internal sealed class KeyMoveAdvertTokens(
     Func<string, long?>? recycled = null,
     IReadOnlyList<(string CacheId, string Version)>? versions = null,
     Func<string, IReadOnlyList<string>>? sourceless = null,
-    Func<string, IReadOnlyList<string>>? newSideSets = null)
+    Func<string, IReadOnlyList<string>>? newSideSets = null,
+    Func<string, IReadOnlyList<string>>? library = null,
+    Func<string, string>? librarySignature = null)
 {
     private readonly ConcurrentDictionary<string, bool> _retired = new(StringComparer.Ordinal);
 
@@ -66,6 +68,16 @@ internal sealed class KeyMoveAdvertTokens(
         if (sourceless?.Invoke(group.Name) is { Count: > 0 } withoutSource)
         {
             tokens.Add(NodeAdvert.Sourceless(group.Name, withoutSource));
+        }
+
+        if (library?.Invoke(group.Name) is { Count: > 0 } libraryCaches)
+        {
+            tokens.Add(NodeAdvert.Library(group.Name, libraryCaches));
+        }
+
+        if (librarySignature?.Invoke(group.Name) is { Length: > 0 } signature)
+        {
+            tokens.Add(NodeAdvert.LibrarySignature(group.Name, signature));
         }
 
         if (newSideSets?.Invoke(group.Name) is { Count: > 0 } sets)

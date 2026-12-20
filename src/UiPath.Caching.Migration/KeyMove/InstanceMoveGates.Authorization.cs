@@ -135,7 +135,7 @@ internal static partial class InstanceMoveGates
 
         // A pending hash keeps the predecessor's drain fields.
         var prior = window.Pending is null ? stored : InstanceGateApproval.PreviousState(stored)!;
-        CheckCloseResidue(input.Caches, prior, inventory, failures);
+        CheckCloseResidue(input, prior, inventory, failures);
         if (failures.Count != 0)
         {
             return;

@@ -106,6 +106,30 @@ public static partial class RouterServiceCollectionExtensions
         return (redisOptions.RedisKeyStrategyFactory ?? new DefaultRedisKeyStrategyFactory()).Create(cacheOptions, RedisKeyspaces.String).GetRedisKey(name);
     }
 
+    /// <summary>The node hash the application's own format negotiation writes when it keeps library caches, which its factory caches share with the move; null when the router has none or the negotiation is inactive, as the name is then a key a factory cache may write.</summary>
+    internal static string? ApplicationNodeListKey(IServiceProvider root, RouterBuilder builder) =>
+        builder.HasLibraryCaches && root.GetService<FormatNegotiation>() is { IsActive: true } && root.GetService<IOptions<CacheOptions>>()?.Value is { } cache && root.GetService<IOptions<RedisCacheOptions>>()?.Value is { } redis
+            ? NodeListStore.KeyFor(cache, redis).ToString()
+            : null;
+
+    // What else keeps keys on the instance the application's factory caches write to, other than the routed caches the move itself names: the streams of the router and of the application, the node list of the format negotiation, and the lock and the quarantine hashes of the application's stream maintainer.
+    internal static IEnumerable<(string Holder, string? Head)> ReservedFamilies(IServiceProvider root, RouterBuilder builder, InstanceStreams? streams)
+    {
+        if (streams is { Prefix.Length: > 0 })
+        {
+            yield return ("the router's streams", streams.Prefix);
+        }
+
+        if (streams?.ApplicationPrefix is { Length: > 0 } application)
+        {
+            yield return ("the application's streams", application);
+        }
+
+        yield return ("the node list of the application's format negotiation, a hash", ApplicationNodeListKey(root, builder));
+        var maintainer = ApplicationMaintainerKeys(root);
+        yield return ("the lock of the application's stream maintainer", maintainer?.LockKey);
+        yield return ("the quarantine hashes of the application's stream maintainer", maintainer?.QuarantineHead);
+    }
     /// <summary>Why the stack's maintainer on a named destination cannot start with these options, or null: the streams a move holds are named by the default stream key strategy, so a custom one, global or set for a topic, would leave streams the maintainer scans unheld.</summary>
     internal static string? CustomStreamKeyStrategyRefusal(RedisStreamsTopicOptions streamOptions, PerTopicOptionsRegistry<RedisStreamsTopicOptions>? topics = null) =>
         streamOptions.RedisStreamKeyStrategy is null && topics?.AnyOverride(streamOptions.Clone, options => options.RedisStreamKeyStrategy is not null) != true
@@ -370,8 +394,14 @@ public static partial class RouterServiceCollectionExtensions
         var builder = new RouterBuilder();
         configure(builder);
         RequireComplete(builder);
-        builder.BuildKeyMove();
-        if (builder.KeyMove is { Groups.Count: > 0 })
+
+        // A library cache definition is named by the application's Redis key strategy, which its options give once the router is created.
+        if (!builder.HasLibraryCaches)
+        {
+            builder.BuildKeyMove();
+        }
+
+        if (builder.KeyMoveGroupCount > 0)
         {
             // The mover scans the router's connection, the one the key move node runs on.
             services.TryAddSingleton<IScanUnits>(root => new MultiplexerScanUnits(() => RouterConnector(root, builder).Database.Multiplexer));
@@ -395,9 +425,9 @@ public static partial class RouterServiceCollectionExtensions
 
         services.AddSingleton(new ApplicationMaintainerEvidence(() => services.Any(descriptor => descriptor.ServiceType == typeof(IHostedService) && descriptor.ImplementationType == typeof(RedisStreamHealthMaintainer))));
         services.AddSingleton<IRouter>(root => CreateRouter(root, builder, processId, gate, section, streams));
-        if (builder.KeyMove is { Groups.Count: > 0 } keyMove)
+        if (builder.KeyMoveGroupCount > 0)
         {
-            services.AddSingleton<IKeyMoveOperations>(root => new KeyMoveOperations((Router)root.GetRequiredService<IRouter>(), keyMove));
+            services.AddSingleton<IKeyMoveOperations>(root => new KeyMoveOperations((Router)root.GetRequiredService<IRouter>(), builder.KeyMove!));
         }
 
         services.AddHostedService<RouterHostedService>();
@@ -407,7 +437,8 @@ public static partial class RouterServiceCollectionExtensions
     private static void RequireComplete(RouterBuilder builder)
     {
         _ = builder.LibraryPredicate ?? throw new InvalidOperationException("The router needs UseLibraryWhen: the predicate that picks the path of a group.");
-        if (builder.Registrations.Count == 0)
+        // A library cache definition of an instance move is a cache of the move with no router registration, so a router that holds only those is complete.
+        if (builder.Registrations.Count == 0 && !builder.HasLibraryCaches)
         {
             throw new InvalidOperationException("The router has no registered cache.");
         }
@@ -809,8 +840,30 @@ public static partial class RouterServiceCollectionExtensions
         }
     }
 
+    // The Redis key strategy of the application's string caches, as its Redis provider resolves it, so the keys of a library cache definition are the ones its factory cache writes.
+    private static IRedisKeyStrategy ApplicationStringKeys(IServiceProvider root)
+    {
+        var redis = root.GetService<IOptions<RedisCacheOptions>>()?.Value;
+        var cache = root.GetService<IOptions<CacheOptions>>()?.Value;
+        return redis is null || cache is null
+            ? throw new InvalidOperationException("AddLibraryCache needs the application's Redis cache for the key names of a library cache: add AddRedis to the application's caching.")
+            : RedisKeyStrategies.Resolve(redis, cache, typeof(RedisCache));
+    }
+
     private static Router CreateRouter(IServiceProvider root, RouterBuilder builder, string processId, CutoverFormatGate? gate, IConfigurationSection section, InstanceStreams? streams)
     {
+        builder.BindToProvider(root);
+        if (builder.HasLibraryCaches && builder.KeyMove is null)
+        {
+            LibraryCacheTier.Require(root, builder, streams);
+            // Every check runs before the setup is published, so a second resolution after a refusal is refused the same way.
+            builder.BuildKeyMove(
+                ApplicationStringKeys(root),
+                setup => LibraryHeads.Require(
+                    setup.Caches.Where(cache => cache.Library is not null).Select(cache => (cache.Name, cache.Library!.HeadForms)),
+                    ReservedFamilies(root, builder, streams)));
+        }
+
         ValidateRouterSettings(root, builder, section);
         var logger = root.GetService<ILoggerFactory>()?.CreateLogger("UiPath.Caching.Migration") ?? NullLogger.Instance;
         var clock = root.GetRequiredService<TimeProvider>();
@@ -890,9 +943,9 @@ public static partial class RouterServiceCollectionExtensions
                 DestinationOnlyRecords = RouterRecordsOf(GroupsOutsideMove(builder), setup.Scope),
                 SourceMaintainer = SourceMaintainerKeys(root, builder.InstanceMove),
                 DestinationMaintainer = DestinationMaintainerKeys(root, builder, streams),
+                ApplicationNodeListKey = ApplicationNodeListKey(root, builder),
             }
             : null;
-
     private static void ValidateInstanceMove(IServiceProvider root, InstanceMoveSpec move)
     {
         move.Validate(RedisReadFrom.Master, RouterReadFrom(root, move), keyMoveConfigured: false);
@@ -949,44 +1002,67 @@ public static partial class RouterServiceCollectionExtensions
 
     private static void ConfigureCutover(RouterBuilder builder, RouterCore core, CutoverFormatGate? gate, AdvertisementSetup? setup, IConfigurationSection section, KeyMoveNode? keyMove, TimeProvider clock, ILogger logger)
     {
-        if (builder.CutoverPredicate is { } cutoverPredicate)
+        if (builder.CutoverPredicate is not { } cutoverPredicate)
         {
-            ValidateCutoverSetup(section, setup);
-            if (builder.SourceDatabase is null && builder.InstanceMove is null && builder.HasSource)
-            {
-                LogCutoverWithoutSourceConnection(logger);
-            }
+            return;
+        }
 
-            var moves = keyMove is { HasGroups: true } ? builder.KeyMove : null;
-            var switchHold = keyMove is not null && moves is not null
-                ? WriteFormatSelector.HoldFrom(keyMove.Monitor, moves.Groups.Select(g => g.Name).ToHashSet(StringComparer.Ordinal))
-                : null;
+        ValidateCutoverSetup(section, setup);
+        if (builder.SourceDatabase is null && builder.InstanceMove is null && builder.HasSource)
+        {
+            LogCutoverWithoutSourceConnection(logger);
+        }
 
-            var cutoverWhen = new PolledGroups<bool>(builder.ListGroups(), cutoverPredicate, builder.CutoverPollInterval, clock);
-            core.AddPolled(cutoverWhen);
-            var writeFormatWhen = builder.WriteFormatPredicate is { } formatPredicate ? new PolledGroups<string?>(builder.ListGroups(), formatPredicate, builder.WriteFormatPollInterval, clock) : null;
-            if (writeFormatWhen is not null)
-            {
-                core.AddPolled(writeFormatWhen);
-            }
+        var moves = keyMove is { HasGroups: true } ? builder.KeyMove : null;
+        var switchHold = SwitchHoldOf(keyMove, moves);
+        var cutoverWhen = new PolledGroups<bool>(builder.ListGroups(), cutoverPredicate, builder.CutoverPollInterval, clock);
+        core.AddPolled(cutoverWhen);
+        var writeFormatWhen = PolledWriteFormat(builder, core, clock);
 
-            // Before the caches, which take their group's cutover from it.
-            var cutovers = new CutoverCoordinator(core, cutoverWhen, setup?.CutoverStore, setup?.Scope, setup?.RefreshInterval ?? TimeSpan.FromSeconds(15), setup?.MaxViewAge ?? TimeSpan.FromMinutes(2), logger)
+        // Before the caches, which take their group's cutover from it.
+        var cutovers = new CutoverCoordinator(core, cutoverWhen, setup?.CutoverStore, setup?.Scope, setup?.RefreshInterval ?? TimeSpan.FromSeconds(15), setup?.MaxViewAge ?? TimeSpan.FromMinutes(2), logger)
+        {
+            WriteFormat = writeFormatWhen,
+            SwitchHold = switchHold,
+            StreamReaders = setup?.StreamReaders,
+        };
+        core.Cutovers = cutovers;
+        CutoverOfLibraryGroups(builder, cutovers);
+        if (writeFormatWhen is not null)
+        {
+            core.WriteFormats = new WriteFormatSelector(writeFormatWhen, cutovers, logger)
             {
-                WriteFormat = writeFormatWhen,
-                SwitchHold = switchHold,
-                StreamReaders = setup?.StreamReaders,
+                MoveHold = switchHold,
+                Alert = moves?.Alert,
             };
-            core.Cutovers = cutovers;
-            if (writeFormatWhen is not null)
-            {
-                core.WriteFormats = new WriteFormatSelector(writeFormatWhen, cutovers, logger)
-                {
-                    MoveHold = switchHold,
-                    Alert = moves?.Alert,
-                };
-            }
-            gate!.Attach(cutovers);
+        }
+
+        gate!.Attach(cutovers);
+    }
+
+    private static Func<string, bool>? SwitchHoldOf(KeyMoveNode? keyMove, KeyMoveSetup? moves) =>
+        keyMove is not null && moves is not null
+            ? WriteFormatSelector.HoldFrom(keyMove.Monitor, moves.Groups.Select(g => g.Name).ToHashSet(StringComparer.Ordinal))
+            : null;
+
+    private static PolledGroups<string?>? PolledWriteFormat(RouterBuilder builder, RouterCore core, TimeProvider clock)
+    {
+        if (builder.WriteFormatPredicate is not { } formatPredicate)
+        {
+            return null;
+        }
+
+        var polled = new PolledGroups<string?>(builder.ListGroups(), formatPredicate, builder.WriteFormatPollInterval, clock);
+        core.AddPolled(polled);
+        return polled;
+    }
+
+    // A routed cache takes its group's cutover when it is built; a group of library caches alone has none, and its nodes must still advertise the cutover the move waits for.
+    private static void CutoverOfLibraryGroups(RouterBuilder builder, CutoverCoordinator cutovers)
+    {
+        foreach (var group in builder.LibraryGroups)
+        {
+            cutovers.GroupFor(group);
         }
     }
 

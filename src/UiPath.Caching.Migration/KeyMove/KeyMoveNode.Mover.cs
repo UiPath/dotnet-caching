@@ -92,6 +92,9 @@ internal sealed partial class KeyMoveNode
             KeyConcurrency = InstanceKeyConcurrency ?? InstanceMoverOptions.DefaultKeyConcurrency,
             Ownership = OwnershipOf(group),
             CacheOf = CacheOf(group),
+            Retires = RetirementOf(group),
+            LibrarySignature = Setup.Facts.LibrarySignature(group) is { Length: > 0 } signature ? signature : null,
+            OwnersOf = key => Setup.KeySpace.OwnersOf(group, MoveSide.Standard, key),
             Moved = cache => CountMoved?.Invoke(cache, group),
             Pace = InstancePace is { } pace ? new InstanceMoverPace(pace, _time, Setup.State.PollInterval, () => HoldsLease(group)) : null,
         };
@@ -102,6 +105,10 @@ internal sealed partial class KeyMoveNode
     }
 
     private Func<string, InstanceKeyOwnership> OwnershipOf(string group) => InstanceKeyOwners.Of(Setup.KeySpace, group);
+
+    // A move with no library cache has no key to retire, so its mover takes no such check.
+    private Func<string, bool?>? RetirementOf(string group) =>
+        Setup.Caches.Where(cache => cache.Library is not null).Select(cache => cache.Name).ToHashSet(StringComparer.Ordinal) is { Count: > 0 } libraries ? InstanceKeyOwners.RetirementOf(Setup.KeySpace, group, libraries) : null;
 
     // No record holds the allowed keys before the start, so the dry run, which only counts, takes this node's settings, and only when the start gate would admit them: a list it would refuse leaves nothing out of the estimate; every step after the start reads the record.
     private InstanceAllowedKeys? AllowedKeysBeforeStart() =>

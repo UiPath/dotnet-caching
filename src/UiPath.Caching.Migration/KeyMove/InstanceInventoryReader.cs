@@ -214,6 +214,7 @@ internal sealed class InstanceInventoryReader(
         var foreignSourceKeys = listing?.Keys.Select(entry => entry.PhysicalKey).Order(StringComparer.Ordinal) ?? Enumerable.Empty<string>();
         return new InstanceInventory(inventory.Movable, inventory.Invalid, [.. foreignSourceKeys], inventory.SlotKeys, [.. inventory.Groups.Order(StringComparer.Ordinal)])
         {
+            Retired = inventory.Library,
             Sets = inventory.Sets,
             Streams = inventory.Streams,
             HashKeys = inventory.HashKeys,
@@ -491,10 +492,10 @@ internal sealed class InstanceInventoryReader(
         };
 
         var unclaimed = category == InstanceKeyClass.Invalid && registration.IsUnclaimedName(side, logical, type);
-        return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed);
+        return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed, Library: category == InstanceKeyClass.Data && registration.LibraryOwns?.Invoke(logical) == true);
     }
 
-    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false, bool Unclaimed = false);
+    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false, bool Unclaimed = false, bool Library = false);
 
     private sealed class DependencyTotals(InstanceForeignSourceKeyListing listing)
     {
@@ -529,6 +530,9 @@ internal sealed class InstanceInventoryReader(
 
         public long ReceivingStreams { get; set; }
 
+        /// <summary>The data keys a library cache owns: the move deletes them and copies none.</summary>
+        public long Library { get; private set; }
+
         public Dictionary<string, long> HashKeys { get; } = [with(StringComparer.Ordinal)];
 
         public Dictionary<string, long> HashTooLarge { get; } = [with(StringComparer.Ordinal)];
@@ -551,6 +555,7 @@ internal sealed class InstanceInventoryReader(
             Types[entry.Type] = Types.GetValueOrDefault(entry.Type) + 1;
             if (entry.Class == InstanceKeyClass.Data)
             {
+                Library += entry.Library ? 1 : 0;
                 AddData(entry);
             }
             else if (entry.Class == InstanceKeyClass.ForeignSource)

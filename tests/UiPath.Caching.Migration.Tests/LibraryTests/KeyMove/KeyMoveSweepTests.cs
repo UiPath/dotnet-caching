@@ -419,6 +419,10 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
 
         public bool HoldsStrings(string group, MoveSide side, string pattern) => inner.HoldsStrings(group, side, pattern);
 
+        public bool IsLibraryKey(string group, string key) => inner.IsLibraryKey(group, key);
+
+        public bool OwnsLibraryKey(string group, string key) => inner.OwnsLibraryKey(group, key);
+
         public IReadOnlyList<string> CacheIds(string group) => [];
 
         public IReadOnlyList<string> AdditionalBlockerPatterns(string group, MoveSide source, IReadOnlyList<string> cacheIds, MoveSide scanSide) => [];

@@ -50,6 +50,10 @@ internal static class StartGates
     public static string NewSideSets(StepInput i) =>
         Holders(i, i.Facts.NewSideSetCaches(i.Group), a => a.NewSideSetsOf(i.Group));
 
+    /// <summary>The caches of the group registered as library caches, here or on any fresh node; empty for none.</summary>
+    public static string LibraryCaches(StepInput i) =>
+        Holders(i, i.Facts.LibraryCaches(i.Group), a => a.LibraryOf(i.Group));
+
     /// <summary>The group's sides are two instances, where a set keys the same on both.</summary>
     public static bool SidesOnInstances(StepInput i) => i.Facts.SidesOnInstances(i.Group);
 
@@ -209,6 +213,14 @@ internal static class StartGates
         if (Nodes(i, a => a.CachesOf(i.Group) is not { } ids || !ids.SequenceEqual(expected, StringComparer.Ordinal)) is { Length: > 0 } drift)
         {
             failures.Add(new GateFailure(KeyMoveGateIds.StartCacheSet, drift));
+        }
+
+        // A name that one node registers as a routed cache and another as a library cache is two caches: a routed one is copied and a library one is deleted from the source, as the move closes, so the fleet must agree on which.
+        // The signature, not the names alone: two groups that swap their prefixes keep their names.
+        var signature = i.Facts.LibrarySignature(i.Group);
+        if (Nodes(i, a => a.LibrarySignatureOf(i.Group) != signature) is { Length: > 0 } kinds)
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.StartCacheKind, kinds));
         }
     }
 

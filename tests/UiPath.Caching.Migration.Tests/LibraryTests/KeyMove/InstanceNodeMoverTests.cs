@@ -396,15 +396,31 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         await node.StartAsync(connector, string.Empty, null, null, Ct);
         try
         {
-            var late = (await node.ReadCanary!(kit.Group, before, Ct))!;
+            // A read that meets a capability or generation change while the node is still settling answers null, as it must: the test asks again until the node is quiet.
+            async Task<InstanceCanaryEvidence> SettledAsync(StateRecord record)
+            {
+                for (var attempt = 0; attempt < 5000; attempt++)
+                {
+                    if (await node.ReadCanary!(kit.Group, record, Ct) is { } evidence)
+                    {
+                        return evidence;
+                    }
+
+                    await Task.Yield();
+                }
+
+                throw new TimeoutException("The canary never answered.");
+            }
+
+            var late = await SettledAsync(before);
             await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.AllowedKeysSource, "v1:" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(kit.SrcPrefix + (string)key!)));
             var allowed = (await kit.ReadStateAsync())!;
-            var other = (await node.ReadCanary(kit.Group, allowed, Ct))!;
-            var reused = (await node.ReadCanary(kit.Group, allowed, Ct))!;
+            var other = await SettledAsync(allowed);
+            var reused = (await node.ReadCanary!(kit.Group, allowed, Ct))!;
             await kit.RawDst.HashDeleteAsync(kit.StateKey, StateFields.AllowedKeysSource);
             var unreadable = await node.ReadCanary(kit.Group, (await kit.ReadStateAsync())!, Ct);
             await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.AllowedKeysSource, "v1:" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(kit.SrcPrefix + (string)key!)));
-            var restored = (await node.ReadCanary(kit.Group, (await kit.ReadStateAsync())!, Ct))!;
+            var restored = await SettledAsync((await kit.ReadStateAsync())!);
 
             late.Report.Canary.Should().Be(1);
             other.Should().NotBeSameAs(late);

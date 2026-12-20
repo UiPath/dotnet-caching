@@ -8,6 +8,9 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
 {
     public ServerGeneration? Generation { get; init; }
 
+    /// <summary>The data keys a library cache owns, which the move deletes from the source and never copies.</summary>
+    public long Retired { get; init; }
+
     public long Sets { get; init; }
 
     public long Streams { get; init; }

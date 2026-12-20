@@ -97,8 +97,9 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             // The replica wait of a durable write goes on the connection that sent its effect.
             var wait = placement.DurableWait(new InstanceDurableWaitOptions(), time, effectScripts.Of, effectChanges);
             bool Claimed(string key, RedisType type) => InstanceKeyRegistration.ClaimedBySet(node.Setup.Caches, key) || InstanceKeyRegistration.ClaimedByCache(node.Setup.KeySpace, options.Move.Groups, key, type);
-            var srcSide = new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, [prefix], options.Gates?.SourceMaintainer, Claimed);
-            var dstSide = new InstanceSide(views, RecordSide.Dst, placement.Names(RecordSide.Dst), dstCaps, [prefix], options.Gates?.DestinationMaintainer, Claimed);
+            bool LibraryOwns(string key) => options.Move.Groups.Any(group => node.Setup.KeySpace.OwnsLibraryKey(group, key));
+            var srcSide = new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, [prefix], options.Gates?.SourceMaintainer, Claimed, LibraryOwns);
+            var dstSide = new InstanceSide(views, RecordSide.Dst, placement.Names(RecordSide.Dst), dstCaps, [prefix], options.Gates?.DestinationMaintainer, Claimed, LibraryOwns);
             var sides = new InstanceMoverSides(
                 srcSide,
                 dstSide,
@@ -211,15 +212,17 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         var groups = options.Move.Groups;
         var streams = gates.Streams;
         var registration = new InstanceKeyRegistration(
-            (key, type) => InstanceKeyRegistration.FinalDataOwner(keySpace, groups, key, type),
-            StreamPatterns: [streams.Prefix + "*"],
+            InstanceKeyRegistration.FinalOwnerOf(keySpace, groups),
+            StreamPatterns: streams.StreamPatterns,
             NodeListKey: gates.NodeListKey,
+            ApplicationNodeListKey: gates.ApplicationNodeListKey,
             RouterRecords: gates.RouterRecords,
             DestinationOnlyRecords: gates.DestinationOnlyRecords,
             SourceMaintainer: gates.SourceMaintainer,
             DestinationMaintainer: gates.DestinationMaintainer,
             CacheClaims: (key, type) => InstanceKeyRegistration.ClaimedBySet(registered, key) || InstanceKeyRegistration.ClaimedByCache(keySpace, groups, key, type),
-            CacheScanPatterns: [.. registered.SelectMany(cache => new[] { cache.StandardPattern, cache.InPlacePattern }), .. routedPatterns ?? []]);
+            CacheScanPatterns: [.. registered.SelectMany(cache => new[] { cache.StandardPattern, cache.InPlacePattern }.Concat(cache.StandardPatterns ?? [])), .. routedPatterns ?? []],
+            LibraryOwns: key => groups.Any(group => keySpace.OwnsLibraryKey(group, key)));
 
         var broadcast = new InstanceMoveBroadcast(BroadcastOf(options.SourceTopics), BroadcastOf(options.DestinationTopics), gates.DestinationPubSubOptIn, options.DestinationClearsOnGap);
         return new InstanceGateParts(
@@ -242,7 +245,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
     // The maintainer takes an explicit pattern as written, with the destination's prefix; every stream key of a group must match, so the first that fails is the one checked.
     internal static Func<string, InstanceMaintainerPatterns> MaintainerOf(InstanceHostOptions options, InstanceStreams streams, (string Source, string Destination) prefixes)
     {
-        var destination = options.DestinationStreamPattern is { } written ? Unprefixed(written, prefixes.Destination) : streams.Prefix + "*";
+        var destination = options.DestinationStreamPattern is { } written ? Unprefixed(written, prefixes.Destination) : InstanceStreams.Glob(streams.Prefix);
         return group =>
         {
             var patterns = streams.KeysOf(group).Select(key => Patterns(key)).ToList();
