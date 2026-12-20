@@ -42,6 +42,21 @@ internal sealed partial class KeyMoveHashClient<T>
         return plan.Mode == KeyMoveMode.Plain ? _p.Plain.RemoveFieldsAsync(key, fields, cancellationToken) : WriteManagedAsync(key, HashWriteKind.DeleteFields, null, default, fields, plan, null, cancellationToken);
     }
 
+    // The conditional writes run on the plain path where the cache is not moving. While the group moves, the forms write two copies in steps and a condition cannot be held
+    // through both, so the call answers that the condition did not hold and writes nothing; the caller's retry finds the move finished or the state changed.
+    public ValueTask<WriteResult> SetFieldsIfAsync(string key, string guardField, T? guardValue, IDictionary<string, T?> fields, HashWriteOptions options, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        return PlanFor(write: true).Mode == KeyMoveMode.Plain
+            ? _p.Plain.SetFieldsIfAsync(key, guardField, guardValue, fields, options, cancellationToken)
+            : ValueTask.FromResult(new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true });
+    }
+
+    public ValueTask<WriteResult> RemoveIfAsync(string key, string guardField, T? guardValue, CancellationToken cancellationToken) =>
+        PlanFor(write: true).Mode == KeyMoveMode.Plain
+            ? _p.Plain.RemoveIfAsync(key, guardField, guardValue, cancellationToken)
+            : ValueTask.FromResult(new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true });
+
     internal ValueTask<WriteResult> RemoveSharedAsync(string key, StandardDeleteSet? standards, CancellationToken cancellationToken)
     {
         var plan = PlanFor(write: true);

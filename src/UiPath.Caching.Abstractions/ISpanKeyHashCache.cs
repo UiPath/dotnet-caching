@@ -70,6 +70,23 @@ public interface ISpanKeyHashCache
     ValueTask<bool> RemoveFieldsAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token = default) =>
         throw new NotSupportedException($"{GetType().Name} does not remove single fields of a hash.");
 
+    /// <summary>Merges <paramref name="fields"/> into the hash in one atomic step, only while <paramref name="guardField"/> of the stored hash holds the bytes <paramref name="guardValue"/> is written as.</summary>
+    /// <param name="guardField">The field that is compared. It is written only when <paramref name="fields"/> names it too.</param>
+    /// <param name="guardValue">Encoded with the writer the cache uses for a field value of that type under <paramref name="policy"/>, which is the encoding a field write stores; the stored bytes of the field are compared with the result, byte for byte. It matches only while the field holds exactly those bytes, so a value that another writer stored in another encoding does not match, and the encoding of the type has to be deterministic.</param>
+    /// <param name="options">Only <see cref="HashCacheEntryOptions.ExpireTime"/> and <see cref="HashCacheEntryOptions.TimeToLive"/> are used: with neither, the lifetime of the hash is left as it is; with one, the hash takes it. The metadata and the set option are ignored.</param>
+    /// <returns>True when the guard held and the fields were written; false when the hash or the field is absent, the stored bytes differ, or the write did not go out. Nothing is written for false.</returns>
+    /// <exception cref="NotSupportedException">The cache has no conditional write.</exception>
+    ValueTask<bool> SetFieldsIfFieldEqualsAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) =>
+        throw new NotSupportedException($"{GetType().Name} does not write fields of a hash conditionally.");
+
+    /// <summary>Deletes the hash in one atomic step, only while <paramref name="guardField"/> of the stored hash holds the bytes <paramref name="guardValue"/> is written as.</summary>
+    /// <param name="guardField">The field that is compared.</param>
+    /// <param name="guardValue">Compared as in <see cref="SetFieldsIfFieldEqualsAsync{T}(CacheKey, string, T, IDictionary{string, T}, HashCacheEntryOptions, CachePolicy, CancellationToken)"/>.</param>
+    /// <returns>True when the guard held and the hash was deleted; false when the hash or the field is absent, the stored bytes differ, or the delete did not go out. Nothing is deleted for false.</returns>
+    /// <exception cref="NotSupportedException">The cache has no conditional delete.</exception>
+    ValueTask<bool> RemoveIfFieldEqualsAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, CachePolicy? policy, CancellationToken token = default) =>
+        throw new NotSupportedException($"{GetType().Name} does not delete a hash conditionally.");
+
     /// <inheritdoc cref="ISpanKeyCache.RemoveManyAsync{T}(IEnumerable{CacheKey}, CancellationToken)"/>
     ValueTask<IReadOnlyList<CacheKey>> RemoveManyAsync<T>(IEnumerable<CacheKey> cacheKeys, CancellationToken token = default) =>
         this is IHashCache cache

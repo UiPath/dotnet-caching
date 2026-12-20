@@ -137,6 +137,52 @@ payload fields or changing the TTL.
 of the writing node and announced as removed, so every node, an older one too, refetches it whole on its next read. A hash left
 without fields is gone. Reserved `_word_` names are rejected.
 
+## Conditional writes
+
+`SetFieldsIfFieldEqualsAsync(key, guardField, guardValue, fields, ...)` merges `fields` into the hash only while `guardField` holds
+`guardValue`, and `RemoveIfFieldEqualsAsync(key, guardField, guardValue)` deletes the whole hash only while it does. Each is one atomic
+step on the server (one Lua script, `HGET` then `HSET` or `DEL`), so a write that lands between your read and your conditional write is
+never lost: the guard no longer holds and the call returns `false`. Both return `true` only when the condition held and the change was
+applied. A missing hash, a missing guard field, a condition that does not hold, a write whose outcome is unknown and a write that was not
+sent all return `false`, and a conditional merge never creates a hash. The expiry overloads set the lifetime of the hash on success; with
+no expiry argument the lifetime the hash has is left as it is, unlike `SetAsync` with `HashReplace`, which drops it. A deadline already
+in the past removes the hash when the condition holds.
+
+```csharp
+// Flush: clear the dirty flag only if no newer write changed T since it was read.
+var read = await hashes.GetAsync("item:42", Ct);
+var applied = await hashes.SetFieldsIfFieldEqualsAsync("item:42", "T", read["T"], new Dictionary<string, Beat?> { ["F"] = Clean }, Ct);
+
+// Drop the hash only if it is still the one that was flushed.
+var dropped = await hashes.RemoveIfFieldEqualsAsync("item:42", "T", read["T"], Ct);
+```
+
+**What `guardValue` must be.** The server compares the stored bytes of the guard field with the bytes of `guardValue`, so the value is
+encoded the way the cache encodes a field it writes (the cache's serializer and format for `T`), and the encoding of the type must be
+deterministic. Pass the value you read back from the same cache, or one built to equal it. A hash written by another client in another
+encoding does not match, even when the values are equal. A `null` guard value matches a field stored as null (an empty string, when the
+cache stores nulls). On a hash cache that has no shared tier (memory only) the guard is compared with `Equals` instead of bytes.
+
+**Through the router.** The router takes the same route, write fence and key lock as for a `SetAsync` or a `RemoveAsync`, and
+the call is run by the client that holds the hash on the route: the library, or the application's adapter on the source path
+(`ISourceHashCache<T>.SetFieldsIfFieldEqualsAsync` and `RemoveIfFieldEqualsAsync`). A guard compares what the older client stores, so
+the adapter encodes `guardValue` in its own format. A condition that did not hold is an answer, with `WriteResult.ConditionNotMet` set:
+the router returns `false` and does not try the other client. A write the library did not send falls back to the source, as a `SetAsync`
+does. Other versions of a versioned hash cache are not touched.
+
+While a group moves, the conditional writes follow the state of the move:
+
+| State | Conditional write |
+| --- | --- |
+| Not moving, or a move that has not started (off) | Runs on the copy that holds the hash. |
+| Instance move, done and swept | Runs on the destination, the one copy. |
+| Any state that writes two copies, or writes the source under an identity | Not applied: answers `false` and writes nothing on either side. |
+| Key move, while its keys move | Not applied: answers `false` and writes nothing on either side. |
+
+A `false` in the last two rows is the answer of a write that was not applied, so a caller that retries on `false` finds the move
+finished, or the state changed, on a later attempt. A guard evaluated before the first of two steps could not be held through the second,
+so these states refuse the call rather than risk restoring a hash a conditional delete removed.
+
 ## Hashes of many fields
 
 A command on a hash with many fields blocks Redis while it runs, so the Redis hash cache splits them: with `HashFieldBatchSize` fields per

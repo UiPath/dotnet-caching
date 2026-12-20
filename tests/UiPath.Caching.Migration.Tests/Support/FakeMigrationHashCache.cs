@@ -31,6 +31,20 @@ internal sealed class FakeMigrationHashCache(TimeProvider? clock = null) : IMigr
         return await Write(cacheKey, token);
     }
 
+    public async ValueTask<StoreOutcome> WriteIfAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default)
+    {
+        Keys.Add(cacheKey);
+        Calls.Add(("writeif", options));
+        return await Write(cacheKey, token);
+    }
+
+    public async ValueTask<StoreOutcome> DeleteIfAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, CachePolicy? policy, CancellationToken token = default)
+    {
+        Keys.Add(cacheKey);
+        Calls.Add(("deleteif", null));
+        return await Write(cacheKey, token);
+    }
+
     public async ValueTask<StoreOutcome> DeleteAsync<T>(CacheKey cacheKey, CancellationToken token = default)
     {
         Keys.Add(cacheKey);

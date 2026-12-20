@@ -67,6 +67,10 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
 
     public int FieldRemoves { get; private set; }
 
+    public int ConditionalSets { get; private set; }
+
+    public int ConditionalRemoves { get; private set; }
+
     public int Refreshes { get; private set; }
 
     public int Fills { get; private set; }
@@ -179,6 +183,35 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
         return Result(Apply(WriteOutcome, () => DropFields(key, fields)));
     }
 
+    public async ValueTask<WriteResult> SetFieldsIfAsync(string key, string guardField, Item? guardValue, IDictionary<string, Item?> fields, HashWriteOptions options, CancellationToken cancellationToken)
+    {
+        ConditionalSets++;
+        ThrowIfFailing();
+        LastOptions = options;
+        Note($"setif:{key}");
+        if (BeforeWrite is { } gate)
+        {
+            await gate().ConfigureAwait(false);
+        }
+
+        await Task.Yield();
+        return Conditional(key, guardField, guardValue, () => Put(key, fields, options with { Mode = HashCacheSetOption.HashReplace }));
+    }
+
+    public async ValueTask<WriteResult> RemoveIfAsync(string key, string guardField, Item? guardValue, CancellationToken cancellationToken)
+    {
+        ConditionalRemoves++;
+        ThrowIfFailing();
+        Note($"removeif:{key}");
+        if (InFlight is { } inFlight)
+        {
+            await inFlight(cancellationToken).ConfigureAwait(false);
+        }
+
+        await Task.Yield();
+        return Conditional(key, guardField, guardValue, () => Drop(key));
+    }
+
     public ValueTask<WriteResult> RefreshAsync(string key, CacheExpiry expiry, CancellationToken cancellationToken)
     {
         LastRefreshHadMetadataForm = false;
@@ -229,6 +262,12 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
     ValueTask<WriteResult> ISourceHashCache<Item>.SetAsync(string key, IDictionary<string, Item?> fields, HashCacheSetOption mode, CacheExpiry expiry, CancellationToken cancellationToken) =>
         SetAsync(key, fields, new HashWriteOptions(mode, expiry.Deadline), cancellationToken);
 
+    ValueTask<WriteResult> ISourceHashCache<Item>.SetFieldsIfFieldEqualsAsync(string key, string guardField, Item? guardValue, IDictionary<string, Item?> fields, CacheExpiry expiry, CancellationToken cancellationToken) =>
+        SetFieldsIfAsync(key, guardField, guardValue, fields, new HashWriteOptions(HashCacheSetOption.HashReplace, expiry.Deadline), cancellationToken);
+
+    ValueTask<WriteResult> ISourceHashCache<Item>.RemoveIfFieldEqualsAsync(string key, string guardField, Item? guardValue, CancellationToken cancellationToken) =>
+        RemoveIfAsync(key, guardField, guardValue, cancellationToken);
+
     public ValueTask ClearAsync(CancellationToken cancellationToken)
     {
         Clears++;
@@ -263,6 +302,27 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
                 hash.Metadata = metadata;
             }
         }
+    }
+
+    // The guard is read and the effect applied under one lock, as one script does. A condition that does not hold is an answer with nothing applied.
+    private WriteResult Conditional(string key, string guardField, Item? guardValue, Action effect)
+    {
+        if (WriteOutcome != WriteOutcome.Committed && !(WriteOutcome == WriteOutcome.Unknown && UnknownLands))
+        {
+            return Result(WriteOutcome);
+        }
+
+        lock (store)
+        {
+            if (Lookup(key) is not { } hash || !hash.Fields.TryGetValue(guardField, out var held) || !Equals(held, guardValue))
+            {
+                return new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true };
+            }
+
+            effect();
+        }
+
+        return Result(WriteOutcome);
     }
 
     private void ThrowIfFailing()

@@ -254,6 +254,12 @@ public sealed class NullHashCache : IHashCache, ISpanKeyHashCache
 
     public ValueTask<bool> RemoveFieldsAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token = default) => ReturnTrueAsync<T>();
 
+    /// <summary>Nothing is stored, so no guard ever holds.</summary>
+    public ValueTask<bool> SetFieldsIfFieldEqualsAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) => ReturnFalseAsync<T>();
+
+    /// <summary>Nothing is stored, so no guard ever holds.</summary>
+    public ValueTask<bool> RemoveIfFieldEqualsAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, CachePolicy? policy, CancellationToken token = default) => ReturnFalseAsync<T>();
+
     public ValueTask<IReadOnlyList<CacheKey>> RemoveManyAsync<T>(IEnumerable<CacheKey> cacheKeys, CancellationToken token = default) => NoneFailedAsync<T>();
 
     public ValueTask<IReadOnlyList<CacheKey>> SetManyAsync<T>(IEnumerable<KeyValuePair<CacheKey, IDictionary<string, T?>>> keyValues, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) => NoneFailedAsync<T>();
@@ -335,6 +341,12 @@ public sealed class NullHashCache : IHashCache, ISpanKeyHashCache
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         return ValueTask.FromResult<IReadOnlyList<CacheKey>>([]);
+    }
+
+    private static ValueTask<bool> ReturnFalseAsync<T>()
+    {
+        NotCacheableException.ThrowIfNotCacheable<T>();
+        return ValueTask.FromResult(false);
     }
 
     private static ValueTask<bool> ReturnTrueAsync<T>()

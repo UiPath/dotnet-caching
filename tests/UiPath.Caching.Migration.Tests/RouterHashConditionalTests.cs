@@ -1,0 +1,188 @@
+namespace UiPath.Caching.Migration.Tests;
+
+// The conditional hash writes of a routed hash cache: they take the route, the write fence and the key lock of a Set or a Remove, run the condition on the client that holds the hash,
+// and a condition that did not hold is an answer: nothing is written and the other client is not asked.
+public sealed class RouterHashConditionalTests : RouterTestBase
+{
+    private const string Guard = "T";
+
+    private static readonly Item Held = new("1");
+    private static readonly Item Stale = new("0");
+
+    public static TheoryData<string> Modes => ["library", "source", "bypass"];
+
+    internal Dictionary<string, StoredHash> Hashes { get; } = [];
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task A_merge_whose_guard_holds_is_applied_by_the_client_of_the_route_and_keeps_the_other_fields(string mode)
+    {
+        var (node, target, other) = Node(mode);
+        Seed("k");
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().BeTrue();
+
+        Hashes["k"].Fields.Should().Equal(new Dictionary<string, Item?> { [Guard] = Held, ["F"] = new Item("0"), ["D"] = new Item("data") });
+        target.ConditionalSets.Should().Be(1);
+        target.Writes.Should().Be(0);
+        other.ConditionalSets.Should().Be(0);
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task A_merge_whose_guard_differs_writes_nothing_and_does_not_fall_back_to_the_other_client(string mode)
+    {
+        var (node, target, other) = Node(mode);
+        Seed("k");
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Stale, Flag("0"), Ct)).Should().BeFalse();
+
+        Hashes["k"].Fields["F"].Should().Be(new Item("1"));
+        target.ConditionalSets.Should().Be(1);
+        other.ConditionalSets.Should().Be(0, "a condition that did not hold is an answer");
+        other.Log.Should().BeEmpty();
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task A_merge_on_a_missing_key_or_a_missing_guard_field_is_false_and_creates_nothing(string mode)
+    {
+        var (node, _, _) = Node(mode);
+        Hashes["bare"] = new StoredHash { Fields = new Dictionary<string, Item?> { ["D"] = new Item("data") } };
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("none", Guard, Held, Flag("0"), Ct)).Should().BeFalse();
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("bare", Guard, Held, Flag("0"), Ct)).Should().BeFalse();
+
+        Hashes.Keys.Should().BeEquivalentTo("bare");
+        Hashes["bare"].Fields.Keys.Should().Equal("D");
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task A_removal_whose_guard_holds_deletes_the_hash_and_one_whose_guard_differs_keeps_it(string mode)
+    {
+        var (node, target, other) = Node(mode);
+        Seed("k");
+        Seed("m");
+
+        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Stale, Ct)).Should().BeFalse();
+        Hashes.Should().ContainKey("k");
+        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Held, Ct)).Should().BeTrue();
+        Hashes.Should().NotContainKey("k");
+        (await node.Surface.RemoveIfFieldEqualsAsync("gone", Guard, Held, Ct)).Should().BeFalse();
+
+        target.ConditionalRemoves.Should().Be(3);
+        target.Removes.Should().Be(0);
+        other.ConditionalRemoves.Should().Be(0);
+        Hashes.Should().ContainKey("m");
+    }
+
+    [Fact]
+    public async Task A_conditional_write_the_library_did_not_send_goes_to_the_source_as_a_set_does()
+    {
+        var (node, library, source) = Node("library");
+        Seed("k");
+        library.WriteOutcome = WriteOutcome.NotSent;
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().BeTrue();
+        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Held, Ct)).Should().BeTrue();
+
+        library.ConditionalSets.Should().Be(1);
+        source.ConditionalSets.Should().Be(1);
+        source.ConditionalRemoves.Should().Be(1);
+        Hashes.Should().NotContainKey("k");
+    }
+
+    [Fact]
+    public async Task A_conditional_write_of_unknown_outcome_is_not_a_success_and_is_not_replayed_on_the_other_client()
+    {
+        var (node, library, source) = Node("library");
+        Seed("k");
+        library.WriteOutcome = WriteOutcome.Unknown;
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().BeFalse();
+
+        source.ConditionalSets.Should().Be(0, "an unknown outcome is never replayed on the other client");
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task A_merge_carries_its_deadline_and_one_without_it_leaves_the_lifetime_alone(string mode)
+    {
+        var (node, target, _) = Node(mode);
+        Seed("k");
+        var life = TimeSpan.FromMinutes(5);
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), life, Ct)).Should().BeTrue();
+        target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, Clock.GetUtcNow() + life));
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("1"), Ct)).Should().BeTrue();
+        target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, mode == "library" ? null : DateTimeOffset.MaxValue));
+    }
+
+    [Fact]
+    public async Task A_conditional_write_waits_for_the_key_lock_like_a_set_and_sees_what_the_set_wrote()
+    {
+        var (node, library, _) = Node("library");
+        Seed("k");
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = true;
+        library.BeforeWrite = () =>
+        {
+            if (!first)
+            {
+                return Task.CompletedTask;
+            }
+
+            first = false;
+            entered.SetResult();
+            return gate.Task;
+        };
+
+        // A newer write lands between the reader's read of T and the flush's conditional clear of F.
+        var set = node.Surface.SetAsync("k", new Dictionary<string, Item?> { [Guard] = new Item("2") }, new HashCacheEntryOptions(SetOption: HashCacheSetOption.HashReplace), Ct).AsTask();
+        await entered.Task.WaitAsync(Ct);
+        var flush = node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct).AsTask();
+        for (var i = 0; i < 50; i++)
+        {
+            await Task.Yield();
+        }
+
+
+        library.ConditionalSets.Should().Be(0, "the key is locked by the set that is in flight");
+        gate.SetResult();
+
+        (await set).Should().BeTrue();
+        (await flush).Should().BeFalse("the guard no longer holds");
+        Hashes["k"].Fields[Guard].Should().Be(new Item("2"));
+        Hashes["k"].Fields["F"].Should().Be(new Item("1"), "the flag the newer write set is not cleared");
+    }
+
+    [Fact]
+    public async Task In_bypass_with_no_source_a_conditional_write_is_not_sent()
+    {
+        var node = Own(HashTestNode.Create(Clock, CacheName, useLibrary: _ => false, bypass: TestFlag.On, store: Hashes, withoutSource: true));
+        node.Router.Start();
+        Seed("k");
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().BeFalse();
+        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Held, Ct)).Should().BeFalse();
+
+        Hashes.Should().ContainKey("k");
+        node.Library.ConditionalSets.Should().Be(0);
+    }
+
+    private static Dictionary<string, Item?> Flag(string value) => new Dictionary<string, Item?> { ["F"] = new Item(value) };
+
+    private void Seed(string key) =>
+        Hashes[key] = new StoredHash { Fields = new Dictionary<string, Item?> { [Guard] = Held, ["F"] = new Item("1"), ["D"] = new Item("data") } };
+
+    private (HashTestNode Node, FakeHashBackend Target, FakeHashBackend Other) Node(string mode)
+    {
+        var node = Own(HashTestNode.Create(Clock, CacheName, useLibrary: _ => mode == "library", bypass: mode == "bypass" ? TestFlag.On : null, store: Hashes));
+
+        // The flag is read at start: without it the first call sees the flag and begins the switch in the background.
+        node.Router.Start();
+        return mode == "library" ? (node, node.Library, node.Source) : (node, node.Source, node.Library);
+    }
+}

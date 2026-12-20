@@ -80,6 +80,59 @@ internal sealed class InstanceWriter
         string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, InstanceHashEffect effect, long lifetime, CancellationToken cancellationToken) =>
         WriteAsync(HashRequest(group, logical, cache, adopted, effect, lifetime), onlyIfAbsent: true, cancellationToken);
 
+    /// <summary>
+    /// The hash effect (a merge), or a delete when it is null, applied only while <paramref name="guardField"/> holds exactly <paramref name="guard"/>, in one script on the copy that holds the cache.
+    /// Only the one-copy states run it: off, and done after the sweep. In every state that writes two copies, or that writes the source under an identity, the write is not sent
+    /// with <see cref="InstanceWriteResult.ConditionUnsupported"/>, because a condition evaluated before the first step could not be held through the second.
+    /// A condition that did not hold is not sent with <see cref="InstanceWriteResult.ConditionNotMet"/> and wrote nothing.
+    /// </summary>
+    internal async Task<InstanceWriteResult> WriteHashIfAsync(
+        string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, string guardField, RedisValue guard, InstanceHashEffect? effect, long lifetime, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(group);
+        ArgumentException.ThrowIfNullOrEmpty(logical);
+        ArgumentNullException.ThrowIfNull(cache);
+        ArgumentNullException.ThrowIfNull(adopted);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (IsBroken(group, adopted.Id))
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.Closed, InstanceWriteResult.ContractBroken);
+        }
+
+        var program = InstanceWritePrograms.Of(adopted, cache.NoOrigin, effect is null);
+        if (program is not (InstanceWriteProgram.PlainSource or InstanceWriteProgram.PlainTarget))
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.ConditionUnsupported);
+        }
+
+        if (Admission(program, cache, adopted) is { } refused)
+        {
+            return refused;
+        }
+
+        var side = program == InstanceWriteProgram.PlainSource ? RecordSide.Src : RecordSide.Dst;
+        var data = _witness.Effect(group, logical, side).Data;
+        var scripts = _witness.ScriptsOf(side);
+        var call = new WriteCall(group, logical, adopted.Id, effect is null ? RedisValue.Null : HashWritten, lifetime, MoveScripts.NewNonce(), null, false, effect);
+        try
+        {
+            // The command is not abandoned once sent: a cancellation could not tell a landed write from one never sent.
+            bool? applied = effect is null
+                ? await scripts.PlainDeleteIfAsync(data, guardField, guard).ConfigureAwait(false)
+                : await scripts.PlainHashIfAsync(data, guardField, guard, effect, lifetime).ConfigureAwait(false);
+            return applied switch
+            {
+                null => new InstanceWriteResult(InstanceWriteOutcome.NotSent, CheckedMoveResult.HashScriptsRequired),
+                true => InstanceWriteResult.Applied,
+                false => new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.ConditionNotMet),
+            };
+        }
+        catch (Exception ex) when (Failure(ex))
+        {
+            return await FailedAsync(call, ex, side, first: true, cancellationToken, ProbeOf(call.Value)).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>Writes <paramref name="value"/> on the source only while the key holds nothing; any state but forward preparing and switching is not sent, and so is a key that holds a value.</summary>
     internal Task<InstanceWriteResult> FillAsync(
         string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, RedisValue value, long lifetime, CancellationToken cancellationToken) =>

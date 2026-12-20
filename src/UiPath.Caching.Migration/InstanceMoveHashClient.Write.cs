@@ -54,6 +54,29 @@ internal sealed partial class InstanceMoveHashClient<T>
             : WriteAsync(key, new InstanceHashEffect(InstanceHashOp.DeleteFields, [.. fields.Select(static field => (RedisValue)field)]), MoveScripts.NoExpiry, cancellationToken);
     }
 
+    // The conditional writes run where the cache lives on one copy: off, and done after the sweep. While the move writes two copies the condition cannot be held through both
+    // steps, so the call answers that the condition did not hold and writes nothing; the caller's retry finds the move finished or the state changed.
+    public ValueTask<WriteResult> SetFieldsIfAsync(string key, string guardField, T? guardValue, IDictionary<string, T?> fields, HashWriteOptions options, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        if (_steps.LifetimeOf(options.Deadline) is not { } life)
+        {
+            return RemoveIfAsync(key, guardField, guardValue, cancellationToken);
+        }
+
+        var entries = _codec.EncodeFields(fields, null, out var lease);
+        if (entries.Count == 0)
+        {
+            lease.Dispose();
+            return new ValueTask<WriteResult>(new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true });
+        }
+
+        return LeasedAsync(lease, WriteIfAsync(key, guardField, guardValue, new InstanceHashEffect(InstanceHashOp.Merge, Pairs(entries)), life, cancellationToken));
+    }
+
+    public ValueTask<WriteResult> RemoveIfAsync(string key, string guardField, T? guardValue, CancellationToken cancellationToken) =>
+        WriteIfAsync(key, guardField, guardValue, null, MoveScripts.NoExpiry, cancellationToken);
+
     public ValueTask<WriteResult> RefreshAsync(string key, CacheExpiry expiry, CancellationToken cancellationToken) =>
         RefreshCoreAsync(key, expiry, [], [], cancellationToken);
 
@@ -168,6 +191,31 @@ internal sealed partial class InstanceMoveHashClient<T>
 
         var result = await _runtime.Writer.WriteHashAsync(_group, logical, _cache, admission.State, effect, life, cancellationToken).ConfigureAwait(false);
         return _steps.Typed(key, result, admission);
+    }
+
+    // The guard bytes are the guard value in the format the copy holds its fields in, which the codec encodes as it does the fields of a write.
+    private async ValueTask<WriteResult> WriteIfAsync(string key, string guardField, T? guardValue, InstanceHashEffect? effect, long life, CancellationToken cancellationToken)
+    {
+        var encoded = _codec.EncodeFields(new Dictionary<string, T?>(StringComparer.Ordinal) { [guardField] = guardValue }, null, out var guardLease);
+        using (guardLease)
+        {
+            var guard = encoded.Where(entry => entry.Key == guardField).Select(static entry => (RedisValue)entry.Value).FirstOrDefault();
+            if (guard.IsNull)
+            {
+                return new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true };
+            }
+
+            using var admission = _runtime.Admit(_group);
+            if (admission is null)
+            {
+                return WriteOutcome.NotSent;
+            }
+
+            var result = await _runtime.Writer.WriteHashIfAsync(_group, _standardKey(key), _cache, admission.State, guardField, guard, effect, life, cancellationToken).ConfigureAwait(false);
+            return result is { Outcome: InstanceWriteOutcome.NotSent, Reason: InstanceWriteResult.ConditionNotMet or InstanceWriteResult.ConditionUnsupported }
+                ? new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true }
+                : _steps.Typed(key, result, admission);
+        }
     }
 
     // Ready when the copy a field write lands on holds the whole hash, or no hash: no other copy, a promoted one, or a source copy proven absent.

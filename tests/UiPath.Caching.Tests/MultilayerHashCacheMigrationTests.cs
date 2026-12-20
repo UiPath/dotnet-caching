@@ -55,7 +55,7 @@ public class MultilayerHashCacheMigrationTests
         }
     }
 
-    private static MultilayerHashCache Build(IHashCache inner)
+    internal static MultilayerHashCache Build(IHashCache inner)
     {
         var options = new InMemoryRedisCacheOptions();
         var events = Substitute.For<ICacheEventFactory>();
@@ -100,6 +100,10 @@ public class MultilayerHashCacheMigrationTests
         public ValueTask<StoreOutcome> DeleteAsync<T>(CacheKey cacheKey, CancellationToken token = default) => PausedAsync();
 
         public ValueTask<StoreOutcome> DeleteFieldsAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token = default) => PausedAsync();
+
+        public ValueTask<StoreOutcome> WriteIfAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) => PausedAsync();
+
+        public ValueTask<StoreOutcome> DeleteIfAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, CachePolicy? policy, CancellationToken token = default) => PausedAsync();
 
         public ValueTask<StoreOutcome> RenewAsync<T>(CacheKey cacheKey, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) => PausedAsync();
 

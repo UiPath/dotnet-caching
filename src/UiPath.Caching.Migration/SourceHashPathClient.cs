@@ -65,6 +65,35 @@ internal sealed class SourceHashPathClient<T>(ISourceHashCache<T> source, string
         }
     }
 
+    public async ValueTask<WriteResult> SetFieldsIfAsync(string key, string guardField, T? guardValue, IDictionary<string, T?> fields, HashWriteOptions options, CancellationToken cancellationToken)
+    {
+        if (options.Metadata is not null)
+        {
+            throw new NotSupportedException($"The source of hash cache '{cacheName}' cannot store metadata, so a write that carries it is refused.");
+        }
+
+        try
+        {
+            return await source.SetFieldsIfFieldEqualsAsync(key, guardField, guardValue, fields, CacheExpiry.At(options.Deadline ?? DateTimeOffset.MaxValue), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return WriteOutcome.Unknown;
+        }
+    }
+
+    public async ValueTask<WriteResult> RemoveIfAsync(string key, string guardField, T? guardValue, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await source.RemoveIfFieldEqualsAsync(key, guardField, guardValue, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return WriteOutcome.Unknown;
+        }
+    }
+
     public async ValueTask<WriteResult> RemoveFieldsAsync(string key, string[] fields, CancellationToken cancellationToken)
     {
         try

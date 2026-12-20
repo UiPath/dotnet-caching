@@ -1,0 +1,212 @@
+using System.Globalization;
+
+namespace UiPath.Caching.Redis;
+
+// The compare-and-write forms of a hash: one script per call, on the one key of the hash, so it is atomic on a server and on a cluster.
+internal sealed partial class RedisHashCache
+{
+    private const long GuardHeld = 1;
+
+    // KEYS 1 hash. ARGV 1 guard field, 2 guard bytes, 3 life in milliseconds ('-1' leaves the life, '0' is a life that is over), 4 count field, 5 tag field, then field and value pairs.
+    // Nothing is written unless the key is a hash that holds the guard field with exactly the guard bytes. A hash that carries a count keeps counting, so peers that follow it see the write.
+    private const string SetFieldsIfScript = """
+        if redis.call('TYPE', KEYS[1])['ok'] ~= 'hash' then return 0 end
+        if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+        if ARGV[3] == '0' then
+          redis.call('DEL', KEYS[1])
+          return 1
+        end
+        for i = 6, #ARGV, 1024 do redis.call('HSET', KEYS[1], unpack(ARGV, i, math.min(i + 1023, #ARGV))) end
+        redis.call('HDEL', KEYS[1], ARGV[5])
+        if redis.call('HEXISTS', KEYS[1], ARGV[4]) == 1 then redis.call('HINCRBY', KEYS[1], ARGV[4], 1) end
+        if ARGV[3] ~= '-1' then redis.call('PEXPIRE', KEYS[1], ARGV[3]) end
+        return 1
+        """;
+
+    // KEYS 1 hash. ARGV 1 guard field, 2 guard bytes.
+    private const string RemoveIfScript = """
+        if redis.call('TYPE', KEYS[1])['ok'] ~= 'hash' then return 0 end
+        if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+        redis.call('DEL', KEYS[1])
+        return 1
+        """;
+
+    public ValueTask<bool> SetFieldsIfFieldEqualsAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) =>
+        CommittedAsync(SetFieldsIfStoreAsync(cacheKey, guardField, guardValue, fields, options, policy, throwOnInvalid: true, token));
+
+    public ValueTask<bool> RemoveIfFieldEqualsAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, CachePolicy? policy, CancellationToken token = default) =>
+        CommittedAsync(RemoveIfStoreAsync(cacheKey, guardField, guardValue, policy, throwOnInvalid: true, token));
+
+    ValueTask<StoreOutcome> IMigrationHashCache.WriteIfAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token) where T : default =>
+        SetFieldsIfStoreAsync(cacheKey, guardField, guardValue, values, options, policy, throwOnInvalid: false, token);
+
+    ValueTask<StoreOutcome> IMigrationHashCache.DeleteIfAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, CachePolicy? policy, CancellationToken token) where T : default =>
+        RemoveIfStoreAsync(cacheKey, guardField, guardValue, policy, throwOnInvalid: false, token);
+
+    private static async ValueTask<bool> CommittedAsync(ValueTask<StoreOutcome> outcome) => await outcome.ConfigureAwait(false) == StoreOutcome.Committed;
+
+    private static string Milliseconds(TimeSpan left) => RedisUtils.ScriptMilliseconds(left).ToString(CultureInfo.InvariantCulture);
+
+    private static RedisValue[] ConditionalArguments(string guardField, RedisValue guard, string life, HashEntry[] entries)
+    {
+        var arguments = new RedisValue[5 + (entries.Length * 2)];
+        arguments[0] = guardField;
+        arguments[1] = guard;
+        arguments[2] = life;
+        arguments[3] = KnownFieldNames.VersionKey;
+        arguments[4] = KnownFieldNames.TagsKey;
+        for (var i = 0; i < entries.Length; i++)
+        {
+            arguments[5 + (i * 2)] = entries[i].Name;
+            arguments[6 + (i * 2)] = entries[i].Value;
+        }
+
+        return arguments;
+    }
+
+    private async ValueTask<StoreOutcome> SetFieldsIfStoreAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CachePolicy? policy, bool throwOnInvalid, CancellationToken token)
+    {
+        RedisKey redisKey;
+        RedisValue[] arguments;
+        SerializedPayload[] payloads = [];
+        try
+        {
+            NotCacheableException.ThrowIfNotCacheable<T>();
+            HashFields.ValidateFieldForRead(guardField);
+            HashFields.ValidateForWrite(fields);
+            if (token.IsCancellationRequested || !IsConnected)
+            {
+                token.ThrowIfCancellationRequested();
+                return StoreOutcome.NotSent;
+            }
+
+            redisKey = ToRedisKey(cacheKey, token);
+            var life = GuardedLife(options);
+            var writer = FormatFor(policy, forWrite: true).Writer;
+            var (entries, written) = SerializeFields(fields, metadata: null, writer);
+            payloads = written;
+            var (guard, guardPayload) = SerializeFieldValue(guardValue, writer);
+            payloads = [.. payloads, guardPayload];
+            arguments = ConditionalArguments(guardField, guard, life, entries);
+        }
+        catch (Exception ex) when (!throwOnInvalid && ex is not (OperationCanceledException or OutOfMemoryException))
+        {
+            LogRedisHashCacheException(ex);
+            Release(payloads);
+            return StoreOutcome.NotSent;
+        }
+        catch
+        {
+            Release(payloads);
+            throw;
+        }
+
+        try
+        {
+            return await RunConditionalAsync<T>(redisKey, SetFieldsIfScript, arguments, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            Release(payloads);
+        }
+    }
+
+    private async ValueTask<StoreOutcome> RemoveIfStoreAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, CachePolicy? policy, bool throwOnInvalid, CancellationToken token)
+    {
+        RedisKey redisKey;
+        RedisValue[] arguments;
+        SerializedPayload payload = default;
+        try
+        {
+            NotCacheableException.ThrowIfNotCacheable<T>();
+            HashFields.ValidateFieldForRead(guardField);
+            if (token.IsCancellationRequested || !IsConnected)
+            {
+                token.ThrowIfCancellationRequested();
+                return StoreOutcome.NotSent;
+            }
+
+            redisKey = ToRedisKey(cacheKey, token);
+            RedisValue guard;
+            (guard, payload) = SerializeFieldValue(guardValue, FormatFor(policy, forWrite: true).Writer);
+            arguments = [guardField, guard];
+        }
+        catch (Exception ex) when (!throwOnInvalid && ex is not (OperationCanceledException or OutOfMemoryException))
+        {
+            LogRedisHashCacheException(ex);
+            payload.Dispose();
+            return StoreOutcome.NotSent;
+        }
+        catch
+        {
+            payload.Dispose();
+            throw;
+        }
+
+        try
+        {
+            return await RunConditionalAsync<T>(redisKey, RemoveIfScript, arguments, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            payload.Dispose();
+        }
+    }
+
+    /// <summary>The life in milliseconds the script applies: '-1' when the options name none, '0' for a deadline that has passed.</summary>
+    private string GuardedLife(HashCacheEntryOptions options)
+    {
+        if (options.ExpireTime is { } at)
+        {
+            if (at == DateTimeOffset.MaxValue)
+            {
+                return "-1";
+            }
+
+            var left = at - Clock.GetUtcNow();
+            return RedisUtils.Sendable(left) ? Milliseconds(left) : "0";
+        }
+
+        return options.TimeToLive is { } span ? Milliseconds(CacheExpiration.ThrowIfNotPositive(span)) : "-1";
+    }
+
+    private async ValueTask<StoreOutcome> RunConditionalAsync<T>(RedisKey redisKey, string script, RedisValue[] arguments, CancellationToken token)
+    {
+        var trace = new SendTrace();
+        var operation = StartOperation<T>("ConditionalWrite");
+        NoteWritten(redisKey);
+        try
+        {
+            await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
+            await _write.ExecuteAsync(
+                static async (s, token) =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    s.Trace.MarkSent();
+                    var reply = (long)await s.Self.Database.ScriptEvaluateAsync(s.Script, [s.Key], s.Arguments, CommandFlags.DemandMaster).ConfigureAwait(false);
+                    s.Trace.MarkAnswered(reply == GuardHeld);
+                    return reply == GuardHeld;
+                },
+                (Self: this, Script: script, Key: redisKey, Arguments: arguments, Trace: trace),
+                false,
+                token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // Whatever was sent is judged by what was answered.
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogRedisHashCacheException(ex);
+        }
+        finally
+        {
+            NoteWritten(redisKey);
+        }
+
+        var outcome = trace.Outcome();
+        operation.Stop();
+        operation.Track(outcome == StoreOutcome.Committed);
+        return outcome;
+    }
+}
