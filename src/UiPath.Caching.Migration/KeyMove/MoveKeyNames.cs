@@ -158,7 +158,7 @@ internal sealed class MoveKeyNames
     public string ContractPattern(string group, string suffix)
     {
         ValidateName(group, nameof(group));
-        return $"{MasterScanner.EscapeGlob(LibraryPrefix + Keyspace)}:{{*}}:ctl:{MasterScanner.EscapeGlob(group)}:{suffix}";
+        return $"{KeyComposer.EscapeGlob(LibraryPrefix + Keyspace)}:{{*}}:ctl:{KeyComposer.EscapeGlob(group)}:{suffix}";
     }
 
     /// <summary>The stored dry run report of the group in one direction (<c>fwd</c> or <c>rev</c>), in the slot of its state hash.</summary>
@@ -317,7 +317,7 @@ internal sealed class MoveKeyNames
 
     /// <summary>The glob of every instance marker record, as a logical pattern.</summary>
     internal string InstanceMarkerPattern() =>
-        $"{MasterScanner.EscapeGlob(LibraryPrefix + Keyspace)}:{(Cluster ? "{*}:" : string.Empty)}{KeyRecordStart}*{MarkerSuffix}";
+        $"{KeyComposer.EscapeGlob(LibraryPrefix + Keyspace)}:{(Cluster ? "{*}:" : string.Empty)}{KeyRecordStart}*{MarkerSuffix}";
 
     /// <summary>The data key whose marker record is <paramref name="markerKey"/>; null when the name is no such record.</summary>
     internal string? InstanceMarkedKey(string markerKey)

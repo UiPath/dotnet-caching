@@ -196,7 +196,7 @@ internal sealed class DryRunner
 
     private Task<RedisResult> ScanAsync(IServer server, KeyMoveData data, string cursor, string pattern, CancellationToken cancellationToken)
     {
-        var glob = MasterScanner.EscapeGlob(_connectorPrefix) + pattern;
+        var glob = KeyComposer.EscapeGlob(_connectorPrefix) + pattern;
         object[] args = [cursor, "MATCH", glob, "COUNT", _moverOptions.ScanCount];
         return server.ExecuteAsync(data.Db.Database, "SCAN", args).WaitAsync(cancellationToken);
     }

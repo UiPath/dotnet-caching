@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
@@ -27,7 +26,7 @@ internal sealed class VersionedRedisKeys
         _index = index;
         _parts = parts;
         _prefix = prefix;
-        SweepPattern = MasterScanner.EscapeGlob(prefix) + format.Pattern(PartsOf(null));
+        SweepPattern = KeyComposer.EscapeGlob(prefix) + format.Pattern(PartsOf(null));
     }
 
     /// <summary>The glob over the keys of every version: the prefix, then the format's pattern with the version part unset.</summary>
@@ -61,7 +60,7 @@ internal sealed class VersionedRedisKeys
     }
 
     /// <summary>The glob over the keys of one version: the prefix, then the format's pattern with the version part set.</summary>
-    public string PatternOf(string version) => MasterScanner.EscapeGlob(_prefix) + _format.Pattern(PartsOf(version));
+    public string PatternOf(string version) => KeyComposer.EscapeGlob(_prefix) + _format.Pattern(PartsOf(version));
 
     /// <summary>The Redis key of <paramref name="key"/> in <paramref name="version"/>.</summary>
     public string KeyOf(string key, string version)

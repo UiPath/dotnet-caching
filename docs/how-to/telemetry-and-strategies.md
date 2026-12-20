@@ -361,6 +361,22 @@ Every cache key carries the deployed version, so a new deploy writes to `users:1
 
 See [recipes/app-version-prefix.md](../recipes/app-version-prefix.md) for the full pattern including when not to use it.
 
+### Reporting a key layout
+
+Every key strategy (`ICacheKeyStrategy`, `IRedisKeyStrategy`, `IRedisStreamKeyStrategy`, `ITopicKeyStrategy` and `IDistributedLockKeyStrategy`) extends `IKeyLayoutSource` and must implement its one member, `KeyLayout Layout { get; }`. The layout tells the library how the strategy's names are put together, so a key move can tell which keys belong to a cache without guessing:
+
+```csharp
+// app:orders:<name>, lowercased, no hash tag
+public KeyLayout Layout => new('':'', KeyPlacement.Prefix, "app:orders");
+
+// <name>:lck
+public KeyLayout Layout => new('':'', KeyPlacement.Suffix, "lck");
+```
+
+- `separator` is the character between the cache part and the name as it is written in the key, and `cachePart` is the cache part as it is written, without a separator. `KeyPlacement.Prefix` puts the cache part ahead of the name, `KeyPlacement.Suffix` behind it. Pass `shardKey: true` when the strategy wraps a name that has no hash tag in one.
+- `KeyLayout.Verbatim` is for a strategy that adds no cache part, such as `DefaultCacheKeyStrategy`.
+- `KeyLayout.Opaque` is for a strategy whose names cannot be described this way, such as one that hashes or reorders them. Nothing is guessed from its keys: a key move that needs the layout refuses to start with a message that names the strategy.
+- A class that derives from a built-in strategy and overrides how it builds keys, such as `PrefixRedisKeyStrategy.GetRedisKey`, must override `Layout` as well, or report `KeyLayout.Opaque`. The inherited layout would describe keys the class no longer builds.
 ## Redis-side strategies
 
 Four code-only seams shape how the library names things on Redis. None bind from JSON config; all are set via builder options or directly on options objects in code.

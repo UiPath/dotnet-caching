@@ -91,7 +91,7 @@ internal sealed class MoveViews : IDisposable
     }
 
     /// <summary>The scan pattern of <paramref name="side"/> for a logical pattern, in the form the server stores keys.</summary>
-    public string ScanPattern(RecordSide side, string logicalPattern) => Prefix(side).Length == 0 ? logicalPattern : MasterScanner.EscapeGlob(Prefix(side)) + logicalPattern;
+    public string ScanPattern(RecordSide side, string logicalPattern) => Prefix(side).Length == 0 ? logicalPattern : KeyComposer.EscapeGlob(Prefix(side)) + logicalPattern;
 
     /// <summary>a raw Src key without the connection prefix; null for a key outside it, which is not this move's.</summary>
     public string? ToLogical(RedisKey raw)
@@ -104,7 +104,7 @@ internal sealed class MoveViews : IDisposable
     public RedisKey ToRaw(string logical) => SourcePrefix + logical;
 
     /// <summary>The Src scan pattern for a logical pattern, in the form the server stores keys.</summary>
-    public string SourceScanPattern(string logicalPattern) => MasterScanner.EscapeGlob(SourcePrefix) + logicalPattern;
+    public string SourceScanPattern(string logicalPattern) => KeyComposer.EscapeGlob(SourcePrefix) + logicalPattern;
 
     public void Dispose() => Changes.Dispose();
 

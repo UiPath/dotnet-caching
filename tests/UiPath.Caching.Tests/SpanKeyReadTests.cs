@@ -489,6 +489,8 @@ public class SpanKeyReadTests
     /// <summary>Appends an upper-case suffix; the key path lowercases it through <c>WithName</c>, the span path through the library.</summary>
     private sealed class SuffixStrategy : ICacheKeyStrategy, ISpanCacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public CacheKey GetCacheKey<T>(CacheKey key) => key.WithName(key.Name + "#S");
 
         public bool TryGetCacheKey<T>(ReadOnlySpan<char> key, Span<char> destination, out int written)
@@ -510,6 +512,8 @@ public class SpanKeyReadTests
 #pragma warning disable S1144 // Constructed by the tests above, which the analyzer misses for a primary-constructor type.
     private sealed class DroppingStrategy(Action onCompose) : ICacheKeyStrategy, ISpanCacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public CacheKey GetCacheKey<T>(CacheKey key) => key;
 
         public bool TryGetCacheKey<T>(ReadOnlySpan<char> key, Span<char> destination, out int written)
@@ -524,6 +528,8 @@ public class SpanKeyReadTests
 
     private sealed class ThrowingStrategy : ICacheKeyStrategy, ISpanCacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public CacheKey GetCacheKey<T>(CacheKey key) => throw new NotSupportedException("the strategy was reached");
 
         public bool TryGetCacheKey<T>(ReadOnlySpan<char> key, Span<char> destination, out int written) => throw new NotSupportedException("the strategy was reached");
@@ -531,6 +537,8 @@ public class SpanKeyReadTests
 
     private sealed class VerbatimDecliningStrategy : ICacheKeyStrategy, ISpanCacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public CacheKey GetCacheKey<T>(CacheKey key) => CacheKey.Verbatim("Tier:" + key.Name);
 
         public bool TryGetCacheKey<T>(ReadOnlySpan<char> key, Span<char> destination, out int written)
@@ -542,6 +550,8 @@ public class SpanKeyReadTests
 
     private sealed class DecliningStrategy :ICacheKeyStrategy, ISpanCacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public CacheKey GetCacheKey<T>(CacheKey key) => key.WithName(key.Name + "#d");
 
         public bool TryGetCacheKey<T>(ReadOnlySpan<char> key, Span<char> destination, out int written)

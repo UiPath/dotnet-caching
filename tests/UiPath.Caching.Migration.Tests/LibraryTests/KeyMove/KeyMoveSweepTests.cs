@@ -372,7 +372,7 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
             library + "l:" + name + ":*",
             k => library + "l:" + name + ":" + k,
             k => k[(library.Length + 2 + name.Length + 1)..],
-            MasterScanner.EscapeGlob(prefix) + "*",
+            KeyComposer.EscapeGlob(prefix) + "*",
             k => Standard(differentiator, shardKeys, k),
             k => k.StartsWith(prefix, StringComparison.Ordinal) ? k[prefix.Length..] : null,
             null,

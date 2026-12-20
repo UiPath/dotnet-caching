@@ -494,11 +494,12 @@ public sealed class RouterBuilder
     }
 
     /// <summary>Checks the key move registration against the router's and builds its setup; null when none was given.</summary>
-    internal KeyMoveSetup? BuildKeyMove()
+    /// <param name="deferPlacement">Skips the checks that read a pattern or a key against the library prefix, which depend on the application's key layout; <see cref="PlaceKeyMove"/> runs them once it is known.</param>
+    internal KeyMoveSetup? BuildKeyMove(bool deferPlacement = false)
     {
         if (_keyMove is { } given)
         {
-            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames, InstanceMove is null ? null : InstanceMoveGroups, _hashMaxFields);
+            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames, InstanceMove is null ? null : InstanceMoveGroups, _hashMaxFields, deferPlacement: deferPlacement);
         }
 
         if (KeyMove?.Caches.FirstOrDefault(cache => _routed.TryGetValue(cache.Name, out var entry) && entry is { SourceOwnsLayout: true, SourceKeyKind: null }) is { } sourceCache)
@@ -508,6 +509,15 @@ public sealed class RouterBuilder
 
         RequireRedisSets();
         return KeyMove;
+    }
+
+    /// <summary>Builds the key move registration again for the application's key layout, with every check the registration time deferred. Null keeps the library prefix leading.</summary>
+    internal void PlaceKeyMove(KeyComposer? composer)
+    {
+        if (_keyMove is { } given)
+        {
+            KeyMove = given.Builder.Build(given.Stages, _routed, VersionOf, _hashNames, _setNames, InstanceMove is null ? null : InstanceMoveGroups, _hashMaxFields, composer);
+        }
     }
 
     /// <summary>Binds the builder to the service provider that resolves the router. A builder serves one: its sets, assertions and reserved keys are kept on it, so a second provider would replace what the first one's router runs on.</summary>

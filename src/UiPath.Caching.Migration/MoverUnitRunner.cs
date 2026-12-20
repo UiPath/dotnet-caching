@@ -627,7 +627,7 @@ internal sealed class MoverUnitRunner
     private Task<RedisResult> ExecuteScanAsync(IServer server, KeyMoveData data, ScanCursor at, IReadOnlyList<MoveScan> patterns, CancellationToken cancellationToken)
     {
         var scan = patterns[at.Pattern];
-        var pattern = MasterScanner.EscapeGlob(_connectorPrefix) + scan.Pattern;
+        var pattern = KeyComposer.EscapeGlob(_connectorPrefix) + scan.Pattern;
         object[] arguments = scan.Kind is null
             ? [at.Cursor, "MATCH", pattern, "COUNT", _options.ScanCount]
             : [at.Cursor, "MATCH", pattern, "COUNT", _options.ScanCount, "TYPE", scan.RedisType];

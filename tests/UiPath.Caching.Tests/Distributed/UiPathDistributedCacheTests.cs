@@ -688,6 +688,8 @@ public class UiPathDistributedCacheTests
 
     private sealed class SuffixKeyStrategy(string suffix) : ICacheKeyStrategy, ISpanCacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public CacheKey GetCacheKey<T>(CacheKey key) => key.WithName(key.Name + suffix);
 
         public bool TryGetCacheKey<T>(ReadOnlySpan<char> key, Span<char> destination, out int written)
@@ -699,6 +701,8 @@ public class UiPathDistributedCacheTests
 
     private sealed class VerbatimKeyStrategy : ICacheKeyStrategy, ISpanCacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public CacheKey GetCacheKey<T>(CacheKey key) => CacheKey.Verbatim($" {key.Name} ");
 
         public bool TryGetCacheKey<T>(ReadOnlySpan<char> key, Span<char> destination, out int written)
@@ -710,6 +714,8 @@ public class UiPathDistributedCacheTests
 
     private sealed class RecordingKeyStrategy : ICacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public List<string?> Received { get; } = [];
 
         public CacheKey GetCacheKey<T>(CacheKey key)
@@ -721,6 +727,8 @@ public class UiPathDistributedCacheTests
 
     private sealed class AmbientCasingKeyStrategy :ICacheKeyStrategy, ISpanCacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public CacheKey GetCacheKey<T>(CacheKey key) => new(key.Name, CacheKeyCasing.Insensitive);
 
         public bool TryGetCacheKey<T>(ReadOnlySpan<char> key, Span<char> destination, out int written)
@@ -732,6 +740,8 @@ public class UiPathDistributedCacheTests
 
     private sealed class EmptyKeyStrategy : ICacheKeyStrategy, ISpanCacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public CacheKey GetCacheKey<T>(CacheKey key) => default;
 
         public bool TryGetCacheKey<T>(ReadOnlySpan<char> key, Span<char> destination, out int written)

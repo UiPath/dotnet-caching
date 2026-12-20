@@ -750,6 +750,8 @@ public class FillPrimitivesTests(ITestContextAccessor testContextAccessor)
     {
         private int _calls;
 
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public CacheKey GetCacheKey<T>(CacheKey key)
         {
             if (Interlocked.Increment(ref _calls) == 2)

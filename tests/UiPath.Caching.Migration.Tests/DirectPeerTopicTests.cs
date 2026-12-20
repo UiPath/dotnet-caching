@@ -209,6 +209,8 @@ public sealed class DirectPeerTopicTests : RouterTestBase
 
     private sealed class NoTopicKeys : ITopicKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public TopicKey GetTopicKey(Type topicType) => default;
     }
 }

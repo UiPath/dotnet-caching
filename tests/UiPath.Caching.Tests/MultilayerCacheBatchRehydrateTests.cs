@@ -903,6 +903,8 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
 
     private sealed class PrefixingLockKeyStrategy : IDistributedLockKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public string GetLockKey(CacheKey cacheKey) => "lck:" + cacheKey.Name;
     }
 }

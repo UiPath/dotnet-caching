@@ -303,3 +303,7 @@ UiPath.Caching.CacheDefinition<T>
 static UiPath.Caching.CacheDefinition.Create<T>(string! name, string! provider, UiPath.Caching.ICacheKeyStrategy! keys, UiPath.Caching.CachePolicy? policy = null) -> UiPath.Caching.CacheDefinition<T>!
 static UiPath.Caching.CacheFactoryExtensions.CreateCacheFrom<T>(this UiPath.Caching.ICacheFactory! factory, UiPath.Caching.CacheDefinition<T>! definition) -> UiPath.Caching.ICache<T>!
 UiPath.Caching.CacheFactoryExtensions.extension(UiPath.Caching.ICacheFactory!).CreateCacheFrom<T>(UiPath.Caching.CacheDefinition<T>! definition) -> UiPath.Caching.ICache<T>!
+UiPath.Caching.Broadcast.DefaultTopicKeyStrategy.Layout.get -> UiPath.Caching.KeyLayout!
+UiPath.Caching.Broadcast.Redis.PrefixStrategy.Layout.get -> UiPath.Caching.KeyLayout!
+UiPath.Caching.PrefixCacheKeyStrategy.Layout.get -> UiPath.Caching.KeyLayout!
+virtual UiPath.Caching.Redis.PrefixRedisKeyStrategy.Layout.get -> UiPath.Caching.KeyLayout!

@@ -38,27 +38,6 @@ internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTo
         }
     }
 
-    internal static string EscapeGlob(string text)
-    {
-        if (text.AsSpan().IndexOfAny("\\*?[]") < 0)
-        {
-            return text;
-        }
-
-        var escaped = new System.Text.StringBuilder(text.Length + 4);
-        foreach (var c in text)
-        {
-            if (c is '\\' or '*' or '?' or '[' or ']')
-            {
-                escaped.Append('\\');
-            }
-
-            escaped.Append(c);
-        }
-
-        return escaped.ToString();
-    }
-
     /// <summary>The next cursor and the keys of one SCAN reply with the connector prefix taken off; a key without the prefix is not the mover's.</summary>
     internal static List<string> ReadScanReply(RedisResult reply, string connectorPrefix, out string cursor)
     {
@@ -152,7 +131,7 @@ internal sealed class MasterScanner(Func<IEnumerable<IServer>> servers, IStateTo
 
     private async IAsyncEnumerable<string> PatternKeysAsync(IServer server, IReadOnlyList<string> patterns, int index, int[] earlier, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var glob = EscapeGlob(connectorPrefix) + patterns[index];
+        var glob = KeyComposer.EscapeGlob(connectorPrefix) + patterns[index];
         var cursor = "0";
         do
         {

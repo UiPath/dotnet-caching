@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Migration.KeyMove;
 
-internal sealed record InstanceMaintainerPatterns(string ConnectionPrefix, string? SourcePattern, string DestinationPattern, string NativeStreamPrefix, string NativeStreamKey)
+internal sealed record InstanceMaintainerPatterns(string ConnectionPrefix, string? SourcePattern, string DestinationPattern, string NativeStreamPrefix, string NativeStreamKey, KeyComposer? Composer = null)
 {
     private const string Gate = "instance.maintainer_pattern";
 
@@ -16,8 +16,8 @@ internal sealed record InstanceMaintainerPatterns(string ConnectionPrefix, strin
         }
 
         // The pattern must stay in the stream namespace and match the stream's own key. A source prefix may overlap the namespace, as 'app:' with 'app:st:'.
-        if (NativeStreamPrefix.Length == 0 || !NativeStreamKey.StartsWith(NativeStreamPrefix, StringComparison.Ordinal) ||
-            !DestinationPattern.StartsWith(MasterScanner.EscapeGlob(NativeStreamPrefix), StringComparison.Ordinal) ||
+        if (NativeStreamPrefix.Length == 0 || !Composer.OwnsKey(NativeStreamKey, NativeStreamPrefix) ||
+            !Composer.GlobStaysInside(DestinationPattern, NativeStreamPrefix) ||
             !GlobPatterns.Matches(DestinationPattern, NativeStreamKey))
         {
             return new GateFailure(Gate, "destination_pattern");
@@ -28,9 +28,8 @@ internal sealed record InstanceMaintainerPatterns(string ConnectionPrefix, strin
 
     private GateFailure? CheckSource()
     {
-        var sourcePattern = SourcePattern ?? MasterScanner.EscapeGlob(ConnectionPrefix) + DestinationPattern;
-        var sourceNamespace = MasterScanner.EscapeGlob(ConnectionPrefix + NativeStreamPrefix);
-        return sourcePattern.StartsWith(sourceNamespace, StringComparison.Ordinal) && GlobPatterns.Matches(sourcePattern, ConnectionPrefix + NativeStreamKey)
+        var sourcePattern = SourcePattern ?? KeyComposer.EscapeGlob(ConnectionPrefix) + DestinationPattern;
+        return Composer.GlobStaysInside(sourcePattern, NativeStreamPrefix, ConnectionPrefix) && GlobPatterns.Matches(sourcePattern, ConnectionPrefix + NativeStreamKey)
             ? null
             : new GateFailure(Gate, "source_pattern");
     }

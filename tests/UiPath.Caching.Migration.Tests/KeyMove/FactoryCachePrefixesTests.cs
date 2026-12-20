@@ -121,6 +121,8 @@ public sealed class FactoryCachePrefixesTests
 
     private sealed class Custom : IRedisKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public RedisKey GetRedisKey(CacheKey key) => "app:s:" + key.Name;
     }
 }

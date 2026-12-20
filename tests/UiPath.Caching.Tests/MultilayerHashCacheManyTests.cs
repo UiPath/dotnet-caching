@@ -369,6 +369,8 @@ public class MultilayerHashCacheManyTests
 
     private sealed class SharedKeyStrategy : ICacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public CacheKey GetCacheKey<T>(CacheKey key) => "shared";
     }
 

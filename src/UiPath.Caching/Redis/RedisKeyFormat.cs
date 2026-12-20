@@ -13,6 +13,7 @@ public sealed class RedisKeyFormat
         Id = id;
         Separator = separator;
         ShardKey = shardKey;
+        Composer = new KeyComposer(separator, KeyPlacement.Prefix, shardKey);
     }
 
     public static RedisKeyFormat Colon { get; } = new("1", ':', shardKey: false);
@@ -25,6 +26,9 @@ public sealed class RedisKeyFormat
 
     /// <summary>Wraps a name that carries no hash tag in one, so every key of the name sits in one cluster slot.</summary>
     public bool ShardKey { get; }
+
+    /// <summary>The composer of this format's keys: the cache part leads, joined with <see cref="Separator"/>.</summary>
+    internal KeyComposer Composer { get; }
 
     public static RedisKeyFormat Create(char separator, bool shardKey)
     {
@@ -120,11 +124,10 @@ public sealed class RedisKeyFormat
             throw new ArgumentException($"The key namespace '{app}' cannot contain braces.", nameof(app));
         }
 
-        var joined = string.Join(
-            Separator,
+        var cachePart = Composer.CachePart(
             Guard.NotNullOrWhiteSpace(app, nameof(app)),
-            Guard.NotNullOrWhiteSpace(keyspace, nameof(keyspace))).ToLowerInvariant();
-        return Encoding.UTF8.GetBytes($"{joined}{Separator}");
+            Guard.NotNullOrWhiteSpace(keyspace, nameof(keyspace)));
+        return Encoding.UTF8.GetBytes(Composer.Affix(cachePart));
     }
 
     internal RedisKey BuildName(RedisKey prefix, string name) =>

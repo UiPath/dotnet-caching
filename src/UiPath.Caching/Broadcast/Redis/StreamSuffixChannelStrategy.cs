@@ -1,19 +1,23 @@
 namespace UiPath.Caching.Broadcast.Redis;
 
-internal sealed class StreamSuffixChannelStrategy : IRedisChannelStrategy
+internal sealed class StreamSuffixChannelStrategy : IRedisChannelStrategy, IKeyLayoutSource
 {
     public const string DefaultName = "notify";
 
     private readonly IRedisStreamKeyStrategy _streamKeyStrategy;
-    private readonly char _separator;
+    private readonly KeyComposer _composer;
     private readonly string _name;
 
     public StreamSuffixChannelStrategy(IRedisStreamKeyStrategy streamKeyStrategy, CacheOptions options, string? name)
     {
         _streamKeyStrategy = streamKeyStrategy;
-        (_separator, _name) = StreamSuffixChannel.Resolve(options, name);
+        var (separator, resolved) = StreamSuffixChannel.Resolve(options, name);
+        _composer = new KeyComposer(separator, KeyPlacement.Suffix, shardKey: false);
+        _name = resolved;
     }
 
+    public KeyLayout Layout => new(_composer.Separator, KeyPlacement.Suffix, _name);
+
     public RedisChannel GetRedisChannel(TopicKey topicKey) =>
-        RedisChannel.Literal(string.Join(_separator, _streamKeyStrategy.GetRedisKey(topicKey).ToString(), _name));
+        RedisChannel.Literal(_composer.Key(_name, _streamKeyStrategy.GetRedisKey(topicKey).ToString()));
 }

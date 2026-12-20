@@ -443,6 +443,8 @@ public class SpanKeyOperationTests
     /// <summary>Declines every span composition, so the typed cache must fall back to the key it builds.</summary>
     private sealed class DecliningStrategy : ICacheKeyStrategy, ISpanCacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public CacheKey GetCacheKey<T>(CacheKey key) => key.WithName(key.Name + "#d");
 
         public bool TryGetCacheKey<T>(ReadOnlySpan<char> key, Span<char> destination, out int written)

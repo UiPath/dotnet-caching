@@ -16,10 +16,12 @@ internal sealed class InstanceSide
     private readonly byte[] _rawStatePrefix;
     private readonly string[] _ownedLibraryPrefixes;
     private readonly MaintainerKeys? _maintainer;
+    private readonly KeyComposer? _composer;
     private readonly Func<string, RedisType, bool>? _claimedByCache;
 
-    public InstanceSide(MoveViews views, RecordSide side, MoveKeyNames names, SideCapabilities capabilities, IEnumerable<string> ownedLibraryPrefixes, MaintainerKeys? maintainer = null, Func<string, RedisType, bool>? claimedByCache = null)
+    public InstanceSide(MoveViews views, RecordSide side, MoveKeyNames names, SideCapabilities capabilities, IEnumerable<string> ownedLibraryPrefixes, MaintainerKeys? maintainer = null, Func<string, RedisType, bool>? claimedByCache = null, KeyComposer? composer = null)
     {
+        _composer = composer;
         _maintainer = maintainer;
         _claimedByCache = claimedByCache;
         var prefix = views.Prefix(side);
@@ -94,7 +96,7 @@ internal sealed class InstanceSide
 
         for (var index = 0; index < _ownedLibraryPrefixes.Length; index++)
         {
-            if (logical.StartsWith(_ownedLibraryPrefixes[index], StringComparison.Ordinal))
+            if (_composer.OwnsKey(logical, _ownedLibraryPrefixes[index]))
             {
                 return true;
             }
@@ -248,17 +250,17 @@ internal sealed class InstanceSide
             return [new InventoryScope("*", [])];
         }
 
-        var scopes = new List<InventoryScope> { new(MasterScanner.EscapeGlob(prefix) + "*", Encoding.UTF8.GetBytes(prefix)) };
+        var scopes = new List<InventoryScope> { new(KeyComposer.EscapeGlob(prefix) + "*", Encoding.UTF8.GetBytes(prefix)) };
         if (prefix.AsSpan().IndexOfAny('{', '}') < 0)
         {
             // The form a sharded key takes when the whole name is the hash tag. With a brace in the prefix it cannot be told apart from the first form.
-            scopes.Add(new InventoryScope("{" + MasterScanner.EscapeGlob(prefix) + "*", Encoding.UTF8.GetBytes("{" + prefix), WrapsWholeKey));
+            scopes.Add(new InventoryScope("{" + KeyComposer.EscapeGlob(prefix) + "*", Encoding.UTF8.GetBytes("{" + prefix), WrapsWholeKey));
         }
 
         if (side == RecordSide.Src)
         {
             // The in-place move keeps its state records beside the data, outside the connection prefix.
-            scopes.Add(new InventoryScope(MasterScanner.EscapeGlob(Encoding.UTF8.GetString(rawStatePrefix)) + "*", rawStatePrefix, IsRawRecordName));
+            scopes.Add(new InventoryScope(KeyComposer.EscapeGlob(Encoding.UTF8.GetString(rawStatePrefix)) + "*", rawStatePrefix, IsRawRecordName));
         }
 
         return [.. scopes];

@@ -1,24 +1,24 @@
 namespace UiPath.Caching.Broadcast.Redis;
 
-internal sealed class StreamSuffixShardedChannelStrategy : IRedisChannelStrategy
+internal sealed class StreamSuffixShardedChannelStrategy : IRedisChannelStrategy, IKeyLayoutSource
 {
     private readonly IRedisStreamKeyStrategy _streamKeyStrategy;
-    private readonly char _separator;
+    private readonly KeyComposer _composer;
     private readonly string _name;
 
     public StreamSuffixShardedChannelStrategy(IRedisStreamKeyStrategy streamKeyStrategy, CacheOptions options, string? name)
     {
         _streamKeyStrategy = streamKeyStrategy;
-        (_separator, _name) = StreamSuffixChannel.Resolve(options, name);
+        var (separator, resolved) = StreamSuffixChannel.Resolve(options, name);
+        _composer = new KeyComposer(separator, KeyPlacement.Suffix, shardKey: true);
+        _name = resolved;
     }
+
+    public KeyLayout Layout => new(_composer.Separator, KeyPlacement.Suffix, _name, shardKey: true);
 
     public RedisChannel GetRedisChannel(TopicKey topicKey)
     {
         var streamKey = _streamKeyStrategy.GetRedisKey(topicKey).ToString();
-        var channelBase = ResolveChannelBase(streamKey);
-        return RedisChannel.Sharded(string.Join(_separator, channelBase, _name));
+        return RedisChannel.Sharded(_composer.Key(_name, streamKey, "Sharded notify channel"));
     }
-
-    private static string ResolveChannelBase(string streamKey) =>
-        RedisHashTag.EnsureTag(streamKey, "Sharded notify channel");
 }

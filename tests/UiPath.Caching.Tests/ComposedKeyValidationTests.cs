@@ -37,6 +37,8 @@ public class ComposedKeyValidationTests
 
     private sealed class EmptyStrategy : ICacheKeyStrategy, ISpanCacheKeyStrategy
     {
+        public KeyLayout Layout => KeyLayout.Opaque;
+
         public CacheKey GetCacheKey<T>(CacheKey key) => default;
 
         public bool TryGetCacheKey<T>(ReadOnlySpan<char> key, Span<char> destination, out int written)

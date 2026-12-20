@@ -93,6 +93,20 @@ public class RegisteredKeySpaceTests
         space.IsMovable("g1", MoveSide.Standard, "a", "other-app:n:a:k", null).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData('.', true, "lib.n.a.k", true)]
+    [InlineData('.', true, "lib:n:a:k", false)]
+    [InlineData('.', true, "n.a.k.lib", false)]
+    [InlineData('|', false, "n|a|k|lib", true)]
+    [InlineData('|', false, "lib|n|a|k", false)]
+    [InlineData('|', false, "n|a|k|other", false)]
+    public void A_standard_key_is_owned_only_inside_the_library_affix_where_the_layout_puts_it(char separator, bool leads, string key, bool owned)
+    {
+        var composer = new KeyComposer(separator, leads ? KeyPlacement.Prefix : KeyPlacement.Suffix, shardKey: false);
+        var space = new RegisteredKeySpace([RegisteredTraitsTests.Cache("a") with { OwnsStandard = _ => true, ParseStandard = k => k, FormatStandard = k => k }], composer.Affix("lib"), composer: composer);
+
+        space.OwnersOf("g1", MoveSide.Standard, key).Should().Equal(owned ? ["a"] : []);
+    }
     [Fact]
     public void A_key_that_does_not_round_trip_is_owned_but_not_movable()
     {

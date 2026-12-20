@@ -4,11 +4,11 @@ namespace UiPath.Caching.Redis;
 internal static class LibraryKeyNames
 {
     public static string NodeList(char separator) =>
-        KeyEscaping.EscapeBraces(string.Join(separator, "Caching", "Nodes"));
+        KeyEscaping.EscapeBraces(KeyComposer.Join(separator, "Caching", "Nodes"));
 
     public static string MaintainerLock(char separator) =>
-        KeyEscaping.EscapeBraces(string.Join(separator, "RedisStreamHealthMaintainer", "Lock2"));
+        KeyEscaping.EscapeBraces(KeyComposer.Join(separator, "RedisStreamHealthMaintainer", "Lock2"));
 
     public static string QuarantineMarker(char separator) =>
-        string.Join(separator, "caching", "meta", "stream") + "$";
+        KeyComposer.Join(separator, "caching", "meta", "stream") + "$";
 }
