@@ -367,10 +367,10 @@ Every key strategy (`ICacheKeyStrategy`, `IRedisKeyStrategy`, `IRedisStreamKeySt
 
 ```csharp
 // app:orders:<name>, lowercased, no hash tag
-public KeyLayout Layout => new('':'', KeyPlacement.Prefix, "app:orders");
+public KeyLayout Layout => new(':', KeyPlacement.Prefix, "app:orders");
 
 // <name>:lck
-public KeyLayout Layout => new('':'', KeyPlacement.Suffix, "lck");
+public KeyLayout Layout => new(':', KeyPlacement.Suffix, "lck");
 ```
 
 - `separator` is the character between the cache part and the name as it is written in the key, and `cachePart` is the cache part as it is written, without a separator. `KeyPlacement.Prefix` puts the cache part ahead of the name, `KeyPlacement.Suffix` behind it. Pass `shardKey: true` when the strategy wraps a name that has no hash tag in one.

@@ -18,6 +18,9 @@ internal sealed record KeyMoveSetup(
     /// <summary>The composer of the application's cache keys, as its key strategy reports it; null when none is known and <see cref="LibraryPrefix"/> is read as a leading prefix.</summary>
     public KeyComposer? Composer { get; init; }
 
+    /// <summary>The text the data keys of the library carry; see <see cref="KeyOwnership.DataAffix"/>.</summary>
+    public string DataAffix => Composer.DataAffix(LibraryPrefix);
+
     /// <summary>The registered caches, which the router binds a codec and a key map to.</summary>
     public IReadOnlyList<KeyMoveCache> Caches { get; init; } = [];
 

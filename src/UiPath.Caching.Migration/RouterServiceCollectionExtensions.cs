@@ -529,13 +529,35 @@ public static partial class RouterServiceCollectionExtensions
         }
     }
 
-    /// <summary>The composer of the layout the application's Redis key strategy reports; null when the application has no Redis cache options, which leaves the library prefix leading.</summary>
-    /// <exception cref="InvalidOperationException">The strategy reports an opaque layout, so the key move cannot tell which keys are the application's.</exception>
-    internal static KeyComposer? ApplicationKeyComposer(IServiceProvider root)
+    /// <summary>The composer of the layout the application's Redis key strategies report for the cache kinds of the move (string caches when none is given); null when the application has no Redis cache options, which leaves the library prefix leading.</summary>
+    /// <exception cref="InvalidOperationException">A strategy reports an opaque layout, so the key move cannot tell which keys are the application's, or the kinds lay their keys out differently, which one key space cannot express.</exception>
+    internal static KeyComposer? ApplicationKeyComposer(IServiceProvider root, IEnumerable<KeyMoveKind>? kinds = null)
     {
         var redis = root.GetService<IOptions<RedisCacheOptions>>()?.Value;
         var cache = root.GetService<IOptions<CacheOptions>>()?.Value;
-        return redis is null || cache is null ? null : KeyOwnership.ComposerOf(RedisKeyStrategies.Resolve(redis, cache, typeof(RedisCache)));
+        if (redis is null || cache is null)
+        {
+            return null;
+        }
+
+        var wanted = (kinds ?? []).Where(kind => kind != KeyMoveKind.Set).Distinct().ToList();
+        if (wanted.Count == 0)
+        {
+            wanted.Add(KeyMoveKind.String);
+        }
+
+        // A hash cache resolves its key strategy by its own type, so a factory can lay its keys out differently from a string cache's.
+        var layouts = wanted.Select(kind => (Kind: kind, Composer: KeyOwnership.ComposerOf(RedisKeyStrategies.Resolve(redis, cache, kind == KeyMoveKind.Hash ? typeof(RedisHashCache) : typeof(RedisCache))))).ToList();
+        var first = layouts[0];
+        foreach (var other in layouts.Skip(1))
+        {
+            if (other.Composer.Placement != first.Composer.Placement || (first.Composer.Placement == KeyPlacement.Suffix && other.Composer.LayoutAffix != first.Composer.LayoutAffix))
+            {
+                throw new InvalidOperationException($"The key strategies of the caches in the key move lay their keys out differently ({first.Kind}: {first.Composer.Placement} '{first.Composer.LayoutAffix}', {other.Kind}: {other.Composer.Placement} '{other.Composer.LayoutAffix}'), which one key space cannot express. Move the cache kinds in separate groups of an application that gives them one layout, or give them one.");
+            }
+        }
+
+        return first.Composer;
     }
 
     // The keys of a factory cache are named by the application's Redis key strategy, which its options give once the router is created.
@@ -578,7 +600,7 @@ public static partial class RouterServiceCollectionExtensions
             return;
         }
 
-        builder.PlaceKeyMove(ApplicationKeyComposer(root));
+        builder.PlaceKeyMove(ApplicationKeyComposer(root, builder.KeyMove.Caches.Select(cache => cache.Kind)));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

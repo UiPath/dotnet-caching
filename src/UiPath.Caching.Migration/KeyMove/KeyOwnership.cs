@@ -18,6 +18,10 @@ internal static class KeyOwnership
     public static string GlobOf(this KeyComposer? composer, string affix, string head = "") =>
         composer is null ? KeyComposer.EscapeGlob(head + affix) + "*" : composer.Glob(affix, head);
 
+    /// <summary>The text the library's data keys carry: the layout's affix for a suffix layout, where the library prefix names only the move's own records, and the library prefix otherwise.</summary>
+    public static string DataAffix(this KeyComposer? composer, string libraryPrefix) =>
+        composer is { Placement: KeyPlacement.Suffix, LayoutAffix.Length: > 0 } ? composer.LayoutAffix : libraryPrefix;
+
     /// <summary>The composer of the layout a key strategy reports.</summary>
     /// <exception cref="InvalidOperationException">The layout is opaque: the move cannot tell which keys belong to the library, so it refuses.</exception>
     public static KeyComposer ComposerOf(IKeyLayoutSource strategy)

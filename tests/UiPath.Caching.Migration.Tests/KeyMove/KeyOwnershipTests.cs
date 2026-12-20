@@ -126,6 +126,7 @@ public sealed class KeyOwnershipTests
     [InlineData("*[^a]:app:st", true, "unrelatedz")]
     [InlineData("*:app:s?", false, "unrelated:app:sx")]
     [InlineData("*:app:st*", false, "unrelated:app:stx")]
+    [InlineData("l:*[a-é-]:app:st", false, "l:unrelatedt")]
     public void A_suffix_pattern_is_accepted_only_when_redis_cannot_match_a_key_outside_the_affix(string pattern, bool stays, string outside)
     {
         var composer = new KeyComposer(':', KeyPlacement.Suffix, shardKey: false);

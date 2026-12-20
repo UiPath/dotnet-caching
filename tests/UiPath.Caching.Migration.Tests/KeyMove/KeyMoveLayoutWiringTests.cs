@@ -45,6 +45,8 @@ public sealed class KeyMoveLayoutWiringTests
         builder.PlaceKeyMove(RouterServiceCollectionExtensions.ApplicationKeyComposer(provider));
 
         builder.KeyMove!.Composer.Should().NotBeNull().And.Match<KeyComposer>(composer => composer.Placement == KeyPlacement.Suffix);
+        builder.KeyMove.LibraryPrefix.Should().Be("lib:", "the records keep the prefix the registration gave");
+        builder.KeyMove.DataAffix.Should().Be(Affix, "the data keys follow the layout");
         builder.KeyMove.Caches.Should().ContainSingle().Which.StandardPattern.Should().Be("n:a:*" + Affix);
     }
 
@@ -73,6 +75,37 @@ public sealed class KeyMoveLayoutWiringTests
     }
 
     [Fact]
+    public void A_hash_only_move_takes_the_layout_of_the_hash_strategy()
+    {
+        using var provider = Build(o => o.RedisKeyStrategyFactory = new KindFactory(new PrefixRedisKeyStrategy("app:s", ':'), new SuffixStrategy()));
+
+        RouterServiceCollectionExtensions.ApplicationKeyComposer(provider, [KeyMoveKind.Hash])!.Placement.Should().Be(KeyPlacement.Suffix);
+        RouterServiceCollectionExtensions.ApplicationKeyComposer(provider, [KeyMoveKind.String])!.Placement.Should().Be(KeyPlacement.Prefix);
+        RouterServiceCollectionExtensions.ApplicationKeyComposer(provider)!.Placement.Should().Be(KeyPlacement.Prefix, "string caches are the default kind");
+    }
+
+    [Fact]
+    public void A_move_of_kinds_that_lay_their_keys_out_differently_is_refused()
+    {
+        using var provider = Build(o => o.RedisKeyStrategyFactory = new KindFactory(new PrefixRedisKeyStrategy("app:s", ':'), new SuffixStrategy()));
+
+        var act = () => RouterServiceCollectionExtensions.ApplicationKeyComposer(provider, [KeyMoveKind.String, KeyMoveKind.Hash]);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*lay their keys out differently*");
+    }
+
+    [Fact]
+    public void An_opaque_hash_layout_refuses_a_move_with_a_hash_cache_and_only_that_one()
+    {
+        using var provider = Build(o => o.RedisKeyStrategyFactory = new KindFactory(new PrefixRedisKeyStrategy("app:s", ':'), new OpaqueStrategy()));
+
+        var hash = () => RouterServiceCollectionExtensions.ApplicationKeyComposer(provider, [KeyMoveKind.String, KeyMoveKind.Hash]);
+
+        hash.Should().Throw<InvalidOperationException>().WithMessage("*OpaqueStrategy*opaque key layout*");
+        RouterServiceCollectionExtensions.ApplicationKeyComposer(provider, [KeyMoveKind.String]).Should().NotBeNull("a string-only move never reads the hash strategy");
+    }
+
+    [Fact]
     public void An_opaque_layout_refuses_the_move_and_names_the_strategy()
     {
         using var provider = Build(o => o.RedisKeyStrategyFactory = new Factory(new OpaqueStrategy()));
@@ -94,7 +127,7 @@ public sealed class KeyMoveLayoutWiringTests
         Register(library, "l:a:*", head + "*", key => head + key, key => key.StartsWith(head, StringComparison.Ordinal) ? key[head.Length..] : null);
 
     private static RouterBuilder SuffixRegistration(string? inPlacePattern = null, string standardTail = Affix) =>
-        Register(Affix, inPlacePattern ?? "l:a:*" + Affix, "n:a:*" + standardTail, key => "n:a:" + key + standardTail, key => key.StartsWith("n:a:", StringComparison.Ordinal) && key.EndsWith(standardTail, StringComparison.Ordinal) ? key["n:a:".Length..^standardTail.Length] : null);
+        Register("lib:", inPlacePattern ?? "l:a:*" + Affix, "n:a:*" + standardTail, key => "n:a:" + key + standardTail, key => key.StartsWith("n:a:", StringComparison.Ordinal) && key.EndsWith(standardTail, StringComparison.Ordinal) ? key["n:a:".Length..^standardTail.Length] : null);
 
     private static RouterBuilder Register(string library, string inPlacePattern, string standardPattern, Func<string, string> format, Func<string, string?> parse)
     {
@@ -124,6 +157,13 @@ public sealed class KeyMoveLayoutWiringTests
         public IRedisKeyStrategy Create(CacheOptions options, Type cacheType) => strategy;
 
         public IRedisKeyStrategy Create(CacheOptions options, string differentiator) => strategy;
+    }
+
+    private sealed class KindFactory(IRedisKeyStrategy forStrings, IRedisKeyStrategy forHashes) : IRedisKeyStrategyFactory
+    {
+        public IRedisKeyStrategy Create(CacheOptions options, Type cacheType) => typeof(IHashCache).IsAssignableFrom(cacheType) ? forHashes : forStrings;
+
+        public IRedisKeyStrategy Create(CacheOptions options, string differentiator) => forStrings;
     }
 
     private sealed class SuffixStrategy : IRedisKeyStrategy

@@ -98,7 +98,7 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
             return new KeyInspection([], []);
         }
 
-        var underLibrary = composer.OwnsKey(key, libraryPrefix);
+        var underLibrary = UnderLibrary(key);
         var owners = caches.Select(cache => SweepOwner(cache, key, underLibrary)).OfType<Claim>().ToArray();
         if (owners is not [var owner] || owner.Cache.Group != group)
         {
@@ -392,7 +392,7 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
             return matches;
         }
 
-        var underLibrary = side == MoveSide.InPlace && composer.OwnsKey(key, libraryPrefix);
+        var underLibrary = side == MoveSide.InPlace && UnderLibrary(key);
         foreach (var format in _formats)
         {
             CollectMatches(matches, group, side, key, kind, underLibrary, includeUnversionedStandard, format);
@@ -473,7 +473,13 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
 
     private bool IsInKeySpace(MoveSide side, string key) =>
         !ReservedKeys.IsReserved(libraryPrefix, key) && !IsExcluded(key)
-        && (side != MoveSide.Standard || composer.OwnsKey(key, libraryPrefix));
+        && (side != MoveSide.Standard || composer.OwnsKey(key, composer.DataAffix(libraryPrefix)));
+
+    // A source key needs a predicate of its own only where it can be one of the library's: under the library prefix, or, when the data keys end with an affix, inside a standard keyspace. Every such data key ends with the affix, so the affix alone says nothing.
+    private bool UnderLibrary(string key) =>
+        composer is { Placement: KeyPlacement.Suffix }
+            ? key.StartsWith(libraryPrefix, StringComparison.Ordinal) || caches.Any(cache => GlobPatterns.Matches(cache.PatternOf(MoveSide.Standard), key))
+            : composer.OwnsKey(key, libraryPrefix);
 
     private readonly record struct Match(Claim? Owner = null, string? Blocker = null, bool ForeignVersion = false, bool Dead = false, bool Obsolete = false);
 

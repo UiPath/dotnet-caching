@@ -488,7 +488,7 @@ public sealed class KeyMoveBuilder
 
         if (!deferPlacement)
         {
-            CheckPlacement(cache, prefix, pattern, composer);
+            CheckPlacement(cache, composer.DataAffix(prefix), pattern, composer);
         }
 
         var claimSpace = $"{prefix}{MoveKeyNames.ClaimKeyspace}:*";
@@ -551,7 +551,7 @@ public sealed class KeyMoveBuilder
 
     private static void CheckProbeKey(KeyMoveCacheRegistration cache, IStandardKeyFormat format, StandardKeyParts parts, string prefix, string pattern, string made, KeyComposer? composer, bool deferPlacement)
     {
-        if (made is null || (!deferPlacement && !composer.OwnsKey(made, prefix)))
+        if (made is null || (!deferPlacement && !composer.OwnsKey(made, composer.DataAffix(prefix))))
         {
             throw new InvalidOperationException($"StandardKeyFormat of the key move cache '{cache.Name}' makes a key outside the application's namespace '{prefix}'.");
         }
