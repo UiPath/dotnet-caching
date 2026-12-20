@@ -10,7 +10,7 @@ internal sealed class FlavorAliasProvider(
     IOptions<CacheOptions> cacheOptionsAccessor,
     Func<ITopicFactory> topicFactory,
     Func<IEnumerable<ICacheProvider>> providers,
-    Func<ICacheProvider> plainFactory) : ICacheProvider, IFlavorAlias
+    Func<ICacheProvider> plainFactory) : ICacheProvider, IFlavorAlias, IProviderKeyStrategy
 {
     private readonly Lazy<ICacheProvider> _plain = new(plainFactory);
     private CacheFactory? _factory;
@@ -21,6 +21,11 @@ internal sealed class FlavorAliasProvider(
     public bool Enabled => enabled() && Select() is not { Plain: false, Target: null };
 
     public bool DelegatesToFlavor => Select().Target is not null;
+
+    ICacheKeyStrategy? IProviderKeyStrategy.ProviderKeyStrategy
+    {
+        get => Resolved() is IProviderKeyStrategy layered ? layered.ProviderKeyStrategy : null;
+    }
 
     internal bool BaseEnabled => enabled();
 
@@ -49,8 +54,7 @@ internal sealed class FlavorAliasProvider(
             return;
         }
 
-        var selection = Select();
-        if ((selection.Plain ? _plain.Value : selection.Target) is IStartupChecks checks)
+        if (Resolved() is IStartupChecks checks)
         {
             checks.RunStartupChecks();
         }
@@ -67,6 +71,13 @@ internal sealed class FlavorAliasProvider(
         {
             _plain.Value.Dispose();
         }
+    }
+
+    /// <summary>The provider this alias builds its caches from now: the plain one, the flavor it selects, or null when the selected flavor is not available.</summary>
+    internal ICacheProvider? Resolved()
+    {
+        var selection = Select();
+        return selection.Plain ? _plain.Value : selection.Target;
     }
 
     private (ICacheProvider? Target, bool Plain, BroadcastFlavor? Wanted) Select()

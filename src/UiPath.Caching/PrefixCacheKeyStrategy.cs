@@ -10,6 +10,9 @@ public sealed class PrefixCacheKeyStrategy : ICacheKeyStrategy, ISpanCacheKeyStr
         _prefixWithSeparator = lowered + (separator == null ? CacheOptions.KeySeparator : char.ToLowerInvariant(Guard.NotWhiteSpace(separator.Value, nameof(separator))));
     }
 
+    /// <summary>The text this strategy puts before every key.</summary>
+    internal string PrefixWithSeparator => _prefixWithSeparator;
+
     public CacheKey GetCacheKey<T>(CacheKey key) =>
         key.WithName(_prefixWithSeparator + key.Name);
 
