@@ -97,8 +97,9 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             // The replica wait of a durable write goes on the connection that sent its effect.
             var wait = placement.DurableWait(new InstanceDurableWaitOptions(), time, effectScripts.Of, effectChanges);
             bool Claimed(string key, RedisType type) => InstanceKeyRegistration.ClaimedBySet(node.Setup.Caches, key) || InstanceKeyRegistration.ClaimedByCache(node.Setup.KeySpace, options.Move.Groups, key, type);
-            var srcSide = new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, [.. node.Setup.DataAffixes], options.Gates?.SourceMaintainer, Claimed, node.Setup.Composer);
-            var dstSide = new InstanceSide(views, RecordSide.Dst, placement.Names(RecordSide.Dst), dstCaps, [.. node.Setup.DataAffixes], options.Gates?.DestinationMaintainer, Claimed, node.Setup.Composer);
+            var affixes = node.Setup.DataAffixes();
+            var srcSide = new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, affixes, options.Gates?.SourceMaintainer, Claimed, node.Setup.Composer);
+            var dstSide = new InstanceSide(views, RecordSide.Dst, placement.Names(RecordSide.Dst), dstCaps, affixes, options.Gates?.DestinationMaintainer, Claimed, node.Setup.Composer);
             var sides = new InstanceMoverSides(
                 srcSide,
                 dstSide,
@@ -121,7 +122,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
                 // The mover writes through the effect connections, as the caches' own writes do.
                 Movers = new InstanceMoverParts(effectWitness, sides, effectChanges),
                 Gates = options.Gates is { } gates
-                    ? GatesOf(options, gates, node.Setup.KeySpace, (views.SourcePrefix, views.DestinationPrefix), (srcSide, dstSide), probed, ct => CapabilitySnapshot.ReadAsync(generations, ProbeAsync, ct), node.Setup.Caches, node.Setup.RoutedScanPatterns)
+                    ? GatesOf(options, gates, node.Setup.KeySpace, (views.SourcePrefix, views.DestinationPrefix), (srcSide, dstSide), probed, ct => CapabilitySnapshot.ReadAsync(generations, ProbeAsync, ct), node.Setup.Caches, node.Setup.RoutedScanPatterns, node.Setup.Composer)
                     : null,
             });
             return new InstanceMoveHost(options, node, placement, parts, effects, transports, owned, time);
@@ -205,13 +206,15 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         CapabilitySnapshot probed,
         Func<CancellationToken, Task<CapabilitySnapshot>> reprobe,
         IReadOnlyList<KeyMoveCache>? caches = null,
-        IReadOnlyList<string>? routedPatterns = null)
+        IReadOnlyList<string>? routedPatterns = null,
+        KeyComposer? composer = null)
     {
         var registered = caches ?? [];
         var groups = options.Move.Groups;
         var streams = gates.Streams;
         var registration = new InstanceKeyRegistration(
             (key, type) => InstanceKeyRegistration.FinalDataOwner(keySpace, groups, key, type),
+            SetPatterns: SetPatternsOf(registered, composer),
             StreamPatterns: [streams.Composer.GlobOf(streams.Prefix)],
             NodeListKey: gates.NodeListKey,
             RouterRecords: gates.RouterRecords,
@@ -239,6 +242,13 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             streams.KeysOf,
             streams.Caches);
     }
+
+    // Where the data keys end with an affix, a registered set's keys end with one as well, so the sides take them for owned data. The inventory must tell them from data by the sets' own
+    // key maps, as the sets they are; a layout that leads with the affix keeps them outside the owned prefix, where they were never read as data.
+    internal static string[]? SetPatternsOf(IReadOnlyList<KeyMoveCache> caches, KeyComposer? composer) =>
+        composer is { Placement: KeyPlacement.Suffix }
+            ? [.. caches.Where(cache => cache.Kind == KeyMoveKind.Set).SelectMany(cache => new[] { cache.InPlacePattern, cache.StandardPattern }).Distinct(StringComparer.Ordinal)]
+            : null;
 
     // The maintainer takes an explicit pattern as written, with the destination's prefix; every stream key of a group must match, so the first that fails is the one checked.
     internal static Func<string, InstanceMaintainerPatterns> MaintainerOf(InstanceHostOptions options, InstanceStreams streams, (string Source, string Destination) prefixes)

@@ -319,6 +319,46 @@ public sealed class InstanceInventoryScopeTests
         inventory.Invalid.Should().Be(1, "a list at the destination key of a string cache is a collision, which no allowed key may hide");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_populated_registered_set_under_a_suffix_layout_is_a_set_and_does_not_block_the_inventory(bool source)
+    {
+        var composer = KeyComposer.From(new KeyLayout('.', KeyPlacement.Suffix, "app.s"));
+        string[] affixes = [".app.s", ".app.se"];
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [AppPrefix + "orders:1.app.s"] = "string", [AppPrefix + "queue:1.app.se"] = "set" };
+        var sets = new[] { RegisteredTraitsTests.Cache("queue") with { Kind = KeyMoveKind.Set, InPlacePattern = "queue:*.app.se", StandardPattern = "n:queue:*.app.se" } };
+        var role = source ? RecordSide.Src : RecordSide.Dst;
+        static string? Owner(string key, RedisType type) => key.EndsWith(".app.s", StringComparison.Ordinal) && KeyInventory.KindOf(type) is not null ? "a" : null;
+
+        var blocked = await ReadAsync(primary, role, registration: new InstanceKeyRegistration(Owner), composer: composer, affixes: affixes);
+        var classified = await ReadAsync(primary, role, registration: new InstanceKeyRegistration(Owner, SetPatterns: InstanceMoveHost.SetPatternsOf(sets, composer)), composer: composer, affixes: affixes);
+
+        blocked.Invalid.Should().Be(1, "without the set's patterns the set key counts as data of a type no cache owns");
+        classified.Invalid.Should().Be(0);
+        classified.Sets.Should().Be(1);
+        classified.Movable.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_prefix_layout_registers_no_set_patterns_and_reads_its_sets_as_before()
+    {
+        var composer = KeyComposer.From(new KeyLayout(':', KeyPlacement.Prefix, "app:s"));
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [AppPrefix + "lib:a"] = "string", [AppPrefix + "lib:queue:1"] = "set", [AppPrefix + "app:se:queue:1"] = "set" };
+        var sets = new[] { RegisteredTraitsTests.Cache("queue") with { Kind = KeyMoveKind.Set, InPlacePattern = "lib:queue:*", StandardPattern = "app:se:queue:*" } };
+        var plain = new InstanceKeyRegistration((key, type) => key.StartsWith("lib:a", StringComparison.Ordinal) && KeyInventory.KindOf(type) is not null ? "a" : null);
+        var placed = plain with { SetPatterns = InstanceMoveHost.SetPatternsOf(sets, composer) };
+
+        InstanceMoveHost.SetPatternsOf(sets, composer).Should().BeNull();
+        InstanceMoveHost.SetPatternsOf(sets, null).Should().BeNull();
+        var before = await ReadAsync(primary, RecordSide.Src, registration: plain, composer: composer);
+        var after = await ReadAsync(primary, RecordSide.Src, registration: placed, composer: composer);
+
+        (after.Movable, after.Invalid, after.Sets, after.ForeignSourceKeys.Count).Should().Be((before.Movable, before.Invalid, before.Sets, before.ForeignSourceKeys.Count));
+    }
+
     [Fact]
     public async Task A_wrong_typed_state_record_name_is_invalid_and_never_allowed_when_the_prefix_is_the_librarys()
     {
@@ -507,7 +547,7 @@ public sealed class InstanceInventoryScopeTests
         registration.AllowedPrefixRefusal(SideOf(RecordSide.Dst, "li"), "b").Should().BeNull("the destination keeps no raw records");
     }
 
-    internal static InstanceSide SideOf(RecordSide role, string connectorPrefix, IDatabase? raw = null)
+    internal static InstanceSide SideOf(RecordSide role, string connectorPrefix, IDatabase? raw = null, KeyComposer? composer = null, IReadOnlyList<string>? affixes = null)
     {
         var source = Substitute.For<IDatabase>();
         var sourceMux = Substitute.For<IConnectionMultiplexer>();
@@ -527,7 +567,8 @@ public sealed class InstanceInventoryScopeTests
             role,
             names,
             new SideCapabilities([], ScanMode.PerShard, false, [], []),
-            [Library]);
+            affixes ?? [Library],
+            composer: composer);
     }
 
     private static string? SideOfRefusal(string key, RecordSide role = RecordSide.Src) =>
@@ -579,11 +620,11 @@ public sealed class InstanceInventoryScopeTests
     }
 
     private static Task<InstanceInventory> ReadAsync(
-        ScriptedPrimary primary, RecordSide role, string connectorPrefix = AppPrefix, IReadOnlyList<string>? allowed = null, InstanceKeyRegistration? registration = null, IReadOnlySet<string>? receiving = null, string? claimKey = null, InstanceAllowedKeys? stored = null, IReadOnlyList<string>? prefixes = null)
+        ScriptedPrimary primary, RecordSide role, string connectorPrefix = AppPrefix, IReadOnlyList<string>? allowed = null, InstanceKeyRegistration? registration = null, IReadOnlySet<string>? receiving = null, string? claimKey = null, InstanceAllowedKeys? stored = null, IReadOnlyList<string>? prefixes = null, KeyComposer? composer = null, IReadOnlyList<string>? affixes = null)
     {
         var raw = Substitute.For<IDatabase>();
         raw.Database.Returns(0);
-        var side = SideOf(role, connectorPrefix, raw);
+        var side = SideOf(role, connectorPrefix, raw, composer, affixes);
         var time = new ManualTimeProvider();
         var scanner = new MasterScanner(() => [primary.Server], new ScriptedTopology(primary), 0, string.Empty, time, TimeSpan.Zero, attempts: 1);
         registration ??= Registration(role == RecordSide.Dst);

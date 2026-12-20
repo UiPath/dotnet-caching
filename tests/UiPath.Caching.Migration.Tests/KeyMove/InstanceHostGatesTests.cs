@@ -366,6 +366,19 @@ public sealed class InstanceHostGatesTests
 
         registration.CacheClaims!("q:lock", RedisType.String).Should().BeTrue("the exemption check asks the set claims too");
     }
+    [Fact]
+    public void The_registration_the_host_builds_reads_the_patterns_of_its_sets_only_under_a_suffix_layout()
+    {
+        var set = LibraryTests.KeyMove.RegisteredTraitsTests.Cache("queue") with { Kind = KeyMoveKind.Set, InPlacePattern = "queue:*.app.se", StandardPattern = "n:queue:*.app.se" };
+        var other = LibraryTests.KeyMove.RegisteredTraitsTests.Cache("rows");
+        var suffix = KeyComposer.From(new KeyLayout('.', KeyPlacement.Suffix, "app.s"));
+        var prefix = KeyComposer.From(new KeyLayout(':', KeyPlacement.Prefix, "app:s"));
+
+        SuffixRegistration(suffix, set, other).SetPatterns.Should().BeEquivalentTo("queue:*.app.se", "n:queue:*.app.se");
+        SuffixRegistration(prefix, set, other).SetPatterns.Should().BeNull("a prefix layout reads its sets as it always did");
+        SuffixRegistration(null, set, other).SetPatterns.Should().BeNull();
+    }
+
     [Theory]
     [InlineData("st:", false)]
     [InlineData("", true)]
@@ -472,6 +485,17 @@ public sealed class InstanceHostGatesTests
         InstanceGateInputs.AllowedKeysForDryRun(refused).Should().BeNull("one refused key makes the whole list unvalidated");
         InstanceGateInputs.AllowedKeysForDryRun(valid)!.Holds(RecordSide.Src, valid.Source.ToPhysical("unowned")).Should().BeTrue();
     }
+    private static InstanceKeyRegistration SuffixRegistration(KeyComposer? composer, params KeyMoveCache[] caches) => InstanceMoveHost.GatesOf(
+        Options(null),
+        new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, Streams()),
+        null!,
+        Prefixes,
+        (null!, null!),
+        new CapabilitySnapshot(null, null!, null!),
+        _ => throw new InvalidOperationException("no probe in this row"),
+        caches,
+        composer: composer).Registration;
+
     private static InstanceGateParts Parts(InstanceHostOptions options, IReadOnlyList<KeyMoveCache>? caches = null, InstanceMoveGateSettings? settings = null, IReadOnlyList<string>? routedPatterns = null) => InstanceMoveHost.GatesOf(
         options,
         new InstanceHostGates(null!, "nodes", settings ?? new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, Streams()),
