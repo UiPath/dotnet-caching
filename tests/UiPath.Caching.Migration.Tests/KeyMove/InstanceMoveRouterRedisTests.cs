@@ -1557,7 +1557,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
 
             var wait = () => RouterTestBase.WaitForLibraryAsync(router, Ct);
 
-            await wait.Should().ThrowAsync<InvalidOperationException>().WithMessage("*both use Redis Streams or both use Pub/Sub*");
+            await wait.Should().ThrowAsync<InvalidOperationException>().WithMessage("*the source uses * while the destination uses *");
             router.InstanceStreams!.Rearms.Should().Be(0, "a refused attempt holds nothing");
         }
         finally

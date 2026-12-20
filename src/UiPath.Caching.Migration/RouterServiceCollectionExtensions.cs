@@ -202,13 +202,38 @@ public static partial class RouterServiceCollectionExtensions
             return;
         }
 
-        var destination = root.GetRequiredKeyedService<StackMaintainerFacts>(StackName).IsSelected;
-        var source = root.GetRequiredKeyedService<StackTopics>(SourceStackName).Provider is RedisStreamsTopicProvider;
-        if (destination != source)
+        var real = InstanceMoveHost.BroadcastOf(root.GetRequiredKeyedService<StackTopics>(StackName).Provider);
+        var destination = builder.StreamsSelected is null ? real : SelectedBroadcast(StreamsSelected(root), real);
+        RequireOneTransport(InstanceMoveHost.BroadcastOf(root.GetRequiredKeyedService<StackTopics>(SourceStackName).Provider), destination);
+    }
+
+    // A test override of the selection says only whether the destination uses Streams; when it says no, the transport is the provider's, never Streams.
+    internal static InstanceBroadcast SelectedBroadcast(bool streams, InstanceBroadcast real)
+    {
+        if (streams)
         {
-            throw new InvalidOperationException($"The source and destination stacks must both use Redis Streams or both use Pub/Sub for an instance move, and the source uses {(source ? "Redis Streams" : "another transport")} while the destination uses {(destination ? "Redis Streams" : "another transport")}. Select the same transport for both.");
+            return InstanceBroadcast.Streams;
+        }
+
+        return real == InstanceBroadcast.Streams ? InstanceBroadcast.PubSub : real;
+    }
+
+    // The two stacks must publish over one transport, and an unknown one cannot be matched to anything.
+    internal static void RequireOneTransport(InstanceBroadcast source, InstanceBroadcast destination)
+    {
+        if (destination != source || source == InstanceBroadcast.Unknown)
+        {
+            throw new InvalidOperationException($"The source and destination stacks must both use Redis Streams, both use Pub/Sub or both have broadcast off for an instance move, and the source uses {Describe(source)} while the destination uses {Describe(destination)}. Select the same transport for both.");
         }
     }
+
+    internal static string Describe(InstanceBroadcast broadcast) => broadcast switch
+    {
+        InstanceBroadcast.Streams => "Redis Streams",
+        InstanceBroadcast.PubSub => "Pub/Sub",
+        InstanceBroadcast.Disabled => "broadcast off",
+        _ => "an unknown transport",
+    };
 
     // Whether the application registers the maintainer the standard way, by type.
     internal static bool HasApplicationMaintainer(IServiceProvider root) =>

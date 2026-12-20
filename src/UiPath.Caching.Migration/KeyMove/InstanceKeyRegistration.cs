@@ -164,10 +164,9 @@ internal sealed record InstanceKeyRegistration(
 
         // The physical name is rebuilt with the connector prefix: when that is the library's own, a name outside the library prefix still lands on a raw record of the move.
         // With no stack writing Redis Streams, a stream of the namespace is another writer's: its name is the operator's to allow, by its exact entry.
-        var streamNames = StreamNamesOwned?.Invoke() ?? true;
         try
         {
-            return side.IsRawRecordKey(key) || NativeTypes.Any(type => ClassifyLibrary(side, key, type, streamNames) is not null) ? "library_name" : null;
+            return side.IsRawRecordKey(key) || NativeTypes.Any(type => ClassifyLibrary(side, key, type) is not null) ? "library_name" : null;
         }
         catch (FormatException)
         {
@@ -373,8 +372,9 @@ internal sealed record InstanceKeyRegistration(
 
     private bool ClaimedAs(string key, RedisType type) => CacheClaims?.Invoke(key, type) ?? FinalOwner(key, type) is not null;
 
-    private InstanceKeyClass? ClassifyLibrary(InstanceSide side, string key, RedisType type, bool streamNames = true) =>
-        ClassifyReserved(side, key, type) ?? ClassifyMoveSpace(side.LibraryPrefix, key, type, streamNames);
+    // Every classification path asks whether a stream name is the library's here, so the allowance, the unclaimed check and the inventory agree.
+    private InstanceKeyClass? ClassifyLibrary(InstanceSide side, string key, RedisType type) =>
+        ClassifyReserved(side, key, type) ?? ClassifyMoveSpace(side.LibraryPrefix, key, type, StreamNamesOwned?.Invoke() ?? true);
 
     private InstanceKeyClass? ClassifyReserved(InstanceSide side, string key, RedisType type)
     {
