@@ -45,8 +45,8 @@ internal sealed partial class MultilayerHashCache : IMigrationHashCache
             cacheKey,
             async ct => _innerCache switch
             {
-                IMigrationHashCache migration => await migration.WriteIfAsync(cacheKey, guardField, guardValue, values, options, policy, ct).ConfigureAwait(false),
-                ISpanKeyHashCache inner => Plain(await inner.SetFieldsIfFieldEqualsAsync(cacheKey, guardField, guardValue, values, options, policy, ct).ConfigureAwait(false)),
+                IMigrationHashCache migration => await migration.WriteIfAsync(Composed<T>(cacheKey, ct), guardField, guardValue, values, options, policy, ct).ConfigureAwait(false),
+                ISpanKeyHashCache inner => Plain(await inner.SetFieldsIfFieldEqualsAsync(Composed<T>(cacheKey, ct), guardField, guardValue, values, options, policy, ct).ConfigureAwait(false)),
                 _ => StoreOutcome.NotSent,
             },
             token);
@@ -57,8 +57,8 @@ internal sealed partial class MultilayerHashCache : IMigrationHashCache
             cacheKey,
             async ct => _innerCache switch
             {
-                IMigrationHashCache migration => await migration.DeleteIfAsync(cacheKey, guardField, guardValue, policy, ct).ConfigureAwait(false),
-                ISpanKeyHashCache inner => Plain(await inner.RemoveIfFieldEqualsAsync(cacheKey, guardField, guardValue, policy, ct).ConfigureAwait(false)),
+                IMigrationHashCache migration => await migration.DeleteIfAsync(Composed<T>(cacheKey, ct), guardField, guardValue, policy, ct).ConfigureAwait(false),
+                ISpanKeyHashCache inner => Plain(await inner.RemoveIfFieldEqualsAsync(Composed<T>(cacheKey, ct), guardField, guardValue, policy, ct).ConfigureAwait(false)),
                 _ => StoreOutcome.NotSent,
             },
             token);
@@ -82,6 +82,9 @@ internal sealed partial class MultilayerHashCache : IMigrationHashCache
             token);
 
     private static StoreOutcome Plain(bool done) => done ? StoreOutcome.Committed : StoreOutcome.Unknown;
+
+    // The key the inner tier stores under: the multilayer key strategy applied, as an ordinary write sends it.
+    private CacheKey Composed<T>(CacheKey cacheKey, CancellationToken token) => _entryBuilder.BuildEntryOptions<T>(cacheKey, default, token: token).CacheKey;
 
     // The local copy goes first and every other node is told after, as for a delete; the store call is ordered with the key's other writes and is the only one that records the outcome.
     private async ValueTask<StoreOutcome> StoredAsync<T>(CacheKey cacheKey, Func<CancellationToken, ValueTask<StoreOutcome>> store, CancellationToken token)

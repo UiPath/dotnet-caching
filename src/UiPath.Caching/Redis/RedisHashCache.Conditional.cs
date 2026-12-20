@@ -103,7 +103,7 @@ internal sealed partial class RedisHashCache
 
         try
         {
-            return await RunConditionalAsync<T>(redisKey, SetFieldsIfScript, arguments, token).ConfigureAwait(false);
+            return await RunConditionalAsync<T>(redisKey, SetFieldsIfScript, arguments, options, token).ConfigureAwait(false);
         }
         finally
         {
@@ -145,7 +145,7 @@ internal sealed partial class RedisHashCache
 
         try
         {
-            return await RunConditionalAsync<T>(redisKey, RemoveIfScript, arguments, token).ConfigureAwait(false);
+            return await RunConditionalAsync<T>(redisKey, RemoveIfScript, arguments, null, token).ConfigureAwait(false);
         }
         finally
         {
@@ -170,7 +170,7 @@ internal sealed partial class RedisHashCache
         return options.TimeToLive is { } span ? Milliseconds(CacheExpiration.ThrowIfNotPositive(span)) : "-1";
     }
 
-    private async ValueTask<StoreOutcome> RunConditionalAsync<T>(RedisKey redisKey, string script, RedisValue[] arguments, CancellationToken token)
+    private async ValueTask<StoreOutcome> RunConditionalAsync<T>(RedisKey redisKey, string script, RedisValue[] arguments, HashCacheEntryOptions? life, CancellationToken token)
     {
         var trace = new SendTrace();
         var operation = StartOperation<T>("ConditionalWrite");
@@ -182,12 +182,26 @@ internal sealed partial class RedisHashCache
                 static async (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
+
+                    // The life is the time left when this attempt is sent, not when the call began.
+                    if (s.Life is { } life)
+                    {
+                        s.Arguments[2] = s.Self.GuardedLife(life);
+                    }
+
                     s.Trace.MarkSent();
-                    var reply = (long)await s.Self.Database.ScriptEvaluateAsync(s.Script, [s.Key], s.Arguments, CommandFlags.DemandMaster).ConfigureAwait(false);
-                    s.Trace.MarkAnswered(reply == GuardHeld);
-                    return reply == GuardHeld;
+                    try
+                    {
+                        return await s.Trace.AcknowledgeScriptAsync(s.Self.Database.ScriptEvaluateAsync(s.Script, [s.Key], s.Arguments, CommandFlags.DemandMaster), GuardHeld).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is RedisException or TimeoutException && !RedisUtils.ScriptNeverRan(ex) && !SendTrace.NeverWritten(ex))
+                    {
+                        // The script may have run: another attempt could apply it twice, so the call ends here as unknown.
+                        s.Self.LogRedisHashCacheException(ex);
+                        return false;
+                    }
                 },
-                (Self: this, Script: script, Key: redisKey, Arguments: arguments, Trace: trace),
+                (Self: this, Script: script, Key: redisKey, Arguments: arguments, Trace: trace, Life: life),
                 false,
                 token).ConfigureAwait(false);
         }

@@ -43,13 +43,24 @@ internal sealed partial class RoutedHashCache<T>
     ValueTask<bool> ISpanKeyHashCache<T>.RemoveFieldsAsync(CacheKey cacheKey, string[] fields, CancellationToken token) => FieldsRemovedAsync(KeyOf(cacheKey), fields, token);
 
     ValueTask<bool> ISpanKeyHashCache<T>.SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CancellationToken token) =>
-        FieldsStoredIfAsync(KeyOf(cacheKey), guardField, guardValue, fields, ExpiryOf(options), token);
+        FieldsStoredIfAsync(KeyOf(cacheKey), guardField, guardValue, fields, ConditionalExpiryOf(options), token);
 
     ValueTask<bool> ISpanKeyHashCache<T>.RemoveIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, CancellationToken token) =>
         RemovedIfAsync(KeyOf(cacheKey), guardField, guardValue, token);
 
     ValueTask<bool> IHashCache<T>.SetMetadataAsync(CacheKey cacheKey, IDictionary<string, string?> metadata, CancellationToken token) =>
         throw new NotSupportedException($"Hash cache '{_registration.Name}' cannot set metadata on its own: write it with the fields through SetAsync with options, or with a refresh.");
+
+    // An explicit expiry only: none keeps the lifetime the hash has, so the registration's default does not apply, and a deadline that has elapsed is let through to delete the hash on a match.
+    private static CacheExpiry ConditionalExpiryOf(HashCacheEntryOptions options)
+    {
+        if (options.ExpireTime is { } at)
+        {
+            return CacheExpiry.At(at);
+        }
+
+        return options.TimeToLive is { } life ? Rel(life) : default;
+    }
 
     private static string KeyOf(CacheKey cacheKey) => cacheKey.IsNull ? throw new ArgumentException("A cache key is required.", nameof(cacheKey)) : cacheKey.Name;
 
@@ -328,11 +339,11 @@ internal sealed partial class RoutedHashCache<T>
     // nothing. Other versions of a versioned cache are not touched: the condition is about the hash of this version alone.
     private async ValueTask<bool> FieldsStoredIfAsync(string key, string guardField, T? guardValue, IDictionary<string, T?> fields, CacheExpiry expiry, CancellationToken token)
     {
-        ArgumentException.ThrowIfNullOrEmpty(guardField);
+        HashFields.ValidateFieldForRead(guardField);
         HashFields.ValidateForWrite(fields);
         using var admission = Admit(out var route);
         token.ThrowIfCancellationRequested();
-        var options = new HashWriteOptions(HashCacheSetOption.HashReplace, Deadline(expiry), null);
+        var options = new HashWriteOptions(HashCacheSetOption.HashReplace, ExpiryDeadline.Of(expiry, _core.Clock, null), null);
         var unmet = new System.Runtime.CompilerServices.StrongBox<bool>();
         try
         {
@@ -353,7 +364,7 @@ internal sealed partial class RoutedHashCache<T>
 
     private async ValueTask<bool> RemovedIfAsync(string key, string guardField, T? guardValue, CancellationToken token)
     {
-        ArgumentException.ThrowIfNullOrEmpty(guardField);
+        HashFields.ValidateFieldForRead(guardField);
         using var admission = Admit(out var route);
         var unmet = new System.Runtime.CompilerServices.StrongBox<bool>();
         try

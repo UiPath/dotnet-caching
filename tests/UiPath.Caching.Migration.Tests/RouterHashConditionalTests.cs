@@ -172,6 +172,55 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         node.Library.ConditionalSets.Should().Be(0);
     }
 
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task A_merge_with_no_expiry_ignores_the_registration_default_and_keeps_the_lifetime(string mode)
+    {
+        var node = Own(HashTestNode.Create(Clock, CacheName, useLibrary: _ => mode == "library", bypass: mode == "bypass" ? TestFlag.On : null, store: Hashes, defaultExpiry: TimeSpan.FromHours(2)));
+        node.Router.Start();
+        var target = mode == "library" ? node.Library : node.Source;
+        Seed("k");
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().BeTrue();
+
+        target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, mode == "library" ? null : DateTimeOffset.MaxValue));
+    }
+
+    [Fact]
+    public async Task A_deadline_that_has_elapsed_is_let_through_and_removes_the_hash_when_the_guard_holds()
+    {
+        var (node, library, _) = Node("library");
+        Seed("k");
+        Seed("m");
+        var past = Clock.GetUtcNow().AddMinutes(-1);
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Stale, Flag("0"), past, Ct)).Should().BeFalse();
+        Hashes.Should().ContainKey("k");
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("m", Guard, Held, Flag("0"), past, Ct)).Should().BeTrue();
+
+        Hashes.Should().NotContainKey("m");
+        library.ConditionalSets.Should().Be(0);
+        library.ConditionalRemoves.Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData(" ")]
+    [InlineData("\t")]
+    [InlineData("")]
+    [InlineData("_version_")]
+    public async Task A_guard_field_that_is_blank_or_reserved_is_rejected_before_any_client_is_asked(string field)
+    {
+        var (node, library, source) = Node("library");
+        Seed("k");
+
+        var set = async () => await node.Surface.SetFieldsIfFieldEqualsAsync("k", field, Held, Flag("0"), Ct);
+        var remove = async () => await node.Surface.RemoveIfFieldEqualsAsync("k", field, Held, Ct);
+
+        await set.Should().ThrowAsync<ArgumentException>();
+        await remove.Should().ThrowAsync<ArgumentException>();
+        library.Log.Should().BeEmpty();
+        source.Log.Should().BeEmpty();
+    }
     private static Dictionary<string, Item?> Flag(string value) => new Dictionary<string, Item?> { ["F"] = new Item(value) };
 
     private void Seed(string key) =>

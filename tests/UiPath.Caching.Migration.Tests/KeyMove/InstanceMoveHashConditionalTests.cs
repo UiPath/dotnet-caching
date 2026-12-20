@@ -54,6 +54,26 @@ public sealed class InstanceMoveHashConditionalTests(TwoServerFixture fixture)
 
     [Theory]
     [MemberData(nameof(OneCopyStages))]
+    public async Task A_merge_with_no_fields_changes_only_the_lifetime_and_never_overwrites_the_metadata(string stage)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(stage);
+        var client = rig.HashClient;
+        (await client.SetAsync(Key, Fields(("T", "1"), ("D", "d")), Replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        var side = stage == KeyMoveStates.Off ? RecordSide.Src : RecordSide.Dst;
+        var data = rig.Data(side, Key);
+        var metadata = await rig.Raw(side).HashGetAsync(data, "_metadata_");
+
+        (await client.SetFieldsIfAsync(Key, "T", new Item("1"), Fields(), Merge, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        (await rig.Raw(side).KeyTimeToLiveAsync(data)).Should().BeNull("no expiry leaves the hash as it was, which had none");
+        (await rig.Raw(side).HashGetAsync(data, "_metadata_")).Should().Be(metadata);
+
+        var stale = await client.SetFieldsIfAsync(Key, "T", new Item("0"), Fields(), Merge, Ct);
+        stale.ConditionNotMet.Should().BeTrue("the guard is checked for an empty merge too");
+        (await ReadAsync(client)).Should().BeEquivalentTo(Names(("T", "1"), ("D", "d")));
+    }
+    [Theory]
+    [MemberData(nameof(OneCopyStages))]
     public async Task A_removal_whose_guard_holds_deletes_the_hash_and_a_missing_hash_or_guard_field_never_matches(string stage)
     {
         await using var rig = await InstanceMoveRig.OpenAsync(fixture);

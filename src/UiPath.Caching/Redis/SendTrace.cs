@@ -44,6 +44,25 @@ internal sealed class SendTrace
         return result;
     }
 
+    /// <summary>A script whose reply says whether it applied, as <paramref name="held"/>. What proves the script never ran (a refused EVAL, or a command never written to a socket) is a send that did not happen after all and is thrown for the caller's retry; any other failure leaves the send unanswered, so the outcome stays unknown.</summary>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    public async ValueTask<bool> AcknowledgeScriptAsync(Task<RedisResult> pending, long held)
+    {
+        RedisResult reply;
+        try
+        {
+            reply = await pending.ConfigureAwait(false);
+        }
+        catch (Exception ex) when (RedisUtils.ScriptNeverRan(ex) || (ex is RedisConnectionException connection && NeverWritten(connection)))
+        {
+            Interlocked.Decrement(ref _sent);
+            throw;
+        }
+
+        var applied = (long)reply == held;
+        MarkAnswered(applied);
+        return applied;
+    }
     /// <summary>A command whose answer only says that it ran, as a delete's does whether or not the key existed: any answer commits.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<bool> AcknowledgeRanAsync(Task pending)
@@ -82,6 +101,8 @@ internal sealed class SendTrace
     }
 
     /// <summary>Only what proves the command never reached a socket; a status of unknown is ambiguous and stays a send.</summary>
+    internal static bool NeverWritten(Exception ex) => ex is RedisConnectionException connection && NeverWritten(connection);
+
     private static bool NeverWritten(RedisConnectionException ex) =>
         ex.CommandStatus == CommandStatus.WaitingToBeSent
         || ex.Message.StartsWith("No connection is active/available", StringComparison.Ordinal);

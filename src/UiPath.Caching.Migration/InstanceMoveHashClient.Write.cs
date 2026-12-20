@@ -64,14 +64,13 @@ internal sealed partial class InstanceMoveHashClient<T>
             return RemoveIfAsync(key, guardField, guardValue, cancellationToken);
         }
 
-        var entries = _codec.EncodeFields(fields, null, out var lease);
-        if (entries.Count == 0)
+        // No fields is a guarded change of the lifetime alone: nothing is encoded, so no metadata marker is written over the hash's own.
+        if (fields.Count == 0)
         {
-            lease.Dispose();
-            return new ValueTask<WriteResult>(new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true });
+            return WriteIfAsync(key, guardField, guardValue, new InstanceHashEffect(InstanceHashOp.Merge, []), life, cancellationToken);
         }
 
-        return LeasedAsync(lease, WriteIfAsync(key, guardField, guardValue, new InstanceHashEffect(InstanceHashOp.Merge, Pairs(entries)), life, cancellationToken));
+        var entries = _codec.EncodeFields(fields, null, out var lease);        return LeasedAsync(lease, WriteIfAsync(key, guardField, guardValue, new InstanceHashEffect(InstanceHashOp.Merge, Pairs(entries)), life, cancellationToken));
     }
 
     public ValueTask<WriteResult> RemoveIfAsync(string key, string guardField, T? guardValue, CancellationToken cancellationToken) =>

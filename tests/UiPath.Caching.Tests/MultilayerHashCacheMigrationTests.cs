@@ -55,9 +55,9 @@ public class MultilayerHashCacheMigrationTests
         }
     }
 
-    internal static MultilayerHashCache Build(IHashCache inner)
+    internal static MultilayerHashCache Build(IHashCache inner, ICacheKeyStrategy? keyStrategy = null)
     {
-        var options = new InMemoryRedisCacheOptions();
+        var options = new InMemoryRedisCacheOptions { CacheKeyStrategy = keyStrategy };
         var events = Substitute.For<ICacheEventFactory>();
         events.Create(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CacheEventData>(), Arg.Any<string?>())
             .Returns(call => new TestCacheEvent { Type = call.ArgAt<string>(1), Data = call.ArgAt<CacheEventData>(2), Source = new Uri("urn:test") });
