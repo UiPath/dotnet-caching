@@ -367,6 +367,27 @@ public sealed class InstanceHostGatesTests
         registration.CacheClaims!("q:lock", RedisType.String).Should().BeTrue("the exemption check asks the set claims too");
     }
     [Fact]
+    public void The_registration_the_host_builds_confirms_set_keys_by_the_sets_and_carries_the_applications_maintainer()
+    {
+        var set = LibraryTests.KeyMove.RegisteredTraitsTests.Cache("queue") with { Kind = KeyMoveKind.Set, InPlacePattern = "queue:*", StandardPattern = "n:queue:*", ParseInPlace = key => key == "queue:ok" ? "ok" : null };
+        var application = new MaintainerKeys("ns:s:lock", stream => "ns:h:q" + stream);
+
+        var registration = InstanceMoveHost.GatesOf(
+            Options(null),
+            new InstanceHostGates(null!, "nodes", new InstanceMoveGateSettings(CapacityGrowthFactor: 3), true, Streams()) { ApplicationMaintainer = application },
+            null!,
+            Prefixes,
+            (null!, null!),
+            new CapabilitySnapshot(null, null!, null!),
+            _ => throw new InvalidOperationException("no probe in this row"),
+            [set],
+            composer: KeyComposer.From(new KeyLayout('.', KeyPlacement.Suffix, "app.s"))).Registration;
+
+        registration.SetOwned!("queue:ok").Should().BeTrue();
+        registration.SetOwned("queue:other").Should().BeFalse("the pattern finds the key, and the set's key map refuses it");
+        registration.ApplicationMaintainer.Should().BeSameAs(application);
+    }
+    [Fact]
     public void The_registration_the_host_builds_reads_the_patterns_of_its_sets_only_under_a_suffix_layout()
     {
         var set = LibraryTests.KeyMove.RegisteredTraitsTests.Cache("queue") with { Kind = KeyMoveKind.Set, InPlacePattern = "queue:*.app.se", StandardPattern = "n:queue:*.app.se" };

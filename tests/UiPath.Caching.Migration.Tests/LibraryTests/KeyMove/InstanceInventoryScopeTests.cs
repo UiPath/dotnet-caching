@@ -342,6 +342,91 @@ public sealed class InstanceInventoryScopeTests
     }
 
     [Fact]
+    public async Task A_key_that_matches_a_set_scan_pattern_is_that_set_only_when_its_key_map_and_ownership_predicate_agree()
+    {
+        var composer = KeyComposer.From(new KeyLayout('.', KeyPlacement.Suffix, "app.s"));
+        string[] affixes = [".app.s", ".app.se"];
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [AppPrefix + "queue:1.app.se"] = "set",
+            [AppPrefix + "queue:unparsed.app.se"] = "set",
+            [AppPrefix + "queue:excluded.app.se"] = "set",
+            [AppPrefix + "queue:3"] = "set",
+        };
+        var set = RegisteredTraitsTests.Cache("queue") with
+        {
+            Kind = KeyMoveKind.Set,
+            InPlacePattern = "queue:*",
+            StandardPattern = "n:queue:*",
+            ParseInPlace = key => key.StartsWith("queue:", StringComparison.Ordinal) && !key.Contains("unparsed", StringComparison.Ordinal) ? key[6..] : null,
+            OwnsInPlace = key => !key.Contains("excluded", StringComparison.Ordinal),
+        };
+        static string? Owner(string key, RedisType type) => key.EndsWith(".app.s", StringComparison.Ordinal) && KeyInventory.KindOf(type) is not null ? "a" : null;
+
+        // The pattern alone, as before, takes all four for sets.
+        var patternOnly = await ReadAsync(primary, RecordSide.Src, registration: new InstanceKeyRegistration(Owner, SetPatterns: InstanceMoveHost.SetPatternsOf([set], composer)), composer: composer, affixes: affixes);
+        var confirmed = await ReadAsync(primary, RecordSide.Src, registration: new InstanceKeyRegistration(Owner, SetPatterns: InstanceMoveHost.SetPatternsOf([set], composer), SetOwned: key => InstanceKeyRegistration.ClaimedBySet([set], key)), composer: composer, affixes: affixes);
+
+        patternOnly.Sets.Should().Be(4);
+        confirmed.Sets.Should().Be(2, "the real set key and the key outside the affixes that its parser maps are sets");
+        confirmed.Invalid.Should().Be(2, "a name under the data's affix that the set's key map or ownership predicate refuses is no set, and no cache owns it");
+        confirmed.ForeignSourceKeys.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_key_outside_the_prefix_layout_that_matches_a_set_scan_pattern_but_not_its_key_map_is_foreign()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [AppPrefix + "queue:ok"] = "set", [AppPrefix + "queue:other"] = "set" };
+        var set = RegisteredTraitsTests.Cache("queue") with
+        {
+            Kind = KeyMoveKind.Set,
+            InPlacePattern = "queue:*",
+            StandardPattern = "n:queue:*",
+            ParseInPlace = key => key == "queue:ok" ? "ok" : null,
+        };
+        var registration = new InstanceKeyRegistration((_, _) => null, SetPatterns: [set.InPlacePattern, set.StandardPattern], SetOwned: key => InstanceKeyRegistration.ClaimedBySet([set], key));
+
+        var inventory = await ReadAsync(primary, RecordSide.Src, registration: registration);
+
+        inventory.Sets.Should().Be(1);
+        inventory.ForeignSourceKeys.Should().Equal(Convert.ToHexString("app:queue:other"u8));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_lock_of_the_applications_maintainer_is_a_library_name_on_a_source_and_a_near_miss_is_foreign(bool destination)
+    {
+        var keys = RouterServiceCollectionExtensions.MaintainerKeysOf(new RedisCacheOptions(), new CacheOptions { KeyNamespace = "ns" }, scopeToNamespace: false);
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [AppPrefix + keys.LockKey] = "string", [AppPrefix + keys.LockKey.Replace("lock2", "lock3", StringComparison.Ordinal)] = "string" };
+        primary.StringValues[AppPrefix + keys.LockKey] = "urn:imr-x|" + new string('a', 32);
+        var registration = new InstanceKeyRegistration((_, _) => null, ApplicationMaintainer: keys);
+
+        var inventory = await ReadAsync(primary, destination ? RecordSide.Dst : RecordSide.Src, registration: registration);
+
+        keys.LockKey.Should().Be("ns:s:redisstreamhealthmaintainer:lock2");
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource).Should().Be(destination ? 2 : 1, "only a source takes the application's maintainer lock for a library name; the near miss never");
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(destination ? 0 : 1);
+    }
+
+    [Fact]
+    public async Task A_string_at_the_applications_maintainer_lock_name_that_holds_no_lease_is_not_taken_for_the_lock()
+    {
+        var keys = RouterServiceCollectionExtensions.MaintainerKeysOf(new RedisCacheOptions(), new CacheOptions { KeyNamespace = "ns" }, scopeToNamespace: false);
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [AppPrefix + keys.LockKey] = "string" };
+        primary.StringValues[AppPrefix + keys.LockKey] = "a node id";
+
+        var inventory = await ReadAsync(primary, RecordSide.Src, registration: new InstanceKeyRegistration((_, _) => null, ApplicationMaintainer: keys));
+
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(0);
+        inventory.Invalid.Should().Be(1, "a string the maintainer did not write at its name blocks the move");
+    }
+
+    [Fact]
     public async Task A_prefix_layout_registers_no_set_patterns_and_reads_its_sets_as_before()
     {
         var composer = KeyComposer.From(new KeyLayout(':', KeyPlacement.Prefix, "app:s"));

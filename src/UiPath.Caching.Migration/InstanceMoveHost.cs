@@ -223,7 +223,9 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             DestinationMaintainer: gates.DestinationMaintainer,
             CacheClaims: (key, type) => InstanceKeyRegistration.ClaimedBySet(registered, key) || InstanceKeyRegistration.ClaimedByCache(keySpace, groups, key, type),
             CacheScanPatterns: [.. registered.SelectMany(cache => new[] { cache.StandardPattern, cache.InPlacePattern }), .. routedPatterns ?? []],
-            StreamNamesOwned: () => streams.StreamsWritten);
+            StreamNamesOwned: () => streams.StreamsWritten,
+            SetOwned: key => InstanceKeyRegistration.ClaimedBySet(registered, key),
+            ApplicationMaintainer: gates.ApplicationMaintainer);
 
         var broadcast = new InstanceMoveBroadcast(BroadcastOf(options.SourceTopics), BroadcastOf(options.DestinationTopics), gates.DestinationPubSubOptIn, options.DestinationClearsOnGap);
         return new InstanceGateParts(

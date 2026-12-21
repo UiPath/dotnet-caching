@@ -32,6 +32,37 @@ public sealed class KeyMoveStartupTests
         act.Should().Throw<InvalidOperationException>("a second attempt fails the same way, and nothing is retried in the background");
     }
 
+    // A container that keeps no failed singleton calls the factory again, with another provider object.
+    [Fact]
+    public async Task A_second_provider_over_the_same_registrations_gets_the_first_startup_error_and_not_the_one_provider_refusal()
+    {
+        var services = Services(App.NoRedisProvider);
+        await using var first = services.BuildServiceProvider();
+        await using var second = services.BuildServiceProvider();
+
+        var firstFailure = Record.Exception(() => first.GetRequiredService<IRouter>());
+        var secondFailure = Record.Exception(() => second.GetRequiredService<IRouter>());
+        var firstAgain = Record.Exception(() => first.GetRequiredService<IRouter>());
+
+        firstFailure.Should().BeOfType<InvalidOperationException>().Which.Message.Should().Contain("UseKeyMove needs the application's Redis cache");
+        secondFailure.Should().BeSameAs(firstFailure, "the first exception is kept, not replaced by the refusal of another provider");
+        firstAgain.Should().BeSameAs(firstFailure);
+        secondFailure!.StackTrace.Should().Contain(nameof(RouterServiceCollectionExtensions.ValidateCodecCaches), "the stack of the first failure is kept");
+    }
+
+    [Fact]
+    public async Task A_second_provider_is_still_refused_when_the_first_one_started_the_router()
+    {
+        var services = Services(App.InMemoryDefaultWithRedis);
+        await using var first = services.BuildServiceProvider();
+        await using var second = services.BuildServiceProvider();
+        _ = first.GetRequiredService<IRouter>();
+
+        var act = () => second.GetRequiredService<IRouter>();
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*serves one service provider*");
+    }
+
     [Theory]
     [InlineData("AckStableWindow", "-00:00:01")]
     [InlineData("AckStableWindow", "00:00:00")]
@@ -142,7 +173,10 @@ public sealed class KeyMoveStartupTests
         both.Should().NotThrow();
     }
 
-    private static ServiceProvider Provider(App app, Action<RouterBuilder>? configure = null, (string Name, string Value)? timing = null)
+    private static ServiceProvider Provider(App app, Action<RouterBuilder>? configure = null, (string Name, string Value)? timing = null) =>
+        Services(app, configure, timing).BuildServiceProvider();
+
+    private static IServiceCollection Services(App app, Action<RouterBuilder>? configure = null, (string Name, string Value)? timing = null)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -176,7 +210,7 @@ public sealed class KeyMoveStartupTests
                 configure?.Invoke(router);
             },
             "RouterCaching");
-        return services.BuildServiceProvider();
+        return services;
     }
 
     private static bool UsesMemoryDefault(App app) => app is App.DefaultCacheIsNotRedis or App.InMemoryDefaultWithRedis;

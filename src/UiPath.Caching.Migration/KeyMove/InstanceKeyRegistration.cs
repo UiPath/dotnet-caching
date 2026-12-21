@@ -14,7 +14,9 @@ internal sealed record InstanceKeyRegistration(
     MaintainerKeys? DestinationMaintainer = null,
     Func<string, RedisType, bool>? CacheClaims = null,
     IReadOnlyList<string>? CacheScanPatterns = null,
-    Func<bool>? StreamNamesOwned = null)
+    Func<bool>? StreamNamesOwned = null,
+    Func<string, bool>? SetOwned = null,
+    MaintainerKeys? ApplicationMaintainer = null)
 {
     private const string VersionSet = "vers:";
     private const string VersionAnchors = "vers-anchor:";
@@ -142,7 +144,8 @@ internal sealed record InstanceKeyRegistration(
 
     /// <summary>Whether a key the classification took for the maintainer's lock or a quarantine hash is the maintainer's only with its own evidence, which the inventory then reads: a lease value at the lock, the owner marker in the hash. Every maintainer writes the lease, so a lock string is always proven; only a maintainer that writes owner markers has its hashes proven.</summary>
     public bool NeedsOwnerProof(InstanceSide side, RedisType type) =>
-        (side.IsDestination ? DestinationMaintainer : SourceMaintainer) is { Active: true } maintainer && (type == RedisType.String || maintainer.RequiresOwnerMarker);
+        ((side.IsDestination ? DestinationMaintainer : SourceMaintainer) is { Active: true } maintainer && (type == RedisType.String || maintainer.RequiresOwnerMarker)) ||
+        (type == RedisType.String && ApplicationLockOn(side) is not null);
 
     /// <summary>Whether a name under the owned prefix is one no cache claims, valid or in conflict, and no library record takes: only such a name, of a native type, may be left alone by an operator pattern.</summary>
     public bool IsUnclaimedName(InstanceSide side, string logical, RedisType type) =>
@@ -317,14 +320,12 @@ internal sealed record InstanceKeyRegistration(
     // The maintainer's lock by its exact name and its quarantine hashes by the library's reserved marker, so no application key is taken for either.
     private InstanceKeyClass? ClassifyMaintainer(InstanceSide side, string key, RedisType type)
     {
-        if ((side.IsDestination ? DestinationMaintainer : SourceMaintainer) is not { Active: true } maintainer)
-        {
-            return null;
-        }
-
         // The names first, which is cheap; only a key with one of them has its ownership looked at.
-        var isLock = key == maintainer.LockKey;
-        if (!isLock && !maintainer.IsQuarantineKey(key, side.ConnectionPrefix))
+        var maintainer = (side.IsDestination ? DestinationMaintainer : SourceMaintainer) is { Active: true } active ? active : null;
+
+        // The application's own maintainer ran on a source before the move, and its lock is still there, under the name its key strategy gives it.
+        var isLock = (maintainer is not null && key == maintainer.LockKey) || ApplicationLockOn(side) == key;
+        if (!isLock && (maintainer is null || !maintainer.IsQuarantineKey(key, side.ConnectionPrefix)))
         {
             return null;
         }
@@ -338,6 +339,10 @@ internal sealed record InstanceKeyRegistration(
         var expected = isLock ? RedisType.String : RedisType.Hash;
         return type == expected ? InstanceKeyClass.Maintainer : InstanceKeyClass.Invalid;
     }
+
+    // The lock of the application's maintainer on a source, which no maintainer of the side's own names: the application's key strategy renders it as the router renders its own.
+    private string? ApplicationLockOn(InstanceSide side) =>
+        !side.IsDestination && ApplicationMaintainer is { Active: true } application ? application.LockKey : null;
 
     // The literal start of each name family ClassifyLibrary takes, for this side.
     private IEnumerable<string> LibraryStarts(InstanceSide side)
@@ -364,6 +369,11 @@ internal sealed record InstanceKeyRegistration(
         {
             yield return maintainer.LockKey;
             yield return maintainer.QuarantineHead;
+        }
+
+        if (ApplicationLockOn(side) is { } applicationLock)
+        {
+            yield return applicationLock;
         }
     }
 
@@ -418,7 +428,8 @@ internal sealed record InstanceKeyRegistration(
             return type == RedisType.Stream ? InstanceKeyClass.Stream : InstanceKeyClass.Invalid;
         }
 
-        if (Matches(SetPatterns, key))
+        // A scan pattern only finds candidates: the set's own key map and ownership predicate confirm them, as the drain gate reads its sets.
+        if (Matches(SetPatterns, key) && (SetOwned?.Invoke(key) ?? true))
         {
             return type == RedisType.Set ? InstanceKeyClass.Set : InstanceKeyClass.Invalid;
         }
