@@ -64,7 +64,7 @@ internal sealed class InstanceInventoryReader(
         async Task<InstanceInventory> ReadCurrentAsync(IReadOnlyList<IServer> primaries, ClusterLayout layout, CancellationToken scanToken)
         {
             long? listingBudget = role == RecordSide.Src ? foreignSourceKeyListingMaxBytes : null;
-            var scanned = await ReadDatabaseAsync(primaries, listingBudget, scanToken, request.Allowed is { } stored ? (stored, role) : null, request.DistinctMovable, request.LeftoversAsBefore).ConfigureAwait(false);
+            var scanned = await ReadDatabaseAsync(primaries, listingBudget, scanToken, request.Allowed is { } stored ? (stored, role) : null, request.DistinctMovable, request.LeftoversAsBefore, request.NameSamples).ConfigureAwait(false);
             // Publish a cache entry only after the actual scan has a closing layout and generation.
             await scanner.VerifyInstanceLayoutAsync(layout, scanToken).ConfigureAwait(false);
             await CheckGenerationAsync(scanToken).ConfigureAwait(false);
@@ -278,11 +278,11 @@ internal sealed class InstanceInventoryReader(
         return [.. InstanceKeyspace.Parse(text).Keys];
     }
 
-    private async Task<InstanceInventory> ReadDatabaseAsync(IReadOnlyList<IServer> primaries, long? foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken, (InstanceAllowedKeys Keys, RecordSide Role)? stored = null, bool distinctMovable = false, bool leftoversAsBefore = false)
+    private async Task<InstanceInventory> ReadDatabaseAsync(IReadOnlyList<IServer> primaries, long? foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken, (InstanceAllowedKeys Keys, RecordSide Role)? stored = null, bool distinctMovable = false, bool leftoversAsBefore = false, bool nameSamples = false)
     {
         var listing = foreignSourceKeyListingMaxBytes is { } limit ? new InstanceForeignSourceKeyListing(limit) : null;
         // The leftover listing is always kept: the close gate counts it as well, and its count must not repeat keys a SCAN returns twice. It has a budget of its own and never fails the read: the foreign listing budget is for foreign keys only.
-        var leftovers = new InstanceLeftoverListing(InstanceForeignSourceKeyListing.DefaultForeignSourceKeyListingMaxBytes);
+        var leftovers = new InstanceLeftoverListing(InstanceForeignSourceKeyListing.DefaultForeignSourceKeyListingMaxBytes, nameSamples);
         var inventory = new InventoryTotals(raw.Database, listing, leftovers, distinctMovable);
         foreach (var primary in primaries)
         {

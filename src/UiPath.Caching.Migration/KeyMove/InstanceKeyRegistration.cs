@@ -93,12 +93,10 @@ internal sealed record InstanceKeyRegistration(
     /// <summary>Whether the cache takes the key as its own in place, by its key map and its ownership predicate. A parser or predicate that throws proves nothing, so the key is not taken for the cache's.</summary>
     public static bool OwnedInPlace(KeyMoveCache cache, string key) => Owns(cache.ParseInPlace, cache.OwnsInPlace, key);
 
-    /// <summary>Whether a registered set whose scan pattern matches the key has a key map or an ownership predicate that throws on it. Such a key is no set key and no foreign key: the set drain asks the same map and fails on it, so an inventory must not let it pass for a key to approve. Only the map the drain of the scanned side reads is asked: the old side's on the source, the new side's on the destination.</summary>
+    /// <summary>Whether the set drain of a group would throw on the key. The drain scans every set pattern of the scanned side of the group (the old side's on the source, the new side's on the destination), then asks each set of the group in registration order whether it owns a scanned key, and stops at the first that does. A key map or ownership predicate that throws before one owns the key fails the drain, so such a key is no set key and no foreign key, and an inventory must not let it pass for a key to approve.</summary>
     public static bool UnreadableBySet(IEnumerable<KeyMoveCache> caches, string key, bool destination = false) =>
-        caches.Any(cache => cache.Kind == KeyMoveKind.Set && (destination
-            ? GlobPatterns.Matches(cache.StandardPattern, key) && Throws(cache.ParseStandard, cache.OwnsStandard, key)
-            : GlobPatterns.Matches(cache.InPlacePattern, key) && Throws(cache.ParseInPlace, cache.OwnsInPlace, key)));
-
+        caches.Where(cache => cache.Kind == KeyMoveKind.Set).GroupBy(cache => cache.Group)
+            .Any(group => group.Any(cache => GlobPatterns.Matches(destination ? cache.StandardPattern : cache.InPlacePattern, key)) && DrainThrows(group, key, destination));
     /// <summary>Whether a set cache of one of <paramref name="groups"/> claims a key by its key map, in place or on the new side. A set is no part of the key space the data claims read, so its claim is asked here; a map that cannot say counts as claiming.</summary>
     public static Func<string, bool> SetClaims(IEnumerable<KeyMoveCache> caches, IReadOnlyList<string> groups)
     {
@@ -258,19 +256,26 @@ internal sealed record InstanceKeyRegistration(
         }
     }
 
-    private static bool Throws(Func<string, string?> parse, Func<string, bool>? owns, string key)
+    // The drain's own order: each set of the group is asked until one owns the key, and a throw on the way fails it.
+    private static bool DrainThrows(IEnumerable<KeyMoveCache> sets, string key, bool destination)
     {
-        try
+        foreach (var cache in sets)
         {
-            _ = parse(key) is not null && owns?.Invoke(key) != false;
-            return false;
+            try
+            {
+                if (destination ? cache.ParseStandard(key) is not null && cache.OwnsStandard?.Invoke(key) != false : cache.ParseInPlace(key) is not null && cache.OwnsInPlace?.Invoke(key) != false)
+                {
+                    return false;
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                return true;
+            }
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            return true;
-        }
-    }
 
+        return false;
+    }
     private static bool IsWriteDeadline(string library, string logical)
     {
         var suffix = logical.IndexOf(MoveKeyNames.WriteDeadlineSuffix, StringComparison.Ordinal);
