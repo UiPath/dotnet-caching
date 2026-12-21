@@ -19,12 +19,14 @@ public sealed class KeyLayout
         Placement = placement;
         CachePart = cachePart;
         ShardKey = shardKey;
+        Affix = cachePart.Length == 0 ? string.Empty : JoinAffix(separator, placement, cachePart);
     }
 
     private KeyLayout()
     {
         IsOpaque = true;
         CachePart = string.Empty;
+        Affix = string.Empty;
     }
 
     /// <summary>The layout of a strategy that adds no cache part: the name is the key, or the strategy joins segments of the name itself.</summary>
@@ -44,7 +46,8 @@ public sealed class KeyLayout
     public bool ShardKey { get; }
 
     /// <summary>The literal text the cache part adds to a name: the cache part and a separator ahead of the name, or a separator and the cache part behind it. Empty when there is none.</summary>
-    public string Affix => IsOpaque || CachePart.Length == 0 ? string.Empty : JoinAffix();
+    public string Affix { get; }
 
-    private string JoinAffix() => Placement == KeyPlacement.Prefix ? CachePart + Separator : Separator + CachePart;
+    private static string JoinAffix(char separator, KeyPlacement placement, string cachePart) =>
+        placement == KeyPlacement.Prefix ? cachePart + separator : separator + cachePart;
 }

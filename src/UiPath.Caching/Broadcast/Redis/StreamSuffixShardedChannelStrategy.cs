@@ -12,9 +12,10 @@ internal sealed class StreamSuffixShardedChannelStrategy : IRedisChannelStrategy
         var (separator, resolved) = StreamSuffixChannel.Resolve(options, name);
         _composer = new KeyComposer(separator, KeyPlacement.Suffix, shardKey: true);
         _name = resolved;
+        Layout = new(separator, KeyPlacement.Suffix, resolved, shardKey: true);
     }
 
-    public KeyLayout Layout => new(_composer.Separator, KeyPlacement.Suffix, _name, shardKey: true);
+    public KeyLayout Layout { get; }
 
     public RedisChannel GetRedisChannel(TopicKey topicKey)
     {
