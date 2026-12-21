@@ -13,6 +13,9 @@ public sealed class MoverConcurrencyTests(RedisFixture fixture)
     // A SCAN count far above the keys of the shared test database, so the 12 keys of the test arrive in one page and can overlap.
     private const int WholeDatabaseScanCount = 10_000_000;
 
+    // How long a running key waits for the mover to close the window of its batch before the test fails.
+    private static readonly TimeSpan ClosedWithin = TimeSpan.FromSeconds(30);
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
@@ -47,25 +50,36 @@ public sealed class MoverConcurrencyTests(RedisFixture fixture)
         // SCAN does not return the keys in the order they were written, so the key that ends the batch is the first one to arrive.
         // It waits for the window to fill, so its answer is still pending when the mover has started every key the window takes.
         string? stopper = null;
-        var closed = false;
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // One wait for every running key, so a mover that never closes the window fails the test once and at once for the keys after.
+        var released = new Lazy<Task>(() => closed.Task.WaitAsync(ClosedWithin, Ct));
         var target = new CountingTarget(kit.Target)
         {
             Before = async (key, _) =>
             {
                 var first = Interlocked.CompareExchange(ref stopper, key, null) is null;
                 await meeting.ArriveAsync();
-
-                // The running keys go on once the mover says the window is closed. A mover that never closes it lets them pass when the yields run out, and fails the assertions.
-                for (var yields = 0; !first && !Volatile.Read(ref closed) && yields < ArrivalYields; yields++)
+                if (first)
                 {
-                    await Task.Yield();
+                    return MoveResult.Skip(MoveResult.OwnershipLost);
                 }
 
-                return first ? MoveResult.Skip(MoveResult.OwnershipLost) : null;
+                // The running keys go on only once the mover says the window is closed, however long the answer that ends the batch takes to reach it.
+                try
+                {
+                    await released.Value;
+                }
+                catch (TimeoutException)
+                {
+                    Assert.Fail($"The mover did not close the window of the batch within {ClosedWithin.TotalSeconds:0} s.");
+                }
+
+                return null;
             },
         };
 
-        await RunAsync(kit, target, 4, () => Volatile.Write(ref closed, true));
+        await RunAsync(kit, target, 4, () => closed.TrySetResult());
 
         meeting.Peak.Should().Be(4);
         target.Total.Should().Be(4, "the keys beyond the window were never started");
