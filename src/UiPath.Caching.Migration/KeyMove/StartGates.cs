@@ -152,6 +152,12 @@ internal static class StartGates
         }
 
         var cap = leftovers.CapFor(baseKeys);
+        if (counted.TrackingExceeded)
+        {
+            // Past the keys a walk tracks, the owned and no-TTL counts are lower bounds, so they are not given as counts.
+            return new StandardVerdict(new GateFailure(gate, $"standard_keys:over_{KeyMoveLeftoverSettings.TrackLimit}/{cap},standard_no_ttl:unknown"));
+        }
+
         var line = $"standard_keys:{counted.Owned}/{cap},standard_no_ttl:{counted.NoTtl}";
         if (counted.Owned > cap || (leftovers.RequireExpiry && counted.NoTtl > 0))
         {

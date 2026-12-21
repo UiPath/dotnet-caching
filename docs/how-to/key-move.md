@@ -102,7 +102,7 @@ The standard side must be empty at the start for three reasons. The move copies 
 | `KeyMove:Leftovers:RequireExpiry` | `true` | A key with no TTL blocks the start. |
 | `KeyMove:Leftovers:LogKeyNames` | `false` | The alert lists the first 20 key names in sorted order. Names may hold personal data. |
 
-The cap is the larger of the count and the rounded-down percent, never above 100,000. With both at 0 nothing changes. The start counts distinct keys. A key with no TTL in any reading counts as having none. Above the cap, or with a key that has no TTL while `RequireExpiry` is on, the start is refused and the reason shows the counts, such as `standard_keys:7/5,standard_no_ttl:0`. Within the cap the start goes on and raises one `standard_keys_tolerated` alert with the same counts and no key names. A group of an instance move keeps the strict gate.
+The cap is the larger of the count and the rounded-down percent, never above 100,000. With both at 0 nothing changes. The start counts distinct keys and reads their TTLs only when a cap is set. A key with no TTL in any reading counts as having none. Above the cap, or with a key that has no TTL while `RequireExpiry` is on, the start is refused and the reason shows the counts, such as `standard_keys:7/5,standard_no_ttl:0`. Past 100,000 distinct keys the walk stops tracking, the counts are only lower bounds, and the start is refused with `standard_keys:over_100000/CAP,standard_no_ttl:unknown`. Within the cap the start goes on and raises one `standard_keys_tolerated` alert, when the start commits, with the same counts and no key names. A group of an instance move keeps the strict gate.
 
 Deploying in key move mode from the start avoids the case.
 

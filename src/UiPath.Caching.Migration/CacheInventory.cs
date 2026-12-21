@@ -8,7 +8,7 @@ internal sealed class CacheInventory
 
     private readonly Dictionary<string, long> _counts = [with(StringComparer.Ordinal)];
     private readonly long[] _sizes = new long[BucketLimits.Count + 1];
-    private long _movableSourceBytes;
+    private long _copiedSourceBytes;
     private long _started;
 
     public IReadOnlyDictionary<string, long> Counts => _counts;
@@ -32,8 +32,11 @@ internal sealed class CacheInventory
 
     public long Movable => _counts.GetValueOrDefault(DryRunClasses.Movable);
 
-    /// <summary>The mean encoded length of the sample times the movable keys; the movable source bytes when there is no encoded sample.</summary>
-    public long EstimatedStandardBytes => EncodedKeys == 0 ? _movableSourceBytes : (long)((double)EncodedBytes / EncodedKeys * Movable);
+    /// <summary>The keys the mover will copy once the standard key a start tolerated is purged: the movable ones, and the duplicates, whose standard key is replaced by the copy.</summary>
+    public long Copied => Movable + _counts.GetValueOrDefault(DryRunClasses.Duplicate);
+
+    /// <summary>The mean encoded length of the sample times the keys the mover copies; their source bytes when there is no encoded sample.</summary>
+    public long EstimatedStandardBytes => EncodedKeys == 0 ? _copiedSourceBytes : (long)((double)EncodedBytes / EncodedKeys * Copied);
 
     /// <summary>Whether the next probed key is decoded: every key up to the cap, then one in every <see cref="DryRunOptions.SampleEvery"/>; the probes started and not yet added count as probed.</summary>
     public bool ShouldDecode(DryRunOptions options)
@@ -52,7 +55,7 @@ internal sealed class CacheInventory
 
     public CacheInventory Clone()
     {
-        var copy = new CacheInventory { SourceBytes = SourceBytes, Decoded = Decoded, EncodedBytes = EncodedBytes, EncodedKeys = EncodedKeys, Sampled = Sampled, Probed = Probed, _movableSourceBytes = _movableSourceBytes };
+        var copy = new CacheInventory { SourceBytes = SourceBytes, Decoded = Decoded, EncodedBytes = EncodedBytes, EncodedKeys = EncodedKeys, Sampled = Sampled, Probed = Probed, _copiedSourceBytes = _copiedSourceBytes };
         foreach (var (name, count) in _counts)
         {
             copy._counts[name] = count;
@@ -78,9 +81,9 @@ internal sealed class CacheInventory
         {
             SourceBytes += bytes;
             _sizes[BucketOf(bytes)]++;
-            if (probe.Class == DryRunClasses.Movable)
+            if (probe.Class is DryRunClasses.Movable or DryRunClasses.Duplicate)
             {
-                _movableSourceBytes += bytes;
+                _copiedSourceBytes += bytes;
             }
         }
 

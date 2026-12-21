@@ -33,7 +33,7 @@ public class StandardTallyTests
     }
 
     [Fact]
-    public void A_full_tally_keeps_counting_but_reads_no_more_TTLs()
+    public void A_full_tally_reads_no_more_TTLs_and_reports_that_its_counts_are_lower_bounds()
     {
         var tally = new StandardTally(2);
 
@@ -44,8 +44,34 @@ public class StandardTallyTests
         tally.Observe("c", true);
 
         var result = tally.Result(false, false);
-        result.Owned.Should().Be(3);
+        result.Owned.Should().Be(2, "the keys held, not those past the limit, which a repeated key would inflate");
         result.NoTtl.Should().Be(0);
+        result.TrackingExceeded.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_tally_filled_to_its_limit_without_a_further_key_is_exact()
+    {
+        var tally = new StandardTally(2);
+        tally.Add("a");
+        tally.Add("b");
+        tally.Add("b");
+
+        var result = tally.Result(false, false);
+        result.Owned.Should().Be(2);
+        result.TrackingExceeded.Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_key_past_the_limit_that_the_scan_returns_twice_does_not_add_to_the_count()
+    {
+        var tally = new StandardTally(1);
+        tally.Add("a");
+        tally.Add("b");
+        tally.Add("b");
+        tally.Add("b");
+
+        tally.Result(false, false).Owned.Should().Be(1);
     }
 
     [Fact]

@@ -98,6 +98,25 @@ public class StepPlannerStandardLeftoverTests
 
         Started(plan);
         plan.AlertList.Should().BeEmpty();
+        plan.CommitAlertList.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_walk_past_the_keys_it_tracks_refuses_the_start_without_giving_its_counts_as_exact()
+    {
+        var data = new FakeGroupData { Standard = KeyMoveLeftoverSettings.TrackLimit, StandardNoTtl = 0, TrackingExceeded = true };
+
+        var plan = await DecideAsync(data, new KeyMoveLeftoverSettings { MaxStandardKeys = KeyMoveLeftoverSettings.TrackLimit, RequireExpiry = false });
+
+        Refused(plan, $"standard_keys:over_{KeyMoveLeftoverSettings.TrackLimit}/{KeyMoveLeftoverSettings.TrackLimit},standard_no_ttl:unknown");
+    }
+
+    [Fact]
+    public async Task A_refused_start_raises_no_commit_alert()
+    {
+        var plan = await DecideAsync(new FakeGroupData { Standard = 6 }, new KeyMoveLeftoverSettings { MaxStandardKeys = 5 });
+
+        plan.CommitAlertList.Should().BeEmpty();
     }
 
     [Fact]
@@ -145,7 +164,8 @@ public class StepPlannerStandardLeftoverTests
     private static void Tolerated(StepPlan plan, string detail)
     {
         Started(plan);
-        plan.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert(StartGates.StandardTolerated, detail));
+        plan.AlertList.Should().BeEmpty("the alert goes out when the start commits, not on every step that plans it");
+        plan.CommitAlertList.Should().ContainSingle().Which.Should().Be(new StageAlert(StartGates.StandardTolerated, detail));
     }
 
     private static void Refused(StepPlan plan, string reason)

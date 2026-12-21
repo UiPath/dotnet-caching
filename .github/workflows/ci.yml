@@ -79,6 +79,7 @@ jobs:
           ./tests/UiPath.Caching.Migration.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Migration.Tests \
             -class- '*.KeyMoveLifecycleTests' \
             -class- '*.KeyMoveRestoreTests' \
+            -class- '*.KeyMoveStandardLeftoverTests' \
             -class- '*.RouterWithoutSourceMoveTests' \
             -method- '*.ClockSkewAlertTests.Writes_are_not_refused_while_a_clock_is_past_the_bound' \
             -longRunning 120
@@ -140,6 +141,7 @@ jobs:
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveHashClusterTests -class UiPath.Caching.Migration.Tests.KeyMove.MoverLeaseTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveBatchClusterTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveInterleavingTests \
+            -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveStandardLeftoverTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.RouterWithoutSourceMoveTests \
             -class UiPath.Caching.Migration.Tests.KeyMove.ForeignSourceMoveTests
 

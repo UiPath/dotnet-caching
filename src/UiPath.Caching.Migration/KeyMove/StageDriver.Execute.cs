@@ -268,6 +268,7 @@ internal sealed partial class StageDriver
         if (result.Outcome == TransitionOutcome.Completed)
         {
             CountForceReverse(group, plan.OverriddenGates);
+            RaiseCommitAlerts(group, plan);
             await AfterCompletedAsync(group, spec, token, ep, target.Id, cancellationToken).ConfigureAwait(false);
         }
         else if (result.Outcome is TransitionOutcome.BarrierStuck or TransitionOutcome.CommitIncomplete or TransitionOutcome.CommitUncertain or TransitionOutcome.ExitSettling)
@@ -276,6 +277,14 @@ internal sealed partial class StageDriver
         }
 
         return result;
+    }
+
+    private void RaiseCommitAlerts(string group, StepPlan plan)
+    {
+        foreach (var alert in plan.CommitAlertList)
+        {
+            services.Alert?.Invoke(new KeyMoveAlert(group, alert.Code, alert.Detail));
+        }
     }
 
     // A pre-step can take minutes on a large group: a hold or a flag change that landed meanwhile calls the step off, and the next pass plans again.

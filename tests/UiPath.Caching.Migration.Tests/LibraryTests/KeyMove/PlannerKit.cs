@@ -164,7 +164,7 @@ internal static class PlannerKit
             async () =>
             {
                 var found = await data.InspectStandardAsync(Group, CancellationToken.None);
-                return (StandardCount?)new StandardCount(found.Owned, found.Blocked, found.Stopped, false, found.NoTtl, found.Names);
+                return (StandardCount?)new StandardCount(found.Owned, found.Blocked, found.Stopped, false, found.NoTtl, found.Names, found.TrackingExceeded);
             },
             () => mover.DrainAsync(Group, state, CancellationToken.None),
             () => mover.ResidueInventoryAsync(Group, state, CancellationToken.None),

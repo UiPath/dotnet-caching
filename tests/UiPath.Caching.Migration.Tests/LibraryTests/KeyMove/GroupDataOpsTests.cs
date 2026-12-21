@@ -84,6 +84,29 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
         found.Names![0].Should().EndWith("a:k000");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_inventory_reads_TTLs_only_for_a_start_that_tolerates_keys(bool forTolerance)
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        for (var i = 0; i < 5; i++)
+        {
+            await kit.SetAsync(MoveSide.Standard, "a", "k" + i, TimeSpan.FromMinutes(5));
+        }
+
+        var database = Substitute.For<IDatabase>();
+        database.ExecuteAsync("PTTL", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>()).Returns(_ => Task.FromResult(RedisResult.Create(60_000, ResultType.Integer)));
+        var data = new GroupDataOps(kit.Scanner, kit.Space, kit.Kit.Store, kit.Kit.Scripts, kit.DataScripts, kit.Kit.Names, database: database, connectorPrefix: kit.Prefix);
+
+        var found = await data.InspectStandardAsync(kit.Group, Ct, forTolerance);
+
+        found.Owned.Should().Be(5);
+        found.Blocked.Should().BeFalse();
+        var reads = database.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IDatabase.ExecuteAsync));
+        reads.Should().Be(forTolerance ? 5 : 0, "a start that tolerates nothing only needs the count");
+    }
+
     [Fact]
     public async Task A_key_whose_TTL_cannot_be_read_counts_as_having_none()
     {

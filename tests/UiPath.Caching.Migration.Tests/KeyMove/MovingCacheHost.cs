@@ -429,7 +429,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             async () =>
             {
                 var found = await Runtime.Data.InspectStandardAsync(Group, Ct);
-                return (StandardCount?)new StandardCount(found.Owned, found.Blocked, found.Stopped, false, found.NoTtl, found.Names);
+                return (StandardCount?)new StandardCount(found.Owned, found.Blocked, found.Stopped, false, found.NoTtl, found.Names, found.TrackingExceeded);
             },
             () => mover.DrainSettledAsync(Group, state, Ct),
             () => mover.ResidueSettledAsync(Group, state, Ct),

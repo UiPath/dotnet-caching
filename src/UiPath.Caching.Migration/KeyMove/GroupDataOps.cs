@@ -5,14 +5,14 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
 {
     private const int LifeBatch = 256;
 
-    public async Task<StandardInspection> InspectStandardAsync(string group, CancellationToken cancellationToken)
+    public async Task<StandardInspection> InspectStandardAsync(string group, CancellationToken cancellationToken, bool forTolerance = true)
     {
         if (await store.ReadStoredAsync(group, cancellationToken).ConfigureAwait(false) is not { } state)
         {
             return new StandardInspection(0, false, false);
         }
 
-        return await InspectAsync(group, state.Id, state.CacheIds, cancellationToken).ConfigureAwait(false);
+        return await InspectAsync(group, state.Id, state.CacheIds, forTolerance, cancellationToken).ConfigureAwait(false);
     }
 
     public Task<bool> PurgeStandardAsync(string group, DataGuard guard, CancellationToken cancellationToken) => PurgeAsync(group, MoveSide.Standard, guard, cancellationToken);
@@ -47,12 +47,13 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
     private static List<string> Managed(IReadOnlyList<string> owners, IReadOnlyList<string> cacheIds) =>
         [.. owners.Where(o => cacheIds.Contains(o, StringComparer.Ordinal))];
 
-    private Task<StandardInspection> InspectAsync(string group, string id, IReadOnlyList<string> cacheIds, CancellationToken cancellationToken)
+    private Task<StandardInspection> InspectAsync(string group, string id, IReadOnlyList<string> cacheIds, bool forTolerance, CancellationToken cancellationToken)
     {
         async Task<StandardInspection> Inspect(IAsyncEnumerable<string> keys)
         {
             // Each attempt of the scan starts a fresh tally, so the keys of an attempt the slot map voided are dropped with it.
             var tally = new StandardTally();
+            long counted = 0;
             var pending = new List<string>(LifeBatch);
             long walked = 0;
             var blocked = false;
@@ -60,7 +61,7 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
             {
                 if (await DueAndHeldAsync(++walked, group, id, cancellationToken).ConfigureAwait(false))
                 {
-                    return tally.Result(blocked, true);
+                    return forTolerance ? tally.Result(blocked, true) : new StandardInspection(counted, blocked, true);
                 }
 
                 // A key a managed cache owns is counted as present, and one that two caches claim, managed or not, is reported, so the standard inventory never passes over it.
@@ -72,6 +73,14 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
                 }
 
                 Report(group, key, inspection.Owners);
+                if (!forTolerance)
+                {
+                    counted++;
+                    continue;
+                }
+
+                // A tolerated key is purged before the copy, and a purge refuses a key that two caches claim, so such a key blocks the start.
+                blocked |= inspection.Owners.Count > 1;
                 if (tally.Add(key))
                 {
                     pending.Add(key);
@@ -81,6 +90,11 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
                 {
                     await ObserveLivesAsync(tally, pending).ConfigureAwait(false);
                 }
+            }
+
+            if (!forTolerance)
+            {
+                return new StandardInspection(counted, blocked, false);
             }
 
             await ObserveLivesAsync(tally, pending).ConfigureAwait(false);

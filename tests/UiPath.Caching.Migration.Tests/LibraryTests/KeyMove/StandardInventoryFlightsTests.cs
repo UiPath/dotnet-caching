@@ -90,6 +90,21 @@ public sealed class StandardInventoryFlightsTests
         (await flights.ReadAsync(Group, "s2", Ct, hold: true)).Should().BeNull("a count is held only for the state it began under");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_count_asks_for_TTL_reads_only_when_the_reader_does(bool forTolerance)
+    {
+        var data = Substitute.For<IGroupDataOps>();
+        data.InspectStandardAsync(Group, Arg.Any<CancellationToken>(), Arg.Any<bool>()).Returns(new StandardInspection(1, false, false, 1, ["a"], true));
+        var flights = new StandardInventoryFlights(data, new ManualTimeProvider(DateTimeOffset.UnixEpoch));
+
+        var counted = await flights.ReadAsync(Group, StateId, Ct, forTolerance: forTolerance);
+
+        await data.Received(1).InspectStandardAsync(Group, Arg.Any<CancellationToken>(), forTolerance);
+        counted.Should().BeEquivalentTo(new StandardCount(1, false, false, false, 1, ["a"], true), "the lower-bound flag travels with the count");
+    }
+
     private static TaskCompletionSource<StandardInspection> Count(Queue<TaskCompletionSource<StandardInspection>> counts)
     {
         var count = new TaskCompletionSource<StandardInspection>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -100,7 +115,7 @@ public sealed class StandardInventoryFlightsTests
     private static IGroupDataOps Data(Queue<TaskCompletionSource<StandardInspection>> counts, List<CancellationToken> tokens)
     {
         var data = Substitute.For<IGroupDataOps>();
-        data.InspectStandardAsync(Group, Arg.Any<CancellationToken>()).Returns(call =>
+        data.InspectStandardAsync(Group, Arg.Any<CancellationToken>(), Arg.Any<bool>()).Returns(call =>
         {
             tokens.Add(call.Arg<CancellationToken>());
             return counts.Dequeue().Task;

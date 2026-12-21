@@ -73,6 +73,31 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_key_two_caches_own_blocks_an_inventory_for_tolerance_since_no_purge_can_remove_it_but_not_a_counting_one()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true);
+        var tag = "km-registered" + Guid.NewGuid().ToString("N")[..10];
+        var both = $"{tag}:n:x:shared";
+        var a = Cache(tag, "a", kit.Group) with { StandardPattern = $"{tag}:n:*", OwnsStandard = k => k.StartsWith($"{tag}:n:a:", StringComparison.Ordinal) || k == both };
+        var b = Cache(tag, "b", kit.Group) with { StandardPattern = $"{tag}:n:*", OwnsStandard = k => k.StartsWith($"{tag}:n:b:", StringComparison.Ordinal) || k == both };
+        var (data, _, made) = await Prepare(kit, new RegisteredKeySpace([a, b], tag + ":n:"), [$"{tag}:n:a:k1", both], null);
+        try
+        {
+            var tolerant = await data.InspectStandardAsync(kit.Group, CancellationToken.None, forTolerance: true);
+            var counting = await data.InspectStandardAsync(kit.Group, CancellationToken.None, forTolerance: false);
+
+            tolerant.Blocked.Should().BeTrue();
+            counting.Blocked.Should().BeFalse("a start that tolerates nothing refuses on the count, as it always did");
+            tolerant.Owned.Should().Be(2);
+            counting.Owned.Should().Be(2);
+        }
+        finally
+        {
+            await Task.WhenAll(made.Select(k => kit.Db.KeyDeleteAsync(k)));
+        }
+    }
+
+    [Fact]
     public async Task The_inventory_counts_an_ambiguous_key_for_every_claiming_cache_and_gives_no_drain_evidence()
     {
         await using var kit = await StateKit.StandaloneAsync(fixture, true);

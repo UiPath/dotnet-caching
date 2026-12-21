@@ -6,9 +6,9 @@ internal sealed class StandardTally(int limit = KeyMoveLeftoverSettings.TrackLim
     private const int NameCount = 20;
 
     private readonly Dictionary<string, bool> _keys = [with(StringComparer.Ordinal)];
-    private long _untracked;
+    private bool _exceeded;
 
-    /// <summary>Notes an observation of <paramref name="key"/>; false when the tally is full and the key is not one it holds, so its TTL is not worth reading, since the count is past any cap.</summary>
+    /// <summary>Notes an observation of <paramref name="key"/>; false when the tally is full and the key is not one it holds, so its TTL is not worth reading: the walk is past any cap and the start refuses it.</summary>
     public bool Add(string key)
     {
         if (_keys.ContainsKey(key))
@@ -22,7 +22,7 @@ internal sealed class StandardTally(int limit = KeyMoveLeftoverSettings.TrackLim
             return true;
         }
 
-        _untracked++;
+        _exceeded = true;
         return false;
     }
 
@@ -35,6 +35,7 @@ internal sealed class StandardTally(int limit = KeyMoveLeftoverSettings.TrackLim
         }
     }
 
+    /// <summary>The distinct keys held; once a key did not fit, the walk met more than the limit, and the counts are those of the keys held, not exact ones.</summary>
     public StandardInspection Result(bool blocked, bool stopped) =>
-        new(_keys.Count + _untracked, blocked, stopped, _keys.Count(k => k.Value), [.. _keys.Keys.Order(StringComparer.Ordinal).Take(NameCount)]);
+        new(_keys.Count, blocked, stopped, _keys.Count(k => k.Value), [.. _keys.Keys.Order(StringComparer.Ordinal).Take(NameCount)], _exceeded);
 }

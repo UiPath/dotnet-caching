@@ -34,9 +34,15 @@ internal sealed class FakeGroupData : IGroupDataOps
 
     public List<DataGuard> Guards { get; } = [];
 
-    public async Task<StandardInspection> InspectStandardAsync(string group, CancellationToken cancellationToken)
+    // What each inventory was asked for: true when it reads TTLs for a start that tolerates keys.
+    public List<bool> ForTolerance { get; } = [];
+
+    public bool TrackingExceeded { get; set; }
+
+    public async Task<StandardInspection> InspectStandardAsync(string group, CancellationToken cancellationToken, bool forTolerance = true)
     {
         Calls.Add("count");
+        ForTolerance.Add(forTolerance);
         if (EachCount is { } each)
         {
             await each(cancellationToken);
@@ -55,7 +61,7 @@ internal sealed class FakeGroupData : IGroupDataOps
             await hook();
         }
 
-        return new StandardInspection(found, Blocked, Stopped, StandardNoTtl, StandardNames);
+        return new StandardInspection(found, Blocked, Stopped, StandardNoTtl, StandardNames, TrackingExceeded);
     }
 
     public async Task<bool> PurgeStandardAsync(string group, DataGuard guard, CancellationToken cancellationToken)

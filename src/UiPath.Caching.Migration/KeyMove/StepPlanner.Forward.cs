@@ -88,7 +88,7 @@ internal static partial class StepPlanner
         }
 
         var spec = new TransitionSpec("X1", KeyMoveStates.Preparing, "fwd", 0, NewMoveId: true, TakeClaim: i.Facts.TakesClaim(i.Group), Binding: BindingChange.Mint);
-        return new StepPlan(StepKind.Transit, spec, Alerts: standard.Tolerated is { } tolerated ? [tolerated] : null);
+        return new StepPlan(StepKind.Transit, spec, CommitAlerts: standard.Tolerated is { } tolerated ? [tolerated] : null);
     }
 
     private static StepPlan StartBlocked(List<GateFailure> failures) =>

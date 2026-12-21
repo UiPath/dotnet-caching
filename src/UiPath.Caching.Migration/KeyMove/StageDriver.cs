@@ -383,7 +383,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             stateOptions.StaleAfter(stateOptions.PollInterval),
             services.Facts,
             replicasOnly => services.Preflight.CheckAsync(replicasOnly, readMemoryLimit: options.MemoryCapacityBytes is null, cancellationToken, sourceLayoutScripts: services.SourceLayoutScripts?.Invoke(group), drainCaches: services.HoldsDrainCaches?.Invoke(group) == true),
-            () => _standard.ReadAsync(group, state.Id, cancellationToken, holdStandard),
+            () => _standard.ReadAsync(group, state.Id, cancellationToken, holdStandard, forTolerance: options.Leftovers.Tolerates && !services.Facts.SidesOnInstances(group)),
             drain,
             inventory,
             () => services.Retire is { } gate ? gate.CheckAsync(group, state, cancellationToken) : Task.FromResult(new RetireVerdict(false, 0, Complete: false)),

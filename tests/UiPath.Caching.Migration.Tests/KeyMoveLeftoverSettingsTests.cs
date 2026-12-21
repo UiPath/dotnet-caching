@@ -93,16 +93,12 @@ public class KeyMoveLeftoverSettingsTests
     [InlineData("none", "movable", 0)]
     [InlineData("in-place keys scanned", "movable", 0)]
     [InlineData("movable=x", "movable", 0)]
-    public void The_dry_run_gives_the_count_of_a_class_or_zero(string summary, string name, long expected)
-    {
+    public void The_dry_run_gives_the_count_of_a_class_or_zero(string summary, string name, long expected) =>
         new DryRunStamp(DateTimeOffset.UnixEpoch, 0, summary).Count(name).Should().Be(expected);
-    }
 
     [Fact]
-    public void The_base_of_the_percent_is_the_keys_the_dry_run_found_to_copy_with_those_whose_standard_key_is_already_there()
-    {
+    public void The_base_of_the_percent_is_the_keys_the_dry_run_found_to_copy_with_those_whose_standard_key_is_already_there() =>
         StartGates.KeyMoveBase(new DryRunStamp(DateTimeOffset.UnixEpoch, 0, "movable=70,duplicate=30,short_ttl=500")).Should().Be(100);
-    }
 
     private static KeyMoveLeftoverSettings Read(Dictionary<string, string?> leftovers) =>
         KeyMoveLeftoverConfiguration.Read(Router(leftovers), new KeyMoveLeftoverSettings());
