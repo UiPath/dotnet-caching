@@ -25,6 +25,12 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
     // The result of a WAIT (endpoint, number of the WAIT from 1); null runs the real command.
     public Func<EndPoint, int, long?>? Wait { get; set; }
 
+    // What a master answers to ROLE; null asks the real server, or shows one replica when a WAIT hook is set.
+    public Func<Role>? Role { get; set; }
+
+    // The number of replicas each WAIT asked for, in order.
+    public System.Collections.Concurrent.ConcurrentQueue<long> WaitAsked { get; } = new();
+
     // The owner a connection reports for a key (the connection's endpoint, the key, the number of the call from 1); null asks the real connection.
     public Func<EndPoint, RedisKey, int, EndPoint?>? ControlOwner { get; set; }
 
@@ -295,6 +301,11 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
             InterceptingProxy.Wrap(real, (method, args) =>
             {
                 // With a WAIT hook the master reports a replica, as the deployment these tests configure has one; the hook decides what it acknowledges.
+                if (method.Name == nameof(IServer.RoleAsync) && owner.Role is { } role)
+                {
+                    return Task.FromResult(role());
+                }
+
                 if (method.Name == nameof(IServer.RoleAsync) && owner.Wait is not null)
                 {
                     return WithReplicaAsync(real);
@@ -321,6 +332,7 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
         private async Task<RedisResult> WaitAsync(IServer real, object[] wait)
         {
             var number = Interlocked.Increment(ref owner._waits);
+            owner.WaitAsked.Enqueue(Convert.ToInt64(wait[0], System.Globalization.CultureInfo.InvariantCulture));
             if (owner.BeforeWait is { } before)
             {
                 await before(Endpoint, real);

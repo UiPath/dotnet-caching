@@ -66,11 +66,20 @@ internal static class StateFields
     public const string ForceReverseGates = "forcedReverseGates";
     public const string StandardTolerated = "standardTolerated";
 
-    /// <summary>What a start that accepted standard keys allows its purge, as <c>keys:requireExpiry</c>; a start that accepted none removes it. It stays for the whole move, so every leader purges by it.</summary>
+    /// <summary>The identity an alert in <see cref="StandardTolerated"/> was stored under and the identity a reassert of that same state gave it, as <c>stored:current</c>. The alert itself is never written again, so one the leader has raised and removed stays removed.</summary>
+    public const string StandardToleratedAs = "standardToleratedAs";
+
+    /// <summary>What a start that accepted standard keys allows its purge, as <c>keys:requireExpiry</c>; a start that accepted none removes it and sets <see cref="StandardNoCount"/>. It stays for the whole move, so every leader purges by it.</summary>
     public const string StandardRules = "standardRules";
+
+    /// <summary>Set by a start that accepted no standard key, whose purge holds to no count. It is a field of its own so that a leader of an earlier build, which reads only <see cref="StandardRules"/>, purges for such a start as it always did.</summary>
+    public const string StandardNoCount = "standardNoCount";
 
     /// <summary>The standard keys the purges of the current start have reserved to delete; each start removes it.</summary>
     public const string StandardPurged = "standardPurged";
+
+    /// <summary>The reservation that last wrote <see cref="StandardPurged"/>; each start removes it. A purge changes the count only while the state holds the reservation it read or made.</summary>
+    public const string StandardReserve = "standardReserve";
     public const string CopiedAt = "drainedAt";
     public const string DoneAt = "closedAt";
     public const string DryRun = "dry";
