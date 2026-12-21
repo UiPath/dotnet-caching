@@ -109,15 +109,17 @@ The purge before `Copying` does not rely on the checks of the start:
 - The start stores what it accepted in the move's state: the number of keys it counted and whether a TTL is required. Every leader purges by those stored rules, whatever its own `KeyMove:Leftovers` settings are.
 - The server checks each key in the same step that deletes it: the control record still holds the move's identity, the key has the type its cache stores, and it has a TTL when one is required. A writer cannot change the key between the check and the delete.
 - The name of each key is judged again next to its delete: one owner and no other claimant.
-- The purges of one start delete no more keys in all than the start counted. The leader first counts the keys it would delete, and deletes none when there are more than are left of that number. It records the keys in the state before it deletes them and gives back the ones the server left.
+- The purges of one start delete no more keys in all than the start counted. The leader first counts the keys it would delete, and deletes none when there are more than are left of that number. It records the keys in the state, and waits until a replica of the server that holds the state has the record, before it deletes them. It looks for a hold before each batch of deletes, and gives back the keys it did not delete.
 
-A key that fails a check is left in place. The `standard_key_unsafe` alert names it and why; the alert of a count names no key. The step holds with `stage_pending:standard_keys_unsafe` until the key expires or is gone, or the move is rolled back and started again. The key is never copied over.
+A key that fails a check is left in place. The `standard_key_unsafe` alert names it and why; the alert of a count names no key. The step holds with `stage_pending:standard_keys_unsafe` until the key expires or is gone, or the move is rolled back and started again. The key is never copied over. A purge that could not do its work holds the step with `stage_pending:standard_purge_failed:<reason>` and runs again on the next step: `lease_lost`, `state_moved`, `control_mismatch`, `count_not_stored`, `count_not_confirmed` (no replica confirmed the record of the keys, so none was deleted) or `keys_remain`.
 
 Limits of the purge:
 
 - A leader that fails after it recorded keys and before it deleted them has counted them. What is left then holds the step until it expires, or until the move is rolled back and started again.
-- A start that accepted no key stores no rules. Its purge deletes the owned keys that appeared since the start, as it did before, and still leaves a key of another type or one a cache claims in place.
-- A state that recovery rebuilt after it was lost no longer says what the start accepted. Its purge deletes no standard key, and the step holds until the keys are gone or the move is started again.
+- A start that accepted no key stores that it holds to no count. Its purge deletes the owned keys that appeared since the start, as it did before, and still leaves a key of another type or one a cache claims in place.
+- A state with no stored rules, such as one a start of an earlier build wrote, says nothing of what a purge may delete. Its purge deletes no standard key.
+- A state that recovery rebuilt after it was lost no longer says what the start accepted. The same holds for a reassert over a stored state that is older than the control records, such as one the server restored from an earlier copy. Its purge deletes no standard key, and the step holds until the keys are gone or the move is started again.
+- A reassert of the state a tolerated start committed, before its alert was raised, keeps the alert for the next step.
 - On a server that refuses scripts the same checks run in a transaction that watches the key. Before Redis 7.0 such a transaction cannot hold the TTL check to the delete, so a key that must have a TTL is left and the step holds.
 - During a rolling upgrade, a leader running an older version purges without the stored rules.
 

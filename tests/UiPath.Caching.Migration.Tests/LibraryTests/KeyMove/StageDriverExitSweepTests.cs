@@ -66,7 +66,7 @@ public class StageDriverExitSweepTests(RedisContainerFixture fixture)
         await using var _ = kit;
         ClearOnSweep(kit, probe);
         await kit.StepUntilAsync(KeyMoveStates.Off, "none");
-        kit.Data.AfterStandardPurge = () => throw new PurgeRefusedException("test refusal");
+        kit.Data.AfterStandardPurge = () => throw new PurgeRefusedException(PurgeRefusal.UnsafeKey, "test refusal");
 
         await kit.StepAsync();
 

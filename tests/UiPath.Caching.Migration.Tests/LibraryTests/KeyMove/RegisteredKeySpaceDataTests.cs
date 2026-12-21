@@ -382,7 +382,7 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
             await kit.Db.StringSetAsync(key, "v");
         }
 
-        return (new GroupDataOps(scanner, space, kit.Store, kit.Scripts, scripts, kit.Names, alert: alert), new KeyInventory(scanner, space, kit.Store, kit.Db, string.Empty, kit.Time, alert), [.. keys]);
+        return (new GroupDataOps(scanner, space, kit.Store, kit.Scripts, scripts, kit.Names, alert: alert, ledger: new PurgeLedger(kit.Topology, kit.Names, kit.Options, kit.Time)),new KeyInventory(scanner, space, kit.Store, kit.Db, string.Empty, kit.Time, alert), [.. keys]);
     }
 
     private static async Task Run(StateKit kit, string prefix)

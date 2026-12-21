@@ -107,7 +107,7 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         }
 
         claim ??= await ClaimAsync(group, cancellationToken).ConfigureAwait(false);
-        var target = ReassertedTarget(evidence, stored, claim);
+        var target = ReassertedTarget(evidence, stored, found, claim);
         if (records is InstanceRecordReader)
         {
             var (configured, refusal) = ConfigureInstanceReassert(confirm, named is not null, stored, found, evidence, target, releasing, repairId);
@@ -345,12 +345,33 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
     }
 
     // A state that was lost no longer says which standard keys its start accepted. The rebuilt one is given the rules of a start whose purge may delete none,
-    // so the purge before copying leaves every standard key it finds and the step holds until they are gone or the move is started again. A state that is still there keeps the rules its start stored.
+    // so the purge before copying leaves every standard key it finds and the step holds until they are gone or the move is started again. A state that is still there and current keeps the rules its start stored.
     private static List<(string Field, string Value)> AfterLoss(List<(string Field, string Value)> set, bool lost)
     {
         if (lost)
         {
             set.Add((StateFields.StandardRules, PurgeRules.Encode(0, requireExpiry: true)));
+        }
+
+        return set;
+    }
+
+    // Whether the stored state is the one the newest control records were written with: the same epoch and the same identity. A state the records have passed, such as one the server restored from an older copy,
+    // is the state of an earlier point of the group. What it says of the standard keys a start accepted is not what the move the records show accepted, so it counts as lost for them.
+    private static bool WrittenWithNewest(StateRecord stored, IReadOnlyDictionary<string, string>[] found)
+    {
+        var newest = found.Where(r => long.Parse(r[StateFields.Ep], CultureInfo.InvariantCulture) >= stored.Ep).ToArray();
+        return newest.Length > 0 && Array.TrueForAll(newest, r => long.Parse(r[StateFields.Ep], CultureInfo.InvariantCulture) == stored.Ep && r.GetValueOrDefault(StateFields.Id) == stored.Id);
+    }
+
+    // A start that accepted standard keys leaves its alert in the state under the identity of its transition, and the leader raises it once. A reassert of that same committed state gives it a new identity before the alert was raised,
+    // so the alert is bound to the new one. A recovery that rebuilds any other state leaves it: that start is not the state it makes.
+    private static List<(string Field, string Value)> WithToleratedAlert(List<(string Field, string Value)> set, in RecoveryEvidence evidence, StateRecord? current, string newId)
+    {
+        if (current is { Durable: true } && current.Id == evidence.CommittedId && (current.State, current.Direction) == (evidence.State, evidence.Direction)
+            && StageDriver.ToleratedStandard(current) is { } detail)
+        {
+            set.Add((StateFields.StandardTolerated, $"{newId}:{detail}"));
         }
 
         return set;
@@ -538,8 +559,10 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         return (new RecoveryEvidence(state, direction, nPop, encoded, highest, highest, "0"), null);
     }
 
-    private StateTarget ReassertedTarget(in RecoveryEvidence evidence, StateRecord? stored, ClaimFields? claim)
+    private StateTarget ReassertedTarget(in RecoveryEvidence evidence, StateRecord? stored, IReadOnlyDictionary<string, string>[] found, ClaimFields? claim)
     {
+        // The current state is the stored one when the newest control records were written with it, and null when there is none or the records have passed it.
+        var current = stored is not null && WrittenWithNewest(stored, found) ? stored : null;
         var newEp = Math.Max(evidence.Highest, stored?.Ep ?? 0) + 1;
         var clear = stored?.FieldNames?
             .Where(f => f.StartsWith(StateFields.ResiduePrefix, StringComparison.Ordinal) || f.StartsWith(StateFields.ApprovalPrefix, StringComparison.Ordinal) || AlwaysCleared.Contains(f))
@@ -560,7 +583,7 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             Release: claim?.Release,
             HoldOp: "reassert",
             Clear: clear,
-            Set: AfterLoss(GenerationsAfterLoss(evidence.State, evidence.Direction, evidence.Fg, evidence.Rg, newId), lost: stored is null));
+            Set: WithToleratedAlert(AfterLoss(GenerationsAfterLoss(evidence.State, evidence.Direction, evidence.Fg, evidence.Rg, newId), lost: current is null), evidence, current, newId));
     }
 
     // Recovery never writes the allowed keys into the state: a move that is mid-flight keeps the record the start wrote, and recovery only checks that it is there and agrees on both servers.

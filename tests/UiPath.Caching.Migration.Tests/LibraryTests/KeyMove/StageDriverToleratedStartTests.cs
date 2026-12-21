@@ -122,7 +122,7 @@ public class StageDriverToleratedStartTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task A_start_that_accepts_no_key_removes_the_rules_and_the_count_an_earlier_start_left_and_purges_as_one_that_never_had_them()
+    public async Task A_start_that_accepts_no_key_stores_that_over_the_rules_and_the_count_an_earlier_start_left_and_purges_with_no_count()
     {
         await using var kit = await CreateAsync();
         var off = await kit.PrepareAsync();
@@ -130,7 +130,7 @@ public class StageDriverToleratedStartTests(RedisContainerFixture fixture)
 
         var started = await kit.StepUntilAsync("S1");
 
-        started.Field(StateFields.StandardRules).Should().BeEmpty();
+        started.Field(StateFields.StandardRules).Should().Be("*:0", "every start stores its rules, so a state without them is not one a start wrote");
         started.Field(StateFields.StandardPurged).Should().BeEmpty();
 
         kit.Data.Standard = 2;
@@ -204,7 +204,84 @@ public class StageDriverToleratedStartTests(RedisContainerFixture fixture)
     }
 
     [Theory]
-    [InlineData("", false, null, 0L)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_reassert_over_an_older_state_the_server_restored_lets_its_purge_delete_no_standard_key(bool olderRules)
+    {
+        await using var kit = await CreateAsync();
+        kit.Data.Standard = 1;
+        var off = await kit.PrepareAsync();
+        if (olderRules)
+        {
+            await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, off.Id, [(StateFields.StandardRules, "9:0"), (StateFields.StandardPurged, "2")], []);
+        }
+
+        var older = await kit.Kit.Db.HashGetAllAsync(kit.Kit.StateKey);
+        var started = await kit.StepUntilAsync("S1");
+        started.Field(StateFields.StandardRules).Should().Be("1:1");
+        await kit.Kit.Db.KeyDeleteAsync(kit.Kit.StateKey);
+        await kit.Kit.Db.HashSetAsync(kit.Kit.StateKey, older);
+        (await kit.StateAsync()).Should().Match<StateRecord>(s => s.State == "S0" && s.Ep < started.Ep, "the state is the one from before the start, and the control records still show the start");
+
+        (await kit.Kit.Recovery.ReassertAsync(kit.Group, "state restored", null, null, null, CancellationToken.None)).Outcome.Should().Be(RecoveryOutcome.Done);
+
+        var rebuilt = await kit.StateAsync();
+        rebuilt.State.Should().Be("S1", "the control records show the start");
+        PurgeRules.Of(rebuilt).Should().Be(new PurgeRules(RequireExpiry: true, MaxKeys: 0), "the older state says nothing of what this start accepted");
+    }
+
+    [Fact]
+    public async Task A_reassert_of_a_tolerated_start_before_its_alert_went_out_binds_the_alert_to_the_new_identity()
+    {
+        await using var kit = await CreateAsync(inner => new LosingCompletion(inner));
+        kit.Data.Standard = 1;
+        await kit.PrepareAsync();
+        var started = await kit.StepUntilAsync("S1");
+        kit.Alerts.Should().NotContain(a => a.Code == StartGates.StandardTolerated, "the leader that started it never saw it complete");
+        StageDriver.ToleratedStandard(started).Should().Be(Detail);
+
+        (await kit.Kit.Recovery.ReassertAsync(kit.Group, "operator confirmed", null, null, null, CancellationToken.None)).Outcome.Should().Be(RecoveryOutcome.Done);
+
+        var reasserted = await kit.StateAsync();
+        reasserted.Id.Should().NotBe(started.Id);
+        StageDriver.ToleratedStandard(reasserted).Should().Be(Detail, "the move is the same one, so its alert is still owed");
+
+        await kit.StepAsync();
+        await kit.StepAsync();
+
+        kit.Alerts.Where(a => a.Code == StartGates.StandardTolerated).Should().ContainSingle().Which.Detail.Should().Be(Detail);
+        (await kit.StateAsync()).Field(StateFields.StandardTolerated).Should().BeEmpty("the alert is cleared from the state once raised");
+    }
+
+    [Theory]
+    [InlineData(nameof(PurgeRefusal.UnsafeKey), "standard_keys_unsafe")]
+    [InlineData(nameof(PurgeRefusal.OverCount), "standard_keys_unsafe")]
+    [InlineData(nameof(PurgeRefusal.LeaseLost), "standard_purge_failed:lease_lost")]
+    [InlineData(nameof(PurgeRefusal.StateMoved), "standard_purge_failed:state_moved")]
+    [InlineData(nameof(PurgeRefusal.ControlMismatch), "standard_purge_failed:control_mismatch")]
+    [InlineData(nameof(PurgeRefusal.CountNotStored), "standard_purge_failed:count_not_stored")]
+    [InlineData(nameof(PurgeRefusal.CountNotConfirmed), "standard_purge_failed:count_not_confirmed")]
+    [InlineData(nameof(PurgeRefusal.KeysRemain), "standard_purge_failed:keys_remain")]
+    public async Task A_refused_purge_holds_the_step_as_unsafe_only_when_a_key_is_and_names_its_reason_otherwise(string reason, string gate)
+    {
+        await using var kit = await CreateAsync();
+        kit.Data.Standard = 1;
+        await kit.PrepareAsync();
+        await kit.StepUntilAsync("S1");
+        kit.Data.PurgeWorks = false;
+        kit.Data.AfterStandardPurge = () => throw new PurgeRefusedException(Enum.Parse<PurgeRefusal>(reason), "the key 'app:km:n:cache_1:secret' was refused");
+
+        await StepUntilPurgedAsync(kit, kit.Driver);
+
+        var held = await kit.StateAsync();
+        held.State.Should().Be("S1");
+        held.Field(StateFields.Blocked).Should().Be($"stage_pending:{gate}", "the state keeps the reason and no key name");
+        kit.Alerts.Should().Contain(("stage_pending", gate));
+    }
+
+    [Theory]
+    [InlineData("*:0", false, null, 0L)]
+    [InlineData("*:1", true, null, 0L)]
     [InlineData("3:1", true, 3L, 0L)]
     [InlineData("40:0", false, 40L, 7L)]
     [InlineData("0:1", true, 0L, 0L)]
@@ -214,13 +291,13 @@ public class StageDriverToleratedStartTests(RedisContainerFixture fixture)
 
         PurgeRules.Of(state).Should().Be(new PurgeRules(requireExpiry, maxKeys));
         PurgeRules.Spent(state).Should().Be(purged);
-        if (maxKeys is { } keys)
-        {
-            PurgeRules.Encode(keys, requireExpiry).Should().Be(rules);
-        }
+        PurgeRules.Encode(maxKeys, requireExpiry).Should().Be(rules);
     }
 
     [Theory]
+    [InlineData("")]
+    [InlineData("*")]
+    [InlineData("*:2")]
     [InlineData("x")]
     [InlineData("3")]
     [InlineData("3:2")]

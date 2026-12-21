@@ -13,6 +13,7 @@ internal sealed partial class StageDriver
     private const string StagePending = "stage_pending";
     private const string StandardKeysRemain = "standard_keys_remain";
     private const string StandardKeysUnsafe = "standard_keys_unsafe";
+    private const string StandardPurgeFailed = "standard_purge_failed";
     private const string DestinationSweepAgain = "destination_sweep:not_cleared";
     private const string DrainDiscarded = "drain_discarded";
     private const string DrainDiscardVoid = "drain_discard_void";
@@ -498,16 +499,10 @@ internal sealed partial class StageDriver
         var clear = new List<string>(spec.TakeClaim ? [StateFields.PendToken, StateFields.PendUncertain, .. generationClear] : generationClear);
         if (spec.Code == "X1")
         {
-            // A start decides what the purge before copying may delete, whoever leads by then: it stores the rules of the keys it accepted, or removes the ones an earlier start left, and starts their count again.
+            // A start decides what the purge before copying may delete, whoever leads by then: it stores the rules of the keys it accepted, or those of a start that accepted none, over the ones an earlier start left, and starts their count again.
+            // It always stores them, so a state that holds none was not written by this start and its purge deletes nothing.
             clear.Add(StateFields.StandardPurged);
-            if (plan.StandardRules is { } rules)
-            {
-                fields.Add((StateFields.StandardRules, rules));
-            }
-            else
-            {
-                clear.Add(StateFields.StandardRules);
-            }
+            fields.Add((StateFields.StandardRules, plan.StandardRules ?? PurgeRules.Encode(null, requireExpiry: false)));
         }
 
         return new(
@@ -673,10 +668,11 @@ internal sealed partial class StageDriver
                 return;
             }
         }
-        catch (PurgeRefusedException)
+        catch (PurgeRefusedException refused)
         {
-            // The alert names the key; the state keeps no name.
-            await RecordGateAsync(group, state, StagePending, StandardKeysUnsafe).ConfigureAwait(false);
+            // A key that is not safe to delete holds the step until it is gone: the alert names the key, and the state keeps no name.
+            // A purge that could not do its work, such as one that lost its lease or could not confirm its count, says so with its reason and is run again.
+            await RecordGateAsync(group, state, StagePending, refused.Unsafe ? StandardKeysUnsafe : $"{StandardPurgeFailed}:{refused.Code}").ConfigureAwait(false);
             return;
         }
 
