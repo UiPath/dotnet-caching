@@ -11,4 +11,6 @@ internal interface IInstanceStateReader : IStateReader
 
     /// <summary>The names of the records an instance enrollment of the group leaves on the two instances, for an operator who has to remove them; empty when the reader cannot name them.</summary>
     IReadOnlyList<string> EnrollmentRecordNames(string group);
+
+    Task<bool> EnrollmentOwnedAsync(string group, StateRecord state, CancellationToken cancellationToken);
 }

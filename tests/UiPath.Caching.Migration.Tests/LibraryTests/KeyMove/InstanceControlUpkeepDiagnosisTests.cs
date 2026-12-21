@@ -14,7 +14,8 @@ public sealed class InstanceControlUpkeepDiagnosisTests
     [Fact]
     public async Task An_initial_enrollment_with_a_source_record_above_it_is_a_conflict_that_names_the_source_identity()
     {
-        _records.Add(RecordSide.Src, 9, "km");
+        _records.Add(RecordSide.Src, 9, "km", done: true);
+        _records.Add(RecordSide.Dst, 5, "id");
 
         var (verdict, srcMissing, srcAhead) = await Upkeep().JudgeAsync(Group, InitialOff(5), diagnoseInitial: true, TestContext.Current.CancellationToken);
 
@@ -119,6 +120,46 @@ public sealed class InstanceControlUpkeepDiagnosisTests
         _format.Checked.Should().Equal("km");
     }
 
+    [Fact]
+    public async Task A_destination_control_record_of_another_identity_leaves_the_conflict_plain()
+    {
+        _records.Add(RecordSide.Src, 9, "km", done: true);
+        _records.Add(RecordSide.Dst, 7, "newer");
+
+        var (verdict, _, srcAhead) = await Upkeep().JudgeAsync(Group, InitialOff(5), diagnoseInitial: true, TestContext.Current.CancellationToken);
+
+        verdict.Should().Be(UpkeepVerdict.IdentityConflict);
+        srcAhead.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_source_record_that_is_not_a_committed_done_one_leaves_the_conflict_plain(bool uncommitted)
+    {
+        _records.Add(RecordSide.Src, 9, "km");
+        if (uncommitted)
+        {
+            _records.Clear();
+            _records.Add(RecordSide.Src, 9, "km", done: true, durable: false);
+        }
+
+        var (verdict, _, srcAhead) = await Upkeep().JudgeAsync(Group, InitialOff(5), diagnoseInitial: true, TestContext.Current.CancellationToken);
+
+        verdict.Should().Be(UpkeepVerdict.IdentityConflict);
+        srcAhead.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task An_enrollment_record_of_another_identity_gives_no_advice()
+    {
+        _format.Result = FormatMoveCheck.Finished;
+        _format.Owned = false;
+
+        var advice = await Upkeep().PriorStateAdviceAsync(Group, InitialOff(5), (9, "km"), TestContext.Current.CancellationToken);
+
+        advice.Should().BeNull();
+    }
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -190,7 +231,7 @@ public sealed class InstanceControlUpkeepDiagnosisTests
 
         public int Reads { get; private set; }
 
-        public void Add(RecordSide side, long? ep, string id, bool complete = false)
+        public void Add(RecordSide side, long? ep, string id, bool complete = false, bool done = false, bool durable = true)
         {
             var fields = new Dictionary<string, string> { [StateFields.Id] = id };
             if (ep is { } value)
@@ -202,6 +243,12 @@ public sealed class InstanceControlUpkeepDiagnosisTests
             {
                 fields[StateFields.Durable] = "1";
                 fields["c:a"] = "x";
+            }
+
+            if (done)
+            {
+                fields[StateFields.Durable] = durable ? "1" : "0";
+                fields[StateFields.State] = KeyMoveStates.Done;
             }
 
             _all.Add((side, 0, fields));
@@ -227,6 +274,8 @@ public sealed class InstanceControlUpkeepDiagnosisTests
 
         public List<string> Checked { get; } = [];
 
+        public bool Owned { get; set; } = true;
+
         public Task<FormatMoveCheck> CheckAsync(string group, string id, CancellationToken cancellationToken)
         {
             Checked.Add(id);
@@ -234,5 +283,7 @@ public sealed class InstanceControlUpkeepDiagnosisTests
         }
 
         public IReadOnlyList<string> EnrollmentRecordNames(string group) => ["dst:state", "dst:ctl", "dst:enrollment", "src:enrollment"];
+
+        public Task<bool> EnrollmentOwnedAsync(string group, StateRecord state, CancellationToken cancellationToken) => Task.FromResult(Owned);
     }
 }

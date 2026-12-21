@@ -117,8 +117,9 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
         try
         {
             return await finishedFormat.CheckAsync(group, ahead.Id, cancellationToken).ConfigureAwait(false) == FormatMoveCheck.Finished
-                ? InstanceStateBeforeKeyMoveAdvice.Describe(group, state, ahead.Ep, ahead.Id, finishedFormat.EnrollmentRecordNames(group))
-                : null;
+                && await finishedFormat.EnrollmentOwnedAsync(group, state, cancellationToken).ConfigureAwait(false)
+                    ? InstanceStateBeforeKeyMoveAdvice.Describe(group, state, ahead.Ep, ahead.Id, finishedFormat.EnrollmentRecordNames(group))
+                    : null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -130,17 +131,30 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
     private static bool HoldsUnownedFence(IReadOnlyDictionary<string, string> fields, long ep) =>
         fields.TryGetValue(MoveScripts.ExitFenceEpochField, out var fence) && long.TryParse(fence, out var fenced) && fenced > ep;
 
-    // Only the source's records are looked at, for one above the enrollment's ep; the caller proves the key move before it says so.
+    // The source's records are looked at for one above the enrollment's ep. Only a committed done record, with every destination record the initial enrollment's own, leaves its identity to the caller to prove a key move by; any other record above the enrollment is the plain conflict.
     private async Task<(UpkeepVerdict Verdict, bool SrcMissing, (long Ep, string Id)? SrcAhead)> SourceAheadOfInitialAsync(string group, StateRecord state, CancellationToken cancellationToken)
     {
+        var ahead = false;
+        (long Ep, string Id)? done = null;
+        var foreign = false;
         foreach (var (side, _, fields) in await records.ReadAllAsync(group, cancellationToken).ConfigureAwait(false))
         {
-            if (side == RecordSide.Src && fields.TryGetValue(StateFields.Ep, out var text) && long.TryParse(text, out var ep) && ep > state.Ep)
+            var ep = 0L;
+            var hasEp = fields.TryGetValue(StateFields.Ep, out var text) && long.TryParse(text, out ep);
+            if (side == RecordSide.Src && hasEp && ep > state.Ep)
             {
-                return (UpkeepVerdict.IdentityConflict, false, (ep, fields.GetValueOrDefault(StateFields.Id) ?? string.Empty));
+                ahead = true;
+                if (fields.GetValueOrDefault(StateFields.Durable) == "1" && fields.GetValueOrDefault(StateFields.State) == KeyMoveStates.Done)
+                {
+                    done ??= (ep, fields.GetValueOrDefault(StateFields.Id) ?? string.Empty);
+                }
+            }
+            else if (side == RecordSide.Dst && fields.Count > 0 && (!hasEp || ep != state.Ep || fields.GetValueOrDefault(StateFields.Id) != state.Id))
+            {
+                foreign = true;
             }
         }
 
-        return (UpkeepVerdict.NotApplicable, false, null);
+        return ahead ? (UpkeepVerdict.IdentityConflict, false, foreign ? null : done) : (UpkeepVerdict.NotApplicable, false, null);
     }
 }

@@ -566,6 +566,46 @@ public sealed class InstanceGroupRulesTests
         monitor.ConflictDetail(Group).Should().Contain("ep 9, id km").And.Contain("remove the records of that enrollment, then enable the instance move again.");
         monitor.ConflictDetail("unknown group").Should().BeNull();
     }
+
+    [Fact]
+    public async Task A_slow_source_read_for_an_absent_state_keeps_its_evidence_however_long_it_takes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.SampledRecord = Sample(3, "fmt", KeyMoveStates.Done, durable: true, np: 0);
+        var slow = new TaskCompletionSource<FormatMoveCheck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _reader.FormatHang = slow;
+        var step = monitor.StepAsync(Group, ct);
+        await _reader.FormatCheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        _time.Advance(_options.RetryInterval * 3);
+        step.IsCompleted.Should().BeFalse("only the diagnostic read of an existing state is given up");
+        slow.SetResult(FormatMoveCheck.Finished);
+        await step.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.Follow && r.Alerts.Count == 0);
+        monitor.FollowedState(Group).Should().Match<StateRecord>(s => s.State == KeyMoveStates.Off);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_control_record_or_enrollment_of_another_identity_keeps_the_plain_conflict_and_reads_no_key_move(bool control)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+        _reader.DestinationSample = control ? Sample(7, "newer", KeyMoveStates.Off, durable: true, np: 0) : null;
+        _reader.EnrollmentOwned = control;
+
+        await monitor.StepAsync(Group, ct);
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("identity_conflict") && !r.Alerts.Contains("instance_state_before_key_move"));
+        _reader.FormatChecks.Should().Be(0);
+    }
     [Fact]
     public async Task A_state_that_is_not_older_than_a_finished_key_move_is_no_conflict_and_reads_no_key_move()
     {
@@ -792,6 +832,10 @@ public sealed class InstanceGroupRulesTests
 
         public Exception? NamesFail { get; set; }
 
+        public bool EnrollmentOwned { get; set; } = true;
+
+        public ControlSample? DestinationSample { get; set; }
+
         public TaskCompletionSource FormatCheckStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<StateRecord?> ReadAsync(string group, CancellationToken cancellationToken) =>
@@ -825,7 +869,13 @@ public sealed class InstanceGroupRulesTests
                 return Task.FromException<ControlSample?>(new NotSupportedException("The state reader has no source instance."));
             }
 
-            return DstSampleDown ? Task.FromException<ControlSample?>(new TimeoutException("the Dst control records cannot be sampled")) : Task.FromResult(SampledRecord);
+            if (DstSampleDown)
+            {
+                return Task.FromException<ControlSample?>(new TimeoutException("the Dst control records cannot be sampled"));
+            }
+
+            // The destination alone holds the control record of its own state, unless a test puts another there.
+            return Task.FromResult(DestinationSample ?? (StoredState is { IsInitialEnrollment: true } own ? new ControlSample(own.Ep, own.Id, own.State, own.Direction, own.Durable) : SampledRecord));
         }
 
         public Task<FormatMoveCheck> CheckFormatMoveAsync(string group, string id, CancellationToken cancellationToken)
@@ -839,6 +889,8 @@ public sealed class InstanceGroupRulesTests
 
             return FormatCheckFails ? Task.FromException<FormatMoveCheck>(new TimeoutException("the Src is down")) : Task.FromResult(FormatResult);
         }
+
+        public Task<bool> EnrollmentOwnedAsync(string group, StateRecord state, CancellationToken cancellationToken) => Task.FromResult(EnrollmentOwned);
 
         public IReadOnlyList<string> EnrollmentRecordNames(string group) => NamesFail is { } fail ? throw fail : ["dst:state", "dst:ctl", "dst:enrollment", "src:enrollment"];
 

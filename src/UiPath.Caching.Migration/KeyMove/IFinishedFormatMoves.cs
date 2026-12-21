@@ -6,4 +6,7 @@ internal interface IFinishedFormatMoves
     Task<FormatMoveCheck> CheckAsync(string group, string id, CancellationToken cancellationToken);
 
     IReadOnlyList<string> EnrollmentRecordNames(string group);
+
+    /// <summary>True when both enrollment records still hold the bootstrap value of <paramref name="state"/>, as no enrollment of another identity can.</summary>
+    Task<bool> EnrollmentOwnedAsync(string group, StateRecord state, CancellationToken cancellationToken);
 }

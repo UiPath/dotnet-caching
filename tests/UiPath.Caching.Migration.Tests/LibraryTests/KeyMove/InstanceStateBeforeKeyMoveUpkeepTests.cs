@@ -46,6 +46,27 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
     }
 
     [Fact]
+    public async Task An_enrollment_record_or_destination_control_record_of_another_identity_is_reported_as_a_plain_identity_conflict()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var state = await InitialEnrollmentAsync(rk);
+        await WriteKeyMoveAsync(rk, state.Ep + 10, finished: true);
+        await WriteEnrollmentsAsync(rk, state, "used:someoneelse:cs");
+
+        await rk.Upkeep.CheckOnceAsync(rk.Kit.Group, TestContext.Current.CancellationToken);
+
+        rk.Reports.Should().ContainSingle().Which.Kind.Should().Be("identity_conflict");
+
+        rk.Reports.Clear();
+        await WriteEnrollmentsAsync(rk, state, $"used:{state.Id}:{state.CacheSet}");
+        await rk.Kit.RawDst.HashSetAsync(rk.Kit.DstRecord, [new(StateFields.Ep, state.Ep + 5), new(StateFields.Id, "newer"), new(StateFields.State, KeyMoveStates.Off), new(StateFields.Durable, "1")]);
+
+        await rk.Upkeep.CheckOnceAsync(rk.Kit.Group, TestContext.Current.CancellationToken);
+
+        rk.Reports.Should().ContainSingle().Which.Kind.Should().Be("identity_conflict");
+    }
+
+    [Fact]
     public async Task A_failed_read_of_the_key_move_is_no_upkeep_failure_and_leaves_the_plain_conflict()
     {
         await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
@@ -90,7 +111,15 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
         await rk.Kit.RawDst.HashSetAsync(rk.Kit.StateKey, StateFields.FreshInstance, seeded.Id);
         var state = (await rk.Kit.ReadStateAsync())!;
         state.IsInitialEnrollment.Should().BeTrue();
+        await WriteEnrollmentsAsync(rk, state, $"used:{state.Id}:{state.CacheSet}");
         return state;
+    }
+
+    private static async Task WriteEnrollmentsAsync(InstanceRecoveryKit rk, StateRecord state, string source)
+    {
+        var kit = rk.Kit;
+        await kit.RawDst.HashSetAsync(kit.Placement.Names(RecordSide.Dst).InstanceEnrollment(kit.Group, RecordSide.Dst), MoveScripts.EnrollmentField, $"used:{state.Id}:{state.CacheSet}");
+        await kit.RawSrc.HashSetAsync(kit.Placement.Names(RecordSide.Src).InstanceEnrollment(kit.Group, RecordSide.Src), MoveScripts.EnrollmentField, source);
     }
 
     // The group's key move as it stays on the source: its control record, and its own state hash, which the instance move's check reads.

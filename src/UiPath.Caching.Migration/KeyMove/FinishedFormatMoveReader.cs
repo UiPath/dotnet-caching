@@ -16,6 +16,17 @@ internal sealed class FinishedFormatMoveReader(MoveViews views, SideConnections 
     /// <summary>The names of the records an instance enrollment of the group leaves behind, which an enable made before the key move left standing.</summary>
     public IReadOnlyList<string> EnrollmentRecordNames(string group) => placement.EnrollmentRecordNames(group);
 
+    public async Task<bool> EnrollmentOwnedAsync(string group, StateRecord state, CancellationToken cancellationToken)
+    {
+        var dstKey = placement.Names(RecordSide.Dst).InstanceEnrollment(group, RecordSide.Dst);
+        var srcKey = placement.Names(RecordSide.Src).InstanceEnrollment(group, RecordSide.Src);
+        var dst = conns.Barrier(RecordSide.Dst).HashGetAsync(dstKey, MoveScripts.EnrollmentField, Master);
+        var src = conns.Barrier(RecordSide.Src).HashGetAsync(srcKey, MoveScripts.EnrollmentField, Master);
+        var fresh = $"fresh:{state.Id}:{state.CacheSet}";
+        var used = $"used:{state.Id}:{state.CacheSet}";
+        return IsBootstrap(await dst.WaitAsync(cancellationToken).ConfigureAwait(false), fresh, used) && IsBootstrap(await src.WaitAsync(cancellationToken).ConfigureAwait(false), fresh, used);
+    }
+
     public async Task<FormatMoveCheck> CheckAsync(string group, string id, CancellationToken cancellationToken)
     {
         var state = await ReadStateAsync(group, cancellationToken).ConfigureAwait(false);
@@ -26,6 +37,8 @@ internal sealed class FinishedFormatMoveReader(MoveViews views, SideConnections 
 
         return state.Durable && state.Swept == state.Id && await ClosedAsync(group, state, cancellationToken).ConfigureAwait(false) ? FormatMoveCheck.Finished : FormatMoveCheck.Unfinished;
     }
+
+    private static bool IsBootstrap(RedisValue value, string fresh, string used) => value == fresh || value == used;
 
     // The in-place move keeps its state under no connection prefix, and its claim and control records under it.
     private async Task<StateRecord?> ReadStateAsync(string group, CancellationToken cancellationToken)
