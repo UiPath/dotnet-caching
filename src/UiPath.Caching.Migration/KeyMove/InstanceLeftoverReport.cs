@@ -73,9 +73,19 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
     }
 
     // The unclaimed listing is told only when there is one, so a report of in-place leftovers alone reads as it did.
-    private string UnclaimedDetail => Unclaimed == 0
-        ? string.Empty
-        : string.Create(CultureInfo.InvariantCulture, $",unclaimed_listing={UnclaimedDigest}") + (UnclaimedUnlisted > 0 ? string.Create(CultureInfo.InvariantCulture, $",unclaimed_unlisted={UnclaimedUnlisted}") : string.Empty);
+    private string UnclaimedDetail
+    {
+        get
+        {
+            if (Unclaimed == 0)
+            {
+                return string.Empty;
+            }
+
+            var listing = string.Create(CultureInfo.InvariantCulture, $",unclaimed_listing={UnclaimedDigest}");
+            return UnclaimedUnlisted > 0 ? listing + string.Create(CultureInfo.InvariantCulture, $",unclaimed_unlisted={UnclaimedUnlisted}") : listing;
+        }
+    }
 
     public static InstanceLeftoverReport Of(InstanceInventory inventory, long cap, bool atClose, int namesToLog = 0, long unclaimedCap = 0)
     {

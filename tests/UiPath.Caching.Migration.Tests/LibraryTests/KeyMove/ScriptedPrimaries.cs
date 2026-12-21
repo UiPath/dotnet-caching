@@ -74,6 +74,9 @@ internal sealed class ScriptedPrimary
 
     public List<RedisKey> HashLengthReads { get; } = [];
 
+    // The key of every PTTL the primary answered, in order.
+    public List<RedisKey> LifetimeReads { get; } = [];
+
     // The MATCH pattern of every SCAN the primary answered; the keys of a page are the ones that match it.
     public List<string> ScanPatterns { get; } = [];
 
@@ -143,6 +146,7 @@ internal sealed class ScriptedPrimary
 
     private RedisResult Pttl(RedisKey key)
     {
+        LifetimeReads.Add(key);
         var remaining = ExpireAtFirstPttl.Remove(key) ? -2 : NextLifetime(key);
         if (ReplaceAtFirstPttl.Remove(key, out var replacement))
         {

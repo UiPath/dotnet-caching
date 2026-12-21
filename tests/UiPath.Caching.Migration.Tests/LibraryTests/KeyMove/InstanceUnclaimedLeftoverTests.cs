@@ -221,17 +221,53 @@ public sealed class InstanceUnclaimedLeftoverTests
     public async Task An_unclaimed_key_the_operator_allowed_is_left_out_whatever_the_cap_and_never_counts_toward_it()
     {
         var allowed = new[] { "lib:orphan:1" };
-        var primary = () => Keys(("lib:orphan:1", "string"), ("lib:orphan:2", "string"));
 
-        var tolerant = await ReaderOf(primary(), allowedKeys: allowed).ReadAsync(Budget, Ct);
-        var strict = await ReaderOf(primary(), allowedKeys: allowed).ReadAsBeforeAsync(Budget, Ct);
+        var tolerant = await ReaderOf(Primary(), allowedKeys: allowed).ReadAsync(Budget, Ct);
+        var strict = await ReaderOf(Primary(), allowedKeys: allowed).ReadAsBeforeAsync(Budget, Ct);
 
         tolerant.UnclaimedLeftovers.Keys.Should().Equal(Convert.ToHexString("app:lib:orphan:2"u8));
         tolerant.Invalid.Should().Be(0);
         strict.Invalid.Should().Be(1, "the allowed key is left out as it always was; the other one counts");
         strict.UnclaimedLeftovers.Count.Should().Be(0);
+
+        static ScriptedPrimary Primary() => Keys(("lib:orphan:1", "string"), ("lib:orphan:2", "string"));
     }
 
+    [Theory]
+    [InlineData(true, true, 0)]
+    [InlineData(true, false, 1)]
+    [InlineData(false, true, 1)]
+    [InlineData(false, false, 2)]
+    public async Task The_expiry_is_read_only_for_the_leftovers_of_a_kind_some_cap_tolerates(bool inPlaceAsBefore, bool unclaimedAsBefore, int reads)
+    {
+        var primary = Keys(("lib:rows:1", "string"), ("lib:orphan:1", "string"));
+
+        await ReaderOf(primary).ReadAsBeforeAsync(Budget, inPlaceAsBefore, unclaimedAsBefore, Ct);
+
+        primary.LifetimeReads.Should().HaveCount(reads, "a key folded back to what it was before the kind existed is never asked for its expiry");
+    }
+
+    [Fact]
+    public async Task An_allowed_unclaimed_key_is_never_asked_for_its_expiry_and_so_a_denied_PTTL_cannot_block_it()
+    {
+        var primary = Keys(("lib:orphan:1", "string"), ("lib:orphan:2", "string"));
+
+        var inventory = await ReaderOf(primary, allowedKeys: ["lib:orphan:1"]).ReadAsync(Budget, Ct);
+
+        primary.LifetimeReads.Should().Equal([(RedisKey)(AppPrefix + "lib:orphan:2")], "only the key a cap could tolerate is read");
+        inventory.UnclaimedLeftovers.Count.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task With_no_cap_and_an_allowed_orphan_no_expiry_is_read_at_all()
+    {
+        var primary = Keys(("lib:orphan:1", "string"), ("lib:orphan:2", "hash"));
+
+        var inventory = await ReaderOf(primary, allowedKeys: ["lib:orphan:1"]).ReadAsBeforeAsync(Budget, Ct);
+
+        primary.LifetimeReads.Should().BeEmpty();
+        inventory.Invalid.Should().Be(1);
+    }
     [Fact]
     public async Task The_distinct_movable_count_is_the_base_of_the_unclaimed_percent_too()
     {

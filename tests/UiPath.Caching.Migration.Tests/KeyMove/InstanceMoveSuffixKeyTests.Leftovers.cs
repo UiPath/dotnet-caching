@@ -113,7 +113,8 @@ public sealed partial class InstanceMoveSuffixKeyTests
         await fleet.StampDryRunAsync();
         await fleet.StepUntilAsync(_ => fleet.Alerts.Any(alert => alert.Code == GateRefused && alert.Detail.Contains("source_inventory", StringComparison.Ordinal)));
 
-        fleet.Alerts.Should().Contain(alert => alert.Code == GateRefused && InvalidSourceKeys().IsMatch(alert.Detail), "an in-place cap tolerates no unclaimed key", fleet.Diagnostics());
+        // An in-place cap tolerates no unclaimed key, so the start is refused on the invalid key.
+        fleet.Alerts.Should().Contain(alert => alert.Code == GateRefused && InvalidSourceKeys().IsMatch(alert.Detail), fleet.Diagnostics());
         (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Off);
         (await RawAsync(TwoServerFixture.Src!, orphan)).Should().ContainKey(orphan);
     }
@@ -221,6 +222,51 @@ public sealed partial class InstanceMoveSuffixKeyTests
         (await RawAsync(TwoServerFixture.Src!, DataPattern(fleet))).Should().HaveCount(3);
     }
 
+    // An unclaimed key has no cache that explains it, so the close reads it with the leader's own caps: with none it is an invalid key, as before the kind existed.
+    [Fact]
+    public async Task U_an_unclaimed_key_written_after_the_start_blocks_the_close_when_no_unclaimed_cap_tolerates_it()
+    {
+        await using var fleet = await StartAsync(Suffix);
+        await WriteAsync(fleet, Suffix, 1, 2, 3);
+        await MoveToCopiedAsync(fleet);
+        var orphan = Orphan(fleet, 42);
+        await WriteUnclaimedAsync(TimeSpan.FromHours(1), orphan);
+
+        await fleet.SetFlagAsync(Done);
+        await fleet.StepUntilAsync(_ => fleet.Alerts.Any(alert => alert.Code == GateRefused && alert.Detail.Contains("unclassified_source_residue", StringComparison.Ordinal)));
+
+        fleet.Alerts.Should().Contain(alert => alert.Code == GateRefused && alert.Detail.Contains("unclassified_source_residue", StringComparison.Ordinal), fleet.Diagnostics());
+        (await fleet.StateAsync()).State.Should().NotBe(KeyMoveStates.Done);
+        (await RawAsync(TwoServerFixture.Src!, orphan)).Should().ContainKey(orphan, "the source is not retired over a key nobody approved");
+    }
+
+    [Fact]
+    public async Task U_an_unclaimed_key_written_after_the_start_closes_when_an_unclaimed_cap_tolerates_it()
+    {
+        await using var fleet = await StartAsync(UnclaimedSettings(1), Suffix);
+        await WriteAsync(fleet, Suffix, 1, 2, 3);
+        await MoveToCopiedAsync(fleet);
+        var orphan = Orphan(fleet, 42);
+        await WriteUnclaimedAsync(TimeSpan.FromHours(1), orphan);
+
+        await fleet.SetFlagAsync(Done);
+        await fleet.AdvanceAsync(KeyMoveStates.Done);
+
+        (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Done, fleet.Diagnostics());
+        (await RawAsync(TwoServerFixture.Src!, orphan)).Should().ContainKey(orphan);
+        fleet.Alerts.Should().NotContain(alert => alert.Code == "instance_leftovers_grew", "one key is within a cap of one");
+    }
+
+    private static async Task MoveToCopiedAsync(InstanceMoveFleet fleet)
+    {
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        foreach (var (stage, flag) in Forward)
+        {
+            await fleet.SetFlagAsync(flag);
+            await fleet.AdvanceAsync(stage);
+        }
+    }
     // A refusal while the nodes still agree on their view is no news; one that names the keys of the source is.
     private static bool TellsOfKeys(string detail) => detail.Contains("in_place", StringComparison.Ordinal) || detail.Contains("unclaimed", StringComparison.Ordinal) || detail.Contains("invalid=", StringComparison.Ordinal) || detail.Contains("foreign_source_keys=", StringComparison.Ordinal);
 

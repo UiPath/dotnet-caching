@@ -51,9 +51,7 @@ internal sealed record InstanceMoveGateSettings(
     public bool NeedsDistinctBase => MaxInPlacePercent > 0 || MaxUnclaimedPercent > 0;
 
     /// <summary>What a node advertises of its leftover settings, so the leader can see that the fleet agrees on them: the four caps and the expiry rule, in one token value; null when no cap tolerates a leftover, which is also what a build that knows no leftover caps advertises. The log setting changes no verdict and is left out.</summary>
-    public string? AdvertisedLeftoverCaps => InPlaceEnabled || UnclaimedEnabled
-        ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"ik{MaxInPlaceKeys}/ip{Canonical(MaxInPlacePercent)}/uk{MaxUnclaimedKeys}/up{Canonical(MaxUnclaimedPercent)}/rx{(RequireExpiry ? 1 : 0)}")
-        : null;
+    public string? AdvertisedLeftoverCaps => InPlaceEnabled || UnclaimedEnabled ? LeftoverCapsToken() : null;
 
     public bool LeftoversAreValid => MaxInPlaceKeys >= 0 && MaxInPlacePercent is >= 0 and <= 100 && MaxUnclaimedKeys >= 0 && MaxUnclaimedPercent is >= 0 and <= 100;
 
@@ -79,4 +77,10 @@ internal sealed record InstanceMoveGateSettings(
     private static bool KeysAreValid(IReadOnlyList<string>? keys) => keys is null || keys.All(key => !string.IsNullOrWhiteSpace(key));
 
     private static bool IsSha256(string? text) => text is { Length: 64 } && text.All(ClaimGrammar.IsHex);
+
+    private string LeftoverCapsToken()
+    {
+        var expiry = RequireExpiry ? 1 : 0;
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"ik{MaxInPlaceKeys}/ip{Canonical(MaxInPlacePercent)}/uk{MaxUnclaimedKeys}/up{Canonical(MaxUnclaimedPercent)}/rx{expiry}");
+    }
 }

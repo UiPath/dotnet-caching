@@ -459,7 +459,7 @@ internal static partial class InstanceMoveGates
         var destination = SampleCloseFlagsAsync(input.Destination, group, period, window.AuthorizesTransition, stop.Token);
         try
         {
-            return await ReadInventoryAsync(input, window, RecordSide.Src, null, KeyMoveGateIds.CloseInventory, failures, new(refresh, DistinctMovable: input.Settings.NeedsDistinctBase), cancellationToken).ConfigureAwait(false);
+            return await ReadInventoryAsync(input, window, RecordSide.Src, null, KeyMoveGateIds.CloseInventory, failures, new(refresh, DistinctMovable: input.Settings.NeedsDistinctBase, UnclaimedAsBefore: !input.Settings.UnclaimedEnabled), cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -494,8 +494,9 @@ internal static partial class InstanceMoveGates
     private static void CheckCloseResidue(InstanceMoveGateInput input, StateRecord state, InstanceInventory inventory, GateWindow window, List<GateFailure> failures)
     {
         var caches = input.Caches;
-        // The close never fails on a leftover that passed the safety test, whatever the caps of the leader that runs it: the caps are not stored with the move, and a replacement leader may hold others, or a percent cap whose data has drained.
-        // It only reports growth, and only when this leader's cap is above zero and the count passes it.
+        // An in-place leftover that passed the safety test never fails the close, whatever the caps of the leader that runs it: a cache explains it, and the caps are not stored with the move.
+        // An unclaimed key has no cache that explains it, so the close reads that kind with this leader's caps: with both at zero it is an invalid key, as before the kind existed, and so blocks the close; with a cap above zero it never fails the close.
+        // Either kind only reports growth, and only when this leader's cap for it is above zero and the count passes it.
         window.Leftovers = InstanceLeftoverReport.Of(inventory, input.Settings.InPlaceCap(inventory.CapBase), atClose: true, unclaimedCap: input.Settings.UnclaimedCap(inventory.CapBase));
         if (inventory.Invalid > 0 || !CloseCachesKnown(caches, state, inventory))
         {

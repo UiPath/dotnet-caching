@@ -248,36 +248,60 @@ public sealed partial class InstanceMoveGateTests
     [InlineData(3, 2, true)]
     public async Task The_close_alerts_when_the_unclaimed_leftovers_grow_past_the_cap_and_never_fails_on_them(int leftovers, long cap, bool alerts)
     {
-        var input = CloseInput(Inventory() with { UnclaimedLeftovers = Leftovers(leftovers, invalid: leftovers) }, new InstanceMoveGateSettings { MaxUnclaimedKeys = cap });
+        var input = AsTheReaderAnswers(CloseInput(Inventory() with { UnclaimedLeftovers = Leftovers(leftovers, invalid: leftovers) }, new InstanceMoveGateSettings { MaxUnclaimedKeys = cap }));
 
         var decision = await InstanceMoveGates.CloseDecisionAsync(input, Ct);
 
-        decision.Failures.Should().BeEmpty("an unclaimed leftover is no invalid key at the close, and growth only alerts");
+        decision.Failures.Should().BeEmpty("with a cap above zero an unclaimed leftover is no invalid key at the close, and growth only alerts");
         decision.Leftovers!.AtClose.Should().BeTrue();
         (decision.Leftovers.Unclaimed, decision.Leftovers.UnclaimedCap).Should().Be((leftovers, cap));
         decision.Leftovers.AlertFor(gatePassed: true, bound: true)?.Code.Should().Be(alerts ? "instance_leftovers_grew" : null);
     }
 
     [Theory]
-    [InlineData(0, 0, 1, false)]
-    [InlineData(0, 50, 1, false)]
-    [InlineData(0, 50, 4, false)]
-    [InlineData(2, 50, 3, true)]
-    [InlineData(2, 50, 2, false)]
-    [InlineData(0, 0, 2, false)]
-    public async Task The_close_never_refuses_an_unclaimed_leftover_whatever_the_caps_of_its_leader_and_alerts_only_past_a_cap_above_zero(long keys, decimal percent, int leftovers, bool alerts)
+    [InlineData(0, 0, 1, true, false)]
+    [InlineData(0, 0, 2, true, false)]
+    [InlineData(0, 50, 1, false, false)]
+    [InlineData(0, 50, 4, false, false)]
+    [InlineData(2, 50, 3, false, true)]
+    [InlineData(2, 50, 2, false, false)]
+    public async Task The_close_reads_unclaimed_keys_with_its_leaders_caps_so_that_with_both_at_zero_they_are_invalid_and_otherwise_never_refused(long keys, decimal percent, int leftovers, bool refused, bool alerts)
     {
         var inventory = Inventory(movable: 0) with { UnclaimedLeftovers = Leftovers(leftovers, invalid: leftovers) };
-        var input = CloseInput(inventory, new InstanceMoveGateSettings { MaxUnclaimedKeys = keys, MaxUnclaimedPercent = percent });
+        var input = AsTheReaderAnswers(CloseInput(inventory, new InstanceMoveGateSettings { MaxUnclaimedKeys = keys, MaxUnclaimedPercent = percent }));
 
         var decision = await InstanceMoveGates.CloseDecisionAsync(input, Ct);
 
-        decision.Failures.Should().BeEmpty("a replacement leader with other caps, or none, or a percent cap whose data has drained, must close what the start tolerated");
+        if (refused)
+        {
+            decision.Failures.Should().Contain(new GateFailure(KeyMoveGateIds.CloseInventory, "unclassified_source_residue"), "with no cap an unclaimed key written after the start is the invalid key it is on main, and the source is not retired over it");
+            decision.Leftovers!.Unclaimed.Should().Be(0, "it is counted as invalid, not as a tolerated leftover");
+        }
+        else
+        {
+            decision.Failures.Should().BeEmpty("a cap above zero tolerates the kind at the close, even a percent cap whose data has drained");
+        }
+
         decision.Leftovers!.AlertFor(gatePassed: true, bound: true)?.Code.Should().Be(alerts ? "instance_leftovers_grew" : null);
     }
 
     [Fact]
-    public async Task A_replacement_leader_with_no_caps_resumes_a_pending_close_of_a_move_that_started_with_a_tolerated_unclaimed_leftover()
+    public async Task The_close_asks_the_reader_for_unclaimed_keys_as_before_only_when_both_unclaimed_caps_are_zero_and_leaves_the_in_place_kind_to_its_leftover_rule()
+    {
+        var seen = new List<GateInventoryRead>();
+        foreach (var settings in new[] { new InstanceMoveGateSettings(), new InstanceMoveGateSettings { MaxInPlaceKeys = 1 }, new InstanceMoveGateSettings { MaxUnclaimedKeys = 1 }, new InstanceMoveGateSettings { MaxUnclaimedPercent = 5 } })
+        {
+            var input = CloseInput(Inventory(), settings);
+            input = input with { Source = input.Source with { Inventory = (_, request, _) => { seen.Add(request); return Task.FromResult((Inventory(), false)); } } };
+            await InstanceMoveGates.CloseDecisionAsync(input, Ct);
+        }
+
+        seen.Select(request => (request.UnclaimedAsBefore, request.InPlaceAsBefore, request.DistinctMovable)).Should().Equal((true, false, false), (true, false, false), (false, false, false), (false, false, true));
+    }
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    public async Task A_replacement_leader_resumes_a_pending_close_of_a_move_that_started_with_a_tolerated_unclaimed_leftover_only_with_an_unclaimed_cap(long keys, bool resumes)
     {
         var input = WithOwnClaims(Ready());
         var copied = PlannerKit.State(KeyMoveStates.Copied, nPop: 1, claim: OwnToken, residue: new Dictionary<string, long> { ["a"] = 0 })
@@ -290,7 +314,7 @@ public sealed partial class InstanceMoveGateTests
         input = WithViews(input with
         {
             Start = start,
-            Settings = new InstanceMoveGateSettings(CapacityReserveBytes: input.Settings.CapacityReserveBytes),
+            Settings = new InstanceMoveGateSettings(CapacityReserveBytes: input.Settings.CapacityReserveBytes) { MaxUnclaimedKeys = keys },
             ReadCanary = (_, state, _) => Task.FromResult<InstanceCanaryEvidence?>(Canary(copied, input.Time.GetUtcNow(), input.Time)),
             Destination = input.Destination with
             {
@@ -298,16 +322,24 @@ public sealed partial class InstanceMoveGateTests
                 ReadView = (_, _) => Task.FromResult(new InstanceSideView(pending, start.Advertised, start.ViewStable)),
             },
         });
-        input = WithSource(input, inventory);
+        input = AsTheReaderAnswers(WithSource(input, inventory));
         var options = PlannerKit.Defaults with { CloseDelay = TimeSpan.Zero, CloseConfirm = TimeSpan.Zero };
         var recovery = InstanceMoveGates.WithRecovery(new SequenceOptions(), input, options).RecheckInstanceGate!;
 
         var resumed = await recovery(Group, pending, Ct);
 
-        resumed.Failures.Should().BeEmpty();
-        resumed.Approval.Should().NotBeNull();
-        resumed.Leftovers!.Unclaimed.Should().Be(2);
-        resumed.Leftovers.AlertFor(gatePassed: true, bound: true).Should().BeNull("with no cap there is no growth to report");
+        if (resumes)
+        {
+            resumed.Failures.Should().BeEmpty();
+            resumed.Approval.Should().NotBeNull();
+            resumed.Leftovers!.Unclaimed.Should().Be(2);
+            resumed.Leftovers.AlertFor(gatePassed: true, bound: true)!.Code.Should().Be("instance_leftovers_grew", "two keys pass a cap of one");
+        }
+        else
+        {
+            resumed.Failures.Should().Contain(new GateFailure(KeyMoveGateIds.CloseInventory, "unclassified_source_residue"), "a leader with no unclaimed cap reads the keys as invalid, whatever the first leader tolerated");
+            resumed.Approval.Should().BeNull();
+        }
     }
 
     [Fact]
@@ -346,7 +378,24 @@ public sealed partial class InstanceMoveGateTests
         var settings = new InstanceMoveGateSettings { MaxUnclaimedKeys = 3 };
 
         (await CheckAsync(WithSource(Ready(), inventory), settings)).Should().BeEmpty("three leftovers are within a cap of three, listed or not");
-        (await InstanceMoveGates.CloseDecisionAsync(CloseInput(inventory, settings), Ct)).Failures.Should().BeEmpty();
+        (await InstanceMoveGates.CloseDecisionAsync(AsTheReaderAnswers(CloseInput(inventory, settings)), Ct)).Failures.Should().BeEmpty();
         (await CheckAsync(WithSource(Ready(), inventory), new InstanceMoveGateSettings { MaxUnclaimedKeys = 2 })).Should().ContainSingle().Which.Reason.Should().Contain("unclaimed=3/2,").And.Contain("unclaimed_unlisted=2");
+    }
+
+    // The reader folds a kind back into the invalid keys it was when the request says so; a fake that ignores the request would hide what the gate asks it for.
+    private static InstanceMoveGateInput AsTheReaderAnswers(InstanceMoveGateInput input)
+    {
+        var inner = input.Source.Inventory;
+        return input with
+        {
+            Source = input.Source with
+            {
+                Inventory = async (budget, request, cancellationToken) =>
+                {
+                    var (inventory, reused) = await inner(budget, request, cancellationToken);
+                    return (request.UnclaimedAsBefore ? inventory.WithUnclaimedLeftoversAsBefore() with { UnclaimedLeftovers = InstanceLeftovers.None } : inventory, reused);
+                },
+            },
+        };
     }
 }

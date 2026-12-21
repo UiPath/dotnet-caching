@@ -293,9 +293,9 @@ internal sealed class InstanceInventoryReader(
         var inventory = new InventoryTotals(raw.Database, listing, leftovers, unclaimed, distinctMovable);
         foreach (var primary in primaries)
         {
-            await foreach (var entry in ReadKeysAsync(primary, raw.Database, side.InventoryScopes, cancellationToken).ConfigureAwait(false))
+            await foreach (var entry in ReadKeysAsync(primary, raw.Database, side.InventoryScopes, cancellationToken, asBefore, leaveOutAllowed: true, stored).ConfigureAwait(false))
             {
-                Tally(inventory, AsBefore(entry, asBefore), stored);
+                Tally(inventory, entry, stored);
             }
         }
 
@@ -421,7 +421,7 @@ internal sealed class InstanceInventoryReader(
 
     // Every key is read with TYPE, so a key of a module's type is seen as that type, never as a native one: a module type's name has
     // nine characters, and no native type the move handles does. An owned key of such a type counts as invalid, and a foreign one is listed.
-    private async IAsyncEnumerable<InventoryEntry> ReadKeysAsync(IServer primary, int database, IReadOnlyList<InstanceSide.InventoryScope> scopes, [EnumeratorCancellation] CancellationToken cancellationToken)
+    private async IAsyncEnumerable<InventoryEntry> ReadKeysAsync(IServer primary, int database, IReadOnlyList<InstanceSide.InventoryScope> scopes, [EnumeratorCancellation] CancellationToken cancellationToken, KindsAsBefore asBefore = default, bool leaveOutAllowed = false, (InstanceAllowedKeys Keys, RecordSide Role)? stored = null)
     {
         // A side with a connection prefix scans only the keys under it, so another application's keys on a shared server are never read.
         for (var scope = 0; scope < scopes.Count; scope++)
@@ -433,6 +433,13 @@ internal sealed class InstanceInventoryReader(
                 (cursor, keys) = await ScanPageAsync(primary, database, cursor, scopes[scope], scope, cancellationToken).ConfigureAwait(false);
                 var entries = await ClassifyPageAsync(primary, database, keys, cancellationToken).ConfigureAwait(false);
                 entries = await ProveMaintainerKeysAsync(primary, database, entries, cancellationToken).ConfigureAwait(false);
+
+                // A leftover is read for its expiry only when a cap tolerates its kind and the operator did not allow its name: a read of the others is wasted, and a denied PTTL would block a key that nothing asks about.
+                if (leaveOutAllowed)
+                {
+                    entries = [.. entries.Select(entry => AsBefore(entry, asBefore)).Where(entry => !IsAllowed(entry, stored))];
+                }
+
                 entries = await ReadLifetimesAsync(primary, database, entries, cancellationToken).ConfigureAwait(false);
                 var tooLarge = await ReadTooLargeAsync(primary, database, entries, cancellationToken).ConfigureAwait(false);
                 foreach (var entry in entries)

@@ -49,6 +49,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             DestinationBarrierAllowsAdmin = AllowsAdmin(node.Connections.Barrier(RecordSide.Dst).Multiplexer),
             AllowedKeyRefusal = fresh ? AllowedKeyRefusalOf(gates) ?? PrefixFleetRefusal(gates.Settings, group, start.Fresh) : null,
             LeftoverFleetRefusal = fresh ? LeftoverFleetRefusalOf(gates.Settings, start.Fresh) : null,
+            CompareLeftoverCaps = fresh,
             ApprovedAllowedKeys = fresh ? InstanceAllowedKeys.Encode(gates.Settings, gates.Source, gates.Destination) : null,
             AllowedRecords = AllowedRecords,
             SourceControlSplit = SplitsControl(node.Placement.Names(RecordSide.Src), capabilities.Source),

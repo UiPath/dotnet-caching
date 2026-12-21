@@ -1075,19 +1075,7 @@ public static partial class RouterServiceCollectionExtensions
         var factoryCachePrefixes = FactoryCachePrefixes(root, builder.KeyMove);
         var logger = root.GetService<ILoggerFactory>()?.CreateLogger("UiPath.Caching.Migration") ?? NullLogger.Instance;
         var clock = root.GetRequiredService<TimeProvider>();
-        var core = new RouterCore(clock, new PolledGroups<bool>(builder.ListGroups(), builder.LibraryPredicate!, builder.LibraryPollInterval, clock), logger)
-        {
-            BypassFlag = builder.BypassFlag is { } flag ? new PolledFlag(flag, builder.BypassPollInterval, clock) : null,
-            SourceTimeoutResolver = builder.SourceTimeout is { } explicitTimeout ? () => (explicitTimeout, SourceClientTimeout.FromBuilder) : () => SourceClientTimeout.Resolve(builder.SourceDatabase, logger),
-            CleanupBound = builder.CleanupBound,
-            SourceDatabase = builder.SourceDatabase is { } source ? _ => ValueTask.FromResult(source()) : SourceDatabaseAsync,
-        };
-        async ValueTask<StackExchange.Redis.IDatabase> SourceDatabaseAsync(CancellationToken token)
-        {
-            var connector = RouterConnector(root, builder);
-            await connector.ConnectAsync(token).ConfigureAwait(false);
-            return connector.Database;
-        }
+        var core = RouterCoreOf(root, builder, clock, logger);
 
         try
         {
@@ -1101,9 +1089,7 @@ public static partial class RouterServiceCollectionExtensions
             var setup = AdvertisementSetup.TryCreate(root, builder, processId, section, logger);
             var timings = builder.KeyMove is { Groups.Count: > 0 } ? ReadKeyMoveOptions(section) : null;
             var listening = builder.InstanceMove?.Groups.ToDictionary(group => group, _ => new InstanceListening(), StringComparer.Ordinal);
-            var keyMove = builder.KeyMove is { } phaseSetup
-                ? CreateKeyMoveNode(root, builder, WithListening(phaseSetup, listening, streams) with { FactoryCachePrefixes = factoryCachePrefixes, LeftoverCaps = builder.InstanceMove is not null ? InstanceMoveGateConfiguration.Read(section).AdvertisedLeftoverCaps : null }, section, setup?.LivenessWindow, timings, core.Clock)
-                : null;
+            var keyMove = KeyMoveNodeOf(root, builder, section, setup, streams, factoryCachePrefixes, listening, timings, core.Clock);
             core.KeyMoveVersions = keyMove?.Versions;
             if (streams is not null && keyMove is not null)
             {
@@ -1144,6 +1130,46 @@ public static partial class RouterServiceCollectionExtensions
             core.DisposeResources();
             throw;
         }
+    }
+
+    private static RouterCore RouterCoreOf(IServiceProvider root, RouterBuilder builder, TimeProvider clock, ILogger logger)
+    {
+        return new RouterCore(clock, new PolledGroups<bool>(builder.ListGroups(), builder.LibraryPredicate!, builder.LibraryPollInterval, clock), logger)
+        {
+            BypassFlag = builder.BypassFlag is { } flag ? new PolledFlag(flag, builder.BypassPollInterval, clock) : null,
+            SourceTimeoutResolver = builder.SourceTimeout is { } explicitTimeout ? () => (explicitTimeout, SourceClientTimeout.FromBuilder) : () => SourceClientTimeout.Resolve(builder.SourceDatabase, logger),
+            CleanupBound = builder.CleanupBound,
+            SourceDatabase = builder.SourceDatabase is { } source ? _ => ValueTask.FromResult(source()) : SourceDatabaseAsync,
+        };
+
+        async ValueTask<StackExchange.Redis.IDatabase> SourceDatabaseAsync(CancellationToken token)
+        {
+            var connector = RouterConnector(root, builder);
+            await connector.ConnectAsync(token).ConfigureAwait(false);
+            return connector.Database;
+        }
+    }
+
+    private static KeyMoveNode? KeyMoveNodeOf(IServiceProvider root, RouterBuilder builder, IConfigurationSection section, AdvertisementSetup? setup, InstanceStreams? streams, IReadOnlyList<string> factoryCachePrefixes, Dictionary<string, InstanceListening>? listening, KeyMoveOptions? timings, TimeProvider clock)
+    {
+        if (builder.KeyMove is not { } phaseSetup)
+        {
+            return null;
+        }
+
+        var advertised = WithListening(phaseSetup, listening, streams) with { FactoryCachePrefixes = factoryCachePrefixes, LeftoverCaps = LeftoverCapsOf(builder, section) };
+        return CreateKeyMoveNode(root, builder, advertised, section, setup?.LivenessWindow, timings, clock);
+    }
+
+    // What the node tells the leader of the leftover caps it reads; nothing when it has no instance move or tolerates no leftover.
+    private static string? LeftoverCapsOf(RouterBuilder builder, IConfigurationSection section)
+    {
+        if (builder.InstanceMove is null)
+        {
+            return null;
+        }
+
+        return InstanceMoveGateConfiguration.Read(section).AdvertisedLeftoverCaps;
     }
 
     // The checks that need no connection; the tagged source prefix is read at library start.
