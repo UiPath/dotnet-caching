@@ -118,6 +118,35 @@ public sealed class MoverPaceTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task The_admin_alert_is_raised_while_the_move_is_paused_and_not_only_once_the_pause_ends()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync(["k0", "k1"]);
+        var health = new MoveRateTests.FakeHealth { Next = () => throw new RedisCommandException("This operation is not available unless admin mode is enabled: INFO") };
+        var rate = new PausedMoveRate(Fast(kit.Kit.Time, health, o => o.StartKeysPerSecond = 1e9));
+        var host = kit.Host(rate: rate);
+        host.Start();
+        try
+        {
+            for (var i = 0; i < 20 && !kit.Kit.Plane.Alerts.Any(a => a.Code == "health_admin_unavailable"); i++)
+            {
+                kit.Kit.Time.Advance(await kit.Kit.Time.NextTimerAsync(Ct));
+            }
+
+            kit.Kit.Plane.Alerts.Should().ContainSingle(a => a.Code == "health_admin_unavailable", "the unit is still paused, and the refusal is already reported");
+            (await kit.PassedAsync()).Should().BeFalse();
+            rate.Pause = null;
+            await kit.WaitForPassAsync(host);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+
+        kit.Kit.Plane.Alerts.Where(a => a.Code == "health_admin_unavailable").Should().ContainSingle();
+    }
+
+    [Fact]
     public async Task The_admin_alert_is_raised_once_for_the_move_however_long_the_hold_lasts()
     {
         await using var kit = await MoverKit.CreateAsync(fixture);
@@ -1029,7 +1058,7 @@ public sealed class MoverPaceTests(RedisFixture fixture)
 
         public string? HoldDetail(string unit) => inner.HoldDetail(unit);
 
-    public bool FirstHold(string group) => inner.FirstHold(group);
+        public bool FirstHold(string group) => inner.FirstHold(group);
 
         public TimeSpan Reserve(string unit, int keys, long bytes) => inner.Reserve(unit, keys, bytes);
 

@@ -20,9 +20,9 @@ internal sealed class MoverPasses(IScanUnits units, IDatabase database, MoveKeyN
         {
             return await EvaluateAsync(group, direction, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        catch (Exception ex) when (ex is RedisException or TimeoutException || RedisUtils.IsAdminModeRequired(ex) || RedisUtils.RefusesScript(ex))
         {
-            // A pass that cannot be read is no evidence that it finished.
+            // A pass that cannot be read is no evidence that it finished; a server that refuses the run id read (admin mode and scripts) is no exception, and its refusal derives from no RedisException.
             return null;
         }
     }

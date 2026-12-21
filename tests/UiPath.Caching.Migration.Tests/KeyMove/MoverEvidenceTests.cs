@@ -58,6 +58,11 @@ public sealed class MoverEvidenceTests(RedisFixture fixture)
 
         first.Info = InfoFault.Fail;
         (await Evidence()).Should().BeNull("a run id that cannot be read is no evidence");
+
+        // A server that refuses INFO for want of admin mode and the script that stands in for it gives a RedisCommandException, which is no RedisException: still no evidence, and no failure.
+        first.Info = InfoFault.Refused;
+        (await Evidence()).Should().BeNull("a refused run id read is no evidence either");
+        (await passes.FinishedAfterAckAsync(kit.Kit.Group, "fwd", Ct)).Should().BeFalse();
     }
 
     [Fact]

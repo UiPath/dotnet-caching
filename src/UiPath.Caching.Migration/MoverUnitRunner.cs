@@ -488,6 +488,8 @@ internal sealed class MoverUnitRunner
     {
         while (await _rate.PauseReasonAsync(_unit.Id, cancellationToken).ConfigureAwait(false) is not null)
         {
+            // A pause can last as long as the move, so the refusal is reported while it lasts, not only once it ends.
+            ReportHold();
             await Task.Delay(_options.MoverPollInterval, _time, cancellationToken).ConfigureAwait(false);
             if (!await _stillAllowed(cancellationToken).ConfigureAwait(false) || !await RenewAsync(pass.Data, pass.Lease, pass.LeaseMs).ConfigureAwait(false))
             {
@@ -495,14 +497,18 @@ internal sealed class MoverUnitRunner
             }
         }
 
-        // A health read neither admin mode nor a script can make holds no unit; the alert says the unit runs at its start rate, once for the group however many units and passes hold.
-        // The rate names each hold episode once, so the alert is not throttled again: a throttled one would be gone for good.
+        ReportHold();
+        return true;
+    }
+
+    // A health read neither admin mode nor a script can make holds no unit; the alert says the unit runs at its start rate, once for the group however many units and passes hold.
+    // The rate names each hold episode once, so the alert is not throttled again: a throttled one would be gone for good.
+    private void ReportHold()
+    {
         if (_rate.HoldDetail(_unit.Id) is { } hold && _rate.FirstHold(_group))
         {
             _alerts.RaiseNow(new KeyMoveAlert(_group, AimdMoveRate.AdminUnavailableAlert, hold));
         }
-
-        return true;
     }
 
     private bool RenewalDue(int sinceRenewal) => sinceRenewal >= _options.RenewEveryKeys || _time.GetElapsedTime(_renewedAt) >= _options.LeaseTtl / 3;
