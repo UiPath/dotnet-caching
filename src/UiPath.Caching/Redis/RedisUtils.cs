@@ -87,13 +87,18 @@ internal static class RedisUtils
 
     /// <summary>A script refused for good (ACL, scripting off, a command a script may not run), not one that is busy or a server that is loading.</summary>
     internal static bool RefusesScript(Exception ex) =>
-        IsDenied(ex)
+        IsPermissionError(ex)
         || IsUnsupportedCommand(ex)
         || (ex is RedisServerException
-            && (ex.Message.Contains("NOPERM", StringComparison.OrdinalIgnoreCase)
-                || ex.Message.Contains("ACL failure", StringComparison.OrdinalIgnoreCase)
-                || ex.Message.Contains("not allowed from script", StringComparison.OrdinalIgnoreCase)
+            && (ex.Message.Contains("not allowed from script", StringComparison.OrdinalIgnoreCase)
                 || ex.Message.Contains("can't run this command", StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>A permission the ACL refuses, wherever the server puts it: NOPERM leading the reply, or in a reply a script engine prefixes ("ERR NOPERM ...", "ACL failure in script").</summary>
+    internal static bool IsPermissionError(Exception ex) =>
+        IsDenied(ex)
+        || (ex is RedisServerException
+            && (ex.Message.Contains("NOPERM", StringComparison.OrdinalIgnoreCase)
+                || ex.Message.Contains("ACL failure", StringComparison.OrdinalIgnoreCase)));
 
     /// <summary><paramref name="left"/> as the whole milliseconds a script sends with <c>PEXPIRE</c> or <c>PX</c>, at least 1: a deadline that has passed expires the key at once, as it did when the script sent the instant.</summary>
     internal static long ScriptMilliseconds(TimeSpan left) => Math.Max(1, (long)Math.Ceiling(left.TotalMilliseconds));
