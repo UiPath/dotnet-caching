@@ -125,9 +125,10 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         if (IsInKeySpace(MoveSide.InPlace, key))
         {
             var underLibrary = UnderLibrary(key);
-            // A standard owner claims the key in place only when its own in-place map gives the same key back, as when its in-place keys sit inside its standard pattern; any other cache claims it by any reading.
+            // Every cache claims a key its router reads and writes in place, whatever its predicate says and wherever the key sits, the cache that owns the standard key too: its in-place keys can sit inside a standard pattern, its own or another's.
+            // A cache that does not own the standard key claims it by its predicate or its parser as well.
             claimants.AddRange(caches
-                .Where(c => standardOwners.Contains(c.Name, StringComparer.Ordinal) ? ReadsInPlace(c, key) : SweepOwner(c, key, underLibrary) is not null)
+                .Where(c => WritesInPlace(c, key) || (!standardOwners.Contains(c.Name, StringComparer.Ordinal) && SweepOwner(c, key, underLibrary) is not null))
                 .Select(c => c.Name));
         }
 
@@ -206,15 +207,24 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         }
     }
 
-    private static bool ReadsInPlace(KeyMoveCache cache, string key)
+    // The key is one the cache's router reads and writes in place: it is inside the cache's in-place pattern, the cache's parser reads it, and its formatter gives the very same key back,
+    // for the version this node writes or for the version the key carries, so a key another live version wrote is found as well. The ownership predicate and the library prefix are not asked.
+    // A map that fails on a key inside the cache's own in-place pattern leaves the question open, and an open question is a claim.
+    private static bool WritesInPlace(KeyMoveCache cache, string key)
     {
+        if (!GlobPatterns.Matches(cache.InPlacePattern, key))
+        {
+            return false;
+        }
+
         try
         {
-            return (cache.OwnsInPlace?.Invoke(key) ?? true) && RoundTrips(cache, MoveSide.InPlace, key, ReadInPlace(cache, key), null);
+            return cache.ParseInPlace(key) is { } caller
+                && (cache.Format(MoveSide.InPlace, caller) == key || (cache.InPlaceVersionOf?.Invoke(key) is { } version && cache.Format(MoveSide.InPlace, caller, version) == key));
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            return false;
+            return true;
         }
     }
 

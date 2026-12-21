@@ -264,6 +264,7 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
         await kit.StepAsync();
 
         kit.Data.Calls.Should().Equal("purge_n", "purge_l");
+        kit.Data.Guards.Should().OnlyContain(g => g.Revalidate == null && g.Id == flipped.Id, "the purge after an abandon runs under the off state and asks nothing of a start");
         kit.Claim.Calls.Should().Equal("cert:S0", "idle");
         var done = await kit.StateAsync();
         done.Field(StateFields.ColdStart).Should().BeEmpty();

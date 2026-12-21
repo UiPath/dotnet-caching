@@ -8,6 +8,8 @@ namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 [Trait("Category", "Integration")]
 public class GroupDataOpsTests(RedisContainerFixture fixture)
 {
+    private static readonly TimeSpan Life = TimeSpan.FromMinutes(5);
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -127,7 +129,7 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
         var alerts = new List<KeyMoveAlert>();
         var state = await kit.StateAsync();
 
-        var act = () => Revalidating(kit, alerts).PurgeStandardAsync(kit.Group, Rechecked(state, new KeyMoveLeftoverSettings { MaxStandardKeys = 5 }), Ct);
+        var act = () => Revalidating(kit, alerts).PurgeStandardAsync(kit.Group, Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 5)), Ct);
 
         await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*bare*no TTL*");
         (await kit.ExistsAsync(bare)).Should().BeTrue("a key that does not expire any more is not one the start approved");
@@ -136,17 +138,191 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task A_revalidating_purge_of_a_start_that_tolerates_nothing_asks_no_TTL()
+    public async Task A_revalidating_purge_of_a_start_that_accepted_no_key_asks_no_TTL_and_holds_to_no_count()
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
-        var bare = await kit.SetAsync(MoveSide.Standard, "a", "bare");
+        var bare = new[] { await kit.SetAsync(MoveSide.Standard, "a", "bare0"), await kit.SetAsync(MoveSide.Standard, "a", "bare1"), await kit.SetAsync(MoveSide.Standard, "b", "bare2") };
 
         var state = await kit.StateAsync();
 
-        var done = await Revalidating(kit, []).PurgeStandardAsync(kit.Group, Rechecked(state, new KeyMoveLeftoverSettings()), Ct);
+        var done = await Revalidating(kit, []).PurgeStandardAsync(kit.Group, Rechecked(state, new PurgeRules()), Ct);
 
         done.Should().BeTrue();
-        (await kit.ExistsAsync(bare)).Should().BeFalse();
+        foreach (var key in bare)
+        {
+            (await kit.ExistsAsync(key)).Should().BeFalse(key);
+        }
+
+        (await kit.StateAsync()).Field(StateFields.StandardPurged).Should().BeEmpty("a start that accepted no key keeps no count");
+    }
+
+    [Fact]
+    public async Task A_revalidating_purge_of_a_start_that_accepted_no_key_still_leaves_a_key_of_another_type()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var foreign = await kit.SetAsync(MoveSide.Standard, "a", "foreign");
+        await kit.Kit.Db.KeyDeleteAsync(kit.Prefix + foreign);
+        await kit.Kit.Db.HashSetAsync(kit.Prefix + foreign, "f", "live");
+        var state = await kit.StateAsync();
+
+        var act = () => Revalidating(kit, []).PurgeStandardAsync(kit.Group, Rechecked(state, new PurgeRules()), Ct);
+
+        await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*foreign*hash*string*");
+        (await kit.ExistsAsync(foreign)).Should().BeTrue();
+    }
+
+    // The walk that counts the keys is over when the writer comes: the second question about the key is the one next to its delete, so only a check made by the server as it deletes can see the change.
+    [Theory]
+    [InlineData("persist", true, "*no TTL*")]
+    [InlineData("persist", false, "*no TTL*")]
+    [InlineData("hash", true, "*hash*string*")]
+    [InlineData("hash", false, "*hash*string*")]
+    public async Task A_key_a_writer_changes_after_the_purge_counted_it_is_kept_and_not_counted_as_deleted(string change, bool dataScripts, string message)
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        Assert.SkipUnless(dataScripts || ServerVersion(kit) >= MoveScripts.ExpiryFlagMinimum, "Without scripts the TTL is held to the delete only from Redis 7.0.");
+        var late = await kit.SetAsync(MoveSide.Standard, "a", "late", Life);
+        var asked = 0;
+        kit.Space.OnOwnerOf = _ =>
+        {
+            if (Interlocked.Increment(ref asked) == 2)
+            {
+                Change(kit, late, change);
+            }
+        };
+        var state = await kit.StateAsync();
+
+        var act = () => Revalidating(kit, [], dataScripts).PurgeStandardAsync(kit.Group, Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 1)), Ct);
+
+        await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage(message);
+        asked.Should().BeGreaterThanOrEqualTo(2);
+        (await kit.ExistsAsync(late)).Should().BeTrue("the value a writer put there is live data");
+        (await kit.StateAsync()).Field(StateFields.StandardPurged).Should().Be("0", "a key the server left is given back to the count");
+    }
+
+    [Fact]
+    public async Task A_purge_that_finds_more_keys_than_the_start_accepted_deletes_none_of_them()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var keys = new[] { await kit.SetAsync(MoveSide.Standard, "a", "k0", Life), await kit.SetAsync(MoveSide.Standard, "a", "k1", Life), await kit.SetAsync(MoveSide.Standard, "b", "k2", Life) };
+        var alerts = new List<KeyMoveAlert>();
+        var state = await kit.StateAsync();
+
+        var act = () => Revalidating(kit, alerts).PurgeStandardAsync(kit.Group, Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 2)), Ct);
+
+        await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("Nothing was deleted*more than 2 standard keys*");
+        foreach (var key in keys)
+        {
+            (await kit.ExistsAsync(key)).Should().BeTrue(key);
+        }
+
+        (await kit.StateAsync()).Field(StateFields.StandardPurged).Should().BeEmpty("nothing was reserved");
+        alerts.Should().ContainSingle("the count is one refusal, and its alert names no key")
+            .Which.Detail.Should().Be("more than 2 standard keys are there to purge: the start accepted 2 and its purges have counted 0");
+        alerts[0].Code.Should().Be("standard_key_unsafe");
+    }
+
+    [Fact]
+    public async Task The_purges_of_one_start_delete_no_more_keys_in_all_than_the_start_accepted()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true, batch: 1);
+        var accepted = new[] { await kit.SetAsync(MoveSide.Standard, "a", "k0", Life), await kit.SetAsync(MoveSide.Standard, "b", "k1", Life) };
+        var state = await kit.StateAsync();
+        var rules = Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 2));
+
+        (await Revalidating(kit, [], batch: 1).PurgeStandardAsync(kit.Group, rules, Ct)).Should().BeTrue();
+
+        foreach (var key in accepted)
+        {
+            (await kit.ExistsAsync(key)).Should().BeFalse(key);
+        }
+
+        (await kit.StateAsync()).Field(StateFields.StandardPurged).Should().Be("2");
+        var late = await kit.SetAsync(MoveSide.Standard, "a", "late", Life);
+
+        var again = () => Revalidating(kit, []).PurgeStandardAsync(kit.Group, rules, Ct);
+
+        await again.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*more than 0 standard keys*accepted 2*counted 2*");
+        (await kit.ExistsAsync(late)).Should().BeTrue("a key that came after the start is not one the start accepted");
+    }
+
+    [Fact]
+    public async Task Keys_a_leader_reserved_before_it_went_away_stay_counted_for_the_next_one()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var key = await kit.SetAsync(MoveSide.Standard, "a", "k0", Life);
+        await kit.Kit.Db.HashSetAsync(kit.Kit.StateKey, StateFields.StandardPurged, "2");
+        var state = await kit.StateAsync();
+
+        var act = () => Revalidating(kit, []).PurgeStandardAsync(kit.Group, Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 2)), Ct);
+
+        await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("Nothing was deleted*");
+        (await kit.ExistsAsync(key)).Should().BeTrue("the deletes of the leader that went away may have used the whole count");
+    }
+
+    [Fact]
+    public async Task A_key_that_went_away_after_the_purge_counted_it_is_given_back_to_the_count()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var gone = await kit.SetAsync(MoveSide.Standard, "a", "gone", Life);
+        var kept = await kit.SetAsync(MoveSide.Standard, "a", "kept", Life);
+        var asked = 0;
+        kit.Space.OnOwnerOf = _ =>
+        {
+            if (Interlocked.Increment(ref asked) == 3)
+            {
+                kit.Kit.Db.KeyDelete(kit.Prefix + gone);
+            }
+        };
+        var state = await kit.StateAsync();
+
+        var done = await Revalidating(kit, []).PurgeStandardAsync(kit.Group, Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 2)), Ct);
+
+        done.Should().BeTrue();
+        (await kit.ExistsAsync(kept)).Should().BeFalse();
+        (await kit.StateAsync()).Field(StateFields.StandardPurged).Should().Be("1", "one key was deleted by the purge, the other expired on its own");
+    }
+
+    [Theory]
+    [InlineData("x", "")]
+    [InlineData("1", "")]
+    [InlineData("1:2", "")]
+    [InlineData("-1:1", "")]
+    [InlineData("1:1:1", "")]
+    [InlineData("1:1", "many")]
+    [InlineData("1:1", "-1")]
+    public async Task Rules_or_a_count_that_cannot_be_read_delete_nothing(string rules, string purged)
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var key = await kit.SetAsync(MoveSide.Standard, "a", "k0", Life);
+        await kit.Kit.Db.HashSetAsync(kit.Kit.StateKey, StateFields.StandardRules, rules);
+        if (purged.Length > 0)
+        {
+            await kit.Kit.Db.HashSetAsync(kit.Kit.StateKey, StateFields.StandardPurged, purged);
+        }
+
+        var state = await kit.StateAsync();
+
+        var act = () => Revalidating(kit, []).PurgeStandardAsync(kit.Group, Rechecked(state, PurgeRules.Of(state)), Ct);
+
+        await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("Nothing was deleted*");
+        (await kit.ExistsAsync(key)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task The_rules_a_start_stored_are_read_back_from_the_state_and_a_state_without_them_is_one_that_accepted_no_key()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+
+        PurgeRules.Of(await kit.StateAsync()).Should().Be(new PurgeRules(RequireExpiry: false, MaxKeys: null));
+        PurgeRules.Spent(await kit.StateAsync()).Should().Be(0);
+
+        await kit.Kit.Db.HashSetAsync(kit.Kit.StateKey, StateFields.StandardRules, PurgeRules.Encode(3, requireExpiry: true));
+        PurgeRules.Of(await kit.StateAsync()).Should().Be(new PurgeRules(RequireExpiry: true, MaxKeys: 3));
+
+        await kit.Kit.Db.HashSetAsync(kit.Kit.StateKey, [new HashEntry(StateFields.StandardRules, PurgeRules.Encode(40, requireExpiry: false)), new HashEntry(StateFields.StandardPurged, "7")]);
+        PurgeRules.Of(await kit.StateAsync()).Should().Be(new PurgeRules(RequireExpiry: false, MaxKeys: 40));
+        PurgeRules.Spent(await kit.StateAsync()).Should().Be(7);
     }
 
     [Fact]
@@ -160,7 +336,7 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
         var alerts = new List<KeyMoveAlert>();
         var state = await kit.StateAsync();
 
-        var act = () => Revalidating(kit, alerts).PurgeStandardAsync(kit.Group, Rechecked(state, new KeyMoveLeftoverSettings { MaxStandardKeys = 5 }), Ct);
+        var act = () => Revalidating(kit, alerts).PurgeStandardAsync(kit.Group, Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 5)), Ct);
 
         await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*foreign*hash*string*");
         (await kit.ExistsAsync(foreign)).Should().BeTrue();
@@ -175,7 +351,7 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
         kit.Space.InPlaceClaims[claimed] = ["b"];
         var state = await kit.StateAsync();
 
-        var act = () => Revalidating(kit, []).PurgeStandardAsync(kit.Group, Rechecked(state, new KeyMoveLeftoverSettings { MaxStandardKeys = 5 }), Ct);
+        var act = () => Revalidating(kit, []).PurgeStandardAsync(kit.Group, Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 5)), Ct);
 
         await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*claimed*claimed as live data by b*");
         (await kit.ExistsAsync(claimed)).Should().BeTrue();
@@ -490,8 +666,26 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
     public void The_connector_prefix_is_escaped_in_the_scan_pattern(string prefix, string escaped) =>
         KeyComposer.EscapeGlob(prefix).Should().Be(escaped);
 
-    private static DataGuard Rechecked(StateRecord state, KeyMoveLeftoverSettings rules) => new(state.Id, null, Revalidate: rules);
+    private static DataGuard Rechecked(StateRecord state, PurgeRules rules) => new(state.Id, null, Revalidate: rules);
 
-    private static GroupDataOps Revalidating(DataOpsKit kit, List<KeyMoveAlert> alerts) =>
-        new(kit.Scanner, kit.Space, kit.Kit.Store, kit.Kit.Scripts, kit.DataScripts, kit.Kit.Names, alert: alerts.Add, database: kit.Kit.Db, connectorPrefix: kit.Prefix);
+    // With dataScripts off the deletes go through the transactions a server that refuses scripts gets.
+    private static GroupDataOps Revalidating(DataOpsKit kit, List<KeyMoveAlert> alerts, bool dataScripts = true, int batch = 128) =>
+        new(kit.Scanner, kit.Space, kit.Kit.Store, kit.Kit.Scripts, dataScripts ? kit.DataScripts : new MoveScripts(kit.ControlDb, useScripts: false, ServerVersion(kit)), kit.Kit.Names, batch, alert: alerts.Add, database: kit.Kit.Db, connectorPrefix: kit.Prefix);
+
+    private static Version ServerVersion(DataOpsKit kit) => kit.Kit.Mux.GetServers().Min(s => s.Version)!;
+
+    // What a writer of live data does to a key the purge is about to delete: it drops the TTL, or it stores a value of another type under the name.
+    private static void Change(DataOpsKit kit, string key, string change)
+    {
+        RedisKey raw = kit.Prefix + key;
+        if (change == "persist")
+        {
+            kit.Kit.Db.KeyPersist(raw);
+            return;
+        }
+
+        kit.Kit.Db.KeyDelete(raw);
+        kit.Kit.Db.HashSet(raw, "f", "live");
+        kit.Kit.Db.KeyExpire(raw, Life);
+    }
 }

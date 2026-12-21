@@ -11,7 +11,8 @@ internal sealed record StepPlan(
     string? Caches = null,
     IReadOnlyList<string>? OverriddenGates = null,
     (string Side, SetResidue Residue)? Discard = null,
-    IReadOnlyList<StageAlert>? CommitAlerts = null)
+    IReadOnlyList<StageAlert>? CommitAlerts = null,
+    string? StandardRules = null)
 {
     public static StepPlan Nothing { get; } = new(StepKind.None);
 

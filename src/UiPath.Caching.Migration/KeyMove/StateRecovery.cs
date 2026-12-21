@@ -344,6 +344,18 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
         return set;
     }
 
+    // A state that was lost no longer says which standard keys its start accepted. The rebuilt one is given the rules of a start whose purge may delete none,
+    // so the purge before copying leaves every standard key it finds and the step holds until they are gone or the move is started again. A state that is still there keeps the rules its start stored.
+    private static List<(string Field, string Value)> AfterLoss(List<(string Field, string Value)> set, bool lost)
+    {
+        if (lost)
+        {
+            set.Add((StateFields.StandardRules, PurgeRules.Encode(0, requireExpiry: true)));
+        }
+
+        return set;
+    }
+
     private static int ParseNPop(IReadOnlyDictionary<string, string> record, string field) =>
         record.TryGetValue(field, out var v) && int.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
 
@@ -548,7 +560,7 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             Release: claim?.Release,
             HoldOp: "reassert",
             Clear: clear,
-            Set: GenerationsAfterLoss(evidence.State, evidence.Direction, evidence.Fg, evidence.Rg, newId));
+            Set: AfterLoss(GenerationsAfterLoss(evidence.State, evidence.Direction, evidence.Fg, evidence.Rg, newId), lost: stored is null));
     }
 
     // Recovery never writes the allowed keys into the state: a move that is mid-flight keeps the record the start wrote, and recovery only checks that it is there and agrees on both servers.
@@ -609,7 +621,7 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
             Move: claim?.Move,
             Release: claim?.Release,
             HoldOp: "recreated",
-            Set: GenerationsAfterLoss(identity.State, identity.Direction, recorded.Fg, recorded.Rg, newId));
+            Set: AfterLoss(GenerationsAfterLoss(identity.State, identity.Direction, recorded.Fg, recorded.Rg, newId), lost: true));
     }
 
     private Task<ClaimFields?> ClaimAsync(string group, CancellationToken cancellationToken) =>

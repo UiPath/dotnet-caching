@@ -188,6 +188,79 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_live_in_place_key_of_a_cache_without_a_predicate_inside_another_caches_standard_pattern_blocks_the_inventory_and_is_left_by_the_purge()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true);
+        var tag = "km-registered" + Guid.NewGuid().ToString("N")[..10];
+        var live = $"{tag}:n:a:old:x";
+        var plain = $"{tag}:n:a:k1";
+        var space = new RegisteredKeySpace([Cache(tag, "a", kit.Group), Inside(tag, "b", kit.Group, $"{tag}:n:a:old:")], tag + ":n:");
+        var alerts = new List<KeyMoveAlert>();
+        var (data, _, made) = await Prepare(kit, space, [live, plain], alerts.Add);
+        try
+        {
+            space.InPlaceOwnersOf(live, ["a"]).Should().Equal(["b"], "b reads and writes this very key in place, though it sits under the library prefix and b has no predicate");
+            space.InPlaceOwnersOf(plain, ["a"]).Should().BeEmpty();
+
+            (await data.InspectStandardAsync(kit.Group, CancellationToken.None, forTolerance: true)).Blocked.Should().BeTrue("the purge would delete the live value of b");
+
+            var state = (await kit.Store.ReadAsync(kit.Group, CancellationToken.None))!;
+            var act = () => data.PurgeStandardAsync(kit.Group, new DataGuard(state.Id, null, Revalidate: new PurgeRules(RequireExpiry: false, MaxKeys: 5)), CancellationToken.None);
+
+            await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*claimed as live data by b*");
+            (await kit.Db.KeyExistsAsync(live)).Should().BeTrue();
+            (await kit.Db.KeyExistsAsync(plain)).Should().BeFalse("a key no cache claims in place is deleted");
+        }
+        finally
+        {
+            await Task.WhenAll(made.Select(k => kit.Db.KeyDeleteAsync(k)));
+        }
+    }
+
+    [Fact]
+    public void A_key_another_version_of_the_cache_wrote_in_place_is_claimed_as_the_one_of_its_own_version_is()
+    {
+        var tag = "km-registered" + Guid.NewGuid().ToString("N")[..10];
+        var head = $"{tag}:n:old:";
+        string? Versioned(string key, bool version) => Strip(key, head) is { Length: > 3 } rest && rest[2] == ':' ? (version ? rest[..2] : rest[3..]) : null;
+        var a = Overlapping(tag, "a", "g") with
+        {
+            FormatInPlace = k => $"{head}v2:{k}",
+            ParseInPlace = k => Versioned(k, version: false),
+            InPlaceKeyOf = (caller, version) => $"{head}{version}:{caller}",
+            InPlaceVersionOf = k => Versioned(k, version: true),
+        };
+        var space = new RegisteredKeySpace([a], tag + ":n:");
+
+        space.InPlaceOwnersOf($"{head}v2:x", ["a"]).Should().Equal("a");
+        space.InPlaceOwnersOf($"{head}v1:x", ["a"]).Should().Equal(["a"], "a node of version 2 still finds the live key a node of version 1 wrote");
+        space.InPlaceOwnersOf($"{tag}:n:other:y", ["a"]).Should().BeEmpty("no version of the in-place map gives this key");
+    }
+
+    [Fact]
+    public void A_cache_whose_in_place_map_gives_every_key_back_claims_only_the_keys_inside_its_in_place_pattern()
+    {
+        var tag = "km-registered" + Guid.NewGuid().ToString("N")[..10];
+        var same = Cache(tag, "c", "g") with { FormatInPlace = k => k, ParseInPlace = k => k };
+        var space = new RegisteredKeySpace([Cache(tag, "a", "g"), same], tag + ":n:");
+
+        space.InPlaceOwnersOf($"{tag}:n:a:k1", ["a"]).Should().BeEmpty("the key is outside the in-place pattern of c, which its router never writes");
+        space.InPlaceOwnersOf($"{tag}:l:c:k1", []).Should().Equal("c");
+    }
+
+    [Fact]
+    public void A_cache_whose_in_place_map_fails_on_a_key_inside_its_in_place_pattern_claims_it()
+    {
+        var tag = "km-registered" + Guid.NewGuid().ToString("N")[..10];
+        var head = $"{tag}:n:a:old:";
+        var failing = Inside(tag, "b", "g", head) with { ParseInPlace = k => k.EndsWith(":bad", StringComparison.Ordinal) ? throw new FormatException("unreadable") : Strip(k, head) };
+        var space = new RegisteredKeySpace([Cache(tag, "a", "g"), failing], tag + ":n:");
+
+        space.InPlaceOwnersOf($"{head}bad", ["a"]).Should().Equal(["b"], "what the map cannot read may be live data of b");
+        space.InPlaceOwnersOf($"{tag}:n:a:k:bad", ["a"]).Should().BeEmpty("the map is not asked about a key outside its pattern");
+    }
+
+    [Fact]
     public async Task The_inventory_counts_an_ambiguous_key_for_every_claiming_cache_and_gives_no_drain_evidence()
     {
         await using var kit = await StateKit.StandaloneAsync(fixture, true);
@@ -377,6 +450,10 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
     // The in-place keys of this cache sit inside its standard pattern: tag:n:old:{key} is the in-place key of caller key {key} and the standard key of caller key old:{key}.
     private static KeyMoveCache Overlapping(string tag, string name, string group) =>
         new(name, group, false, false, false, null, $"{tag}:n:old:*", k => $"{tag}:n:old:{k}", k => Strip(k, $"{tag}:n:old:"), $"{tag}:n:*", k => $"{tag}:n:{k}", k => Strip(k, $"{tag}:n:"));
+
+    // The in-place keys of this cache are head{key}, wherever the head puts them; its standard keys are those of any other cache.
+    private static KeyMoveCache Inside(string tag, string name, string group, string head) =>
+        Cache(tag, name, group) with { InPlacePattern = head + "*", FormatInPlace = k => head + k, ParseInPlace = k => Strip(k, head) };
 
     private static string? Strip(string key, string head) => key.StartsWith(head, StringComparison.Ordinal) ? key[head.Length..] : null;
 }

@@ -65,6 +65,12 @@ internal static class StateFields
     public const string ApprovalPrefix = "appr:";
     public const string ForceReverseGates = "forcedReverseGates";
     public const string StandardTolerated = "standardTolerated";
+
+    /// <summary>What a start that accepted standard keys allows its purge, as <c>keys:requireExpiry</c>; a start that accepted none removes it. It stays for the whole move, so every leader purges by it.</summary>
+    public const string StandardRules = "standardRules";
+
+    /// <summary>The standard keys the purges of the current start have reserved to delete; each start removes it.</summary>
+    public const string StandardPurged = "standardPurged";
     public const string CopiedAt = "drainedAt";
     public const string DoneAt = "closedAt";
     public const string DryRun = "dry";

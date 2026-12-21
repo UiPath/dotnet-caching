@@ -50,20 +50,8 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
 
     private static bool WrongType(RedisType type, KeyMoveKind kind) => type != RedisType.None && KeyInventory.KindOf(type) != kind;
 
-    // Without a connection to read with, only a start that needs no TTL may go on.
-    private static string? UnsafeReason((long Ttl, RedisType Type)? live, KeyMoveKind kind, KeyMoveLeftoverSettings rules)
-    {
-        var needsTtl = rules.Tolerates && rules.RequireExpiry;
-        return live switch
-        {
-            null => needsTtl ? "has no TTL that could be read" : null,
-            { } read when WrongType(read.Type, kind) => WrongTypeReason(read.Type, kind),
-            { } read when needsTtl && read.Ttl == -1 => "has no TTL",
-            _ => null,
-        };
-    }
-
     private static string WrongTypeReason(RedisType type, KeyMoveKind kind) => $"is a {type.ToString().ToLowerInvariant()}, not the {kind.ToString().ToLowerInvariant()} its cache stores";
+
     private Task<StandardInspection> InspectAsync(string group, string id, IReadOnlyList<string> cacheIds, bool forTolerance, CancellationToken cancellationToken)
     {
         async Task<StandardInspection> Inspect(IAsyncEnumerable<string> keys)
@@ -155,24 +143,6 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
     private async Task<bool> DueAndHeldAsync(long walked, string group, string id, CancellationToken cancellationToken) =>
         walked % checkEvery == 0 && await HeldOrMovedAsync(group, id, cancellationToken).ConfigureAwait(false);
 
-    private async Task AddToBatchAsync(string group, List<string> batch, string key, DataGuard guard)
-    {
-        batch.Add(key);
-        if (batch.Count == batchSize)
-        {
-            await DeleteBatchAsync(group, batch, guard).ConfigureAwait(false);
-            batch.Clear();
-        }
-    }
-
-    private async Task FlushBatchAsync(string group, List<string> batch, DataGuard guard)
-    {
-        if (batch.Count > 0)
-        {
-            await DeleteBatchAsync(group, batch, guard).ConfigureAwait(false);
-        }
-    }
-
     private async Task<bool> HeldOrMovedAsync(string group, string id, CancellationToken cancellationToken) =>
         await store.ReadStoredAsync(group, cancellationToken).ConfigureAwait(false) is not { } state || state.Id != id || state.HoldOp.Length > 0 || state.HoldAuto.Length > 0;
 
@@ -196,9 +166,13 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
         }
 
         await EnsureAsync(group, guard).ConfigureAwait(false);
+        var budget = side == MoveSide.Standard && guard.Revalidate is { MaxKeys: { } accepted } ? new PurgeBudget(accepted, PurgeRules.Spent(state)) : null;
         for (var pass = 0; pass < maxPasses; pass++)
         {
-            if (await DeletePassAsync(group, side, state.CacheIds, guard, cancellationToken).ConfigureAwait(false) is not { } seen)
+            var counted = budget is null
+                ? await DeletePassAsync(group, side, state.CacheIds, guard, cancellationToken).ConfigureAwait(false)
+                : await CountedPassAsync(group, state.CacheIds, guard, budget, cancellationToken).ConfigureAwait(false);
+            if (counted is not { } seen)
             {
                 return false;
             }
@@ -227,75 +201,150 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
                     return null;
                 }
 
-                await PurgeKeyAsync(group, side, key, cacheIds, guard, run).ConfigureAwait(false);
+                if (Judge(group, side, key, cacheIds, guard, run) is { } check)
+                {
+                    run.Batch.Add((key, check.Asked));
+                    await FlushAsync(group, guard, run, walkDone: false).ConfigureAwait(false);
+                }
             }
 
-            await VerifyPendingAsync(group, guard, run).ConfigureAwait(false);
-            await FlushBatchAsync(group, run.Batch, guard).ConfigureAwait(false);
-            return run.Refused is null ? run.Seen : throw new PurgeRefusedException($"The key {run.Refused}, so it was left in place and the purge cannot finish.");
+            await FlushAsync(group, guard, run, walkDone: true).ConfigureAwait(false);
+            return run.Seen();
         }
 
         return scanner.RunAsync(space.Patterns(group, side), Pass, cancellationToken);
     }
 
-    // A key two caches own is not deleted, as which cache's data it is cannot be told. With <see cref="DataGuard.Revalidate"/> a standard key must also pass, at this moment, what the gate asked of it, whatever it passed at the start:
-    // no other cache or set claims it, its Redis type is the kind its cache stores, and it has a TTL when the settings require one. A key that fails is left in place and the purge refuses.
-    private async Task PurgeKeyAsync(string group, MoveSide side, string key, IReadOnlyList<string> cacheIds, DataGuard guard, PurgeRun run)
+    // Deletes the batch once it is full, and what is left of it when the walk is done.
+    private async Task FlushAsync(string group, DataGuard guard, PurgeRun run, bool walkDone)
+    {
+        if (run.Batch.Count == 0 || (!walkDone && run.Batch.Count < batchSize))
+        {
+            return;
+        }
+
+        await DeleteBatchAsync(group, run.Batch, guard, run).ConfigureAwait(false);
+        run.Batch.Clear();
+    }
+
+    // The purge of a start that accepted keys deletes no more of them, in all its runs, than the start counted. The walk deletes nothing: it finds the distinct keys the purge would delete, and more of them than are left of the count
+    // refuse the purge as it stands. The keys are then reserved in the state before any is deleted, so a leader that fails in between has counted them, and what the server left is given back.
+    private async Task<long?> CountedPassAsync(string group, IReadOnlyList<string> cacheIds, DataGuard guard, PurgeBudget budget, CancellationToken cancellationToken)
+    {
+        async Task<Survey?> Walk(IAsyncEnumerable<string> keys)
+        {
+            // Each attempt of the scan starts a fresh survey, so the keys of an attempt the slot map voided are dropped with it.
+            var survey = new Survey(new PurgeRun(batchSize));
+            await foreach (var key in keys.WithCancellation(cancellationToken).ConfigureAwait(false))
+            {
+                if (guard.StopWhenHeld && await DueAndHeldAsync(++survey.Run.Walked, group, guard.Id, cancellationToken).ConfigureAwait(false))
+                {
+                    return null;
+                }
+
+                if (Exceeds(survey, budget, group, key, cacheIds, guard))
+                {
+                    return survey;
+                }
+            }
+
+            return survey;
+        }
+
+        if (await scanner.RunAsync(space.Patterns(group, MoveSide.Standard), Walk, cancellationToken).ConfigureAwait(false) is not { } found)
+        {
+            return null;
+        }
+
+        if (found.Found.Count > budget.Left)
+        {
+            var reason = $"more than {budget.Left} standard keys are there to purge: the start accepted {budget.Accepted} and its purges have counted {budget.Spent}";
+            alert?.Invoke(new KeyMoveAlert(group, UnsafeStandardKey, reason));
+            throw new PurgeRefusedException($"Nothing was deleted, as {reason}.");
+        }
+
+        if (found.Found.Count > 0)
+        {
+            await DeleteCountedAsync(group, cacheIds, found, guard, budget).ConfigureAwait(false);
+        }
+
+        return found.Run.Seen();
+    }
+
+    private async Task DeleteCountedAsync(string group, IReadOnlyList<string> cacheIds, Survey survey, DataGuard guard, PurgeBudget budget)
+    {
+        var before = budget.Spent;
+        budget.Spent = before + survey.Found.Count;
+        await StoreSpentAsync(group, guard, budget.Spent).ConfigureAwait(false);
+        long deleted = 0;
+        var recheck = new PurgeRun(batchSize);
+        foreach (var chunk in survey.Found.Chunk(batchSize))
+        {
+            // The name is judged again here, next to its delete: the walk may have taken long, and what a key is by its name can have changed with the versions the node knows.
+            var batch = new List<(string Key, KeyCheck? Check)>(chunk.Length);
+            foreach (var key in chunk)
+            {
+                if (Judge(group, MoveSide.Standard, key, cacheIds, guard, recheck) is { } check)
+                {
+                    batch.Add((key, check.Asked));
+                }
+            }
+
+            deleted += await DeleteBatchAsync(group, batch, guard, survey.Run).ConfigureAwait(false);
+        }
+
+        survey.Run.Refused ??= recheck.Refused;
+        if (deleted < survey.Found.Count)
+        {
+            await StoreSpentAsync(group, guard, before + deleted).ConfigureAwait(false);
+            budget.Spent = before + deleted;
+        }
+    }
+
+    // True once the walk has found more keys to delete than are left of the count; a key met twice is judged and counted once.
+    private bool Exceeds(Survey survey, PurgeBudget budget, string group, string key, IReadOnlyList<string> cacheIds, DataGuard guard) =>
+        !survey.Found.Contains(key) && Judge(group, MoveSide.Standard, key, cacheIds, guard, survey.Run) is not null && survey.Found.Add(key) && survey.Found.Count > budget.Left;
+
+    // The count is written only under the identity the purge was decided under and the lease, like every delete of the purge.
+    private async Task StoreSpentAsync(string group, DataGuard guard, long spent)
+    {
+        var text = spent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (await stateScripts.FieldsAsync(names.State(group), guard.Id, [(StateFields.StandardPurged, text)], [], guard.Fence).ConfigureAwait(false) != MoveScripts.Written)
+        {
+            throw new PurgeRefusedException($"The count of the keys purged in '{group}' could not be stored, so no key is deleted.");
+        }
+    }
+
+    // Whether the purge may delete the key by its name, with what the server must still find when it deletes; null when the key is not the group's or is left in place.
+    // A key two caches own is not deleted, as which cache's data it is cannot be told. With <see cref="DataGuard.Revalidate"/> a standard key that another cache or a set claims as live data is left as well, and the purge refuses.
+    private Checked? Judge(string group, MoveSide side, string key, IReadOnlyList<string> cacheIds, DataGuard guard, PurgeRun run)
     {
         var owners = space.OwnersOf(group, side, key);
         if (Managed(owners, cacheIds).Count == 0)
         {
-            return;
+            return null;
         }
 
-        run.Seen++;
+        run.Owned++;
         if (owners.Count > 1)
         {
             Report(group, key, owners);
             run.Refused ??= $"'{key}' is owned by {string.Join(" and ", owners)}";
-            return;
+            return null;
         }
 
-        if (guard.Revalidate is null || side != MoveSide.Standard)
+        if (guard.Revalidate is not { } rules || side != MoveSide.Standard)
         {
-            await AddToBatchAsync(group, run.Batch, key, guard).ConfigureAwait(false);
+            return new Checked(null);
         }
-        else if (space.InPlaceOwnersOf(key, owners) is { Count: > 0 } claimants)
+
+        if (space.InPlaceOwnersOf(key, owners) is { Count: > 0 } claimants)
         {
             Refuse(group, run, key, $"is also claimed as live data by {string.Join(" and ", claimants)}");
-        }
-        else
-        {
-            run.Verify.Add((key, space.KindOf(group, owners[0])));
-            if (run.Verify.Count == LifeBatch)
-            {
-                await VerifyPendingAsync(group, guard, run).ConfigureAwait(false);
-            }
-        }
-    }
-
-    private async Task VerifyPendingAsync(string group, DataGuard guard, PurgeRun run)
-    {
-        if (run.Verify.Count == 0 || guard.Revalidate is not { } rules)
-        {
-            return;
+            return null;
         }
 
-        var lives = await ReadLivesAsync(run.Verify.Select(v => v.Key)).ConfigureAwait(false);
-        for (var n = 0; n < run.Verify.Count; n++)
-        {
-            var (key, kind) = run.Verify[n];
-            if (UnsafeReason(lives?[n], kind, rules) is { } reason)
-            {
-                Refuse(group, run, key, reason);
-            }
-            else
-            {
-                await AddToBatchAsync(group, run.Batch, key, guard).ConfigureAwait(false);
-            }
-        }
-
-        run.Verify.Clear();
+        return new Checked(new KeyCheck(space.KindOf(group, owners[0]), rules.RequireExpiry));
     }
 
     private void Refuse(string group, PurgeRun run, string key, string reason)
@@ -312,16 +361,59 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
         }
     }
 
-    private async Task DeleteBatchAsync(string group, List<string> batch, DataGuard guard)
+    // Every delete is one command on the server, which checks the control record of the key's slot and, when asked, the key's type and TTL in the same step. A key the server left is reported and refuses the purge; the rest are deleted.
+    private async Task<long> DeleteBatchAsync(string group, List<(string Key, KeyCheck? Check)> batch, DataGuard guard, PurgeRun run)
     {
+        if (batch.Count == 0)
+        {
+            return 0;
+        }
+
         await EnsureAsync(group, guard).ConfigureAwait(false);
         var mode = guard.AllowNoRecord ? DeleteGuard.IdentityOrNoRecord : DeleteGuard.Identity;
-        var deletes = batch.Select(key => dataScripts.GuardedDeleteAsync(key, names.ControlFor(group, key), mode, guard.Id)).ToArray();
+        var deletes = batch.Select(item => dataScripts.GuardedDeleteAsync(item.Key, names.ControlFor(group, item.Key), mode, guard.Id, check: item.Check)).ToArray();
         var results = await Task.WhenAll(deletes).ConfigureAwait(false);
         if (results.Any(r => r == MoveScripts.IdentityMismatch))
         {
             throw new PurgeRefusedException($"A key's control record of '{group}' holds another identity than the purge was decided under.");
         }
+
+        long deleted = 0;
+        for (var n = 0; n < results.Length; n++)
+        {
+            if (results[n] >= 0)
+            {
+                deleted += results[n];
+            }
+            else
+            {
+                Refuse(group, run, batch[n].Key, await LeftReasonAsync(batch[n].Key, batch[n].Check, results[n]).ConfigureAwait(false));
+            }
+        }
+
+        return deleted;
+    }
+
+    // Why the server left a key. The type named is read after the refusal and only words the alert: the refusal itself was decided on the server.
+    private async Task<string> LeftReasonAsync(string key, KeyCheck? check, long code)
+    {
+        if (code == MoveScripts.NoKeyExpiry)
+        {
+            return "has no TTL";
+        }
+
+        if (code == MoveScripts.ExpiryUncheckable)
+        {
+            return "has a TTL that this server cannot check at the delete without scripts";
+        }
+
+        if (code != MoveScripts.WrongKind || check is not { } asked)
+        {
+            return $"was refused by the server with code {code}";
+        }
+
+        var type = database is null ? RedisType.None : await database.KeyTypeAsync(connectorPrefix + key, CommandFlags.DemandMaster).ConfigureAwait(false);
+        return WrongType(type, asked.Kind) ? WrongTypeReason(type, asked.Kind) : $"is not the {asked.Kind.ToString().ToLowerInvariant()} its cache stores";
     }
 
     private async Task EnsureAsync(string group, DataGuard guard)
@@ -338,18 +430,41 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
         }
     }
 
+    // A key the purge may delete by its name; Asked is what the server must still find, or null for a delete with no check of the key.
+    private readonly record struct Checked(KeyCheck? Asked);
+
     private sealed class PurgeRun(int batchSize)
     {
-        public long Seen { get; set; }
+        /// <summary>The keys of the managed caches the walk met, deleted or left.</summary>
+        public long Owned { get; set; }
 
         public long Walked { get; set; }
 
-        public List<string> Batch { get; } = [with(capacity: batchSize)];
-
-        public List<(string Key, KeyMoveKind Kind)> Verify { get; } = [];
+        public List<(string Key, KeyCheck? Check)> Batch { get; } = [with(capacity: batchSize)];
 
         /// <summary>The first key left in place and why; the purge refuses once its walk is done.</summary>
         public string? Refused { get; set; }
+
+        public long Seen() =>
+            Refused is null ? Owned : throw new PurgeRefusedException($"The key {Refused}, so it was left in place and the purge cannot finish.");
+    }
+
+    // The distinct keys one walk found that the purge may delete.
+    private sealed class Survey(PurgeRun run)
+    {
+        public PurgeRun Run => run;
+
+        public HashSet<string> Found { get; } = [with(StringComparer.Ordinal)];
+    }
+
+    // What a start accepted and what its purges have reserved of it so far.
+    private sealed class PurgeBudget(long accepted, long spent)
+    {
+        public long Accepted => accepted;
+
+        public long Spent { get; set; } = spent;
+
+        public long Left => Math.Max(0, accepted - Spent);
     }
 
     // What one walk of the owned standard keys has met. Without tolerance it only counts; with it, the keys are told apart and their TTLs read.

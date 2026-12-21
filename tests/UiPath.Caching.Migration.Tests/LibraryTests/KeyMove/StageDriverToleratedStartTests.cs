@@ -36,6 +36,7 @@ public class StageDriverToleratedStartTests(RedisContainerFixture fixture)
         await kit.StepAsync(Ten);
 
         kit.Alerts.Where(a => a.Code == StartGates.StandardTolerated).Should().ContainSingle().Which.Detail.Should().Be(Detail);
+        (await kit.StateAsync()).Field(StateFields.StandardRules).Should().Be("1:1", "the rules went in with the transition the resume committed");
     }
 
     [Fact]
@@ -103,7 +104,138 @@ public class StageDriverToleratedStartTests(RedisContainerFixture fixture)
 
         kit.Alerts.Where(a => a.Code == StartGates.StandardTolerated).Should().ContainSingle().Which.Detail.Should().Be(Detail);
         (await kit.StateAsync()).Field(StateFields.StandardTolerated).Should().BeEmpty("the alert is cleared from the state once raised");
+        (await kit.StateAsync()).Field(StateFields.StandardRules).Should().Be("1:1", "the rules stay for the purge, unlike the alert");
     }
+
+    [Fact]
+    public async Task A_start_that_accepts_keys_stores_what_its_purge_may_delete_and_starts_the_count_again()
+    {
+        await using var kit = await CreateAsync();
+        kit.Data.Standard = 1;
+        var off = await kit.PrepareAsync();
+        await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, off.Id, [(StateFields.StandardRules, "9:0"), (StateFields.StandardPurged, "9")], []);
+
+        var started = await kit.StepUntilAsync("S1");
+
+        started.Field(StateFields.StandardRules).Should().Be("1:1", "one key was counted and the settings ask for a TTL");
+        started.Field(StateFields.StandardPurged).Should().BeEmpty("the count of an earlier start is not this one's");
+    }
+
+    [Fact]
+    public async Task A_start_that_accepts_no_key_removes_the_rules_and_the_count_an_earlier_start_left_and_purges_as_one_that_never_had_them()
+    {
+        await using var kit = await CreateAsync();
+        var off = await kit.PrepareAsync();
+        await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, off.Id, [(StateFields.StandardRules, "9:0"), (StateFields.StandardPurged, "9")], []);
+
+        var started = await kit.StepUntilAsync("S1");
+
+        started.Field(StateFields.StandardRules).Should().BeEmpty();
+        started.Field(StateFields.StandardPurged).Should().BeEmpty();
+
+        kit.Data.Standard = 2;
+        await StepUntilPurgedAsync(kit, kit.Driver);
+
+        kit.Data.Guards.Should().ContainSingle().Which.Revalidate.Should().Be(new PurgeRules(), "no TTL is asked and no count is held to, as before keys could be accepted");
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(50, false)]
+    public async Task A_leader_with_other_settings_purges_by_the_rules_the_start_stored(int itsCap, bool itsRequireExpiry)
+    {
+        await using var kit = await CreateAsync();
+        kit.Data.Standard = 1;
+        await kit.PrepareAsync();
+        await kit.StepUntilAsync("S1");
+        kit.Data.Guards.Should().BeEmpty("the start itself purges nothing");
+        var other = kit.CreateDriver(options: kit.Options with { Leftovers = new KeyMoveLeftoverSettings { MaxStandardKeys = itsCap, RequireExpiry = itsRequireExpiry } });
+
+        await StepUntilPurgedAsync(kit, other);
+
+        kit.Data.Guards.Should().ContainSingle().Which.Revalidate.Should().Be(new PurgeRules(RequireExpiry: true, MaxKeys: 1), "the purge deletes what the start accepted, whoever leads");
+    }
+
+    [Fact]
+    public async Task A_state_reasserted_after_a_loss_lets_its_purge_delete_no_standard_key()
+    {
+        await using var kit = await CreateAsync();
+        kit.Data.Standard = 1;
+        await kit.PrepareAsync();
+        await kit.StepUntilAsync("S1");
+        await kit.Kit.Db.KeyDeleteAsync(kit.Kit.StateKey);
+
+        (await kit.Kit.Recovery.ReassertAsync(kit.Group, "state lost", null, null, null, CancellationToken.None)).Outcome.Should().Be(RecoveryOutcome.Done);
+
+        var rebuilt = await kit.StateAsync();
+        rebuilt.State.Should().Be("S1");
+        PurgeRules.Of(rebuilt).Should().Be(new PurgeRules(RequireExpiry: true, MaxKeys: 0), "what the start accepted went away with the state");
+    }
+
+    [Fact]
+    public async Task A_state_recreated_from_a_peer_lets_its_purge_delete_no_standard_key()
+    {
+        await using var kit = await CreateAsync();
+        kit.Data.Standard = 1;
+        await kit.PrepareAsync();
+        var started = await kit.StepUntilAsync("S1");
+        await kit.Kit.Db.KeyDeleteAsync(kit.Kit.StateKey);
+
+        (await kit.Kit.Recovery.RecreateAsync(kit.Group, [new PeerIdentity(started.State, started.Direction, started.Ep, started.Id)], ["a"], null, CancellationToken.None)).Outcome.Should().Be(RecoveryOutcome.Done);
+
+        PurgeRules.Of(await kit.StateAsync()).Should().Be(new PurgeRules(RequireExpiry: true, MaxKeys: 0));
+    }
+
+    [Fact]
+    public async Task A_reassert_over_a_state_that_is_still_there_keeps_the_rules_and_the_count_of_its_start()
+    {
+        await using var kit = await CreateAsync();
+        kit.Data.Standard = 1;
+        await kit.PrepareAsync();
+        var started = await kit.StepUntilAsync("S1");
+        await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, started.Id, [(StateFields.StandardPurged, "1")], []);
+
+        (await kit.Kit.Recovery.ReassertAsync(kit.Group, "operator confirmed", null, null, null, CancellationToken.None)).Outcome.Should().Be(RecoveryOutcome.Done);
+
+        var reasserted = await kit.StateAsync();
+        reasserted.Id.Should().NotBe(started.Id);
+        PurgeRules.Of(reasserted).Should().Be(new PurgeRules(RequireExpiry: true, MaxKeys: 1));
+        PurgeRules.Spent(reasserted).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("", false, null, 0L)]
+    [InlineData("3:1", true, 3L, 0L)]
+    [InlineData("40:0", false, 40L, 7L)]
+    [InlineData("0:1", true, 0L, 0L)]
+    public void The_rules_and_the_count_are_read_from_the_fields_a_start_and_its_purges_wrote(string rules, bool requireExpiry, long? maxKeys, long purged)
+    {
+        var state = PlannerKit.State(fields: [(StateFields.StandardRules, rules), (StateFields.StandardPurged, purged == 0 ? string.Empty : purged.ToString(System.Globalization.CultureInfo.InvariantCulture))]);
+
+        PurgeRules.Of(state).Should().Be(new PurgeRules(requireExpiry, maxKeys));
+        PurgeRules.Spent(state).Should().Be(purged);
+        if (maxKeys is { } keys)
+        {
+            PurgeRules.Encode(keys, requireExpiry).Should().Be(rules);
+        }
+    }
+
+    [Theory]
+    [InlineData("x")]
+    [InlineData("3")]
+    [InlineData("3:2")]
+    [InlineData("-3:1")]
+    [InlineData("3:1:1")]
+    [InlineData(" 3:1")]
+    public void Rules_that_cannot_be_read_let_no_key_pass(string rules) =>
+        PurgeRules.Of(PlannerKit.State(fields: (StateFields.StandardRules, rules))).Should().BeSameAs(PurgeRules.Unreadable).And.Be(new PurgeRules(RequireExpiry: true, MaxKeys: 0));
+
+    [Theory]
+    [InlineData("many")]
+    [InlineData("-1")]
+    [InlineData("1.5")]
+    public void A_count_that_cannot_be_read_leaves_nothing_of_what_the_start_accepted(string purged) =>
+        PurgeRules.Spent(PlannerKit.State(fields: (StateFields.StandardPurged, purged))).Should().Be(long.MaxValue);
 
     [Fact]
     public async Task A_key_name_reaches_the_commit_alert_and_never_the_state()
@@ -137,6 +269,17 @@ public class StageDriverToleratedStartTests(RedisContainerFixture fixture)
         kit.Alerts.Where(a => a.Code == StartGates.StandardTolerated).Should().ContainSingle().Which.Detail
             .Should().Be("standard_keys:2/5,standard_no_ttl:0,names:[\"app:km:n:cache_1:a,b\",\"app:km:n:cache_1:c]\\n\"]");
         (await kit.StateAsync()).Field(StateFields.StandardTolerated).Should().BeEmpty();
+    }
+
+    // Steps the driver until it has asked for a purge of the standard side, letting each count it starts finish first.
+    private static async Task StepUntilPurgedAsync(DriverKit kit, StageDriver driver)
+    {
+        for (var step = 0; step < 12 && kit.Data.Guards.Count == 0; step++)
+        {
+            await driver.StepAsync(kit.Group, CancellationToken.None);
+            await driver.InventoryFlights(kit.Group);
+            kit.Kit.Time.Advance(TimeSpan.FromSeconds(1));
+        }
     }
 
     private Task<DriverKit> CreateAsync(Func<ITransitionSequence, ITransitionSequence>? wrapSequence = null, bool names = false) =>

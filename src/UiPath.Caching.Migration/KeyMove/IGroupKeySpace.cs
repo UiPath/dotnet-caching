@@ -33,7 +33,7 @@ internal interface IGroupKeySpace
     /// <summary>Inspects in-place ownership and round-tripping for the done sweep without reading the stored value.</summary>
     KeyInspection InspectForSweep(string group, string key);
 
-    /// <summary>The caches that also claim <paramref name="key"/> as live data a purge of it as a standard key would delete: any registered cache but those in <paramref name="standardOwners"/> that reads it as an in-place key, one of <paramref name="standardOwners"/> whose in-place key map gives the same key back, and any registered set on either side.</summary>
+    /// <summary>The caches that also claim <paramref name="key"/> as live data a purge of it as a standard key would delete: any registered cache, those in <paramref name="standardOwners"/> too, whose in-place key map reads the key and gives the same key back in any version, any registered cache but those in <paramref name="standardOwners"/> that reads it as an in-place key by its predicate or its parser, and any registered set on either side.</summary>
     IReadOnlyList<string> InPlaceOwnersOf(string key, IReadOnlyList<string> standardOwners);
 
     /// <summary>Returns the patterns needed to check for blockers beyond the ordinary source scan.</summary>

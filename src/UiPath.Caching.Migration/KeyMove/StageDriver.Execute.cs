@@ -495,6 +495,21 @@ internal sealed partial class StageDriver
             fields.Add((StateFields.StandardTolerated, $"{id}:{tolerated.RecordedDetail}"));
         }
 
+        var clear = new List<string>(spec.TakeClaim ? [StateFields.PendToken, StateFields.PendUncertain, .. generationClear] : generationClear);
+        if (spec.Code == "X1")
+        {
+            // A start decides what the purge before copying may delete, whoever leads by then: it stores the rules of the keys it accepted, or removes the ones an earlier start left, and starts their count again.
+            clear.Add(StateFields.StandardPurged);
+            if (plan.StandardRules is { } rules)
+            {
+                fields.Add((StateFields.StandardRules, rules));
+            }
+            else
+            {
+                clear.Add(StateFields.StandardRules);
+            }
+        }
+
         return new(
             spec.State,
             spec.Direction,
@@ -506,7 +521,7 @@ internal sealed partial class StageDriver
             MoveId: spec.NewMoveId ? ep : null,
             Claim: spec.TakeClaim ? token : null,
             Move: spec.TakeClaim ? services.Facts.ClaimDescriptor(group) : null,
-            Clear: spec.TakeClaim ? [StateFields.PendToken, StateFields.PendUncertain, .. generationClear] : generationClear,
+            Clear: clear,
             Set: fields);
     }
 
@@ -649,7 +664,8 @@ internal sealed partial class StageDriver
         }
 
         // Every key is checked again as it is deleted: what passed the start can have changed owner since, and the purge deletes only a key that still passes. One that does not is left, and the step holds.
-        var recheck = guard with { StopWhenHeld = true, Revalidate = services.Facts.SidesOnInstances(group) ? null : options.Leftovers };
+        // The rules are the ones the start stored in the state, so a leader with other settings than the one that started the move purges by what that start accepted.
+        var recheck = guard with { StopWhenHeld = true, Revalidate = services.Facts.SidesOnInstances(group) ? null : PurgeRules.Of(state) };
         try
         {
             if (!await services.Data.PurgeStandardAsync(group, recheck, cancellationToken).ConfigureAwait(false))

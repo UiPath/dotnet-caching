@@ -173,7 +173,7 @@ internal static class StartGates
         // The names go in only when the operator asked: a key name may hold personal data, so they reach the alert raised at the commit and never the move's state.
         // They are a JSON array, so a name with a comma, a bracket or a line break cannot forge a field.
         var detail = leftovers.LogKeyNames && counted.Names is { Count: > 0 } names ? $"{line},names:{JsonSerializer.Serialize(names)}" : line;
-        return new StandardVerdict(null, new StageAlert(StandardTolerated, detail, detail == line ? null : line));
+        return new StandardVerdict(null, new StageAlert(StandardTolerated, detail, detail == line ? null : line), PurgeRules.Encode(counted.Owned, leftovers.RequireExpiry));
     }
 
     internal static GateFailure? StandardEmpty((long Owned, bool Blocked) inventory, string gate)
