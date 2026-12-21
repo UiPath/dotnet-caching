@@ -262,7 +262,7 @@ internal sealed partial class KeyMoveHashClient<T>
 
             // The life is taken as late as possible: a relative one counts from here, and an absolute one goes to the server as it is, so the server judges it on its own clock.
             // A deadline that has passed makes the call a delete under the same guard.
-            var (life, absolute) = ConditionalLife(ref effect, options);
+            var (life, absolute) = ConditionalLifetime.Of(ref effect, options, _p.Clock);
             var n = Standard(key);
             try
             {
@@ -282,31 +282,6 @@ internal sealed partial class KeyMoveHashClient<T>
         }
     }
 
-    private (long Life, bool Absolute) ConditionalLife(ref InstanceHashEffect? effect, HashWriteOptions options)
-    {
-        if (effect is null || options.Persist)
-        {
-            return (MoveScripts.NoExpiry, false);
-        }
-
-        if (options.Relative is { } span)
-        {
-            return ((long)Math.Max(1, Math.Ceiling(span.TotalMilliseconds)), false);
-        }
-
-        if (options.Deadline is not { } deadline)
-        {
-            return (MoveScripts.KeepLife, false);
-        }
-
-        if (deadline <= _p.Clock.GetUtcNow())
-        {
-            effect = null;
-            return (MoveScripts.NoExpiry, false);
-        }
-
-        return ((long)Math.Ceiling((deadline - DateTimeOffset.UnixEpoch).TotalMilliseconds), true);
-    }
     private async ValueTask<WriteResult> WriteManagedAsync(string key, HashWriteKind kind, IDictionary<string, T?>? fields, HashWriteOptions options, string[]? names, KeyMovePlan plan, StandardDeleteSet? standards, CancellationToken cancellationToken)
     {
         var lease = new WritePermitLease(_node.Permits, _options.SkewBound, _options.FallbackPermitHold);
@@ -771,17 +746,9 @@ internal sealed partial class KeyMoveHashClient<T>
 
     private async ValueTask<StepSent> SendAsync(Form form, HashWriteStep step, CancellationToken cancellationToken, bool retry = false)
     {
-        if (!retry && step == form.Steps[0] && IsFencedStandard(form))
+        if (!await TakeTokenAsync(form, step, retry).ConfigureAwait(false))
         {
-            // Before the first step, so that a write whose later step is retried has the token it will be judged against, and a failure to take it leaves the source as it was.
-            if (!await TakeBaselineAsync(form).ConfigureAwait(false))
-            {
-                return StepSent.NotSent;
-            }
-        }
-        else if (step is HashWriteStep.DstWrite or HashWriteStep.DstFieldsDel or HashWriteStep.BumpDel && !retry)
-        {
-            await ObserveFenceAsync(form).ConfigureAwait(false);
+            return StepSent.NotSent;
         }
 
         await At(Point(step)).ConfigureAwait(false);
@@ -797,6 +764,28 @@ internal sealed partial class KeyMoveHashClient<T>
             return expired;
         }
 
+        return await DispatchAsync(data, form, step, retry, sourceStep, cancellationToken).ConfigureAwait(false);
+    }
+
+    // The token a retry of this step will be judged against, taken before the first attempt. False when a write of the standard copy could not take it: nothing is sent, so the source is left as it was.
+    private async ValueTask<bool> TakeTokenAsync(Form form, HashWriteStep step, bool retry)
+    {
+        if (!retry && step == form.Steps[0] && IsFencedStandard(form))
+        {
+            // Before the first step, so that a write whose later step is retried has the token it will be judged against.
+            return await TakeBaselineAsync(form).ConfigureAwait(false);
+        }
+
+        if (step is HashWriteStep.DstWrite or HashWriteStep.DstFieldsDel or HashWriteStep.BumpDel && !retry)
+        {
+            await ObserveFenceAsync(form).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    private async ValueTask<StepSent> DispatchAsync(KeyMoveData data, Form form, HashWriteStep step, bool retry, bool sourceStep, CancellationToken cancellationToken)
+    {
         if (step == HashWriteStep.DstWriteMarked)
         {
             return await SendMarkedAsync(data, form, Standard(form.KeyName), cancellationToken).ConfigureAwait(false);
@@ -946,9 +935,11 @@ internal sealed partial class KeyMoveHashClient<T>
     // False when the token could not be taken: the caller sends nothing, so the source is left as it was.
     private async Task<bool> TakeBaselineAsync(Form form)
     {
+        // A whole-key delete frees memory, so it never waits for a token that needs some: a full server that refuses the token leaves it without one, and its first attempt sets the fence after the delete.
+        var wholeDelete = form.Steps.Contains(HashWriteStep.StandardDel);
         if (form.Looked)
         {
-            return form.Observed is not null;
+            return form.Observed is not null || wholeDelete;
         }
 
         var data = _p.Destination;
@@ -962,10 +953,20 @@ internal sealed partial class KeyMoveHashClient<T>
         {
             var fence = data.Names.ForwardFence(Standard(form.KeyName));
             var token = MoveScripts.NewNonce();
-            RedisValue held = await data.Db.StringSetAsync(fence, token, TimeSpan.FromMilliseconds(FenceTtlMs), When.NotExists, Master).ConfigureAwait(false) ? token : await data.Db.StringGetAsync(fence, Master).ConfigureAwait(false);
+            RedisValue held;
+            try
+            {
+                held = await data.Db.StringSetAsync(fence, token, TimeSpan.FromMilliseconds(FenceTtlMs), When.NotExists, Master).ConfigureAwait(false) ? token : await data.Db.StringGetAsync(fence, Master).ConfigureAwait(false);
+            }
+            catch (RedisServerException ex) when (wholeDelete && MoveScripts.IsMemoryRefusal(ex))
+            {
+                // Reads still work on a full server: a fence that is there is the token, and none leaves the delete without one.
+                held = await data.Db.StringGetAsync(fence, Master).ConfigureAwait(false);
+            }
+
             form.Looked = true;
             form.Observed = held.IsNull ? null : (string?)held;
-            return form.Observed is not null;
+            return form.Observed is not null || wholeDelete;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && ex is not OperationCanceledException)
         {

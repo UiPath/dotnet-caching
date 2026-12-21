@@ -114,7 +114,16 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         var life = TimeSpan.FromMinutes(5);
 
         (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), life, Ct)).Should().Be(ConditionalWriteResult.Applied);
-        target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, null) { Relative = life }, "a relative life reaches the client as a span, which the client counts when it sends");
+        if (mode == "library")
+        {
+            target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, null) { Relative = life }, "a relative life reaches the client as a span, which the client counts when it sends");
+        }
+        else
+        {
+            target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, Clock.GetUtcNow() + life), "a source reads the deadline, so the span becomes one when it is sent");
+        }
+
+        Hashes["k"].Expiration.Should().Be(Clock.GetUtcNow() + life, "the hash lives that long from the send");
         (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("1"), Ct)).Should().Be(ConditionalWriteResult.Applied);
         target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, null));
         var deadline = Clock.GetUtcNow() + life;

@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Migration;
 
-internal sealed class SourceHashPathClient<T>(ISourceHashCache<T> source, string cacheName) : IHashPathClient<T>
+internal sealed class SourceHashPathClient<T>(ISourceHashCache<T> source, string cacheName, TimeProvider clock) : IHashPathClient<T>
     where T : class
 {
     public TimeSpan? SettleWithin => null;
@@ -74,7 +74,7 @@ internal sealed class SourceHashPathClient<T>(ISourceHashCache<T> source, string
 
         try
         {
-            return await source.SetFieldsIfFieldEqualsAsync(key, guardField, guardValue, fields, ConditionalExpiry(options), cancellationToken).ConfigureAwait(false);
+            return await source.SetFieldsIfFieldEqualsAsync(key, guardField, guardValue, fields, ConditionalExpiry(options, clock), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -116,8 +116,9 @@ internal sealed class SourceHashPathClient<T>(ISourceHashCache<T> source, string
     public ValueTask<WriteResult> FillAsync(string key, IDictionary<string, T?> fields, HashWriteOptions options, HashFillBox<T>? stored, CancellationToken cancellationToken) =>
         SetAsync(key, fields, options with { Mode = HashCacheSetOption.KeyReplace }, cancellationToken);
 
-    // A deadline, a life that counts from the send, no expiry for one asked for, and the default expiry for one not named, which the source reads as keeping the lifetime the hash has.
-    private static CacheExpiry ConditionalExpiry(HashWriteOptions options)
+    // A source reads the deadline of an expiry, as ISourceHashCache documents, so a life that counts from the send becomes a deadline here, as late as the call allows: right before the source is asked.
+    // No expiry for one asked for, and the default expiry for one not named, which the source reads as keeping the lifetime the hash has.
+    private static CacheExpiry ConditionalExpiry(HashWriteOptions options, TimeProvider clock)
     {
         if (options.Persist)
         {
@@ -126,9 +127,9 @@ internal sealed class SourceHashPathClient<T>(ISourceHashCache<T> source, string
 
         if (options.Relative is { } life)
         {
-            return CacheExpiry.After(life);
+            return ExpiryDeadline.Of(CacheExpiry.After(life), clock, null) is { } at ? CacheExpiry.At(at) : default;
         }
 
-        return options.Deadline is { } at ? CacheExpiry.At(at) : default;
+        return options.Deadline is { } deadline ? CacheExpiry.At(deadline) : default;
     }
 }

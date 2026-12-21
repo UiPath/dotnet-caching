@@ -209,7 +209,7 @@ internal sealed partial class InstanceMoveHashClient<T>
                 return WriteOutcome.NotSent;
             }
 
-            var (life, absolute) = ConditionalLife(ref effect, options);
+            var (life, absolute) = ConditionalLifetime.Of(ref effect, options, _clock);
             var result = await _runtime.Writer.WriteHashIfAsync(_group, _standardKey(key), _cache, admission.State, guardField, guard, effect, life, absolute, cancellationToken).ConfigureAwait(false);
             if (result is { Outcome: InstanceWriteOutcome.NotSent, Reason: InstanceWriteResult.ConditionNotMet })
             {
@@ -222,31 +222,6 @@ internal sealed partial class InstanceMoveHashClient<T>
         }
     }
 
-    private (long Life, bool Absolute) ConditionalLife(ref InstanceHashEffect? effect, HashWriteOptions options)
-    {
-        if (effect is null || options.Persist)
-        {
-            return (MoveScripts.NoExpiry, false);
-        }
-
-        if (options.Relative is { } span)
-        {
-            return ((long)Math.Max(1, Math.Ceiling(span.TotalMilliseconds)), false);
-        }
-
-        if (options.Deadline is not { } deadline)
-        {
-            return (MoveScripts.KeepLife, false);
-        }
-
-        if (deadline <= _clock.GetUtcNow())
-        {
-            effect = null;
-            return (MoveScripts.NoExpiry, false);
-        }
-
-        return ((long)Math.Ceiling((deadline - DateTimeOffset.UnixEpoch).TotalMilliseconds), true);
-    }
     // Ready when the copy a field write lands on holds the whole hash, or no hash: no other copy, a promoted one, or a source copy proven absent.
     private async ValueTask<FieldReady> FieldWriteReadyAsync(string logical, StateRecord state, CancellationToken cancellationToken)
     {

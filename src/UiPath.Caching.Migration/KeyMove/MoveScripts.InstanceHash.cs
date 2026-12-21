@@ -92,7 +92,10 @@ internal sealed partial class MoveScripts
           for i = first, last, 1024 do redis.call('HSET', key, unpack(ARGV, i, math.min(i + 1023, last))) end
           count_write(key, version, seed)
           if life == '-2' then return end
-          if string.sub(life, 1, 1) == '@' then redis.call('PEXPIREAT', key, string.sub(life, 2))
+          if string.sub(life, 1, 1) == '@' then
+            local t = redis.call('TIME')
+            local left = tonumber(string.sub(life, 2)) - (t[1] * 1000 + math.floor(t[2] / 1000))
+            if left > 0 then redis.call('PEXPIRE', key, string.format('%.0f', left)) else redis.call('DEL', key) end
           elseif life ~= '-1' then redis.call('PEXPIRE', key, life)
           elseif op == 'm' then redis.call('PERSIST', key) end
         end

@@ -270,7 +270,7 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
     ValueTask<WriteResult> ISourceHashCache<Item>.SetFieldsIfFieldEqualsAsync(string key, string guardField, Item? guardValue, IDictionary<string, Item?> fields, CacheExpiry expiry, CancellationToken cancellationToken)
     {
         LastConditionalExpiry = expiry;
-        return SetFieldsIfAsync(key, guardField, guardValue, fields, new HashWriteOptions(HashCacheSetOption.HashReplace, expiry.Deadline == DateTimeOffset.MaxValue ? null : expiry.Deadline) { Persist = expiry.Deadline == DateTimeOffset.MaxValue, Relative = expiry.Relative }, cancellationToken);
+        return SetFieldsIfAsync(key, guardField, guardValue, fields, new HashWriteOptions(HashCacheSetOption.HashReplace, expiry.Deadline == DateTimeOffset.MaxValue ? null : expiry.Deadline) { Persist = expiry.Deadline == DateTimeOffset.MaxValue }, cancellationToken);
     }
 
     ValueTask<WriteResult> ISourceHashCache<Item>.RemoveIfFieldEqualsAsync(string key, string guardField, Item? guardValue, CancellationToken cancellationToken) =>
@@ -366,6 +366,9 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
         }
     }
 
+    // A life that counts from the send is counted from the clock when the write is applied.
+    private DateTimeOffset? DeadlineOf(HashWriteOptions options) => options.Relative is { } span ? clock.GetUtcNow() + span : options.Deadline;
+
     private void Put(string key, IDictionary<string, Item?> fields, HashWriteOptions options)
     {
         lock (store)
@@ -377,11 +380,11 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
                     existing.Fields[name] = value;
                 }
 
-                existing.Expiration = options.Persist ? null : options.Deadline ?? existing.Expiration;
+                existing.Expiration = options.Persist ? null : DeadlineOf(options) ?? existing.Expiration;
                 return;
             }
 
-            store[key] = new StoredHash { Fields = [with(fields)], Expiration = options.Deadline, Metadata = options.Metadata };
+            store[key] = new StoredHash { Fields = [with(fields)], Expiration = DeadlineOf(options), Metadata = options.Metadata };
         }
     }
 

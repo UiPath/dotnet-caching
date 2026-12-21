@@ -425,4 +425,201 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
         merge.ConditionUnavailable.Should().BeTrue();
         removal.ConditionUnavailable.Should().BeTrue();
         (await kit.FieldsAsync(kit.N("k")))["F"].Should().Be("1");
+    }
+
+    // The server judges the deadline with the commands the cache user already needed: a user without PEXPIREAT can still merge until a deadline, and a deadline that has passed deletes the hash.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_deadline_merge_needs_no_command_beyond_the_expiry_commands_the_user_already_had(bool passed)
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var kit = passed
+            ? await KeyMoveHashKit.CreateAsync(fixture, clock: clock)
+            : await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
+        var user = $"nopexpireat{Guid.NewGuid():N}"[..20];
+        await kit.Db.ExecuteAsync("ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-pexpireat");
+        try
+        {
+            var options = ConfigurationOptions.Parse(fixture.ConnectionString);
+            options.User = user;
+            options.Password = "pw";
+            await using var restricted = await ConnectionMultiplexer.ConnectAsync(options);
+            var db = restricted.GetDatabase();
+            var data = kit.Kit.Plane.Held!;
+            kit.Kit.Plane.Data = data with { Db = db, Scripts = new MoveScripts(db, true, new Version(7, 0)) };
+            var deadline = (passed ? clock.GetUtcNow() : kit.Kit.Time.GetUtcNow()).AddMinutes(10);
+
+            var merge = await kit.Client.SetFieldsIfAsync("k", "T", new Item("1"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, deadline), Ct);
+
+            merge.Outcome.Should().Be(WriteOutcome.Committed);
+            if (passed)
+            {
+                (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse("the server had passed the deadline");
+            }
+            else
+            {
+                (await kit.FieldsAsync(kit.N("k")))["F"].Should().Be("0");
+                (await kit.Db.KeyTimeToLiveAsync(kit.N("k"))).Should().BeGreaterThan(TimeSpan.FromMinutes(9)).And.BeLessThanOrEqualTo(TimeSpan.FromMinutes(10));
+            }
+        }
+        finally
+        {
+            await kit.Db.ExecuteAsync("ACL", "DELUSER", user);
+        }
+    }
+
+    // A server at its memory limit refuses a new key but runs a delete. The token that a retry is judged against is a new key, so a whole-key delete does not wait for one.
+    [Fact]
+    public async Task A_whole_key_delete_is_sent_when_the_server_is_too_full_to_take_a_token_and_a_write_is_not()
+    {
+        var full = false;
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, interceptDb: db => InterceptingProxy.Wrap(db, (method, _) =>
+            full && method.Name == nameof(IDatabase.StringSetAsync)
+                ? Task.FromException<bool>(new RedisServerException(RedisErrorKind.OutOfMemory, CommandFlags.None, "OOM command not allowed when used memory > 'maxmemory'."))
+                : InterceptingProxy.Proceed));
+        await kit.Kit.PrepareAsync("k", "m");
+        await kit.Kit.SetStateAsync("S5", swept: false);
+        var original = new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" };
+        foreach (var key in new[] { "k", "m" })
+        {
+            await kit.SetAsync(kit.L(key), original);
+            await kit.SetAsync(kit.N(key), original);
+        }
+
+        full = true;
+        var write = await kit.Client.SetAsync("m", KeyMoveHashKit.Items(("F", "9")), new HashWriteOptions(HashCacheSetOption.KeyReplace, null), Ct);
+        var removal = await kit.Client.RemoveAsync("k", Ct);
+
+        write.Outcome.Should().Be(WriteOutcome.NotSent);
+        (await kit.FieldsAsync(kit.L("m"))).Should().BeEquivalentTo(original, "a write that cannot take its token leaves the source as it was");
+        (await kit.FieldsAsync(kit.N("m"))).Should().BeEquivalentTo(original);
+        removal.Outcome.Should().Be(WriteOutcome.Committed);
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        (await kit.Kit.FenceAsync("k")).Should().NotBeNull("the delete sets the fence after it has freed what it deleted");
+    }
+
+    // With no token, a retry of a delete that did not reach the server is dropped, not applied over whatever happened since.
+    [Fact]
+    public async Task A_retry_of_a_delete_that_had_no_token_is_dropped_after_another_node_applied_a_conditional_write()
+    {
+        var full = false;
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, interceptDb: db => InterceptingProxy.Wrap(db, (method, _) =>
+            full && method.Name == nameof(IDatabase.StringSetAsync)
+                ? Task.FromException<bool>(new RedisServerException(RedisErrorKind.OutOfMemory, CommandFlags.None, "OOM command not allowed when used memory > 'maxmemory'."))
+                : InterceptingProxy.Proceed));
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: false);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
+        full = true;
+        kit.Kit.Schedule.Hook = (step, _) =>
+        {
+            if (step == SchedulePointStep.StandardWrite)
+            {
+                kit.Kit.Connected = false;
+            }
+
+            return Task.CompletedTask;
+        };
+        (await kit.Client.RemoveAsync("k", Ct)).Outcome.Should().Be(WriteOutcome.Unknown);
+        kit.Kit.Schedule.Hook = null;
+        kit.Kit.Connected = true;
+        full = false;
+        kit.Kit.ApplyRules("S5", swept: true);
+        (await kit.CreatePeer().SetFieldsIfAsync("k", "T", new Item("1"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        await kit.Client.Retries.RunDueAsync(all: true);
+
+        kit.Client.Retries.Count.Should().Be(0);
+        (await kit.FieldsAsync(kit.N("k"))).Should().Contain("F", "0", "the delete that was retried must not undo the merge");
+    }
+
+    // The scripts and the transaction fallback judge a retry the same way: it applies while the fence holds the token taken before the first attempt, and not once another token has replaced it.
+    [Theory]
+    [InlineData("set", true, false)]
+    [InlineData("set", false, false)]
+    [InlineData("set", true, true)]
+    [InlineData("set", false, true)]
+    [InlineData("remove", true, false)]
+    [InlineData("remove", false, false)]
+    [InlineData("remove", true, true)]
+    [InlineData("remove", false, true)]
+    [InlineData("fields", true, false)]
+    [InlineData("fields", false, false)]
+    [InlineData("fields", true, true)]
+    [InlineData("fields", false, true)]
+    public async Task A_retry_of_a_standard_step_applies_over_its_token_and_not_over_another_with_or_without_scripts(string operation, bool scripts, bool moved)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: false);
+        var original = new Dictionary<string, string> { ["T"] = "1", ["F"] = "1", ["X"] = "1" };
+        await kit.SetAsync(kit.L("k"), original);
+        await kit.SetAsync(kit.N("k"), original);
+        kit.Kit.Schedule.Hook = (step, _) =>
+        {
+            if (step == SchedulePointStep.StandardWrite)
+            {
+                kit.Kit.Connected = false;
+            }
+
+            return Task.CompletedTask;
+        };
+        var stuck = operation switch
+        {
+            "set" => await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("F", "9")), new HashWriteOptions(HashCacheSetOption.KeyReplace, null), Ct),
+            "remove" => await kit.Client.RemoveAsync("k", Ct),
+            _ => await kit.Client.RemoveFieldsAsync("k", ["X"], Ct),
+        };
+        stuck.Outcome.Should().Be(WriteOutcome.Unknown);
+        kit.Kit.Schedule.Hook = null;
+        kit.Kit.Connected = true;
+        if (moved)
+        {
+            await kit.Db.StringSetAsync(kit.Kit.Names.ForwardFence(kit.N("k")), "another-token", TimeSpan.FromMinutes(1));
+        }
+
+        await kit.Client.Retries.RunDueAsync(all: true);
+
+        kit.Client.Retries.Count.Should().Be(0);
+        var left = await kit.FieldsAsync(kit.N("k"));
+        if (moved)
+        {
+            left.Should().BeEquivalentTo(original, "a retry that finds another token is dropped");
+            return;
+        }
+
+        switch (operation)
+        {
+            case "set":
+                left.Should().BeEquivalentTo(new Dictionary<string, string> { ["F"] = "9" });
+                break;
+            case "remove":
+                (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+                break;
+            default:
+                left.Should().BeEquivalentTo(new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
+                break;
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_whole_key_delete_with_no_retry_takes_the_fence_after_it_has_deleted_with_or_without_scripts(bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: false);
+        await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["T"] = "1" });
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1" });
+
+        (await kit.Client.RemoveAsync("k", Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        (await kit.Kit.FenceAsync("k")).Should().NotBeNull();
     }}

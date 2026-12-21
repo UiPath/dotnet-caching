@@ -196,6 +196,23 @@ public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testConte
         (await Merge(sut, new HashCacheEntryOptions())).Should().Be(StoreOutcome.Unknown);
     }
 
+    // A guard is encoded as a field is read: a legacy name that a write refuses is a guard, and a name that nothing may read is not.
+    [Fact]
+    public void A_guard_is_encoded_with_the_checks_of_a_read_and_not_those_of_a_write()
+    {
+        var sut = Create();
+        var codec = (IByteHashCodecCache)sut;
+
+        var guard = codec.EncodeGuard("_revision_", "5", null);
+        var write = () => codec.EncodeFields(new Dictionary<string, string?> { ["_revision_"] = "5" }, null, null);
+        var unreadable = () => codec.EncodeGuard(string.Empty, "5", null);
+
+        guard.Key.Should().Be("_revision_");
+        guard.Value.Should().NotBeEmpty();
+        write.Should().Throw<ArgumentException>();
+        unreadable.Should().Throw<ArgumentException>();
+    }
+
     private ValueTask<StoreOutcome> Merge(RedisHashCache sut, HashCacheEntryOptions options, CancellationToken? token = null) =>
         ((IMigrationHashCache)sut).WriteIfAsync<string>("k", "T", "1", Fields, options, null, token ?? Token);
 
