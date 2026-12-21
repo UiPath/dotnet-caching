@@ -320,10 +320,13 @@ internal sealed class AimdMoveRate : IMoveRate
     private static TimeSpan UnitCost(UnitRate rate, KeyMoveMoverOptions o, int keys, long bytes) =>
         Cost(keys, bytes, Math.Min(rate.Keys, o.MaxKeysPerSecond), Math.Min(rate.Bytes, o.MaxBytesPerSecond));
 
-    // What an operator reads when a replica's INFO is refused for good: the replica and the server's own error, and the advice that fits. Permission is advised only for a real ACL denial; a disabled or unknown command has none to give.
-    private static string ReplicaDetail(ReplicaRefusal refusal, string effect) => refusal.Acl
-        ? $"the server denies INFO to the move connection on {refusal.Note}; that node is not evaluated and {effect}. Allow the INFO command for the connection's ACL user; allowAdmin does not change an ACL denial"
-        : $"INFO cannot be run on {refusal.Note}; that node is not evaluated and {effect}. The server does not run the command (disabled, renamed or unknown), which no permission fixes: enable it on that server";
+    // What an operator reads when a replica's INFO is refused for good: the replica and the server's own error, and the advice that fits. Permission is advised for any permission error, enabling the command only for a confirmed unknown or disabled one, and nothing for another refusal.
+    private static string ReplicaDetail(ReplicaRefusal refusal, string effect) => refusal.Kind switch
+    {
+        ReplicaRefusalKind.Acl => $"the server denies INFO to the move connection on {refusal.Note}; that node is not evaluated and {effect}. Allow the INFO command for the connection's ACL user; allowAdmin does not change an ACL denial",
+        ReplicaRefusalKind.Disabled => $"INFO cannot be run on {refusal.Note}; that node is not evaluated and {effect}. The server does not run the command (disabled, renamed or unknown), which no permission fixes: enable it on that server",
+        _ => $"INFO is refused on {refusal.Note}; that node is not evaluated and {effect}",
+    };
 
     // With no health read the rate neither rises nor falls: it is the start rate in force now, so a reload of the start rates reaches a unit that already runs.
     private static void HoldAtStart(UnitRate rate, KeyMoveMoverOptions o, TimeSpan now)

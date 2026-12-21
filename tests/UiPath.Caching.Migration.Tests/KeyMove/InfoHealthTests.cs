@@ -265,6 +265,32 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         detail.Should().Contain(primaryRed ? "nodes that answered set the pace" : "holds its start rate");
     }
 
+    [Theory]
+    [InlineData("ERR NOPERM User x has no permissions to run the 'info' command", true)]
+    [InlineData("ERR ACL failure in script: User x has no permissions to run the 'info' command", true)]
+    [InlineData("ERR This Redis command is not allowed from script", null)]
+    public async Task A_replica_gets_ACL_advice_for_any_permission_error_and_no_advice_for_a_refusal_that_is_neither_permission_nor_a_missing_command(string error, bool? acl)
+    {
+        var options = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions());
+        var time = new ManualTimeProvider(Start);
+        var watch = RedisInfoWatch.Over(new ListedUnits([new ScanUnit("b", AnsweringNode(PrimaryText), FailingNode(error))]), options, time);
+        var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, new MoverLatency(time), options), options, time);
+
+        await rate.PauseReasonAsync("b", Ct);
+
+        var detail = rate.HoldDetail("b");
+        detail.Should().Contain("replica b/replica of b").And.Contain(error);
+        detail.Should().NotContain("no permission fixes");
+        if (acl == true)
+        {
+            detail.Should().Contain("denies INFO").And.Contain("ACL user");
+        }
+        else
+        {
+            detail.Should().NotContain("ACL user").And.NotContain("denies INFO");
+        }
+    }
+
     [Fact]
     public async Task Nodes_that_answered_green_leave_the_refusal_to_hold_the_rate_at_its_start()
     {
@@ -580,6 +606,15 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         var server = Substitute.For<IServer>();
         server.Multiplexer.Returns(Substitute.For<IConnectionMultiplexer>());
         server.ExecuteAsync("INFO", Arg.Any<object[]>()).Returns(Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, "NOPERM User x has no permissions to run the 'info' command")));
+        server.IsConnected.Returns(true);
+        return server;
+    }
+
+    private static IServer FailingNode(string error)
+    {
+        var server = Substitute.For<IServer>();
+        server.Multiplexer.Returns(Substitute.For<IConnectionMultiplexer>());
+        server.ExecuteAsync("INFO", Arg.Any<object[]>()).Returns(Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, error)));
         server.IsConnected.Returns(true);
         return server;
     }

@@ -25,6 +25,9 @@ public class ScanRecordingServer : DispatchProxy
 
     public bool DisconnectOnFailure { get; set; }
 
+    /// <summary>Runs as every INFO arrives, before it is answered.</summary>
+    public Action? OnInfo { get; set; }
+
     public Func<string, RedisResult>? ScanReply { get; set; }
 
     public int FailAfter { get; set; } = int.MaxValue;
@@ -63,7 +66,12 @@ public class ScanRecordingServer : DispatchProxy
             return false;
         }
 
-        if (targetMethod!.Name == "ExecuteAsync" && args is ["INFO", ..] && (Info != InfoFault.None || RunId is not null))
+        if (targetMethod!.Name == "ExecuteAsync" && args is ["INFO", ..])
+        {
+            OnInfo?.Invoke();
+        }
+
+        if (targetMethod.Name == "ExecuteAsync" && args is ["INFO", ..] && (Info != InfoFault.None || RunId is not null))
         {
             return Info switch
             {

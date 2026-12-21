@@ -25,6 +25,7 @@ internal sealed class DryRunner
     private readonly Action<KeyMoveAlert>? _holdAlert;
     private readonly bool _distinctKeys;
     private long _pauseWaits;
+    private long _checkedWaits;
     private bool _stopOnFailedRead;
     private string? _paused;
 
@@ -194,8 +195,28 @@ internal sealed class DryRunner
         return run;
     }
 
+    // Waits for the pauses to end and, when one took a wait since the replica was last read, reads it again before a scan goes to it: a pause can last long enough for it to stop being readable, and a refusal then ends this unit's scan,
+    // which starts again from zero on the primary, as it does when the scan fails. The probe is itself a wait, so a pause that begins during it is waited out and checked again, and the replica is read once more if that took a wait.
+    private async Task WaitReadableAsync(ScanUnit unit, IServer server, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            await WaitWhilePausedAsync(unit, cancellationToken).ConfigureAwait(false);
+            var waits = Volatile.Read(ref _pauseWaits);
+            if (ReferenceEquals(server, unit.Primary) || waits == _checkedWaits)
+            {
+                return;
+            }
+
+            _checkedWaits = waits;
+            await EnsureReadableAsync(server, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private async Task ScanUnitAsync(ScanUnit unit, IServer server, KeyMoveData data, IReadOnlyList<ScanPass> passes, Run run, SeenKeys? seen, CancellationToken cancellationToken)
     {
+        // The waits so far were before the replica was chosen; the ones after are counted across every pattern and pass of the unit, including those that end a page.
+        _checkedWaits = Volatile.Read(ref _pauseWaits);
         foreach (var pass in passes)
         {
             // A key a SCAN returns twice, or that two units return, is read and counted once; a pass that only looks for blockers counts nothing.
@@ -226,17 +247,9 @@ internal sealed class DryRunner
         var pattern = patterns[index];
         var earlier = patterns.Take(index).Where(p => GlobPatterns.MayOverlap(p, pattern)).ToArray();
         var cursor = "0";
-        var waits = Volatile.Read(ref _pauseWaits);
         do
         {
-            await WaitWhilePausedAsync(unit, cancellationToken).ConfigureAwait(false);
-
-            // A pause can last long enough for the replica to stop being readable; a refusal then ends this unit's scan here, and it starts again from zero on the primary, as it does when the scan fails.
-            if (!ReferenceEquals(server, unit.Primary) && Volatile.Read(ref _pauseWaits) is var now && now != waits)
-            {
-                waits = now;
-                await EnsureReadableAsync(server, cancellationToken).ConfigureAwait(false);
-            }
+            await WaitReadableAsync(unit, server, cancellationToken).ConfigureAwait(false);
 
             var reply = await ScanAsync(server, data, cursor, pattern, cancellationToken).ConfigureAwait(false);
             var keys = MasterScanner.ReadScanReply(reply, _connectorPrefix, out cursor);

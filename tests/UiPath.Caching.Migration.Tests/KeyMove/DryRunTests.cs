@@ -180,6 +180,88 @@ public sealed class DryRunTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task A_pause_on_the_last_page_of_a_pattern_is_still_followed_by_a_recheck_of_the_replica_before_the_next_scan()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync("a1", "b1");
+        var cache = CacheOf(kit);
+        var space = new RegisteredKeySpace([cache with { InPlacePattern = kit.Kit.L("a*") }, cache with { Name = "second", InPlacePattern = kit.Kit.L("b*"), OwnsInPlace = _ => false, OwnsStandard = _ => false }], kit.Kit.N(string.Empty));
+        KeyInventory.SourcePatterns(space, kit.Kit.Group, MoveSide.InPlace, []).Should().HaveCount(2);
+        var expected = await Runner(kit, space: space).RunAsync(Ct);
+        var rate = new PausedMoveRate(NoLimit.Instance) { Pause = null };
+        var replicas = new List<ScanRecordingServer>();
+        var units = new ProxyUnits(kit.Units, u =>
+        {
+            var replica = ScanRecordingServer.Over(u.Primary, out var denying);
+            var scans = 0;
+            denying.ScanReply = _ =>
+            {
+                // The first scan is the last page of its pattern; the key it returns is inventoried under a pause, and the replica stops answering INFO in the meantime.
+                if (Interlocked.Increment(ref scans) == 1)
+                {
+                    rate.Pause = "schedule";
+                    denying.Info = InfoFault.Denied;
+                }
+
+                return Page("0", kit.Kit.L("a1"));
+            };
+            replicas.Add(denying);
+            return u with { Replica = replica };
+        });
+
+        var run = Runner(kit, rate: rate, units: units, space: space).RunAsync(Ct);
+        await kit.Kit.Time.NextTimerWhileRunningAsync(run, Ct);
+        rate.Pause = null;
+        await DriveAsync(kit, rate, run);
+
+        var report = await run;
+        replicas.Should().ContainSingle().Which.Cursors.Should().ContainSingle("the pause ended with the first page, and the next pattern was not sent to a replica that refuses INFO");
+        report.Scanned.Should().Be(expected.Scanned);
+        Counts(report, kit.Kit.Cid).Should().BeEquivalentTo(Counts(expected, kit.Kit.Cid));
+    }
+
+    [Fact]
+    public async Task A_pause_that_begins_while_the_replica_is_read_again_is_waited_out_before_the_scan()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await SeedEveryClassAsync(kit);
+        var expected = await Runner(kit).RunAsync(Ct);
+        var rate = new PausedMoveRate(NoLimit.Instance);
+        var scannedPaused = false;
+        var armed = false;
+        var units = new ProxyUnits(kit.Units, u =>
+        {
+            var replica = ScanRecordingServer.Over(u.Primary, out var probed);
+            probed.OnInfo = () =>
+            {
+                // The read after the first wait: the schedule closes again while it is pending.
+                if (armed)
+                {
+                    armed = false;
+                    rate.Pause = "schedule";
+                }
+            };
+            probed.ScanReply = _ =>
+            {
+                scannedPaused |= rate.Pause is not null;
+                return null!;
+            };
+            return u with { Replica = replica };
+        });
+
+        var run = Runner(kit, rate: rate, units: units).RunAsync(Ct);
+        await kit.Kit.Time.NextTimerWhileRunningAsync(run, Ct);
+        rate.Pause = null;
+        armed = true;
+        await DriveAsync(kit, rate, run);
+
+        var report = await run;
+        scannedPaused.Should().BeFalse("a scan is not sent while a schedule window is closed, even one that closed during the read of the replica");
+        report.Scanned.Should().Be(expected.Scanned);
+        Counts(report, kit.Kit.Cid).Should().BeEquivalentTo(Counts(expected, kit.Kit.Cid));
+    }
+
+    [Fact]
     public async Task A_primary_scan_that_fails_fails_the_run_without_a_retry()
     {
         await using var kit = await MoverKit.CreateAsync(fixture);
@@ -1089,6 +1171,23 @@ public sealed class DryRunTests(RedisFixture fixture)
         }
 
         return dump;
+    }
+
+    // Advances every timer the run waits on, and ends the pause of the rate as soon as the run waits on one.
+    private static async Task DriveAsync(MoverKit kit, PausedMoveRate rate, Task run)
+    {
+        kit.Kit.Time.Advance(MoverKit.Quick.MoverPollInterval);
+        while (!run.IsCompleted)
+        {
+            var next = kit.Kit.Time.NextTimerAsync(_ => true, Ct);
+            if (await Task.WhenAny(run, next) == run)
+            {
+                break;
+            }
+
+            rate.Pause = null;
+            kit.Kit.Time.Advance(await next);
+        }
     }
 
     private static async Task DryRunAsync(MoverKit kit, IMoveRate rate)
