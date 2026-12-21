@@ -177,7 +177,8 @@ public class StepPlannerStandardLeftoverTests
         var named = await DecideAsync(data, new KeyMoveLeftoverSettings { MaxStandardKeys = 5, LogKeyNames = true });
 
         Tolerated(quiet, "standard_keys:2/5,standard_no_ttl:0");
-        Tolerated(named, "standard_keys:2/5,standard_no_ttl:0,names:[app:km:n:cache_1:1, app:km:n:cache_1:2]");
+        named.CommitAlertList.Should().ContainSingle().Which.Detail.Should().Be("standard_keys:2/5,standard_no_ttl:0,names:[\"app:km:n:cache_1:1\",\"app:km:n:cache_1:2\"]");
+        named.CommitAlertList.Should().ContainSingle().Which.RecordedDetail.Should().Be("standard_keys:2/5,standard_no_ttl:0", "the state keeps the counts and no name");
     }
 
     [Fact]

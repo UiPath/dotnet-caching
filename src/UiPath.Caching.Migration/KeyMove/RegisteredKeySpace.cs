@@ -118,6 +118,17 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         });
     }
 
+    public IReadOnlyList<string> InPlaceOwnersOf(string key, IReadOnlyList<string> except)
+    {
+        if (!IsInKeySpace(MoveSide.InPlace, key))
+        {
+            return [];
+        }
+
+        var underLibrary = UnderLibrary(key);
+        return [.. caches.Where(c => !except.Contains(c.Name, StringComparer.Ordinal) && SweepOwner(c, key, underLibrary) is not null).Select(c => c.Name).Order(StringComparer.Ordinal)];
+    }
+
     public bool IsMovable(string group, MoveSide side, string cacheId, string key, TimeSpan? timeToLive)
     {
         var inspection = Inspect(group, side, key, KindOf(group, cacheId, side));

@@ -125,6 +125,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
         await RetireSweepAsync(group, state, cancellationToken).ConfigureAwait(false);
         await DeleteAllowedKeysAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
+        await DeliverToleratedAsync(group, state).ConfigureAwait(false);
         var input = await InputAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
         var plan = WithDryRunPause(await StepPlanner.DecideAsync(input, options).ConfigureAwait(false), state, memory);
         if (plan.Kind != StepKind.ColdStart)

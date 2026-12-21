@@ -33,6 +33,9 @@ internal interface IGroupKeySpace
     /// <summary>Inspects in-place ownership and round-tripping for the done sweep without reading the stored value.</summary>
     KeyInspection InspectForSweep(string group, string key);
 
+    /// <summary>The caches, other than <paramref name="except"/>, that read the key as one of their in-place keys, which a purge of the key would delete; none when the space does not tell.</summary>
+    IReadOnlyList<string> InPlaceOwnersOf(string key, IReadOnlyList<string> except) => [];
+
     /// <summary>Returns the patterns needed to check for blockers beyond the ordinary source scan.</summary>
     IReadOnlyList<string> AdditionalBlockerPatterns(string group, MoveSide source, IReadOnlyList<string> cacheIds, MoveSide scanSide);
 

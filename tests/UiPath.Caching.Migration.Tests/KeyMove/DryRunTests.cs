@@ -758,6 +758,45 @@ public sealed class DryRunTests(RedisFixture fixture)
         distinct.Summary().Should().Be($"movable=1,{DryRunStamp.DistinctSource}=1");
     }
 
+    [Fact]
+    public async Task A_key_two_primaries_return_counts_once_when_the_run_asks_for_distinct_keys()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.Db.StringSetAsync(kit.Kit.L("a"), "vv");
+        var units = new SplitUnits(kit.Units, u =>
+        {
+            var server = ScanRecordingServer.Over(u.Primary, out var recorder);
+            recorder.ScanReply = _ => Page("0", kit.Kit.L("a"));
+            return u with { Primary = server, Replica = null };
+        });
+
+        var plain = await Runner(kit, units: units).RunAsync(Ct);
+        var distinct = await Runner(kit, units: units, distinctKeys: true).RunAsync(Ct);
+
+        plain.Caches[kit.Kit.Cid].Movable.Should().Be(2, "a run that is not asked for distinct keys counts what each primary returns");
+        distinct.Caches[kit.Kit.Cid].Movable.Should().Be(1, "a key that moved between primaries during the scan is one key");
+        distinct.Scanned.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_unit_that_starts_again_on_its_primary_counts_the_keys_its_replica_returned_once()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.Db.StringSetAsync(kit.Kit.L("ok"), "vv");
+        var units = new ProxyUnits(kit.Units, u =>
+        {
+            var replica = ScanRecordingServer.Over(u.Primary, out var failing);
+            failing.FailAfter = 1;
+            failing.DisconnectOnFailure = true;
+            failing.ScanReply = _ => Page("42", kit.Kit.L("ok"));
+            return u with { Replica = replica };
+        });
+
+        var report = await Runner(kit, units: units, distinctKeys: true).RunAsync(Ct);
+
+        report.Caches[kit.Kit.Cid].Movable.Should().Be(1, "the primary reads again the key the failed replica pass returned");
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

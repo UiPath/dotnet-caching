@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Runs the Redis checks only after the checks against local evidence pass.</summary>
@@ -168,9 +170,10 @@ internal static class StartGates
             return new StandardVerdict(new GateFailure(gate, line));
         }
 
-        // The names go in only when the operator asked: a key name may hold personal data.
-        var detail = leftovers.LogKeyNames && counted.Names is { Count: > 0 } names ? $"{line},names:[{string.Join(", ", names)}]" : line;
-        return new StandardVerdict(null, new StageAlert(StandardTolerated, detail));
+        // The names go in only when the operator asked: a key name may hold personal data, so they reach the alert raised at the commit and never the move's state.
+        // They are a JSON array, so a name with a comma, a bracket or a line break cannot forge a field.
+        var detail = leftovers.LogKeyNames && counted.Names is { Count: > 0 } names ? $"{line},names:{JsonSerializer.Serialize(names)}" : line;
+        return new StandardVerdict(null, new StageAlert(StandardTolerated, detail, detail == line ? null : line));
     }
 
     internal static GateFailure? StandardEmpty((long Owned, bool Blocked) inventory, string gate)

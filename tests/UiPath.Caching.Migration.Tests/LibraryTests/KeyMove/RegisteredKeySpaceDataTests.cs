@@ -98,6 +98,47 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_standard_key_another_cache_reads_as_its_in_place_key_blocks_an_inventory_for_tolerance_since_the_purge_would_delete_its_live_value()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true);
+        var tag = "km-registered" + Guid.NewGuid().ToString("N")[..10];
+        var live = $"{tag}:n:x:live";
+        var a = Cache(tag, "a", kit.Group) with { StandardPattern = $"{tag}:n:*", OwnsStandard = k => k.StartsWith($"{tag}:n:a:", StringComparison.Ordinal) || k == live };
+        var b = Cache(tag, "b", kit.Group) with { OwnsInPlace = k => k == live };
+        var alerts = new List<KeyMoveAlert>();
+        var (data, _, made) = await Prepare(kit, new RegisteredKeySpace([a, b], tag + ":n:"), [$"{tag}:n:a:k1", live], alerts.Add);
+        try
+        {
+            var tolerant = await data.InspectStandardAsync(kit.Group, CancellationToken.None, forTolerance: true);
+            var counting = await data.InspectStandardAsync(kit.Group, CancellationToken.None, forTolerance: false);
+
+            tolerant.Blocked.Should().BeTrue("the key is also an in-place key of b");
+            tolerant.Owned.Should().Be(2);
+            counting.Blocked.Should().BeFalse("a start that tolerates nothing refuses on the count, as it always did");
+            alerts.Should().Contain(x => x.Code == "ambiguous_ownership" && x.Detail == $"{live}: a,b");
+        }
+        finally
+        {
+            await Task.WhenAll(made.Select(k => kit.Db.KeyDeleteAsync(k)));
+        }
+    }
+
+    [Fact]
+    public void A_cache_that_claims_a_key_in_place_is_named_unless_it_owns_the_key_on_the_standard_side()
+    {
+        var tag = "km-registered" + Guid.NewGuid().ToString("N")[..10];
+        var live = $"{tag}:n:x:live";
+        var a = Cache(tag, "a", "g") with { StandardPattern = $"{tag}:n:*", OwnsStandard = k => k == live, OwnsInPlace = k => k == live };
+        var b = Cache(tag, "b", "g") with { OwnsInPlace = k => k == live };
+        var c = Cache(tag, "c", "g") with { OwnsInPlace = k => k == "other" };
+        var space = new RegisteredKeySpace([a, b, c], tag + ":n:");
+
+        space.InPlaceOwnersOf(live, ["a"]).Should().Equal("b");
+        space.InPlaceOwnersOf(live, []).Should().Equal("a", "b");
+        space.InPlaceOwnersOf($"{tag}:n:x:none", ["a"]).Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task The_inventory_counts_an_ambiguous_key_for_every_claiming_cache_and_gives_no_drain_evidence()
     {
         await using var kit = await StateKit.StandaloneAsync(fixture, true);

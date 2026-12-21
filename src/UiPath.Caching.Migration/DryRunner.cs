@@ -121,6 +121,8 @@ internal sealed class DryRunner
         }
 
         var run = new Run(space);
+        // A key is counted once across every unit of the scan: resharding can leave one on two primaries.
+        var seen = _distinctKeys ? new SeenKeys() : null;
         foreach (var cacheId in cacheIds)
         {
             if (!versions.Ready || space.HasMissingAnchor(cacheId))
@@ -137,28 +139,31 @@ internal sealed class DryRunner
             var before = run.Clone();
             try
             {
-                await ScanUnitAsync(unit, server, data, patterns, run, cancellationToken).ConfigureAwait(false);
+                await ScanUnitAsync(unit, server, data, patterns, run, seen, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is RedisException or RedisTimeoutException && !ReferenceEquals(server, unit.Primary))
             {
                 // A replica cursor means nothing on the primary, so the unit starts again there from zero, without the keys the replica pass counted.
                 run = before;
-                await ScanUnitAsync(unit, unit.Primary, data, patterns, run, cancellationToken).ConfigureAwait(false);
+                seen?.Restart();
+                await ScanUnitAsync(unit, unit.Primary, data, patterns, run, seen, cancellationToken).ConfigureAwait(false);
             }
+
+            seen?.Settle();
         }
 
         return run;
     }
 
-    private async Task ScanUnitAsync(ScanUnit unit, IServer server, KeyMoveData data, IReadOnlyList<ScanPass> passes, Run run, CancellationToken cancellationToken)
+    private async Task ScanUnitAsync(ScanUnit unit, IServer server, KeyMoveData data, IReadOnlyList<ScanPass> passes, Run run, SeenKeys? seen, CancellationToken cancellationToken)
     {
         foreach (var pass in passes)
         {
-            // The keys of a unit are its own, so the set lives one attempt of the unit; a key a SCAN returns twice is read and counted once.
-            var seen = _distinctKeys && !pass.BlockersOnly ? new HashSet<ulong>() : null;
+            // A key a SCAN returns twice, or that two units return, is read and counted once; a pass that only looks for blockers counts nothing.
+            var distinct = pass.BlockersOnly ? null : seen;
             for (var index = 0; index < pass.Patterns.Count; index++)
             {
-                await ScanPatternAsync(unit, server, data, pass, index, run, seen, cancellationToken).ConfigureAwait(false);
+                await ScanPatternAsync(unit, server, data, pass, index, run, distinct, cancellationToken).ConfigureAwait(false);
             }
         }
     }
@@ -176,7 +181,7 @@ internal sealed class DryRunner
         }
     }
 
-    private async Task ScanPatternAsync(ScanUnit unit, IServer server, KeyMoveData data, ScanPass pass, int index, Run run, HashSet<ulong>? seen, CancellationToken cancellationToken)
+    private async Task ScanPatternAsync(ScanUnit unit, IServer server, KeyMoveData data, ScanPass pass, int index, Run run, SeenKeys? seen, CancellationToken cancellationToken)
     {
         var patterns = pass.Patterns;
         var pattern = patterns[index];
@@ -400,6 +405,23 @@ internal sealed class DryRunner
     private readonly record struct PendingProbe(Task<DryRunProbe> Probe, CacheInventory Inventory, bool Decode);
 
     private readonly record struct ScanPass(IReadOnlyList<string> Patterns, MoveSide Side, bool BlockersOnly);
+
+    // The hashes of the keys the units that were scanned held, and of the unit being scanned; an attempt of a unit that starts again drops its own.
+    private sealed class SeenKeys
+    {
+        private readonly HashSet<ulong> _settled = [];
+        private HashSet<ulong> _attempt = [];
+
+        public bool Add(ulong hash) => !_settled.Contains(hash) && _attempt.Add(hash);
+
+        public void Restart() => _attempt = [];
+
+        public void Settle()
+        {
+            _settled.UnionWith(_attempt);
+            _attempt = [];
+        }
+    }
 
     private sealed class Run(IGroupKeySpace space)
     {

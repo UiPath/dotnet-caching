@@ -276,7 +276,7 @@ internal sealed partial class StageDriver
         if (result.Outcome == TransitionOutcome.Completed)
         {
             CountForceReverse(group, plan.OverriddenGates);
-            RaiseCommitAlerts(group, plan);
+            await RaiseCommitAlertsAsync(group, plan, target.Id).ConfigureAwait(false);
             await AfterCompletedAsync(group, spec, token, ep, target.Id, cancellationToken).ConfigureAwait(false);
         }
         else if (result.Outcome is TransitionOutcome.BarrierStuck or TransitionOutcome.CommitIncomplete or TransitionOutcome.CommitUncertain or TransitionOutcome.ExitSettling)
@@ -287,11 +287,41 @@ internal sealed partial class StageDriver
         return result;
     }
 
-    private void RaiseCommitAlerts(string group, StepPlan plan)
+    private async Task RaiseCommitAlertsAsync(string group, StepPlan plan, string id)
     {
         foreach (var alert in plan.CommitAlertList)
         {
             services.Alert?.Invoke(new KeyMoveAlert(group, alert.Code, alert.Detail));
+        }
+
+        if (plan.CommitAlertList.Any(a => a.Code == StartGates.StandardTolerated))
+        {
+            await ClearToleratedAsync(group, id).ConfigureAwait(false);
+        }
+    }
+
+    // A tolerated start left its alert in the state with its transition. Whoever sees the state durable and the field still there raises it before the step goes on, so a leader that went away between the commit and the alert, or a commit that was uncertain, still gets it raised before the purge.
+    // The field is cleared once raised, so it is raised again only when the leader fails between the two.
+    private async Task DeliverToleratedAsync(string group, StateRecord state)
+    {
+        if (!state.Durable || !services.HoldsLease(group) || ToleratedStandard(state) is not { } detail)
+        {
+            return;
+        }
+
+        services.Alert?.Invoke(new KeyMoveAlert(group, StartGates.StandardTolerated, detail));
+        await ClearToleratedAsync(group, state.Id).ConfigureAwait(false);
+    }
+
+    private async Task ClearToleratedAsync(string group, string id)
+    {
+        try
+        {
+            await services.Scripts.FieldsAsync(services.Names.State(group), id, [], [StateFields.StandardTolerated], Fence(group)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            // The next step raises it again.
         }
     }
 
@@ -451,7 +481,8 @@ internal sealed partial class StageDriver
     {
         var id = MoveScripts.NewNonce();
         var (generationSet, generationClear) = Generations.Of(spec.Binding, state, id);
-        // Keep the gates and the alert of a tolerated start with the transition so a new leader can count the same overrides and raise the alert on completion.
+        // Keep the gates and the alert of a tolerated start with the transition so a new leader can count the same overrides and raise the alert once the transition is durable.
+        // The alert is kept without key names, which only the alert raised at the commit carries.
         var fields = new List<(string Field, string Value)>(generationSet);
         if (plan.OverriddenGates is { Count: > 0 } overriddenGates)
         {
@@ -460,7 +491,7 @@ internal sealed partial class StageDriver
 
         if (plan.CommitAlertList.FirstOrDefault(a => a.Code == StartGates.StandardTolerated) is { } tolerated)
         {
-            fields.Add((StateFields.StandardTolerated, $"{id}:{tolerated.Detail}"));
+            fields.Add((StateFields.StandardTolerated, $"{id}:{tolerated.RecordedDetail}"));
         }
 
         return new(
@@ -751,6 +782,13 @@ internal sealed partial class StageDriver
             return result;
         }
 
+        // A resumed start leaves the state durable with its alert in the field, which the next step raises.
+        await AfterResumedAsync(group, state, kind, spec, cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
+    private async Task AfterResumedAsync(string group, StateRecord state, string? kind, TransitionSpec spec, CancellationToken cancellationToken)
+    {
         if (spec.ReleaseClaim)
         {
             Settle(group, await services.Claim.ReleaseIdleAsync(group, state.Claim, Fence(group), cancellationToken).ConfigureAwait(false));
@@ -760,12 +798,5 @@ internal sealed partial class StageDriver
         {
             CountForceReverse(group, ForceReverseGates(state));
         }
-
-        if (kind == "X1" && ToleratedStandard(state) is { } tolerated)
-        {
-            services.Alert?.Invoke(new KeyMoveAlert(group, StartGates.StandardTolerated, tolerated));
-        }
-
-        return result;
     }
 }

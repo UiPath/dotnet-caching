@@ -75,6 +75,7 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
     }
 
     // A key a managed cache owns is counted as present, and one that two caches claim, managed or not, is reported, so the standard inventory never passes over it.
+    // A start that tolerates keys purges them, so a key another cache reads as one of its in-place keys is claimed twice as well: the purge would delete that cache's live value.
     private bool Take(string group, string key, IReadOnlyList<string> cacheIds, StandardWalk walk)
     {
         var inspection = space.Inspect(group, MoveSide.Standard, key);
@@ -84,10 +85,12 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
             return false;
         }
 
-        Report(group, key, inspection.Owners);
-        walk.Take(key, inspection.Owners.Count > 1);
+        IReadOnlyList<string> claimants = walk.ForTolerance ? [.. inspection.Owners, .. space.InPlaceOwnersOf(key, inspection.Owners)] : inspection.Owners;
+        Report(group, key, claimants);
+        walk.Take(key, claimants.Count > 1);
         return true;
     }
+
     // A key whose TTL cannot be read counts as having none, so a connection without a database never lets a key pass as expiring.
     private async Task ObserveLivesAsync(StandardTally tally, List<string> pending)
     {
@@ -255,6 +258,8 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
         public List<string> Pending { get; } = [];
 
         public bool Blocked { get; set; }
+
+        public bool ForTolerance => forTolerance;
 
         /// <summary>Notes an owned key; <paramref name="claimedTwice"/> blocks a start that tolerates keys, since the purge it needs refuses a key that two caches claim.</summary>
         public void Take(string key, bool claimedTwice)
