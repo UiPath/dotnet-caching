@@ -7,7 +7,7 @@ internal sealed partial class RedisHashCache
 {
     private const long GuardHeld = 1;
 
-    // KEYS 1 hash. ARGV 1 guard field, 2 guard bytes, 3 life in milliseconds ('-1' leaves the life, '-2' takes the expiry off, '0' is a life that is over), 4 count field, 5 tag field, then field and value pairs.
+    // KEYS 1 hash. ARGV 1 guard field, 2 guard bytes, 3 life ('-1' leaves the life, '-2' takes the expiry off, '0' is a life that is over, '@' and Unix milliseconds is an absolute deadline, any other number a life in milliseconds), 4 count field, 5 tag field, then field and value pairs.
     // Nothing is written unless the key is a hash that holds the guard field with exactly the guard bytes. A hash that carries a count keeps counting, so peers that follow it see the write.
     private const string SetFieldsIfScript = """
         if redis.call('TYPE', KEYS[1])['ok'] ~= 'hash' then return 0 end
@@ -19,7 +19,9 @@ internal sealed partial class RedisHashCache
         for i = 6, #ARGV, 1024 do redis.call('HSET', KEYS[1], unpack(ARGV, i, math.min(i + 1023, #ARGV))) end
         redis.call('HDEL', KEYS[1], ARGV[5])
         if redis.call('HEXISTS', KEYS[1], ARGV[4]) == 1 then redis.pcall('HINCRBY', KEYS[1], ARGV[4], 1) end
-        if ARGV[3] == '-2' then redis.call('PERSIST', KEYS[1]) elseif ARGV[3] ~= '-1' then redis.call('PEXPIRE', KEYS[1], ARGV[3]) end
+        if ARGV[3] == '-2' then redis.call('PERSIST', KEYS[1])
+        elseif string.sub(ARGV[3], 1, 1) == '@' then redis.call('PEXPIREAT', KEYS[1], string.sub(ARGV[3], 2))
+        elseif ARGV[3] ~= '-1' then redis.call('PEXPIRE', KEYS[1], ARGV[3]) end
         return 1
         """;
 
@@ -182,8 +184,10 @@ internal sealed partial class RedisHashCache
                 return "-2";
             }
 
-            var left = at - Clock.GetUtcNow();
-            return RedisUtils.Sendable(left) ? Milliseconds(left) : "0";
+            // The deadline goes to the server as it is, not as a span counted here: a command that runs after the deadline then deletes the hash instead of giving it a new life.
+            return RedisUtils.Sendable(at - Clock.GetUtcNow())
+                ? "@" + Math.Ceiling((at - DateTimeOffset.UnixEpoch).TotalMilliseconds).ToString("F0", CultureInfo.InvariantCulture)
+                : "0";
         }
 
         // The longest span is the no-expiry sentinel of every cache, not a finite life.
@@ -208,9 +212,12 @@ internal sealed partial class RedisHashCache
                 {
                     token.ThrowIfCancellationRequested();
 
+                    // The life is the time left when this attempt is sent, not when the call began. It is taken before the send is claimed, so no failure can leave a claim held.
+                    var life = s.Life is { } options ? s.Self.GuardedLife(options) : null;
+
                     // An attempt that was sent, or whose send is not proven to have failed, is the only one this call makes: a second run of a guarded write or delete
-                    // could apply it again over a hash that was recreated with the same guard.
-                    if (s.Trace.HasSend)
+                    // could apply it again over a hash that was recreated with the same guard. The claim is one atomic step, so callbacks that overlap cannot both send.
+                    if (!s.Trace.TryClaimSend())
                     {
                         // The failure of the attempt that may have run reaches the pipeline again, so its breaker keeps counting it.
                         if (s.Trace.Ambiguous is { } earlier)
@@ -221,13 +228,11 @@ internal sealed partial class RedisHashCache
                         return false;
                     }
 
-                    // The life is the time left when this attempt is sent, not when the call began.
-                    if (s.Life is { } life)
+                    if (life is not null)
                     {
-                        s.Arguments[2] = s.Self.GuardedLife(life);
+                        s.Arguments[2] = life;
                     }
 
-                    s.Trace.MarkSent();
                     try
                     {
                         return await s.Trace.AcknowledgeScriptAsync(s, static call => call.Self.Database.ScriptEvaluateAsync(call.Script, [call.Key], call.Arguments, CommandFlags.DemandMaster), GuardHeld).ConfigureAwait(false);

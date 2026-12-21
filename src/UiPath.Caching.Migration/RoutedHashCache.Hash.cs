@@ -372,7 +372,8 @@ internal sealed partial class RoutedHashCache<T>
         HashFields.ValidateForWrite(fields);
         using var admission = Admit(out var route);
 
-        // A relative life is counted from the first send, after the write fence and the key's lock are held, so a wait for either does not use it up; a second send keeps that deadline.
+        // A relative life is not turned into a deadline here: it goes to the client as a span, and the client counts it when it sends, after the write fence, the key's lock, the encoding of the fields and the wait for the connection,
+    // so none of them uses it up. A deadline that was given stays one, and every client sends it as it is.
         HashWriteOptions? options = null;
         var answer = new System.Runtime.CompilerServices.StrongBox<ConditionalWriteResult?>();
         var started = new System.Runtime.CompilerServices.StrongBox<bool>();
@@ -385,8 +386,7 @@ internal sealed partial class RoutedHashCache<T>
                 {
                     started.Value = true;
 
-                    // Omitted and infinite are different: the deadline is null for both, and Persist says the caller asked for none.
-                    var sent = options ??= new HashWriteOptions(HashCacheSetOption.HashReplace, ExpiryDeadline.Of(expiry, _core.Clock, null), null) { Persist = expiry.Deadline == DateTimeOffset.MaxValue };
+                    var sent = options ??= ConditionalOptionsOf(expiry);
                     var result = await StoreOnClientIfAsync(client, key, guardField, guardValue, fields, sent, ct).ConfigureAwait(false);
 
                     // A client that did not send leaves nothing that may still land.
@@ -406,6 +406,15 @@ internal sealed partial class RoutedHashCache<T>
         {
             return CancelledResult(started.Value);
         }
+    }
+
+    // Omitted and infinite are different: the deadline is null for both, and Persist says the caller asked for none. A finite relative life stays a span.
+    private HashWriteOptions ConditionalOptionsOf(CacheExpiry expiry)
+    {
+        var deadline = ExpiryDeadline.Of(expiry, _core.Clock, null);
+        return deadline is not null && expiry.Relative is { } span
+            ? new HashWriteOptions(HashCacheSetOption.HashReplace, null, null) { Relative = span }
+            : new HashWriteOptions(HashCacheSetOption.HashReplace, deadline, null) { Persist = expiry.Deadline == DateTimeOffset.MaxValue };
     }
 
     private async ValueTask<ConditionalWriteResult> RemovedIfAsync(string key, string guardField, T? guardValue, CancellationToken token)

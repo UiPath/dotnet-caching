@@ -5,7 +5,8 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 
 // The value text is the field's bytes and an empty field is a null; a value that starts with "junk:" cannot be read. The standard side keeps system fields, as the library does:
 // the metadata field holds the user metadata as JSON, or is empty when it stands for an empty hash, and the version field counts the writes.
-internal sealed class ItemHashCodec(bool cachesNulls = false, bool systemFields = false, int maxFields = 4096, int maxBytes = 4 * 1024 * 1024) : IKeyMoveHashCodec<Item>
+// With rejectReserved a write refuses a field of the reserved _word_ pattern as the library does, and a guard, which is checked as a read is, does not.
+internal sealed class ItemHashCodec(bool cachesNulls = false, bool systemFields = false, int maxFields = 4096, int maxBytes = 4 * 1024 * 1024, bool rejectReserved = false) : IKeyMoveHashCodec<Item>
 {
     public bool CachesNulls => cachesNulls;
 
@@ -13,6 +14,11 @@ internal sealed class ItemHashCodec(bool cachesNulls = false, bool systemFields 
 
     public IReadOnlyList<KeyValuePair<string, byte[]>> EncodeFields(IDictionary<string, Item?> fields, IDictionary<string, string?>? metadata)
     {
+        if (rejectReserved && fields.Keys.FirstOrDefault(static f => f.Length > 2 && f[0] == '_' && f[^1] == '_') is { } reserved)
+        {
+            throw new ArgumentException($"Field name '{reserved}' is reserved.", nameof(fields));
+        }
+
         var stored = fields.Select(f => new KeyValuePair<string, byte[]>(f.Key, f.Value is null ? [] : Encoding.UTF8.GetBytes(f.Value.Name))).ToList();
         if (systemFields && metadata is not null)
         {
@@ -24,6 +30,12 @@ internal sealed class ItemHashCodec(bool cachesNulls = false, bool systemFields 
         }
 
         return stored;
+    }
+
+    public KeyValuePair<string, byte[]> EncodeGuard(string field, Item? value, out WriteLease lease)
+    {
+        lease = default;
+        return new KeyValuePair<string, byte[]>(field, value is null ? [] : Encoding.UTF8.GetBytes(value.Name));
     }
 
     public DecodedHash<Item> DecodeFields(IReadOnlyCollection<KeyValuePair<string, byte[]>> stored, bool capped = true)

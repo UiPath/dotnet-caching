@@ -6,14 +6,17 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 // One test's key move kit with a hash client over the same plane, scripts and keys, and the codecs of the tests.
 internal sealed class KeyMoveHashKit : IAsyncDisposable
 {
-    private KeyMoveHashKit(KeyMoveKit kit, KeyMoveHashClient<Item> client, HashPlainStub plain)
+    private KeyMoveHashKit(KeyMoveKit kit, KeyMoveHashClient<Item> client, HashPlainStub plain, KeyMoveHashClientParts<Item> parts)
     {
+        Parts = parts;
         Kit = kit;
         Client = client;
         Plain = plain;
     }
 
     public KeyMoveKit Kit { get; }
+
+    public KeyMoveHashClientParts<Item> Parts { get; }
 
     public KeyMoveHashClient<Item> Client { get; }
 
@@ -33,11 +36,14 @@ internal sealed class KeyMoveHashKit : IAsyncDisposable
             RunRetriesInBackground = false,
             Mappable = mappable,
         };
-        return new KeyMoveHashKit(kit, new KeyMoveHashClient<Item>(parts), stub);
+        return new KeyMoveHashKit(kit, new KeyMoveHashClient<Item>(parts), stub, parts);
     }
 
     public static Dictionary<string, Item?> Items(params (string Field, string? Value)[] fields) =>
         fields.ToDictionary(f => f.Field, f => f.Value is null ? null : new Item(f.Value));
+
+    // A second node of the same cache: its own client, and so its own retries, over the same servers, plane and move.
+    public KeyMoveHashClient<Item> CreatePeer() => new(Parts);
 
     public string L(string key) => Kit.L(key);
 

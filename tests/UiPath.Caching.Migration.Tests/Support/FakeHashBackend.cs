@@ -86,6 +86,8 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
 
     public HashWriteOptions? LastOptions { get; private set; }
 
+    public CacheExpiry? LastConditionalExpiry { get; private set; }
+
     public CacheExpiry LastRefreshExpiry { get; private set; }
 
     public bool? LastRefreshHadMetadataForm { get; private set; }
@@ -265,8 +267,11 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
     ValueTask<WriteResult> ISourceHashCache<Item>.SetAsync(string key, IDictionary<string, Item?> fields, HashCacheSetOption mode, CacheExpiry expiry, CancellationToken cancellationToken) =>
         SetAsync(key, fields, new HashWriteOptions(mode, expiry.Deadline), cancellationToken);
 
-    ValueTask<WriteResult> ISourceHashCache<Item>.SetFieldsIfFieldEqualsAsync(string key, string guardField, Item? guardValue, IDictionary<string, Item?> fields, CacheExpiry expiry, CancellationToken cancellationToken) =>
-        SetFieldsIfAsync(key, guardField, guardValue, fields, new HashWriteOptions(HashCacheSetOption.HashReplace, expiry.Deadline == DateTimeOffset.MaxValue ? null : expiry.Deadline) { Persist = expiry.Deadline == DateTimeOffset.MaxValue }, cancellationToken);
+    ValueTask<WriteResult> ISourceHashCache<Item>.SetFieldsIfFieldEqualsAsync(string key, string guardField, Item? guardValue, IDictionary<string, Item?> fields, CacheExpiry expiry, CancellationToken cancellationToken)
+    {
+        LastConditionalExpiry = expiry;
+        return SetFieldsIfAsync(key, guardField, guardValue, fields, new HashWriteOptions(HashCacheSetOption.HashReplace, expiry.Deadline == DateTimeOffset.MaxValue ? null : expiry.Deadline) { Persist = expiry.Deadline == DateTimeOffset.MaxValue, Relative = expiry.Relative }, cancellationToken);
+    }
 
     ValueTask<WriteResult> ISourceHashCache<Item>.RemoveIfFieldEqualsAsync(string key, string guardField, Item? guardValue, CancellationToken cancellationToken) =>
         RemoveIfAsync(key, guardField, guardValue, cancellationToken);

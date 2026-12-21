@@ -726,7 +726,7 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task In_S5_a_write_deletes_L_until_the_sweep_has_ended_and_then_writes_N_with_no_fence(bool swept)
+    public async Task In_S5_a_write_deletes_L_until_the_sweep_has_ended_and_then_writes_N(bool swept)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
         await kit.Kit.PrepareAsync("k", "m", "n", "o");
@@ -750,7 +750,14 @@ public sealed class KeyMoveHashWriteTests(RedisFixture fixture)
         (await kit.Kit.ExistsAsync(kit.L("m"))).Should().Be(swept, "a merge that left its copy would be served by a union reader after N expires");
         (await kit.FieldsAsync(kit.L("n"))).Keys.Should().BeEquivalentTo(swept ? ["a", "b", "c"] : ["b", "c"]);
         (await kit.Kit.ExistsAsync(kit.L("o"))).Should().Be(swept);
-        (await kit.Kit.FenceAsync("k")).Should().BeNull("S5 has no promoter, so no fence is replaced");
+        if (swept)
+        {
+            (await kit.Kit.FenceAsync("k")).Should().BeNull("a write that is one step has nothing to be retried after, so it replaces no fence");
+        }
+        else
+        {
+            (await kit.Kit.FenceAsync("k")).Should().NotBeNull("the standard step that follows the source delete replaces the fence, so a retry of it can be judged against what happened since");
+        }
     }
 
     [Fact]

@@ -72,6 +72,7 @@ internal sealed partial class MoveScripts
     // The hash effect of an instance write on a key, from ARGV first to last: the count field, its seed, then r replaces the hash, m merges fields, f deletes fields.
     // Each counts the write in the count field, as the library's writes do, and a field delete that leaves only the count removes the key.
     // A replace or a merge then takes the life in milliseconds; '-1' leaves a replaced hash with none and takes the expiry off a merged one, as the library's merge does.
+    // A life that starts with '@' is an absolute deadline in Unix milliseconds, so a command that runs after it deletes the hash instead of giving it a new life.
     private const string HashEffectLua = """
         local function count_write(key, version, seed)
           redis.call('HSETNX', key, version, seed)
@@ -91,7 +92,9 @@ internal sealed partial class MoveScripts
           for i = first, last, 1024 do redis.call('HSET', key, unpack(ARGV, i, math.min(i + 1023, last))) end
           count_write(key, version, seed)
           if life == '-2' then return end
-          if life ~= '-1' then redis.call('PEXPIRE', key, life) elseif op == 'm' then redis.call('PERSIST', key) end
+          if string.sub(life, 1, 1) == '@' then redis.call('PEXPIREAT', key, string.sub(life, 2))
+          elseif life ~= '-1' then redis.call('PEXPIRE', key, life)
+          elseif op == 'm' then redis.call('PERSIST', key) end
         end
         """ + "\n";
 

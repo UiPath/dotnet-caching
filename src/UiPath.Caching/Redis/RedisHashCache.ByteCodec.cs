@@ -37,6 +37,21 @@ internal sealed partial class RedisHashCache : IByteHashCodecCache
         }
     }
 
+    public KeyValuePair<string, byte[]> EncodeGuard<T>(string field, T? value, CachePolicy? policy)
+    {
+        NotCacheableException.ThrowIfNotCacheable<T>();
+        HashFields.ValidateFieldForRead(field);
+        var (guard, payload) = SerializeFieldValue(value, FormatFor(policy, forWrite: true).Writer);
+        try
+        {
+            return new KeyValuePair<string, byte[]>(field, ((ReadOnlyMemory<byte>)guard).ToArray());
+        }
+        finally
+        {
+            payload.Dispose();
+        }
+    }
+
     public HashDecode<T> DecodeFields<T>(IReadOnlyCollection<KeyValuePair<string, byte[]>> stored, CachePolicy? policy, bool quiet = false)
     {
         ArgumentNullException.ThrowIfNull(stored);

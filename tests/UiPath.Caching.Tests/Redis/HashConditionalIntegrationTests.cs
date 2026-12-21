@@ -83,6 +83,22 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
         (await cache.TimeToLiveAsync<string>(key, Ct)).Should().BeCloseTo(TimeSpan.FromMinutes(2), TimeSpan.FromSeconds(30));
     }
 
+    // The deadline reaches the server as the instant it names, so the server's clock decides whether it has passed, not a span counted before the command was sent.
+    [Fact]
+    public async Task A_merge_with_a_deadline_the_server_has_passed_ends_the_hash_though_the_clock_of_the_cache_has_not_reached_it()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var cache = Hashes("a", fieldBatch: 100);
+        var key = (CacheKey)$"it-{Guid.NewGuid():N}";
+        (await cache.SetAsync<string>(key, Fields(("T", "1"), ("F", "1")), TimeSpan.FromMinutes(10), Ct)).Should().BeTrue();
+        _time.StepUtc(TimeSpan.FromHours(-1));
+        var deadline = _time.GetUtcNow().AddMinutes(1);
+
+        var applied = await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "1", Fields(("F", "0")), deadline, null, Ct);
+
+        applied.Should().Be(ConditionalWriteResult.Applied);
+        (await cache.ContainsAsync<string>(key, Ct)).Should().BeFalse("the server had passed the deadline when the script ran");
+    }
     [Fact]
     public async Task A_remove_whose_guard_holds_deletes_the_hash_and_one_that_differs_keeps_it()
     {

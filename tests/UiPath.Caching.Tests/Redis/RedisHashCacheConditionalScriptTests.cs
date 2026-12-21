@@ -49,7 +49,7 @@ public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testConte
     }
 
     [Fact]
-    public async Task The_life_is_sent_as_milliseconds_keep_persist_or_over_by_what_the_options_name()
+    public async Task The_life_is_sent_as_milliseconds_or_a_deadline_keep_persist_or_over_by_what_the_options_name()
     {
         var sut = Create();
         var sent = new List<string>();
@@ -67,7 +67,41 @@ public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testConte
         await Merge(sut, new HashCacheEntryOptions(ExpireTime: _time.GetUtcNow().AddMinutes(1)));
         await Merge(sut, new HashCacheEntryOptions(ExpireTime: _time.GetUtcNow().AddMinutes(-1)));
 
-        sent.Should().Equal("-1", "30000", "-2", "-2", "60000", "0");
+        sent.Should().Equal("-1", "30000", "-2", "-2", "@60000", "0");
+    }
+
+    [Fact]
+    public async Task A_deadline_is_sent_as_the_instant_it_names_so_the_server_judges_it_and_not_as_a_span_counted_here()
+    {
+        var sut = Create();
+        var sent = new List<string>();
+        _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>())
+            .Returns(call =>
+            {
+                sent.Add((string)((RedisValue[])call.Args()[2])[2]!);
+                return Task.FromResult(RedisResult.Create((RedisValue)1L));
+            });
+        var deadline = new DateTimeOffset(2030, 1, 1, 0, 0, 0, 500, TimeSpan.Zero);
+
+        await Merge(sut, new HashCacheEntryOptions(ExpireTime: deadline));
+        _time.Advance(TimeSpan.FromDays(365 * 61));
+        await Merge(sut, new HashCacheEntryOptions(ExpireTime: deadline));
+
+        sent.Should().Equal($"@{deadline.ToUnixTimeMilliseconds()}", "0");
+    }
+
+    [Fact]
+    public async Task Overlapping_attempts_of_a_pipeline_send_the_command_once()
+    {
+        var sut = Create(new Overlapping());
+        var release = new TaskCompletionSource<RedisResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>()).Returns(release.Task);
+
+        var merge = Merge(sut, new HashCacheEntryOptions()).AsTask();
+        release.SetResult(RedisResult.Create((RedisValue)1L));
+
+        (await merge).Should().Be(StoreOutcome.Committed);
+        await _database.Received(1).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>());
     }
 
     [Fact]
@@ -192,6 +226,25 @@ public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testConte
             new DefaultCachePolicyFactory(null, null),
             _time,
             NullLogger<RedisHashCache>.Instance);
+    }
+
+    // A resilience pipeline that starts two attempts at once, as a hedging policy does, and answers with the first that commits.
+    private sealed class Overlapping : IResiliencePipeline
+    {
+        public ValueTask<TResult> ExecuteAsync<TResult>(Func<CancellationToken, ValueTask<TResult>> callback, TResult defaultValue, CancellationToken cancellationToken = default) =>
+            RunAsync(callback, defaultValue);
+
+        public ValueTask<TResult> ExecuteAsync<TResult, TState>(Func<TState, CancellationToken, ValueTask<TResult>> callback, TState state, TResult defaultValue, CancellationToken cancellationToken = default) =>
+            RunAsync(token => callback(state, token), defaultValue);
+
+        private static async ValueTask<TResult> RunAsync<TResult>(Func<CancellationToken, ValueTask<TResult>> callback, TResult defaultValue)
+        {
+            var first = callback(CancellationToken.None).AsTask();
+            var second = callback(CancellationToken.None).AsTask();
+            var results = await Task.WhenAll(first, second);
+            var answered = results.Where(result => !EqualityComparer<TResult>.Default.Equals(result, defaultValue)).ToList();
+            return answered.Count > 0 ? answered[0] : defaultValue;
+        }
     }
 
     // A resilience pipeline that runs the command again after a failure or a false result, up to three times, as a retry policy does.

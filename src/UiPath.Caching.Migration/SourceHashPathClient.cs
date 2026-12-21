@@ -116,12 +116,17 @@ internal sealed class SourceHashPathClient<T>(ISourceHashCache<T> source, string
     public ValueTask<WriteResult> FillAsync(string key, IDictionary<string, T?> fields, HashWriteOptions options, HashFillBox<T>? stored, CancellationToken cancellationToken) =>
         SetAsync(key, fields, options with { Mode = HashCacheSetOption.KeyReplace }, cancellationToken);
 
-    // A deadline, no expiry for one asked for, and the default expiry for one not named, which the source reads as keeping the lifetime the hash has.
+    // A deadline, a life that counts from the send, no expiry for one asked for, and the default expiry for one not named, which the source reads as keeping the lifetime the hash has.
     private static CacheExpiry ConditionalExpiry(HashWriteOptions options)
     {
         if (options.Persist)
         {
             return CacheExpiry.At(DateTimeOffset.MaxValue);
+        }
+
+        if (options.Relative is { } life)
+        {
+            return CacheExpiry.After(life);
         }
 
         return options.Deadline is { } at ? CacheExpiry.At(at) : default;

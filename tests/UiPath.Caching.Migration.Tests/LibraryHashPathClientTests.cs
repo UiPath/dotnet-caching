@@ -376,6 +376,19 @@ public sealed class LibraryHashPathClientTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_conditional_write_hands_the_library_a_relative_life_as_a_life_and_not_as_a_deadline_counted_before_it_is_sent()
+    {
+        var client = Client();
+        var life = TimeSpan.FromSeconds(45);
+
+        await client.SetFieldsIfAsync("k", "T", new Item("1"), Fields(), new HashWriteOptions(HashCacheSetOption.HashReplace, null) { Relative = life }, Ct);
+
+        var options = _store.Calls.Single().Options!.Value;
+        options.TimeToLive.Should().Be(life);
+        options.ExpireTime.Should().BeNull();
+    }
+
+    [Fact]
     public async Task A_conditional_write_that_throws_is_unknown_with_the_settle_bound()
     {
         _store.Write = (_, _) => throw new TimeoutException("lost");

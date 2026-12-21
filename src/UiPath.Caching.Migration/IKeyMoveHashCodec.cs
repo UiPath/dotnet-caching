@@ -20,5 +20,12 @@ internal interface IKeyMoveHashCodec<T>
         return EncodeFields(fields, metadata);
     }
 
+    /// <summary>The stored bytes of one guard value, as the side's write stores that field. The field name is checked as a read checks it, so a legacy readable name that a write refuses is still a valid guard.</summary>
+    KeyValuePair<string, byte[]> EncodeGuard(string field, T? value, out WriteLease lease)
+    {
+        var encoded = EncodeFields(new Dictionary<string, T?>(StringComparer.Ordinal) { [field] = value }, null, out lease);
+        return encoded.FirstOrDefault(entry => entry.Key == field);
+    }
+
     DecodedHash<T> DecodeFields(IReadOnlyCollection<KeyValuePair<string, byte[]>> stored, bool capped = true);
 }

@@ -1,4 +1,5 @@
 using StackExchange.Redis;
+using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
@@ -164,4 +165,207 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
         kit.Plain.ConditionalRemoves.Should().Be(0);
         (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(original);
     }
-}
+
+    // A write of the standard copy that failed while the move was done but not swept is retried by the node that sent it, and another node may have applied a conditional write by then.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_retry_of_a_standard_step_is_dropped_once_another_node_applied_a_conditional_write(bool retriedIsDelete)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: false);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
+        kit.Kit.Schedule.Hook = (step, _) =>
+        {
+            if (step == SchedulePointStep.StandardWrite)
+            {
+                kit.Kit.Connected = false;
+            }
+
+            return Task.CompletedTask;
+        };
+        var stuck = retriedIsDelete
+            ? await kit.Client.RemoveAsync("k", Ct)
+            : await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("F", "9")), new HashWriteOptions(HashCacheSetOption.KeyReplace, null), Ct);
+        stuck.Outcome.Should().Be(WriteOutcome.Unknown);
+        kit.Client.Retries.Count.Should().Be(1);
+        kit.Kit.Schedule.Hook = null;
+        kit.Kit.Connected = true;
+        kit.Kit.ApplyRules("S5", swept: true);
+        var peer = kit.CreatePeer();
+
+        var applied = retriedIsDelete
+            ? await peer.SetFieldsIfAsync("k", "T", new Item("1"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct)
+            : await peer.RemoveIfAsync("k", "T", new Item("1"), Ct);
+        applied.Outcome.Should().Be(WriteOutcome.Committed);
+        await kit.Client.Retries.RunDueAsync(all: true);
+
+        kit.Client.Retries.Count.Should().Be(0);
+        if (retriedIsDelete)
+        {
+            (await kit.FieldsAsync(kit.N("k"))).Should().Contain("F", "0", "the delete that was retried must not undo the merge that applied after it");
+        }
+        else
+        {
+            (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse("the write that was retried must not bring back a hash that was removed after it");
+        }
+    }
+
+    [Fact]
+    public async Task A_retry_of_a_standard_step_lands_when_no_conditional_write_applied_since()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: false);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
+        kit.Kit.Schedule.Hook = (step, _) =>
+        {
+            if (step == SchedulePointStep.StandardWrite)
+            {
+                kit.Kit.Connected = false;
+            }
+
+            return Task.CompletedTask;
+        };
+        (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("F", "9")), new HashWriteOptions(HashCacheSetOption.KeyReplace, null), Ct)).Outcome.Should().Be(WriteOutcome.Unknown);
+        kit.Kit.Schedule.Hook = null;
+        kit.Kit.Connected = true;
+
+        await kit.Client.Retries.RunDueAsync(all: true);
+
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["F"] = "9" });
+        kit.Client.Retries.Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_retry_that_saw_no_fence_longer_ago_than_a_fence_lives_is_dropped_because_a_conditional_write_could_have_come_and_gone()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: false);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
+        kit.Kit.Schedule.Hook = (step, _) =>
+        {
+            if (step == SchedulePointStep.StandardWrite)
+            {
+                kit.Kit.Connected = false;
+            }
+
+            return Task.CompletedTask;
+        };
+        (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("F", "9")), new HashWriteOptions(HashCacheSetOption.KeyReplace, null), Ct)).Outcome.Should().Be(WriteOutcome.Unknown);
+        kit.Kit.Schedule.Hook = null;
+        kit.Kit.Connected = true;
+        kit.Kit.Time.Advance(TimeSpan.FromSeconds(59));
+
+        await kit.Client.Retries.RunDueAsync(all: true);
+
+        (await kit.FieldsAsync(kit.N("k"))).Should().Contain("F", "1");
+        kit.Client.Retries.Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_conditional_write_that_applies_replaces_the_forward_fence_and_one_that_does_not_leaves_it()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
+
+        (await kit.Client.SetFieldsIfAsync("k", "T", new Item("9"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct)).ConditionNotMet.Should().BeTrue();
+        (await kit.Kit.FenceAsync("k")).Should().BeNull();
+        (await kit.Client.SetFieldsIfAsync("k", "T", new Item("1"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await kit.Kit.FenceAsync("k")).Should().NotBeNull();
+        (await kit.Db.KeyTimeToLiveAsync(kit.Kit.Names.ForwardFence(kit.N("k")))).Should().BeLessThanOrEqualTo(TimeSpan.FromSeconds(60));
+    }
+
+    [Fact]
+    public async Task A_relative_life_is_counted_by_the_server_when_the_script_runs()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
+
+        var merge = await kit.Client.SetFieldsIfAsync("k", "T", new Item("1"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, null) { Relative = TimeSpan.FromSeconds(30) }, Ct);
+
+        merge.Outcome.Should().Be(WriteOutcome.Committed);
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k"))).Should().BeGreaterThan(TimeSpan.FromSeconds(25)).And.BeLessThanOrEqualTo(TimeSpan.FromSeconds(30));
+    }
+
+    // The deadline is an instant the server judges: a clock of this node that has not reached it yet does not give the hash more life.
+    [Fact]
+    public async Task A_deadline_the_server_has_passed_ends_the_hash_though_the_clock_of_the_node_has_not_reached_it()
+    {
+        // The clock of the node is years behind the server, so the deadline is ahead of the node and behind the server.
+        var clock = new ManualTimeProvider(new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, clock: clock);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
+        var deadline = clock.GetUtcNow().AddMinutes(1);
+
+        var merge = await kit.Client.SetFieldsIfAsync("k", "T", new Item("1"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, deadline), Ct);
+
+        merge.Outcome.Should().Be(WriteOutcome.Committed);
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_guard_on_a_field_the_library_reads_but_does_not_let_a_caller_write_is_checked()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, standard: new ItemHashCodec(systemFields: true, rejectReserved: true));
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["_revision_"] = "5", ["F"] = "1" });
+
+        var stale = await kit.Client.SetFieldsIfAsync("k", "_revision_", new Item("4"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct);
+        var held = await kit.Client.SetFieldsIfAsync("k", "_revision_", new Item("5"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct);
+
+        stale.ConditionNotMet.Should().BeTrue();
+        held.Outcome.Should().Be(WriteOutcome.Committed);
+        (await kit.AllFieldsAsync(kit.N("k")))["F"].Should().Be("0");
+        var write = () => ((IKeyMoveHashCodec<Item>)new ItemHashCodec(systemFields: true, rejectReserved: true)).EncodeFields(KeyMoveHashKit.Items(("_revision_", "5")), null);
+        write.Should().Throw<ArgumentException>("a write of that field is refused, so the guard cannot have gone through the write encoding");
+    }
+
+    [Fact]
+    public async Task A_data_key_that_is_not_a_hash_is_a_condition_that_does_not_hold_and_not_an_unknown_outcome()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        await kit.Db.StringSetAsync(kit.N("k"), "text");
+
+        var merge = await kit.Client.SetFieldsIfAsync("k", "T", new Item("1"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct);
+        var removal = await kit.Client.RemoveIfAsync("k", "T", new Item("1"), Ct);
+
+        merge.ConditionNotMet.Should().BeTrue();
+        removal.ConditionNotMet.Should().BeTrue();
+        (await kit.Db.StringGetAsync(kit.N("k"))).ToString().Should().Be("text");
+    }
+
+    [Fact]
+    public async Task A_refused_eval_means_the_script_never_ran_so_the_write_is_unavailable_and_not_unknown()
+    {
+        var refusing = false;
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, interceptDb: db => InterceptingProxy.Wrap(db, (method, _) =>
+            refusing && method.Name == nameof(IDatabase.ScriptEvaluateAsync)
+                ? Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.Unknown, CommandFlags.None, "ERR unknown command 'EVAL', with args beginning with: "))
+                : InterceptingProxy.Proceed));
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
+        var data = kit.Kit.Plane.Held!;
+        kit.Kit.Plane.Data = data with { Scripts = new MoveScripts(data.Db, true, new Version(7, 0), allowFallback: false) };
+        refusing = true;
+
+        var merge = await kit.Client.SetFieldsIfAsync("k", "T", new Item("1"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct);
+        var removal = await kit.Client.RemoveIfAsync("k", "T", new Item("1"), Ct);
+
+        merge.ConditionUnavailable.Should().BeTrue();
+        removal.ConditionUnavailable.Should().BeTrue();
+        (await kit.FieldsAsync(kit.N("k")))["F"].Should().Be("1");
+    }}

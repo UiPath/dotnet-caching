@@ -35,7 +35,7 @@ internal sealed class InstanceMoveRig : IAsyncDisposable
         };
         Client = new InstanceMoveClient<Item>(kit.Group, Cache, key => kit.LibraryPrefix + key, ItemCodec.Instance, Runtime, kit.Time, () => Settle);
         HashClient = new InstanceMoveHashClient<Item>(
-            kit.Group, Cache with { MaxHashFields = InstancePromotionOptions.DefaultMaxHashFields }, key => kit.LibraryPrefix + key, new ItemHashCodec(systemFields: true), Runtime, kit.Time, () => Settle);
+            kit.Group, Cache with { MaxHashFields = InstancePromotionOptions.DefaultMaxHashFields }, key => kit.LibraryPrefix + key, options.HashCodec ?? new ItemHashCodec(systemFields: true), Runtime, kit.Time, () => Settle);
     }
 
     public static TimeSpan Settle { get; } = TimeSpan.FromSeconds(30);
@@ -127,6 +127,8 @@ internal sealed class InstanceMoveRig : IAsyncDisposable
         public bool HardExpiry { get; init; }
 
         public InstanceSourceBreaker? Breaker { get; init; }
+
+        public IKeyMoveHashCodec<Item>? HashCodec { get; init; }
 
         public Func<RecordSide, RedisKey, CancellationToken, Task<bool>>? ReplicaWait { get; init; }
 

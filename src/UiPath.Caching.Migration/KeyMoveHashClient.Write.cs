@@ -230,63 +230,79 @@ internal sealed partial class KeyMoveHashClient<T>
 
     // The guarded write on the standard copy of a move that is done and swept: one script checks the identity of the move, the guard and then applies the effect, so no other step can run between them.
     // Whatever keeps the identity from being proven before the command goes out (a newer plan, no admission, no connection, no scripts, a cancelled token) means nothing was sent.
+    // A change that applies also replaces the forward fence of the key, and a retry of a step of an earlier write, on any node, is refused once the fence has moved or the move is swept.
     private async ValueTask<WriteResult> StandardIfAsync(string key, string guardField, T? guardValue, InstanceHashEffect? effect, HashWriteOptions options, KeyMovePlan plan, CancellationToken cancellationToken)
     {
-        var guards = _p.Standard.EncodeFields(new Dictionary<string, T?>(StringComparer.Ordinal) { [guardField] = guardValue }, null);
-        var guard = guards.Where(entry => entry.Key == guardField).Select(static entry => (RedisValue)entry.Value).FirstOrDefault();
-        if (guard.IsNull)
+        // The guard is the stored bytes of one field: the field is checked as a read checks it, so a name that only a read accepts is a guard too.
+        var stored = _p.Standard.EncodeGuard(guardField, guardValue, out var guardLease);
+        using (guardLease)
         {
-            return new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true };
-        }
-
-        // A step of an earlier write of the key that failed is retried in the background under the identity this move keeps after the sweep: it would land over this write, so the call waits for the retry to end.
-        if (_retries.SettledAsync(key) is not null)
-        {
-            return ConditionUnavailable();
-        }
-
-        var (admitted, replan) = Admit(promotion: false, plan.Act?.Id);
-        using var unit = admitted;
-        if (replan || unit is null || _p.Destination is not { } data || cancellationToken.IsCancellationRequested || !data.IsConnected())
-        {
-            return ConditionUnavailable();
-        }
-
-        // The life is taken from the deadline as late as possible, so it is the time left when the command goes out; a deadline that has passed makes the call a delete under the same guard.
-        var life = MoveScripts.NoExpiry;
-        if (effect is not null && !options.Persist)
-        {
-            if (options.Deadline is null)
+            RedisValue guard = stored.Value;
+            if (guard.IsNull)
             {
-                life = MoveScripts.KeepLife;
+                return new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true };
             }
-            else if ((options.Deadline.Value - _p.Clock.GetUtcNow()).TotalMilliseconds is > 0 and var left)
-            {
-                life = (long)Math.Ceiling(left);
-            }
-            else
-            {
-                effect = null;
-            }
-        }
 
-        var n = Standard(key);
-        try
-        {
-            return await data.Scripts.ControlledHashIfAsync(Key(n), ControlOf(data, n), unit.Id, guardField, guard, effect, life).ConfigureAwait(false) switch
+            // A step of an earlier write of the key that failed on this node is retried in the background under the identity this move keeps after the sweep: the call waits for the retry to end.
+            if (_retries.SettledAsync(key) is not null)
             {
-                1 => WriteOutcome.Committed,
-                0 => new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true },
-                _ => ConditionUnavailable(),
-            };
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            // A command proven not to have been sent is unavailable; any other may have run, and keeps the bound the library settles within.
-            return MoveScripts.CheckedWriteWasNotSent(ex) ? ConditionUnavailable() : Typed(WriteOutcome.Unknown);
+                return ConditionUnavailable();
+            }
+
+            var (admitted, replan) = Admit(promotion: false, plan.Act?.Id);
+            using var unit = admitted;
+            if (replan || unit is null || _p.Destination is not { } data || cancellationToken.IsCancellationRequested || !data.IsConnected())
+            {
+                return ConditionUnavailable();
+            }
+
+            // The life is taken as late as possible: a relative one counts from here, and an absolute one goes to the server as it is, so the server judges it on its own clock.
+            // A deadline that has passed makes the call a delete under the same guard.
+            var (life, absolute) = ConditionalLife(ref effect, options);
+            var n = Standard(key);
+            try
+            {
+                var fence = new FenceBump(data.Names.ForwardFence(n), MoveScripts.NewNonce(), FenceTtlMs);
+                return await data.Scripts.ControlledHashIfAsync(Key(n), ControlOf(data, n), fence, unit.Id, guardField, guard, effect, life, absolute).ConfigureAwait(false) switch
+                {
+                    1 => WriteOutcome.Committed,
+                    0 => new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true },
+                    _ => ConditionUnavailable(),
+                };
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // A command proven not to have been sent is unavailable, a script the server refused to run included; any other may have run, and keeps the bound the library settles within.
+                return MoveScripts.ConditionalWriteWasNotSent(ex) ? ConditionUnavailable() : Typed(WriteOutcome.Unknown);
+            }
         }
     }
 
+    private (long Life, bool Absolute) ConditionalLife(ref InstanceHashEffect? effect, HashWriteOptions options)
+    {
+        if (effect is null || options.Persist)
+        {
+            return (MoveScripts.NoExpiry, false);
+        }
+
+        if (options.Relative is { } span)
+        {
+            return ((long)Math.Max(1, Math.Ceiling(span.TotalMilliseconds)), false);
+        }
+
+        if (options.Deadline is not { } deadline)
+        {
+            return (MoveScripts.KeepLife, false);
+        }
+
+        if (deadline <= _p.Clock.GetUtcNow())
+        {
+            effect = null;
+            return (MoveScripts.NoExpiry, false);
+        }
+
+        return ((long)Math.Ceiling((deadline - DateTimeOffset.UnixEpoch).TotalMilliseconds), true);
+    }
     private async ValueTask<WriteResult> WriteManagedAsync(string key, HashWriteKind kind, IDictionary<string, T?>? fields, HashWriteOptions options, string[]? names, KeyMovePlan plan, StandardDeleteSet? standards, CancellationToken cancellationToken)
     {
         var lease = new WritePermitLease(_node.Permits, _options.SkewBound, _options.FallbackPermitHold);
@@ -751,7 +767,7 @@ internal sealed partial class KeyMoveHashClient<T>
 
     private async ValueTask<StepSent> SendAsync(Form form, HashWriteStep step, CancellationToken cancellationToken, bool retry = false)
     {
-        if (step is HashWriteStep.DstWrite or HashWriteStep.DstFieldsDel or HashWriteStep.BumpDel && !retry)
+        if (step is HashWriteStep.DstWrite or HashWriteStep.DstFieldsDel or HashWriteStep.BumpDel or HashWriteStep.StandardWrite or HashWriteStep.StandardFieldsDel or HashWriteStep.StandardDel && !retry)
         {
             await ObserveFenceAsync(form).ConfigureAwait(false);
         }
@@ -836,16 +852,26 @@ internal sealed partial class KeyMoveHashClient<T>
         var n = Standard(form.KeyName);
         var fence = new FenceBump(data.Names.ForwardFence(n), form.Nonce, FenceTtlMs);
         var conditional = retry ? new FenceRetry(form.Observed) : (FenceRetry?)null;
+
+        // A step of the standard copy that follows an earlier step is fenced like a Dst step, so a conditional write or delete that lands on the copy meanwhile, from any node, moves the fence and ends the retry.
+        // Nothing has set a fence there, so a retry that finds none counts as unmoved while the fence it saw before the first attempt was none and a fence set since would still be alive.
+        var fenced = form.Steps.Length > 1;
+        var standard = fenced ? fence : (FenceBump?)null;
+        var standardRetry = retry && fenced ? new FenceRetry(form.Observed, FenceUnmoved(form)) : (FenceRetry?)null;
         return step switch
         {
             HashWriteStep.DstWrite => await data.Scripts.HashWriteAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Standard!), fence, conditional).ConfigureAwait(false),
             HashWriteStep.DstFieldsDel => await data.Scripts.HashDeleteFieldsAsync(Key(n), ControlOf(data, n), form.Id, form.Fields(), KnownFieldNames.VersionKey, form.Seed, fence, conditional).ConfigureAwait(false),
-            HashWriteStep.StandardWrite => await data.Scripts.HashWriteAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Standard!)).ConfigureAwait(false),
-            HashWriteStep.StandardFieldsDel => await data.Scripts.HashDeleteFieldsAsync(Key(n), ControlOf(data, n), form.Id, form.Fields(), KnownFieldNames.VersionKey, form.Seed).ConfigureAwait(false),
+            HashWriteStep.StandardWrite => await data.Scripts.HashWriteAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Standard!), standard, standardRetry).ConfigureAwait(false),
+            HashWriteStep.StandardFieldsDel => await data.Scripts.HashDeleteFieldsAsync(Key(n), ControlOf(data, n), form.Id, form.Fields(), KnownFieldNames.VersionKey, form.Seed, standard, standardRetry).ConfigureAwait(false),
+            _ when fenced => await data.Scripts.StandardDeleteAsync(Fenced(data, n), form.Id, form.Nonce, FenceTtlMs, standardRetry).ConfigureAwait(false),
             _ => await data.Db.KeyDeleteAsync(Key(n), Master).ConfigureAwait(false) ? 1L : 0L,
         };
     }
 
+    // Whether no fence at all still proves that nothing moved it: none was there when it was last read, and that was recently enough for a fence set since to be alive.
+    private bool FenceUnmoved(Form form) =>
+        form is { Observed: null, ObservedAt: { } at } && _p.Clock.GetUtcNow() - at < _options.FenceTtl - _options.SkewBound;
     // The target of a reverse move is L in its own format, under GL.
     private async ValueTask<long> ReverseTargetStepAsync(KeyMoveData data, Form form, HashWriteStep step, bool retry)
     {
@@ -910,7 +936,7 @@ internal sealed partial class KeyMoveHashClient<T>
     private async Task ObserveFenceAsync(Form form)
     {
         var data = form.Reverse ? _p.Source : _p.Destination;
-        if (form.Steps[0] is HashWriteStep.DstWrite or HashWriteStep.DstWriteMarked or HashWriteStep.DstFieldsDel or HashWriteStep.BumpDel || form.Looked || data is null || !data.IsConnected())
+        if (form.Steps[0] is HashWriteStep.DstWrite or HashWriteStep.DstWriteMarked or HashWriteStep.DstFieldsDel or HashWriteStep.BumpDel or HashWriteStep.StandardWrite or HashWriteStep.StandardFieldsDel or HashWriteStep.StandardDel || form.Looked || data is null || !data.IsConnected())
         {
             return;
         }
@@ -921,6 +947,7 @@ internal sealed partial class KeyMoveHashClient<T>
         {
             var fence = form.Reverse ? data.Names.ReverseFence(InPlace(form.KeyName)) : data.Names.ForwardFence(Standard(form.KeyName));
             form.Observed = await data.Db.StringGetAsync(fence, Master).ConfigureAwait(false);
+            form.ObservedAt = _p.Clock.GetUtcNow();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && ex is not OperationCanceledException)
         {
@@ -988,6 +1015,9 @@ internal sealed partial class KeyMoveHashClient<T>
         public HashCacheSetOption Mode => Kind == HashWriteKind.Replace ? HashCacheSetOption.KeyReplace : HashCacheSetOption.HashReplace;
 
         public string? Observed { get; set; }
+
+        /// <summary>When <see cref="Observed"/> was read; null when it could not be.</summary>
+        public DateTimeOffset? ObservedAt { get; set; }
 
         /// <summary>Src is N and the target is L under GL.</summary>
         public bool Reverse { get; init; }

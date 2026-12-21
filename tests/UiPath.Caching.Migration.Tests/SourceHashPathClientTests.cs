@@ -104,6 +104,21 @@ public sealed class SourceHashPathClientTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_conditional_write_hands_the_source_a_relative_life_as_one_counted_from_when_it_is_sent_and_a_deadline_as_it_is()
+    {
+        var source = Source();
+        var client = new SourceHashPathClient<Item>(source, CacheName);
+        IDictionary<string, Item?> fields = new Dictionary<string, Item?> { ["a"] = new Item("1") };
+        var life = TimeSpan.FromSeconds(45);
+        var deadline = Clock.GetUtcNow().AddMinutes(3);
+
+        await client.SetFieldsIfAsync("k", "T", new Item("1"), fields, new HashWriteOptions(HashCacheSetOption.HashReplace, null) { Relative = life }, Ct);
+        source.LastConditionalExpiry.Should().Be(CacheExpiry.After(life));
+        await client.SetFieldsIfAsync("k", "T", new Item("1"), fields, new HashWriteOptions(HashCacheSetOption.HashReplace, deadline), Ct);
+        source.LastConditionalExpiry.Should().Be(CacheExpiry.At(deadline));
+    }
+
+    [Fact]
     public async Task A_presence_check_is_not_answered_and_an_expiry_and_both_refreshes_are_refused()
     {
         var client = new SourceHashPathClient<Item>(Source(), CacheName);
