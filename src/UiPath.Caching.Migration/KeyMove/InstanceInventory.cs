@@ -66,34 +66,7 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
-    /// <summary>Whether the foreign keys and the leftovers that read as foreign when no cap tolerates them fit one listing budget together. Each side was read within the budget alone, and each distinct key is charged as the foreign listing charges it.</summary>
-    public bool LeftoversFoldWithin(long listingMaxBytes)
-    {
-        if (!ForeignSourceKeysCollected || InPlaceLeftovers.Count == 0)
-        {
-            return true;
-        }
-
-        // A listing that dropped names past its own budget cannot be folded into the foreign listing.
-        if (InPlaceLeftovers.Unlisted > 0)
-        {
-            return false;
-        }
-
-        long used = 0;
-        foreach (var key in ForeignSourceKeys.Concat(InPlaceLeftovers.ForeignKeys).Distinct(StringComparer.Ordinal))
-        {
-            used += InstanceForeignSourceKeyListing.EntryBytes(key.Length / 2);
-            if (used > listingMaxBytes)
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /// <summary>This inventory as it read before leftovers had a class of their own: each leftover key counted as invalid, or as foreign when it was outside the data affix. A cap of zero tolerates nothing, so the gates read it so.</summary>
+    /// <summary>This inventory as it read before leftovers had a class of their own: each leftover key counted as invalid, or as foreign when it was outside the data affix. A gate reads the source without the class when no cap tolerates leftovers, so this folds back an inventory that was read with it.</summary>
     public InstanceInventory WithLeftoversAsBefore()
     {
         if (InPlaceLeftovers.Count == 0)

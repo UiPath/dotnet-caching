@@ -18,7 +18,7 @@ internal static partial class InstanceMoveGates
     private const string KeySpacesGate = "instance.key_spaces";
 
     /// <summary>The most tolerated key names the start report carries when the settings ask for them.</summary>
-    private const int LoggedKeyNames = 20;
+    private const int LoggedKeyNames = InstanceLeftoverListing.SmallestKept;
 
     /// <summary>The oldest memory sample a gate accepts.</summary>
     private static readonly TimeSpan MemoryMaxAge = TimeSpan.FromMinutes(1);
@@ -281,7 +281,7 @@ internal static partial class InstanceMoveGates
         }
 
         var (holdSource, holdDestination) = PairHolds(input);
-        var (source, reusedSource) = await ReadInventoryAsync(input, window, RecordSide.Src, input.Settings.ForeignSourceKeyListingMaxBytes, SourceInventory, failures, new(refresh, Held: holdSource, DistinctMovable: input.Settings.MaxInPlacePercent > 0), cancellationToken).ConfigureAwait(false);
+        var (source, reusedSource) = await ReadInventoryAsync(input, window, RecordSide.Src, input.Settings.ForeignSourceKeyListingMaxBytes, SourceInventory, failures, new(refresh, Held: holdSource, DistinctMovable: input.Settings.MaxInPlacePercent > 0, LeftoversAsBefore: !input.Settings.LeftoversEnabled), cancellationToken).ConfigureAwait(false);
         var (destination, reusedDestination) = await ReadInventoryAsync(input, window, RecordSide.Dst, null, DestinationEmpty, failures, new(refresh, Held: holdDestination), cancellationToken).ConfigureAwait(false);
         // The router writes the group's receiving streams and slot controls before any pend, so they are its own records at the start too.
         CheckInventories(input, source, destination, failures, allowStreams: true, window);
@@ -488,13 +488,10 @@ internal static partial class InstanceMoveGates
     private static void CheckCloseResidue(InstanceMoveGateInput input, StateRecord state, InstanceInventory inventory, GateWindow window, List<GateFailure> failures)
     {
         var caches = input.Caches;
-        // The close never fails on leftovers the settings tolerate; it reports when they grow past the cap. With no cap set they count as invalid as before. A percent cap whose data has drained is still enabled: the cap the start used is gone, so the close cannot judge growth and raises no alert.
-        var settings = input.Settings;
-        var cap = settings.InPlaceCap(inventory.CapBase);
-        var capKnown = !settings.LeftoversEnabled || settings.MaxInPlaceKeys > 0 || inventory.CapBase > 0;
-        window.Leftovers = InstanceLeftoverReport.Of(inventory, cap, atClose: true, capKnown: capKnown);
-        var counted = settings.LeftoversEnabled ? inventory : inventory.WithLeftoversAsBefore();
-        if (counted.Invalid > 0 || !CloseCachesKnown(caches, state, inventory))
+        // The close never fails on a leftover that passed the safety test, whatever the caps of the leader that runs it: the caps are not stored with the move, and a replacement leader may hold others, or a percent cap whose data has drained.
+        // It only reports growth, and only when this leader's cap is above zero and the count passes it.
+        window.Leftovers = InstanceLeftoverReport.Of(inventory, input.Settings.InPlaceCap(inventory.CapBase), atClose: true);
+        if (inventory.Invalid > 0 || !CloseCachesKnown(caches, state, inventory))
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseInventory, "unclassified_source_residue"));
         }
@@ -662,18 +659,12 @@ internal static partial class InstanceMoveGates
         }
     }
 
-    // The source inventory against the foreign key approval and the leftover cap. A cap of zero tolerates no leftover: they count as invalid or foreign, as they did before the class existed.
+    // The source inventory against the foreign key approval and the leftover cap. With no cap, the read has already classified a leftover as the invalid or foreign key it was before the class existed.
     private static void CheckSourceKeys(InstanceMoveGateSettings settings, InstanceInventory source, List<GateFailure> failures, GateWindow? window)
     {
         var report = InstanceLeftoverReport.Of(source, settings.InPlaceCap(source.CapBase), atClose: false, settings.LogKeyNames ? LoggedKeyNames : 0);
         var enabled = settings.LeftoversEnabled;
         var counted = enabled ? source : source.WithLeftoversAsBefore();
-        if (!enabled && !source.LeftoversFoldWithin(settings.ForeignSourceKeyListingMaxBytes))
-        {
-            // With nothing tolerated the leftovers are foreign keys again, and they share the one listing budget with the others.
-            failures.Add(new GateFailure(SourceInventory, new InstanceForeignSourceKeyListingLimitException(settings.ForeignSourceKeyListingMaxBytes).Message));
-        }
-
         // A leftover with no expiry is no leftover the start may tolerate when it asks for one, whatever the caps say; its count is on the gate line.
         var noExpiry = enabled && settings.RequireExpiry && report.NoTtl > 0;
         if (counted.Invalid > 0 || noExpiry || !settings.MatchesForeignSourceKeys(counted))

@@ -52,6 +52,36 @@ public sealed partial class InstanceMoverTests
         (await kit.RawDst.HashGetAsync(Data(kit, RecordSide.Dst, hash), "f")).Should().Be((RedisValue)"new");
     }
 
+    // The sweep of an instance move reuses the instance mover, whose scans are the standard patterns of the move, so an in-place key that a start tolerated lies outside it.
+    [Fact]
+    public async Task The_sweep_to_completion_leaves_a_tolerated_leftover_on_the_source_with_its_expiry()
+    {
+        await using var kit = await OpenDoneAsync();
+        var state = await AcknowledgeAsync(kit);
+        var a = kit.LibraryPrefix + "a";
+        const string leftover = "legacy:orders:42";
+        const string leftoverHash = "legacy:orders:43";
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, a), "old-a");
+        await kit.RawDst.StringSetAsync(Data(kit, RecordSide.Dst, a), "n-a");
+        await kit.RawSrc.StringSetAsync(leftover, "old", TimeSpan.FromHours(1));
+        await kit.RawSrc.HashSetAsync(leftoverHash, "f", "old");
+        await kit.RawSrc.KeyExpireAsync(leftoverHash, TimeSpan.FromHours(1));
+        await SeedFencesAsync(kit, a);
+        var run = Run(kit, scans: [new MoveScan(kit.LibraryPrefix + "*", KeyMoveKind.String), new MoveScan(kit.LibraryPrefix + "*", KeyMoveKind.Hash)]);
+        var sweeper = Sweeper(kit, run);
+
+        var steps = await SweepUntilAsync(kit, sweeper, InstanceMoverStepKind.Swept);
+
+        steps.Where(step => step.Ended is not null).Should().ContainSingle().Which.Ended!.Moved.Should().Be(1, "only the owned key is swept");
+        (await kit.ReadStateAsync())!.Swept.Should().Be(state.Id);
+        (await kit.RawSrc.KeyExistsAsync(Data(kit, RecordSide.Src, a))).Should().BeFalse();
+        (await kit.RawSrc.StringGetAsync(leftover)).Should().Be((RedisValue)"old");
+        (await kit.RawSrc.HashGetAsync(leftoverHash, "f")).Should().Be((RedisValue)"old");
+        (await kit.RawSrc.KeyTimeToLiveAsync(leftover)).Should().NotBeNull();
+        (await kit.RawSrc.KeyTimeToLiveAsync(leftoverHash)).Should().NotBeNull();
+        (await kit.RawDst.KeyExistsAsync(leftover)).Should().BeFalse();
+        (await kit.RawDst.KeyExistsAsync(leftoverHash)).Should().BeFalse();
+    }
     [Theory]
     [InlineData("held")]
     [InlineData("reverse")]

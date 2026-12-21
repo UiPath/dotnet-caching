@@ -62,7 +62,7 @@ internal sealed class InstanceInventoryCache(TimeProvider time)
             if (request.Refresh || request.Fence is not null ? !fresh : !usable)
             {
                 replaced = _last;
-                _last = Start(generation, layout, foreignSourceKeyListingMaxBytes, request.Allowed?.Signature, request.DistinctMovable, read, cancellationToken);
+                _last = Start(generation, layout, foreignSourceKeyListingMaxBytes, request.Allowed?.Signature, request.Shape, read, cancellationToken);
                 reused = false;
             }
 
@@ -92,7 +92,7 @@ internal sealed class InstanceInventoryCache(TimeProvider time)
             _fence = (fence, _started);
         }
 
-        var matching = _last is { } last && last.Matches(generation, layout, foreignSourceKeyListingMaxBytes, request.Allowed?.Signature, request.DistinctMovable);
+        var matching = _last is { } last && last.Matches(generation, layout, foreignSourceKeyListingMaxBytes, request.Allowed?.Signature, request.Shape);
         if (matching && !_last!.Read.IsCompleted)
         {
             throw new InstanceEvidenceException(Pending);
@@ -104,7 +104,7 @@ internal sealed class InstanceInventoryCache(TimeProvider time)
     private bool Accepted(Attempt attempt, GateInventoryRead request) =>
         (Fresh(attempt) || (request.Held && attempt.Read.IsCompleted)) && (request.Fence is null || attempt.Number > _fence.After);
 
-    private Attempt Start(ServerGeneration generation, ClusterLayout layout, long? foreignSourceKeyListingMaxBytes, string? allowed, bool distinctMovable, Func<CancellationToken, Task<InstanceInventory>> read, CancellationToken cancellationToken)
+    private Attempt Start(ServerGeneration generation, ClusterLayout layout, long? foreignSourceKeyListingMaxBytes, string? allowed, (bool DistinctMovable, bool LeftoversAsBefore) shape, Func<CancellationToken, Task<InstanceInventory>> read, CancellationToken cancellationToken)
     {
         var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var ended = new StrongBox<long>();
@@ -116,7 +116,7 @@ internal sealed class InstanceInventoryCache(TimeProvider time)
 
         _servers = (generation, layout);
         var operation = StampAsync(read, ended, stop);
-        return new Attempt(generation, layout, foreignSourceKeyListingMaxBytes, allowed, distinctMovable, operation, began, ended, ++_started, stop);
+        return new Attempt(generation, layout, foreignSourceKeyListingMaxBytes, allowed, shape, operation, began, ended, ++_started, stop);
     }
 
     // The end is stamped before the scan's task completes, so a finished scan always has it.
@@ -137,12 +137,12 @@ internal sealed class InstanceInventoryCache(TimeProvider time)
 
     private bool Recent(Attempt attempt) => !attempt.Read.IsCompleted || time.GetElapsedTime(attempt.Ended.Value) < RetryWindow;
 
-    private sealed record Attempt(ServerGeneration Generation, ClusterLayout Layout, long? ForeignSourceKeyListingMaxBytes, string? Allowed, bool DistinctMovable, Task<InstanceInventory> Read, long Began, StrongBox<long> Ended, long Number, CancellationTokenSource Cancellation)
+    private sealed record Attempt(ServerGeneration Generation, ClusterLayout Layout, long? ForeignSourceKeyListingMaxBytes, string? Allowed, (bool DistinctMovable, bool LeftoversAsBefore) Shape, Task<InstanceInventory> Read, long Began, StrongBox<long> Ended, long Number, CancellationTokenSource Cancellation)
     {
         public ScanSpan Span => new(Began, Read.IsCompleted ? Ended.Value : null);
 
-        public bool Matches(ServerGeneration generation, ClusterLayout layout, long? foreignSourceKeyListingMaxBytes, string? allowed, bool distinctMovable) =>
-            Generation == generation && ForeignSourceKeyListingMaxBytes == foreignSourceKeyListingMaxBytes && Allowed == allowed && DistinctMovable == distinctMovable && layout.SamePrimaries(Layout);
+        public bool Matches(ServerGeneration generation, ClusterLayout layout, long? foreignSourceKeyListingMaxBytes, string? allowed, (bool DistinctMovable, bool LeftoversAsBefore) shape) =>
+            Generation == generation && ForeignSourceKeyListingMaxBytes == foreignSourceKeyListingMaxBytes && Allowed == allowed && Shape == shape && layout.SamePrimaries(Layout);
 
         // A scan for another generation or layout is no evidence any more.
         public void Stop()

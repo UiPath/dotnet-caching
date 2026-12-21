@@ -262,15 +262,49 @@ public sealed class InstanceLeftoverTests
     }
 
     [Fact]
-    public async Task The_fold_back_charges_the_foreign_keys_and_the_leftovers_that_read_as_foreign_against_one_budget()
+    public async Task With_no_cap_a_leftover_is_the_foreign_or_invalid_key_it_was_before_and_nothing_is_listed_apart()
     {
-        var inventory = await ReadAsync(Keys(("other:1", "string"), ("rows:1", "string")));
-        var foreign = InstanceForeignSourceKeyListing.EntryBytes("app:other:1".Length);
-        var leftover = InstanceForeignSourceKeyListing.EntryBytes("app:rows:1".Length);
+        var reader = ReaderOf(Keys(("rows:1", "string"), ("lib:rows:2", "hash")));
 
-        inventory.LeftoversFoldWithin(foreign + leftover).Should().BeTrue();
-        inventory.LeftoversFoldWithin(foreign + leftover - 1).Should().BeFalse("each side fits alone, and together they do not");
-        (inventory with { InPlaceLeftovers = inventory.InPlaceLeftovers with { Unlisted = 1 } }).LeftoversFoldWithin(long.MaxValue).Should().BeFalse("a listing that dropped names cannot be folded back");
+        var inventory = await reader.ReadAsBeforeAsync(Budget, Ct);
+
+        inventory.InPlaceLeftovers.Count.Should().Be(0);
+        inventory.ForeignSourceKeys.Should().Equal(Convert.ToHexString("app:rows:1"u8));
+        inventory.Invalid.Should().Be(1);
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.InPlaceLeftover).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task With_no_cap_the_configured_foreign_budget_alone_decides_whether_a_leftover_overflows_and_a_larger_listing_of_them_cannot_do_so()
+    {
+        var reader = ReaderOf(Keys(("rows:1", "string"), ("rows:2", "string")));
+        var one = InstanceForeignSourceKeyListing.EntryBytes("app:rows:1".Length);
+
+        var fits = await reader.ReadAsBeforeAsync(2 * one, Ct);
+        var overflow = () => reader.ReadAsBeforeAsync(2 * one - 1, Ct);
+
+        fits.ForeignSourceKeys.Should().HaveCount(2, "the keys that fit the configured budget are foreign keys an approval can name");
+        (await overflow.Should().ThrowAsync<InstanceForeignSourceKeyListingLimitException>()).Which.Message.Should().Contain($"limit_bytes={(2 * one) - 1}");
+    }
+
+    [Fact]
+    public void The_smallest_names_are_kept_apart_from_the_listing_whatever_order_the_scan_met_them_in()
+    {
+        var names = Enumerable.Range(1, 30).Select(number => $"app:rows:{number:D2}").Reverse().ToArray();
+        var listing = new InstanceLeftoverListing(InstanceForeignSourceKeyListing.EntryBytes(names[0].Length) * 3);
+        foreach (var name in names)
+        {
+            listing.Add(name, "rows", wasInvalid: false);
+            listing.Add(name, "rows", wasInvalid: false);
+        }
+
+        var leftovers = listing.ToLeftovers();
+
+        leftovers.Count.Should().Be(30);
+        leftovers.Unlisted.Should().Be(27, "only the first three keys fit the budget");
+        leftovers.Smallest.Should().Equal(Enumerable.Range(1, InstanceLeftoverListing.SmallestKept).Select(number => Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes($"app:rows:{number:D2}"))));
+        InstanceLeftoverReport.Of(new InstanceInventory(0, 0, [], new Dictionary<int, long>(), []) { InPlaceLeftovers = leftovers }, 100, atClose: false, InstanceLeftoverListing.SmallestKept)
+            .Names.Should().Equal(Enumerable.Range(1, 20).Select(number => $"app:rows:{number:D2}"));
     }
     [Fact]
     public void The_leftover_digest_is_the_digest_of_the_sorted_distinct_listing()
@@ -294,6 +328,21 @@ public sealed class InstanceLeftoverTests
         InstanceKeyRegistration.UnreadableBySet([], "queue:boom").Should().BeFalse();
     }
 
+    [Fact]
+    public void A_set_is_asked_only_for_the_key_map_the_drain_of_the_scanned_side_reads()
+    {
+        var overlapping = RegisteredTraitsTests.Cache("queue") with
+        {
+            Kind = KeyMoveKind.Set,
+            InPlacePattern = "queue:*",
+            StandardPattern = "queue:*",
+            ParseInPlace = key => key == "queue:src" ? "src" : null,
+            ParseStandard = key => key == "queue:src" ? throw new InvalidOperationException("no") : null,
+        };
+
+        InstanceKeyRegistration.UnreadableBySet([overlapping], "queue:src").Should().BeFalse("the source drain reads the old side's map, which reads the key");
+        InstanceKeyRegistration.UnreadableBySet([overlapping], "queue:src", destination: true).Should().BeTrue("the destination drain reads the new side's map, which throws on it");
+    }
     [Fact]
     public void The_host_offers_the_in_place_patterns_of_the_moved_string_and_hash_caches_only()
     {

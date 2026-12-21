@@ -3,7 +3,7 @@ using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
-// A leftover in-place key that a start tolerated lies outside every scan of the move, so the mover never selects, copies or deletes it.
+// A leftover in-place key that a start tolerated lies outside every scan of the move, so the mover never selects, copies or deletes it. The sweep after Done reuses the mover and is covered in InstanceMoverTests.Sweep.
 public sealed partial class InstanceMoverTests
 {
     [Theory]
