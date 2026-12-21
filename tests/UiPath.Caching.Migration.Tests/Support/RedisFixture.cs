@@ -47,11 +47,11 @@ public sealed class RedisFixture : IAsyncLifetime
         return ttl is { } remaining ? (before.Add(remaining).UtcDateTime, after.Add(remaining).UtcDateTime) : null;
     }
 
-    /// <summary>Asserts that the key exists and that its TTL is the life <paramref name="deadline"/> had when the library wrote it at <paramref name="writtenAt"/> on its own clock, within a second, or that it is persistent. The library sends the time left on its own clock, so the server's clock does not enter it; a source that sends an instant is checked with <see cref="AssertExpiryAsync"/>.</summary>
-    internal static async Task AssertLifeLeftAsync(IDatabase database, RedisKey key, DateTimeOffset deadline, DateTimeOffset writtenAt)
+    /// <summary>Asserts that the key exists and that its TTL is the life <paramref name="deadline"/> had when the library wrote it at <paramref name="writtenAt"/> on its own clock, within a second, or that it is persistent. The TTL counts down on the server while the test goes on, so it may also be lower by the time passed on the server since <paramref name="since"/>, a server time the test read before the write. The library sends the time left on its own clock, so the server's clock does not enter it; a source that sends an instant is checked with <see cref="AssertExpiryAsync"/>.</summary>
+    internal static async Task AssertLifeLeftAsync(IDatabase database, RedisKey key, DateTimeOffset deadline, DateTimeOffset writtenAt, DateTimeOffset since)
     {
         (await database.KeyExistsAsync(key, CommandFlags.DemandMaster)).Should().BeTrue("the key {0} should exist", key);
-        var ttl = await database.KeyTimeToLiveAsync(key, CommandFlags.DemandMaster);
+        var (_, serverNow, ttl) = await ReadRemainingExpiryAsync(database, key, TestContext.Current.CancellationToken);
         if (deadline == DateTimeOffset.MaxValue)
         {
             ttl.Should().BeNull("the key {0} should be persistent", key);
@@ -59,7 +59,10 @@ public sealed class RedisFixture : IAsyncLifetime
         }
 
         ttl.Should().NotBeNull("the key {0} should have a TTL", key);
-        ttl!.Value.Should().BeCloseTo(deadline - writtenAt, TimeSpan.FromSeconds(1), "the life left of {0} on the writer's clock", key);
+        var waited = serverNow - since;
+        var life = deadline - writtenAt;
+        ttl!.Value.Should().BeLessThanOrEqualTo(life + TimeSpan.FromSeconds(1), "the life left of {0} on the writer's clock", key);
+        ttl.Value.Should().BeGreaterThanOrEqualTo(life - waited - TimeSpan.FromSeconds(1), "the life left of {0} on the writer's clock, {1} after the test read the server time", key, waited);
     }
 
     /// <summary>Asserts that the key exists and has the expected deadline or is persistent.</summary>

@@ -83,7 +83,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         (await cache.SetAsync("key", Fields(), new HashCacheEntryOptions(SetOption: HashCacheSetOption.HashReplace), Ct)).Should().BeTrue();
 
         (await cache.GetAsync("key", Ct)).Should().BeEquivalentTo(original);
-        await RedisFixture.AssertLifeLeftAsync(Db, RedisKeyOf("key"), deadline, writtenAt);
+        await RedisFixture.AssertLifeLeftAsync(Db, RedisKeyOf("key"), deadline, writtenAt, _serverTime);
 
         // The expiration is the time left added to the node's clock, which moved a minute that the server did not see.
         var left = await Db.KeyTimeToLiveAsync(RedisKeyOf("key"));
@@ -151,7 +151,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
                 var expected = expiration ?? (hasDefault ? Clock.GetUtcNow() + Life : DateTimeOffset.MaxValue);
                 if (library)
                 {
-                    await RedisFixture.AssertLifeLeftAsync(Db, key, expected, Clock.GetUtcNow());
+                    await RedisFixture.AssertLifeLeftAsync(Db, key, expected, Clock.GetUtcNow(), _serverTime);
                 }
                 else
                 {
@@ -248,7 +248,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         await SameHashAsync("viasource", "vialibrary", deadline);
         await UseLibraryAsync(true);
         (await cache.RefreshAsync("vialibrary", later, Ct)).Should().BeTrue();
-        await RedisFixture.AssertLifeLeftAsync(Db, RedisKeyOf("vialibrary"), later, Clock.GetUtcNow());
+        await RedisFixture.AssertLifeLeftAsync(Db, RedisKeyOf("vialibrary"), later, Clock.GetUtcNow(), _serverTime);
         (await cache.GetAsync("vialibrary", Ct)).Keys.Should().BeEquivalentTo("b", "c", "d");
     }
 
@@ -387,7 +387,7 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         }
 
         await RedisFixture.AssertExpiryAsync(Db, RedisKeyOf(expected), deadline);
-        await RedisFixture.AssertLifeLeftAsync(Db, RedisKeyOf(actual), deadline, Clock.GetUtcNow());
+        await RedisFixture.AssertLifeLeftAsync(Db, RedisKeyOf(actual), deadline, Clock.GetUtcNow(), _serverTime);
     }
 
     private async Task UseLibraryAsync(bool value)

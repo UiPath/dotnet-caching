@@ -124,6 +124,7 @@ public sealed partial class InstanceMoveGateTests
         using var views = MoveViews.Create(db, db, string.Empty);
         var generations = Substitute.For<IGenerationSource>();
         generations.ReadAsync(Arg.Any<RecordSide>(), Arg.Any<CancellationToken>()).Returns(Generation);
+        var scans = new HeldScans();
         var source = Reader(RecordSide.Src);
         var destination = Reader(RecordSide.Dst);
         input = input with
@@ -137,10 +138,16 @@ public sealed partial class InstanceMoveGateTests
 
         time.Advance(InventoryMoverStatus.ReuseFor);
         var sourceOnly = () => source.ReadForGateAsync(generations, RecordSide.Src, input.Settings.ForeignSourceKeyListingMaxBytes, new(true, InPlaceAsBefore: true, UnclaimedAsBefore: true), Ct);
+
+        // A scan that has just started is held until the gate has read it, so it is pending however fast the server answers.
+        scans.Hold();
         (await sourceOnly.Should().ThrowAsync<InstanceEvidenceException>()).WithMessage(InstanceInventoryCache.Pending);
+        scans.Release();
         await source.GateInventoryFlight;
         time.Advance(TimeSpan.FromSeconds(2));
+        scans.Hold();
         (await CheckAsync(input)).Should().ContainSingle().Which.Should().Be(new GateFailure("instance.destination_empty", InstanceInventoryCache.Pending), "only the destination scan is stale");
+        scans.Release();
         await destination.GateInventoryFlight;
         time.Advance(TimeSpan.FromSeconds(2));
 
@@ -150,7 +157,7 @@ public sealed partial class InstanceMoveGateTests
         {
             var library = $"twice-{role}-{Guid.NewGuid():N}:";
             var side = new InstanceSide(views, role, new MoveKeyNames(string.Empty, library, cluster: false), Caps() with { SlotEnforced = false }, [library]);
-            var scanner = new MasterScanner(connection.GetServers, topology, db.Database, string.Empty, input.Time, TimeSpan.Zero, attempts: 1);
+            var scanner = new MasterScanner(() => scans.Over(connection.GetServers()), topology, db.Database, string.Empty, input.Time, TimeSpan.Zero, attempts: 1);
             return new InstanceInventoryReader(scanner, side, db, new InstanceKeyRegistration((_, _) => null), input.Time);
         }
     }
@@ -347,6 +354,32 @@ public sealed partial class InstanceMoveGateTests
             using var cancel = token.Register(() => walked.TrySetCanceled(token));
             await walked.Task.ConfigureAwait(false);
             return Inventory();
+        }
+    }
+
+    // Holds every SCAN of the servers it wraps until it is released, so a scan a test has just started is still running when the gate reads it.
+    private sealed class HeldScans
+    {
+        private volatile TaskCompletionSource _released = Released();
+
+        public void Hold() => _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Release() => _released.TrySetResult();
+
+        public IEnumerable<IServer> Over(IEnumerable<IServer> servers) => servers.Select(server => InterceptingProxy.Wrap(server, (method, args) =>
+            method.Name == nameof(IServer.ExecuteAsync) && args is [_, "SCAN", ..] ? ScanAsync(_released.Task, method, server, args) : InterceptingProxy.Proceed));
+
+        private static async Task<RedisResult> ScanAsync(Task released, System.Reflection.MethodInfo scan, IServer server, object?[] args)
+        {
+            await released;
+            return await (Task<RedisResult>)scan.Invoke(server, args)!;
+        }
+
+        private static TaskCompletionSource Released()
+        {
+            var released = new TaskCompletionSource();
+            released.SetResult();
+            return released;
         }
     }
 }
