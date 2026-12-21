@@ -236,6 +236,12 @@ internal sealed record InstanceKeyRegistration(
             return InstanceKeyClass.InPlaceLeftover;
         }
 
+        // An orphan under the data affix that nothing claims and no scan can select was an invalid key, and is the same key to the mover: it never reads it.
+        if (ownedData && IsUnclaimedLeftover(side, logical, type))
+        {
+            return InstanceKeyClass.UnclaimedLeftover;
+        }
+
         return ownedData ? InstanceKeyClass.Invalid : InstanceKeyClass.ForeignSource;
     }
 
@@ -373,6 +379,10 @@ internal sealed record InstanceKeyRegistration(
         var cache = patterns.FirstOrDefault(entry => GlobPatterns.Matches(entry.Pattern, logical) && entry.Claims?.Invoke(logical) != false)?.Cache;
         return cache is not null && NativeTypes.Contains(type) && UnselectableRefusal(side, logical, FinalScanPatterns) is null ? cache : null;
     }
+
+    /// <summary>Whether a key under the data affix may stay on the source as an unclaimed leftover: it passes the same safety test as an in-place leftover, with no in-place claim needed. No final-format pattern matches it, no cache or set claims it, it is no name of the library, and its type is native. A registration that gives no final-format patterns cannot show it, and a destination tolerates none.</summary>
+    private bool IsUnclaimedLeftover(InstanceSide side, string logical, RedisType type) =>
+        !side.IsDestination && FinalScanPatterns is not null && NativeTypes.Contains(type) && UnselectableRefusal(side, logical, FinalScanPatterns) is null;
 
     /// <summary>Why a scan of the move could select the key, or null when none can: it matches one of <paramref name="scanPatterns"/>, a cache claims it, or it is a name of the library. The refusal of an allowed key and the safety test of a leftover differ only in the patterns they hold the key against.</summary>
     private string? UnselectableRefusal(InstanceSide side, string key, IReadOnlyList<string>? scanPatterns)

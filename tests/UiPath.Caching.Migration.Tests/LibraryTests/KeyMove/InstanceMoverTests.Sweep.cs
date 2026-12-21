@@ -82,6 +82,38 @@ public sealed partial class InstanceMoverTests
         (await kit.RawDst.KeyExistsAsync(leftover)).Should().BeFalse();
         (await kit.RawDst.KeyExistsAsync(leftoverHash)).Should().BeFalse();
     }
+
+    // An unclaimed leftover lies under the data affix, yet no scan of the move matches it, so the sweep leaves it on the source.
+    [Fact]
+    public async Task The_sweep_to_completion_leaves_a_tolerated_unclaimed_leftover_under_the_data_affix_on_the_source_with_its_expiry()
+    {
+        await using var kit = await OpenDoneAsync();
+        var state = await AcknowledgeAsync(kit);
+        var a = kit.LibraryPrefix + "a";
+        var leftover = Data(kit, RecordSide.Src, kit.LibraryPrefix + "orphan:1");
+        var leftoverHash = Data(kit, RecordSide.Src, kit.LibraryPrefix + "orphan:2");
+        await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, a), "old-a");
+        await kit.RawDst.StringSetAsync(Data(kit, RecordSide.Dst, a), "n-a");
+        await kit.RawSrc.StringSetAsync(leftover, "old", TimeSpan.FromHours(1));
+        await kit.RawSrc.HashSetAsync(leftoverHash, "f", "old");
+        await kit.RawSrc.KeyExpireAsync(leftoverHash, TimeSpan.FromHours(1));
+        await SeedFencesAsync(kit, a);
+        var run = Run(kit, scans: [new MoveScan(kit.LibraryPrefix + "a*", KeyMoveKind.String), new MoveScan(kit.LibraryPrefix + "a*", KeyMoveKind.Hash)]);
+        var sweeper = Sweeper(kit, run);
+
+        var steps = await SweepUntilAsync(kit, sweeper, InstanceMoverStepKind.Swept);
+
+        steps.Where(step => step.Ended is not null).Should().ContainSingle().Which.Ended!.Moved.Should().Be(1, "only the owned key is swept");
+        (await kit.ReadStateAsync())!.Swept.Should().Be(state.Id);
+        (await kit.RawSrc.KeyExistsAsync(Data(kit, RecordSide.Src, a))).Should().BeFalse();
+        (await kit.RawSrc.StringGetAsync(leftover)).Should().Be((RedisValue)"old");
+        (await kit.RawSrc.HashGetAsync(leftoverHash, "f")).Should().Be((RedisValue)"old");
+        (await kit.RawSrc.KeyTimeToLiveAsync(leftover)).Should().NotBeNull("the sweep never touched the expiry");
+        (await kit.RawSrc.KeyTimeToLiveAsync(leftoverHash)).Should().NotBeNull();
+        (await kit.RawDst.KeyExistsAsync(Data(kit, RecordSide.Dst, kit.LibraryPrefix + "orphan:1"))).Should().BeFalse();
+        (await kit.RawDst.KeyExistsAsync(Data(kit, RecordSide.Dst, kit.LibraryPrefix + "orphan:2"))).Should().BeFalse();
+    }
+
     [Theory]
     [InlineData("held")]
     [InlineData("reverse")]

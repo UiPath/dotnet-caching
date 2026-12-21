@@ -21,6 +21,9 @@ internal enum InstanceKeyClass
     /// <summary>An in-place key of a registered cache that no scan of the move can select, which the start may leave on the source up to a cap.</summary>
     InPlaceLeftover,
 
+    /// <summary>A key under the data affix, of a native type, that no cache claims and no scan of the move can select, which the start may leave on the source up to a cap.</summary>
+    UnclaimedLeftover,
+
     /// <summary>A record the router keeps for a group outside the library prefix, such as its cutover acknowledgements.</summary>
     RouterRecord,
 }

@@ -48,6 +48,9 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
     /// <summary>The in-place keys of registered caches the source inventory found and left out of <see cref="Invalid"/> and <see cref="ForeignSourceKeys"/>; always empty for a destination.</summary>
     public InstanceLeftovers InPlaceLeftovers { get; init; } = InstanceLeftovers.None;
 
+    /// <summary>The keys under the data affix that no cache claims and no scan of the move can select, which the source inventory found and left out of <see cref="Invalid"/>; always empty for a destination.</summary>
+    public InstanceLeftovers UnclaimedLeftovers { get; init; } = InstanceLeftovers.None;
+
     /// <summary>The distinct owned data keys, counted only when a percent cap asks for them; <see cref="Movable"/> counts SCAN repeats. Null when it was not counted.</summary>
     public long? DistinctMovable { get; init; }
 
@@ -67,7 +70,10 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
     }
 
     /// <summary>This inventory as it read before leftovers had a class of their own: each leftover key counted as invalid, or as foreign when it was outside the data affix. A gate reads the source without the class when no cap tolerates leftovers, so this folds back an inventory that was read with it.</summary>
-    public InstanceInventory WithLeftoversAsBefore()
+    public InstanceInventory WithLeftoversAsBefore() => WithInPlaceLeftoversAsBefore().WithUnclaimedLeftoversAsBefore();
+
+    /// <summary>This inventory with the in-place leftovers read as they were before the class existed; the unclaimed ones stay as they are.</summary>
+    public InstanceInventory WithInPlaceLeftoversAsBefore()
     {
         if (InPlaceLeftovers.Count == 0)
         {
@@ -82,4 +88,8 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
 
         return this with { Invalid = Invalid + InPlaceLeftovers.InvalidKeys.Count + InPlaceLeftovers.Unlisted, ForeignSourceKeys = foreign };
     }
+
+    /// <summary>This inventory with the unclaimed leftovers counted as the invalid keys they were before the class existed; the in-place ones stay as they are.</summary>
+    public InstanceInventory WithUnclaimedLeftoversAsBefore() =>
+        UnclaimedLeftovers.Count == 0 ? this : this with { Invalid = Invalid + UnclaimedLeftovers.Count };
 }
