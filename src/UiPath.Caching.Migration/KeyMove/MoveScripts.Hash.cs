@@ -45,29 +45,43 @@ internal sealed partial class MoveScripts
         """;
 
     // ARGV 1 id, 2 version field, 3 seed, 4 fence nonce, 5 fence life, 6 '1' for a fence-conditional retry, 7 the observed token, 8.. fields. -6 under a retry whose fence holds neither token.
+    // The fields go first and the fence after them: the old fence is deleted and its replacement tried, so a full server that refuses the new key still deletes, and no token from before the delete is left to match.
     private const string HDelCScript = """
         if redis.call('HGET', KEYS[2], 'id') ~= ARGV[1] then return -1 end
         if ARGV[6] ~= '0' then
           local g = redis.call('GET', KEYS[3])
           if not g or (g ~= ARGV[4] and g ~= ARGV[7]) then return -6 end
         end
-        if #KEYS == 3 then redis.call('SET', KEYS[3], ARGV[4], 'PX', ARGV[5]) end
         if ARGV[2] ~= '' and redis.call('EXISTS', KEYS[1]) == 1 then
           redis.call('HSETNX', KEYS[1], ARGV[2], ARGV[3])
           redis.pcall('HINCRBY', KEYS[1], ARGV[2], 1)
         end
         for i = 8, #ARGV do redis.call('HDEL', KEYS[1], ARGV[i]) end
         if ARGV[2] ~= '' and redis.call('HLEN', KEYS[1]) == 1 and redis.call('HEXISTS', KEYS[1], ARGV[2]) == 1 then redis.call('HDEL', KEYS[1], ARGV[2]) end
+        if #KEYS == 3 then
+          redis.call('DEL', KEYS[3])
+          redis.pcall('SET', KEYS[3], ARGV[4], 'PX', ARGV[5])
+        end
         return 1
         """;
 
+    // The same order as HDELC: the expiry, which may delete the hash, comes first, then the old fence is deleted and a new one tried.
     private const string HExpCScript = """
         if redis.call('HGET', KEYS[2], 'id') ~= ARGV[1] then return -1 end
-        if #KEYS == 3 then redis.call('SET', KEYS[3], ARGV[3], 'PX', ARGV[4]) end
-        if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+        local function replace_fence()
+          if #KEYS == 3 then
+            redis.call('DEL', KEYS[3])
+            redis.pcall('SET', KEYS[3], ARGV[3], 'PX', ARGV[4])
+          end
+        end
+        if redis.call('EXISTS', KEYS[1]) == 0 then
+          replace_fence()
+          return 0
+        end
         -- The metadata first, as the library's refresh does: an expiry that has passed deletes the key, and a field written after it would make a key of its own that never expires.
         if ARGV[5] == 'del' then redis.call('HDEL', KEYS[1], ARGV[6]) elseif ARGV[5] == 'mark' then redis.call('HSET', KEYS[1], ARGV[6], '') end
         if ARGV[2] == '-1' then redis.call('PERSIST', KEYS[1]) else redis.call('PEXPIREAT', KEYS[1], ARGV[2]) end
+        replace_fence()
         return 1
         """;
 

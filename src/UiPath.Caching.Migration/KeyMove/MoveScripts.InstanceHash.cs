@@ -72,7 +72,7 @@ internal sealed partial class MoveScripts
     // The hash effect of an instance write on a key, from ARGV first to last: the count field, its seed, then r replaces the hash, m merges fields, f deletes fields.
     // Each counts the write in the count field, as the library's writes do, and a field delete that leaves only the count removes the key.
     // A replace or a merge then takes the life in milliseconds; '-1' leaves a replaced hash with none and takes the expiry off a merged one, as the library's merge does.
-    // A life that starts with '@' is an absolute deadline in Unix milliseconds, so a command that runs after it deletes the hash instead of giving it a new life. The time left is read before the first write, so a server that refuses the clock fails the script before anything has changed; a caller that writes before the effect passes it in as the last argument.
+    // A life that starts with '@' is an absolute deadline in Unix milliseconds, so a command that runs after it deletes the hash instead of giving it a new life. The time left is read before the first write, so a server that refuses the clock fails the script before anything has changed, and again right before the expiry is set, because a server before 7.0 lets its clock run while a script does; a caller that writes before the effect passes the first reading in as the last argument.
     private const string HashEffectLua = """
         local function count_write(key, version, seed)
           redis.call('HSETNX', key, version, seed)
@@ -102,7 +102,9 @@ internal sealed partial class MoveScripts
           for i = first, last, 1024 do redis.call('HSET', key, unpack(ARGV, i, math.min(i + 1023, last))) end
           count_write(key, version, seed)
           if life == '-2' then return end
-          if left then redis.call('PEXPIRE', key, string.format('%.0f', left))
+          if left then
+            left = life_left(life)
+            if left > 0 then redis.call('PEXPIRE', key, string.format('%.0f', left)) else redis.call('DEL', key) end
           elseif life ~= '-1' then redis.call('PEXPIRE', key, life)
           elseif op == 'm' then redis.call('PERSIST', key) end
         end

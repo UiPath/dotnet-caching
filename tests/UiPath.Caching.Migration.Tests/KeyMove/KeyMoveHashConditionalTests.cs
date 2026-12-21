@@ -610,7 +610,7 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task A_whole_key_delete_with_no_retry_takes_the_fence_after_it_has_deleted_with_or_without_scripts(bool scripts)
+    public async Task A_whole_key_delete_with_no_retry_leaves_a_fence_of_its_own_with_scripts_and_none_without_them(bool scripts)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
         await kit.Kit.PrepareAsync("k");
@@ -621,7 +621,14 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
         (await kit.Client.RemoveAsync("k", Ct)).Outcome.Should().Be(WriteOutcome.Committed);
 
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
-        (await kit.Kit.FenceAsync("k")).Should().NotBeNull();
+        if (scripts)
+        {
+            (await kit.Kit.FenceAsync("k")).Should().NotBeNull("the script sets it in the same step");
+        }
+        else
+        {
+            (await kit.Kit.FenceAsync("k")).Should().BeNull("nothing is written after the transaction that deleted");
+        }
     }
 
     // The clock is read before the first write: a user who may write but may not read the time gets a script that fails with nothing changed, the fence included.
@@ -665,40 +672,22 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
         });
     }
 
-    // Without scripts the delete and the end of the old token are one transaction, and the new token is taken only where none has been set since, so the gap between them lets nothing through.
+    // Without scripts the delete and the end of the old token are one transaction, and no token is written after it: a token that was retired is not restored by this attempt or by an older one, whatever else has happened to the fence since.
     [Fact]
-    public async Task A_delete_without_scripts_ends_the_old_token_with_the_delete_and_does_not_overwrite_a_newer_one()
-    {
-        IDatabase? inner = null;
-        var takes = 0;
-        RedisValue atTheGap = "not reached";
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, useScripts: false, interceptDb: db =>
-        {
-            inner = db;
-            return InterceptingProxy.Wrap(db, (method, arguments) =>
-                method.Name == nameof(IDatabase.StringSetAsync) && arguments.Contains(When.NotExists) && Interlocked.Increment(ref takes) == 2
-                    ? PeerSetsTheFenceAsync(inner, method, arguments, value => atTheGap = value)
-                    : InterceptingProxy.Proceed);
-        });
-        await kit.Kit.PrepareAsync("k");
-        await kit.Kit.SetStateAsync("S5", swept: false);
-        await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["T"] = "1" });
-        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1" });
-
-        (await kit.Client.RemoveAsync("k", Ct)).Outcome.Should().Be(WriteOutcome.Committed);
-
-        atTheGap.IsNull.Should().BeTrue("the token taken before the delete went with it, so an older write that holds it is dropped");
-        (await kit.Kit.FenceAsync("k")).Should().Be("peer-token", "a token another node set after the delete is not replaced");
-    }
-
-    [Fact]
-    public async Task A_delete_without_scripts_ends_the_old_token_even_when_the_server_is_too_full_for_a_new_one()
+    public async Task A_delete_without_scripts_leaves_the_fence_absent_and_takes_no_token_after_it_even_when_the_server_is_too_full_for_one()
     {
         var takes = 0;
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, useScripts: false, interceptDb: db => InterceptingProxy.Wrap(db, (method, arguments) =>
-            method.Name == nameof(IDatabase.StringSetAsync) && arguments.Contains(When.NotExists) && Interlocked.Increment(ref takes) == 2
-                ? Task.FromException<bool>(new RedisServerException(RedisErrorKind.OutOfMemory, CommandFlags.None, "OOM command not allowed when used memory > 'maxmemory'."))
-                : InterceptingProxy.Proceed));
+        {
+            if (method.Name != nameof(IDatabase.StringSetAsync))
+            {
+                return InterceptingProxy.Proceed;
+            }
+
+            return Interlocked.Increment(ref takes) == 1
+                ? InterceptingProxy.Proceed
+                : Task.FromException<bool>(new RedisServerException(RedisErrorKind.OutOfMemory, CommandFlags.None, "OOM command not allowed when used memory > 'maxmemory'."));
+        }));
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S5", swept: false);
         await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["T"] = "1" });
@@ -706,24 +695,117 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
 
         (await kit.Client.RemoveAsync("k", Ct)).Outcome.Should().Be(WriteOutcome.Committed);
 
-        takes.Should().Be(2, "the baseline and the token after the delete");
+        takes.Should().Be(1, "only the token taken before the delete");
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
-        (await kit.Kit.FenceAsync("k")).Should().BeNull("a retry of an older write finds no token and is dropped");
+        (await kit.Kit.FenceAsync("k")).Should().BeNull("the token before the delete went with it and none was written after");
     }
 
-    private static async Task<bool> PeerSetsTheFenceAsync(IDatabase? database, System.Reflection.MethodInfo method, object?[] arguments, Action<RedisValue> seen)
+    // A retry finds the token it was sent with or its own, and nothing else: a fence that is absent, or that another node has set, ends it, so a delete that already ran is not run again over what was written since.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_retry_of_a_delete_is_dropped_when_the_fence_is_absent_or_another_node_has_set_it_and_the_retired_token_does_not_come_back(bool scripts)
     {
-        var fence = (RedisKey)arguments[0]!;
-        seen(await database!.StringGetAsync(fence));
-        await database.StringSetAsync(fence, "peer-token", TimeSpan.FromMinutes(1));
-        return await (Task<bool>)method.Invoke(database, arguments)!;
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: false);
+        var fence = kit.Kit.Names.ForwardFence(kit.N("k"));
+        var keys = new FencedKeys(fence, kit.N("k"), kit.Kit.Names.ControlFor(kit.Kit.Group, kit.N("k")));
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1" });
+        await kit.Db.StringSetAsync(fence, "baseline", TimeSpan.FromMinutes(1));
+
+        (await kit.Kit.Scripts.StandardDeleteAsync(keys, kit.Kit.Id, "nonce", 60_000, new FenceRetry("baseline"))).Should().Be(1);
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        (await kit.Kit.FenceAsync("k")).Should().Be(scripts ? "nonce" : null);
+
+        // Another node has written since, and an older retry that held the token from before comes late.
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "2" });
+        await kit.Db.StringSetAsync(fence, "peer", TimeSpan.FromMinutes(1));
+        (await kit.Kit.Scripts.StandardDeleteAsync(keys, kit.Kit.Id, "nonce", 60_000, new FenceRetry("baseline"))).Should().Be(MoveScripts.Superseded);
+        (await kit.Kit.FenceAsync("k")).Should().Be("peer");
+
+        await kit.Db.KeyDeleteAsync(fence);
+        (await kit.Kit.Scripts.StandardDeleteAsync(keys, kit.Kit.Id, "nonce", 60_000, new FenceRetry("baseline"))).Should().Be(MoveScripts.Superseded);
+        (await kit.FieldsAsync(kit.N("k")))["T"].Should().Be("2");
+        (await kit.Kit.FenceAsync("k")).Should().BeNull("a retry that was dropped writes no token");
     }
 
+    // The data and the old fence go in one command, so a user who may not remove the fence loses nothing: the server refuses the command before it removes either key.
+    [Fact]
+    public async Task A_delete_by_a_user_who_may_not_remove_the_fence_removes_neither_key()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
+        var fence = kit.Kit.Names.ForwardFence(kit.N("k"));
+        await kit.Db.StringSetAsync(fence, "older-token", TimeSpan.FromMinutes(1));
+        var keys = new FencedKeys(fence, kit.N("k"), kit.Kit.Names.ControlFor(kit.Kit.Group, kit.N("k")));
+
+        await UsingRestrictedUserAsync(kit, ["-del", $"(~{GlobEscaped(kit.N("k"))} +del)"], async () =>
+        {
+            var removal = await kit.Client.RemoveIfAsync("k", "T", new Item("1"), Ct);
+            removal.Outcome.Should().NotBe(WriteOutcome.Committed);
+
+            var scripts = kit.Kit.Plane.Data!.Scripts;
+            var direct = async () => await scripts.StandardDeleteAsync(keys, kit.Kit.Id, "nonce", 60_000);
+            await direct.Should().ThrowAsync<RedisServerException>();
+        });
+
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeTrue("the data was not removed without the fence");
+        (await kit.Kit.FenceAsync("k")).Should().Be("older-token");
+    }
+
+    // A field delete and an expiry set the new fence after the change, so a full server (here, a user who may not write the key) still makes the change, and no token from before it is left.
+    [Theory]
+    [InlineData("fields")]
+    [InlineData("expiry")]
+    [InlineData("absent")]
+    public async Task A_field_delete_or_an_expiry_changes_the_hash_and_leaves_no_old_token_when_the_new_fence_is_refused(string operation)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        if (operation != "absent")
+        {
+            await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["a"] = "1", ["b"] = "1" });
+        }
+
+        var fence = kit.Kit.Names.ForwardFence(kit.N("k"));
+        await kit.Db.StringSetAsync(fence, "older-token", TimeSpan.FromMinutes(1));
+        var control = kit.Kit.Names.ControlFor(kit.Kit.Group, kit.N("k"));
+        var bump = new FenceBump(fence, "nonce", 60_000);
+
+        await UsingRestrictedUserAsync(kit, "-set", async () =>
+        {
+            var scripts = kit.Kit.Plane.Data!.Scripts;
+            var code = operation == "fields"
+                ? await scripts.HashDeleteFieldsAsync(kit.N("k"), control, kit.Kit.Id, ["a"], fence: bump)
+                : await scripts.HashExpireAsync(kit.N("k"), control, kit.Kit.Id, kit.Kit.Clock.ToDateTimeOffset(TimeSpan.FromSeconds(-1)).ToUnixTimeMilliseconds(), bump);
+
+            code.Should().Be(operation == "absent" ? 0 : 1);
+        });
+
+        if (operation == "fields")
+        {
+            (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["b"] = "1" });
+        }
+        else
+        {
+            (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        }
+
+        (await kit.Kit.FenceAsync("k")).Should().BeNull("the token from before the change is not valid after it");
+    }
+
+    private static string GlobEscaped(string key) => key.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("[", "\\[", StringComparison.Ordinal).Replace("]", "\\]", StringComparison.Ordinal).Replace("*", "\\*", StringComparison.Ordinal).Replace("?", "\\?", StringComparison.Ordinal);
     // Runs the body with the data plane on a connection of a user who may run everything but the command named by the rule.
-    private async Task UsingRestrictedUserAsync(KeyMoveHashKit kit, string rule, Func<Task> body)
+    private async Task UsingRestrictedUserAsync(KeyMoveHashKit kit, string rule, Func<Task> body) => await UsingRestrictedUserAsync(kit, [rule], body);
+
+    private async Task UsingRestrictedUserAsync(KeyMoveHashKit kit, string[] rules, Func<Task> body)
     {
         var user = $"restricted{Guid.NewGuid():N}"[..20];
-        await kit.Db.ExecuteAsync("ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", rule);
+        await kit.Db.ExecuteAsync("ACL", ["SETUSER", user, "on", ">pw", "~*", "&*", "+@all", .. rules]);
         try
         {
             var options = ConfigurationOptions.Parse(fixture.ConnectionString);

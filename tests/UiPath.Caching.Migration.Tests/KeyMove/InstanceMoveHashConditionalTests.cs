@@ -1,4 +1,5 @@
 using StackExchange.Redis;
+using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 using UiPath.Caching.Tests.Redis;
@@ -288,28 +289,40 @@ public sealed class InstanceMoveHashConditionalTests(TwoServerFixture fixture)
         merge.Outcome.Should().Be(WriteOutcome.Committed);
         (await rig.Raw(side).KeyTimeToLiveAsync(rig.Data(side, Key))).Should().BeGreaterThan(TimeSpan.FromSeconds(25)).And.BeLessThanOrEqualTo(TimeSpan.FromSeconds(30));
     }
-    // The clock is read before the first write: where the server refuses it, a merge that carries a deadline fails with the hash as it was.
+    // The clock is read before the first write: where the server refuses it to the user of the data connection, a merge that carries a deadline fails with the hash as it was.
     [Fact]
     public async Task A_deadline_merge_changes_nothing_when_the_server_refuses_the_clock()
     {
-        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
-        await rig.UseAsync(KeyMoveStates.Off);
-        var client = rig.HashClient;
-        (await client.SetAsync(Key, Fields(("T", "1"), ("F", "1")), Replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
-        var server = rig.Raw(RecordSide.Src).Multiplexer.GetServers()[0];
-        await server.ExecuteAsync("ACL", "SETUSER", "default", "-time");
+        var user = $"notime{Guid.NewGuid():N}"[..20];
+        await using var admin = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src + ",allowAdmin=true");
+        await admin.GetDatabase().ExecuteAsync("ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-time");
         try
         {
+            await using var restricted = await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Src},user={user},password=pw");
+            await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: new InstanceMoveRig.RigOptions { EffectsOnSrc = prefixed => RestrictedLike(prefixed, admin, restricted) });
+            await rig.UseAsync(KeyMoveStates.Off);
+            var client = rig.HashClient;
+            (await client.SetAsync(Key, Fields(("T", "1"), ("F", "1")), Replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
             var merge = await client.SetFieldsIfAsync(Key, "T", new Item("1"), Fields(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, rig.Kit.Time.GetUtcNow().AddMinutes(10)), Ct);
 
             merge.Outcome.Should().NotBe(WriteOutcome.Committed);
+            (await ReadAsync(client)).Should().BeEquivalentTo(Names(("T", "1"), ("F", "1")), "nothing was written before the script failed");
         }
         finally
         {
-            await server.ExecuteAsync("ACL", "SETUSER", "default", "+time");
+            await admin.GetDatabase().ExecuteAsync("ACL", "DELUSER", user);
         }
+    }
 
-        (await ReadAsync(client)).Should().BeEquivalentTo(Names(("T", "1"), ("F", "1")), "nothing was written before the script failed");
+    // The same keys as the database of the rig, on the connection of another user: the prefix of the rig is found by writing one key through it and asking the server what it is called.
+    private static IDatabase RestrictedLike(IDatabase prefixed, ConnectionMultiplexer admin, ConnectionMultiplexer restricted)
+    {
+        var probe = $"probe{Guid.NewGuid():N}";
+        prefixed.StringSet(probe, "1", TimeSpan.FromSeconds(30));
+        var stored = (string)admin.GetServers()[0].Keys(pattern: "*" + probe).Single()!;
+        prefixed.KeyDelete(probe);
+        return restricted.GetDatabase().WithKeyPrefix(stored[..^probe.Length]);
     }
     private static Dictionary<string, Item?> Fields(params (string Field, string Value)[] fields) =>
         fields.ToDictionary(f => f.Field, f => (Item?)new Item(f.Value), StringComparer.Ordinal);
