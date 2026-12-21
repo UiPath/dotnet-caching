@@ -137,6 +137,85 @@ payload fields or changing the TTL.
 of the writing node and announced as removed, so every node, an older one too, refetches it whole on its next read. A hash left
 without fields is gone. Reserved `_word_` names are rejected.
 
+## Conditional writes
+
+`SetFieldsIfFieldEqualsAsync(key, guardField, guardValue, fields, ...)` merges `fields` into the hash only while `guardField` holds
+`guardValue`, and `RemoveIfFieldEqualsAsync(key, guardField, guardValue)` deletes the whole hash only while it does. Each is one atomic
+step on the server (one Lua script, `HGET` then `HSET` or `DEL`), so a write that lands between your read and your conditional write is
+never lost: the guard no longer holds and nothing is written. A conditional merge never creates a hash.
+
+They are supported by the Redis hash cache with no local tier, and by the router's hash cache over it. A hash cache with a local memory
+tier (the `InMemoryRedis` provider) and a memory-only one throw `NotSupportedException`: the guard cannot be held on every node's copy, so
+use a Redis hash cache that has no local tier when you need a compare and set.
+
+Both return a `ConditionalWriteResult`, not a `bool`, so a caller can tell why nothing changed:
+
+| Result | Meaning | What to do |
+| --- | --- | --- |
+| `Applied` | The guard matched and the change is stored. | Nothing. |
+| `ConditionNotMet` | The guard did not match, or the hash or the guard field is missing. Nothing changed. | Read the hash again and decide. |
+| `Unavailable` | Nothing was sent (not connected, or cancelled first), or the keys are in a state of a move that does not support conditional writes. Nothing changed. | Try again later. |
+| `Unknown` | The command may have run and its reply was lost, so the change may have been applied. | Read the hash again before acting; do not repeat the write blindly. |
+
+**Cancellation.** A conditional write does not throw `OperationCanceledException`. A token that is cancelled before the command is handed
+to the connection (before the router has the write fence and the key lock, or before the cache builds the command) answers `Unavailable`:
+nothing was sent. A token cancelled after that answers what was answered, and `Unknown` when the command may have run.
+
+The expiry overloads set the lifetime of the hash on success. With no expiry argument the lifetime the hash has is left as it is, and
+the default expiry of the cache or of a router registration does not apply, unlike `SetAsync` with `HashReplace`, which drops it. An
+expiry of `DateTimeOffset.MaxValue`, or a time to live of `TimeSpan.MaxValue`, is a request for no expiry: it takes the expiry off the hash.
+Through the router a time to live is counted from the send, after the write fence and the key lock are held, so a wait for them does not
+use it up. A deadline already in the past removes
+the hash when the condition holds. A time to live that is not positive throws `ArgumentOutOfRangeException` before any cache or route is
+chosen.
+
+```csharp
+// Flush: clear the dirty flag only if no newer write changed T since it was read.
+var read = await hashes.GetAsync("item:42", Ct);
+var result = await hashes.SetFieldsIfFieldEqualsAsync("item:42", "T", read["T"], new Dictionary<string, Beat?> { ["F"] = Clean }, Ct);
+
+// Drop the hash only if it is still the one that was flushed.
+var dropped = await hashes.RemoveIfFieldEqualsAsync("item:42", "T", read["T"], Ct);
+if (dropped == ConditionalWriteResult.Unknown)
+{
+    // The delete may have run: read the hash before deciding what to do next.
+}
+```
+
+**What `guardValue` must be.** The server compares the stored bytes of the guard field with the bytes of `guardValue`, so the value is
+encoded the way the cache encodes a field it writes (the cache's serializer and format for `T`), and the encoding of the type must be
+deterministic. Pass the value you read back from the same cache, or one built to equal it. A hash written by another client in another
+encoding does not match, even when the values are equal. A `null` guard value matches a field stored as null (an empty string, when the
+cache stores nulls).
+
+**Retries.** The script is never sent again once it may have run, and a call sends at most one attempt that was not proven to have failed
+before it left: after a send that was answered or whose answer was lost, no other send is made for that call. Only a command that provably
+never reached the server (a refused `EVAL`, a command never written to a socket, or a timeout while it was still waiting to be sent) is sent
+again, with the lifetime taken again just before the send.
+
+**Through the router.** The router takes the same route, write fence and key lock as for a `SetAsync` or a `RemoveAsync`, and
+the call is run by the client that holds the hash on the route: the library, or the application's adapter on the source path
+(`ISourceHashCache<T>.SetFieldsIfFieldEqualsAsync` and `RemoveIfFieldEqualsAsync`, which keep returning a `WriteResult`). A guard compares
+what the older client stores, so the adapter encodes `guardValue` in its own format. The adapter's `expiry` is `default` when the call
+names none (keep the lifetime), a deadline, or a deadline of `DateTimeOffset.MaxValue` for no expiry. A condition that did not hold is an
+answer, with `WriteResult.ConditionNotMet` set: the router returns `ConditionNotMet` and does not try the other client. A write the
+library did not send falls back to the source, as a `SetAsync` does; one that neither client sent is `Unavailable`. Other versions of a
+versioned hash cache are not touched.
+
+While a group moves, the conditional writes follow the state of the move:
+
+| State | Conditional write |
+| --- | --- |
+| Not moving, or a move that has not started (off) | Runs on the copy that holds the hash. |
+| Instance move, done and swept | Runs on the destination, the one copy. |
+| Key move, done and swept (including a cache registered with no source) | Runs on the standard copy, the only one left, in one script that also checks the identity of the move: a move that started again meanwhile makes it `Unavailable`. |
+| Any state that writes two copies, or writes the source under an identity | Not applied: `Unavailable`, nothing written on either side. |
+| Key move, while its keys move or before the sweep is done | Not applied: `Unavailable`, nothing written on either side. |
+
+`Unavailable` in the last two rows is the answer of a write that was not applied, so a caller finds the move finished, or the state
+changed, on a later attempt. A guard evaluated before the first of two steps could not be held through the second, so these states refuse
+the call rather than risk restoring a hash a conditional delete removed.
+
 ## Hashes of many fields
 
 A command on a hash with many fields blocks Redis while it runs, so the Redis hash cache splits them: with `HashFieldBatchSize` fields per

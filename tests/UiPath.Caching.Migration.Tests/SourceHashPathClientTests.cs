@@ -20,6 +20,22 @@ public sealed class SourceHashPathClientTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_conditional_write_to_a_source_that_throws_is_unknown_and_one_that_carries_metadata_is_refused()
+    {
+        var source = Source();
+        var client = new SourceHashPathClient<Item>(source, CacheName);
+        IDictionary<string, Item?> fields = new Dictionary<string, Item?> { ["a"] = new Item("1") };
+        var withMetadata = new HashWriteOptions(HashCacheSetOption.HashReplace, null, new Dictionary<string, string?> { ["m"] = "x" });
+        var refused = async () => await client.SetFieldsIfAsync("k", "T", new Item("1"), fields, withMetadata, Ct);
+        await refused.Should().ThrowAsync<NotSupportedException>().WithMessage($"*{CacheName}*");
+
+        source.Failure = new InvalidOperationException("down");
+
+        (await client.SetFieldsIfAsync("k", "T", new Item("1"), fields, new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct)).Outcome.Should().Be(WriteOutcome.Unknown);
+        (await client.RemoveIfAsync("k", "T", new Item("1"), Ct)).Outcome.Should().Be(WriteOutcome.Unknown);
+    }
+
+    [Fact]
     public async Task A_cancellation_of_the_callers_token_is_not_swallowed()
     {
         var source = Source();

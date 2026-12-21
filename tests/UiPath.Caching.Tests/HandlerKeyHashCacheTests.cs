@@ -43,6 +43,11 @@ public class HandlerKeyHashCacheTests
         ("RefreshAsync(options,policy)", false, (c, k, id) => c.RefreshAsync<string>($"{k}:{id}", Options, Policy, Ct).AsTask()),
         ("RemoveAsync()", false, (c, k, id) => c.RemoveAsync<string>($"{k}:{id}", Ct).AsTask()),
         ("RemoveFieldsAsync(fields)", false, (c, k, id) => c.RemoveFieldsAsync<string>($"{k}:{id}", Fields, Ct).AsTask()),
+        ("SetFieldsIfFieldEqualsAsync(guardField,guardValue,fields,policy)", false, (c, k, id) => c.SetFieldsIfFieldEqualsAsync<string>($"{k}:{id}", "T", "1", Values, Policy, Ct).AsTask()),
+        ("SetFieldsIfFieldEqualsAsync(guardField,guardValue,fields,TimeSpan,policy)", false, (c, k, id) => c.SetFieldsIfFieldEqualsAsync<string>($"{k}:{id}", "T", "1", Values, Minute, Policy, Ct).AsTask()),
+        ("SetFieldsIfFieldEqualsAsync(guardField,guardValue,fields,DateTimeOffset,policy)", false, (c, k, id) => c.SetFieldsIfFieldEqualsAsync<string>($"{k}:{id}", "T", "1", Values, Later, Policy, Ct).AsTask()),
+        ("SetFieldsIfFieldEqualsAsync(guardField,guardValue,fields,options,policy)", false, (c, k, id) => c.SetFieldsIfFieldEqualsAsync<string>($"{k}:{id}", "T", "1", Values, Options, Policy, Ct).AsTask()),
+        ("RemoveIfFieldEqualsAsync(guardField,guardValue,policy)", false, (c, k, id) => c.RemoveIfFieldEqualsAsync<string>($"{k}:{id}", "T", "1", Policy, Ct).AsTask()),
         ("ContainsAsync()", true, (c, k, id) => c.ContainsAsync<string>($"{k}:{id}", Ct).AsTask()),
         ("TimeToLiveAsync()", true, (c, k, id) => c.TimeToLiveAsync<string>($"{k}:{id}", Ct).AsTask()),
         ("ExpireTimeAsync()", true, (c, k, id) => c.ExpireTimeAsync<string>($"{k}:{id}", Ct).AsTask()),
@@ -72,6 +77,11 @@ public class HandlerKeyHashCacheTests
         ("RefreshAsync(options)", false, (c, k, id) => c.RefreshAsync($"{k}:{id}", Options, Ct).AsTask()),
         ("RemoveAsync()", false, (c, k, id) => c.RemoveAsync($"{k}:{id}", Ct).AsTask()),
         ("RemoveFieldsAsync(fields)", false, (c, k, id) => c.RemoveFieldsAsync($"{k}:{id}", Fields, Ct).AsTask()),
+        ("SetFieldsIfFieldEqualsAsync(guardField,guardValue,fields)", false, (c, k, id) => c.SetFieldsIfFieldEqualsAsync($"{k}:{id}", "T", "1", Values, Ct).AsTask()),
+        ("SetFieldsIfFieldEqualsAsync(guardField,guardValue,fields,TimeSpan)", false, (c, k, id) => c.SetFieldsIfFieldEqualsAsync($"{k}:{id}", "T", "1", Values, Minute, Ct).AsTask()),
+        ("SetFieldsIfFieldEqualsAsync(guardField,guardValue,fields,DateTimeOffset)", false, (c, k, id) => c.SetFieldsIfFieldEqualsAsync($"{k}:{id}", "T", "1", Values, Later, Ct).AsTask()),
+        ("SetFieldsIfFieldEqualsAsync(guardField,guardValue,fields,options)", false, (c, k, id) => c.SetFieldsIfFieldEqualsAsync($"{k}:{id}", "T", "1", Values, Options, Ct).AsTask()),
+        ("RemoveIfFieldEqualsAsync(guardField,guardValue)", false, (c, k, id) => c.RemoveIfFieldEqualsAsync($"{k}:{id}", "T", "1", Ct).AsTask()),
         ("ContainsAsync()", true, (c, k, id) => c.ContainsAsync($"{k}:{id}", Ct).AsTask()),
         ("TimeToLiveAsync()", true, (c, k, id) => c.TimeToLiveAsync($"{k}:{id}", Ct).AsTask()),
         ("ExpireTimeAsync()", true, (c, k, id) => c.ExpireTimeAsync($"{k}:{id}", Ct).AsTask()),
@@ -119,8 +129,8 @@ public class HandlerKeyHashCacheTests
     [Fact]
     public void Cases_cover_every_handler_member()
     {
-        UntypedCases.Select(c => c.Tag).Should().HaveCount(27).And.OnlyHaveUniqueItems();
-        TypedCases.Select(c => c.Tag).Should().HaveCount(25).And.OnlyHaveUniqueItems();
+        UntypedCases.Select(c => c.Tag).Should().HaveCount(32).And.OnlyHaveUniqueItems();
+        TypedCases.Select(c => c.Tag).Should().HaveCount(30).And.OnlyHaveUniqueItems();
         NullCases.Select(c => c.Tag).Should().BeSubsetOf(UntypedCases.Select(c => c.Tag));
         typeof(IHashCache).GetMethods().Count(TakesHandler).Should().Be(UntypedCases.Length);
         typeof(IHashCache<>).GetMethods().Count(TakesHandler).Should().Be(TypedCases.Length);
@@ -294,12 +304,26 @@ public class HandlerKeyHashCacheTests
         cache.ReceivedCalls().Single().GetOriginalArguments()[0].Should().Be(new CacheKey(""));
     }
 
-    /// <summary>Removing single fields needs the capability interface, so its mock has it and the call reaches the <c>CacheKey</c> member there.</summary>
+    /// <summary>Removing single fields and the conditional writes need the capability interface, so its mock has it and the call reaches the <c>CacheKey</c> member there.</summary>
     internal static IHashCache Mock(string tag) =>
-        tag.StartsWith("RemoveFieldsAsync", StringComparison.Ordinal) ? Substitute.For<IHashCache, ISpanKeyHashCache>() : Substitute.For<IHashCache>();
+        NeedsCapability(tag) ? Substitute.For<IHashCache, ISpanKeyHashCache>() : Substitute.For<IHashCache>();
 
     internal static IHashCache<string> TypedMock(string tag) =>
-        tag.StartsWith("RemoveFieldsAsync", StringComparison.Ordinal) ? Substitute.For<IHashCache<string>, ISpanKeyHashCache<string>>() : Substitute.For<IHashCache<string>>();
+        NeedsCapability(tag) ? Substitute.For<IHashCache<string>, ISpanKeyHashCache<string>>() : Substitute.For<IHashCache<string>>();
+
+    // The conditional merge reaches the capability member by its options form whatever expiry the overload took.
+    private static string ShapeOf(string tag)
+    {
+        if (!tag.StartsWith("SetFieldsIf", StringComparison.Ordinal) || tag.Contains(",options", StringComparison.Ordinal))
+        {
+            return tag;
+        }
+
+        var plain = tag.Replace(",TimeSpan", string.Empty, StringComparison.Ordinal).Replace(",DateTimeOffset", string.Empty, StringComparison.Ordinal);
+        return plain.Replace("fields", "fields,options", StringComparison.Ordinal);
+    }
+
+    private static bool NeedsCapability(string tag) => tag.StartsWith("RemoveFieldsAsync", StringComparison.Ordinal) || tag.StartsWith("SetFieldsIf", StringComparison.Ordinal) || tag.StartsWith("RemoveIf", StringComparison.Ordinal);
 
     private static bool TakesHandler(MethodInfo method) => method.GetParameters().Any(p => p.ParameterType.GetElementType() == typeof(CacheKeyHandler));
 
@@ -316,7 +340,7 @@ public class HandlerKeyHashCacheTests
     private static void AssertCacheKeyCall(object cache, string tag)
     {
         var call = cache.ReceivedCalls().Single();
-        SpanRecordingHashCache.Shape(call.GetMethodInfo()).Should().Be(tag);
+        SpanRecordingHashCache.Shape(call.GetMethodInfo()).Should().Be(ShapeOf(tag));
         call.GetOriginalArguments()[0].Should().Be(new CacheKey(Expected));
     }
 }

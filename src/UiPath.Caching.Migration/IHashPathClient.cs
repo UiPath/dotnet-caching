@@ -31,6 +31,12 @@ internal interface IHashPathClient<T>
 
     ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken);
 
+    /// <summary>A merge applied only while the guard field holds the guard value. A condition that did not hold is NotSent with <see cref="WriteResult.ConditionNotMet"/>, and a move state that does not support the write is NotSent with a flag for it: both are answers, with no fallback to another client. <see cref="HashWriteOptions.Persist"/> asks for no expiry; with it false and no deadline the hash keeps its lifetime.</summary>
+    ValueTask<WriteResult> SetFieldsIfAsync(string key, string guardField, T? guardValue, IDictionary<string, T?> fields, HashWriteOptions options, CancellationToken cancellationToken);
+
+    /// <summary>A delete of the whole hash applied only while the guard field holds the guard value; see <see cref="SetFieldsIfAsync"/>.</summary>
+    ValueTask<WriteResult> RemoveIfAsync(string key, string guardField, T? guardValue, CancellationToken cancellationToken);
+
     ValueTask<WriteResult> RemoveFieldsAsync(string key, string[] fields, CancellationToken cancellationToken);
 
     /// <summary>The refresh that sets the expiry only: Committed, NotSent when the hash is absent, Unknown when it may have applied. The metadata the hash holds stays.</summary>

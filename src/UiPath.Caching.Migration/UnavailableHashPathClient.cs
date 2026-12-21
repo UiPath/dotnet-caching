@@ -18,6 +18,10 @@ internal sealed class UnavailableHashPathClient<T> : IHashPathClient<T>
 
     public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken) => NotSent();
 
+    public ValueTask<WriteResult> SetFieldsIfAsync(string key, string guardField, T? guardValue, IDictionary<string, T?> fields, HashWriteOptions options, CancellationToken cancellationToken) => NotSent();
+
+    public ValueTask<WriteResult> RemoveIfAsync(string key, string guardField, T? guardValue, CancellationToken cancellationToken) => NotSent();
+
     public ValueTask<WriteResult> RemoveFieldsAsync(string key, string[] fields, CancellationToken cancellationToken) => NotSent();
 
     public ValueTask<WriteResult> RefreshAsync(string key, CacheExpiry expiry, CancellationToken cancellationToken) => NotSent();

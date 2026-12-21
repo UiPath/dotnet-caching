@@ -522,3 +522,7 @@ UiPath.Caching.Migration.KeyMove.StringFlagStageSource.GetStageAsync(string! gro
 UiPath.Caching.Migration.KeyMove.StringFlagStageSource.StringFlagStageSource(System.Func<string!, string!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<string?>>! getString) -> void
 UiPath.Caching.Migration.InstanceMoveOptions.DestinationIsolated.get -> bool
 UiPath.Caching.Migration.InstanceMoveOptions.DestinationIsolated.init -> void
+UiPath.Caching.Migration.WriteResult.ConditionNotMet.get -> bool
+UiPath.Caching.Migration.WriteResult.ConditionNotMet.init -> void
+UiPath.Caching.Migration.ISourceHashCache<T>.SetFieldsIfFieldEqualsAsync(string! key, string! guardField, T? guardValue, System.Collections.Generic.IDictionary<string!, T?>! fields, UiPath.Caching.Migration.CacheExpiry expiry, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<UiPath.Caching.Migration.WriteResult>
+UiPath.Caching.Migration.ISourceHashCache<T>.RemoveIfFieldEqualsAsync(string! key, string! guardField, T? guardValue, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<UiPath.Caching.Migration.WriteResult>

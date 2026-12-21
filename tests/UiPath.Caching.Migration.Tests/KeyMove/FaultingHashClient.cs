@@ -32,6 +32,10 @@ internal sealed class FaultingHashClient(ClientFault fault) : IHashPathClient<It
 
     public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken) => Write();
 
+    public ValueTask<WriteResult> SetFieldsIfAsync(string key, string guardField, Item? guardValue, IDictionary<string, Item?> fields, HashWriteOptions options, CancellationToken cancellationToken) => Write();
+
+    public ValueTask<WriteResult> RemoveIfAsync(string key, string guardField, Item? guardValue, CancellationToken cancellationToken) => Write();
+
     public ValueTask<WriteResult> RemoveFieldsAsync(string key, string[] fields, CancellationToken cancellationToken) => Write();
 
     public ValueTask<WriteResult> RefreshAsync(string key, CacheExpiry expiry, CancellationToken cancellationToken) => Write();

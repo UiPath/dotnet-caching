@@ -42,6 +42,53 @@ internal sealed partial class KeyMoveHashClient<T>
         return plan.Mode == KeyMoveMode.Plain ? _p.Plain.RemoveFieldsAsync(key, fields, cancellationToken) : WriteManagedAsync(key, HashWriteKind.DeleteFields, null, default, fields, plan, null, cancellationToken);
     }
 
+    // The conditional writes run against one copy: the in-place one where the cache is not moving, and the standard one once the move is done and swept.
+    // On the standard copy the write is admitted like a managed write and runs under the identity of the move, in the format of that copy, so a move that started again since the plan was taken refuses it.
+    // While the group moves, the forms write two copies in steps and a condition cannot be held through both, so the call is not sent and answers that it is unavailable; the caller's retry finds the move finished or the state changed.
+    public async ValueTask<WriteResult> SetFieldsIfAsync(string key, string guardField, T? guardValue, IDictionary<string, T?> fields, HashWriteOptions options, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        var plan = PlanFor(write: true);
+        if (plan.Mode == KeyMoveMode.Plain)
+        {
+            return await _p.Plain.SetFieldsIfAsync(key, guardField, guardValue, fields, options, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!RunsOnStandardCopy(plan))
+        {
+            return ConditionUnavailable();
+        }
+
+        // No fields is a guarded change of the lifetime alone: nothing is encoded.
+        if (fields.Count == 0)
+        {
+            return await StandardIfAsync(key, guardField, guardValue, new InstanceHashEffect(InstanceHashOp.Merge, []), options, plan, cancellationToken).ConfigureAwait(false);
+        }
+
+        var entries = _p.Standard.EncodeFields(fields, null);
+        var pairs = new List<RedisValue>(entries.Count * 2);
+        foreach (var entry in entries)
+        {
+            pairs.Add(entry.Key);
+            pairs.Add(entry.Value);
+        }
+
+        return await StandardIfAsync(key, guardField, guardValue, new InstanceHashEffect(InstanceHashOp.Merge, [.. pairs]), options, plan, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async ValueTask<WriteResult> RemoveIfAsync(string key, string guardField, T? guardValue, CancellationToken cancellationToken)
+    {
+        var plan = PlanFor(write: true);
+        if (plan.Mode == KeyMoveMode.Plain)
+        {
+            return await _p.Plain.RemoveIfAsync(key, guardField, guardValue, cancellationToken).ConfigureAwait(false);
+        }
+
+        return RunsOnStandardCopy(plan)
+            ? await StandardIfAsync(key, guardField, guardValue, null, default, plan, cancellationToken).ConfigureAwait(false)
+            : ConditionUnavailable();
+    }
+
     internal ValueTask<WriteResult> RemoveSharedAsync(string key, StandardDeleteSet? standards, CancellationToken cancellationToken)
     {
         var plan = PlanFor(write: true);
@@ -104,6 +151,10 @@ internal sealed partial class KeyMoveHashClient<T>
 
     // A first step that failed changed nothing, unless an earlier attempt of this write applied its marked set.
     private static WriteOutcome FirstStepFailure(Form form, WriteOutcome failed) => form.Prior ? WriteOutcome.Unknown : failed;
+
+    private static bool RunsOnStandardCopy(KeyMovePlan plan) => plan.Mode == KeyMoveMode.Done && plan.Act is { Swept: true };
+
+    private static WriteResult ConditionUnavailable() => new(WriteOutcome.NotSent) { ConditionUnavailable = true };
 
     private static HashEntry[] EntriesOf(IReadOnlyList<KeyValuePair<string, byte[]>> stored) =>
         [.. stored.Select(e => new HashEntry(e.Key, e.Value))];
@@ -176,6 +227,65 @@ internal sealed partial class KeyMoveHashClient<T>
         HashWriteKind.Merge => [HashWriteStep.DstWrite],
         _ => plan.Mode == KeyMoveMode.Copied && !residue ? [HashWriteStep.DstFieldsDel] : [HashWriteStep.SrcFieldsDel, HashWriteStep.DstFieldsDel],
     };
+
+    // The guarded write on the standard copy of a move that is done and swept: one script checks the identity of the move, the guard and then applies the effect, so no other step can run between them.
+    // Whatever keeps the identity from being proven before the command goes out (a newer plan, no admission, no connection, no scripts, a cancelled token) means nothing was sent.
+    private async ValueTask<WriteResult> StandardIfAsync(string key, string guardField, T? guardValue, InstanceHashEffect? effect, HashWriteOptions options, KeyMovePlan plan, CancellationToken cancellationToken)
+    {
+        var guards = _p.Standard.EncodeFields(new Dictionary<string, T?>(StringComparer.Ordinal) { [guardField] = guardValue }, null);
+        var guard = guards.Where(entry => entry.Key == guardField).Select(static entry => (RedisValue)entry.Value).FirstOrDefault();
+        if (guard.IsNull)
+        {
+            return new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true };
+        }
+
+        // A step of an earlier write of the key that failed is retried in the background under the identity this move keeps after the sweep: it would land over this write, so the call waits for the retry to end.
+        if (_retries.SettledAsync(key) is not null)
+        {
+            return ConditionUnavailable();
+        }
+
+        var (admitted, replan) = Admit(promotion: false, plan.Act?.Id);
+        using var unit = admitted;
+        if (replan || unit is null || _p.Destination is not { } data || cancellationToken.IsCancellationRequested || !data.IsConnected())
+        {
+            return ConditionUnavailable();
+        }
+
+        // The life is taken from the deadline as late as possible, so it is the time left when the command goes out; a deadline that has passed makes the call a delete under the same guard.
+        var life = MoveScripts.NoExpiry;
+        if (effect is not null && !options.Persist)
+        {
+            if (options.Deadline is null)
+            {
+                life = MoveScripts.KeepLife;
+            }
+            else if ((options.Deadline.Value - _p.Clock.GetUtcNow()).TotalMilliseconds is > 0 and var left)
+            {
+                life = (long)Math.Ceiling(left);
+            }
+            else
+            {
+                effect = null;
+            }
+        }
+
+        var n = Standard(key);
+        try
+        {
+            return await data.Scripts.ControlledHashIfAsync(Key(n), ControlOf(data, n), unit.Id, guardField, guard, effect, life).ConfigureAwait(false) switch
+            {
+                1 => WriteOutcome.Committed,
+                0 => new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true },
+                _ => ConditionUnavailable(),
+            };
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // A command proven not to have been sent is unavailable; any other may have run, and keeps the bound the library settles within.
+            return MoveScripts.CheckedWriteWasNotSent(ex) ? ConditionUnavailable() : Typed(WriteOutcome.Unknown);
+        }
+    }
 
     private async ValueTask<WriteResult> WriteManagedAsync(string key, HashWriteKind kind, IDictionary<string, T?>? fields, HashWriteOptions options, string[]? names, KeyMovePlan plan, StandardDeleteSet? standards, CancellationToken cancellationToken)
     {

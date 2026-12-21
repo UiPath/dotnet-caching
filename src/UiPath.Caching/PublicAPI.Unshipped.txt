@@ -307,3 +307,5 @@ UiPath.Caching.Broadcast.DefaultTopicKeyStrategy.Layout.get -> UiPath.Caching.Ke
 UiPath.Caching.Broadcast.Redis.PrefixStrategy.Layout.get -> UiPath.Caching.KeyLayout!
 UiPath.Caching.PrefixCacheKeyStrategy.Layout.get -> UiPath.Caching.KeyLayout!
 virtual UiPath.Caching.Redis.PrefixRedisKeyStrategy.Layout.get -> UiPath.Caching.KeyLayout!
+UiPath.Caching.HashCache<T>.SetFieldsIfFieldEqualsAsync(UiPath.Caching.CacheKey cacheKey, string! guardField, T? guardValue, System.Collections.Generic.IDictionary<string!, T?>! fields, UiPath.Caching.HashCacheEntryOptions options, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ConditionalWriteResult>
+UiPath.Caching.HashCache<T>.RemoveIfFieldEqualsAsync(UiPath.Caching.CacheKey cacheKey, string! guardField, T? guardValue, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ConditionalWriteResult>

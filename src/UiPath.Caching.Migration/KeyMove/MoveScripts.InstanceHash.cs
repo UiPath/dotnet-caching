@@ -90,6 +90,7 @@ internal sealed partial class MoveScripts
           if op == 'r' then redis.call('DEL', key) end
           for i = first, last, 1024 do redis.call('HSET', key, unpack(ARGV, i, math.min(i + 1023, last))) end
           count_write(key, version, seed)
+          if life == '-2' then return end
           if life ~= '-1' then redis.call('PEXPIRE', key, life) elseif op == 'm' then redis.call('PERSIST', key) end
         end
         """ + "\n";

@@ -103,6 +103,29 @@ internal sealed class LibraryHashPathClient<T>(IMigrationHashCache store, IConne
     public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken) =>
         WriteAsync(key, (cacheKey, token) => store.DeleteAsync<T>(cacheKey, token), cancellationToken);
 
+    public ValueTask<WriteResult> SetFieldsIfAsync(string key, string guardField, T? guardValue, IDictionary<string, T?> fields, HashWriteOptions options, CancellationToken cancellationToken) =>
+        WriteAsync(
+            key,
+            async (cacheKey, token) =>
+            {
+                using var lease = WritePolicy?.Invoke();
+                var entry = new HashCacheEntryOptions(options.Persist ? DateTimeOffset.MaxValue : options.Deadline, null, options.Metadata, HashCacheSetOption.KeyReplace);
+                return await store.WriteIfAsync(cacheKey, guardField, guardValue, fields, entry, lease?.Policy, token).ConfigureAwait(false);
+            },
+            cancellationToken,
+            conditional: true);
+
+    public ValueTask<WriteResult> RemoveIfAsync(string key, string guardField, T? guardValue, CancellationToken cancellationToken) =>
+        WriteAsync(
+            key,
+            async (cacheKey, token) =>
+            {
+                using var lease = WritePolicy?.Invoke();
+                return await store.DeleteIfAsync(cacheKey, guardField, guardValue, lease?.Policy, token).ConfigureAwait(false);
+            },
+            cancellationToken,
+            conditional: true);
+
     public ValueTask<WriteResult> RemoveFieldsAsync(string key, string[] fields, CancellationToken cancellationToken) =>
         WriteAsync(key, (cacheKey, token) => store.DeleteFieldsAsync<T>(cacheKey, fields, token), cancellationToken);
 
@@ -190,7 +213,7 @@ internal sealed class LibraryHashPathClient<T>(IMigrationHashCache store, IConne
         return selected.Count > 0 ? new HashRead<T>(ReadOutcome.Found, selected, null) : HashRead<T>.Of(ReadOutcome.Unreadable);
     }
 
-    private async ValueTask<WriteResult> WriteAsync(string key, Func<CacheKey, CancellationToken, ValueTask<StoreOutcome>> command, CancellationToken cancellationToken)
+    private async ValueTask<WriteResult> WriteAsync(string key, Func<CacheKey, CancellationToken, ValueTask<StoreOutcome>> command, CancellationToken cancellationToken, bool conditional = false)
     {
         if (cancellationToken.IsCancellationRequested || !connection.IsConnected)
         {
@@ -216,8 +239,8 @@ internal sealed class LibraryHashPathClient<T>(IMigrationHashCache store, IConne
                 StoreOutcome.Committed => WriteOutcome.Committed,
                 StoreOutcome.NotSent => WriteOutcome.NotSent,
 
-                // The store answered and applied nothing: the hash is as it was.
-                StoreOutcome.Failed => WriteOutcome.NotSent,
+                // The store answered and applied nothing: the hash is as it was. For a conditional write that answer is the condition not holding.
+                StoreOutcome.Failed => conditional ? new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true } : WriteOutcome.NotSent,
                 _ => WriteResult.UnknownWithin(bound),
             };
         }

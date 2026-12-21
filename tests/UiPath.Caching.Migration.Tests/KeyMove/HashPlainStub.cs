@@ -10,6 +10,10 @@ internal sealed class HashPlainStub : IHashPathClient<Item>
 
     public int FieldRemoves { get; private set; }
 
+    public int ConditionalSets { get; private set; }
+
+    public int ConditionalRemoves { get; private set; }
+
     public int Refreshes { get; private set; }
 
     public int Fills { get; private set; }
@@ -41,6 +45,18 @@ internal sealed class HashPlainStub : IHashPathClient<Item>
     public ValueTask<WriteResult> RemoveFieldsAsync(string key, string[] fields, CancellationToken cancellationToken)
     {
         FieldRemoves++;
+        return ValueTask.FromResult<WriteResult>(WriteOutcome.Committed);
+    }
+
+    public ValueTask<WriteResult> SetFieldsIfAsync(string key, string guardField, Item? guardValue, IDictionary<string, Item?> fields, HashWriteOptions options, CancellationToken cancellationToken)
+    {
+        ConditionalSets++;
+        return ValueTask.FromResult<WriteResult>(WriteOutcome.Committed);
+    }
+
+    public ValueTask<WriteResult> RemoveIfAsync(string key, string guardField, Item? guardValue, CancellationToken cancellationToken)
+    {
+        ConditionalRemoves++;
         return ValueTask.FromResult<WriteResult>(WriteOutcome.Committed);
     }
 
