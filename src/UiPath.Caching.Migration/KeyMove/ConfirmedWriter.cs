@@ -14,29 +14,10 @@ internal sealed class ConfirmedWriter(IStateTopology topology, KeyMoveStateOptio
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                await using var channel = await topology.OpenAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
-                var connection = control ? channel.ControlDatabase : channel.StateDatabase;
-                var barrier = new ServerBarrier(connection, key, time, replicaFree: master.ConfiguredReplicas == 0)
-                {
-                    Retries = 0,
-                    Timeout = options.BarrierWait,
-                };
-                var replicas = everyReplica ? await ReplicasAsync(connection, master).ConfigureAwait(false) : null;
-                if (everyReplica && replicas is null)
-                {
-                    continue;
-                }
-
-                var outcome = await barrier.WriteAndWaitAsync(write, wayBack: false, replicas).ConfigureAwait(false);
-                if (outcome is BarrierOutcome.Confirmed or BarrierOutcome.NoReplica
-                    && barrier.LastProof is { } proof)
+                var (done, proof) = await AttemptAsync(master, key, control, write, everyReplica, cancellationToken).ConfigureAwait(false);
+                if (done)
                 {
                     return proof;
-                }
-
-                if (barrier.LastError is not null)
-                {
-                    return null;
                 }
             }
             catch (Exception ex) when (ex is RedisException or TimeoutException)
@@ -53,4 +34,30 @@ internal sealed class ConfirmedWriter(IStateTopology topology, KeyMoveStateOptio
         await connection.Multiplexer.GetServer(master.Endpoint).RoleAsync(CommandFlags.DemandMaster).ConfigureAwait(false) is Role.Master role && role.Replicas.Count >= master.ConfiguredReplicas
             ? new PromotionNodeList([.. role.Replicas.Select(replica => new DnsEndPoint(replica.Ip, replica.Port))])
             : null;
+
+    // One attempt on a fresh connection: done with the proof when the write was confirmed, done without one when the server answered with an error, and not done when another attempt may confirm it.
+    private async Task<(bool Done, ConnectionProof? Proof)> AttemptAsync(MasterLayout master, RedisKey key, bool control, Action<ITransaction> write, bool everyReplica, CancellationToken cancellationToken)
+    {
+        await using var channel = await topology.OpenAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
+        var connection = control ? channel.ControlDatabase : channel.StateDatabase;
+        var barrier = new ServerBarrier(connection, key, time, replicaFree: master.ConfiguredReplicas == 0)
+        {
+            Retries = 0,
+            Timeout = options.BarrierWait,
+        };
+        var replicas = everyReplica ? await ReplicasAsync(connection, master).ConfigureAwait(false) : null;
+        if (everyReplica && replicas is null)
+        {
+            return (false, null);
+        }
+
+        var outcome = await barrier.WriteAndWaitAsync(write, wayBack: false, replicas).ConfigureAwait(false);
+        if (outcome is BarrierOutcome.Confirmed or BarrierOutcome.NoReplica
+            && barrier.LastProof is { } proof)
+        {
+            return (true, proof);
+        }
+
+        return (barrier.LastError is not null, null);
+    }
 }
