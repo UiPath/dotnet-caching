@@ -391,14 +391,15 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
                 await CheckFinishedFormatMoveAsync(tracker, sample, cancellationToken).ConfigureAwait(false);
             }
 
-            // Only a state in conflict with a newer done record is read against the source's key move, and once per identity.
+            tracker.Probed(sample, srcAlert);
+            tracker.Read(record);
+
+            // The snapshot above already fails closed under the plain conflict. Only an unused initial enrollment in conflict with a newer done record is read against the source's key move, once per identity, and its answer upgrades the reason alone.
             if (record is not null && srcAlert is null && sample is { } newer && tracker.NeedsPriorStateCheck(record, newer))
             {
                 await CheckFinishedFormatMoveAsync(tracker, newer, cancellationToken).ConfigureAwait(false);
             }
 
-            tracker.Probed(sample, srcAlert);
-            tracker.Read(record);
             return srcAlert is null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -448,14 +449,16 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         }
     }
 
-    // A failed or unfinished check is not remembered: the sample fails closed until a later poll checks it.
+    // A failed, timed out or unfinished check is not remembered: the sample fails closed until a later poll checks it. The read is bounded, so a source that stalls holds the loop for one retry interval at most.
     private async Task CheckFinishedFormatMoveAsync(GroupTracker tracker, ControlSample sample, CancellationToken cancellationToken)
     {
+        using var bound = new CancellationTokenSource(options.RetryInterval, time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, bound.Token);
         try
         {
-            tracker.FormatChecked(sample, await InstanceReader.CheckFormatMoveAsync(tracker.Registration.Name, sample.Id, cancellationToken).ConfigureAwait(false));
+            tracker.FormatChecked(sample, await InstanceReader.CheckFormatMoveAsync(tracker.Registration.Name, sample.Id, linked.Token).ConfigureAwait(false));
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             // Left to the next poll.
         }

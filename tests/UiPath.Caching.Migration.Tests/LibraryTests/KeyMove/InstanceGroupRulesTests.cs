@@ -421,11 +421,11 @@ public sealed class InstanceGroupRulesTests
     }
 
     [Fact]
-    public async Task A_state_older_than_a_finished_key_move_reports_instance_state_before_key_move_and_fails_closed()
+    public async Task An_initial_enrollment_older_than_a_finished_key_move_reports_instance_state_before_key_move_and_fails_closed()
     {
         var ct = TestContext.Current.CancellationToken;
         var monitor = Monitor(instance: true);
-        _reader.StoredState = State("S1", 5, nPop: 0);
+        _reader.StoredState = InitialOff(5);
         _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
         _reader.FormatResult = FormatMoveCheck.Finished;
 
@@ -441,12 +441,45 @@ public sealed class InstanceGroupRulesTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_state_older_than_a_record_that_is_no_finished_key_move_stays_identity_conflict(bool unfinished)
+    [InlineData(KeyMoveStates.Copying, 1)]
+    [InlineData(KeyMoveStates.Copied, 1)]
+    [InlineData(KeyMoveStates.Preparing, 0)]
+    [InlineData(KeyMoveStates.Done, 1)]
+    public async Task A_state_that_is_past_its_initial_enrollment_stays_identity_conflict_whatever_the_key_move_says(string state, int nPop)
     {
         var monitor = Monitor(instance: true);
-        _reader.StoredState = State("S1", 5, nPop: 0);
+        _reader.StoredState = State(state, 5, nPop: nPop);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("identity_conflict") && !r.Alerts.Contains("instance_state_before_key_move"));
+        monitor.ConflictDetail(Group).Should().BeNull();
+        _reader.FormatChecks.Should().Be(0, "no key move is read for a state the delete advice would harm");
+    }
+
+    [Fact]
+    public async Task An_off_state_that_is_not_the_initial_enrollment_stays_identity_conflict()
+    {
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5) with { Values = new Dictionary<string, string>() };
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        monitor.RulesFor(Group).Alerts.Should().Contain("identity_conflict").And.NotContain("instance_state_before_key_move");
+        _reader.FormatChecks.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_initial_enrollment_older_than_a_record_that_is_no_finished_key_move_stays_identity_conflict(bool unfinished)
+    {
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
         _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
         _reader.FormatResult = unfinished ? FormatMoveCheck.Unfinished : FormatMoveCheck.Other;
 
@@ -457,10 +490,87 @@ public sealed class InstanceGroupRulesTests
     }
 
     [Fact]
+    public async Task A_failed_key_move_read_leaves_the_plain_conflict_and_is_read_again_at_the_next_poll()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+        _reader.FormatCheckFails = true;
+
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("identity_conflict"));
+
+        _reader.FormatCheckFails = false;
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Alerts.Should().Contain("instance_state_before_key_move");
+    }
+
+    [Fact]
+    public async Task A_key_move_read_that_stalls_never_holds_back_the_closed_writes_and_only_upgrades_the_reason()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        await monitor.StepAsync(Group, ct);
+        monitor.RulesFor(Group).Writes.Should().Be(WriteRule.Follow, "the node last saw Off with no source record");
+
+        var stall = new TaskCompletionSource<FormatMoveCheck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _reader.FormatHang = stall;
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        var step = monitor.StepAsync(Group, ct);
+        await _reader.FormatCheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        step.IsCompleted.Should().BeFalse("the diagnostic read has not answered");
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("identity_conflict"));
+
+        stall.SetResult(FormatMoveCheck.Finished);
+        await step;
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("instance_state_before_key_move") && !r.Alerts.Contains("identity_conflict"));
+    }
+
+    [Fact]
+    public async Task A_key_move_read_that_never_answers_is_given_up_after_the_retry_interval_and_leaves_the_plain_conflict()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatHang = new TaskCompletionSource<FormatMoveCheck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var step = monitor.StepAsync(Group, ct);
+        await _reader.FormatCheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        _time.Advance(_options.RetryInterval + TimeSpan.FromMilliseconds(1));
+        await step.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("identity_conflict") && !r.Alerts.Contains("instance_state_before_key_move"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_reader_that_cannot_name_the_records_still_gives_the_reason_with_the_fix_in_words(bool unsupported)
+    {
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+        _reader.NamesFail = unsupported ? new NotSupportedException("no instance sides") : new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.DemandMaster, "the destination is down");
+
+        await monitor.StepAsync(Group, TestContext.Current.CancellationToken);
+
+        monitor.ConflictDetail(Group).Should().Contain("ep 9, id km").And.Contain("remove the records of that enrollment, then enable the instance move again.");
+        monitor.ConflictDetail("unknown group").Should().BeNull();
+    }
+    [Fact]
     public async Task A_state_that_is_not_older_than_a_finished_key_move_is_no_conflict_and_reads_no_key_move()
     {
         var monitor = Monitor(instance: true);
-        _reader.StoredState = State("S1", 9, nPop: 0, id: "km");
+        _reader.StoredState = InitialOff(9, "km");
         _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
         _reader.FormatResult = FormatMoveCheck.Finished;
 
@@ -469,7 +579,6 @@ public sealed class InstanceGroupRulesTests
         _reader.FormatChecks.Should().Be(0);
         monitor.RulesFor(Group).Alerts.Should().NotContain(["identity_conflict", "instance_state_before_key_move"]);
     }
-
     [Fact]
     public async Task The_dst_coming_back_replaces_the_adopted_identity_with_its_own_state()
     {
@@ -614,6 +723,14 @@ public sealed class InstanceGroupRulesTests
     private static StateRecord State(string state, long ep, int nPop, string id = "id", string direction = "fwd") =>
         FakeStateReader.Record(state, ep, id, direction: direction, nPop: nPop);
 
+    // The durable Off an enrollment starts in, as the bootstrap wrote it.
+    private static StateRecord InitialOff(long ep, string id = "id") =>
+        FakeStateReader.Record(KeyMoveStates.Off, ep, id, direction: "none", nPop: 0) with
+        {
+            Prev = StateRecord.FormatPrev(KeyMoveStates.Off, "none", 0, ep, id),
+            Values = new Dictionary<string, string> { [StateFields.FreshInstance] = id },
+        };
+
     private static ControlSample Sample(long ep, string id, string state, bool durable, int np) =>
         new(ep, id, state, "fwd", durable, NPop: np, SrcHome: true, SrcDurable: durable);
 
@@ -671,6 +788,12 @@ public sealed class InstanceGroupRulesTests
 
         public int FormatChecks { get; private set; }
 
+        public TaskCompletionSource<FormatMoveCheck>? FormatHang { get; set; }
+
+        public Exception? NamesFail { get; set; }
+
+        public TaskCompletionSource FormatCheckStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public Task<StateRecord?> ReadAsync(string group, CancellationToken cancellationToken) =>
             DstDown ? Task.FromException<StateRecord?>(new TimeoutException("the Dst is down")) : Task.FromResult(StoredState);
 
@@ -708,10 +831,16 @@ public sealed class InstanceGroupRulesTests
         public Task<FormatMoveCheck> CheckFormatMoveAsync(string group, string id, CancellationToken cancellationToken)
         {
             FormatChecks++;
+            FormatCheckStarted.TrySetResult();
+            if (FormatHang is { } hang)
+            {
+                return hang.Task.WaitAsync(cancellationToken);
+            }
+
             return FormatCheckFails ? Task.FromException<FormatMoveCheck>(new TimeoutException("the Src is down")) : Task.FromResult(FormatResult);
         }
 
-        public IReadOnlyList<string> EnrollmentRecordNames(string group) => ["dst:state", "dst:ctl", "dst:enrollment", "src:enrollment"];
+        public IReadOnlyList<string> EnrollmentRecordNames(string group) => NamesFail is { } fail ? throw fail : ["dst:state", "dst:ctl", "dst:enrollment", "src:enrollment"];
 
         private static RedisServerException Refusal() => new(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'hgetall' command");
 

@@ -28,7 +28,8 @@ internal sealed class InstanceRecoveryKit : IAsyncDisposable
         StateReader = new TwoServerStateReader(Store, sampler, new SrcRecordReader(kit.RawSrc, srcNames));
         Records = new InstanceRecordReader(new ControlRecordReader(kit.RawSrc, srcNames), new ControlRecordReader(kit.RawDst, dstNames), kit.Views.Changes);
         Recovery = new InstanceClaimRecovery(Steps, Mirror, Reader, new ClaimReleaseEvidence(Records, Store.ReadAsync), kit.Options, time, Alert, Baselines, TwoServerKit.App, Tokens, kit.Generations, Tokens, g => Fence?.Invoke(g));
-        Upkeep = new InstanceControlUpkeep(Records, kit.Sequence, Store, Recovery, kit.Options, time, (kind, detail) => Reports.Add((kind, detail)));
+        FinishedFormat = new FinishedFormatMoveReader(kit.Views, kit.Conns, kit.Placement);
+        Upkeep = new InstanceControlUpkeep(Records, kit.Sequence, Store, Recovery, kit.Options, time, (kind, detail) => Reports.Add((kind, detail)), FinishedFormat);
         StateRecovery = new StateRecovery(Store, StateReader, Records, kit.Sequence, time, Reader, Recovery, kit.AllowedRecords);
     }
 
@@ -62,6 +63,8 @@ internal sealed class InstanceRecoveryKit : IAsyncDisposable
     public TwoServerStateReader StateReader { get; }
 
     public InstanceRecordReader Records { get; }
+
+    public FinishedFormatMoveReader FinishedFormat { get; }
 
     public InstanceControlUpkeep Upkeep { get; }
 

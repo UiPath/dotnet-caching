@@ -80,11 +80,14 @@ internal sealed class MovePlacement(MoveViews views, string app, string libraryP
     public IReadOnlyList<string> EnrollmentRecordNames(string group)
     {
         var dstNames = Names(RecordSide.Dst);
-        var control = dstNames.SlotSet().Count == 1 ? dstNames.Control(group, dstNames.SlotSet()[0]).ToString() : dstNames.ControlPattern(group);
+        // A control record per slot is named by its glob, whose connection prefix is escaped; an exact key keeps the prefix as it is.
+        var control = dstNames.SlotSet().Count == 1
+            ? dstNames.ConnectorPrefix + dstNames.Control(group, dstNames.SlotSet()[0]).ToString()
+            : views.ScanPattern(RecordSide.Dst, dstNames.ControlPattern(group));
         return
         [
             dstNames.ConnectorPrefix + dstNames.State(group).ToString(),
-            dstNames.ConnectorPrefix + control,
+            control,
             dstNames.ConnectorPrefix + dstNames.InstanceEnrollment(group, RecordSide.Dst).ToString(),
             Names(RecordSide.Src).ConnectorPrefix + Names(RecordSide.Src).InstanceEnrollment(group, RecordSide.Src).ToString(),
         ];

@@ -125,6 +125,18 @@ public class StepPlannerFlightTests
         conflict.AlertList.Should().ContainSingle().Which.Code.Should().Be("identity_conflict");
     }
 
+    [Fact]
+    public async Task A_conflict_with_a_known_cause_waits_under_its_own_text_and_a_plain_one_names_the_group()
+    {
+        var state = State("S1", ep: 11, prev: "S0:none:0:10:id10");
+
+        var known = await DecideAsync(Input(state, conflict: "instance_state_before_key_move") with { ConflictDetail = "remove the enrollment records" });
+        var plain = await DecideAsync(Input(state, conflict: "instance_state_before_key_move"));
+
+        known.Kind.Should().Be(StepKind.None);
+        known.AlertList.Should().ContainSingle().Which.Should().Match<StageAlert>(a => a.Code == "instance_state_before_key_move" && a.Detail == "remove the enrollment records");
+        plain.AlertList.Should().ContainSingle().Which.Detail.Should().Be(PlannerKit.Group);
+    }
     private static Task<StepPlan> DecideAsync(StepInput input) => StepPlanner.DecideAsync(input, Defaults);
 
     private static StateRecord InFlight(string state, string direction, string prev, long ep = 12) => State(state, direction, ep: ep, durable: false, nPop: 0, prev: prev);
