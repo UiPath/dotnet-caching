@@ -175,13 +175,22 @@ internal sealed class RedisInfoWatch
         {
             // A replica that refuses INFO for good (an ACL, with admin mode on) is as unreadable as one the client refuses it for: it is not judged, and the primaries are. A primary that refuses stays a failure.
             // The replica and the server's own error stay in the message, so the alert can name them (ReplicaDenial). Any permission error is marked as an ACL denial, and only a confirmed unknown or disabled command as one the server does not run.
-            var marker = RedisUtils.IsPermissionError(ex) ? AclMarker : RedisUtils.IsUnsupportedCommand(ex) ? UnavailableMarker : RefusedMarker;
-            throw new RedisCommandException($"{RedisUtils.AdminModeRefusal}: {marker}replica {node} of {unit}: {ex.Message}", ex);
+            throw new RedisCommandException($"{RedisUtils.AdminModeRefusal}: {RefusalMarker(ex)}replica {node} of {unit}: {ex.Message}", ex);
         }
         finally
         {
             limit.Release();
         }
+    }
+
+    private static string RefusalMarker(Exception ex)
+    {
+        if (RedisUtils.IsPermissionError(ex))
+        {
+            return AclMarker;
+        }
+
+        return RedisUtils.IsUnsupportedCommand(ex) ? UnavailableMarker : RefusedMarker;
     }
 
     // The reading or the failure of the last interval, or null when a new read is due.
