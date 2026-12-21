@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Runtime.ExceptionServices;
 using UiPath.Caching.Config;
 using UiPath.Caching.Migration.KeyMove;
 
@@ -25,6 +26,7 @@ public sealed class RouterBuilder
     private readonly Dictionary<Func<string>, string?> _versions = [];
     private (IMigrationStageSource Stages, KeyMoveBuilder Builder)? _keyMove;
     private IServiceProvider? _boundTo;
+    private ExceptionDispatchInfo? _failure;
 
     internal IReadOnlyList<Func<RouterCore, (string Name, Type Type, object Cache)>> Registrations => _registrations;
 
@@ -522,16 +524,38 @@ public sealed class RouterBuilder
 
     /// <summary>Binds the builder to the service provider that resolves the router. A builder serves one: its sets, assertions and reserved keys are kept on it, so a second provider would replace what the first one's router runs on.</summary>
     /// <exception cref="InvalidOperationException">A different service provider is already bound.</exception>
+    /// <exception cref="Exception">A different service provider asks after the creation failed (see <see cref="RememberFailure"/>): the exception of that failure again.</exception>
     internal void BindTo(IServiceProvider services)
     {
         lock (_bindGate)
         {
             if (_boundTo is not null && !ReferenceEquals(_boundTo, services))
             {
+                // Some containers do not keep a failed singleton and call the factory again, with another provider object: that call must show the error, not the one-provider refusal that hides it.
+                _failure?.Throw();
+
                 throw new InvalidOperationException("A caching router registration serves one service provider: build a new service collection, and register the router in it, for each provider.");
             }
 
             _boundTo = services;
+        }
+    }
+
+    /// <summary>Keeps the exception that failed the creation of the router, with its stack, for <see cref="BindTo"/> to throw again when a different provider asks. The bound provider may try again, and a later failure replaces this one.</summary>
+    internal void RememberFailure(Exception failure)
+    {
+        lock (_bindGate)
+        {
+            _failure = ExceptionDispatchInfo.Capture(failure);
+        }
+    }
+
+    /// <summary>Drops the remembered failure once a creation succeeds: a different provider is then refused as the one-provider rule says.</summary>
+    internal void ForgetFailure()
+    {
+        lock (_bindGate)
+        {
+            _failure = null;
         }
     }
 

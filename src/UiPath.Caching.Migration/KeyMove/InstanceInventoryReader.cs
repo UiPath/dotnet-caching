@@ -460,14 +460,19 @@ internal sealed class InstanceInventoryReader(
         var after = await Task.WhenAll(unheld.Select(entry => ReadTypeAsync(primary, database, entry.Key))).WaitAsync(cancellationToken).ConfigureAwait(false);
         gone.UnionWith(unheld.Zip(after).Where(pair => pair.Second is null).Select(pair => pair.First.Key));
         var foreign = unproven.Select(entry => entry.Key).Where(key => !gone.Contains(key) && !held.Contains(key)).ToHashSet();
-        return [.. entries.Where(entry => !gone.Contains(entry.Key)).Select(entry => foreign.Contains(entry.Key) ? entry with { Class = InstanceKeyClass.Invalid } : entry)];
+        return [.. entries.Where(entry => !gone.Contains(entry.Key)).Select(entry => foreign.Contains(entry.Key) ? WithoutProof(database, entry) : entry)];
     }
 
-    private InventoryEntry Classify(int database, RedisKey key, RedisType type)
+    // Without its evidence a key at the name of the maintainer's own lock or hash is invalid. The application's lock is only named for the lease, so a key there with none is read as before the name was known.
+    private InventoryEntry WithoutProof(int database, InventoryEntry entry) =>
+        side.TryGetLogicalKey(entry.Key, out var logical) && registration.IsApplicationLockOnly(side, logical)
+            ? Classify(database, entry.Key, entry.Type, registration with { ApplicationMaintainer = null })
+            : entry with { Class = InstanceKeyClass.Invalid };
+    private InventoryEntry Classify(int database, RedisKey key, RedisType type, InstanceKeyRegistration? rules = null)
     {
         try
         {
-            return ClassifyKey(database, key, type);
+            return ClassifyKey(database, key, type, rules ?? registration);
         }
         catch (FormatException)
         {
@@ -476,7 +481,7 @@ internal sealed class InstanceInventoryReader(
         }
     }
 
-    private InventoryEntry ClassifyKey(int database, RedisKey key, RedisType type)
+    private InventoryEntry ClassifyKey(int database, RedisKey key, RedisType type, InstanceKeyRegistration rules)
     {
         if (database != raw.Database)
         {
@@ -504,7 +509,7 @@ internal sealed class InstanceInventoryReader(
             return new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);
         }
 
-        var category = registration.Classify(side, logical, type, out var owner);
+        var category = rules.Classify(side, logical, type, out var owner);
         if (destinationClaimKey is not null && category == InstanceKeyClass.Claim && !IsDestinationClaimControl(logical, type))
         {
             category = InstanceKeyClass.Invalid;
@@ -523,7 +528,7 @@ internal sealed class InstanceInventoryReader(
             _ => null,
         };
 
-        var unclaimed = category == InstanceKeyClass.Invalid && registration.IsUnclaimedName(side, logical, type);
+        var unclaimed = category == InstanceKeyClass.Invalid && rules.IsUnclaimedName(side, logical, type);
         return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed);
     }
 

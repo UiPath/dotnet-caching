@@ -1053,6 +1053,21 @@ public static partial class RouterServiceCollectionExtensions
     private static Router CreateRouter(IServiceProvider root, RouterBuilder builder, string processId, CutoverFormatGate? gate, IConfigurationSection section, InstanceStreams? streams)
     {
         builder.BindTo(root);
+        try
+        {
+            var router = BuildRouter(root, builder, processId, gate, section, streams);
+            builder.ForgetFailure();
+            return router;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            builder.RememberFailure(ex);
+            throw;
+        }
+    }
+
+    private static Router BuildRouter(IServiceProvider root, RouterBuilder builder, string processId, CutoverFormatGate? gate, IConfigurationSection section, InstanceStreams? streams)
+    {
         ValidateRouterSettings(root, builder, section);
         RequireStandardMaintainerRegistration(root, builder);
 
@@ -1141,6 +1156,7 @@ public static partial class RouterServiceCollectionExtensions
                 DestinationOnlyRecords = RouterRecordsOf(GroupsOutsideMove(builder), setup.Scope),
                 SourceMaintainer = SourceMaintainerKeys(root, builder.InstanceMove),
                 DestinationMaintainer = DestinationMaintainerKeys(root, builder, streams),
+                ApplicationMaintainer = ApplicationMaintainerKeys(root),
             }
             : null;
 

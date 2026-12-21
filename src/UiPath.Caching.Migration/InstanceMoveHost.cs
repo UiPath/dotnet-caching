@@ -98,7 +98,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             var wait = placement.DurableWait(new InstanceDurableWaitOptions(), time, effectScripts.Of, effectChanges);
             bool Claimed(string key, RedisType type) => InstanceKeyRegistration.ClaimedBySet(node.Setup.Caches, key) || InstanceKeyRegistration.ClaimedByCache(node.Setup.KeySpace, options.Move.Groups, key, type);
             var affixes = node.Setup.DataAffixes();
-            var srcSide = new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, affixes, options.Gates?.SourceMaintainer, Claimed, node.Setup.Composer);
+            var srcSide = new InstanceSide(views, RecordSide.Src, placement.Names(RecordSide.Src), srcCaps, affixes, options.Gates?.SourceMaintainer, Claimed, node.Setup.Composer, options.Gates?.ApplicationMaintainer);
             var dstSide = new InstanceSide(views, RecordSide.Dst, placement.Names(RecordSide.Dst), dstCaps, affixes, options.Gates?.DestinationMaintainer, Claimed, node.Setup.Composer);
             var sides = new InstanceMoverSides(
                 srcSide,
@@ -223,7 +223,9 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             DestinationMaintainer: gates.DestinationMaintainer,
             CacheClaims: (key, type) => InstanceKeyRegistration.ClaimedBySet(registered, key) || InstanceKeyRegistration.ClaimedByCache(keySpace, groups, key, type),
             CacheScanPatterns: [.. registered.SelectMany(cache => new[] { cache.StandardPattern, cache.InPlacePattern }), .. routedPatterns ?? []],
-            StreamNamesOwned: () => streams.StreamsWritten);
+            StreamNamesOwned: () => streams.StreamsWritten,
+            SetOwned: key => InstanceKeyRegistration.OwnedBySet(registered, key),
+            ApplicationMaintainer: gates.ApplicationMaintainer);
 
         var broadcast = new InstanceMoveBroadcast(BroadcastOf(options.SourceTopics), BroadcastOf(options.DestinationTopics), gates.DestinationPubSubOptIn, options.DestinationClearsOnGap);
         return new InstanceGateParts(
