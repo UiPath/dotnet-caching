@@ -474,7 +474,7 @@ public sealed class InstanceInventoryScopeTests
             (_, _) => null,
             SetPatterns: [set.InPlacePattern, set.StandardPattern],
             SetOwned: key => InstanceKeyRegistration.OwnedBySet([set], key),
-            SetUnreadable: key => InstanceKeyRegistration.UnreadableBySet([set], key));
+            SetUnreadable: (key, destination) => InstanceKeyRegistration.UnreadableBySet([set], key, destination));
 
         var inventory = await ReadAsync(primary, RecordSide.Src, registration: registration);
 

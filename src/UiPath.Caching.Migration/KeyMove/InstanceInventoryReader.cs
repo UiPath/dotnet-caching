@@ -64,7 +64,7 @@ internal sealed class InstanceInventoryReader(
         async Task<InstanceInventory> ReadCurrentAsync(IReadOnlyList<IServer> primaries, ClusterLayout layout, CancellationToken scanToken)
         {
             long? listingBudget = role == RecordSide.Src ? foreignSourceKeyListingMaxBytes : null;
-            var scanned = await ReadDatabaseAsync(primaries, listingBudget, scanToken, request.Allowed is { } stored ? (stored, role) : null, request.DistinctMovable).ConfigureAwait(false);
+            var scanned = await ReadDatabaseAsync(primaries, listingBudget, scanToken, request.Allowed is { } stored ? (stored, role) : null, request.DistinctMovable, request.LeftoversAsBefore).ConfigureAwait(false);
             // Publish a cache entry only after the actual scan has a closing layout and generation.
             await scanner.VerifyInstanceLayoutAsync(layout, scanToken).ConfigureAwait(false);
             await CheckGenerationAsync(scanToken).ConfigureAwait(false);
@@ -101,9 +101,17 @@ internal sealed class InstanceInventoryReader(
     internal Task<InstanceInventory> ReadDistinctAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
         scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken, distinctMovable: true), cancellationToken);
 
+    /// <summary>The inventory of the database as a start without a cap reads it: a leftover is a foreign or an invalid key, charged to the foreign listing budget; for tests.</summary>
+    internal Task<InstanceInventory> ReadAsBeforeAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
+        scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken, leftoversAsBefore: true), cancellationToken);
+
     /// <summary>The inventory of the database with the keys of a started move left out: the set its start stored for <paramref name="role"/>, not this reader's settings; for tests.</summary>
     internal Task<InstanceInventory> ReadStoredAsync(long foreignSourceKeyListingMaxBytes, InstanceAllowedKeys stored, RecordSide role, CancellationToken cancellationToken) =>
         scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken, (stored, role)), cancellationToken);
+
+    // With no cap to tolerate them, a leftover is the foreign or invalid key it was before the class existed, charged to the foreign listing budget as such.
+    private static InventoryEntry AsBefore(InventoryEntry entry) =>
+        entry.Class == InstanceKeyClass.InPlaceLeftover ? entry with { Class = entry.WasInvalid ? InstanceKeyClass.Invalid : InstanceKeyClass.ForeignSource, NoTtl = false } : entry;
 
     private static async Task<ServerGeneration> ReadGenerationAsync(IGenerationSource source, RecordSide role, CancellationToken cancellationToken) =>
         await source.ReadAsync(role, cancellationToken).ConfigureAwait(false) ?? throw new InstanceEvidenceException("inventory_generation_unavailable");
@@ -262,7 +270,7 @@ internal sealed class InstanceInventoryReader(
         return [.. InstanceKeyspace.Parse(text).Keys];
     }
 
-    private async Task<InstanceInventory> ReadDatabaseAsync(IReadOnlyList<IServer> primaries, long? foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken, (InstanceAllowedKeys Keys, RecordSide Role)? stored = null, bool distinctMovable = false)
+    private async Task<InstanceInventory> ReadDatabaseAsync(IReadOnlyList<IServer> primaries, long? foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken, (InstanceAllowedKeys Keys, RecordSide Role)? stored = null, bool distinctMovable = false, bool leftoversAsBefore = false)
     {
         var listing = foreignSourceKeyListingMaxBytes is { } limit ? new InstanceForeignSourceKeyListing(limit) : null;
         // The leftover listing is always kept: the close gate counts it as well, and its count must not repeat keys a SCAN returns twice. It has a budget of its own and never fails the read: the foreign listing budget is for foreign keys only.
@@ -272,7 +280,7 @@ internal sealed class InstanceInventoryReader(
         {
             await foreach (var entry in ReadKeysAsync(primary, raw.Database, side.InventoryScopes, cancellationToken).ConfigureAwait(false))
             {
-                Tally(inventory, entry, stored);
+                Tally(inventory, leftoversAsBefore ? AsBefore(entry) : entry, stored);
             }
         }
 
@@ -538,11 +546,12 @@ internal sealed class InstanceInventoryReader(
     }
 
     private InventoryEntry ClassifyKey(int database, RedisKey key, RedisType type, InstanceKeyRegistration rules) =>
-        ClassifyOutsideRules(database, key, type) ?? ClassifyByRules(key, type, rules);
+        ClassifyOutsideRules(database, key, type, out var logical) ?? ClassifyByRules(key, type, logical!, rules);
 
     // The keys whose class does not depend on the registered rules: another database, the library's own records, names outside the connector prefix.
-    private InventoryEntry? ClassifyOutsideRules(int database, RedisKey key, RedisType type)
+    private InventoryEntry? ClassifyOutsideRules(int database, RedisKey key, RedisType type, out string? logical)
     {
+        logical = null;
         if (database != raw.Database)
         {
             return new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);
@@ -564,13 +573,11 @@ internal sealed class InstanceInventoryReader(
             return new InventoryEntry(key, type, InstanceKeyClass.Invalid, null, null);
         }
 
-        return side.TryGetLogicalKey(key, out _) ? null : new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);
+        return side.TryGetLogicalKey(key, out logical) ? null : new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);
     }
 
-    private InventoryEntry ClassifyByRules(RedisKey key, RedisType type, InstanceKeyRegistration rules)
+    private InventoryEntry ClassifyByRules(RedisKey key, RedisType type, string logical, InstanceKeyRegistration rules)
     {
-        side.TryGetLogicalKey(key, out var logical);
-        logical ??= string.Empty;
         var category = rules.Classify(side, logical, type, out var owner);
         if (destinationClaimKey is not null && category == InstanceKeyClass.Claim && !IsDestinationClaimControl(logical, type))
         {

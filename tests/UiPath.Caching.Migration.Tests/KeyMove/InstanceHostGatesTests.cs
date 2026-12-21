@@ -410,8 +410,8 @@ public sealed class InstanceHostGatesTests
 
         registration.InPlaceLeftoverPatterns!.Select(pattern => (pattern.Cache, pattern.Pattern)).Should().Equal(("rows", rows.InPlacePattern));
         registration.FinalScanPatterns.Should().BeEquivalentTo(set.StandardPattern, rows.StandardPattern);
-        registration.SetUnreadable!("queue:boom").Should().BeTrue();
-        registration.SetUnreadable("queue:ok").Should().BeFalse();
+        registration.SetUnreadable!("queue:boom", false).Should().BeTrue();
+        registration.SetUnreadable("queue:ok", false).Should().BeFalse();
         Parts(Options(null), [rows], routedPatterns: ["routed:*"]).Registration.FinalScanPatterns.Should().BeEquivalentTo(rows.StandardPattern, "routed:*");
     }
 

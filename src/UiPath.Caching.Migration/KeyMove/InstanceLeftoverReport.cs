@@ -16,14 +16,14 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
     /// <summary>The start left keys on the source, within the cap.</summary>
     public const string ToleratedAlert = "instance_leftovers_tolerated";
 
-    /// <summary>The close found more leftover keys than the cap allows.</summary>
+    /// <summary>The close found more leftover keys than a cap above zero allows. With no cap, or a percent cap whose data has drained, it raises none.</summary>
     public const string GrewAlert = "instance_leftovers_grew";
 
     /// <summary>The refusal of a start whose leftovers pass the cap.</summary>
     public const string OverCapReason = "in_place_over_cap";
 
-    /// <summary>False when the cap cannot be known at the close: only a percent cap is set and the data it applied to has drained, so the cap the start used is gone. The close then raises no growth alert.</summary>
-    public bool CapKnown { get; init; } = true;
+    /// <summary>How many leftovers were counted but not listed, because the listing outgrew its budget; the digest then covers the listed keys only.</summary>
+    public long Unlisted { get; init; }
 
     /// <summary>How many leftovers have no expiry; a start that requires one refuses them.</summary>
     public long NoTtl { get; init; }
@@ -40,18 +40,19 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
         get
         {
             var caches = string.Join(';', PerCache.OrderBy(cache => cache.Key, StringComparer.Ordinal).Select(cache => string.Create(CultureInfo.InvariantCulture, $"{cache.Key}={cache.Value}")));
-            return $"{Counts},caches={caches},in_place_listing={Digest}";
+            var unlisted = Unlisted > 0 ? string.Create(CultureInfo.InvariantCulture, $",in_place_unlisted={Unlisted}") : string.Empty;
+            return $"{Counts},caches={caches},in_place_listing={Digest}{unlisted}";
         }
     }
 
-    public static InstanceLeftoverReport Of(InstanceInventory inventory, long cap, bool atClose, int namesToLog = 0, bool capKnown = true)
+    public static InstanceLeftoverReport Of(InstanceInventory inventory, long cap, bool atClose, int namesToLog = 0)
     {
         var leftovers = inventory.InPlaceLeftovers;
         return new(leftovers.Count, cap, inventory.CapBase, leftovers.Digest, leftovers.PerCache, atClose)
         {
-            CapKnown = capKnown,
             NoTtl = leftovers.NoTtl,
-            Names = namesToLog > 0 ? [.. leftovers.Keys.Take(namesToLog).Select(key => Encoding.UTF8.GetString(Convert.FromHexString(key)))] : null,
+            Unlisted = leftovers.Unlisted,
+            Names = namesToLog > 0 ? [.. (leftovers.Smallest ?? leftovers.Keys).Take(namesToLog).Select(key => Encoding.UTF8.GetString(Convert.FromHexString(key)))] : null,
         };
     }
 
@@ -60,7 +61,7 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
     {
         if (AtClose)
         {
-            return CapKnown && InPlace > Cap ? new StageAlert(GrewAlert, Detail) : null;
+            return Cap > 0 && InPlace > Cap ? new StageAlert(GrewAlert, Detail) : null;
         }
 
         return InPlace is > 0 && InPlace <= Cap && gatePassed && bound ? new StageAlert(ToleratedAlert, WithNames(Detail)) : null;

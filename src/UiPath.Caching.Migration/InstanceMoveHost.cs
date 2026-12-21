@@ -226,7 +226,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             StreamNamesOwned: () => streams.StreamsWritten,
             SetOwned: key => InstanceKeyRegistration.OwnedBySet(registered, key),
             ApplicationMaintainer: gates.ApplicationMaintainer,
-            SetUnreadable: key => InstanceKeyRegistration.UnreadableBySet(registered, key),
+            SetUnreadable: (key, destination) => InstanceKeyRegistration.UnreadableBySet(registered, key, destination),
             FinalScanPatterns: [.. registered.Select(cache => cache.StandardPattern), .. routedPatterns ?? []],
             InPlaceLeftoverPatterns: InPlaceLeftoverPatternsOf(registered, groups));
 

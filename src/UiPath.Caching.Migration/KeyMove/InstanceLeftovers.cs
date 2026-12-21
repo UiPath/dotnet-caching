@@ -17,6 +17,9 @@ internal sealed record InstanceLeftovers(IReadOnlyList<string> Keys, IReadOnlyLi
     /// <summary>The unlisted keys that have no expiry.</summary>
     public long UnlistedNoTtl { get; init; }
 
+    /// <summary>The smallest leftover names, in the order of their bytes, up to <see cref="InstanceLeftoverListing.SmallestKept"/>: kept apart from the listing, so a SCAN order that put smaller names past the budget does not hide them. Null when the listing kept every name.</summary>
+    public IReadOnlyList<string>? Smallest { get; init; }
+
     public long Count => Keys.Count + Unlisted;
 
     public long NoTtl => NoTtlKeys.Count + UnlistedNoTtl;
