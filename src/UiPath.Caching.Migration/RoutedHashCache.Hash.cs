@@ -60,6 +60,12 @@ internal sealed partial class RoutedHashCache<T>
             return CacheExpiry.At(at);
         }
 
+        // The longest span is the no-expiry sentinel, the same as a deadline of MaxValue.
+        if (options.TimeToLive == TimeSpan.MaxValue)
+        {
+            return CacheExpiry.At(DateTimeOffset.MaxValue);
+        }
+
         return options.TimeToLive is { } life ? Rel(life) : default;
     }
 
@@ -89,6 +95,9 @@ internal sealed partial class RoutedHashCache<T>
 
         return answer ?? (outcome == WriteOutcome.Unknown ? ConditionalWriteResult.Unknown : ConditionalWriteResult.Unavailable);
     }
+
+    // Cancelled before the command was handed to a client nothing was sent; after that it may have run.
+    private static ConditionalWriteResult CancelledResult(bool started) => started ? ConditionalWriteResult.Unknown : ConditionalWriteResult.Unavailable;
 
     private static IDictionary<string, T?> WholeHash(HashRead<T> read) => read.Kind == ReadOutcome.Found && read.Fields is { } found ? found : Empty();
 
@@ -362,17 +371,24 @@ internal sealed partial class RoutedHashCache<T>
         HashFields.ValidateFieldForRead(guardField);
         HashFields.ValidateForWrite(fields);
         using var admission = Admit(out var route);
-        token.ThrowIfCancellationRequested();
 
-        // Omitted and infinite are different: the deadline is null for both, and Persist says the caller asked for none.
-        var options = new HashWriteOptions(HashCacheSetOption.HashReplace, ExpiryDeadline.Of(expiry, _core.Clock, null), null) { Persist = expiry.Deadline == DateTimeOffset.MaxValue };
+        // A relative life is counted from the first send, after the write fence and the key's lock are held, so a wait for either does not use it up; a second send keeps that deadline.
+        HashWriteOptions? options = null;
         var answer = new System.Runtime.CompilerServices.StrongBox<ConditionalWriteResult?>();
+        var started = new System.Runtime.CompilerServices.StrongBox<bool>();
         try
         {
             var outcome = await MutateAsync(
                 key,
                 route,
-                async (client, ct) => Noted(await StoreOnClientIfAsync(client, key, guardField, guardValue, fields, options, ct).ConfigureAwait(false), answer),
+                async (client, ct) =>
+                {
+                    started.Value = true;
+
+                    // Omitted and infinite are different: the deadline is null for both, and Persist says the caller asked for none.
+                    var sent = options ??= new HashWriteOptions(HashCacheSetOption.HashReplace, ExpiryDeadline.Of(expiry, _core.Clock, null), null) { Persist = expiry.Deadline == DateTimeOffset.MaxValue };
+                    return Noted(await StoreOnClientIfAsync(client, key, guardField, guardValue, fields, sent, ct).ConfigureAwait(false), answer);
+                },
                 null,
                 token,
                 () => answer.Value is not null).ConfigureAwait(false);
@@ -382,19 +398,27 @@ internal sealed partial class RoutedHashCache<T>
         {
             return ConditionalWriteResult.Unavailable;
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return CancelledResult(started.Value);
+        }
     }
-
     private async ValueTask<ConditionalWriteResult> RemovedIfAsync(string key, string guardField, T? guardValue, CancellationToken token)
     {
         HashFields.ValidateFieldForRead(guardField);
         using var admission = Admit(out var route);
         var answer = new System.Runtime.CompilerServices.StrongBox<ConditionalWriteResult?>();
+        var started = new System.Runtime.CompilerServices.StrongBox<bool>();
         try
         {
             var outcome = await MutateAsync(
                 key,
                 route,
-                async (client, ct) => Noted(await client.RemoveIfAsync(key, guardField, guardValue, ct).ConfigureAwait(false), answer),
+                async (client, ct) =>
+                {
+                    started.Value = true;
+                    return Noted(await client.RemoveIfAsync(key, guardField, guardValue, ct).ConfigureAwait(false), answer);
+                },
                 null,
                 token,
                 () => answer.Value is not null).ConfigureAwait(false);
@@ -403,6 +427,10 @@ internal sealed partial class RoutedHashCache<T>
         catch (CacheUnavailableException)
         {
             return ConditionalWriteResult.Unavailable;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return CancelledResult(started.Value);
         }
     }
 

@@ -176,6 +176,36 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
     }
 
     [Fact]
+    public async Task A_merge_with_the_longest_time_to_live_takes_the_expiry_off_instead_of_setting_a_finite_one()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var cache = Hashes("a", fieldBatch: 100);
+        var key = (CacheKey)$"it-{Guid.NewGuid():N}";
+        (await cache.SetAsync<string>(key, Fields(("T", "1"), ("F", "1")), TimeSpan.FromMinutes(10), Ct)).Should().BeTrue();
+
+        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "1", Fields(("F", "2")), TimeSpan.MaxValue, null, Ct)).Should().Be(ConditionalWriteResult.Applied);
+
+        (await cache.TimeToLiveAsync<string>(key, Ct)).Should().BeNull("TimeSpan.MaxValue is no expiry, as for every other write");
+        (await cache.GetAsync<string>(key, Ct)).Should().BeEquivalentTo(Fields(("T", "1"), ("F", "2")));
+    }
+
+    [Fact]
+    public async Task A_token_that_is_cancelled_before_the_command_is_sent_answers_unavailable_and_changes_nothing()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var cache = Hashes("a", fieldBatch: 100);
+        var key = (CacheKey)$"it-{Guid.NewGuid():N}";
+        (await cache.SetAsync<string>(key, Fields(("T", "1"), ("F", "1")), Ct)).Should().BeTrue();
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "1", Fields(("F", "2")), null, cancelled.Token)).Should().Be(ConditionalWriteResult.Unavailable);
+        (await cache.RemoveIfFieldEqualsAsync<string>(key, "T", "1", null, cancelled.Token)).Should().Be(ConditionalWriteResult.Unavailable);
+
+        (await cache.GetAsync<string>(key, Ct)).Should().BeEquivalentTo(Fields(("T", "1"), ("F", "1")));
+    }
+
+    [Fact]
     public async Task A_nonpositive_lifetime_throws_whatever_the_state_of_the_hash()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");

@@ -28,11 +28,64 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S5", swept: true);
 
-        (await kit.Client.SetFieldsIfAsync("k", "T", new Item("1"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
-        (await kit.Client.RemoveIfAsync("k", "T", new Item("1"), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1", ["D"] = "data", ["_tags_"] = "x" }, TimeSpan.FromMinutes(10));
 
-        kit.Plain.ConditionalSets.Should().Be(1);
-        kit.Plain.ConditionalRemoves.Should().Be(1);
+        (await kit.Client.SetFieldsIfAsync("k", "T", new Item("1"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        var stored = await kit.AllFieldsAsync(kit.N("k"));
+        stored.Should().Contain("F", "0").And.Contain("T", "1").And.Contain("D", "data");
+        stored.Should().NotContainKey("_tags_", "the write clears the marker, so the hash reads as whole");
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k"))).Should().NotBeNull("a merge that names no expiry keeps the life of the hash");
+
+        (await kit.Client.SetFieldsIfAsync("k", "T", new Item("1"), KeyMoveHashKit.Items(("F", "2")), new HashWriteOptions(HashCacheSetOption.HashReplace, null) { Persist = true }, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k"))).Should().BeNull();
+
+        var missed = await kit.Client.SetFieldsIfAsync("k", "T", new Item("9"), KeyMoveHashKit.Items(("F", "3")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct);
+        missed.ConditionNotMet.Should().BeTrue();
+        (await kit.FieldsAsync(kit.N("k")))["F"].Should().Be("2");
+
+        (await kit.Client.RemoveIfAsync("k", "T", new Item("1"), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        (await kit.Db.KeyExistsAsync(kit.N("k"))).Should().BeFalse();
+
+        kit.Plain.ConditionalSets.Should().Be(0, "the plain client is the in-place copy, which is gone");
+        kit.Plain.ConditionalRemoves.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_move_that_started_again_after_the_plan_was_taken_refuses_the_write_and_changes_nothing()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        var original = new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" };
+        await kit.SetAsync(kit.N("k"), original);
+
+        // The records of both sides already hold the identity of a move in the other direction; the node's rules have not caught up.
+        await kit.Kit.AdvanceRecordsAsync("k", 99, "reverse");
+
+        var merge = await kit.Client.SetFieldsIfAsync("k", "T", new Item("1"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct);
+        var removal = await kit.Client.RemoveIfAsync("k", "T", new Item("1"), Ct);
+
+        merge.ConditionUnavailable.Should().BeTrue();
+        merge.Outcome.Should().Be(WriteOutcome.NotSent);
+        removal.ConditionUnavailable.Should().BeTrue();
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(original);
+    }
+
+    [Fact]
+    public async Task A_cancelled_token_is_not_sent_and_is_unavailable_on_the_standard_copy()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        var merge = await kit.Client.SetFieldsIfAsync("k", "T", new Item("1"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), cancelled.Token);
+
+        merge.ConditionUnavailable.Should().BeTrue();
+        (await kit.FieldsAsync(kit.N("k")))["F"].Should().Be("1");
     }
 
     [Fact]

@@ -79,20 +79,55 @@ public class HashConditionalUnitTests
         await multilayer.Should().ThrowAsync<ArgumentOutOfRangeException>();
         await wrapper.Should().ThrowAsync<ArgumentOutOfRangeException>();
     }
+
     [Fact]
     public async Task A_script_that_never_ran_is_a_send_that_did_not_happen_and_any_other_failure_leaves_the_outcome_unknown()
     {
         var refused = new SendTrace();
         refused.MarkSent();
-        var act = async () => await refused.AcknowledgeScriptAsync(Task.FromException<RedisResult>(new RedisCommandException("scripting is off")), 1);
+        var act = async () => await refused.AcknowledgeScriptAsync(0, static _ => Task.FromException<RedisResult>(new RedisCommandException("scripting is off")), 1);
         await act.Should().ThrowAsync<RedisCommandException>();
         refused.Outcome().Should().Be(StoreOutcome.NotSent);
+        refused.HasSend.Should().BeFalse();
 
         var lost = new SendTrace();
         lost.MarkSent();
-        var timeout = async () => await lost.AcknowledgeScriptAsync(Task.FromException<RedisResult>(new TimeoutException("no answer")), 1);
+        var timeout = async () => await lost.AcknowledgeScriptAsync(0, static _ => Task.FromException<RedisResult>(new TimeoutException("no answer")), 1);
         await timeout.Should().ThrowAsync<TimeoutException>();
         lost.Outcome().Should().Be(StoreOutcome.Unknown);
+        lost.HasSend.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_command_that_throws_while_it_is_started_is_judged_like_one_that_fails_after_it_started()
+    {
+        var unsent = new SendTrace();
+        unsent.MarkSent();
+        var never = async () => await unsent.AcknowledgeScriptAsync(0, static _ => throw new RedisConnectionException(ConnectionFailureType.UnableToConnect, CommandFlags.None, "No connection is active/available to service this operation: EVAL", null, CommandStatus.WaitingToBeSent), 1);
+        await never.Should().ThrowAsync<RedisConnectionException>();
+        unsent.Outcome().Should().Be(StoreOutcome.NotSent);
+
+        var unknown = new SendTrace();
+        unknown.MarkSent();
+        var faulted = async () => await unknown.AcknowledgeScriptAsync(0, static _ => throw new TimeoutException("lost"), 1);
+        await faulted.Should().ThrowAsync<TimeoutException>();
+        unknown.Outcome().Should().Be(StoreOutcome.Unknown);
+    }
+
+    [Fact]
+    public async Task A_timeout_of_a_command_still_waiting_to_be_sent_never_ran_and_one_already_sent_may_have()
+    {
+        var waiting = new SendTrace();
+        waiting.MarkSent();
+        var unsent = async () => await waiting.AcknowledgeScriptAsync(0, static _ => Task.FromException<RedisResult>(new RedisTimeoutException(CommandFlags.None, "queued", CommandStatus.WaitingToBeSent)), 1);
+        await unsent.Should().ThrowAsync<RedisTimeoutException>();
+        waiting.Outcome().Should().Be(StoreOutcome.NotSent);
+
+        var sent = new SendTrace();
+        sent.MarkSent();
+        var ambiguous = async () => await sent.AcknowledgeScriptAsync(0, static _ => Task.FromException<RedisResult>(new RedisTimeoutException(CommandFlags.None, "sent", CommandStatus.Sent)), 1);
+        await ambiguous.Should().ThrowAsync<RedisTimeoutException>();
+        sent.Outcome().Should().Be(StoreOutcome.Unknown);
     }
 
     private static Dictionary<string, string?> Fields(params (string Field, string Value)[] fields) =>

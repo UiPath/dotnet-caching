@@ -57,6 +57,24 @@ public sealed class InstanceMoveHashConditionalTests(TwoServerFixture fixture)
 
     [Theory]
     [MemberData(nameof(OneCopyStages))]
+    public async Task A_merge_clears_the_tag_marker_in_the_same_step_so_the_hash_reads_as_whole(string stage)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(stage);
+        var client = rig.HashClient;
+        (await client.SetAsync(Key, Fields(("T", "1"), ("F", "1")), Replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        var side = stage == KeyMoveStates.Off ? RecordSide.Src : RecordSide.Dst;
+        var data = rig.Data(side, Key);
+        await rig.Raw(side).HashSetAsync(data, "_tags_", "x");
+
+        (await client.SetFieldsIfAsync(Key, "T", new Item("1"), Fields(("F", "0")), Merge, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await rig.Raw(side).HashExistsAsync(data, "_tags_")).Should().BeFalse();
+        (await ReadAsync(client)).Should().BeEquivalentTo(Names(("T", "1"), ("F", "0")));
+    }
+
+    [Theory]
+    [MemberData(nameof(OneCopyStages))]
     public async Task A_merge_with_no_fields_changes_only_the_lifetime_and_never_overwrites_the_metadata(string stage)
     {
         await using var rig = await InstanceMoveRig.OpenAsync(fixture);

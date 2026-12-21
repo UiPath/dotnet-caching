@@ -7,6 +7,9 @@ internal sealed class SendTrace
     private int _committed;
     private int _faulted;
 
+    /// <summary>Whether an attempt has been sent that is not proven to have failed before it left: one that was answered, or whose answer is unknown.</summary>
+    public bool HasSend => Volatile.Read(ref _sent) > 0;
+
     public void MarkSent() => Interlocked.Increment(ref _sent);
 
     public void MarkAnswered(bool result)
@@ -44,16 +47,16 @@ internal sealed class SendTrace
         return result;
     }
 
-    /// <summary>A script whose reply says whether it applied, as <paramref name="held"/>. What proves the script never ran (a refused EVAL, or a command never written to a socket) is a send that did not happen after all and is thrown for the caller's retry; any other failure leaves the send unanswered, so the outcome stays unknown.</summary>
+    /// <summary>A script whose reply says whether it applied, as <paramref name="held"/>. The command is started inside the accounting, so a start that throws is judged as a failed send is. What proves the script never ran (a refused EVAL, or a command never written to a socket) is a send that did not happen after all and is thrown for the caller's retry; any other failure leaves the send unanswered, so the outcome stays unknown.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
-    public async ValueTask<bool> AcknowledgeScriptAsync(Task<RedisResult> pending, long held)
+    public async ValueTask<bool> AcknowledgeScriptAsync<TState>(TState state, Func<TState, Task<RedisResult>> start, long held)
     {
         RedisResult reply;
         try
         {
-            reply = await pending.ConfigureAwait(false);
+            reply = await start(state).ConfigureAwait(false);
         }
-        catch (Exception ex) when (RedisUtils.ScriptNeverRan(ex) || (ex is RedisConnectionException connection && NeverWritten(connection)))
+        catch (Exception ex) when (RedisUtils.ScriptNeverRan(ex) || NeverWritten(ex))
         {
             Interlocked.Decrement(ref _sent);
             throw;
@@ -102,7 +105,8 @@ internal sealed class SendTrace
     }
 
     /// <summary>Only what proves the command never reached a socket; a status of unknown is ambiguous and stays a send.</summary>
-    internal static bool NeverWritten(Exception ex) => ex is RedisConnectionException connection && NeverWritten(connection);
+    internal static bool NeverWritten(Exception ex) =>
+        ex is RedisConnectionException connection ? NeverWritten(connection) : ex is RedisTimeoutException { Commandstatus: CommandStatus.WaitingToBeSent };
 
     private static bool NeverWritten(RedisConnectionException ex) =>
         ex.CommandStatus == CommandStatus.WaitingToBeSent

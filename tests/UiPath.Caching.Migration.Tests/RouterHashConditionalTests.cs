@@ -159,6 +159,90 @@ public sealed class RouterHashConditionalTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_relative_life_is_counted_from_the_send_so_a_wait_for_the_key_lock_does_not_use_it_up()
+    {
+        var (node, library, _) = Node("library");
+        Seed("k");
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = true;
+        library.BeforeWrite = () =>
+        {
+            if (!first)
+            {
+                return Task.CompletedTask;
+            }
+
+            first = false;
+            entered.SetResult();
+            return gate.Task;
+        };
+        var life = TimeSpan.FromMinutes(5);
+
+        // A set that does not touch the guard holds the key's lock for longer than the life.
+        var set = node.Surface.SetAsync("k", new Dictionary<string, Item?> { ["D"] = new Item("later") }, new HashCacheEntryOptions(SetOption: HashCacheSetOption.HashReplace), Ct).AsTask();
+        await entered.Task.WaitAsync(Ct);
+        var flush = node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), life, Ct).AsTask();
+        for (var i = 0; i < 50; i++)
+        {
+            await Task.Yield();
+        }
+
+        Clock.Advance(life * 2);
+        gate.SetResult();
+
+        (await set).Should().BeTrue();
+        (await flush).Should().Be(ConditionalWriteResult.Applied, "the life had not started while the call waited, so the merge is not turned into a delete");
+        Hashes["k"].Fields["F"].Should().Be(new Item("0"));
+        library.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, Clock.GetUtcNow() + life));
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task The_longest_time_to_live_is_an_expiry_taken_off_not_a_finite_life(string mode)
+    {
+        var (node, target, _) = Node(mode);
+        Seed("k");
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), TimeSpan.MaxValue, Ct)).Should().Be(ConditionalWriteResult.Applied);
+
+        target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, null) { Persist = true });
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task A_token_cancelled_before_the_command_is_handed_to_a_client_answers_unavailable_for_both_writes(string mode)
+    {
+        var (node, target, other) = Node(mode);
+        Seed("k");
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), cancelled.Token)).Should().Be(ConditionalWriteResult.Unavailable);
+        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Held, cancelled.Token)).Should().Be(ConditionalWriteResult.Unavailable);
+
+        target.ConditionalSets.Should().Be(0);
+        target.ConditionalRemoves.Should().Be(0);
+        other.Log.Should().BeEmpty();
+        Hashes.Should().ContainKey("k");
+    }
+
+    [Fact]
+    public async Task A_token_cancelled_while_the_command_is_with_a_client_answers_unknown()
+    {
+        var (node, library, _) = Node("library");
+        Seed("k");
+        using var cancel = new CancellationTokenSource();
+        library.BeforeWrite = () =>
+        {
+            cancel.Cancel();
+            throw new OperationCanceledException(cancel.Token);
+        };
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), cancel.Token)).Should().Be(ConditionalWriteResult.Unknown);
+    }
+
+    [Fact]
     public async Task In_bypass_with_no_source_a_conditional_write_is_not_sent()
     {
         var node = Own(HashTestNode.Create(Clock, CacheName, useLibrary: _ => false, bypass: TestFlag.On, store: Hashes, withoutSource: true));

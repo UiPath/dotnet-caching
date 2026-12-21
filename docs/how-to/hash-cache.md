@@ -157,9 +157,15 @@ Both return a `ConditionalWriteResult`, not a `bool`, so a caller can tell why n
 | `Unavailable` | Nothing was sent (not connected, or cancelled first), or the keys are in a state of a move that does not support conditional writes. Nothing changed. | Try again later. |
 | `Unknown` | The command may have run and its reply was lost, so the change may have been applied. | Read the hash again before acting; do not repeat the write blindly. |
 
+**Cancellation.** A conditional write does not throw `OperationCanceledException`. A token that is cancelled before the command is handed
+to the connection (before the router has the write fence and the key lock, or before the cache builds the command) answers `Unavailable`:
+nothing was sent. A token cancelled after that answers what was answered, and `Unknown` when the command may have run.
+
 The expiry overloads set the lifetime of the hash on success. With no expiry argument the lifetime the hash has is left as it is, and
 the default expiry of the cache or of a router registration does not apply, unlike `SetAsync` with `HashReplace`, which drops it. An
-expiry of `DateTimeOffset.MaxValue` is a request for no expiry: it takes the expiry off the hash. A deadline already in the past removes
+expiry of `DateTimeOffset.MaxValue`, or a time to live of `TimeSpan.MaxValue`, is a request for no expiry: it takes the expiry off the hash.
+Through the router a time to live is counted from the send, after the write fence and the key lock are held, so a wait for them does not
+use it up. A deadline already in the past removes
 the hash when the condition holds. A time to live that is not positive throws `ArgumentOutOfRangeException` before any cache or route is
 chosen.
 
@@ -182,8 +188,10 @@ deterministic. Pass the value you read back from the same cache, or one built to
 encoding does not match, even when the values are equal. A `null` guard value matches a field stored as null (an empty string, when the
 cache stores nulls).
 
-**Retries.** The script is never sent again once it may have run. Only a command that provably never reached the server (a refused
-`EVAL`, or a command never written to a socket) is sent again, with the lifetime taken again just before the send.
+**Retries.** The script is never sent again once it may have run, and a call sends at most one attempt that was not proven to have failed
+before it left: after a send that was answered or whose answer was lost, no other send is made for that call. Only a command that provably
+never reached the server (a refused `EVAL`, a command never written to a socket, or a timeout while it was still waiting to be sent) is sent
+again, with the lifetime taken again just before the send.
 
 **Through the router.** The router takes the same route, write fence and key lock as for a `SetAsync` or a `RemoveAsync`, and
 the call is run by the client that holds the hash on the route: the library, or the application's adapter on the source path
@@ -200,7 +208,7 @@ While a group moves, the conditional writes follow the state of the move:
 | --- | --- |
 | Not moving, or a move that has not started (off) | Runs on the copy that holds the hash. |
 | Instance move, done and swept | Runs on the destination, the one copy. |
-| Key move, done and swept (including a cache registered with no source) | Runs on the standard copy, the only one left. |
+| Key move, done and swept (including a cache registered with no source) | Runs on the standard copy, the only one left, in one script that also checks the identity of the move: a move that started again meanwhile makes it `Unavailable`. |
 | Any state that writes two copies, or writes the source under an identity | Not applied: `Unavailable`, nothing written on either side. |
 | Key move, while its keys move or before the sweep is done | Not applied: `Unavailable`, nothing written on either side. |
 

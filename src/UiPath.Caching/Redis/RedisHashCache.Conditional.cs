@@ -84,9 +84,10 @@ internal sealed partial class RedisHashCache
 
             // A life that is given is checked before the connection or the token is, so an invalid one throws whatever the state of the cache.
             var life = GuardedLife(options);
+
+            // A token that is cancelled before the command is built stops it from being sent: that is not sent, not a throw.
             if (token.IsCancellationRequested || !IsConnected)
             {
-                token.ThrowIfCancellationRequested();
                 return StoreOutcome.NotSent;
             }
 
@@ -97,6 +98,11 @@ internal sealed partial class RedisHashCache
             var (guard, guardPayload) = SerializeFieldValue(guardValue, writer);
             payloads = [.. payloads, guardPayload];
             arguments = ConditionalArguments(guardField, guard, life, entries);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            Release(payloads);
+            return StoreOutcome.NotSent;
         }
         catch (Exception ex) when (!throwOnInvalid && ex is not (OperationCanceledException or OutOfMemoryException))
         {
@@ -131,7 +137,6 @@ internal sealed partial class RedisHashCache
             HashFields.ValidateFieldForRead(guardField);
             if (token.IsCancellationRequested || !IsConnected)
             {
-                token.ThrowIfCancellationRequested();
                 return StoreOutcome.NotSent;
             }
 
@@ -139,6 +144,11 @@ internal sealed partial class RedisHashCache
             RedisValue guard;
             (guard, payload) = SerializeFieldValue(guardValue, FormatFor(policy, forWrite: true).Writer);
             arguments = [guardField, guard];
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            payload.Dispose();
+            return StoreOutcome.NotSent;
         }
         catch (Exception ex) when (!throwOnInvalid && ex is not (OperationCanceledException or OutOfMemoryException))
         {
@@ -176,6 +186,12 @@ internal sealed partial class RedisHashCache
             return RedisUtils.Sendable(left) ? Milliseconds(left) : "0";
         }
 
+        // The longest span is the no-expiry sentinel of every cache, not a finite life.
+        if (options.TimeToLive == TimeSpan.MaxValue)
+        {
+            return "-2";
+        }
+
         return options.TimeToLive is { } span ? Milliseconds(CacheExpiration.ThrowIfNotPositive(span)) : "-1";
     }
 
@@ -192,6 +208,13 @@ internal sealed partial class RedisHashCache
                 {
                     token.ThrowIfCancellationRequested();
 
+                    // An attempt that was sent, or whose send is not proven to have failed, is the only one this call makes: a second run of a guarded write or delete
+                    // could apply it again over a hash that was recreated with the same guard.
+                    if (s.Trace.HasSend)
+                    {
+                        return false;
+                    }
+
                     // The life is the time left when this attempt is sent, not when the call began.
                     if (s.Life is { } life)
                     {
@@ -201,7 +224,7 @@ internal sealed partial class RedisHashCache
                     s.Trace.MarkSent();
                     try
                     {
-                        return await s.Trace.AcknowledgeScriptAsync(s.Self.Database.ScriptEvaluateAsync(s.Script, [s.Key], s.Arguments, CommandFlags.DemandMaster), GuardHeld).ConfigureAwait(false);
+                        return await s.Trace.AcknowledgeScriptAsync(s, static call => call.Self.Database.ScriptEvaluateAsync(call.Script, [call.Key], call.Arguments, CommandFlags.DemandMaster), GuardHeld).ConfigureAwait(false);
                     }
                     catch (Exception ex) when (ex is RedisException or TimeoutException && !RedisUtils.ScriptNeverRan(ex) && !SendTrace.NeverWritten(ex))
                     {
