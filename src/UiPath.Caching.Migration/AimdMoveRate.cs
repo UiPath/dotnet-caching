@@ -68,7 +68,12 @@ internal sealed class AimdMoveRate : IMoveRate
     {
         lock (_lock)
         {
-            return _adminRefused ? AdminUnavailableDetail : _partialRefused ? PartialRefusalDetail : null;
+            if (_adminRefused)
+            {
+                return AdminUnavailableDetail;
+            }
+
+            return _partialRefused ? PartialRefusalDetail : null;
         }
     }
 
