@@ -44,28 +44,28 @@ public sealed class MoverConcurrencyTests(RedisFixture fixture)
         await kit.SeedAsync(keys);
         var meeting = new Meeting(4);
 
-        // SCAN does not return the keys in the order they were written, so the key that ends the batch is the one that fills the window.
-        // It answers without a wait, so the mover closes the window while it starts that key, before it asks for a place for the next one:
-        // the three keys that run by then may finish at any time and no other key starts.
+        // SCAN does not return the keys in the order they were written, so the key that ends the batch is the first one to arrive.
+        // It waits for the window to fill, so its answer is still pending when the mover has started every key the window takes.
         string? stopper = null;
-        var started = 0;
+        var closed = false;
         var target = new CountingTarget(kit.Target)
         {
             Before = async (key, _) =>
             {
-                var last = Interlocked.Increment(ref started) == 4;
+                var first = Interlocked.CompareExchange(ref stopper, key, null) is null;
                 await meeting.ArriveAsync();
-                if (!last)
+
+                // The running keys go on once the mover says the window is closed. A mover that never closes it lets them pass when the yields run out, and fails the assertions.
+                for (var yields = 0; !first && !Volatile.Read(ref closed) && yields < ArrivalYields; yields++)
                 {
-                    return null;
+                    await Task.Yield();
                 }
 
-                stopper = key;
-                return MoveResult.Skip(MoveResult.OwnershipLost);
+                return first ? MoveResult.Skip(MoveResult.OwnershipLost) : null;
             },
         };
 
-        await RunAsync(kit, target, 4);
+        await RunAsync(kit, target, 4, () => Volatile.Write(ref closed, true));
 
         meeting.Peak.Should().Be(4);
         target.Total.Should().Be(4, "the keys beyond the window were never started");
@@ -95,11 +95,11 @@ public sealed class MoverConcurrencyTests(RedisFixture fixture)
         probing.Decoding.Count(decoded => decoded).Should().Be(5);
     }
 
-    private static async Task RunAsync(MoverKit kit, CountingTarget target, int width)
+    private static async Task RunAsync(MoverKit kit, CountingTarget target, int width, Action? batchClosed = null)
     {
         var unit = (await kit.Units.ListAsync(Ct)).Single();
         var options = MoverKit.Quick with { KeyConcurrency = width, ScanCount = WholeDatabaseScanCount };
-        var runner = new MoverUnitRunner(kit.Kit.Group, unit, MoverKit.MoveId, kit.Kit.Id, _ => Task.FromResult(true), kit.Kit.Plane, kit.Space, new Dictionary<string, IMoveTarget> { [kit.Kit.Cid] = target }, string.Empty, options, NoLimit.Instance, kit.Kit.Clock, new ThrottledAlerts(null, kit.Kit.Clock, TimeSpan.Zero));
+        var runner = new MoverUnitRunner(kit.Kit.Group, unit, MoverKit.MoveId, kit.Kit.Id, _ => Task.FromResult(true), kit.Kit.Plane, kit.Space, new Dictionary<string, IMoveTarget> { [kit.Kit.Cid] = target }, string.Empty, options, NoLimit.Instance, kit.Kit.Clock, new ThrottledAlerts(null, kit.Kit.Clock, TimeSpan.Zero)) { BatchClosed = batchClosed };
         await runner.RunOnceAsync(kit.Kit.Plane.Data!, Ct);
     }
 

@@ -54,6 +54,9 @@ internal sealed class MoverUnitRunner
         _side = direction == MoverPasses.Reverse ? MoveSide.Standard : MoveSide.InPlace;
     }
 
+    /// <summary>Called each time a key closes the window of its batch, after which no other key starts; for tests.</summary>
+    internal Action? BatchClosed { get; init; }
+
     public async Task RunAsync(CancellationToken cancellationToken)
     {
         RouterTelemetry.AddMoverUnits(1, _group);
@@ -332,7 +335,7 @@ internal sealed class MoverUnitRunner
     private async Task<bool> MoveBatchAsync(PassKeys pass, IGroupKeySpace scanSpace, List<string> keys, KeyMoveKind? kind, Tally tally, PassOwnership ownership, CancellationToken cancellationToken)
     {
         var renewal = new RenewalCount();
-        var window = new KeyWindow(Math.Max(1, _options.KeyConcurrency));
+        var window = new KeyWindow(Math.Max(1, _options.KeyConcurrency), BatchClosed);
         var seen = new HashSet<string>(keys.Count, StringComparer.Ordinal);
         var paid = true;
         try
@@ -965,7 +968,7 @@ internal sealed class MoverUnitRunner
     }
 
     // The keys of a batch that run together: a start waits for a free place, a key that ends the batch or fails closes the window, and the drain waits for the keys left.
-    private sealed class KeyWindow(int width)
+    private sealed class KeyWindow(int width, Action? closed)
     {
         private readonly List<Task> _running = [];
         private readonly Lock _gate = new();
@@ -1007,7 +1010,7 @@ internal sealed class MoverUnitRunner
             {
                 if (!await key.ConfigureAwait(false))
                 {
-                    _stopped = true;
+                    Close();
                 }
             }
             catch (Exception ex)
@@ -1017,8 +1020,14 @@ internal sealed class MoverUnitRunner
                     _failure ??= ExceptionDispatchInfo.Capture(ex);
                 }
 
-                _stopped = true;
+                Close();
             }
+        }
+
+        private void Close()
+        {
+            _stopped = true;
+            closed?.Invoke();
         }
     }
 

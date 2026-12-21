@@ -240,9 +240,11 @@ public sealed class RouterHashConformanceTests(RedisFixture fixture) : IAsyncLif
         foreach (var (library, key) in new[] { (false, "viasource"), (true, "vialibrary") })
         {
             await UseLibraryAsync(library);
-            before = await ServerTimeAsync();
             await cache.SetAsync(key, Fields(("a", "1"), ("b", "2"), ("c", "3")), deadline, Ct);
             (await Db.HashLengthAsync(RedisKeyOf(key))).Should().Be(3, "after set " + key);
+
+            // The merge sets the TTL again, so the life left is bounded from here.
+            before = await ServerTimeAsync();
             (await cache.SetAsync(key, Fields(("b", "20"), ("d", "4")), merge, Ct)).Should().BeTrue();
             (await Db.HashLengthAsync(RedisKeyOf(key))).Should().Be(4, "after merge " + key);
             (await cache.RemoveFieldsAsync(key, ["a"], Ct)).Should().BeTrue();
