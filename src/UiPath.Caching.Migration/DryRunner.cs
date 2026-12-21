@@ -107,6 +107,31 @@ internal sealed class DryRunner
         return hash;
     }
 
+    // The replica the unit prefers reads the keys only while it can be read for its health and identity, as the mover scans it: one that refuses INFO and the script that stands in for it is left to the primary.
+    private static async Task<IServer> ReadableScanServerAsync(ScanUnit unit, CancellationToken cancellationToken)
+    {
+        var server = unit.ScanServer;
+        if (ReferenceEquals(server, unit.Primary))
+        {
+            return server;
+        }
+
+        try
+        {
+            await ServerInfo.RunIdAsync(server, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (RedisUtils.IsAdminModeRequired(ex) || RedisUtils.RefusesScript(ex))
+        {
+            return unit.Primary;
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            // A failure that may pass is left to the scan, which starts again on the primary.
+        }
+
+        return server;
+    }
+
     private async Task<Run> ScanGroupAsync(KeyMoveData data, IReadOnlyList<ScanUnit> units, VersionScan versions, CancellationToken cancellationToken)
     {
         var space = versions.Space;
@@ -135,13 +160,13 @@ internal sealed class DryRunner
         {
             // Each run reads at the start rate in force, as its estimate assumes; it never ramps.
             _rate.Restart(DryUnit + unit.Id);
-            var server = unit.ScanServer;
+            var server = await ReadableScanServerAsync(unit, cancellationToken).ConfigureAwait(false);
             var before = run.Clone();
             try
             {
                 await ScanUnitAsync(unit, server, data, patterns, run, seen, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is RedisException or RedisTimeoutException && !ReferenceEquals(server, unit.Primary))
+            catch (Exception ex) when ((ex is RedisException or TimeoutException || RedisUtils.IsAdminModeRequired(ex) || RedisUtils.RefusesScript(ex)) && !ReferenceEquals(server, unit.Primary))
             {
                 // A replica cursor means nothing on the primary, so the unit starts again there from zero, without the keys the replica pass counted.
                 run = before;
@@ -370,6 +395,7 @@ internal sealed class DryRunner
             }
 
             ReportPause(unit, reason);
+            ReportHold(unit);
             await Task.Delay(_moverOptions.MoverPollInterval, _time, cancellationToken).ConfigureAwait(false);
         }
     }

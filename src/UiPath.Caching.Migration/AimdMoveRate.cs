@@ -37,6 +37,7 @@ internal sealed class AimdMoveRate : IMoveRate
     private string? _readFailure;
     private bool _adminRefused;
     private bool _partialRefused;
+    private string? _refusalNote;
     private TimeSpan _oomUntil;
     private TimeSpan? _globalNext;
     private string? _lastPause;
@@ -70,10 +71,15 @@ internal sealed class AimdMoveRate : IMoveRate
         {
             if (_adminRefused)
             {
-                return AdminUnavailableDetail;
+                return _refusalNote is { } denied ? DeniedDetail(denied, "the move holds its start rate") : AdminUnavailableDetail;
             }
 
-            return _partialRefused ? PartialRefusalDetail : null;
+            if (!_partialRefused)
+            {
+                return null;
+            }
+
+            return _refusalNote is { } partial ? DeniedDetail(partial, "the nodes that answered set the pace") : PartialRefusalDetail;
         }
     }
 
@@ -314,6 +320,10 @@ internal sealed class AimdMoveRate : IMoveRate
     private static TimeSpan UnitCost(UnitRate rate, KeyMoveMoverOptions o, int keys, long bytes) =>
         Cost(keys, bytes, Math.Min(rate.Keys, o.MaxKeysPerSecond), Math.Min(rate.Bytes, o.MaxBytesPerSecond));
 
+    // What an operator reads when a replica's INFO is denied to the connection by an ACL: the replica and the denial, and the advice that fits (allow INFO, not admin mode).
+    private static string DeniedDetail(string note, string effect) =>
+        $"the server denies INFO to the move connection on {note}; that node is not evaluated and {effect}. Allow the INFO command for the connection's ACL user; allowAdmin does not change an ACL denial";
+
     // With no health read the rate neither rises nor falls: it is the start rate in force now, so a reload of the start rates reaches a unit that already runs.
     private static void HoldAtStart(UnitRate rate, KeyMoveMoverOptions o, TimeSpan now)
     {
@@ -443,7 +453,7 @@ internal sealed class AimdMoveRate : IMoveRate
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is not OutOfMemoryException)
         {
             return RedisUtils.IsAdminModeRequired(ex)
-                ? (new KeyMoveHealth(KeyMoveHealthState.Green, AdminUnavailableDetail), false, true)
+                ? (new KeyMoveHealth(KeyMoveHealthState.Green, AdminUnavailableDetail) { RefusalNote = RedisInfoWatch.ReplicaDenial(ex) }, false, true)
                 : (new KeyMoveHealth(KeyMoveHealthState.Red, "health unavailable: " + ex.Message), true, false);
         }
     }
@@ -494,6 +504,7 @@ internal sealed class AimdMoveRate : IMoveRate
             var now = Elapsed();
             var partial = !adminRefused && !failed && health.PartialRefusal;
             (_evaluated, _evaluatedAt, _state, _memoryPause, _readFailure, _adminRefused, _partialRefused) = (true, now, state, memory, failed ? health.Reason : null, adminRefused, partial);
+            _refusalNote = adminRefused || partial ? health.RefusalNote : null;
             if (!adminRefused && !failed && !partial)
             {
                 // Only a complete reading with no refusal ends a hold episode: a timeout, a malformed reply or a verdict from the nodes that answered, while others still refuse, does not make the next refusal a new one.

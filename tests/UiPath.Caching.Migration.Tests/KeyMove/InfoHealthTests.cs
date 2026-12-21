@@ -227,6 +227,25 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         rate.HoldDetail("b").Should().Be(AimdMoveRate.PartialRefusalDetail, "the refusal is named, but it holds nothing");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_replica_that_the_ACL_denies_INFO_is_named_with_its_denial_and_not_blamed_on_admin_mode(bool primaryRed)
+    {
+        var options = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions());
+        var time = new ManualTimeProvider(Start);
+        var text = primaryRed ? PrimaryText.Replace("used_memory:1048576", "used_memory:96").Replace("maxmemory:0", "maxmemory:100") : PrimaryText;
+        var watch = RedisInfoWatch.Over(new ListedUnits([new ScanUnit("b", AnsweringNode(text), DenyingNode())]), options, time);
+        var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, new MoverLatency(time), options), options, time);
+
+        await rate.PauseReasonAsync("b", Ct);
+
+        var detail = rate.HoldDetail("b");
+        detail.Should().Contain("replica b/replica of b").And.Contain("NOPERM").And.Contain("denies INFO");
+        detail.Should().NotContain("allowAdmin=true or permission to run scripts");
+        detail.Should().Contain(primaryRed ? "nodes that answered set the pace" : "holds its start rate");
+    }
+
     [Fact]
     public async Task Nodes_that_answered_green_leave_the_refusal_to_hold_the_rate_at_its_start()
     {
@@ -534,6 +553,15 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         server.Multiplexer.Returns(Substitute.For<IConnectionMultiplexer>());
         server.ExecuteAsync("INFO", Arg.Any<object[]>()).Returns(Task.FromException<RedisResult>(new RedisCommandException("This operation is not available unless admin mode is enabled: INFO")));
         server.ExecuteAsync("EVAL", Arg.Any<object[]>()).Returns(Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, "NOPERM User x has no permissions to run the 'eval' command")));
+        return server;
+    }
+
+    private static IServer DenyingNode()
+    {
+        var server = Substitute.For<IServer>();
+        server.Multiplexer.Returns(Substitute.For<IConnectionMultiplexer>());
+        server.ExecuteAsync("INFO", Arg.Any<object[]>()).Returns(Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, "NOPERM User x has no permissions to run the 'info' command")));
+        server.IsConnected.Returns(true);
         return server;
     }
 

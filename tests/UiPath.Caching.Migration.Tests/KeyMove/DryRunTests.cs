@@ -50,6 +50,92 @@ public sealed class DryRunTests(RedisFixture fixture)
         Counts(report, kit.Kit.Cid).Should().BeEquivalentTo(Counts(expected, kit.Kit.Cid));
     }
 
+    [Theory]
+    [InlineData(InfoFault.Denied)]
+    [InlineData(InfoFault.Refused)]
+    public async Task A_replica_that_cannot_be_read_for_its_health_is_left_to_the_primary(InfoFault refusal)
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await SeedEveryClassAsync(kit);
+        var expected = await Runner(kit).RunAsync(Ct);
+        var replicas = new List<ScanRecordingServer>();
+        var primaries = new List<ScanRecordingServer>();
+        var units = new ProxyUnits(kit.Units, u =>
+        {
+            var replica = ScanRecordingServer.Over(u.Primary, out var refusing);
+            refusing.Info = refusal;
+            replicas.Add(refusing);
+            var primary = ScanRecordingServer.Over(u.Primary, out var recorded);
+            primaries.Add(recorded);
+            return u with { Primary = primary, Replica = replica };
+        });
+
+        var report = await Runner(kit, units: units).RunAsync(Ct);
+
+        replicas.Should().ContainSingle().Which.Cursors.Should().BeEmpty("the dry run does not start on a replica it cannot read");
+        primaries.Should().ContainSingle().Which.Cursors.Should().NotBeEmpty();
+        report.Scanned.Should().Be(expected.Scanned);
+        Counts(report, kit.Kit.Cid).Should().BeEquivalentTo(Counts(expected, kit.Kit.Cid));
+    }
+
+    [Fact]
+    public async Task A_replica_that_denies_INFO_does_not_stop_a_leader_run_whose_primary_reads_fine()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await SeedEveryClassAsync(kit);
+        var expected = await Runner(kit).RunAsync(Ct);
+        var units = new ProxyUnits(kit.Units, u =>
+        {
+            var replica = ScanRecordingServer.Over(u.Primary, out var denying);
+            denying.Info = InfoFault.Denied;
+            return u with { Replica = replica };
+        });
+        var options = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions());
+        var rate = AimdMoveRate.CreateDefault(units, options, kit.Kit.Clock);
+        var alerts = new List<KeyMoveAlert>();
+
+        var run = Runner(kit, rate: rate, units: units, alert: alerts.Add).RunAsync(stopOnFailedRead: true, Ct);
+
+        // The health reads really take a moment, each with a timeout timer that must not fire; the pacing timers of the keys do.
+        var healthTimeout = new KeyMoveMoverOptions().HealthTimeout;
+        while (!run.IsCompleted)
+        {
+            var next = kit.Kit.Time.NextTimerAsync(due => due != healthTimeout, Ct);
+            if (await Task.WhenAny(run, next) == run)
+            {
+                break;
+            }
+
+            kit.Kit.Time.Advance(await next);
+        }
+
+        var report = await run;
+        report.Scanned.Should().Be(expected.Scanned, "the run read the healthy primary instead of stopping on the replica");
+        Counts(report, kit.Kit.Cid).Should().BeEquivalentTo(Counts(expected, kit.Kit.Cid));
+        alerts.Should().NotContain(a => a.Code == "dry_run_paused");
+        alerts.Should().ContainSingle(a => a.Code == "health_admin_unavailable");
+    }
+
+    [Fact]
+    public async Task A_paused_dry_run_reports_the_refused_health_read_while_it_waits()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync("key");
+        var health = new MoveRateTests.FakeHealth { Next = () => throw new RedisCommandException("This operation is not available unless admin mode is enabled: INFO") };
+        var rate = new PausedMoveRate(new AimdMoveRate(health, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), kit.Kit.Clock));
+        var alerts = new List<KeyMoveAlert>();
+
+        var run = Runner(kit, rate: rate, alert: alerts.Add).RunAsync(Ct);
+        await kit.Kit.Time.NextTimerWhileRunningAsync(run, Ct);
+
+        alerts.Should().Contain(a => a.Code == "health_admin_unavailable", "the run is paused by a schedule and has not read a key yet");
+        rate.Pause = null;
+        kit.Kit.Time.Advance(MoverKit.Quick.MoverPollInterval);
+        await kit.Kit.Time.AdvanceNextTimerWhileRunningAsync(run, Ct);
+        (await run).Caches[kit.Kit.Cid].Movable.Should().Be(1);
+        alerts.Where(a => a.Code == "health_admin_unavailable").Should().ContainSingle();
+    }
+
     [Fact]
     public async Task A_primary_scan_that_fails_fails_the_run_without_a_retry()
     {
