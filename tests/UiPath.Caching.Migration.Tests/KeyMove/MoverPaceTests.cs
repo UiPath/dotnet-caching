@@ -99,6 +99,25 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         kit.Kit.Plane.Alerts.Where(a => a.Code == "health_admin_unavailable").Should().ContainSingle();
     }
     [Fact]
+    public async Task A_hold_alert_inside_the_throttle_of_an_equal_earlier_alert_is_still_delivered_because_its_episode_is_named_once()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync(["k0", "k1"]);
+        var unit = (await kit.Units.ListAsync(Ct)).Single();
+        var sent = new List<KeyMoveAlert>();
+        var alerts = new ThrottledAlerts(sent.Add, kit.Kit.Clock, TimeSpan.FromHours(1));
+        alerts.Raise(new KeyMoveAlert(kit.Kit.Group, AimdMoveRate.AdminUnavailableAlert, AimdMoveRate.AdminUnavailableDetail));
+        sent.Clear();
+        var health = new MoveRateTests.FakeHealth { Next = () => throw new RedisCommandException("This operation is not available unless admin mode is enabled: INFO") };
+        var rate = Fast(kit.Kit.Time, health, o => o.StartKeysPerSecond = 1e9);
+        var runner = new MoverUnitRunner(kit.Kit.Group, unit, MoverKit.MoveId, kit.Kit.Id, _ => Task.FromResult(true), kit.Kit.Plane, kit.Space, new Dictionary<string, IMoveTarget> { [kit.Kit.Cid] = kit.Target }, string.Empty, MoverKit.Quick, rate, kit.Kit.Clock, alerts);
+
+        await runner.RunOnceAsync(kit.Kit.Plane.Data!, Ct);
+
+        sent.Should().ContainSingle(a => a.Code == AimdMoveRate.AdminUnavailableAlert);
+    }
+
+    [Fact]
     public async Task The_admin_alert_is_raised_once_for_the_move_however_long_the_hold_lasts()
     {
         await using var kit = await MoverKit.CreateAsync(fixture);

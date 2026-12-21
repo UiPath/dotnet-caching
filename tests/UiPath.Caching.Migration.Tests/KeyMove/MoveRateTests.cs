@@ -194,6 +194,24 @@ public sealed class MoveRateTests
     }
 
     [Fact]
+    public async Task A_read_that_fails_in_between_does_not_end_the_hold_episode()
+    {
+        var rig = new Rig();
+        rig.Health.Next = () => throw new RedisCommandException(AdminRefusal);
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.FirstHold("g").Should().BeTrue();
+
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = () => throw new InvalidOperationException("INFO timed out");
+        (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().NotBeNull("a failed read is red");
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = () => throw new RedisCommandException(AdminRefusal);
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+
+        rig.Rate.FirstHold("g").Should().BeFalse("only a read that worked starts a new episode");
+    }
+
+    [Fact]
     public async Task A_unit_ramps_again_once_the_health_read_is_no_longer_refused()
     {
         var rig = new Rig();

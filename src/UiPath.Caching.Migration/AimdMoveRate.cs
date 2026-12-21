@@ -478,8 +478,9 @@ internal sealed class AimdMoveRate : IMoveRate
         {
             var now = Elapsed();
             (_evaluated, _evaluatedAt, _state, _memoryPause, _readFailure, _adminRefused) = (true, now, state, memory, failed ? health.Reason : null, adminRefused);
-            if (!adminRefused)
+            if (!adminRefused && !failed)
             {
+                // Only a read that worked ends a hold episode; a timeout or a malformed reply in between does not make the next refusal a new one.
                 _holdAlerted.Clear();
             }
 

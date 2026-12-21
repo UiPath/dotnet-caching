@@ -44,6 +44,9 @@ internal sealed class ThrottledAlerts(Action<KeyMoveAlert>? inner, TimeProvider 
         }
     }
 
+    /// <summary>Delivers the alert at once, with no throttle, for one whose caller already decides when it is raised.</summary>
+    public void RaiseNow(KeyMoveAlert alert) => inner?.Invoke(alert);
+
     private void Suppress(KeyMoveAlert alert, (string Group, string Code, string Detail) key)
     {
         if (alert.Scope is not null)

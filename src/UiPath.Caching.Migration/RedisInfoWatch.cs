@@ -55,10 +55,21 @@ internal sealed class RedisInfoWatch
 
             try
             {
-                var nodes = await _read(cancellationToken).ConfigureAwait(false);
+                IReadOnlyList<NodeInfo> nodes;
+                Exception? refusal = null;
+                try
+                {
+                    nodes = await _read(cancellationToken).ConfigureAwait(false);
+                }
+                catch (InfoRefusedException partial) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Some nodes refused admin mode and scripts; the others were read, and what they show is judged before the refusal holds the rate.
+                    (nodes, refusal) = (partial.Read, partial.Refusal);
+                }
+
                 var stamp = _time.GetTimestamp();
                 var loads = Loads(nodes, stamp);
-                var reading = new InfoReading(loads, _rules.Evaluate(nodes, _time.GetElapsedTime(_origin, stamp), options));
+                var reading = new InfoReading(loads, _rules.Evaluate(nodes, _time.GetElapsedTime(_origin, stamp), options), refusal);
                 lock (_state)
                 {
                     (_last, _lastError, _lastAt) = (reading, null, stamp);
@@ -105,10 +116,18 @@ internal sealed class RedisInfoWatch
         }
         catch (Exception) when (reads.Exists(read => read.IsFaulted))
         {
-            // WhenAll rethrows one failure of the nodes. A refusal of admin mode and scripts on one node must not hide a failure of another that is none, so the first failure that is no
-            // refusal is the one thrown; it is the refusal itself only when every failure is one.
+            // WhenAll rethrows one failure of the nodes and drops the readings of the others. A refusal of admin mode and scripts on one node must not hide a failure of another that is
+            // none, so the first failure that is no refusal is the one thrown. When every failure is a refusal, the nodes that answered are kept with it, so a node that is red
+            // is judged before the refusal holds the rate; with no node answering, the refusal is thrown as it is.
             var failures = reads.Where(read => read.IsFaulted).SelectMany(read => read.Exception!.InnerExceptions).ToList();
-            ExceptionDispatchInfo.Capture(failures.Find(failure => !RedisUtils.IsAdminModeRequired(failure)) ?? failures[0]).Throw();
+            var other = failures.Find(failure => !RedisUtils.IsAdminModeRequired(failure));
+            if (other is null && reads.Exists(read => read.IsCompletedSuccessfully))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new InfoRefusedException([.. reads.Where(read => read.IsCompletedSuccessfully).Select(read => read.Result)], failures[0]);
+            }
+
+            ExceptionDispatchInfo.Capture(other ?? failures[0]).Throw();
             throw;
         }
     }
@@ -177,5 +196,13 @@ internal sealed class RedisInfoWatch
         }
 
         return loads;
+    }
+
+    // The nodes that were read when the others refused admin mode and scripts, with the first refusal.
+    private sealed class InfoRefusedException(IReadOnlyList<NodeInfo> read, Exception refusal) : Exception("INFO was refused on some nodes: " + refusal.Message, refusal)
+    {
+        public IReadOnlyList<NodeInfo> Read { get; } = read;
+
+        public Exception Refusal { get; } = refusal;
     }
 }

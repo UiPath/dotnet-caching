@@ -208,6 +208,38 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         red.HoldDetail("a").Should().BeNull("a failure that is no refusal is not hidden behind the hold");
     }
 
+    [Theory]
+    [InlineData("ceiling")]
+    [InlineData("replica_down")]
+    public async Task A_node_that_answered_red_is_judged_though_another_node_refuses_and_the_rate_does_not_hold(string cause)
+    {
+        var options = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions());
+        var time = new ManualTimeProvider(Start);
+        var answering = cause == "ceiling"
+            ? new ScanUnit("b", AnsweringNode(PrimaryText.Replace("used_memory:1048576", "used_memory:96").Replace("maxmemory:0", "maxmemory:100")), null)
+            : new ScanUnit("b", AnsweringNode(PrimaryText), AnsweringNode(ReplicaText));
+        var watch = RedisInfoWatch.Over(new ListedUnits([new ScanUnit("a", RefusingNode(), null), answering]), options, time);
+        var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, new MoverLatency(time), options), options, time);
+
+        var pause = await rate.PauseReasonAsync("b", Ct);
+
+        pause.Should().NotBeNull("the node that answered is red, whatever the other one refused");
+        rate.HoldDetail("b").Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Nodes_that_answered_green_leave_the_refusal_to_hold_the_rate_at_its_start()
+    {
+        var options = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions());
+        var time = new ManualTimeProvider(Start);
+        var watch = RedisInfoWatch.Over(new ListedUnits([new ScanUnit("a", RefusingNode(), null), new ScanUnit("b", AnsweringNode(PrimaryText), null)]), options, time);
+        var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, new MoverLatency(time), options), options, time);
+
+        (await rate.PauseReasonAsync("b", Ct)).Should().BeNull();
+
+        rate.HoldDetail("b").Should().Be(AimdMoveRate.AdminUnavailableDetail);
+    }
+
     [Fact]
     public async Task A_replica_that_is_named_but_not_connected_makes_the_unit_red_whichever_replica_it_is()
     {
@@ -512,6 +544,7 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         var server = Substitute.For<IServer>();
         server.Multiplexer.Returns(Substitute.For<IConnectionMultiplexer>());
         server.ExecuteAsync("INFO", Arg.Any<object[]>()).Returns(Task.FromResult(RedisResult.Create((RedisValue)text)));
+        server.IsConnected.Returns(true);
         return server;
     }
 

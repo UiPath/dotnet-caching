@@ -78,6 +78,24 @@ public sealed class ServerInfoTests(RedisFixture fixture)
         RedisUtils.IsAdminModeRequired(oom).Should().BeFalse();
     }
 
+    [Fact]
+    public async Task A_run_id_the_server_refuses_with_a_permission_error_is_unreadable_and_a_timeout_is_not_an_answer()
+    {
+        var endpoint = new System.Net.DnsEndPoint("test", 1);
+        var mux = Substitute.For<IConnectionMultiplexer>();
+        var server = Substitute.For<IServer>();
+        server.Multiplexer.Returns(mux);
+        mux.GetServer(endpoint).Returns(server);
+        var topology = new MultiplexerTopology(mux, string.Empty, useScripts: true, serverVersion: null);
+
+        server.ExecuteAsync("INFO", Arg.Any<object[]>()).Returns(Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, "NOPERM User x has no permissions to run the 'info' command")));
+        (await topology.IdentityReadableAsync(endpoint, Ct)).Should().BeFalse("allowAdmin does not help when the ACL denies INFO, and the start says so instead of failing the step");
+
+        server.ExecuteAsync("INFO", Arg.Any<object[]>()).Returns(Task.FromException<RedisResult>(new RedisTimeoutException(CommandFlags.None, "timed out", CommandStatus.Sent)));
+        var timedOut = async () => await topology.IdentityReadableAsync(endpoint, Ct);
+        await timedOut.Should().ThrowAsync<RedisTimeoutException>();
+    }
+
     private static IServer RefusingServer(Exception scriptFailure)
     {
         var server = Substitute.For<IServer>();

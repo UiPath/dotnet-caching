@@ -40,8 +40,9 @@ internal sealed class MultiplexerTopology(
         {
             return await ServerInfo.RunIdAsync(application.GetServer(master), cancellationToken).ConfigureAwait(false) is not null;
         }
-        catch (Exception ex) when (RedisUtils.IsAdminModeRequired(ex))
+        catch (Exception ex) when (RedisUtils.IsAdminModeRequired(ex) || RedisUtils.RefusesScript(ex))
         {
+            // A refusal that stays (admin mode, or an ACL that denies INFO or the script) is an answer; a timeout or a lost connection is not, and fails the read as before.
             return false;
         }
     }

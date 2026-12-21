@@ -133,7 +133,10 @@ internal sealed class MoverUnitRunner
 
     // The endpoint and the run id of the server: a restart or a failover that keeps the endpoint changes the run id, and a cursor of the old run is of no use.
     // Null when the run id is not known, since a cursor can never be bound to a server that cannot be told from its restart.
-    private static async Task<string?> SourceOfAsync(IServer server)
+    private static async Task<string?> SourceOfAsync(IServer server) => (await ReadSourceAsync(server).ConfigureAwait(false)).Source;
+
+    // The same, with whether the server refused the read for good (admin mode, or an ACL that denies INFO or the script) rather than failed it for a moment.
+    private static async Task<(string? Source, bool Refused)> ReadSourceAsync(IServer server)
     {
         string? runId;
         try
@@ -142,10 +145,10 @@ internal sealed class MoverUnitRunner
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
-            return null;
+            return (null, RedisUtils.IsAdminModeRequired(ex) || RedisUtils.RefusesScript(ex));
         }
 
-        return runId is null ? null : $"{server.EndPoint}#{runId}";
+        return (runId is null ? null : $"{server.EndPoint}#{runId}", false);
     }
 
     // One pass of the unit from its stored cursor to the cursor's return to zero. Returns how long to wait before the next pass, or null when the pass ended without finishing.
@@ -492,9 +495,10 @@ internal sealed class MoverUnitRunner
         }
 
         // A health read neither admin mode nor a script can make holds no unit; the alert says the unit runs at its start rate, once for the group however many units and passes hold.
+        // The rate names each hold episode once, so the alert is not throttled again: a throttled one would be gone for good.
         if (_rate.HoldDetail(_unit.Id) is { } hold && _rate.FirstHold(_group))
         {
-            _alerts.Raise(new KeyMoveAlert(_group, AimdMoveRate.AdminUnavailableAlert, hold));
+            _alerts.RaiseNow(new KeyMoveAlert(_group, AimdMoveRate.AdminUnavailableAlert, hold));
         }
 
         return true;
@@ -590,7 +594,24 @@ internal sealed class MoverUnitRunner
     {
         var confirming = _direction == DoneSweep.Confirm;
         var server = confirming || (at.Source.Length > 0 && SameEndpoint(at.Source, _unit.Primary)) ? _unit.Primary : _unit.ScanServer;
-        if (await (confirming ? ConfirmSourceAsync(server, cancellationToken) : SourceOfAsync(server)).ConfigureAwait(false) is not { } source)
+        string? named;
+        if (confirming)
+        {
+            named = await ConfirmSourceAsync(server, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            bool refused;
+            (named, refused) = await ReadSourceAsync(server).ConfigureAwait(false);
+            if (named is null && refused && !ReferenceEquals(server, _unit.Primary))
+            {
+                // A replica that refuses the read of its run id cannot be told from its restart, so the pass scans the primary, whose run id is read over the same connection the start checked.
+                server = _unit.Primary;
+                named = await SourceOfAsync(server).ConfigureAwait(false);
+            }
+        }
+
+        if (named is not { } source)
         {
             return null;
         }

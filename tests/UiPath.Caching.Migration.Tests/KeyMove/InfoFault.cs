@@ -6,4 +6,5 @@ public enum InfoFault
     None,
     Fail,
     NoRunId,
+    Denied,
 }

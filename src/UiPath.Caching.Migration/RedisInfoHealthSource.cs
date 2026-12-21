@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration;
@@ -19,20 +20,15 @@ internal sealed class RedisInfoHealthSource(RedisInfoWatch watch, MoverLatency l
             return new KeyMoveHealth(KeyMoveHealthState.Red, "memory: " + memory);
         }
 
-        var worst = new Worst();
-        if (reading.Loads.Any(load => JudgeLoad(load, o, worst)))
+        var health = Judge(reading, o);
+
+        // Nodes that refused admin mode and scripts are not judged: when the nodes that answered are green, the refusal holds the rate at its start; when one is amber or red, that verdict stands.
+        if (reading.Refusal is { } refusal && health.State == KeyMoveHealthState.Green)
         {
-            return worst.Verdict;
+            ExceptionDispatchInfo.Capture(refusal).Throw();
         }
 
-        var timeouts = latency.TakeTimeouts();
-        if (worst.IsRed(timeouts >= o.TimeoutsRed, () => $"{timeouts} timeouts") || JudgeP99(o, worst))
-        {
-            return worst.Verdict;
-        }
-
-        worst.Amber(timeouts >= o.TimeoutsAmber, () => $"{timeouts} timeouts");
-        return worst.Verdict;
+        return health;
     }
 
     private static bool JudgeLoad(NodeLoad load, KeyMoveMoverOptions o, Worst worst)
@@ -64,6 +60,24 @@ internal sealed class RedisInfoHealthSource(RedisInfoWatch watch, MoverLatency l
 
         worst.Amber(lag >= o.ReplicationLagAmberBytes, () => $"replica of {load.Unit} is {lag} bytes behind");
         return false;
+    }
+
+    private KeyMoveHealth Judge(InfoReading reading, KeyMoveMoverOptions o)
+    {
+        var worst = new Worst();
+        if (reading.Loads.Any(load => JudgeLoad(load, o, worst)))
+        {
+            return worst.Verdict;
+        }
+
+        var timeouts = latency.TakeTimeouts();
+        if (worst.IsRed(timeouts >= o.TimeoutsRed, () => $"{timeouts} timeouts") || JudgeP99(o, worst))
+        {
+            return worst.Verdict;
+        }
+
+        worst.Amber(timeouts >= o.TimeoutsAmber, () => $"{timeouts} timeouts");
+        return worst.Verdict;
     }
 
     private bool JudgeP99(KeyMoveMoverOptions o, Worst worst)
