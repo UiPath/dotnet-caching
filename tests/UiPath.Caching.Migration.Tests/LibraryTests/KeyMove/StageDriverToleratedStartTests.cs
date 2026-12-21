@@ -130,7 +130,9 @@ public class StageDriverToleratedStartTests(RedisContainerFixture fixture)
 
         var started = await kit.StepUntilAsync("S1");
 
-        started.Field(StateFields.StandardRules).Should().Be("*:0", "every start stores its rules, so a state without them is not one a start wrote");
+        started.Field(StateFields.StandardRules).Should().BeEmpty("a leader of an earlier build reads no rules as a start that accepted no key, and purges as it always did");
+        started.Field(StateFields.StandardNoCount).Should().Be("1", "every start says what it accepted, so a state that says nothing is not one a start wrote");
+        PurgeRules.Of(started).Should().Be(new PurgeRules());
         started.Field(StateFields.StandardPurged).Should().BeEmpty();
 
         kit.Data.Standard = 2;
@@ -253,6 +255,69 @@ public class StageDriverToleratedStartTests(RedisContainerFixture fixture)
         (await kit.StateAsync()).Field(StateFields.StandardTolerated).Should().BeEmpty("the alert is cleared from the state once raised");
     }
 
+    [Fact]
+    public void A_start_that_stored_rules_is_not_read_as_one_that_accepted_no_key()
+    {
+        var both = PlannerKit.State(fields: [(StateFields.StandardRules, "0:1"), (StateFields.StandardNoCount, "1")]);
+
+        PurgeRules.Of(both).Should().Be(new PurgeRules(RequireExpiry: true, MaxKeys: 0), "the rules a recovery stored win over what an earlier start left");
+        PurgeRules.Of(PlannerKit.State(fields: (StateFields.StandardNoCount, "1"))).Should().Be(new PurgeRules());
+        PurgeRules.Of(PlannerKit.State(fields: (StateFields.StandardNoCount, "yes"))).Should().BeSameAs(PurgeRules.Unreadable);
+    }
+
+    [Fact]
+    public async Task A_reassert_of_a_start_whose_records_committed_before_the_state_was_marked_durable_keeps_its_alert()
+    {
+        await using var kit = await CreateAsync(inner => new LosingCompletion(inner));
+        kit.Data.Standard = 1;
+        await kit.PrepareAsync();
+        var started = await kit.StepUntilAsync("S1");
+        await kit.Kit.Db.HashSetAsync(kit.Kit.StateKey, StateFields.Durable, "0");
+        (await kit.StateAsync()).Durable.Should().BeFalse("the leader failed after the control records committed and before the state was marked");
+
+        (await kit.Kit.Recovery.ReassertAsync(kit.Group, "operator confirmed", null, null, null, CancellationToken.None)).Outcome.Should().Be(RecoveryOutcome.Done);
+
+        var reasserted = await kit.StateAsync();
+        reasserted.Should().Match<StateRecord>(s => s.State == "S1" && s.Id != started.Id);
+        StageDriver.ToleratedStandard(reasserted).Should().Be(Detail, "the committed control records show the start, whatever the mark says");
+    }
+
+    [Fact]
+    public async Task An_alert_the_leader_raised_and_removed_while_a_reassert_ran_is_not_brought_back()
+    {
+        await using var kit = await CreateAsync(inner => new LosingCompletion(inner));
+        kit.Data.Standard = 1;
+        await kit.PrepareAsync();
+        var started = await kit.StepUntilAsync("S1");
+        StageDriver.ToleratedStandard(started).Should().Be(Detail);
+        var delivering = new ClearingFirst(kit.Kit.Sequence, () => kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, started.Id, [], [StateFields.StandardTolerated, StateFields.StandardToleratedAs]));
+        var recovery = new StateRecovery(kit.Kit.Store, kit.Kit.Store, kit.Kit.Records, delivering, kit.Kit.Time);
+
+        (await recovery.ReassertAsync(kit.Group, "operator confirmed", null, null, null, CancellationToken.None)).Outcome.Should().Be(RecoveryOutcome.Done);
+
+        var reasserted = await kit.StateAsync();
+        reasserted.Id.Should().NotBe(started.Id);
+        reasserted.Field(StateFields.StandardTolerated).Should().BeEmpty("the reassert read the alert before the leader removed it, and writes only its binding");
+        StageDriver.ToleratedStandard(reasserted).Should().BeNull();
+
+        await kit.StepAsync();
+        await kit.StepAsync();
+
+        kit.Alerts.Should().NotContain(a => a.Code == StartGates.StandardTolerated, "the leader raised it once, before the reassert landed");
+    }
+
+    [Fact]
+    public void An_alert_bound_by_a_reassert_is_read_only_under_the_identity_it_was_bound_to()
+    {
+        var first = PlannerKit.State().Id;
+        var state = PlannerKit.State(fields: [(StateFields.StandardTolerated, $"{first}:{Detail}"), (StateFields.StandardToleratedAs, $"{first}:second")]);
+
+        StageDriver.ToleratedStandard(state with { Id = "second" }).Should().Be(Detail);
+        StageDriver.ToleratedStandard(state with { Id = "third" }).Should().BeNull();
+        StageDriver.ToleratedAs(state with { Id = "second" }, "third").Should().Be($"{first}:third", "a second reassert binds the alert as it was stored, not the binding");
+        StageDriver.ToleratedAs(state with { Id = "third" }, "fourth").Should().BeNull();
+    }
+
     [Theory]
     [InlineData(nameof(PurgeRefusal.UnsafeKey), "standard_keys_unsafe")]
     [InlineData(nameof(PurgeRefusal.OverCount), "standard_keys_unsafe")]
@@ -280,12 +345,10 @@ public class StageDriverToleratedStartTests(RedisContainerFixture fixture)
     }
 
     [Theory]
-    [InlineData("*:0", false, null, 0L)]
-    [InlineData("*:1", true, null, 0L)]
     [InlineData("3:1", true, 3L, 0L)]
     [InlineData("40:0", false, 40L, 7L)]
     [InlineData("0:1", true, 0L, 0L)]
-    public void The_rules_and_the_count_are_read_from_the_fields_a_start_and_its_purges_wrote(string rules, bool requireExpiry, long? maxKeys, long purged)
+    public void The_rules_and_the_count_are_read_from_the_fields_a_start_and_its_purges_wrote(string rules, bool requireExpiry, long maxKeys, long purged)
     {
         var state = PlannerKit.State(fields: [(StateFields.StandardRules, rules), (StateFields.StandardPurged, purged == 0 ? string.Empty : purged.ToString(System.Globalization.CultureInfo.InvariantCulture))]);
 
@@ -296,8 +359,7 @@ public class StageDriverToleratedStartTests(RedisContainerFixture fixture)
 
     [Theory]
     [InlineData("")]
-    [InlineData("*")]
-    [InlineData("*:2")]
+    [InlineData("*:0")]
     [InlineData("x")]
     [InlineData("3")]
     [InlineData("3:2")]
@@ -364,6 +426,31 @@ public class StageDriverToleratedStartTests(RedisContainerFixture fixture)
             fixture,
             options: new StageDriverOptions { NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero, CopiedSoak = TimeSpan.Zero, Leftovers = new KeyMoveLeftoverSettings { MaxStandardKeys = 5, LogKeyNames = names } },
             wrapSequence: wrapSequence);
+
+    // Runs the step, as the leader would between the read of a recovery and its write, before the first transition.
+    private sealed class ClearingFirst(ITransitionSequence inner, Func<Task> step) : ITransitionSequence
+    {
+        private int _done;
+
+        public Task<bool> CanActivateClaimAsync(string group, bool bindPublication, CancellationToken cancellationToken) =>
+            inner.CanActivateClaimAsync(group, bindPublication, cancellationToken);
+
+        public async Task<TransitionResult> RunAsync(string group, StateExpectation expected, StateTarget target, SequenceOptions? sequence, CancellationToken cancellationToken)
+        {
+            if (Interlocked.Exchange(ref _done, 1) == 0)
+            {
+                await step();
+            }
+
+            return await inner.RunAsync(group, expected, target, sequence, cancellationToken);
+        }
+
+        public Task<TransitionResult> AbandonAsync(string group, bool advertAcknowledges, long updatedAt, SequenceOptions? sequence, CancellationToken cancellationToken) =>
+            inner.AbandonAsync(group, advertAcknowledges, updatedAt, sequence, cancellationToken);
+
+        public Task<TransitionResult> ResumeAsync(string group, SequenceOptions? sequence, CancellationToken cancellationToken) =>
+            inner.ResumeAsync(group, sequence, cancellationToken);
+    }
 
     // The first transition that completes is reported as uncertain, as when the leader fails after DURABLE landed and before it saw the reply.
     private sealed class LosingCompletion(ITransitionSequence inner) : ITransitionSequence

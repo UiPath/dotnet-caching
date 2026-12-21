@@ -39,13 +39,14 @@ internal sealed partial class StageDriver
         }
     }
 
-    /// <summary>The detail of the alert a tolerated start left with its transition, while the state is the one that transition made; null when there is none.</summary>
-    internal static string? ToleratedStandard(StateRecord state)
-    {
-        var saved = state.Field(StateFields.StandardTolerated);
-        var prefix = state.Id + ":";
-        return saved.StartsWith(prefix, StringComparison.Ordinal) ? saved[prefix.Length..] : null;
-    }
+    /// <summary>The detail of the alert a tolerated start left with its transition, while the state is the one that transition made or a reassert of it; null when there is none.</summary>
+    internal static string? ToleratedStandard(StateRecord state) =>
+        ToleratedUnder(state) is { } stored ? state.Field(StateFields.StandardTolerated)[(stored.Length + 1)..] : null;
+
+    /// <summary>What a reassert that gives the state of a tolerated start the identity <paramref name="newId"/> stores in <see cref="StateFields.StandardToleratedAs"/>, so the alert that is still owed is raised under it; null when none is owed.
+    /// The alert itself is not written again: one the leader raises and removes while the reassert runs stays removed.</summary>
+    internal static string? ToleratedAs(StateRecord state, string newId) =>
+        ToleratedUnder(state) is { } stored ? $"{stored}:{newId}" : null;
 
     // A start whose allowed keys are not written gives back the claim it took and stops.
     internal async Task<TransitionResult?> AllowedKeysUnwrittenAsync(string group, StateTarget target, InstanceMoveGateInput? gate, TransitionSpec spec, string token, CancellationToken cancellationToken)
@@ -61,6 +62,20 @@ internal sealed partial class StageDriver
         }
 
         return new TransitionResult(TransitionOutcome.StateChanged, Detail: AllowedKeysNotWritten);
+    }
+
+    // The identity the pending alert was stored under, when the state is that identity or a reassert bound the alert to it.
+    private static string? ToleratedUnder(StateRecord state)
+    {
+        var saved = state.Field(StateFields.StandardTolerated);
+        var split = saved.IndexOf(':', StringComparison.Ordinal);
+        if (split <= 0)
+        {
+            return null;
+        }
+
+        var stored = saved[..split];
+        return stored == state.Id || state.Field(StateFields.StandardToleratedAs) == $"{stored}:{state.Id}" ? stored : null;
     }
 
     private static bool? CheckedJournal(StateRecord state) => state.ContractJournalChecked ? !state.ContractJournalUnavailable : null;
@@ -319,7 +334,7 @@ internal sealed partial class StageDriver
     {
         try
         {
-            await services.Scripts.FieldsAsync(services.Names.State(group), id, [], [StateFields.StandardTolerated], Fence(group)).ConfigureAwait(false);
+            await services.Scripts.FieldsAsync(services.Names.State(group), id, [], [StateFields.StandardTolerated, StateFields.StandardToleratedAs], Fence(group)).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
@@ -499,10 +514,19 @@ internal sealed partial class StageDriver
         var clear = new List<string>(spec.TakeClaim ? [StateFields.PendToken, StateFields.PendUncertain, .. generationClear] : generationClear);
         if (spec.Code == "X1")
         {
-            // A start decides what the purge before copying may delete, whoever leads by then: it stores the rules of the keys it accepted, or those of a start that accepted none, over the ones an earlier start left, and starts their count again.
-            // It always stores them, so a state that holds none was not written by this start and its purge deletes nothing.
-            clear.Add(StateFields.StandardPurged);
-            fields.Add((StateFields.StandardRules, plan.StandardRules ?? PurgeRules.Encode(null, requireExpiry: false)));
+            // A start decides what the purge before copying may delete, whoever leads by then: it stores the rules of the keys it accepted, or that it accepted none, over what an earlier start left, and starts their count again.
+            // It always stores one of the two, so a state that holds neither was not written by this start and its purge deletes nothing. A start that accepted none leaves no rules, which a leader of an earlier build reads as it always did.
+            clear.AddRange([StateFields.StandardPurged, StateFields.StandardReserve, StateFields.StandardToleratedAs]);
+            if (plan.StandardRules is { } rules)
+            {
+                fields.Add((StateFields.StandardRules, rules));
+                clear.Add(StateFields.StandardNoCount);
+            }
+            else
+            {
+                fields.Add((StateFields.StandardNoCount, PurgeRules.NoCount));
+                clear.Add(StateFields.StandardRules);
+            }
         }
 
         return new(

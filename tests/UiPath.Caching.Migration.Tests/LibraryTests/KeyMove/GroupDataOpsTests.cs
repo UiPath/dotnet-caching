@@ -288,22 +288,109 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
         var key = await kit.SetAsync(MoveSide.Standard, "a", "k0", Life);
-        kit.Kit.Topology.Layout = (layout, _) => new ClusterLayout([.. layout.Masters.Select(master => master with { ConfiguredReplicas = 1 })], layout.Unsettled, layout.ReplicaEndpoints);
         kit.Kit.Topology.Wait = (_, _) => 0;
         var state = await kit.StateAsync();
         var rules = Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 1));
 
         var act = () => Revalidating(kit, []).PurgeStandardAsync(kit.Group, rules, Ct);
 
-        (await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*not confirmed on a replica*no key is deleted*")).Which.Reason.Should().Be(PurgeRefusal.CountNotConfirmed);
+        (await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*not confirmed on every replica*no key is deleted*")).Which.Reason.Should().Be(PurgeRefusal.CountNotConfirmed);
         (await kit.ExistsAsync(key)).Should().BeTrue("the master of the state could fail and come back without the count");
         (await kit.StateAsync()).Field(StateFields.StandardPurged).Should().Be("0", "nothing was deleted, so a purge that fails here does not use up what the start accepted");
 
-        kit.Kit.Topology.Wait = (_, _) => 1;
+        kit.Kit.Topology.Wait = null;
 
         (await Revalidating(kit, []).PurgeStandardAsync(kit.Group, rules, Ct)).Should().BeTrue();
         (await kit.ExistsAsync(key)).Should().BeFalse();
         (await kit.StateAsync()).Field(StateFields.StandardPurged).Should().Be("1");
+    }
+
+    [Fact]
+    public async Task A_count_that_one_replica_of_two_confirmed_deletes_no_key()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var key = await kit.SetAsync(MoveSide.Standard, "a", "k0", Life);
+        var acknowledged = 1L;
+        kit.Kit.Topology.Role = () => FakeRoles.Master(2);
+        kit.Kit.Topology.Wait = (_, _) => Interlocked.Read(ref acknowledged);
+        var state = await kit.StateAsync();
+        var rules = Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 1));
+
+        var act = () => Revalidating(kit, []).PurgeStandardAsync(kit.Group, rules, Ct);
+
+        (await act.Should().ThrowAsync<PurgeRefusedException>()).Which.Reason.Should().Be(PurgeRefusal.CountNotConfirmed);
+        (await kit.ExistsAsync(key)).Should().BeTrue("the replica that did not confirm could be promoted without the count");
+        kit.Kit.Topology.WaitAsked.Should().OnlyContain(asked => asked == 2, "the count is asked of every replica the master reports");
+
+        Interlocked.Exchange(ref acknowledged, 2);
+
+        (await Revalidating(kit, []).PurgeStandardAsync(kit.Group, rules, Ct)).Should().BeTrue();
+        (await kit.ExistsAsync(key)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_count_is_not_confirmed_while_the_master_reports_fewer_replicas_than_it_is_set_up_with()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var key = await kit.SetAsync(MoveSide.Standard, "a", "k0", Life);
+        kit.Kit.Topology.Layout = (layout, _) => new ClusterLayout([.. layout.Masters.Select(master => master with { ConfiguredReplicas = 2 })], layout.Unsettled, layout.ReplicaEndpoints);
+        kit.Kit.Topology.Role = () => FakeRoles.Master(1);
+        kit.Kit.Topology.Wait = (_, _) => 1;
+        var state = await kit.StateAsync();
+
+        var act = () => Revalidating(kit, []).PurgeStandardAsync(kit.Group, Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 1)), Ct);
+
+        (await act.Should().ThrowAsync<PurgeRefusedException>()).Which.Reason.Should().Be(PurgeRefusal.CountNotConfirmed);
+        (await kit.ExistsAsync(key)).Should().BeTrue("the replica that is away could come back without the count");
+        (await kit.StateAsync()).Field(StateFields.StandardPurged).Should().BeEmpty("the count was never written");
+    }
+
+    [Fact]
+    public async Task A_failed_reservation_does_not_put_its_count_back_over_the_one_another_leader_wrote_since()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var key = await kit.SetAsync(MoveSide.Standard, "a", "k0", Life);
+        kit.Kit.Topology.Wait = (_, _) => 0;
+        var overtaken = 0;
+        kit.Kit.Topology.BeforeWait = async (_, _) =>
+        {
+            // Another leader held the lease in between, deleted keys and stored its count. The lease keeps its token over the gap, so the token does not tell the two apart.
+            if (Interlocked.Exchange(ref overtaken, 1) == 0)
+            {
+                await kit.Kit.Db.HashSetAsync(kit.Kit.StateKey, [new HashEntry(StateFields.StandardPurged, "3"), new HashEntry(StateFields.StandardReserve, "another")]);
+            }
+        };
+        var state = await kit.StateAsync();
+
+        var act = () => Revalidating(kit, []).PurgeStandardAsync(kit.Group, Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 5)), Ct);
+
+        (await act.Should().ThrowAsync<PurgeRefusedException>()).Which.Reason.Should().Be(PurgeRefusal.CountNotConfirmed);
+        (await kit.ExistsAsync(key)).Should().BeTrue();
+        var after = await kit.StateAsync();
+        after.Field(StateFields.StandardPurged).Should().Be("3", "the count from before this purge is older than what the other leader stored");
+        after.Field(StateFields.StandardReserve).Should().Be("another");
+    }
+
+    [Fact]
+    public async Task A_purge_that_another_one_overtook_since_it_read_the_count_reserves_nothing()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var key = await kit.SetAsync(MoveSide.Standard, "a", "k0", Life);
+        var state = await kit.StateAsync();
+        var asked = 0;
+        kit.Space.OnOwnerOf = _ =>
+        {
+            if (Interlocked.Increment(ref asked) == 1)
+            {
+                kit.Kit.Db.HashSet(kit.Kit.StateKey, [new HashEntry(StateFields.StandardPurged, "4"), new HashEntry(StateFields.StandardReserve, "another")]);
+            }
+        };
+
+        var act = () => Revalidating(kit, []).PurgeStandardAsync(kit.Group, Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 5)), Ct);
+
+        (await act.Should().ThrowAsync<PurgeRefusedException>()).Which.Reason.Should().Be(PurgeRefusal.CountNotConfirmed);
+        (await kit.ExistsAsync(key)).Should().BeTrue("the count this purge read is not the one the state holds");
+        (await kit.StateAsync()).Field(StateFields.StandardPurged).Should().Be("4");
     }
 
     [Fact]
@@ -383,7 +470,7 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
         PurgeRules.Of(await kit.StateAsync()).Should().Be(new PurgeRules(RequireExpiry: true, MaxKeys: 0), "no start wrote this state, so nothing says what a purge may delete");
         PurgeRules.Spent(await kit.StateAsync()).Should().Be(0);
 
-        await kit.Kit.Db.HashSetAsync(kit.Kit.StateKey, StateFields.StandardRules, PurgeRules.Encode(null, requireExpiry: false));
+        await kit.Kit.Db.HashSetAsync(kit.Kit.StateKey, StateFields.StandardNoCount, PurgeRules.NoCount);
         PurgeRules.Of(await kit.StateAsync()).Should().Be(new PurgeRules(RequireExpiry: false, MaxKeys: null), "a start that accepted no key says so");
 
         await kit.Kit.Db.HashSetAsync(kit.Kit.StateKey, StateFields.StandardRules, PurgeRules.Encode(3, requireExpiry: true));

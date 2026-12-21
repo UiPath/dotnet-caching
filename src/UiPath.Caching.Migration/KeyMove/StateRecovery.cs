@@ -366,12 +366,14 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
 
     // A start that accepted standard keys leaves its alert in the state under the identity of its transition, and the leader raises it once. A reassert of that same committed state gives it a new identity before the alert was raised,
     // so the alert is bound to the new one. A recovery that rebuilds any other state leaves it: that start is not the state it makes.
+    // The control records are committed before the state is marked durable, so the committed records decide, not the mark: a leader that failed between the two left a start that did commit.
+    // Only the binding is written. The alert stays as the state holds it when the reassert lands, so one the leader raised and removed in the meantime is not brought back.
     private static List<(string Field, string Value)> WithToleratedAlert(List<(string Field, string Value)> set, in RecoveryEvidence evidence, StateRecord? current, string newId)
     {
-        if (current is { Durable: true } && current.Id == evidence.CommittedId && (current.State, current.Direction) == (evidence.State, evidence.Direction)
-            && StageDriver.ToleratedStandard(current) is { } detail)
+        if (current is not null && current.Id == evidence.CommittedId && (current.State, current.Direction) == (evidence.State, evidence.Direction)
+            && StageDriver.ToleratedAs(current, newId) is { } binding)
         {
-            set.Add((StateFields.StandardTolerated, $"{newId}:{detail}"));
+            set.Add((StateFields.StandardToleratedAs, binding));
         }
 
         return set;
