@@ -13,6 +13,9 @@ public sealed class MoverConcurrencyTests(RedisFixture fixture)
     // A SCAN count far above the keys of the shared test database, so the 12 keys of the test arrive in one page and can overlap.
     private const int WholeDatabaseScanCount = 10_000_000;
 
+    // How long a running key waits for the mover to close the window of its batch before the test fails.
+    private static readonly TimeSpan ClosedWithin = TimeSpan.FromSeconds(30);
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
@@ -44,43 +47,44 @@ public sealed class MoverConcurrencyTests(RedisFixture fixture)
         await kit.SeedAsync(keys);
         var meeting = new Meeting(4);
 
-        // SCAN does not return the keys in the order they were written, so the key that ends the batch is the first one the mover starts.
+        // SCAN does not return the keys in the order they were written, so the key that ends the batch is the first one to arrive.
+        // It waits for the window to fill, so its answer is still pending when the mover has started every key the window takes.
         string? stopper = null;
-        var ending = new TaskCompletionSource<MoveResult?>();
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // One wait for every running key, so a mover that never closes the window fails the test once and at once for the keys after.
+        var released = new Lazy<Task>(() => closed.Task.WaitAsync(ClosedWithin, Ct));
         var target = new CountingTarget(kit.Target)
         {
-            Before = (key, _) => Interlocked.CompareExchange(ref stopper, key, null) is null ? EndingAsync() : RunningAsync(),
+            Before = async (key, _) =>
+            {
+                var first = Interlocked.CompareExchange(ref stopper, key, null) is null;
+                await meeting.ArriveAsync();
+                if (first)
+                {
+                    return MoveResult.Skip(MoveResult.OwnershipLost);
+                }
+
+                // The running keys go on only once the mover says the window is closed, however long the answer that ends the batch takes to reach it.
+                try
+                {
+                    await released.Value;
+                }
+                catch (TimeoutException)
+                {
+                    Assert.Fail($"The mover did not close the window of the batch within {ClosedWithin.TotalSeconds:0} s.");
+                }
+
+                return null;
+            },
         };
 
-        await RunAsync(kit, target, 4);
+        await RunAsync(kit, target, 4, () => closed.TrySetResult());
 
         meeting.Peak.Should().Be(4);
         target.Total.Should().Be(4, "the keys beyond the window were never started");
         target.TotalMoved.Should().Be(3, "the three keys that were running finished");
         (await kit.Db.StringGetAsync(kit.Kit.L(stopper!))).HasValue.Should().BeTrue("the key that ended the batch stays where it was");
-
-        // The mover awaits the answer before the other keys start, and does no I/O after it,
-        // so it takes the answer and closes the batch inside the call that sets it: no running key goes on before that.
-        Task<MoveResult?> EndingAsync()
-        {
-            _ = AnswerAsync();
-            return ending.Task;
-
-            async Task AnswerAsync()
-            {
-                await meeting.ArriveAsync();
-                ending.SetResult(MoveResult.Skip(MoveResult.OwnershipLost));
-                closed.SetResult();
-            }
-        }
-
-        async Task<MoveResult?> RunningAsync()
-        {
-            await meeting.ArriveAsync();
-            await closed.Task;
-            return null;
-        }
     }
 
     [Theory]
@@ -105,11 +109,11 @@ public sealed class MoverConcurrencyTests(RedisFixture fixture)
         probing.Decoding.Count(decoded => decoded).Should().Be(5);
     }
 
-    private static async Task RunAsync(MoverKit kit, CountingTarget target, int width)
+    private static async Task RunAsync(MoverKit kit, CountingTarget target, int width, Action? batchClosed = null)
     {
         var unit = (await kit.Units.ListAsync(Ct)).Single();
         var options = MoverKit.Quick with { KeyConcurrency = width, ScanCount = WholeDatabaseScanCount };
-        var runner = new MoverUnitRunner(kit.Kit.Group, unit, MoverKit.MoveId, kit.Kit.Id, _ => Task.FromResult(true), kit.Kit.Plane, kit.Space, new Dictionary<string, IMoveTarget> { [kit.Kit.Cid] = target }, string.Empty, options, NoLimit.Instance, kit.Kit.Clock, new ThrottledAlerts(null, kit.Kit.Clock, TimeSpan.Zero));
+        var runner = new MoverUnitRunner(kit.Kit.Group, unit, MoverKit.MoveId, kit.Kit.Id, _ => Task.FromResult(true), kit.Kit.Plane, kit.Space, new Dictionary<string, IMoveTarget> { [kit.Kit.Cid] = target }, string.Empty, options, NoLimit.Instance, kit.Kit.Clock, new ThrottledAlerts(null, kit.Kit.Clock, TimeSpan.Zero)) { BatchClosed = batchClosed };
         await runner.RunOnceAsync(kit.Kit.Plane.Data!, Ct);
     }
 
