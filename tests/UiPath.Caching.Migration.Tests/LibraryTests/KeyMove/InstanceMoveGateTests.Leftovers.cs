@@ -14,7 +14,7 @@ public sealed partial class InstanceMoveGateTests
 
         var failure = (await CheckAsync(WithSource(Ready(), inventory))).Single(item => item.Gate == SourceInventoryGate);
 
-        failure.Reason.Should().MatchRegex("^invalid=0,foreign_source_keys=1,in_place=1/0,in_place_no_ttl=0,base=0,listing=[0-9A-F]{64}$");
+        failure.Reason.Should().MatchRegex("^invalid=0,foreign_source_keys=1,in_place=1/0,in_place_no_ttl=0,unclaimed=0/0,unclaimed_no_ttl=0,base=0,listing=[0-9A-F]{64}$");
     }
 
     [Fact]
@@ -24,7 +24,7 @@ public sealed partial class InstanceMoveGateTests
 
         var failure = (await CheckAsync(WithSource(Ready(), inventory))).Single(item => item.Gate == SourceInventoryGate);
 
-        failure.Reason.Should().MatchRegex("^invalid=1,foreign_source_keys=0,in_place=1/0,in_place_no_ttl=0,base=0,listing=[0-9A-F]{64}$");
+        failure.Reason.Should().MatchRegex("^invalid=1,foreign_source_keys=0,in_place=1/0,in_place_no_ttl=0,unclaimed=0/0,unclaimed_no_ttl=0,base=0,listing=[0-9A-F]{64}$");
     }
 
     [Fact]
@@ -57,7 +57,7 @@ public sealed partial class InstanceMoveGateTests
         }
         else
         {
-            failures.Should().ContainSingle().Which.Reason.Should().StartWith($"in_place_over_cap:in_place={leftovers}/{cap},in_place_no_ttl=0,base=0,caches=rows={leftovers},in_place_listing=");
+            failures.Should().ContainSingle().Which.Reason.Should().StartWith($"in_place_over_cap:in_place={leftovers}/{cap},in_place_no_ttl=0,unclaimed=0/0,unclaimed_no_ttl=0,base=0,caches=rows={leftovers},in_place_listing=");
         }
     }
 
@@ -78,7 +78,7 @@ public sealed partial class InstanceMoveGateTests
 
         var failure = (await CheckAsync(WithSource(Ready(), inventory), new InstanceMoveGateSettings { MaxInPlaceKeys = 10, MaxInPlacePercent = 100 })).Single(item => item.Gate == SourceInventoryGate);
 
-        failure.Reason.Should().StartWith("invalid=2,foreign_source_keys=0,in_place=1/10,in_place_no_ttl=0,base=0,");
+        failure.Reason.Should().StartWith("invalid=2,foreign_source_keys=0,in_place=1/10,in_place_no_ttl=0,unclaimed=0/0,unclaimed_no_ttl=0,base=0,");
     }
 
     [Theory]
@@ -101,7 +101,7 @@ public sealed partial class InstanceMoveGateTests
         failures.Any(failure => failure.Gate == SourceInventoryGate).Should().Be(!passes);
         if (!passes && cap > 0)
         {
-            failures.Single(failure => failure.Gate == SourceInventoryGate).Reason.Should().Contain($"in_place={leftovers}/{cap},in_place_no_ttl=0,base={movable},");
+            failures.Single(failure => failure.Gate == SourceInventoryGate).Reason.Should().Contain($"in_place={leftovers}/{cap},in_place_no_ttl=0,unclaimed=0/0,unclaimed_no_ttl=0,base={movable},");
         }
     }
 
@@ -131,7 +131,7 @@ public sealed partial class InstanceMoveGateTests
         decision.Failures.Where(failure => failure.Gate == SourceInventoryGate).Should().BeEmpty();
         var alert = report.AlertFor(gatePassed: true, bound: true)!;
         alert.Code.Should().Be("instance_leftovers_tolerated");
-        alert.Detail.Should().Be("in_place=2/5,in_place_no_ttl=0,base=100,caches=rows=2,in_place_listing=" + inventory.InPlaceLeftovers.Digest);
+        alert.Detail.Should().Be("in_place=2/5,in_place_no_ttl=0,unclaimed=0/0,unclaimed_no_ttl=0,base=100,caches=rows=2,in_place_listing=" + inventory.InPlaceLeftovers.Digest);
         foreach (var key in inventory.InPlaceLeftovers.Keys)
         {
             alert.Detail.Should().NotContain(key);
@@ -264,7 +264,7 @@ public sealed partial class InstanceMoveGateTests
         {
             var failure = (await CheckAsync(WithSource(Ready(), inventory), settings)).Single(item => item.Gate == SourceInventoryGate);
 
-            failure.Reason.Should().MatchRegex("^invalid=0,foreign_source_keys=0,in_place=3/(10|100),in_place_no_ttl=1,base=100,listing=");
+            failure.Reason.Should().MatchRegex("^invalid=0,foreign_source_keys=0,in_place=3/(10|100),in_place_no_ttl=1,unclaimed=0/0,unclaimed_no_ttl=0,base=100,listing=");
         }
     }
 
@@ -324,7 +324,7 @@ public sealed partial class InstanceMoveGateTests
 
         var failure = (await CheckAsync(WithSource(Ready(), inventory), new InstanceMoveGateSettings { MaxInPlacePercent = 50 })).Single(item => item.Gate == SourceInventoryGate);
 
-        failure.Reason.Should().StartWith("in_place_over_cap:in_place=6/5,in_place_no_ttl=0,base=10,", "a SCAN repeat must not raise the cap");
+        failure.Reason.Should().StartWith("in_place_over_cap:in_place=6/5,in_place_no_ttl=0,unclaimed=0/0,unclaimed_no_ttl=0,base=10,", "a SCAN repeat must not raise the cap");
     }
 
     [Fact]

@@ -136,7 +136,7 @@ public sealed partial class InstanceMoveGateTests
         (await CheckAsync(input)).Should().BeEmpty("the check before the claim and the bound gate read the same fresh scans in one step");
 
         time.Advance(InventoryMoverStatus.ReuseFor);
-        var sourceOnly = () => source.ReadForGateAsync(generations, RecordSide.Src, input.Settings.ForeignSourceKeyListingMaxBytes, new(true, LeftoversAsBefore: true), Ct);
+        var sourceOnly = () => source.ReadForGateAsync(generations, RecordSide.Src, input.Settings.ForeignSourceKeyListingMaxBytes, new(true, InPlaceAsBefore: true, UnclaimedAsBefore: true), Ct);
         (await sourceOnly.Should().ThrowAsync<InstanceEvidenceException>()).WithMessage(InstanceInventoryCache.Pending);
         await source.GateInventoryFlight;
         time.Advance(TimeSpan.FromSeconds(2));

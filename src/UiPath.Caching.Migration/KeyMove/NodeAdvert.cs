@@ -14,6 +14,11 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
 
     /// <summary>The node's claim scripts accept the fields of an instance move claim.</summary>
     public const string InstanceClaim = "im_claim";
+    /// <summary>The prefix of the token that carries the node's leftover caps, written as <see cref="InstanceMoveGateSettings.AdvertisedLeftoverCaps"/>; a node whose caps tolerate nothing advertises none.</summary>
+    public const string LeftoverCapsPrefix = "lc=";
+    /// <summary>How a report writes the leftover caps of a node that advertises none.</summary>
+    public const string NoLeftoverCaps = "none";
+
     public const int SnapshotBucket = 5;
 
     private const string ReadersPrefix = "km_readers=";
@@ -33,6 +38,9 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
 
     /// <summary>The node runs a build that keeps the marker binding: the forward generation.</summary>
     public bool HasBinding => Has(Binding);
+
+    /// <summary>The leftover caps the node advertised; null when it advertised none, as a node that tolerates nothing and a build that knows no caps both do.</summary>
+    public string? LeftoverCaps => Tokens.FirstOrDefault(t => t.StartsWith(LeftoverCapsPrefix, StringComparison.Ordinal))?[LeftoverCapsPrefix.Length..];
 
     public bool Bypasses => Has(Bypass);
 

@@ -124,6 +124,13 @@ internal static partial class InstanceMoveGates
         if (CurrentView(input, options, sample, authoritative, role, now, window, failures) is { } current)
         {
             failures.AddRange(StartGates.Readiness(current, options, sidesOnInstances: true));
+
+            // The views are read after the inventories and a fresh node may have joined or restarted since the first look, so the caps are compared here as well, whichever side shows the difference.
+            if (input.CompareLeftoverCaps && window.Pending is null && InstanceGateInputs.LeftoverFleetRefusalOf(input.Settings, current.Fresh) is { } disagreement && !failures.Contains(disagreement))
+            {
+                failures.Add(disagreement);
+            }
+
             foreach (var advert in current.Advertised.Where(node => node.SnapshotSeconds.HasValue))
             {
                 window.Include(now + (current.StaleAfter - advert.Age - TimeSpan.FromSeconds(advert.SnapshotSeconds!.Value)));

@@ -258,6 +258,87 @@ public sealed class InstanceMoveGateConfigurationTests
         settings.InPlaceCap(movable).Should().Be(expected);
     }
 
+    [Fact]
+    public void The_unclaimed_caps_default_to_zero_and_tolerate_nothing_so_an_unset_section_changes_nothing()
+    {
+        var settings = InstanceMoveGateConfiguration.Bind(Input(), Configuration().GetSection("Router")).Settings;
+
+        settings.MaxUnclaimedKeys.Should().Be(0);
+        settings.MaxUnclaimedPercent.Should().Be(0);
+        settings.UnclaimedCap(1_000_000).Should().Be(0);
+        settings.UnclaimedEnabled.Should().BeFalse();
+        settings.InPlaceEnabled.Should().BeFalse();
+    }
+
+    [Fact]
+    public void The_router_section_binds_the_unclaimed_caps_under_InstanceMove_Leftovers_apart_from_the_in_place_ones()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Router:InstanceMove:Leftovers:MaxUnclaimedKeys"] = "9",
+            ["Router:InstanceMove:Leftovers:MaxUnclaimedPercent"] = "1.5",
+        }).Build();
+
+        var settings = InstanceMoveGateConfiguration.Bind(Input(), configuration.GetSection("Router")).Settings;
+
+        settings.MaxUnclaimedKeys.Should().Be(9);
+        settings.MaxUnclaimedPercent.Should().Be(1.5m);
+        settings.UnclaimedEnabled.Should().BeTrue();
+        settings.InPlaceEnabled.Should().BeFalse("an unclaimed cap tolerates no in-place key");
+        settings.MaxInPlaceKeys.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("-1", "0")]
+    [InlineData("0", "-0.5")]
+    [InlineData("0", "100.5")]
+    [InlineData("-3", "101")]
+    public void A_negative_unclaimed_cap_or_a_percent_above_100_is_refused_at_startup_with_a_message_that_names_the_settings(string keys, string percent)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Router:InstanceMove:Leftovers:MaxUnclaimedKeys"] = keys,
+            ["Router:InstanceMove:Leftovers:MaxUnclaimedPercent"] = percent,
+        }).Build();
+
+        var read = () => InstanceMoveGateConfiguration.Bind(Input(), configuration.GetSection("Router"));
+
+        read.Should().Throw<InvalidOperationException>().WithMessage("*Router:InstanceMove:Leftovers*MaxUnclaimedKeys*MaxUnclaimedPercent*0 to 100*");
+    }
+
+    [Theory]
+    [InlineData("0", "100")]
+    [InlineData("0", "0")]
+    [InlineData("1", "0.01")]
+    public void The_limits_of_the_unclaimed_caps_are_valid(string keys, string percent)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Router:InstanceMove:Leftovers:MaxUnclaimedKeys"] = keys,
+            ["Router:InstanceMove:Leftovers:MaxUnclaimedPercent"] = percent,
+        }).Build();
+
+        InstanceMoveGateConfiguration.Bind(Input(), configuration.GetSection("Router")).Settings.LeftoversAreValid.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(0, 0, 1000, 0)]
+    [InlineData(10, 0, 1000, 10)]
+    [InlineData(0, 5, 1000, 50)]
+    [InlineData(10, 5, 1000, 50)]
+    [InlineData(80, 5, 1000, 80)]
+    [InlineData(0, 0.5, 999, 4)]
+    [InlineData(3, 0.5, 10, 3)]
+    [InlineData(0, 50, 0, 0)]
+    [InlineData(0, 100, 7, 7)]
+    public void The_effective_unclaimed_cap_is_the_larger_of_the_count_and_the_percent_of_the_movable_keys_rounded_down(long keys, double percent, long movable, long expected)
+    {
+        var settings = new InstanceMoveGateSettings { MaxUnclaimedKeys = keys, MaxUnclaimedPercent = (decimal)percent, MaxInPlaceKeys = 99 };
+
+        settings.UnclaimedCap(movable).Should().Be(expected, "the in-place cap has no part in it");
+        settings.NeedsDistinctBase.Should().Be(percent > 0);
+    }
+
     private static InstanceMoveGateInput Input()
     {
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);

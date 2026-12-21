@@ -95,7 +95,8 @@ public sealed class InstanceLeftoverTests
 
         inventory.InPlaceLeftovers.Count.Should().Be(0);
         inventory.ForeignSourceKeys.Should().HaveCount(1);
-        inventory.Invalid.Should().Be(1);
+        inventory.UnclaimedLeftovers.Count.Should().Be(1, "a key under the data affix that no cache claims is an unclaimed leftover, which the gate tolerates only under its own caps");
+        inventory.WithLeftoversAsBefore().Invalid.Should().Be(1, "with both caps at zero it counts as invalid, as it always did");
     }
 
     [Fact]

@@ -85,6 +85,12 @@ internal static partial class InstanceMoveGates
             return new InstanceGateDecision([refused]);
         }
 
+        // As the allowed keys, the caps are this node's own settings: only a fresh start asks the fleet to agree on them.
+        if (window.Pending is null && input.LeftoverFleetRefusal is { } disagreement)
+        {
+            return new InstanceGateDecision([disagreement]);
+        }
+
         if (CheckGateReaders(input, window) is { } unavailable)
         {
             return new InstanceGateDecision([unavailable]);
@@ -281,7 +287,7 @@ internal static partial class InstanceMoveGates
         }
 
         var (holdSource, holdDestination) = PairHolds(input);
-        var (source, reusedSource) = await ReadInventoryAsync(input, window, RecordSide.Src, input.Settings.ForeignSourceKeyListingMaxBytes, SourceInventory, failures, new(refresh, Held: holdSource, DistinctMovable: input.Settings.MaxInPlacePercent > 0, LeftoversAsBefore: !input.Settings.LeftoversEnabled, NameSamples: input.Settings.LogKeyNames), cancellationToken).ConfigureAwait(false);
+        var (source, reusedSource) = await ReadInventoryAsync(input, window, RecordSide.Src, input.Settings.ForeignSourceKeyListingMaxBytes, SourceInventory, failures, new(refresh, Held: holdSource, DistinctMovable: input.Settings.NeedsDistinctBase, InPlaceAsBefore: !input.Settings.InPlaceEnabled, NameSamples: input.Settings.LogKeyNames, UnclaimedAsBefore: !input.Settings.UnclaimedEnabled), cancellationToken).ConfigureAwait(false);
         var (destination, reusedDestination) = await ReadInventoryAsync(input, window, RecordSide.Dst, null, DestinationEmpty, failures, new(refresh, Held: holdDestination), cancellationToken).ConfigureAwait(false);
         // The router writes the group's receiving streams and slot controls before any pend, so they are its own records at the start too.
         CheckInventories(input, source, destination, failures, allowStreams: true, window);
@@ -453,7 +459,7 @@ internal static partial class InstanceMoveGates
         var destination = SampleCloseFlagsAsync(input.Destination, group, period, window.AuthorizesTransition, stop.Token);
         try
         {
-            return await ReadInventoryAsync(input, window, RecordSide.Src, null, KeyMoveGateIds.CloseInventory, failures, new(refresh, DistinctMovable: input.Settings.MaxInPlacePercent > 0), cancellationToken).ConfigureAwait(false);
+            return await ReadInventoryAsync(input, window, RecordSide.Src, null, KeyMoveGateIds.CloseInventory, failures, new(refresh, DistinctMovable: input.Settings.NeedsDistinctBase, UnclaimedAsBefore: !input.Settings.UnclaimedEnabled), cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -488,9 +494,10 @@ internal static partial class InstanceMoveGates
     private static void CheckCloseResidue(InstanceMoveGateInput input, StateRecord state, InstanceInventory inventory, GateWindow window, List<GateFailure> failures)
     {
         var caches = input.Caches;
-        // The close never fails on a leftover that passed the safety test, whatever the caps of the leader that runs it: the caps are not stored with the move, and a replacement leader may hold others, or a percent cap whose data has drained.
-        // It only reports growth, and only when this leader's cap is above zero and the count passes it.
-        window.Leftovers = InstanceLeftoverReport.Of(inventory, input.Settings.InPlaceCap(inventory.CapBase), atClose: true);
+        // An in-place leftover that passed the safety test never fails the close, whatever the caps of the leader that runs it: a cache explains it, and the caps are not stored with the move.
+        // An unclaimed key has no cache that explains it, so the close reads that kind with this leader's caps: with both at zero it is an invalid key, as before the kind existed, and so blocks the close; with a cap above zero it never fails the close.
+        // Either kind only reports growth, and only when this leader's cap for it is above zero and the count passes it.
+        window.Leftovers = InstanceLeftoverReport.Of(inventory, input.Settings.InPlaceCap(inventory.CapBase), atClose: true, unclaimedCap: input.Settings.UnclaimedCap(inventory.CapBase));
         if (inventory.Invalid > 0 || !CloseCachesKnown(caches, state, inventory))
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseInventory, "unclassified_source_residue"));
@@ -662,19 +669,33 @@ internal static partial class InstanceMoveGates
     // The source inventory against the foreign key approval and the leftover cap. With no cap, the read has already classified a leftover as the invalid or foreign key it was before the class existed.
     private static void CheckSourceKeys(InstanceMoveGateSettings settings, InstanceInventory source, List<GateFailure> failures, GateWindow? window)
     {
-        var report = InstanceLeftoverReport.Of(source, settings.InPlaceCap(source.CapBase), atClose: false, settings.LogKeyNames ? LoggedKeyNames : 0);
-        var enabled = settings.LeftoversEnabled;
-        var counted = enabled ? source : source.WithLeftoversAsBefore();
+        var report = InstanceLeftoverReport.Of(source, settings.InPlaceCap(source.CapBase), atClose: false, settings.LogKeyNames ? LoggedKeyNames : 0, settings.UnclaimedCap(source.CapBase));
+        var counted = source;
+        if (!settings.InPlaceEnabled)
+        {
+            counted = counted.WithInPlaceLeftoversAsBefore();
+        }
+
+        if (!settings.UnclaimedEnabled)
+        {
+            counted = counted.WithUnclaimedLeftoversAsBefore();
+        }
+
         // A leftover with no expiry is no leftover the start may tolerate when it asks for one, whatever the caps say; its count is on the gate line.
-        var noExpiry = enabled && settings.RequireExpiry && report.NoTtl > 0;
+        var noExpiry = settings.RequireExpiry && ((settings.InPlaceEnabled && report.NoTtl > 0) || (settings.UnclaimedEnabled && report.UnclaimedNoTtl > 0));
         if (counted.Invalid > 0 || noExpiry || !settings.MatchesForeignSourceKeys(counted))
         {
             failures.Add(new GateFailure(SourceInventory, $"invalid={counted.Invalid},foreign_source_keys={counted.ForeignSourceKeys.Count},{report.Counts},listing={counted.ForeignSourceKeyListingSha256 ?? "not_collected"}"));
         }
 
-        if (enabled && report.InPlace > report.Cap)
+        if (settings.InPlaceEnabled && report.InPlace > report.Cap)
         {
             failures.Add(new GateFailure(SourceInventory, $"{InstanceLeftoverReport.OverCapReason}:{report.Detail}"));
+        }
+
+        if (settings.UnclaimedEnabled && report.Unclaimed > report.UnclaimedCap)
+        {
+            failures.Add(new GateFailure(SourceInventory, $"{InstanceLeftoverReport.UnclaimedOverCapReason}:{report.Detail}"));
         }
 
         window?.Leftovers = report;

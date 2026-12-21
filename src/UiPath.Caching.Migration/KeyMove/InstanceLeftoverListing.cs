@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Migration.KeyMove;
 
-/// <summary>Retains the distinct leftover in-place keys of an inventory within a budget for their encoded names and entries, charged as the foreign source key listing charges them. The listing is evidence for the operator: a key past the budget is still counted, with a 64-bit hash of its name for its distinctness, but its name is not kept, and the read never fails on it.</summary>
+/// <summary>Retains the distinct leftover keys of one kind in an inventory within a budget for their encoded names and entries, charged as the foreign source key listing charges them. The listing is evidence for the operator: a key past the budget is still counted, with a 64-bit hash of its name for its distinctness, but its name is not kept, and the read never fails on it.</summary>
 internal sealed class InstanceLeftoverListing(long limit, bool sampleNames = false)
 {
     /// <summary>How many of the smallest names are kept apart from the listing, for the start report.</summary>

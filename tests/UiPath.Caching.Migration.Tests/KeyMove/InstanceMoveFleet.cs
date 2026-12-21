@@ -587,6 +587,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             settings[$"{Section}:{setting}"] = value;
         }
 
+        foreach (var (setting, value) in _options.NodeRouterSettings?.Invoke(name) ?? new Dictionary<string, string>())
+        {
+            settings[$"{Section}:{setting}"] = value;
+        }
+
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var move = new InstanceMoveOptions
         {
@@ -769,6 +774,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>Settings of the router section, by name below it, such as <c>InstanceMove:Leftovers:MaxInPlaceKeys</c>.</summary>
         public IReadOnlyDictionary<string, string>? RouterSettings { get; init; }
+
+        /// <summary>Settings of one node by its name (<c>n0</c>, <c>n1</c>, ...), applied after <see cref="RouterSettings"/>, for a fleet whose nodes are configured apart.</summary>
+        public Func<string, IReadOnlyDictionary<string, string>?>? NodeRouterSettings { get; init; }
 
         /// <summary>The node cap of the mover rate in keys a second; null leaves it off.</summary>
         public double? GlobalKeysPerSecond { get; init; }

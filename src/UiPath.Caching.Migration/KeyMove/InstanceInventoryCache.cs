@@ -104,7 +104,7 @@ internal sealed class InstanceInventoryCache(TimeProvider time)
     private bool Accepted(Attempt attempt, GateInventoryRead request) =>
         (Fresh(attempt) || (request.Held && attempt.Read.IsCompleted)) && (request.Fence is null || attempt.Number > _fence.After);
 
-    private Attempt Start(ServerGeneration generation, ClusterLayout layout, long? foreignSourceKeyListingMaxBytes, string? allowed, (bool DistinctMovable, bool LeftoversAsBefore, bool NameSamples) shape, Func<CancellationToken, Task<InstanceInventory>> read, CancellationToken cancellationToken)
+    private Attempt Start(ServerGeneration generation, ClusterLayout layout, long? foreignSourceKeyListingMaxBytes, string? allowed, (bool DistinctMovable, bool InPlaceAsBefore, bool NameSamples, bool UnclaimedAsBefore) shape, Func<CancellationToken, Task<InstanceInventory>> read, CancellationToken cancellationToken)
     {
         var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var ended = new StrongBox<long>();
@@ -137,11 +137,11 @@ internal sealed class InstanceInventoryCache(TimeProvider time)
 
     private bool Recent(Attempt attempt) => !attempt.Read.IsCompleted || time.GetElapsedTime(attempt.Ended.Value) < RetryWindow;
 
-    private sealed record Attempt(ServerGeneration Generation, ClusterLayout Layout, long? ForeignSourceKeyListingMaxBytes, string? Allowed, (bool DistinctMovable, bool LeftoversAsBefore, bool NameSamples) Shape, Task<InstanceInventory> Read, long Began, StrongBox<long> Ended, long Number, CancellationTokenSource Cancellation)
+    private sealed record Attempt(ServerGeneration Generation, ClusterLayout Layout, long? ForeignSourceKeyListingMaxBytes, string? Allowed, (bool DistinctMovable, bool InPlaceAsBefore, bool NameSamples, bool UnclaimedAsBefore) Shape, Task<InstanceInventory> Read, long Began, StrongBox<long> Ended, long Number, CancellationTokenSource Cancellation)
     {
         public ScanSpan Span => new(Began, Read.IsCompleted ? Ended.Value : null);
 
-        public bool Matches(ServerGeneration generation, ClusterLayout layout, long? foreignSourceKeyListingMaxBytes, string? allowed, (bool DistinctMovable, bool LeftoversAsBefore, bool NameSamples) shape) =>
+        public bool Matches(ServerGeneration generation, ClusterLayout layout, long? foreignSourceKeyListingMaxBytes, string? allowed, (bool DistinctMovable, bool InPlaceAsBefore, bool NameSamples, bool UnclaimedAsBefore) shape) =>
             Generation == generation && ForeignSourceKeyListingMaxBytes == foreignSourceKeyListingMaxBytes && Allowed == allowed && Shape == shape && layout.SamePrimaries(Layout);
 
         // A scan for another generation or layout is no evidence any more.

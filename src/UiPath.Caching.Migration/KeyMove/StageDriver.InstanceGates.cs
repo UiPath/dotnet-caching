@@ -76,7 +76,7 @@ internal sealed partial class StageDriver
     private SequenceOptions RecoveringWithReports(SequenceOptions recovering) =>
         recovering with { RecheckInstanceGate = Reporting(recovering.RecheckInstanceGate!, (decided, decision) => ReportLeftovers(decided, decision, bound: true)) };
 
-    // What a gate found of leftover in-place keys is told on every decision, whether it passes or not: the gauges follow the last inventory, and the alerts repeat at most once a minute.
+    // What a gate found of leftover keys is told on every decision, whether it passes or not: the gauges follow the last inventory, and the alerts repeat at most once a minute.
     private void ReportLeftovers(string group, InstanceGateDecision decision, bool bound)
     {
         if (decision.Leftovers is not { } leftovers)
@@ -85,6 +85,7 @@ internal sealed partial class StageDriver
         }
 
         KeyMoveTelemetry.RecordLeftovers(group, leftovers.InPlace, leftovers.Cap);
+        KeyMoveTelemetry.RecordLeftovers(group, leftovers.Unclaimed, leftovers.UnclaimedCap, KeyMoveTelemetry.UnclaimedKind);
         if (leftovers.AlertFor(decision.Failures.Count == 0, bound) is { } alert)
         {
             Notify(group, alert.Code, alert.Detail);
