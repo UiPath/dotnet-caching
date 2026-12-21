@@ -137,6 +137,11 @@ internal sealed class RedisInfoWatch
             var reply = await ServerInfo.ReadAsync(server, [], cancellationToken).ConfigureAwait(false);
             return NodeInfo.Parse(unit, isReplica, reply ?? string.Empty, node);
         }
+        catch (Exception ex) when (isReplica && !RedisUtils.IsAdminModeRequired(ex) && RedisUtils.RefusesScript(ex))
+        {
+            // A replica that refuses INFO for good (an ACL, with admin mode on) is as unreadable as one the client refuses it for: it is not judged, and the primaries are. A primary that refuses stays a failure.
+            throw new RedisCommandException($"{RedisUtils.AdminModeRefusal}: INFO is refused on replica {node} of {unit}: {ex.Message}", ex);
+        }
         finally
         {
             limit.Release();

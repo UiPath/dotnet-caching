@@ -3,11 +3,11 @@ using System.Text.RegularExpressions;
 namespace UiPath.Caching.Redis;
 internal static class RedisUtils
 {
+    /// <summary>How the client words a refusal of an admin command on a connection without allowAdmin; the command's name follows.</summary>
+    internal const string AdminModeRefusal = "This operation is not available unless admin mode is enabled";
+
     /// <summary>Phrase a RESP server uses when it does not implement a command, matched as a case-insensitive substring, not a prefix: Redis answers <c>ERR unknown command 'X', with args beginning with:</c>, but a proxy can rewrite the <c>ERR</c> prefix and managed services phrase it their own way.</summary>
     private const string UnknownCommandErrorMessage = "unknown command";
-
-    /// <summary>How the client words a refusal of an admin command on a connection without allowAdmin; the command's name follows.</summary>
-    private const string AdminModeRefusal = "This operation is not available unless admin mode is enabled";
 
     private const int AdminModeSearchDepth = 4;
 

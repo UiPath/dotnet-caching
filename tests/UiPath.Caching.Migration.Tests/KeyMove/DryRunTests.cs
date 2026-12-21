@@ -79,6 +79,44 @@ public sealed class DryRunTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task A_replica_that_denies_INFO_does_not_stop_a_leader_run_whose_primary_reads_fine()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await SeedEveryClassAsync(kit);
+        var expected = await Runner(kit).RunAsync(Ct);
+        var units = new ProxyUnits(kit.Units, u =>
+        {
+            var replica = ScanRecordingServer.Over(u.Primary, out var denying);
+            denying.Info = InfoFault.Denied;
+            return u with { Replica = replica };
+        });
+        var options = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions());
+        var rate = AimdMoveRate.CreateDefault(units, options, kit.Kit.Clock);
+        var alerts = new List<KeyMoveAlert>();
+
+        var run = Runner(kit, rate: rate, units: units, alert: alerts.Add).RunAsync(stopOnFailedRead: true, Ct);
+
+        // The health reads really take a moment, each with a timeout timer that must not fire; the pacing timers of the keys do.
+        var healthTimeout = new KeyMoveMoverOptions().HealthTimeout;
+        while (!run.IsCompleted)
+        {
+            var next = kit.Kit.Time.NextTimerAsync(due => due != healthTimeout, Ct);
+            if (await Task.WhenAny(run, next) == run)
+            {
+                break;
+            }
+
+            kit.Kit.Time.Advance(await next);
+        }
+
+        var report = await run;
+        report.Scanned.Should().Be(expected.Scanned, "the run read the healthy primary instead of stopping on the replica");
+        Counts(report, kit.Kit.Cid).Should().BeEquivalentTo(Counts(expected, kit.Kit.Cid));
+        alerts.Should().NotContain(a => a.Code == "dry_run_paused");
+        alerts.Should().ContainSingle(a => a.Code == "health_admin_unavailable");
+    }
+
+    [Fact]
     public async Task A_paused_dry_run_reports_the_refused_health_read_while_it_waits()
     {
         await using var kit = await MoverKit.CreateAsync(fixture);
