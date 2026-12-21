@@ -351,7 +351,8 @@ internal static partial class InstanceMoveGates
         InstanceMoveGateInput input, StageDriverOptions options, GenerationPair generations, GateWindow window, List<GateFailure> failures, bool refresh, CancellationToken cancellationToken)
     {
         var (holdSource, holdDestination) = window.AuthorizesTransition ? PairHolds(input) : default;
-        var (source, reused) = await ReadInventoryAsync(input, window, RecordSide.Src, null, DrainGate, failures, new(refresh, Held: holdSource), cancellationToken).ConfigureAwait(false);
+        // The copy gate uses no leftover, so it reads both kinds as before the classes existed and asks no expiry of them.
+        var (source, reused) = await ReadInventoryAsync(input, window, RecordSide.Src, null, DrainGate, failures, new(refresh, Held: holdSource, InPlaceAsBefore: true, UnclaimedAsBefore: true), cancellationToken).ConfigureAwait(false);
         if (source is null)
         {
             return reused;

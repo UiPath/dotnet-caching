@@ -295,7 +295,7 @@ internal sealed class InstanceInventoryReader(
         {
             await foreach (var entry in ReadKeysAsync(primary, raw.Database, side.InventoryScopes, cancellationToken, asBefore, leaveOutAllowed: true, stored).ConfigureAwait(false))
             {
-                Tally(inventory, entry, stored);
+                Tally(inventory, entry);
             }
         }
 
@@ -320,14 +320,9 @@ internal sealed class InstanceInventoryReader(
         };
     }
 
-    // A key the operator allowed is left out. Any other key is counted, and a data, set or stream key also fills its hash slot.
-    private void Tally(InventoryTotals inventory, InventoryEntry entry, (InstanceAllowedKeys Keys, RecordSide Role)? stored)
+    // The keys the operator allowed were left out when the page was read, before any expiry was asked of them. Any other key is counted, and a data, set or stream key also fills its hash slot.
+    private void Tally(InventoryTotals inventory, InventoryEntry entry)
     {
-        if (IsAllowed(entry, stored))
-        {
-            return;
-        }
-
         inventory.Add(entry);
         if (entry.Class is not (InstanceKeyClass.Data or InstanceKeyClass.Set or InstanceKeyClass.Stream) || !side.TryGetLogicalKey(entry.Key, out var logical))
         {
