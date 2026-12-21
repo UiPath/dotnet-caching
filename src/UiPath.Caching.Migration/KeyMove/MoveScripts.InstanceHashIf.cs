@@ -71,5 +71,18 @@ internal sealed partial class MoveScripts
         return reply is null ? null : (long)reply == 1;
     }
 
-    private static RedisValue IfLife(long px, bool absolute) => px == KeepLife ? "-2" : absolute ? "@" + px.ToString(System.Globalization.CultureInfo.InvariantCulture) : Ttl(px);
+    private static RedisValue IfLife(long px, bool absolute)
+    {
+        if (px == KeepLife)
+        {
+            return "-2";
+        }
+
+        if (absolute)
+        {
+            return "@" + px.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        return Ttl(px);
+    }
 }

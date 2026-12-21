@@ -11,6 +11,7 @@ namespace UiPath.Caching.Tests.Redis;
 public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testContextAccessor)
 {
     private static readonly Dictionary<string, string?> Fields = new() { ["F"] = "0" };
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
 
     private readonly ManualTimeProvider _time = new(DateTimeOffset.UnixEpoch);
     private readonly IDatabase _database = Substitute.For<IDatabase>();
@@ -100,10 +101,10 @@ public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testConte
         _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>()).Returns(release.Task);
 
         var merge = Merge(sut, new HashCacheEntryOptions(ExpireTime: _time.GetUtcNow().AddMinutes(1))).AsTask();
-        await clock.BothArrivedAsync();
+        await clock.BothArrivedAsync().WaitAsync(Wait, Token);
         release.SetResult(RedisResult.Create((RedisValue)1L));
 
-        (await merge).Should().Be(StoreOutcome.Committed);
+        (await merge.WaitAsync(Wait, Token)).Should().Be(StoreOutcome.Committed);
         await _database.Received(1).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>());
     }
 
@@ -253,7 +254,9 @@ public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testConte
             {
                 if (!_barrier.SignalAndWait(TimeSpan.FromSeconds(10)))
                 {
-                    throw new TimeoutException("The second attempt never reached the clock.");
+                    var timeout = new TimeoutException("The second attempt never reached the clock.");
+                    _arrived.TrySetException(timeout);
+                    throw timeout;
                 }
 
                 _arrived.TrySetResult();

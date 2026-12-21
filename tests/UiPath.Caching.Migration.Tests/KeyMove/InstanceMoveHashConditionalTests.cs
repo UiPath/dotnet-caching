@@ -198,11 +198,12 @@ public sealed class InstanceMoveHashConditionalTests(TwoServerFixture fixture)
     public async Task A_refused_eval_means_the_script_never_ran_so_the_write_is_not_sent_and_not_unknown(string stage)
     {
         var refusing = false;
-        Func<IDatabase, IDatabase> refuse = database => InterceptingProxy.Wrap(database, (method, _) =>
+        IDatabase Refuse(IDatabase database) => InterceptingProxy.Wrap(database, (method, _) =>
             refusing && method.Name == nameof(IDatabase.ScriptEvaluateAsync)
                 ? Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.Unknown, CommandFlags.None, "ERR unknown command 'EVAL', with args beginning with: "))
                 : InterceptingProxy.Proceed);
-        await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: new InstanceMoveRig.RigOptions { EffectsOnSrc = refuse, EffectsOnDst = refuse });
+
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: new InstanceMoveRig.RigOptions { EffectsOnSrc = Refuse, EffectsOnDst = Refuse });
         await rig.UseAsync(stage);
         var client = rig.HashClient;
         (await client.SetAsync(Key, Fields(("T", "1"), ("F", "1")), Replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
