@@ -243,6 +243,19 @@ public sealed class RouterHashConditionalTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_client_that_is_unavailable_answers_unavailable_for_both_writes()
+    {
+        var (node, library, _) = Node("library");
+        Seed("k");
+        library.Failure = new CacheUnavailableException("the library has not started");
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().Be(ConditionalWriteResult.Unavailable);
+        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Held, Ct)).Should().Be(ConditionalWriteResult.Unavailable);
+
+        Hashes.Should().ContainKey("k");
+    }
+
+    [Fact]
     public async Task In_bypass_with_no_source_a_conditional_write_is_not_sent()
     {
         var node = Own(HashTestNode.Create(Clock, CacheName, useLibrary: _ => false, bypass: TestFlag.On, store: Hashes, withoutSource: true));

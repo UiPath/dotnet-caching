@@ -339,6 +339,64 @@ public sealed class LibraryHashPathClientTests : RouterTestBase
         client.SettleWithin.Should().Be(Settle);
     }
 
+    [Theory]
+    [InlineData(StoreOutcome.Committed, WriteOutcome.Committed, false)]
+    [InlineData(StoreOutcome.NotSent, WriteOutcome.NotSent, false)]
+    [InlineData(StoreOutcome.Unknown, WriteOutcome.Unknown, false)]
+    [InlineData(StoreOutcome.Failed, WriteOutcome.NotSent, true)]
+    public async Task A_conditional_write_and_delete_report_what_the_library_answered_and_a_failed_one_is_the_condition_not_holding(StoreOutcome stored, WriteOutcome expected, bool notMet)
+    {
+        _store.Write = (_, _) => Task.FromResult(stored);
+        var client = Client();
+
+        var merge = await client.SetFieldsIfAsync("k", "T", new Item("1"), Fields(), Options(), Ct);
+        var removal = await client.RemoveIfAsync("k", "T", new Item("1"), Ct);
+
+        merge.Outcome.Should().Be(expected);
+        removal.Outcome.Should().Be(expected);
+        merge.ConditionNotMet.Should().Be(notMet);
+        removal.ConditionNotMet.Should().Be(notMet);
+        _store.Calls.Select(c => c.Call).Should().Equal("writeif", "deleteif");
+    }
+
+    [Fact]
+    public async Task A_conditional_write_hands_the_library_no_expiry_for_a_persist_and_its_deadline_otherwise_and_is_not_sent_when_it_cannot_be()
+    {
+        var client = Client();
+        var deadline = Clock.GetUtcNow().AddMinutes(3);
+
+        await client.SetFieldsIfAsync("k", "T", new Item("1"), Fields(), new HashWriteOptions(HashCacheSetOption.HashReplace, null) { Persist = true }, Ct);
+        await client.SetFieldsIfAsync("k", "T", new Item("1"), Fields(), new HashWriteOptions(HashCacheSetOption.HashReplace, deadline), Ct);
+        _store.Calls.Select(c => c.Options?.ExpireTime).Should().Equal(DateTimeOffset.MaxValue, deadline);
+
+        _connection.IsConnected = false;
+        (await client.SetFieldsIfAsync("k", "T", new Item("1"), Fields(), Options(), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+        (await client.RemoveIfAsync("k", "T", new Item("1"), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+        _store.Calls.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task A_conditional_write_that_throws_is_unknown_with_the_settle_bound()
+    {
+        _store.Write = (_, _) => throw new TimeoutException("lost");
+        var client = Client();
+
+        var merge = await client.SetFieldsIfAsync("k", "T", new Item("1"), Fields(), Options(), Ct);
+        var removal = await client.RemoveIfAsync("k", "T", new Item("1"), Ct);
+
+        merge.Outcome.Should().Be(WriteOutcome.Unknown);
+        removal.Outcome.Should().Be(WriteOutcome.Unknown);
+    }
+
+    [Fact]
+    public async Task The_path_before_the_library_has_started_sends_no_conditional_write()
+    {
+        var client = UnavailableHashPathClient<Item>.Instance;
+
+        (await client.SetFieldsIfAsync("k", "T", new Item("1"), Fields(), Options(), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+        (await client.RemoveIfAsync("k", "T", new Item("1"), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+    }
+
     private static Dictionary<string, Item?> Fields() => new() { ["a"] = new Item("1") };
 
     private static HashWriteOptions Options() => new(HashCacheSetOption.KeyReplace, null);

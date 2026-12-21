@@ -403,6 +403,7 @@ internal sealed partial class RoutedHashCache<T>
             return CancelledResult(started.Value);
         }
     }
+
     private async ValueTask<ConditionalWriteResult> RemovedIfAsync(string key, string guardField, T? guardValue, CancellationToken token)
     {
         HashFields.ValidateFieldForRead(guardField);
