@@ -110,8 +110,16 @@ internal sealed class InstanceInventoryReader(
         scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken, (stored, role)), cancellationToken);
 
     // With no cap to tolerate them, a leftover is the foreign or invalid key it was before the class existed, charged to the foreign listing budget as such.
-    private static InventoryEntry AsBefore(InventoryEntry entry) =>
-        entry.Class == InstanceKeyClass.InPlaceLeftover ? entry with { Class = entry.WasInvalid ? InstanceKeyClass.Invalid : InstanceKeyClass.ForeignSource, NoTtl = false } : entry;
+    private static InventoryEntry AsBefore(InventoryEntry entry)
+    {
+        if (entry.Class != InstanceKeyClass.InPlaceLeftover)
+        {
+            return entry;
+        }
+
+        var before = entry.WasInvalid ? InstanceKeyClass.Invalid : InstanceKeyClass.ForeignSource;
+        return entry with { Class = before, NoTtl = false };
+    }
 
     private static async Task<ServerGeneration> ReadGenerationAsync(IGenerationSource source, RecordSide role, CancellationToken cancellationToken) =>
         await source.ReadAsync(role, cancellationToken).ConfigureAwait(false) ?? throw new InstanceEvidenceException("inventory_generation_unavailable");

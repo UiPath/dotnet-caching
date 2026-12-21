@@ -84,12 +84,11 @@ internal sealed class InstanceLeftoverListing(long limit)
     // Every distinct name is offered, whether or not the listing keeps it, so the report's names are the smallest of all and not of those the scan met first.
     private void KeepIfSmall(string name)
     {
-        if (_smallest.Count < SmallestKept || string.CompareOrdinal(name, _smallest.Max) < 0)
+        if ((_smallest.Count < SmallestKept || string.CompareOrdinal(name, _smallest.Max) < 0)
+            && _smallest.Add(name)
+            && _smallest.Count > SmallestKept)
         {
-            if (_smallest.Add(name) && _smallest.Count > SmallestKept)
-            {
-                _smallest.Remove(_smallest.Max!);
-            }
+            _smallest.Remove(_smallest.Max!);
         }
     }
 }
