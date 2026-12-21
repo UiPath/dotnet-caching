@@ -19,16 +19,17 @@ internal sealed partial class MoveScripts
         """;
 
     // KEYS 1 fence, 2 data, 3 control. ARGV 1 id, 2 fence nonce, 3 fence life, 4 '0' for a first attempt, '1' for a retry that applies while the fence holds a token of its own, 5 the observed token.
-    // -1 the identity changed, -6 a retry whose fence holds neither token; else the number of keys deleted. The fence is replaced in the same step, after the delete, so a full server that refuses new keys still deletes; a fence it refuses leaves the retry without a token, and it is then dropped.
+    // -1 the identity changed, -6 a retry whose fence holds neither token; else the number of keys deleted. The old fence is deleted with the data in one command (the server checks the rights on both keys before it removes either, and a delete allocates nothing), and the new one is then set; a fence a full server refuses leaves no token at all, and a retry that finds none is dropped.
     private const string StandardDeleteScript = """
         if redis.call('HGET', KEYS[3], 'id') ~= ARGV[1] then return -1 end
         if ARGV[4] ~= '0' then
           local g = redis.call('GET', KEYS[1])
           if not g or (g ~= ARGV[2] and g ~= ARGV[5]) then return -6 end
         end
-        local deleted = redis.call('DEL', KEYS[2])
+        local existed = redis.call('EXISTS', KEYS[2])
+        redis.call('DEL', KEYS[2], KEYS[1])
         redis.pcall('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
-        return deleted
+        return existed
         """;
 
     /// <summary>The delete of the standard copy of a move whose write has an earlier step, under the identity, replacing the fence in the same step so that a retry of it, or of any other step of an earlier write, finds it moved. A retry applies only while the fence holds the nonce of the first attempt or the token seen before it. -1 when the identity changed, <see cref="Superseded"/> when the fence moved, else 1 when a key was deleted and 0 when there was none.</summary>
@@ -139,12 +140,9 @@ internal sealed partial class MoveScripts
             transaction.AddCondition(Condition.StringEqual(keys.Fence, held));
         }
 
-        // A retry replaces the fence in the same transaction, which it judged. A first attempt deletes alone and takes the fence after, so a full server that refuses a new key still deletes.
-        if (retry is not null)
-        {
-            queued.Add(transaction.StringSetAsync(keys.Fence, nonce, TimeSpan.FromMilliseconds(fenceTtlMilliseconds), When.Always, Master));
-        }
-
+        // The old fence goes in the same transaction as the data, so no token that was valid before the delete is valid after it, and a delete frees memory where a new key would not. No token is written afterwards: the fence stays absent, and a retry that finds none is dropped, so a token that was retired is never restored, by this attempt or by an older one that was paused.
+        // A delete whose reply is lost is retried over the token seen before it: if it had not run the retry deletes, and if it had the fence is gone and the retry is dropped. A delete that could take no token has nothing to retry over.
+        queued.Add(transaction.KeyDeleteAsync(keys.Fence, Master));
         var deleted = transaction.KeyDeleteAsync(keys.Data, Master);
         queued.Add(deleted);
 
@@ -154,24 +152,6 @@ internal sealed partial class MoveScripts
             return null;
         }
 
-        if (retry is null)
-        {
-            await TakeFenceAfterDeleteAsync(keys.Fence, nonce, fenceTtlMilliseconds).ConfigureAwait(false);
-        }
-
         return await deleted.ConfigureAwait(false) ? 1 : 0;
-    }
-
-    // The fence of a delete that has applied: without it a retry is dropped, which is allowed, so a server that refuses the key (it is full) does not fail the delete.
-    private async Task TakeFenceAfterDeleteAsync(RedisKey fence, string nonce, long fenceTtlMilliseconds)
-    {
-        try
-        {
-            await _db.StringSetAsync(fence, nonce, TimeSpan.FromMilliseconds(fenceTtlMilliseconds), When.Always, Master).ConfigureAwait(false);
-        }
-        catch (RedisServerException ex) when (IsMemoryRefusal(ex))
-        {
-            _ = ex;
-        }
     }
 }
