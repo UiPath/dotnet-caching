@@ -16,6 +16,9 @@ internal sealed class FakeKeySpace(string standardPrefix, string inPlacePrefix) 
     // A cache that is not listed stores strings.
     public Dictionary<string, KeyMoveKind> Kinds { get; } = [];
 
+    // The caches that also claim a key as live data, by key; none unless a test says so.
+    public Dictionary<string, string[]> InPlaceClaims { get; } = [];
+
     // Runs on every ownership question, which a scan asks once per key it finds.
     public Action<string>? OnOwnerOf { get; set; }
 
@@ -43,6 +46,8 @@ internal sealed class FakeKeySpace(string standardPrefix, string inPlacePrefix) 
         new(OwnersOf(group, side, key, kind), [], _ => new KeyMapping(null, InvalidDestination?.Invoke(key) != true, Movable(key)));
 
     public KeyInspection InspectForSweep(string group, string key) => Inspect(group, MoveSide.InPlace, key);
+
+    public IReadOnlyList<string> InPlaceOwnersOf(string key, IReadOnlyList<string> standardOwners) => InPlaceClaims.TryGetValue(key, out var claimants) ? claimants : [];
 
     public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null)
     {

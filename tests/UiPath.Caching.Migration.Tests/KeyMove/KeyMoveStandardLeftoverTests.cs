@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
@@ -40,6 +41,41 @@ public sealed class KeyMoveStandardLeftoverTests(RedisFixture fixture)
         await host.AssertValueAsync("standard-only", null);
         await host.AssertStandardLedgerAsync(new Dictionary<string, List<long>?> { ["both"] = [2], ["in-place-only"] = [3] });
         (await host.InPlaceKeysAsync()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_tolerated_key_that_changes_owner_between_the_start_and_the_purge_survives_and_holds_the_move()
+    {
+        await using var host = await MovingCacheHost.CreateAsync(fixture, leftovers: new KeyMoveLeftoverSettings { MaxStandardKeys = 3 });
+        var deadline = host.Clock.ToDateTimeOffset(TimeSpan.FromMinutes(5));
+        await host.SeedAsync("both", [2], deadline);
+        await host.SeedStandardAsync("both", [1], deadline);
+        await host.SeedStandardAsync("standard-only", [4], deadline);
+        await host.PrepareMoveAsync();
+        await host.SetStageAsync(3);
+        await host.AdvanceAsync("S1");
+        host.Alerts.Should().ContainSingle(a => a.Code == StartGates.StandardTolerated);
+
+        // Another writer takes the name over: a hash now holds live data where the start counted a string.
+        var taken = host.Standard("standard-only");
+        await host.Db.KeyDeleteAsync(taken).WaitAsync(Ct);
+        await host.Db.HashSetAsync(taken, "field", "live").WaitAsync(Ct);
+        await host.Db.KeyExpireAsync(taken, TimeSpan.FromMinutes(5)).WaitAsync(Ct);
+        await host.AdvanceAsync("S2");
+        for (var pass = 0; pass < 4; pass++)
+        {
+            await host.StepAsync();
+        }
+
+        (await host.StateAsync()).State.Should().Be("S2", "the purge left a key it was not sure of, so the move does not go on to copy over it");
+        (await host.Db.KeyTypeAsync(taken).WaitAsync(Ct)).Should().Be(RedisType.Hash);
+        (await host.Db.HashGetAsync(taken, "field").WaitAsync(Ct)).ToString().Should().Be("live");
+        (await host.Db.KeyExistsAsync(host.Standard("both")).WaitAsync(Ct)).Should().BeFalse("a key that still passes is purged");
+        host.Alerts.Should().Contain(a => a.Code == "standard_key_unsafe" && a.Detail.Contains("hash", StringComparison.Ordinal));
+
+        await host.Db.KeyDeleteAsync(taken).WaitAsync(Ct);
+        await host.AdvanceAsync("S3");
+        await host.AssertValueAsync("both", [2]);
     }
 
     [Fact]

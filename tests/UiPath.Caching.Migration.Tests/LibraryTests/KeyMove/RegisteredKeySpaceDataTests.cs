@@ -124,6 +124,55 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_cache_whose_in_place_keys_sit_inside_its_standard_pattern_blocks_the_live_key_that_is_also_a_standard_key_of_its_own()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true);
+        var tag = "km-registered" + Guid.NewGuid().ToString("N")[..10];
+        var live = $"{tag}:n:old:x";
+        var space = new RegisteredKeySpace([Overlapping(tag, "a", kit.Group)], tag + ":n:");
+        var alerts = new List<KeyMoveAlert>();
+        var (data, _, made) = await Prepare(kit, space, [live, $"{tag}:n:other:y"], alerts.Add);
+        try
+        {
+            space.InPlaceOwnersOf(live, ["a"]).Should().Equal("a");
+            space.InPlaceOwnersOf($"{tag}:n:other:y", ["a"]).Should().BeEmpty("its in-place map does not read this key");
+
+            var tolerant = await data.InspectStandardAsync(kit.Group, CancellationToken.None, forTolerance: true);
+
+            tolerant.Blocked.Should().BeTrue("the key is the live in-place key of x as well as the standard key of caller key old:x");
+            alerts.Should().Contain(x => x.Code == "ambiguous_ownership" && x.Detail == $"{live}: a,a");
+        }
+        finally
+        {
+            await Task.WhenAll(made.Select(k => kit.Db.KeyDeleteAsync(k)));
+        }
+    }
+
+    [Fact]
+    public async Task A_name_a_registered_set_claims_on_either_side_blocks_a_standard_key_of_a_string_cache()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true);
+        var tag = "km-registered" + Guid.NewGuid().ToString("N")[..10];
+        var live = $"{tag}:n:s:members";
+        var a = Cache(tag, "a", kit.Group) with { StandardPattern = $"{tag}:n:*", OwnsStandard = k => k == live };
+        var set = Cache(tag, "s", kit.Group) with { Kind = KeyMoveKind.Set };
+        var space = new RegisteredKeySpace([a], tag + ":n:", sets: [set]);
+        var (data, _, made) = await Prepare(kit, space, [live], null);
+        try
+        {
+            space.InPlaceOwnersOf(live, ["a"]).Should().Equal("s");
+            space.InPlaceOwnersOf($"{tag}:l:s:members", []).Should().Equal("s");
+            space.InPlaceOwnersOf($"{tag}:n:a:fine", ["a"]).Should().BeEmpty();
+
+            (await data.InspectStandardAsync(kit.Group, CancellationToken.None, forTolerance: true)).Blocked.Should().BeTrue();
+        }
+        finally
+        {
+            await Task.WhenAll(made.Select(k => kit.Db.KeyDeleteAsync(k)));
+        }
+    }
+
+    [Fact]
     public void A_cache_that_claims_a_key_in_place_is_named_unless_it_owns_the_key_on_the_standard_side()
     {
         var tag = "km-registered" + Guid.NewGuid().ToString("N")[..10];
@@ -324,6 +373,10 @@ public class RegisteredKeySpaceDataTests(RedisContainerFixture fixture)
 
     private static KeyMoveCache Cache(string tag, string name, string group) =>
         new(name, group, false, false, false, null, $"{tag}:l:{name}:*", k => $"{tag}:l:{name}:{k}", k => Strip(k, $"{tag}:l:{name}:"), $"{tag}:n:{name}:*", k => $"{tag}:n:{name}:{k}", k => Strip(k, $"{tag}:n:{name}:"));
+
+    // The in-place keys of this cache sit inside its standard pattern: tag:n:old:{key} is the in-place key of caller key {key} and the standard key of caller key old:{key}.
+    private static KeyMoveCache Overlapping(string tag, string name, string group) =>
+        new(name, group, false, false, false, null, $"{tag}:n:old:*", k => $"{tag}:n:old:{k}", k => Strip(k, $"{tag}:n:old:"), $"{tag}:n:*", k => $"{tag}:n:{k}", k => Strip(k, $"{tag}:n:"));
 
     private static string? Strip(string key, string head) => key.StartsWith(head, StringComparison.Ordinal) ? key[head.Length..] : null;
 }

@@ -423,6 +423,8 @@ public sealed class KeyMoveSweepTests(RedisContainerFixture fixture)
 
         public IReadOnlyList<string> AdditionalBlockerPatterns(string group, MoveSide source, IReadOnlyList<string> cacheIds, MoveSide scanSide) => [];
 
+        public IReadOnlyList<string> InPlaceOwnersOf(string key, IReadOnlyList<string> standardOwners) => inner.InPlaceOwnersOf(key, standardOwners);
+
         public KeyMoveKind KindOf(string group, string cacheId) => inner.KindOf(group, cacheId);
 
         public TimeSpan? MaxSourceTtl(string group, string cacheId) => inner.MaxSourceTtl(group, cacheId);

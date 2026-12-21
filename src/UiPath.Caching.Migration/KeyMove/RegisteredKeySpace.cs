@@ -3,7 +3,7 @@ using System.Collections.Concurrent;
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The registered scan patterns, ownership predicates and caller key mappings.</summary>
-internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, string libraryPrefix, Action<KeyMoveAlert>? alert = null, IReadOnlyList<string>? excluded = null, IReadOnlyDictionary<string, TimeSpan>? groupMinTtl = null, KeyComposer? composer = null, IReadOnlyList<string>? guardedPatterns = null, IReadOnlyDictionary<string, KeyComposer>? kindComposers = null) : IGroupKeySpace
+internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, string libraryPrefix, Action<KeyMoveAlert>? alert = null, IReadOnlyList<string>? excluded = null, IReadOnlyDictionary<string, TimeSpan>? groupMinTtl = null, KeyComposer? composer = null, IReadOnlyList<string>? guardedPatterns = null, IReadOnlyDictionary<string, KeyComposer>? kindComposers = null, IReadOnlyList<KeyMoveCache>? sets = null) : IGroupKeySpace
 {
     internal const string UnownedKey = "unowned_source_key";
     internal const string UnparseableStandardKey = "unparseable_standard_key";
@@ -118,15 +118,20 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         });
     }
 
-    public IReadOnlyList<string> InPlaceOwnersOf(string key, IReadOnlyList<string> except)
+    public IReadOnlyList<string> InPlaceOwnersOf(string key, IReadOnlyList<string> standardOwners)
     {
-        if (!IsInKeySpace(MoveSide.InPlace, key))
+        // A set is no part of this key space, so its registration is asked directly, on either side, and a map that throws counts as a claim.
+        var claimants = (sets ?? []).Where(set => InstanceKeyRegistration.ClaimedBySet([set], key)).Select(set => set.Name).ToList();
+        if (IsInKeySpace(MoveSide.InPlace, key))
         {
-            return [];
+            var underLibrary = UnderLibrary(key);
+            // A standard owner claims the key in place only when its own in-place map gives the same key back, as when its in-place keys sit inside its standard pattern; any other cache claims it by any reading.
+            claimants.AddRange(caches
+                .Where(c => standardOwners.Contains(c.Name, StringComparer.Ordinal) ? ReadsInPlace(c, key) : SweepOwner(c, key, underLibrary) is not null)
+                .Select(c => c.Name));
         }
 
-        var underLibrary = UnderLibrary(key);
-        return [.. caches.Where(c => !except.Contains(c.Name, StringComparer.Ordinal) && SweepOwner(c, key, underLibrary) is not null).Select(c => c.Name).Order(StringComparer.Ordinal)];
+        return [.. claimants.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
     }
 
     public bool IsMovable(string group, MoveSide side, string cacheId, string key, TimeSpan? timeToLive)
@@ -194,6 +199,18 @@ internal sealed class RegisteredKeySpace(IReadOnlyList<KeyMoveCache> caches, str
         try
         {
             return caller is not null && cache.Format(side, caller, version) == key;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    private static bool ReadsInPlace(KeyMoveCache cache, string key)
+    {
+        try
+        {
+            return (cache.OwnsInPlace?.Invoke(key) ?? true) && RoundTrips(cache, MoveSide.InPlace, key, ReadInPlace(cache, key), null);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

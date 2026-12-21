@@ -77,7 +77,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         };
         if (reason is not null)
         {
-            return new DryRunProbe(reason, bytes, null);
+            return new DryRunProbe(reason, bytes, null, Decoded: true);
         }
 
         var encoded = TryEncodeStaged(decoded, FieldsForDestination(decoded), out var staged, out var lease);
@@ -85,12 +85,12 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         {
             if (!encoded)
             {
-                return new DryRunProbe(DryRunClasses.Unreadable, bytes, null);
+                return new DryRunProbe(DryRunClasses.Unreadable, bytes, null, Decoded: true);
             }
 
             return staged.Count == 0
-                ? new DryRunProbe(DryRunClasses.NullNotCached, bytes, null)
-                : new DryRunProbe(DryRunClasses.Movable, bytes, StagedBytes(staged));
+                ? new DryRunProbe(DryRunClasses.NullNotCached, bytes, null, Decoded: true)
+                : new DryRunProbe(DryRunClasses.Movable, bytes, StagedBytes(staged), Decoded: true);
         }
     }
 

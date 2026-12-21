@@ -12,6 +12,7 @@ internal sealed partial class StageDriver
     private const string StartBlockedAlert = "start_blocked";
     private const string StagePending = "stage_pending";
     private const string StandardKeysRemain = "standard_keys_remain";
+    private const string StandardKeysUnsafe = "standard_keys_unsafe";
     private const string DestinationSweepAgain = "destination_sweep:not_cleared";
     private const string DrainDiscarded = "drain_discarded";
     private const string DrainDiscardVoid = "drain_discard_void";
@@ -642,9 +643,24 @@ internal sealed partial class StageDriver
     // A walk that stops on a hold leaves the step to the next pass; a count begun after an earlier purge that still finds keys says they remain.
     private async Task PurgeResidueAsync(string group, StateRecord state, bool afterPurge, CancellationToken cancellationToken)
     {
-        if (await GuardAsync(group, state.Id).ConfigureAwait(false) is not { } guard
-            || !await services.Data.PurgeStandardAsync(group, guard with { StopWhenHeld = true }, cancellationToken).ConfigureAwait(false))
+        if (await GuardAsync(group, state.Id).ConfigureAwait(false) is not { } guard)
         {
+            return;
+        }
+
+        // Every key is checked again as it is deleted: what passed the start can have changed owner since, and the purge deletes only a key that still passes. One that does not is left, and the step holds.
+        var recheck = guard with { StopWhenHeld = true, Revalidate = services.Facts.SidesOnInstances(group) ? null : options.Leftovers };
+        try
+        {
+            if (!await services.Data.PurgeStandardAsync(group, recheck, cancellationToken).ConfigureAwait(false))
+            {
+                return;
+            }
+        }
+        catch (PurgeRefusedException)
+        {
+            // The alert names the key; the state keeps no name.
+            await RecordGateAsync(group, state, StagePending, StandardKeysUnsafe).ConfigureAwait(false);
             return;
         }
 

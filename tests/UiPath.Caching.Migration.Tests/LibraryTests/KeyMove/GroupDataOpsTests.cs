@@ -118,6 +118,99 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
         (await kit.Data.InspectStandardAsync(kit.Group, Ct)).NoTtl.Should().Be(0);
     }
 
+    [Fact]
+    public async Task A_revalidating_purge_leaves_a_key_that_lost_its_TTL_since_the_start_deletes_the_rest_and_refuses()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var good = await kit.SetAsync(MoveSide.Standard, "a", "good", TimeSpan.FromMinutes(5));
+        var bare = await kit.SetAsync(MoveSide.Standard, "a", "bare");
+        var alerts = new List<KeyMoveAlert>();
+        var state = await kit.StateAsync();
+
+        var act = () => Revalidating(kit, alerts).PurgeStandardAsync(kit.Group, Rechecked(state, new KeyMoveLeftoverSettings { MaxStandardKeys = 5 }), Ct);
+
+        await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*bare*no TTL*");
+        (await kit.ExistsAsync(bare)).Should().BeTrue("a key that does not expire any more is not one the start approved");
+        (await kit.ExistsAsync(good)).Should().BeFalse("the keys that pass are deleted");
+        alerts.Should().ContainSingle(a => a.Code == "standard_key_unsafe" && a.Detail == $"{bare}: has no TTL");
+    }
+
+    [Fact]
+    public async Task A_revalidating_purge_of_a_start_that_tolerates_nothing_asks_no_TTL()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var bare = await kit.SetAsync(MoveSide.Standard, "a", "bare");
+
+        var state = await kit.StateAsync();
+
+        var done = await Revalidating(kit, []).PurgeStandardAsync(kit.Group, Rechecked(state, new KeyMoveLeftoverSettings()), Ct);
+
+        done.Should().BeTrue();
+        (await kit.ExistsAsync(bare)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_revalidating_purge_leaves_a_key_whose_type_is_not_the_kind_of_its_cache()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var foreign = await kit.SetAsync(MoveSide.Standard, "a", "foreign", TimeSpan.FromMinutes(5));
+        await kit.Kit.Db.KeyDeleteAsync(kit.Prefix + foreign);
+        await kit.Kit.Db.HashSetAsync(kit.Prefix + foreign, "f", "live");
+        await kit.Kit.Db.KeyExpireAsync(kit.Prefix + foreign, TimeSpan.FromMinutes(5));
+        var alerts = new List<KeyMoveAlert>();
+        var state = await kit.StateAsync();
+
+        var act = () => Revalidating(kit, alerts).PurgeStandardAsync(kit.Group, Rechecked(state, new KeyMoveLeftoverSettings { MaxStandardKeys = 5 }), Ct);
+
+        await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*foreign*hash*string*");
+        (await kit.ExistsAsync(foreign)).Should().BeTrue();
+        alerts.Should().ContainSingle(a => a.Code == "standard_key_unsafe");
+    }
+
+    [Fact]
+    public async Task A_revalidating_purge_leaves_a_key_another_cache_now_claims_as_live_data()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var claimed = await kit.SetAsync(MoveSide.Standard, "a", "claimed", TimeSpan.FromMinutes(5));
+        kit.Space.InPlaceClaims[claimed] = ["b"];
+        var state = await kit.StateAsync();
+
+        var act = () => Revalidating(kit, []).PurgeStandardAsync(kit.Group, Rechecked(state, new KeyMoveLeftoverSettings { MaxStandardKeys = 5 }), Ct);
+
+        await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*claimed*claimed as live data by b*");
+        (await kit.ExistsAsync(claimed)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_purge_that_does_not_revalidate_deletes_what_it_owns_as_it_always_did()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var claimed = await kit.SetAsync(MoveSide.Standard, "a", "claimed");
+        kit.Space.InPlaceClaims[claimed] = ["b"];
+
+        (await kit.Data.PurgeStandardAsync(kit.Group, new DataGuard((await kit.StateAsync()).Id, null), Ct)).Should().BeTrue();
+
+        (await kit.ExistsAsync(claimed)).Should().BeFalse("the reverse sweeps delete the move's own copies");
+    }
+
+    [Fact]
+    public async Task The_inventory_for_tolerance_blocks_a_key_whose_type_is_not_the_kind_of_its_cache()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        await kit.SetAsync(MoveSide.Standard, "a", "plain", TimeSpan.FromMinutes(5));
+        var foreign = await kit.SetAsync(MoveSide.Standard, "a", "foreign", TimeSpan.FromMinutes(5));
+        await kit.Kit.Db.KeyDeleteAsync(kit.Prefix + foreign);
+        await kit.Kit.Db.HashSetAsync(kit.Prefix + foreign, "f", "live");
+        await kit.Kit.Db.KeyExpireAsync(kit.Prefix + foreign, TimeSpan.FromMinutes(5));
+
+        var tolerant = await kit.Data.InspectStandardAsync(kit.Group, Ct, forTolerance: true);
+        var counting = await kit.Data.InspectStandardAsync(kit.Group, Ct, forTolerance: false);
+
+        tolerant.Blocked.Should().BeTrue();
+        tolerant.Owned.Should().Be(2);
+        counting.Blocked.Should().BeFalse("a start that tolerates nothing refuses on the count");
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(true, true)]
@@ -160,6 +253,7 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
             left.Should().Be(0, "a sweep that does not stop on a hold deletes everything");
         }
     }
+
 
     [Theory]
     [InlineData(true, "")]
@@ -395,4 +489,9 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
     [InlineData("plain:", "plain:")]
     public void The_connector_prefix_is_escaped_in_the_scan_pattern(string prefix, string escaped) =>
         KeyComposer.EscapeGlob(prefix).Should().Be(escaped);
+
+    private static DataGuard Rechecked(StateRecord state, KeyMoveLeftoverSettings rules) => new(state.Id, null, Revalidate: rules);
+
+    private static GroupDataOps Revalidating(DataOpsKit kit, List<KeyMoveAlert> alerts) =>
+        new(kit.Scanner, kit.Space, kit.Kit.Store, kit.Kit.Scripts, kit.DataScripts, kit.Kit.Names, alert: alerts.Add, database: kit.Kit.Db, connectorPrefix: kit.Prefix);
 }
