@@ -9,6 +9,11 @@ internal sealed class RedisInfoWatch
     // The most INFO calls one reading has in flight.
     private const int MaxConcurrentReads = 4;
 
+    // What the message of a replica's refusal says before it names the replica.
+    private const string DenialMarker = "INFO is refused on ";
+
+    private const int DenialSearchDepth = 4;
+
     private readonly Func<CancellationToken, Task<NodeReading>> _read;
     private readonly LastGoodOptions _options;
     private readonly TimeProvider _time;
@@ -37,6 +42,20 @@ internal sealed class RedisInfoWatch
     /// <summary>A watch that reads <c>INFO</c> from the primary and the replica of every scan unit.</summary>
     public static RedisInfoWatch Over(IScanUnits units, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time) =>
         new(ct => ReadUnitsAsync(units, ct), options, time);
+
+    /// <summary>The replica a refusal names and what the server said ("replica r of u: NOPERM ..."), or null when the refusal is not a replica's denial of INFO.</summary>
+    public static string? ReplicaDenial(Exception? refusal)
+    {
+        for (var depth = 0; refusal is not null && depth < DenialSearchDepth; depth++, refusal = refusal.InnerException)
+        {
+            if (refusal.Message.IndexOf(DenialMarker, StringComparison.Ordinal) is var at and >= 0)
+            {
+                return refusal.Message[(at + DenialMarker.Length)..];
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>The latest reading, or a new one when it is older than the interval; a failed read is kept for the interval too.</summary>
     public async ValueTask<InfoReading> ReadAsync(CancellationToken cancellationToken)
@@ -140,7 +159,8 @@ internal sealed class RedisInfoWatch
         catch (Exception ex) when (isReplica && !RedisUtils.IsAdminModeRequired(ex) && RedisUtils.RefusesScript(ex))
         {
             // A replica that refuses INFO for good (an ACL, with admin mode on) is as unreadable as one the client refuses it for: it is not judged, and the primaries are. A primary that refuses stays a failure.
-            throw new RedisCommandException($"{RedisUtils.AdminModeRefusal}: INFO is refused on replica {node} of {unit}: {ex.Message}", ex);
+            // The replica and the denial stay in the message, so the alert can name them (ReplicaDenial).
+            throw new RedisCommandException($"{RedisUtils.AdminModeRefusal}: {DenialMarker}replica {node} of {unit}: {ex.Message}", ex);
         }
         finally
         {

@@ -20,9 +20,22 @@ internal sealed class MoverPasses(IScanUnits units, IDatabase database, MoveKeyN
         {
             return await EvaluateAsync(group, direction, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is RedisException or TimeoutException || RedisUtils.IsAdminModeRequired(ex) || RedisUtils.RefusesScript(ex))
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
-            // A pass that cannot be read is no evidence that it finished; a server that refuses the run id read (admin mode and scripts) is no exception, and its refusal derives from no RedisException.
+            // A pass that cannot be read is no evidence that it finished.
+            return null;
+        }
+    }
+
+    // A server that refuses the run id read (admin mode, and the script that stands in for it) is unreadable, as a failed read is. Only this read is judged so: a refusal of any other command is a configuration error and is not hidden as missing evidence.
+    private static async Task<string?> LiveRunIdAsync(IServer server, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ServerInfo.RunIdAsync(server, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (RedisUtils.IsAdminModeRequired(ex) || RedisUtils.RefusesScript(ex))
+        {
             return null;
         }
     }
@@ -57,7 +70,7 @@ internal sealed class MoverPasses(IScanUnits units, IDatabase database, MoveKeyN
             }
 
             // The live run id of the primary too: a restart since the record changes the evidence, and an unreadable one is no evidence.
-            var runId = await ServerInfo.RunIdAsync(unit.Primary, cancellationToken).ConfigureAwait(false);
+            var runId = await LiveRunIdAsync(unit.Primary, cancellationToken).ConfigureAwait(false);
             if (runId is null)
             {
                 return null;

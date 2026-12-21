@@ -66,6 +66,20 @@ public sealed class MoverEvidenceTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task A_command_the_control_connection_may_not_run_is_a_configuration_error_and_not_missing_evidence()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        var database = Substitute.For<StackExchange.Redis.IDatabase>();
+        database.StringGetAsync(Arg.Any<StackExchange.Redis.RedisKey>(), Arg.Any<StackExchange.Redis.CommandFlags>())
+            .Returns(Task.FromException<StackExchange.Redis.RedisValue>(new StackExchange.Redis.RedisCommandException("This command is disabled: GET")));
+        var passes = new MoverPasses(kit.Units, database, kit.Kit.Names, kit.Space, (_, _) => Task.FromResult<StateRecord?>(kit.State()));
+
+        var read = async () => await passes.EvidenceAsync(kit.Kit.Group, "fwd", Ct);
+
+        await read.Should().ThrowAsync<StackExchange.Redis.RedisCommandException>();
+    }
+
+    [Fact]
     public async Task A_pass_from_a_string_only_scan_plan_cannot_confirm_a_hash_group()
     {
         await using var kit = await MoverKit.CreateAsync(fixture, hashCache: true);
