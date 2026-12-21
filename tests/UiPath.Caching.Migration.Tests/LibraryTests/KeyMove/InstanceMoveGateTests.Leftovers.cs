@@ -14,7 +14,7 @@ public sealed partial class InstanceMoveGateTests
 
         var failure = (await CheckAsync(WithSource(Ready(), inventory))).Single(item => item.Gate == SourceInventoryGate);
 
-        failure.Reason.Should().MatchRegex("^invalid=0,foreign_source_keys=1,in_place=1/0,listing=[0-9A-F]{64}$");
+        failure.Reason.Should().MatchRegex("^invalid=0,foreign_source_keys=1,in_place=1/0,in_place_no_ttl=0,base=0,listing=[0-9A-F]{64}$");
     }
 
     [Fact]
@@ -24,7 +24,7 @@ public sealed partial class InstanceMoveGateTests
 
         var failure = (await CheckAsync(WithSource(Ready(), inventory))).Single(item => item.Gate == SourceInventoryGate);
 
-        failure.Reason.Should().MatchRegex("^invalid=1,foreign_source_keys=0,in_place=1/0,listing=[0-9A-F]{64}$");
+        failure.Reason.Should().MatchRegex("^invalid=1,foreign_source_keys=0,in_place=1/0,in_place_no_ttl=0,base=0,listing=[0-9A-F]{64}$");
     }
 
     [Fact]
@@ -57,7 +57,7 @@ public sealed partial class InstanceMoveGateTests
         }
         else
         {
-            failures.Should().ContainSingle().Which.Reason.Should().StartWith($"in_place_over_cap:in_place={leftovers}/{cap},base=0,caches=rows={leftovers},in_place_listing=");
+            failures.Should().ContainSingle().Which.Reason.Should().StartWith($"in_place_over_cap:in_place={leftovers}/{cap},in_place_no_ttl=0,base=0,caches=rows={leftovers},in_place_listing=");
         }
     }
 
@@ -78,7 +78,7 @@ public sealed partial class InstanceMoveGateTests
 
         var failure = (await CheckAsync(WithSource(Ready(), inventory), new InstanceMoveGateSettings { MaxInPlaceKeys = 10, MaxInPlacePercent = 100 })).Single(item => item.Gate == SourceInventoryGate);
 
-        failure.Reason.Should().StartWith("invalid=2,foreign_source_keys=0,in_place=1/10,");
+        failure.Reason.Should().StartWith("invalid=2,foreign_source_keys=0,in_place=1/10,in_place_no_ttl=0,base=0,");
     }
 
     [Theory]
@@ -101,7 +101,7 @@ public sealed partial class InstanceMoveGateTests
         failures.Any(failure => failure.Gate == SourceInventoryGate).Should().Be(!passes);
         if (!passes && cap > 0)
         {
-            failures.Single(failure => failure.Gate == SourceInventoryGate).Reason.Should().Contain($"in_place={leftovers}/{cap},base={movable},");
+            failures.Single(failure => failure.Gate == SourceInventoryGate).Reason.Should().Contain($"in_place={leftovers}/{cap},in_place_no_ttl=0,base={movable},");
         }
     }
 
@@ -131,7 +131,7 @@ public sealed partial class InstanceMoveGateTests
         decision.Failures.Where(failure => failure.Gate == SourceInventoryGate).Should().BeEmpty();
         var alert = report.AlertFor(gatePassed: true, bound: true)!;
         alert.Code.Should().Be("instance_leftovers_tolerated");
-        alert.Detail.Should().Be("in_place=2/5,base=100,caches=rows=2,in_place_listing=" + inventory.InPlaceLeftovers.Digest);
+        alert.Detail.Should().Be("in_place=2/5,in_place_no_ttl=0,base=100,caches=rows=2,in_place_listing=" + inventory.InPlaceLeftovers.Digest);
         foreach (var key in inventory.InPlaceLeftovers.Keys)
         {
             alert.Detail.Should().NotContain(key);
@@ -197,6 +197,83 @@ public sealed partial class InstanceMoveGateTests
         var input = CloseInput(Inventory() with { InPlaceLeftovers = Leftovers(1) }, new InstanceMoveGateSettings());
 
         (await InstanceMoveGates.CloseDecisionAsync(input, Ct)).Failures.Should().BeEmpty("the close never read the foreign listing");
+    }
+
+    // The tester's key in both shapes: the old name inside the data affix reads as invalid=1, outside it as foreign_source_keys=1.
+    [Theory]
+    [InlineData(true, "invalid=1,foreign_source_keys=0,")]
+    [InlineData(false, "invalid=0,foreign_source_keys=1,")]
+    public async Task One_in_place_key_is_refused_with_a_cap_of_zero_and_tolerated_with_a_cap_of_one_in_both_shapes(bool insideTheDataAffix, string line)
+    {
+        var inventory = Inventory() with { InPlaceLeftovers = Leftovers(1, invalid: insideTheDataAffix ? 1 : 0) };
+
+        var strict = await CheckAsync(WithSource(Ready(), inventory));
+        var tolerant = await CheckAsync(WithSource(Ready(), inventory), new InstanceMoveGateSettings { MaxInPlaceKeys = 1 });
+
+        strict.Should().ContainSingle().Which.Reason.Should().StartWith(line + "in_place=1/0,");
+        tolerant.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_leftover_without_an_expiry_blocks_the_start_whatever_the_caps_say_and_shows_in_the_gate_line()
+    {
+        var inventory = Inventory(movable: 100) with { InPlaceLeftovers = Leftovers(3) with { NoTtlKeys = [Leftovers(3).Keys[1]] } };
+
+        foreach (var settings in new[] { new InstanceMoveGateSettings { MaxInPlaceKeys = 10 }, new InstanceMoveGateSettings { MaxInPlacePercent = 100 }, new InstanceMoveGateSettings { MaxInPlaceKeys = 10, RequireExpiry = true } })
+        {
+            var failure = (await CheckAsync(WithSource(Ready(), inventory), settings)).Single(item => item.Gate == SourceInventoryGate);
+
+            failure.Reason.Should().MatchRegex("^invalid=0,foreign_source_keys=0,in_place=3/(10|100),in_place_no_ttl=1,base=100,listing=");
+        }
+    }
+
+    [Fact]
+    public async Task A_leftover_without_an_expiry_is_tolerated_when_the_expiry_is_not_required_and_one_with_an_expiry_always_is()
+    {
+        var withoutExpiry = Inventory() with { InPlaceLeftovers = Leftovers(2) with { NoTtlKeys = Leftovers(2).Keys } };
+        var withExpiry = Inventory() with { InPlaceLeftovers = Leftovers(2) };
+
+        (await CheckAsync(WithSource(Ready(), withoutExpiry), new InstanceMoveGateSettings { MaxInPlaceKeys = 2, RequireExpiry = false })).Should().BeEmpty();
+        (await CheckAsync(WithSource(Ready(), withExpiry), new InstanceMoveGateSettings { MaxInPlaceKeys = 2, RequireExpiry = true })).Should().BeEmpty();
+        (await CheckAsync(WithSource(Ready(), withExpiry), new InstanceMoveGateSettings { MaxInPlaceKeys = 2 })).Should().BeEmpty("the expiry is required by default");
+    }
+
+    [Fact]
+    public async Task With_a_cap_of_zero_the_expiry_adds_nothing_and_the_leftovers_read_as_before()
+    {
+        var inventory = Inventory() with { InPlaceLeftovers = Leftovers(1) with { NoTtlKeys = Leftovers(1).Keys } };
+        var settings = new InstanceMoveGateSettings(1, Inventory(foreignSourceKeys: [.. Leftovers(1).Keys]).ForeignSourceKeyListingSha256);
+
+        (await CheckAsync(WithSource(Ready(), inventory), settings)).Should().BeEmpty("the foreign key approval of a deployment that sets no leftover cap still holds");
+    }
+
+    [Fact]
+    public async Task The_start_alert_names_the_first_twenty_tolerated_keys_in_sorted_order_only_when_asked()
+    {
+        var names = Enumerable.Range(1, 25).Select(number => $"app:rows:{number:D2}").Reverse().ToArray();
+        var keys = names.Select(name => Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(name))).Order(StringComparer.Ordinal).ToArray();
+        var inventory = Inventory() with { InPlaceLeftovers = new InstanceLeftovers(keys, [], new Dictionary<string, long> { ["rows"] = 25 }) };
+        var input = WithSource(Ready(), inventory);
+
+        var named = await InstanceMoveGates.BeforeStartAsync(WithViews(input with { Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxInPlaceKeys = 25, LogKeyNames = true } }), new StageDriverOptions(), Ct);
+        var silent = await InstanceMoveGates.BeforeStartAsync(WithViews(input with { Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxInPlaceKeys = 25 } }), new StageDriverOptions(), Ct);
+
+        var expected = Enumerable.Range(1, 20).Select(number => $"app:rows:{number:D2}");
+        named.Leftovers!.Names.Should().Equal(expected);
+        named.Leftovers.AlertFor(gatePassed: true, bound: true)!.Detail.Should().EndWith("keys=" + System.Text.Json.JsonSerializer.Serialize(expected));
+        named.Leftovers.Detail.Should().NotContain("app:rows", "the refusal reason and the close alert never carry a name");
+        silent.Leftovers!.Names.Should().BeNull();
+        silent.Leftovers.AlertFor(gatePassed: true, bound: true)!.Detail.Should().NotContain("app:rows").And.NotContain("keys=");
+    }
+
+    [Fact]
+    public async Task A_refused_start_never_carries_the_names_even_when_they_are_asked_for()
+    {
+        var inventory = Inventory() with { InPlaceLeftovers = Leftovers(3) };
+
+        var failures = await CheckAsync(WithSource(Ready(), inventory), new InstanceMoveGateSettings { MaxInPlaceKeys = 1, LogKeyNames = true });
+
+        failures.Should().ContainSingle().Which.Reason.Should().NotContain("keys=");
     }
 
     private static InstanceMoveGateInput CloseInput(InstanceInventory inventory, InstanceMoveGateSettings settings)

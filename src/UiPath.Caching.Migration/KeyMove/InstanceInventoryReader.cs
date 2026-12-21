@@ -22,6 +22,10 @@ internal sealed class InstanceInventoryReader(
     /// <summary>The COUNT of one inventory SCAN call; the pace is charged once per page.</summary>
     internal const int DefaultPageSize = 2_048;
 
+    // What PTTL answers for a key with no expiry and for a key that is gone.
+    private const long Persistent = -1;
+    private const long Vanished = -2;
+
     // The dependency inventory reads every key of every database: it is the source's whole-instance check, not a start gate.
     private static readonly IReadOnlyList<InstanceSide.InventoryScope> WholeInstance = [new("*", [])];
 
@@ -183,6 +187,38 @@ internal sealed class InstanceInventoryReader(
         catch (RedisServerException ex) when (ex.Message.StartsWith("WRONGTYPE", StringComparison.Ordinal))
         {
             return 0;
+        }
+    }
+
+    // The PTTL commands of a page's leftovers are pipelined as well, and only theirs: an owned key is never read for its expiry. A leftover with no expiry (-1) is marked, one that vanished since its TYPE (-2) is skipped.
+    // A hash that holds field expiries and no key expiry has none, as PTTL says.
+    private static async Task<List<InventoryEntry>> ReadLifetimesAsync(IServer primary, int database, List<InventoryEntry> entries, CancellationToken cancellationToken)
+    {
+        var leftovers = entries.Where(entry => entry.Class == InstanceKeyClass.InPlaceLeftover).ToArray();
+        if (leftovers.Length == 0)
+        {
+            return entries;
+        }
+
+        var lifetimes = await Task.WhenAll(leftovers.Select(entry => ReadLifetimeAsync(primary, database, entry.Key))).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var byKey = new Dictionary<RedisKey, long>();
+        foreach (var (entry, lifetime) in leftovers.Zip(lifetimes))
+        {
+            byKey.TryAdd(entry.Key, lifetime);
+        }
+
+        return [.. entries.Where(entry => byKey.GetValueOrDefault(entry.Key) != Vanished).Select(entry => byKey.GetValueOrDefault(entry.Key) == Persistent ? entry with { NoTtl = true } : entry)];
+    }
+
+    private static async Task<long> ReadLifetimeAsync(IServer primary, int database, RedisKey key)
+    {
+        try
+        {
+            return (long)await primary.ExecuteAsync(database, "PTTL", new object[] { key }, CommandFlags.DemandMaster | CommandFlags.NoRedirect).ConfigureAwait(false);
+        }
+        catch (RedisServerException ex) when (ex.Kind is RedisErrorKind.Moved or RedisErrorKind.Ask || ex.Message.StartsWith("MOVED ", StringComparison.Ordinal) || ex.Message.StartsWith("ASK ", StringComparison.Ordinal))
+        {
+            throw new InstanceEvidenceException($"inventory_type_redirected:{primary.EndPoint}");
         }
     }
 
@@ -358,6 +394,7 @@ internal sealed class InstanceInventoryReader(
                 (cursor, keys) = await ScanPageAsync(primary, database, cursor, scopes[scope], scope, cancellationToken).ConfigureAwait(false);
                 var entries = await ClassifyPageAsync(primary, database, keys, cancellationToken).ConfigureAwait(false);
                 entries = await ProveMaintainerKeysAsync(primary, database, entries, cancellationToken).ConfigureAwait(false);
+                entries = await ReadLifetimesAsync(primary, database, entries, cancellationToken).ConfigureAwait(false);
                 var tooLarge = await ReadTooLargeAsync(primary, database, entries, cancellationToken).ConfigureAwait(false);
                 foreach (var entry in entries)
                 {
@@ -537,7 +574,7 @@ internal sealed class InstanceInventoryReader(
         return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed, WasInvalid: wasInvalid);
     }
 
-    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false, bool Unclaimed = false, bool WasInvalid = false);
+    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false, bool Unclaimed = false, bool WasInvalid = false, bool NoTtl = false);
 
     private sealed class DependencyTotals(InstanceForeignSourceKeyListing listing)
     {
@@ -603,7 +640,7 @@ internal sealed class InstanceInventoryReader(
             }
             else if (entry.Class == InstanceKeyClass.InPlaceLeftover)
             {
-                leftovers.Add(entry.Key, entry.Owner!, entry.WasInvalid);
+                leftovers.Add(entry.Key, entry.Owner!, entry.WasInvalid, entry.NoTtl);
             }
 
             if (entry.AdmissionGroup is { } admission)

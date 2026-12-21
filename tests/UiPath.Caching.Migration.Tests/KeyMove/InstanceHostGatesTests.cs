@@ -408,7 +408,7 @@ public sealed class InstanceHostGatesTests
 
         var registration = SuffixRegistration(null, set, rows);
 
-        registration.InPlaceLeftoverPatterns.Should().Equal(new InPlaceLeftoverPattern("rows", rows.InPlacePattern));
+        registration.InPlaceLeftoverPatterns!.Select(pattern => (pattern.Cache, pattern.Pattern)).Should().Equal(("rows", rows.InPlacePattern));
         registration.FinalScanPatterns.Should().BeEquivalentTo(set.StandardPattern, rows.StandardPattern);
         registration.SetUnreadable!("queue:boom").Should().BeTrue();
         registration.SetUnreadable("queue:ok").Should().BeFalse();

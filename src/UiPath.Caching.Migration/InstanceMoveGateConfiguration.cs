@@ -37,6 +37,8 @@ internal static class InstanceMoveGateConfiguration
         {
             MaxInPlaceKeys = leftovers.GetValue<long>(nameof(InstanceMoveGateSettings.MaxInPlaceKeys)),
             MaxInPlacePercent = leftovers.GetValue<decimal>(nameof(InstanceMoveGateSettings.MaxInPlacePercent)),
+            RequireExpiry = leftovers.GetValue(nameof(InstanceMoveGateSettings.RequireExpiry), true),
+            LogKeyNames = leftovers.GetValue<bool>(nameof(InstanceMoveGateSettings.LogKeyNames)),
         };
         if (!settings.ForeignSourceListingIsValid)
         {

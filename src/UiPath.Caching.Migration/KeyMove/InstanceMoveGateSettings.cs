@@ -29,6 +29,12 @@ internal sealed record InstanceMoveGateSettings(
     /// <summary>The same cap as a percent, from 0 to 100, of the owned data keys the source inventory counts; zero tolerates none. When both caps are set the larger one applies.</summary>
     public decimal MaxInPlacePercent { get; init; }
 
+    /// <summary>Whether a leftover is tolerated only with an expiry. A leftover without one then blocks the start, whatever the caps say, because after a rollback to a build that reads in-place names it would serve its old value until a write replaced it.</summary>
+    public bool RequireExpiry { get; init; } = true;
+
+    /// <summary>Whether the start report names the first tolerated keys. Key names may hold personal data, so they are never logged by default.</summary>
+    public bool LogKeyNames { get; init; }
+
     public bool LeftoversAreValid => MaxInPlaceKeys >= 0 && MaxInPlacePercent is >= 0 and <= 100;
 
     public bool CapacityIsValid => CapacityGrowthFactor >= 1 && CapacityReserveBytes >= 0;

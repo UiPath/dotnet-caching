@@ -130,24 +130,30 @@ An application that wrote keys in the old in-place format may still hold some af
 
 - `InstanceMove:Leftovers:MaxInPlaceKeys`, a count, default `0`.
 - `InstanceMove:Leftovers:MaxInPlacePercent`, a decimal from `0` to `100`, default `0`. The percent applies to the owned data keys of the same source inventory, rounded down.
+- `InstanceMove:Leftovers:RequireExpiry`, a boolean, default `true`. A leftover is tolerated only when it has an expiry (see below).
+- `InstanceMove:Leftovers:LogKeyNames`, a boolean, default `false`. The start report then names the first 20 tolerated keys, in the order of their bytes (see below).
 
 When both are set the larger cap applies: `max(MaxInPlaceKeys, floor(movable * MaxInPlacePercent / 100))`. A negative value or a percent above `100` is refused at startup. The defaults tolerate nothing, so a deployment that sets neither setting behaves as before: each leftover counts as invalid or foreign, and an existing `AllowedForeignSourceKeyCount` and digest still approve the foreign ones.
 
-A key is a leftover only when no scan of the move could ever select it. It must match an in-place pattern of a string or hash cache in the move's groups, and none of the following may hold: a final-format scan pattern of any registered cache (routed versions included) matches it, a cache or set claims it, it is a name of the library, or its Redis type is not a native one. A key that fails this test keeps its class and is never tolerated. Sets never leave leftovers. The destination does not tolerate leftovers: a key of that shape on it still makes it not empty.
+A key is a leftover only when no scan of the move could ever select it. It must match an in-place pattern of a string or hash cache in the move's groups and be taken as its own by that cache's in-place key map and ownership predicate (one that throws takes nothing), and none of the following may hold: a final-format scan pattern of any registered cache (routed versions included) matches it, a cache or set claims it, it is a name of the library, or its Redis type is not a native one. A key that fails this test keeps its class and is never tolerated. Sets never leave leftovers. The destination does not tolerate leftovers: a key of that shape on it still makes it not empty.
 
 The `instance.source_inventory` gate prints the count and the cap beside the other counts:
 
 ```
-invalid=0,foreign_source_keys=0,in_place=3/10,listing=not_collected
+invalid=0,foreign_source_keys=0,in_place=3/10,in_place_no_ttl=0,base=1000,listing=not_collected
 ```
 
-With a cap above zero, leftovers do not count as invalid or foreign, and the start passes while `in_place` stays within the cap. Above the cap the start is refused with `in_place_over_cap:in_place=C/CAP,base=B,caches=a=1;b=2,in_place_listing=<sha256>`, where `base` is the owned data key count the percent applies to, `caches` the leftovers of each cache and the listing is the SHA-256 of the distinct physical keys, computed as the foreign listing is. No key name is logged: review the keys with an authorized inventory of the source and compare the digest. When a cap is set, an approval of foreign keys must not list a key the cap now tolerates, or its count and digest no longer match.
+With a cap above zero, leftovers do not count as invalid or foreign, and the start passes while `in_place` stays within the cap. `base` is the owned data key count the percent applies to and `in_place_no_ttl` the leftovers with no expiry. Above the cap the start is refused with `in_place_over_cap:in_place=C/CAP,in_place_no_ttl=K,base=B,caches=a=1;b=2,in_place_listing=<sha256>`, where `caches` holds the leftovers of each cache and the listing is the SHA-256 of the distinct physical keys, computed as the foreign listing is. No key name is logged by default: review the keys with an authorized inventory of the source and compare the digest. When a cap is set, an approval of foreign keys must not list a key the cap now tolerates, or its count and digest no longer match.
+
+Expiry. The source inventory reads `PTTL` for each leftover, pipelined with the page of keys it came from. Owned data keys are never read for their expiry. A hash that has field expiries and no key expiry counts as having none. With `RequireExpiry` on and a cap above zero, a leftover with no expiry blocks the start whatever the caps say: it is counted in `in_place_no_ttl` on the gate line, and the gate line is raised even when `invalid` and `foreign_source_keys` are within their approvals. The reason is the rollback: a deployment rolled back to a build that reads the in-place names serves a leftover's old value, which ends by itself when the key expires and otherwise lasts until a write replaces it. An operator who accepts permanent leftovers sets `RequireExpiry` to `false`.
+
+Key names. Names may hold personal data, so the alert, the gate line and the metrics carry counts and a digest only. With `LogKeyNames` on, the `instance_leftovers_tolerated` alert also carries `keys=` and a JSON array of the first 20 tolerated physical keys, connector prefix included, in the order of their bytes. The over-cap refusal and the close alert never carry names.
 
 What a tolerated key means:
 
 - It stays on the source. The move never copies, deletes or reads it, and the destination never receives it.
 - It is lost when the source is retired. Its data is not in the new format on the destination, so a cache read after the move misses it.
-- If the application is rolled back to a build that reads the in-place names after the move, those keys can be stale, because the moved data was written under the new names.
+- If the application is rolled back to a build that reads the in-place names after the move, a tolerated key serves its old value until it expires. That is why an expiry is required by default.
 - The close gate does not fail on leftovers. It raises the `instance_leftovers_grew` alert when their count passes the cap, for example because something wrote more in-place keys during the move.
 
 A start that passes with leftovers raises the `instance_leftovers_tolerated` alert once its transition is bound, with the counts and the digest in the detail. The gauges `uipath.caching.keymove.leftover_keys` and `uipath.caching.keymove.leftover_cap` report the count and the cap of each group, tagged `group` and `kind` (`in_place`).

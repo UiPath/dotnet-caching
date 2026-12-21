@@ -117,6 +117,61 @@ public sealed class InstanceLeftoverTests
         inventory.InPlaceLeftovers.Keys.Should().Equal(Convert.ToHexString("app:rows:1"u8), Convert.ToHexString("app:rows:2"u8));
     }
 
+    [Theory]
+    [InlineData("string", -1L, true)]
+    [InlineData("hash", -1L, true)]
+    [InlineData("string", 60_000L, false)]
+    [InlineData("hash", 0L, false)]
+    public async Task A_leftover_with_no_expiry_is_counted_apart_from_one_with_an_expiry(string type, long lifetime, bool noTtl)
+    {
+        var primary = Keys(("rows:1", type));
+        primary.RemainingLifetimes[AppPrefix + "rows:1"] = lifetime;
+
+        var inventory = await ReadAsync(primary);
+
+        inventory.InPlaceLeftovers.Count.Should().Be(1);
+        inventory.InPlaceLeftovers.NoTtl.Should().Be(noTtl ? 1 : 0, "a hash with field expiries and no key expiry reads -1 as well");
+        inventory.InPlaceLeftovers.NoTtlKeys.Should().Equal(noTtl ? inventory.InPlaceLeftovers.Keys : []);
+    }
+
+    [Fact]
+    public async Task A_leftover_that_is_gone_when_its_expiry_is_read_is_skipped_like_any_vanished_key()
+    {
+        var primary = Keys(("rows:1", "string"), ("rows:2", "string"));
+        primary.RemainingLifetimes[AppPrefix + "rows:1"] = -2;
+
+        var inventory = await ReadAsync(primary);
+
+        inventory.InPlaceLeftovers.Keys.Should().Equal(Convert.ToHexString("app:rows:2"u8));
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.InPlaceLeftover).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_key_the_cache_does_not_claim_in_place_stays_a_foreign_key_though_its_pattern_matches()
+    {
+        var registration = Registration() with
+        {
+            InPlaceLeftoverPatterns = [new InPlaceLeftoverPattern("rows", "rows:*", key => key.EndsWith(":1", StringComparison.Ordinal))],
+        };
+
+        var inventory = await ReadAsync(Keys(("rows:1", "string"), ("rows:2", "string")), registration: registration);
+
+        inventory.InPlaceLeftovers.Count.Should().Be(1);
+        inventory.ForeignSourceKeys.Should().Equal(Convert.ToHexString("app:rows:2"u8));
+    }
+
+    [Fact]
+    public void A_cache_takes_a_key_in_place_by_its_key_map_and_ownership_and_a_map_that_throws_takes_none()
+    {
+        var cache = RegisteredTraitsTests.Cache("rows") with { OwnsInPlace = key => !key.EndsWith(":no", StringComparison.Ordinal) };
+        var patterns = InstanceMoveHost.InPlaceLeftoverPatternsOf([cache], ["g1"]);
+
+        patterns.Single().Claims!($"l:rows:1").Should().BeTrue();
+        patterns.Single().Claims!("l:rows:no").Should().BeFalse("its ownership predicate refuses it");
+        patterns.Single().Claims!("l:other:1").Should().BeFalse("its key map does not read it");
+        InstanceKeyRegistration.OwnedInPlace(cache with { ParseInPlace = _ => throw new InvalidOperationException("no") }, "l:rows:1").Should().BeFalse();
+    }
+
     [Fact]
     public void A_leftover_listing_is_distinct_and_budgeted_and_throws_when_it_outgrows_the_budget()
     {
@@ -160,7 +215,7 @@ public sealed class InstanceLeftoverTests
 
         var patterns = InstanceMoveHost.InPlaceLeftoverPatternsOf([rows, other, set], ["g1"]);
 
-        patterns.Should().Equal(new InPlaceLeftoverPattern("rows", rows.InPlacePattern));
+        patterns.Select(pattern => (pattern.Cache, pattern.Pattern)).Should().Equal(("rows", rows.InPlacePattern));
     }
 
     [Fact]

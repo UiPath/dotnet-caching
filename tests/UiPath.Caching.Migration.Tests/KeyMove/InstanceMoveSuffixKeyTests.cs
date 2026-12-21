@@ -130,16 +130,15 @@ public sealed partial class InstanceMoveSuffixKeyTests(TwoServerFixture fixture)
         (await RawAsync(TwoServerFixture.Src!, old)).Should().ContainKey(old);
     }
 
-    [Fact]
-    public async Task W6_a_key_in_the_old_shape_stays_on_the_source_within_the_leftover_cap_and_the_move_completes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task W6_a_key_in_the_old_shape_with_an_expiry_stays_on_the_source_within_the_leftover_cap_and_the_move_completes(bool logKeyNames)
     {
-        await using var fleet = await StartAsync(LeftoverCap(1), Suffix);
+        await using var fleet = await StartAsync(LeftoverSettings(1, logKeyNames: logKeyNames), Suffix);
         await WriteAsync(fleet, Suffix, 1, 2, 3);
         var old = $"{fleet.SourcePrefix}orders:42:{Suffix}";
-        await using (var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!))
-        {
-            await src.GetDatabase().StringSetAsync(old, "old");
-        }
+        await WriteOldKeysAsync(TimeSpan.FromHours(1), old);
 
         await MoveToDoneAsync(fleet);
 
@@ -147,23 +146,17 @@ public sealed partial class InstanceMoveSuffixKeyTests(TwoServerFixture fixture)
         (await RawAsync(TwoServerFixture.Src!, old)).Should().ContainKey(old).WhoseValue.Should().Be((RedisValue)"old", "a tolerated key is never copied, deleted or read");
         (await RawAsync(TwoServerFixture.Dst!, old)).Should().BeEmpty("the destination never receives a tolerated key");
         (await RawAsync(TwoServerFixture.Dst!, DataPattern(fleet))).Should().HaveCount(3);
-        fleet.Alerts.Should().Contain(alert => alert.Code == "instance_leftovers_tolerated" && alert.Detail.StartsWith("in_place=1/1,", StringComparison.Ordinal), fleet.Diagnostics());
+        fleet.Alerts.Should().Contain(alert => alert.Code == "instance_leftovers_tolerated" && alert.Detail.StartsWith("in_place=1/1,in_place_no_ttl=0,", StringComparison.Ordinal), fleet.Diagnostics());
         fleet.Alerts.Should().NotContain(alert => alert.Code == "instance_leftovers_grew");
-        fleet.Alerts.Should().NotContain(alert => alert.Detail.Contains(old, StringComparison.Ordinal), "the report carries no key name");
+        fleet.Alerts.Any(alert => alert.Detail.Contains(old, StringComparison.Ordinal)).Should().Be(logKeyNames, "the names are logged only when asked for");
     }
 
     [Fact]
     public async Task W7_more_old_shaped_keys_than_the_leftover_cap_stop_the_start_with_their_own_reason()
     {
-        await using var fleet = await StartAsync(LeftoverCap(1), Suffix);
+        await using var fleet = await StartAsync(LeftoverSettings(1), Suffix);
         var old = new[] { $"{fleet.SourcePrefix}orders:42:{Suffix}", $"{fleet.SourcePrefix}orders:43:{Suffix}" };
-        await using (var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!))
-        {
-            foreach (var key in old)
-            {
-                await src.GetDatabase().StringSetAsync(key, "old");
-            }
-        }
+        await WriteOldKeysAsync(TimeSpan.FromHours(1), old);
 
         await fleet.SetFlagAsync(Copying);
         await fleet.StampDryRunAsync();
@@ -174,6 +167,34 @@ public sealed partial class InstanceMoveSuffixKeyTests(TwoServerFixture fixture)
         (await RawAsync(TwoServerFixture.Src!, $"{fleet.SourcePrefix}orders:*")).Should().ContainKeys(old);
     }
 
+    [Fact]
+    public async Task W8_an_old_shaped_key_without_an_expiry_stops_the_start_within_the_cap()
+    {
+        await using var fleet = await StartAsync(LeftoverSettings(1), Suffix);
+        var old = $"{fleet.SourcePrefix}orders:42:{Suffix}";
+        await WriteOldKeysAsync(null, old);
+
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        await fleet.StepUntilAsync(_ => fleet.Alerts.Any(alert => alert.Code == GateRefused && alert.Detail.Contains("in_place_no_ttl=1", StringComparison.Ordinal)));
+
+        fleet.Alerts.Should().Contain(alert => alert.Code == GateRefused && alert.Detail.Contains("in_place=1/1,in_place_no_ttl=1,", StringComparison.Ordinal), fleet.Diagnostics());
+        (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Off);
+    }
+
+    [Fact]
+    public async Task W9_an_old_shaped_key_without_an_expiry_is_tolerated_when_the_expiry_is_not_required()
+    {
+        await using var fleet = await StartAsync(LeftoverSettings(1, requireExpiry: false), Suffix);
+        await WriteAsync(fleet, Suffix, 1);
+        var permanent = $"{fleet.SourcePrefix}orders:44:{Suffix}";
+        await WriteOldKeysAsync(null, permanent);
+
+        await MoveToDoneAsync(fleet);
+
+        (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Done, fleet.Diagnostics());
+        (await RawAsync(TwoServerFixture.Src!, permanent)).Should().ContainKey(permanent);
+    }
     [Fact]
     public void W3_a_library_prefix_equal_to_the_fixed_start_is_refused_because_its_records_share_the_data_keyspace()
     {
@@ -323,7 +344,22 @@ public sealed partial class InstanceMoveSuffixKeyTests(TwoServerFixture fixture)
     [GeneratedRegex("source_inventory:invalid=0,foreign_source_keys=[1-9]", RegexOptions.CultureInvariant)]
     private static partial Regex ForeignSourceKeys();
 
-    private static Dictionary<string, string> LeftoverCap(int keys) => new(StringComparer.Ordinal) { ["InstanceMove:Leftovers:MaxInPlaceKeys"] = keys.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+    private static Dictionary<string, string> LeftoverSettings(int keys, bool requireExpiry = true, bool logKeyNames = false) => new(StringComparer.Ordinal)
+    {
+        ["InstanceMove:Leftovers:MaxInPlaceKeys"] = keys.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        ["InstanceMove:Leftovers:RequireExpiry"] = requireExpiry ? "true" : "false",
+        ["InstanceMove:Leftovers:LogKeyNames"] = logKeyNames ? "true" : "false",
+    };
+
+    // Keys in the old shape, written by an application of an earlier build, with an expiry or none.
+    private static async Task WriteOldKeysAsync(TimeSpan? expiry, params string[] keys)
+    {
+        await using var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        foreach (var key in keys)
+        {
+            await src.GetDatabase().StringSetAsync(key, "old", expiry is { } lifetime ? new Expiration(lifetime) : Expiration.Default);
+        }
+    }
 
     private Task<InstanceMoveFleet> StartAsync(params string[] suffixes) => StartAsync(null, suffixes);
 

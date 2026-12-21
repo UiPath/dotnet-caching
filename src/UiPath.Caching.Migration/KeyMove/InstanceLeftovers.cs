@@ -8,7 +8,12 @@ internal sealed record InstanceLeftovers(IReadOnlyList<string> Keys, IReadOnlyLi
 {
     public static InstanceLeftovers None { get; } = new([], [], new Dictionary<string, long>());
 
+    /// <summary>The leftover keys that have no expiry; a key whose hash has field expiries and no key expiry counts as having none.</summary>
+    public IReadOnlyList<string> NoTtlKeys { get; init; } = [];
+
     public long Count => Keys.Count;
+
+    public long NoTtl => NoTtlKeys.Count;
 
     /// <summary>The leftover keys the inventory counted as foreign before the class existed.</summary>
     public IEnumerable<string> ForeignKeys => Keys.Except(InvalidKeys, StringComparer.Ordinal);

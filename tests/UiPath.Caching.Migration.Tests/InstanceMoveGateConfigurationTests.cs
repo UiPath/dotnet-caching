@@ -171,6 +171,25 @@ public sealed class InstanceMoveGateConfigurationTests
         settings.MaxInPlaceKeys.Should().Be(0);
         settings.MaxInPlacePercent.Should().Be(0);
         settings.InPlaceCap(1_000_000).Should().Be(0);
+        settings.RequireExpiry.Should().BeTrue("a leftover is tolerated only with an expiry unless the operator says otherwise");
+        settings.LogKeyNames.Should().BeFalse("key names may hold personal data");
+    }
+
+    [Theory]
+    [InlineData("false", "true", false, true)]
+    [InlineData("true", "false", true, false)]
+    public void The_router_section_binds_the_expiry_requirement_and_the_key_name_logging(string requireExpiry, string logKeyNames, bool expectedExpiry, bool expectedNames)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Router:InstanceMove:Leftovers:RequireExpiry"] = requireExpiry,
+            ["Router:InstanceMove:Leftovers:LogKeyNames"] = logKeyNames,
+        }).Build();
+
+        var settings = InstanceMoveGateConfiguration.Bind(Input(), configuration.GetSection("Router")).Settings;
+
+        settings.RequireExpiry.Should().Be(expectedExpiry);
+        settings.LogKeyNames.Should().Be(expectedNames);
     }
 
     [Fact]

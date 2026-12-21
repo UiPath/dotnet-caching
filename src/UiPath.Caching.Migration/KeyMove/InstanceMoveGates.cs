@@ -17,6 +17,9 @@ internal static partial class InstanceMoveGates
     private const string SlotIndependenceGate = "instance.slot_independence";
     private const string KeySpacesGate = "instance.key_spaces";
 
+    /// <summary>The most tolerated key names the start report carries when the settings ask for them.</summary>
+    private const int LoggedKeyNames = 20;
+
     /// <summary>The oldest memory sample a gate accepts.</summary>
     private static readonly TimeSpan MemoryMaxAge = TimeSpan.FromMinutes(1);
 
@@ -660,11 +663,13 @@ internal static partial class InstanceMoveGates
     // The source inventory against the foreign key approval and the leftover cap. A cap of zero tolerates no leftover: they count as invalid or foreign, as they did before the class existed.
     private static void CheckSourceKeys(InstanceMoveGateSettings settings, InstanceInventory source, List<GateFailure> failures, GateWindow? window)
     {
-        var report = InstanceLeftoverReport.Of(source, settings.InPlaceCap(source.Movable), atClose: false);
+        var report = InstanceLeftoverReport.Of(source, settings.InPlaceCap(source.Movable), atClose: false, settings.LogKeyNames ? LoggedKeyNames : 0);
         var counted = report.Cap == 0 ? source.WithLeftoversAsBefore() : source;
-        if (counted.Invalid > 0 || !settings.MatchesForeignSourceKeys(counted))
+        // A leftover with no expiry is no leftover the start may tolerate when it asks for one, whatever the caps say; its count is on the gate line.
+        var noExpiry = report.Cap > 0 && settings.RequireExpiry && report.NoTtl > 0;
+        if (counted.Invalid > 0 || noExpiry || !settings.MatchesForeignSourceKeys(counted))
         {
-            failures.Add(new GateFailure(SourceInventory, $"invalid={counted.Invalid},foreign_source_keys={counted.ForeignSourceKeys.Count},{report.Pair},listing={counted.ForeignSourceKeyListingSha256 ?? "not_collected"}"));
+            failures.Add(new GateFailure(SourceInventory, $"invalid={counted.Invalid},foreign_source_keys={counted.ForeignSourceKeys.Count},{report.Counts},listing={counted.ForeignSourceKeyListingSha256 ?? "not_collected"}"));
         }
 
         if (report.Cap > 0 && report.InPlace > report.Cap)

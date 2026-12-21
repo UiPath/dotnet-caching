@@ -90,6 +90,9 @@ internal sealed record InstanceKeyRegistration(
     public static bool OwnedBySet(IEnumerable<KeyMoveCache> caches, string key) =>
         caches.Any(cache => cache.Kind == KeyMoveKind.Set && (Owns(cache.ParseInPlace, cache.OwnsInPlace, key) || Owns(cache.ParseStandard, cache.OwnsStandard, key)));
 
+    /// <summary>Whether the cache takes the key as its own in place, by its key map and its ownership predicate. A parser or predicate that throws proves nothing, so the key is not taken for the cache's.</summary>
+    public static bool OwnedInPlace(KeyMoveCache cache, string key) => Owns(cache.ParseInPlace, cache.OwnsInPlace, key);
+
     /// <summary>Whether a registered set whose scan pattern matches the key has a key map or an ownership predicate that throws on it. Such a key is no set key and no foreign key: the set drain asks the same map and fails on it, so an inventory must not let it pass for a key to approve.</summary>
     public static bool UnreadableBySet(IEnumerable<KeyMoveCache> caches, string key) =>
         caches.Any(cache => cache.Kind == KeyMoveKind.Set &&
@@ -354,7 +357,7 @@ internal sealed record InstanceKeyRegistration(
             return null;
         }
 
-        var cache = patterns.FirstOrDefault(entry => GlobPatterns.Matches(entry.Pattern, logical))?.Cache;
+        var cache = patterns.FirstOrDefault(entry => GlobPatterns.Matches(entry.Pattern, logical) && entry.Claims?.Invoke(logical) != false)?.Cache;
         return cache is not null && NativeTypes.Contains(type) && UnselectableRefusal(side, logical, FinalScanPatterns) is null ? cache : null;
     }
 
