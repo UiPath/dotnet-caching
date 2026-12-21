@@ -83,6 +83,9 @@ internal sealed record InstanceKeyRegistration(
     public static bool ClaimedBySet(IEnumerable<KeyMoveCache> caches, string key) =>
         caches.Any(cache => cache.Kind == KeyMoveKind.Set && (Claims(cache.ParseInPlace, cache.OwnsInPlace, key) || Claims(cache.ParseStandard, cache.OwnsStandard, key)));
 
+    /// <summary>Whether a registered set takes the key as its own, on either side, by its key map and its ownership predicate, as the set drain reads a key. Unlike <see cref="ClaimedBySet"/>, a parser or predicate that throws proves nothing: the key is not taken for the set's, and is classified as any other.</summary>
+    public static bool OwnedBySet(IEnumerable<KeyMoveCache> caches, string key) =>
+        caches.Any(cache => cache.Kind == KeyMoveKind.Set && (Owns(cache.ParseInPlace, cache.OwnsInPlace, key) || Owns(cache.ParseStandard, cache.OwnsStandard, key)));
     /// <summary>Whether a set cache of one of <paramref name="groups"/> claims a key by its key map, in place or on the new side. A set is no part of the key space the data claims read, so its claim is asked here; a map that cannot say counts as claiming.</summary>
     public static Func<string, bool> SetClaims(IEnumerable<KeyMoveCache> caches, IReadOnlyList<string> groups)
     {
@@ -147,6 +150,10 @@ internal sealed record InstanceKeyRegistration(
         ((side.IsDestination ? DestinationMaintainer : SourceMaintainer) is { Active: true } maintainer && (type == RedisType.String || maintainer.RequiresOwnerMarker)) ||
         (type == RedisType.String && ApplicationLockOn(side) is not null);
 
+    /// <summary>Whether the name is the application maintainer's lock on this side and no maintainer the side runs names it: a key of that name is the lock only with the lease the inventory reads, and is classified as it was before when it has none.</summary>
+    public bool IsApplicationLockOnly(InstanceSide side, string logical) =>
+        ApplicationLockOn(side) == logical && !((side.IsDestination ? DestinationMaintainer : SourceMaintainer) is { Active: true } own && own.LockKey == logical);
+
     /// <summary>Whether a name under the owned prefix is one no cache claims, valid or in conflict, and no library record takes: only such a name, of a native type, may be left alone by an operator pattern.</summary>
     public bool IsUnclaimedName(InstanceSide side, string logical, RedisType type) =>
         type is not (RedisType.Unknown or RedisType.VectorSet) && side.IsOwnedLogicalKey(logical) && !Matches(PinnedPatterns, logical) &&
@@ -155,6 +162,12 @@ internal sealed record InstanceKeyRegistration(
     /// <summary>Why an operator may not allow the key, given without the connector prefix, or null when it may be: a registered cache scans it on either side, a string, hash or set cache claims it, or it is a name of the library (a move or claim record, a stream, the node list, the maintainer's lock or quarantine). A key left out of the inventory must be one the move can never select.</summary>
     public string? AllowedKeyRefusal(InstanceSide side, string key)
     {
+        // The application maintainer's lock is named here only by its lease, which a key the operator allows has not been shown to hold: its name does not refuse an allowance.
+        if (ApplicationMaintainer is not null)
+        {
+            return (this with { ApplicationMaintainer = null }).AllowedKeyRefusal(side, key);
+        }
+
         if (Matches(CacheScanPatterns, key))
         {
             return "cache_pattern";
@@ -181,6 +194,11 @@ internal sealed record InstanceKeyRegistration(
     /// <summary>Why a key prefix may not be allowed: it starts, or is started by, a cache scan pattern, a cache claim or a library name; null when it may be.</summary>
     public string? AllowedPrefixRefusal(InstanceSide side, string prefix)
     {
+        if (ApplicationMaintainer is not null)
+        {
+            return (this with { ApplicationMaintainer = null }).AllowedPrefixRefusal(side, prefix);
+        }
+
         if (CacheScanPatterns?.Any(pattern => Related(GlobPatterns.Head(pattern), prefix)) == true)
         {
             return "cache_pattern";
@@ -226,6 +244,17 @@ internal sealed record InstanceKeyRegistration(
         }
     }
 
+    private static bool Owns(Func<string, string?> parse, Func<string, bool>? owns, string key)
+    {
+        try
+        {
+            return parse(key) is not null && owns?.Invoke(key) != false;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
     private static bool IsWriteDeadline(string library, string logical)
     {
         var suffix = logical.IndexOf(MoveKeyNames.WriteDeadlineSuffix, StringComparison.Ordinal);
@@ -321,11 +350,13 @@ internal sealed record InstanceKeyRegistration(
     private InstanceKeyClass? ClassifyMaintainer(InstanceSide side, string key, RedisType type)
     {
         // The names first, which is cheap; only a key with one of them has its ownership looked at.
-        var maintainer = (side.IsDestination ? DestinationMaintainer : SourceMaintainer) is { Active: true } active ? active : null;
+        var sideMaintainer = side.IsDestination ? DestinationMaintainer : SourceMaintainer;
+        var maintainer = sideMaintainer is { Active: true } ? sideMaintainer : null;
 
         // The application's own maintainer ran on a source before the move, and its lock is still there, under the name its key strategy gives it.
-        var isLock = (maintainer is not null && key == maintainer.LockKey) || ApplicationLockOn(side) == key;
-        if (!isLock && (maintainer is null || !maintainer.IsQuarantineKey(key, side.ConnectionPrefix)))
+        var ownLock = maintainer is not null && key == maintainer.LockKey;
+        var applicationLock = !ownLock && ApplicationLockOn(side) == key;
+        if (!ownLock && !applicationLock && (maintainer is null || !maintainer.IsQuarantineKey(key, side.ConnectionPrefix)))
         {
             return null;
         }
@@ -336,7 +367,13 @@ internal sealed record InstanceKeyRegistration(
             return null;
         }
 
-        var expected = isLock ? RedisType.String : RedisType.Hash;
+        // The name alone does not make a key the application maintainer's: another application's key may be there, so it keeps its classification unless the lease the inventory reads proves it.
+        if (applicationLock)
+        {
+            return type == RedisType.String ? InstanceKeyClass.Maintainer : null;
+        }
+
+        var expected = ownLock ? RedisType.String : RedisType.Hash;
         return type == expected ? InstanceKeyClass.Maintainer : InstanceKeyClass.Invalid;
     }
 
@@ -369,11 +406,6 @@ internal sealed record InstanceKeyRegistration(
         {
             yield return maintainer.LockKey;
             yield return maintainer.QuarantineHead;
-        }
-
-        if (ApplicationLockOn(side) is { } applicationLock)
-        {
-            yield return applicationLock;
         }
     }
 

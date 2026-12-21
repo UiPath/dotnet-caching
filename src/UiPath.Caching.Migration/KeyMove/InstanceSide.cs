@@ -16,12 +16,14 @@ internal sealed class InstanceSide
     private readonly byte[] _rawStatePrefix;
     private readonly string[] _ownedLibraryPrefixes;
     private readonly MaintainerKeys? _maintainer;
+    private readonly MaintainerKeys? _applicationMaintainer;
     private readonly KeyComposer? _composer;
     private readonly Func<string, RedisType, bool>? _claimedByCache;
 
-    public InstanceSide(MoveViews views, RecordSide side, MoveKeyNames names, SideCapabilities capabilities, IEnumerable<string> ownedLibraryPrefixes, MaintainerKeys? maintainer = null, Func<string, RedisType, bool>? claimedByCache = null, KeyComposer? composer = null)
+    public InstanceSide(MoveViews views, RecordSide side, MoveKeyNames names, SideCapabilities capabilities, IEnumerable<string> ownedLibraryPrefixes, MaintainerKeys? maintainer = null, Func<string, RedisType, bool>? claimedByCache = null, KeyComposer? composer = null, MaintainerKeys? applicationMaintainer = null)
     {
         _composer = composer;
+        _applicationMaintainer = side == RecordSide.Src ? applicationMaintainer : null;
         _maintainer = maintainer;
         _claimedByCache = claimedByCache;
         var prefix = views.Prefix(side);
@@ -285,13 +287,12 @@ internal sealed class InstanceSide
 
     private bool IsMaintainerKey(string logical)
     {
-        if (_maintainer is not { Active: true } keys)
-        {
-            return false;
-        }
+        // The lock of the application's own maintainer is a name of the library on a source too, whichever maintainer sweeps it now.
+        var named = (_maintainer is { Active: true } keys && (logical == keys.LockKey || keys.IsQuarantineKey(logical, _prefix))) ||
+            (_applicationMaintainer is { Active: true } application && logical == application.LockKey);
 
         // A scan does not know the Redis type, and a cache of either kind a move supports may own the name, so a claim under any of them keeps the key as data.
-        return (logical == keys.LockKey || keys.IsQuarantineKey(logical, _prefix)) && !(_claimedByCache is { } claimed && (claimed(logical, RedisType.String) || claimed(logical, RedisType.Hash)));
+        return named && !(_claimedByCache is { } claimed && (claimed(logical, RedisType.String) || claimed(logical, RedisType.Hash)));
     }
 
     // A move record name of this library on the source, outside the connection prefix.

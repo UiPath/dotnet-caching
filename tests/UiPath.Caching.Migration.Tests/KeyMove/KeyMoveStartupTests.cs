@@ -42,12 +42,43 @@ public sealed class KeyMoveStartupTests
 
         var firstFailure = Record.Exception(() => first.GetRequiredService<IRouter>());
         var secondFailure = Record.Exception(() => second.GetRequiredService<IRouter>());
-        var firstAgain = Record.Exception(() => first.GetRequiredService<IRouter>());
 
         firstFailure.Should().BeOfType<InvalidOperationException>().Which.Message.Should().Contain("UseKeyMove needs the application's Redis cache");
         secondFailure.Should().BeSameAs(firstFailure, "the first exception is kept, not replaced by the refusal of another provider");
-        firstAgain.Should().BeSameAs(firstFailure);
         secondFailure!.StackTrace.Should().Contain(nameof(RouterServiceCollectionExtensions.ValidateCodecCaches), "the stack of the first failure is kept");
+    }
+
+    // The provider the builder is bound to may try again, as a container that does not keep a failed singleton does; only a different one is told of the failure.
+    [Fact]
+    public async Task The_bound_provider_creates_the_router_again_after_a_transient_failure_and_builds_nothing_twice()
+    {
+        var attempts = 0;
+        var built = 0;
+        var services = Services(App.NoKeyMove, router => router.AddSet(
+            new RouterSetCacheRegistration { Name = "queue", Group = "sets", RedisKey = key => "q:" + key },
+            _ =>
+            {
+                attempts++;
+                return attempts == 1 ? throw new InvalidOperationException("transient") : BuiltSet();
+            }));
+        await using var first = services.BuildServiceProvider();
+        await using var second = services.BuildServiceProvider();
+        ISetCache BuiltSet()
+        {
+            built++;
+            return Substitute.For<ISetCache>();
+        }
+
+        var failed = Record.Exception(() => first.GetRequiredService<IRouter>());
+        var other = Record.Exception(() => second.GetRequiredService<IRouter>());
+        var router = first.GetRequiredService<IRouter>();
+        var afterSuccess = Record.Exception(() => second.GetRequiredService<IRouter>());
+
+        failed.Should().BeOfType<InvalidOperationException>().Which.Message.Should().Be("transient");
+        other.Should().BeSameAs(failed, "a different provider is told what failed");
+        router.Should().NotBeNull();
+        (attempts, built).Should().Be((2, 1), "the set is built by the second attempt only, and the first one left nothing behind");
+        afterSuccess.Should().BeOfType<InvalidOperationException>().Which.Message.Should().Contain("serves one service provider", "a created router is the first provider's");
     }
 
     [Fact]

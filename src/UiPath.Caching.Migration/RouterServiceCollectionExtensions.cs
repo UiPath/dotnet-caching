@@ -1055,7 +1055,9 @@ public static partial class RouterServiceCollectionExtensions
         builder.BindTo(root);
         try
         {
-            return BuildRouter(root, builder, processId, gate, section, streams);
+            var router = BuildRouter(root, builder, processId, gate, section, streams);
+            builder.ForgetFailure();
+            return router;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
