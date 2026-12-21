@@ -35,6 +35,9 @@ internal sealed record InstanceMoveGateSettings(
     /// <summary>Whether the start report names the first tolerated keys. Key names may hold personal data, so they are never logged by default.</summary>
     public bool LogKeyNames { get; init; }
 
+    /// <summary>Whether leftovers are tolerated at all: either cap is above zero. A percent cap that falls to zero because the data has drained is still enabled, so the close never refuses what the start tolerated.</summary>
+    public bool LeftoversEnabled => MaxInPlaceKeys > 0 || MaxInPlacePercent > 0;
+
     public bool LeftoversAreValid => MaxInPlaceKeys >= 0 && MaxInPlacePercent is >= 0 and <= 100;
 
     public bool CapacityIsValid => CapacityGrowthFactor >= 1 && CapacityReserveBytes >= 0;

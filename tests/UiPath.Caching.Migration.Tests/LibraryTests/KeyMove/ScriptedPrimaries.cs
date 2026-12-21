@@ -52,6 +52,12 @@ internal sealed class ScriptedPrimary
     // The milliseconds PTTL answers for a key: -1 for a key with no expiry; a key with no entry has a long one.
     public Dictionary<RedisKey, long> RemainingLifetimes { get; } = [];
 
+    // The answers PTTL gives for a key one read after another, before it falls back to its RemainingLifetimes entry.
+    public Dictionary<RedisKey, Queue<long>> RemainingLifetimeSequences { get; } = [];
+
+    // Keys a SCAN page lists twice, as a SCAN may when the table is resized.
+    public HashSet<RedisKey> RepeatedInScan { get; } = [];
+
     // Keys that expire right after the first TYPE that reads them: a later TYPE, GET or HGET finds them gone.
     public HashSet<RedisKey> VanishAfterType { get; } = [];
 
@@ -125,7 +131,7 @@ internal sealed class ScriptedPrimary
         var keys = Databases.GetValueOrDefault(database) ?? [];
         return command switch
         {
-            ScanCommand => RedisResult.Create([RedisResult.Create((RedisValue)"0"), RedisResult.Create([.. keys.Keys.Where(key => pattern == "*" || GlobPatterns.Matches(pattern, (string)key!)).Select(RedisResult.Create)])]),
+            ScanCommand => RedisResult.Create([RedisResult.Create((RedisValue)"0"), RedisResult.Create([.. keys.Keys.Where(key => pattern == "*" || GlobPatterns.Matches(pattern, (string)key!)).SelectMany(key => RepeatedInScan.Contains(key) ? [key, key] : new[] { key }).Select(RedisResult.Create)])]),
             "TYPE" => RedisResult.Create((RedisValue)TypeOf(keys, (RedisKey)args.First())),
             "HLEN" => RedisResult.Create(HashLength((RedisKey)args.First())),
             "GET" => RedisResult.Create(StringValues.TryGetValue((RedisKey)args.First(), out var text) ? (RedisValue)text : RedisValue.Null),
@@ -137,13 +143,23 @@ internal sealed class ScriptedPrimary
 
     private RedisResult Pttl(RedisKey key)
     {
-        var remaining = ExpireAtFirstPttl.Remove(key) ? -2 : RemainingLifetimes.GetValueOrDefault(key, 600_000);
+        var remaining = ExpireAtFirstPttl.Remove(key) ? -2 : NextLifetime(key);
         if (ReplaceAtFirstPttl.Remove(key, out var replacement))
         {
             StringValues[key] = replacement;
         }
 
         return RedisResult.Create(remaining);
+    }
+
+    private long NextLifetime(RedisKey key)
+    {
+        if (RemainingLifetimeSequences.GetValueOrDefault(key) is { Count: > 0 } sequence)
+        {
+            return sequence.Dequeue();
+        }
+
+        return RemainingLifetimes.GetValueOrDefault(key, 600_000);
     }
 
     private string TypeOf(Dictionary<RedisKey, string> keys, RedisKey key)

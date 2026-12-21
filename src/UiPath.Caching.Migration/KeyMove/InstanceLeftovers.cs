@@ -1,7 +1,7 @@
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The distinct in-place keys of registered caches that a source inventory found and no scan of the move can select, as hexadecimal physical names. The names are never logged; the report carries counts and the digest.</summary>
-/// <param name="Keys">Every leftover key, sorted and distinct.</param>
+/// <param name="Keys">The leftover keys the listing kept, sorted and distinct; all of them unless <see cref="Unlisted"/> says some were past the budget, and then the digest covers these only.</param>
 /// <param name="InvalidKeys">The leftover keys that sit under the data affix, which the inventory counted as invalid before the class existed; the other keys were foreign.</param>
 /// <param name="PerCache">The distinct leftover keys of each cache.</param>
 internal sealed record InstanceLeftovers(IReadOnlyList<string> Keys, IReadOnlyList<string> InvalidKeys, IReadOnlyDictionary<string, long> PerCache)
@@ -11,9 +11,15 @@ internal sealed record InstanceLeftovers(IReadOnlyList<string> Keys, IReadOnlyLi
     /// <summary>The leftover keys that have no expiry; a key whose hash has field expiries and no key expiry counts as having none.</summary>
     public IReadOnlyList<string> NoTtlKeys { get; init; } = [];
 
-    public long Count => Keys.Count;
+    /// <summary>The distinct leftover keys past the listing budget: counted, with their expiry, but not kept by name.</summary>
+    public long Unlisted { get; init; }
 
-    public long NoTtl => NoTtlKeys.Count;
+    /// <summary>The unlisted keys that have no expiry.</summary>
+    public long UnlistedNoTtl { get; init; }
+
+    public long Count => Keys.Count + Unlisted;
+
+    public long NoTtl => NoTtlKeys.Count + UnlistedNoTtl;
 
     /// <summary>The leftover keys the inventory counted as foreign before the class existed.</summary>
     public IEnumerable<string> ForeignKeys => Keys.Except(InvalidKeys, StringComparer.Ordinal);

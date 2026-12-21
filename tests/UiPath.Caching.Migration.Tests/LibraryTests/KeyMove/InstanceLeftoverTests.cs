@@ -173,17 +173,105 @@ public sealed class InstanceLeftoverTests
     }
 
     [Fact]
-    public void A_leftover_listing_is_distinct_and_budgeted_and_throws_when_it_outgrows_the_budget()
+    public void A_leftover_listing_is_distinct_and_budgeted_and_counts_what_outgrows_the_budget_without_failing()
     {
         var listing = new InstanceLeftoverListing(128 + (4 * "app:rows:1".Length));
         listing.Add("app:rows:1", "rows", wasInvalid: false);
         listing.Add("app:rows:1", "rows", wasInvalid: false);
+        listing.Add("app:rows:2", "rows", wasInvalid: true);
+        listing.Add("app:rows:2", "rows", wasInvalid: true, noTtl: true);
+        listing.Add("app:rows:3", "other", wasInvalid: false);
 
-        listing.ToLeftovers().Count.Should().Be(1, "a key a scan repeats is counted once");
-        var overflow = () => listing.Add("app:rows:2", "rows", wasInvalid: true);
-        overflow.Should().Throw<InstanceForeignSourceKeyListingLimitException>();
+        var leftovers = listing.ToLeftovers();
+
+        leftovers.Keys.Should().Equal(Convert.ToHexString("app:rows:1"u8));
+        leftovers.Unlisted.Should().Be(2, "a key past the budget is counted once, by the hash of its name, and its name is dropped");
+        leftovers.Count.Should().Be(3);
+        leftovers.PerCache.Should().Equal(new Dictionary<string, long> { ["rows"] = 2, ["other"] = 1 });
+        leftovers.NoTtl.Should().Be(1, "the unlisted key was seen without an expiry once");
     }
 
+    [Fact]
+    public void A_key_seen_twice_counts_as_without_an_expiry_when_any_read_found_it_so()
+    {
+        var listing = new InstanceLeftoverListing(Budget);
+        listing.Add("app:rows:1", "rows", wasInvalid: false, noTtl: false);
+        listing.Add("app:rows:1", "rows", wasInvalid: false, noTtl: true);
+        listing.Add("app:rows:2", "rows", wasInvalid: false, noTtl: true);
+        listing.Add("app:rows:2", "rows", wasInvalid: false, noTtl: false);
+
+        var leftovers = listing.ToLeftovers();
+
+        leftovers.Count.Should().Be(2);
+        leftovers.NoTtlKeys.Should().Equal(leftovers.Keys, "the later read of the first key and the earlier read of the second both found no expiry");
+    }
+
+    [Fact]
+    public async Task A_listing_budget_of_zero_still_reads_a_leftover_and_never_fails_on_it()
+    {
+        var reader = ReaderOf(Keys(("rows:1", "string"), ("rows:2", "hash")));
+
+        var inventory = await reader.ReadAsync(0, Ct);
+
+        inventory.InPlaceLeftovers.Count.Should().Be(2);
+        inventory.ForeignSourceKeys.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_leftover_a_page_lists_twice_is_one_leftover_and_a_read_without_an_expiry_decides()
+    {
+        var primary = Keys(("rows:1", "string"));
+        primary.RepeatedInScan.Add(AppPrefix + "rows:1");
+        primary.RemainingLifetimeSequences[AppPrefix + "rows:1"] = new Queue<long>([60_000, -1]);
+
+        var inventory = await ReadAsync(primary);
+
+        inventory.InPlaceLeftovers.Count.Should().Be(1);
+        inventory.InPlaceLeftovers.NoTtl.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_leftover_that_is_gone_in_one_of_two_reads_stays_listed_with_the_other_read()
+    {
+        var primary = Keys(("rows:1", "string"));
+        primary.RepeatedInScan.Add(AppPrefix + "rows:1");
+        primary.RemainingLifetimeSequences[AppPrefix + "rows:1"] = new Queue<long>([-2, 60_000]);
+
+        var inventory = await ReadAsync(primary);
+
+        inventory.InPlaceLeftovers.Count.Should().Be(1);
+        inventory.InPlaceLeftovers.NoTtl.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task The_distinct_movable_count_counts_a_key_a_scan_repeats_once_and_only_when_asked()
+    {
+        var primary = Keys(("lib:fin:1", "string"), ("lib:fin:2", "string"));
+        primary.RepeatedInScan.Add(AppPrefix + "lib:fin:1");
+        var reader = ReaderOf(primary);
+
+        var plain = await reader.ReadAsync(Budget, Ct);
+        var distinct = await reader.ReadDistinctAsync(Budget, Ct);
+
+        plain.Movable.Should().Be(3, "the page lists the first key twice");
+        plain.DistinctMovable.Should().BeNull();
+        plain.CapBase.Should().Be(3);
+        distinct.Movable.Should().Be(3);
+        distinct.DistinctMovable.Should().Be(2);
+        distinct.CapBase.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task The_fold_back_charges_the_foreign_keys_and_the_leftovers_that_read_as_foreign_against_one_budget()
+    {
+        var inventory = await ReadAsync(Keys(("other:1", "string"), ("rows:1", "string")));
+        var foreign = InstanceForeignSourceKeyListing.EntryBytes("app:other:1".Length);
+        var leftover = InstanceForeignSourceKeyListing.EntryBytes("app:rows:1".Length);
+
+        inventory.LeftoversFoldWithin(foreign + leftover).Should().BeTrue();
+        inventory.LeftoversFoldWithin(foreign + leftover - 1).Should().BeFalse("each side fits alone, and together they do not");
+        (inventory with { InPlaceLeftovers = inventory.InPlaceLeftovers with { Unlisted = 1 } }).LeftoversFoldWithin(long.MaxValue).Should().BeFalse("a listing that dropped names cannot be folded back");
+    }
     [Fact]
     public void The_leftover_digest_is_the_digest_of_the_sorted_distinct_listing()
     {
@@ -264,14 +352,16 @@ public sealed class InstanceLeftoverTests
         FinalScanPatterns: ["lib:fin:*", "shared:*"],
         InPlaceLeftoverPatterns: [new InPlaceLeftoverPattern("rows", "rows:*"), new InPlaceLeftoverPattern("rows", "lib:rows:*"), new InPlaceLeftoverPattern("rows", "shared:*")]);
 
-    private static Task<InstanceInventory> ReadAsync(ScriptedPrimary primary, RecordSide role = RecordSide.Src, InstanceKeyRegistration? registration = null)
+    private static Task<InstanceInventory> ReadAsync(ScriptedPrimary primary, RecordSide role = RecordSide.Src, InstanceKeyRegistration? registration = null) =>
+        ReaderOf(primary, role, registration).ReadAsync(Budget, Ct);
+
+    private static InstanceInventoryReader ReaderOf(ScriptedPrimary primary, RecordSide role = RecordSide.Src, InstanceKeyRegistration? registration = null)
     {
         var raw = Substitute.For<IDatabase>();
         raw.Database.Returns(0);
         var side = InstanceInventoryScopeTests.SideOf(role, AppPrefix, raw);
         var time = new ManualTimeProvider();
         var scanner = new MasterScanner(() => [primary.Server], new ScriptedTopology(primary), 0, string.Empty, time, TimeSpan.Zero, attempts: 1);
-        var reader = new InstanceInventoryReader(scanner, side, raw, registration ?? Registration(), time, dependencyServers: () => []);
-        return reader.ReadAsync(Budget, Ct);
+        return new InstanceInventoryReader(scanner, side, raw, registration ?? Registration(), time, dependencyServers: () => []);
     }
 }

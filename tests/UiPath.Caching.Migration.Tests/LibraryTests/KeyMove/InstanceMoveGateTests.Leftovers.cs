@@ -276,6 +276,110 @@ public sealed partial class InstanceMoveGateTests
         failures.Should().ContainSingle().Which.Reason.Should().NotContain("keys=");
     }
 
+    [Theory]
+    [InlineData(0, 1, 1, false, false)]
+    [InlineData(0, 1, 0, false, false)]
+    [InlineData(0, 4, 4, false, false)]
+    [InlineData(2, 3, 1, true, true)]
+    [InlineData(2, 2, 1, true, false)]
+    public async Task A_percent_cap_alone_keeps_the_close_from_failing_on_what_the_start_tolerated_even_when_the_data_has_drained(long keys, int leftovers, int invalid, bool capKnown, bool alerts)
+    {
+        var inventory = Inventory(movable: 0) with { InPlaceLeftovers = Leftovers(leftovers, invalid: invalid) };
+        var input = CloseInput(inventory, new InstanceMoveGateSettings { MaxInPlaceKeys = keys, MaxInPlacePercent = 50 });
+
+        var decision = await InstanceMoveGates.CloseDecisionAsync(input, Ct);
+
+        decision.Failures.Should().BeEmpty("tolerance stays enabled while the percent is above zero, though 50% of a drained base is no key");
+        decision.Leftovers!.CapKnown.Should().Be(capKnown, "a drained base leaves no cap to compare with unless a count cap says it, because the caps are not stored with the move");
+        decision.Leftovers.AlertFor(gatePassed: true, bound: true)?.Code.Should().Be(alerts ? "instance_leftovers_grew" : null);
+    }
+    [Fact]
+    public async Task The_close_with_no_cap_at_all_reads_the_leftovers_as_before_and_a_percent_cap_does_not_change_that_for_a_count_cap()
+    {
+        var inventory = Inventory(movable: 0) with { InPlaceLeftovers = Leftovers(1, invalid: 1) };
+
+        (await InstanceMoveGates.CloseDecisionAsync(CloseInput(inventory, new InstanceMoveGateSettings()), Ct)).Failures.Should().ContainSingle();
+        (await InstanceMoveGates.CloseDecisionAsync(CloseInput(inventory, new InstanceMoveGateSettings { MaxInPlaceKeys = 1 }), Ct)).Failures.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task The_percent_cap_counts_each_owned_key_once_when_the_inventory_counted_them_distinct()
+    {
+        var inventory = Inventory(movable: 100) with { DistinctMovable = 10, InPlaceLeftovers = Leftovers(6) };
+
+        var failure = (await CheckAsync(WithSource(Ready(), inventory), new InstanceMoveGateSettings { MaxInPlacePercent = 50 })).Single(item => item.Gate == SourceInventoryGate);
+
+        failure.Reason.Should().StartWith("in_place_over_cap:in_place=6/5,in_place_no_ttl=0,base=10,", "a SCAN repeat must not raise the cap");
+    }
+
+    [Fact]
+    public async Task The_percent_cap_falls_back_to_the_movable_count_when_no_distinct_count_was_taken()
+    {
+        var inventory = Inventory(movable: 100) with { InPlaceLeftovers = Leftovers(6) };
+
+        (await CheckAsync(WithSource(Ready(), inventory), new InstanceMoveGateSettings { MaxInPlacePercent = 50 })).Should().NotContain(failure => failure.Gate == SourceInventoryGate);
+    }
+
+    [Fact]
+    public async Task A_foreign_listing_budget_of_zero_does_not_block_a_tolerated_leftover_that_no_foreign_key_accompanies()
+    {
+        var inventory = Inventory() with { InPlaceLeftovers = Leftovers(1) };
+
+        (await CheckAsync(WithSource(Ready(), inventory), new InstanceMoveGateSettings(ForeignSourceKeyListingMaxBytes: 0) { MaxInPlaceKeys = 1 })).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_leftover_listing_that_outgrew_its_own_budget_is_diagnostic_and_blocks_neither_the_start_within_the_cap_nor_the_close()
+    {
+        var inventory = Inventory() with { InPlaceLeftovers = Leftovers(1) with { Unlisted = 2 } };
+        var settings = new InstanceMoveGateSettings { MaxInPlaceKeys = 3 };
+
+        (await CheckAsync(WithSource(Ready(), inventory), settings)).Should().BeEmpty("three leftovers are within a cap of three, listed or not");
+        (await InstanceMoveGates.CloseDecisionAsync(CloseInput(inventory, settings), Ct)).Failures.Should().BeEmpty();
+        (await CheckAsync(WithSource(Ready(), inventory), new InstanceMoveGateSettings { MaxInPlaceKeys = 2 })).Should().ContainSingle().Which.Reason.Should().StartWith("in_place_over_cap:in_place=3/2,");
+    }
+
+    [Theory]
+    [InlineData(200, false)]
+    [InlineData(300, true)]
+    public async Task With_no_cap_the_foreign_keys_and_the_leftovers_that_read_as_foreign_share_one_listing_budget(long budget, bool passes)
+    {
+        var inventory = Inventory(foreignSourceKeys: ["BB0001"]) with { InPlaceLeftovers = Leftovers(1) };
+        var settings = new InstanceMoveGateSettings(AllowedForeignSourceKeyCount: 2, AllowedForeignSourceKeyListingSha256: Inventory(foreignSourceKeys: ["AA0001", "BB0001"]).ForeignSourceKeyListingSha256, ForeignSourceKeyListingMaxBytes: budget);
+
+        var failures = await CheckAsync(WithSource(Ready(), inventory), settings);
+
+        if (passes)
+        {
+            failures.Should().BeEmpty();
+        }
+        else
+        {
+            failures.Should().Contain(failure => failure.Gate == SourceInventoryGate && failure.Reason == $"foreign_source_key_listing_budget_exceeded:limit_bytes={budget}");
+        }
+    }
+
+    [Fact]
+    public async Task With_no_cap_a_leftover_listing_that_dropped_names_cannot_fold_back_into_the_foreign_listing()
+    {
+        var inventory = Inventory(foreignSourceKeys: []) with { InPlaceLeftovers = Leftovers(1) with { Unlisted = 1 } };
+
+        (await CheckAsync(WithSource(Ready(), inventory))).Should().Contain(failure => failure.Reason.StartsWith("foreign_source_key_listing_budget_exceeded", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_pending_transition_a_new_leader_resumes_reports_the_leftovers_its_recheck_found()
+    {
+        var report = new InstanceLeftoverReport(3, 2, 10, "D", new Dictionary<string, long> { ["rows"] = 3 }, true);
+        var decision = new InstanceGateDecision([]) { Leftovers = report };
+        var reported = new List<(string Group, InstanceGateDecision Decision)>();
+        var recheck = StageDriver.Reporting((_, _, _) => Task.FromResult(decision), (group, found) => reported.Add((group, found)));
+
+        var returned = await recheck("g1", PlannerKit.State(), Ct);
+
+        returned.Should().BeSameAs(decision, "the recheck's decision is the one the transition uses");
+        reported.Should().ContainSingle().Which.Should().Be(("g1", decision));
+    }
     private static InstanceMoveGateInput CloseInput(InstanceInventory inventory, InstanceMoveGateSettings settings)
     {
         var input = WithSource(Ready(), inventory);

@@ -25,6 +25,8 @@ internal sealed class InstanceInventoryReader(
     // What PTTL answers for a key with no expiry and for a key that is gone.
     private const long Persistent = -1;
     private const long Vanished = -2;
+    private const string MovedPrefix = "MOVED ";
+    private const string AskPrefix = "ASK ";
 
     // The dependency inventory reads every key of every database: it is the source's whole-instance check, not a start gate.
     private static readonly IReadOnlyList<InstanceSide.InventoryScope> WholeInstance = [new("*", [])];
@@ -62,7 +64,7 @@ internal sealed class InstanceInventoryReader(
         async Task<InstanceInventory> ReadCurrentAsync(IReadOnlyList<IServer> primaries, ClusterLayout layout, CancellationToken scanToken)
         {
             long? listingBudget = role == RecordSide.Src ? foreignSourceKeyListingMaxBytes : null;
-            var scanned = await ReadDatabaseAsync(primaries, listingBudget, scanToken, request.Allowed is { } stored ? (stored, role) : null).ConfigureAwait(false);
+            var scanned = await ReadDatabaseAsync(primaries, listingBudget, scanToken, request.Allowed is { } stored ? (stored, role) : null, request.DistinctMovable).ConfigureAwait(false);
             // Publish a cache entry only after the actual scan has a closing layout and generation.
             await scanner.VerifyInstanceLayoutAsync(layout, scanToken).ConfigureAwait(false);
             await CheckGenerationAsync(scanToken).ConfigureAwait(false);
@@ -95,6 +97,10 @@ internal sealed class InstanceInventoryReader(
         }
     }
 
+    /// <summary>The inventory of the database with the distinct owned data keys counted, as a gate with a percent cap reads it; for tests.</summary>
+    internal Task<InstanceInventory> ReadDistinctAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
+        scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken, distinctMovable: true), cancellationToken);
+
     /// <summary>The inventory of the database with the keys of a started move left out: the set its start stored for <paramref name="role"/>, not this reader's settings; for tests.</summary>
     internal Task<InstanceInventory> ReadStoredAsync(long foreignSourceKeyListingMaxBytes, InstanceAllowedKeys stored, RecordSide role, CancellationToken cancellationToken) =>
         scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken, (stored, role)), cancellationToken);
@@ -114,6 +120,10 @@ internal sealed class InstanceInventoryReader(
     }
 
     // Only a key the classification found foreign, or invalid with no claim on its name, may be left out: one a cache, a set, a stream or a move record claims never is.
+    // A cluster redirect says the key lives on another primary, whatever the client reports of its kind.
+    private static bool IsRedirect(RedisServerException ex) =>
+        ex.Kind is RedisErrorKind.Moved or RedisErrorKind.Ask || ex.Message.StartsWith(MovedPrefix, StringComparison.Ordinal) || ex.Message.StartsWith(AskPrefix, StringComparison.Ordinal);
+
     private static bool IsExemptClass(InventoryEntry entry) =>
         entry.Class == InstanceKeyClass.ForeignSource || entry is { Class: InstanceKeyClass.Invalid, Unclaimed: true };
 
@@ -138,7 +148,7 @@ internal sealed class InstanceInventoryReader(
         {
             return ParseType((string?)await primary.ExecuteAsync(database, "TYPE", new object[] { key }, CommandFlags.DemandMaster | CommandFlags.NoRedirect).ConfigureAwait(false));
         }
-        catch (RedisServerException ex) when (ex.Kind is RedisErrorKind.Moved or RedisErrorKind.Ask || ex.Message.StartsWith("MOVED ", StringComparison.Ordinal) || ex.Message.StartsWith("ASK ", StringComparison.Ordinal))
+        catch (RedisServerException ex) when (IsRedirect(ex))
         {
             // A redirect means the key is not on the scanned primary, where a missing key would read as none and be dropped.
             throw new InstanceEvidenceException($"inventory_type_redirected:{primary.EndPoint}");
@@ -165,7 +175,7 @@ internal sealed class InstanceInventoryReader(
             // A lease carries a unique token: the value read again must be the one the expiry was read for, or the expiry may belong to another writer's key.
             return (string?)await primary.ExecuteAsync(database, "GET", [entry.Key], CommandFlags.DemandMaster | CommandFlags.NoRedirect).ConfigureAwait(false) == value;
         }
-        catch (RedisServerException ex) when (ex.Kind is RedisErrorKind.Moved or RedisErrorKind.Ask || ex.Message.StartsWith("MOVED ", StringComparison.Ordinal) || ex.Message.StartsWith("ASK ", StringComparison.Ordinal))
+        catch (RedisServerException ex) when (IsRedirect(ex))
         {
             throw new InstanceEvidenceException($"inventory_type_redirected:{primary.EndPoint}");
         }
@@ -180,7 +190,7 @@ internal sealed class InstanceInventoryReader(
         {
             return (long)await primary.ExecuteAsync(database, "HLEN", new object[] { key }, CommandFlags.DemandMaster | CommandFlags.NoRedirect).ConfigureAwait(false);
         }
-        catch (RedisServerException ex) when (ex.Kind is RedisErrorKind.Moved or RedisErrorKind.Ask || ex.Message.StartsWith("MOVED ", StringComparison.Ordinal) || ex.Message.StartsWith("ASK ", StringComparison.Ordinal))
+        catch (RedisServerException ex) when (IsRedirect(ex))
         {
             throw new InstanceEvidenceException($"inventory_type_redirected:{primary.EndPoint}");
         }
@@ -204,11 +214,15 @@ internal sealed class InstanceInventoryReader(
         var byKey = new Dictionary<RedisKey, long>();
         foreach (var (entry, lifetime) in leftovers.Zip(lifetimes))
         {
-            byKey.TryAdd(entry.Key, lifetime);
+            // A key the page lists twice is one key; a read that found it without an expiry decides, and one that found it gone does not.
+            byKey[entry.Key] = byKey.TryGetValue(entry.Key, out var earlier) ? MergedLifetime(earlier, lifetime) : lifetime;
         }
 
         return [.. entries.Where(entry => byKey.GetValueOrDefault(entry.Key) != Vanished).Select(entry => byKey.GetValueOrDefault(entry.Key) == Persistent ? entry with { NoTtl = true } : entry)];
     }
+
+    private static long MergedLifetime(long earlier, long later) =>
+        earlier == Persistent || later == Persistent ? Persistent : Math.Max(earlier, later);
 
     private static async Task<long> ReadLifetimeAsync(IServer primary, int database, RedisKey key)
     {
@@ -216,7 +230,7 @@ internal sealed class InstanceInventoryReader(
         {
             return (long)await primary.ExecuteAsync(database, "PTTL", new object[] { key }, CommandFlags.DemandMaster | CommandFlags.NoRedirect).ConfigureAwait(false);
         }
-        catch (RedisServerException ex) when (ex.Kind is RedisErrorKind.Moved or RedisErrorKind.Ask || ex.Message.StartsWith("MOVED ", StringComparison.Ordinal) || ex.Message.StartsWith("ASK ", StringComparison.Ordinal))
+        catch (RedisServerException ex) when (IsRedirect(ex))
         {
             throw new InstanceEvidenceException($"inventory_type_redirected:{primary.EndPoint}");
         }
@@ -248,12 +262,12 @@ internal sealed class InstanceInventoryReader(
         return [.. InstanceKeyspace.Parse(text).Keys];
     }
 
-    private async Task<InstanceInventory> ReadDatabaseAsync(IReadOnlyList<IServer> primaries, long? foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken, (InstanceAllowedKeys Keys, RecordSide Role)? stored = null)
+    private async Task<InstanceInventory> ReadDatabaseAsync(IReadOnlyList<IServer> primaries, long? foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken, (InstanceAllowedKeys Keys, RecordSide Role)? stored = null, bool distinctMovable = false)
     {
         var listing = foreignSourceKeyListingMaxBytes is { } limit ? new InstanceForeignSourceKeyListing(limit) : null;
-        // The leftover listing is always kept: the close gate counts it as well, and its count must not repeat keys a SCAN returns twice.
-        var leftovers = new InstanceLeftoverListing(foreignSourceKeyListingMaxBytes ?? InstanceForeignSourceKeyListing.DefaultForeignSourceKeyListingMaxBytes);
-        var inventory = new InventoryTotals(raw.Database, listing, leftovers);
+        // The leftover listing is always kept: the close gate counts it as well, and its count must not repeat keys a SCAN returns twice. It has a budget of its own and never fails the read: the foreign listing budget is for foreign keys only.
+        var leftovers = new InstanceLeftoverListing(InstanceForeignSourceKeyListing.DefaultForeignSourceKeyListingMaxBytes);
+        var inventory = new InventoryTotals(raw.Database, listing, leftovers, distinctMovable);
         foreach (var primary in primaries)
         {
             await foreach (var entry in ReadKeysAsync(primary, raw.Database, side.InventoryScopes, cancellationToken).ConfigureAwait(false))
@@ -272,6 +286,7 @@ internal sealed class InstanceInventoryReader(
             ReceivingStreams = inventory.ReceivingStreams,
             ForeignSourceKeysCollected = listing is not null,
             InPlaceLeftovers = leftovers.ToLeftovers(),
+            DistinctMovable = inventory.DistinctMovable,
             TransferRecords = inventory.TransferRecords,
             Residue = inventory.Residue,
             Classes = inventory.Counts,
@@ -508,6 +523,7 @@ internal sealed class InstanceInventoryReader(
         side.TryGetLogicalKey(entry.Key, out var logical) && registration.IsApplicationLockOnly(side, logical)
             ? Classify(database, entry.Key, entry.Type, registration with { ApplicationMaintainer = null })
             : entry with { Class = InstanceKeyClass.Invalid };
+
     private InventoryEntry Classify(int database, RedisKey key, RedisType type, InstanceKeyRegistration? rules = null)
     {
         try
@@ -521,7 +537,11 @@ internal sealed class InstanceInventoryReader(
         }
     }
 
-    private InventoryEntry ClassifyKey(int database, RedisKey key, RedisType type, InstanceKeyRegistration rules)
+    private InventoryEntry ClassifyKey(int database, RedisKey key, RedisType type, InstanceKeyRegistration rules) =>
+        ClassifyOutsideRules(database, key, type) ?? ClassifyByRules(key, type, rules);
+
+    // The keys whose class does not depend on the registered rules: another database, the library's own records, names outside the connector prefix.
+    private InventoryEntry? ClassifyOutsideRules(int database, RedisKey key, RedisType type)
     {
         if (database != raw.Database)
         {
@@ -544,17 +564,28 @@ internal sealed class InstanceInventoryReader(
             return new InventoryEntry(key, type, InstanceKeyClass.Invalid, null, null);
         }
 
-        if (!side.TryGetLogicalKey(key, out var logical))
-        {
-            return new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);
-        }
+        return side.TryGetLogicalKey(key, out _) ? null : new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);
+    }
 
+    private InventoryEntry ClassifyByRules(RedisKey key, RedisType type, InstanceKeyRegistration rules)
+    {
+        side.TryGetLogicalKey(key, out var logical);
+        logical ??= string.Empty;
         var category = rules.Classify(side, logical, type, out var owner);
         if (destinationClaimKey is not null && category == InstanceKeyClass.Claim && !IsDestinationClaimControl(logical, type))
         {
             category = InstanceKeyClass.Invalid;
         }
 
+        var (group, admissionGroup) = RecordGroups(category, type, logical);
+        var unclaimed = category == InstanceKeyClass.Invalid && rules.IsUnclaimedName(side, logical, type);
+        // A leftover under the data affix was counted as invalid before the class existed, and one outside it as foreign.
+        var wasInvalid = category == InstanceKeyClass.InPlaceLeftover && side.IsOwnedLogicalKey(logical);
+        return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed, WasInvalid: wasInvalid);
+    }
+
+    private (string? Group, string? AdmissionGroup) RecordGroups(InstanceKeyClass category, RedisType type, string logical)
+    {
         var group = (category, type) switch
         {
             (InstanceKeyClass.Control, RedisType.Hash) => InstanceKeyRegistration.StateGroup(side.LibraryPrefix, logical),
@@ -567,11 +598,7 @@ internal sealed class InstanceInventoryReader(
             (InstanceKeyClass.Control, RedisType.String) => InstanceKeyRegistration.LeaderGroup(side.LibraryPrefix, logical),
             _ => null,
         };
-
-        var unclaimed = category == InstanceKeyClass.Invalid && rules.IsUnclaimedName(side, logical, type);
-        // A leftover under the data affix was counted as invalid before the class existed, and one outside it as foreign.
-        var wasInvalid = category == InstanceKeyClass.InPlaceLeftover && side.IsOwnedLogicalKey(logical);
-        return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed, WasInvalid: wasInvalid);
+        return (group, admissionGroup);
     }
 
     private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false, bool Unclaimed = false, bool WasInvalid = false, bool NoTtl = false);
@@ -594,13 +621,18 @@ internal sealed class InstanceInventoryReader(
         }
     }
 
-    private sealed class InventoryTotals(int database, InstanceForeignSourceKeyListing? listing, InstanceLeftoverListing leftovers)
+    private sealed class InventoryTotals(int database, InstanceForeignSourceKeyListing? listing, InstanceLeftoverListing leftovers, bool distinctMovable = false)
     {
+        // The distinct owned data keys by a 64-bit hash of the name, kept only when a percent cap needs them: a key a SCAN returns twice must not raise the base of the cap.
+        private readonly HashSet<ulong>? _distinct = distinctMovable ? [] : null;
+
         public Dictionary<InstanceKeyClass, long> Counts { get; } = [];
 
         public Dictionary<RedisType, long> Types { get; } = [];
 
         public long Movable => Counts.GetValueOrDefault(InstanceKeyClass.Data);
+
+        public long? DistinctMovable => _distinct?.Count;
 
         public long Invalid => Counts.GetValueOrDefault(InstanceKeyClass.Invalid);
 
@@ -633,6 +665,7 @@ internal sealed class InstanceInventoryReader(
             if (entry.Class == InstanceKeyClass.Data)
             {
                 AddData(entry);
+                _distinct?.Add(NameHash((byte[]?)entry.Key));
             }
             else if (entry.Class == InstanceKeyClass.ForeignSource)
             {
@@ -662,6 +695,18 @@ internal sealed class InstanceInventoryReader(
         }
 
         public void AddSlot(int slot) => SlotKeys[slot] = SlotKeys.GetValueOrDefault(slot) + 1;
+
+        // FNV-1a over the bytes of the physical name.
+        private static ulong NameHash(byte[]? name)
+        {
+            var hash = 14695981039346656037UL;
+            foreach (var value in name ?? [])
+            {
+                hash = unchecked((hash ^ value) * 1099511628211UL);
+            }
+
+            return hash;
+        }
 
         private void AddData(InventoryEntry entry)
         {

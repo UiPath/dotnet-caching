@@ -22,6 +22,9 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
     /// <summary>The refusal of a start whose leftovers pass the cap.</summary>
     public const string OverCapReason = "in_place_over_cap";
 
+    /// <summary>False when the cap cannot be known at the close: only a percent cap is set and the data it applied to has drained, so the cap the start used is gone. The close then raises no growth alert.</summary>
+    public bool CapKnown { get; init; } = true;
+
     /// <summary>How many leftovers have no expiry; a start that requires one refuses them.</summary>
     public long NoTtl { get; init; }
 
@@ -41,11 +44,12 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
         }
     }
 
-    public static InstanceLeftoverReport Of(InstanceInventory inventory, long cap, bool atClose, int namesToLog = 0)
+    public static InstanceLeftoverReport Of(InstanceInventory inventory, long cap, bool atClose, int namesToLog = 0, bool capKnown = true)
     {
         var leftovers = inventory.InPlaceLeftovers;
-        return new(leftovers.Count, cap, inventory.Movable, leftovers.Digest, leftovers.PerCache, atClose)
+        return new(leftovers.Count, cap, inventory.CapBase, leftovers.Digest, leftovers.PerCache, atClose)
         {
+            CapKnown = capKnown,
             NoTtl = leftovers.NoTtl,
             Names = namesToLog > 0 ? [.. leftovers.Keys.Take(namesToLog).Select(key => Encoding.UTF8.GetString(Convert.FromHexString(key)))] : null,
         };
@@ -56,7 +60,7 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
     {
         if (AtClose)
         {
-            return InPlace > Cap ? new StageAlert(GrewAlert, Detail) : null;
+            return CapKnown && InPlace > Cap ? new StageAlert(GrewAlert, Detail) : null;
         }
 
         return InPlace is > 0 && InPlace <= Cap && gatePassed && bound ? new StageAlert(ToleratedAlert, WithNames(Detail)) : null;
