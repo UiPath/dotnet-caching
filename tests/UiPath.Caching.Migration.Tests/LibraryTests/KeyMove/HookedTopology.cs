@@ -45,6 +45,9 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
     // Runs before every WAIT of a barrier, given the master and its real server (a test can kill the connection or promote a replica here); the WAIT then goes on as usual.
     public Func<EndPoint, IServer, Task>? BeforeWait { get; set; }
 
+    // Whether the run id of a master can be read over the application connection (the master); null asks the real connection.
+    public Func<EndPoint, bool>? IdentityReadable { get; set; }
+
     // Rewrites the text of every INFO a barrier reads after its WAIT (master, text); the INFO inside the transaction is not seen here.
     public Func<EndPoint, string, string>? Info { get; set; }
 
@@ -108,6 +111,9 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
         _connections[master] = channel.StateDatabase.Multiplexer;
         return new HookedChannel(channel, this);
     }
+
+    public Task<bool> IdentityReadableAsync(EndPoint master, CancellationToken cancellationToken) =>
+        IdentityReadable is { } hook ? Task.FromResult(hook(master)) : inner.IdentityReadableAsync(master, cancellationToken);
 
     private Task<ClockReading?> ReadClockAsync(EndPoint master, CancellationToken cancellationToken) =>
         ClockRead?.Invoke(master, cancellationToken) ?? inner.ClockAsync(master, cancellationToken);

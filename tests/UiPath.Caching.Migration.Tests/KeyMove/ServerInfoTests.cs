@@ -51,6 +51,43 @@ public sealed class ServerInfoTests(RedisFixture fixture)
             RedisUtils.IsAdminModeRequired(refused).Should().BeTrue();
         }
     }
+    [Theory]
+    [InlineData("NOPERM User x has no permissions to run the 'eval' command")]
+    [InlineData("ERR ACL failure in script: User x has no permissions to run the 'info' command")]
+    [InlineData("ERR The user executing the script can't run this command or subcommand script: abc, on @user_script:1.")]
+    [InlineData("ERR This Redis command is not allowed from script script: abc, on @user_script:1.")]
+    public async Task A_script_the_server_refuses_by_any_of_its_wordings_fails_the_read_with_the_admin_refusal(string reply)
+    {
+        var server = RefusingServer(new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, reply));
+
+        var read = async () => await ServerInfo.ReadAsync(server, ["server"], Ct);
+
+        var refused = (await read.Should().ThrowAsync<RedisCommandException>()).Which;
+        RedisUtils.IsAdminModeRequired(refused).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_script_that_fails_for_want_of_memory_is_a_real_failure_and_not_a_refusal()
+    {
+        var oom = new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, "OOM command not allowed when used memory > 'maxmemory'.");
+        var server = RefusingServer(oom);
+
+        var read = async () => await ServerInfo.ReadAsync(server, ["server"], Ct);
+
+        (await read.Should().ThrowAsync<RedisServerException>()).Which.Should().BeSameAs(oom);
+        RedisUtils.IsAdminModeRequired(oom).Should().BeFalse();
+    }
+
+    private static IServer RefusingServer(Exception scriptFailure)
+    {
+        var server = Substitute.For<IServer>();
+        var mux = Substitute.For<IConnectionMultiplexer>();
+        server.Multiplexer.Returns(mux);
+        server.ExecuteAsync("INFO", Arg.Any<object[]>()).Returns(Task.FromException<RedisResult>(new RedisCommandException("This operation is not available unless admin mode is enabled: INFO")));
+        server.ExecuteAsync("EVAL", Arg.Any<object[]>()).Returns(Task.FromException<RedisResult>(scriptFailure));
+        return server;
+    }
+
     private static IServer Primary(ConnectionMultiplexer connection) =>
         connection.GetServers().First(server => !server.IsReplica);
 }

@@ -2,32 +2,53 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
-/// <summary>A connection to the test server as a user that may run every command but scripts, without admin mode: the client refuses its INFO, and the server refuses its scripts.</summary>
+/// <summary>A connection to the test server without admin mode as a user the server restricts: the client refuses its INFO, and the server refuses the script that reads INFO instead (by default every script, or only the INFO command inside scripts).</summary>
 internal sealed class NoScriptConnection : IAsyncDisposable
 {
-    private const string Password = "no-script";
-
     private readonly ConnectionMultiplexer _admin;
     private readonly IServer _server;
     private readonly string _user;
 
-    private NoScriptConnection(ConnectionMultiplexer admin, IServer server, string user, ConnectionMultiplexer connection)
+    private NoScriptConnection(ConnectionMultiplexer admin, IServer server, string user, string password, ConnectionMultiplexer connection)
     {
-        (_admin, _server, _user, Connection) = (admin, server, user, connection);
+        (_admin, _server, _user, Password, Connection) = (admin, server, user, password, connection);
     }
 
     public ConnectionMultiplexer Connection { get; }
 
-    public static async Task<NoScriptConnection> CreateAsync(string connectionString)
+    /// <summary>Gets the generated password of the restricted user.</summary>
+    public string Password { get; }
+
+    public static async Task<NoScriptConnection> CreateAsync(string connectionString, string denied = "-@scripting")
     {
         var admin = await ConnectionMultiplexer.ConnectAsync($"{connectionString},allowAdmin=true");
         var server = admin.GetServers().First(s => !s.IsReplica);
         var user = "no-script-" + Guid.NewGuid().ToString("N")[..8];
-        await server.ExecuteAsync("ACL", "SETUSER", user, "on", ">" + Password, "~*", "&*", "+@all", "-@scripting");
-        var options = ConfigurationOptions.Parse(connectionString);
-        (options.User, options.Password, options.AllowAdmin) = (user, Password, false);
-        return new NoScriptConnection(admin, server, user, await ConnectionMultiplexer.ConnectAsync(options));
+        var password = Guid.NewGuid().ToString("N");
+        try
+        {
+            await server.ExecuteAsync("ACL", "SETUSER", user, "on", ">" + password, "~*", "&*", "+@all", denied);
+            var options = ConfigurationOptions.Parse(connectionString);
+            (options.User, options.Password, options.AllowAdmin) = (user, password, false);
+            return new NoScriptConnection(admin, server, user, password, await ConnectionMultiplexer.ConnectAsync(options));
+        }
+        catch
+        {
+            try
+            {
+                await server.ExecuteAsync("ACL", "DELUSER", user);
+            }
+            finally
+            {
+                await admin.DisposeAsync();
+            }
+
+            throw;
+        }
     }
+
+    /// <summary>Makes the options connect as the restricted user without admin mode.</summary>
+    public void Restrict(ConfigurationOptions options) => (options.User, options.Password, options.AllowAdmin) = (_user, Password, false);
 
     public async ValueTask DisposeAsync()
     {

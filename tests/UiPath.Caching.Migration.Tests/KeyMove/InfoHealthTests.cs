@@ -178,6 +178,36 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         rig.Reads.Should().Be(2);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_malformed_reply_on_one_node_is_never_hidden_by_a_refusal_on_another(bool refusedFirst)
+    {
+        var refused = new ScanUnit("refused", RefusingNode(), null);
+        var broken = new ScanUnit("broken", AnsweringNode("# Server\r\nredis_version:7.2.4\r\n"), null);
+        var watch = RedisInfoWatch.Over(new ListedUnits(refusedFirst ? [refused, broken] : [broken, refused]), new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), new ManualTimeProvider(Start));
+
+        var read = async () => await watch.ReadAsync(Ct);
+
+        await read.Should().ThrowAsync<FormatException>();
+    }
+
+    [Fact]
+    public async Task Every_node_refused_holds_the_start_rate_and_one_that_is_not_reads_red()
+    {
+        var options = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions());
+        var time = new ManualTimeProvider(Start);
+        var allRefused = RedisInfoWatch.Over(new ListedUnits([new ScanUnit("a", RefusingNode(), null), new ScanUnit("b", RefusingNode(), null)]), options, time);
+        var held = new AimdMoveRate(new RedisInfoHealthSource(allRefused, new MoverLatency(time), options), options, time);
+        var broken = RedisInfoWatch.Over(new ListedUnits([new ScanUnit("a", RefusingNode(), null), new ScanUnit("b", AnsweringNode("# Server\r\nredis_version:7.2.4\r\n"), null)]), options, time);
+        var red = new AimdMoveRate(new RedisInfoHealthSource(broken, new MoverLatency(time), options), options, time);
+
+        (await held.PauseReasonAsync("a", Ct)).Should().BeNull();
+        held.HoldDetail("a").Should().Be(AimdMoveRate.AdminUnavailableDetail);
+        (await red.PauseReasonAsync("a", Ct)).Should().Be(RedPause);
+        red.HoldDetail("a").Should().BeNull("a failure that is no refusal is not hidden behind the hold");
+    }
+
     [Fact]
     public async Task A_replica_that_is_named_but_not_connected_makes_the_unit_red_whichever_replica_it_is()
     {
@@ -468,6 +498,23 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         new(unit, replica, used, max, policy, evicted, cpu, offset, replica ? linkUp ?? true : null);
 
     // The names of the fields, less those that change with the traffic of the server and the format tag a verbatim reply carries before its first line.
+    private static IServer RefusingNode()
+    {
+        var server = Substitute.For<IServer>();
+        server.Multiplexer.Returns(Substitute.For<IConnectionMultiplexer>());
+        server.ExecuteAsync("INFO", Arg.Any<object[]>()).Returns(Task.FromException<RedisResult>(new RedisCommandException("This operation is not available unless admin mode is enabled: INFO")));
+        server.ExecuteAsync("EVAL", Arg.Any<object[]>()).Returns(Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, "NOPERM User x has no permissions to run the 'eval' command")));
+        return server;
+    }
+
+    private static IServer AnsweringNode(string text)
+    {
+        var server = Substitute.For<IServer>();
+        server.Multiplexer.Returns(Substitute.For<IConnectionMultiplexer>());
+        server.ExecuteAsync("INFO", Arg.Any<object[]>()).Returns(Task.FromResult(RedisResult.Create((RedisValue)text)));
+        return server;
+    }
+
     private static string[] Fields(string text) =>
         [.. text.Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0 && line[0] != '#' && line.Contains(':', StringComparison.Ordinal))
             .Select(line => line[..line.IndexOf(':', StringComparison.Ordinal)])
@@ -476,6 +523,11 @@ public sealed class InfoHealthTests(RedisFixture fixture)
     private sealed class Listed(ScanUnit unit) : IScanUnits
     {
         public Task<IReadOnlyList<ScanUnit>> ListAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<ScanUnit>>([unit]);
+    }
+
+    private sealed class ListedUnits(IReadOnlyList<ScanUnit> units) : IScanUnits
+    {
+        public Task<IReadOnlyList<ScanUnit>> ListAsync(CancellationToken cancellationToken) => Task.FromResult(units);
     }
 
     private sealed class Rig

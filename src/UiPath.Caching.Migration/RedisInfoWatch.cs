@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration;
@@ -98,7 +99,18 @@ internal sealed class RedisInfoWatch
             }
         }
 
-        return await Task.WhenAll(reads).ConfigureAwait(false);
+        try
+        {
+            return await Task.WhenAll(reads).ConfigureAwait(false);
+        }
+        catch (Exception) when (reads.Exists(read => read.IsFaulted))
+        {
+            // WhenAll rethrows one failure of the nodes. A refusal of admin mode and scripts on one node must not hide a failure of another that is none, so the first failure that is no
+            // refusal is the one thrown; it is the refusal itself only when every failure is one.
+            var failures = reads.Where(read => read.IsFaulted).SelectMany(read => read.Exception!.InnerExceptions).ToList();
+            ExceptionDispatchInfo.Capture(failures.Find(failure => !RedisUtils.IsAdminModeRequired(failure)) ?? failures[0]).Throw();
+            throw;
+        }
     }
 
     private static async Task<NodeInfo> InfoAsync(SemaphoreSlim limit, string unit, bool isReplica, string node, IServer server, CancellationToken cancellationToken)

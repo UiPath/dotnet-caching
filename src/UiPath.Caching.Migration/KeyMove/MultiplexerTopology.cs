@@ -34,6 +34,18 @@ internal sealed class MultiplexerTopology(
         return new MasterProbe(replicas, policy);
     }
 
+    public async Task<bool> IdentityReadableAsync(EndPoint master, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ServerInfo.RunIdAsync(application.GetServer(master), cancellationToken).ConfigureAwait(false) is not null;
+        }
+        catch (Exception ex) when (RedisUtils.IsAdminModeRequired(ex))
+        {
+            return false;
+        }
+    }
+
     // Null when the local clock stepped during the read; a call that meets a read of this master still out joins it and gets its reading.
     public Task<ClockReading?> ClockAsync(EndPoint master, CancellationToken cancellationToken) =>
         _clockReads.StartOrJoin(master, () => MeasureClockAsync(master)).WaitAsync(cancellationToken);

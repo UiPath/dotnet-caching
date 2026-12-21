@@ -21,6 +21,24 @@ public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
     public async Task A_live_cache_reaches_done_when_the_application_connection_has_no_admin_mode() => await MoveToDoneAsync(cluster: false, applicationAdmin: false);
 
     [Fact]
+    public async Task A_start_is_refused_when_the_one_application_connection_can_read_neither_info_nor_a_script_for_it()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 and REDIS_CONNECTION_STRING to run.");
+        await using var restricted = await NoScriptConnection.CreateAsync(fixture.ConnectionString!, denied: "-info");
+        await using var host = await MovingCacheHost.CreateAsync(fixture, applicationAdmin: false, configureApplication: restricted.Restrict);
+        await host.SeedAsync("blocked", [1]);
+        await host.PrepareMoveAsync();
+        await host.SetStageAsync(3);
+
+        await host.ExpectAlertAsync("start_blocked", KeyMoveGateIds.StartServerPreflight);
+
+        // The user may not read INFO at all, so the other gates that need it fail too; this one names the run id.
+        (await host.StepAsync())!.Plan.AlertList.Should().Contain(alert => alert.Code == "start_blocked" && alert.Detail.Contains(PreflightChecker.ServerIdentityUnreadable, StringComparison.Ordinal));
+
+        (await host.StateAsync()).State.Should().Be("S0", "the move never reaches the copy that could not scan");
+    }
+
+    [Fact]
     public async Task A_live_cache_moves_across_the_three_cluster_primaries()
     {
         Assert.SkipWhen(Environment.GetEnvironmentVariable(ClusterReplicasVariable) == "1", "The row moves a cluster whose masters have no replica, and the cluster of eng/keymove-kit.sh gives every master one.");

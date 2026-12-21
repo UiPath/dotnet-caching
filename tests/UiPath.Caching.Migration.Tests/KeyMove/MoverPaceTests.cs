@@ -1010,6 +1010,8 @@ public sealed class MoverPaceTests(RedisFixture fixture)
 
         public string? HoldDetail(string unit) => inner.HoldDetail(unit);
 
+    public bool FirstHold(string group) => inner.FirstHold(group);
+
         public TimeSpan Reserve(string unit, int keys, long bytes) => inner.Reserve(unit, keys, bytes);
 
         public void Owe(string unit, long bytes) => inner.Owe(unit, bytes);

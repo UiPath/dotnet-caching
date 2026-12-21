@@ -150,7 +150,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     private MoverHostedService Mover => _router.Library!.Started.OfType<MoverHostedService>().Single();
 
-    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null, bool versioned = false, bool failInitialVersionStamp = false, bool applicationAdmin = true)
+    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null, bool versioned = false, bool failInitialVersionStamp = false, bool applicationAdmin = true, Action<ConfigurationOptions>? configureApplication = null)
     {
         var connection = cluster ? Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING") : fixture.ConnectionString;
         var requireCluster = Environment.GetEnvironmentVariable("KEYMOVE_E2E_REQUIRE_CLUSTER") == "1";
@@ -189,7 +189,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             // The application connection of the router keeps admin mode off when asked; the test's own connection above is the one that reads the server.
             var application = ConfigurationOptions.Parse(redisOptions.ToString());
             application.AllowAdmin = applicationAdmin;
-            await host.StartRouterAsync(application.ToString(), wrapInventoryTopology, failInitialVersionStamp);
+            configureApplication?.Invoke(application);
+            await host.StartRouterAsync(application.ToString(includePassword: true), wrapInventoryTopology, failInitialVersionStamp);
             return host;
         }
         catch

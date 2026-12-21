@@ -23,6 +23,7 @@ internal sealed class AimdMoveRate : IMoveRate
     private readonly Flight<KeyMoveHealth> _healthFlight = new();
     private readonly Flight<string?> _memoryFlight = new();
     private readonly Dictionary<string, UnitRate> _units = [with(StringComparer.Ordinal)];
+    private readonly HashSet<string> _holdAlerted = [with(StringComparer.Ordinal)];
     private bool _evaluated;
     private TimeSpan _evaluatedAt;
     private KeyMoveHealthState _state = KeyMoveHealthState.Green;
@@ -61,6 +62,14 @@ internal sealed class AimdMoveRate : IMoveRate
         lock (_lock)
         {
             return _adminRefused ? AdminUnavailableDetail : null;
+        }
+    }
+
+    public bool FirstHold(string group)
+    {
+        lock (_lock)
+        {
+            return _adminRefused && _holdAlerted.Add(group);
         }
     }
 
@@ -469,6 +478,11 @@ internal sealed class AimdMoveRate : IMoveRate
         {
             var now = Elapsed();
             (_evaluated, _evaluatedAt, _state, _memoryPause, _readFailure, _adminRefused) = (true, now, state, memory, failed ? health.Reason : null, adminRefused);
+            if (!adminRefused)
+            {
+                _holdAlerted.Clear();
+            }
+
             RouterTelemetry.CountMoverHealth(adminRefused ? "admin_unavailable" : state.ToString().ToLowerInvariant());
 
             // The rate rises only while the unit is moving keys and nothing holds it: a schedule, an OOM backoff, a memory rule or red, or a health read that is not available.

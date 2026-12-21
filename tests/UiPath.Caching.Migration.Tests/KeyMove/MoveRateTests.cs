@@ -172,6 +172,28 @@ public sealed class MoveRateTests
     }
 
     [Fact]
+    public async Task One_hold_episode_names_its_group_once_whoever_asks_and_a_new_episode_names_it_again()
+    {
+        var rig = new Rig();
+        rig.Rate.FirstHold("g").Should().BeFalse("nothing is held yet");
+        rig.Health.Next = () => throw new RedisCommandException(AdminRefusal);
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+
+        rig.Rate.FirstHold("g").Should().BeTrue("the dry run asks first");
+        rig.Rate.FirstHold("g").Should().BeFalse("the mover of the same group does not name it again");
+        rig.Rate.FirstHold("other").Should().BeTrue("another group is its own");
+
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = null;
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = () => throw new RedisCommandException(AdminRefusal);
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+
+        rig.Rate.FirstHold("g").Should().BeTrue("the read worked in between, so this is a new episode");
+    }
+
+    [Fact]
     public async Task A_unit_ramps_again_once_the_health_read_is_no_longer_refused()
     {
         var rig = new Rig();

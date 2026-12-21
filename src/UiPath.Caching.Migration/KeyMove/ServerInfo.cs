@@ -49,21 +49,9 @@ internal static class ServerInfo
             object[] arguments = [InfoScript, 0, .. sections];
             return (string?)await server.ExecuteAsync("EVAL", arguments).WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (IsScriptRefusal(ex))
+        catch (Exception ex) when (RedisUtils.RefusesScript(ex))
         {
             throw new RedisCommandException($"INFO needs admin mode and the server refuses the script that reads it too: {ex.Message}", refusal);
         }
     }
-
-    // The client or the server says the script may not run: not a failure of the read, a decision about the connection.
-    private static bool IsScriptRefusal(Exception ex) => ex switch
-    {
-        RedisCommandException => true,
-        RedisServerException server => server.Message.StartsWith("NOPERM", StringComparison.Ordinal)
-            || server.Message.StartsWith("NOSCRIPT", StringComparison.Ordinal)
-            || server.Message.Contains("unknown command", StringComparison.OrdinalIgnoreCase)
-            || server.Message.Contains("disabled", StringComparison.OrdinalIgnoreCase)
-            || server.Message.Contains("not allowed", StringComparison.OrdinalIgnoreCase),
-        _ => false,
-    };
 }

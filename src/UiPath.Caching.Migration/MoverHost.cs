@@ -22,7 +22,6 @@ internal sealed class MoverHost
     private Task? _loop;
     private bool _stopping;
     private RunningKey? _runningKey;
-    private long _heldMove = long.MinValue;
 
     public MoverHost(string group, IKeyMovePlane plane, IGroupKeySpace space, IEnumerable<IMoveTarget> targets, IScanUnits units, Func<CancellationToken, Task<StateRecord?>> readState, string connectorPrefix, TimeProvider time, IMoveRate rate, MoverOptions? options = null)
         : this(group, plane, space, (targets ?? throw new ArgumentNullException(nameof(targets))).ToDictionary(t => t.CacheId, StringComparer.Ordinal), units, readState, connectorPrefix, time, rate, options)
@@ -108,9 +107,6 @@ internal sealed class MoverHost
             // Stopped.
         }
     }
-
-    // True for the first unit that asks about a move, so the units that run together alert once between them.
-    private bool FirstHoldOf(long moveId) => Interlocked.Exchange(ref _heldMove, moveId) != moveId;
 
     private bool TryBeginStop([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out CancellationTokenSource? stop, out Task loop)
     {
@@ -210,7 +206,7 @@ internal sealed class MoverHost
         var sweepCaches = work is null ? null : state!.CacheIds.ToHashSet(StringComparer.Ordinal);
         foreach (var unit in units.Where(u => !_running.ContainsKey(u.Id)))
         {
-            var runner = new MoverUnitRunner(_group, unit, running.MoveId, running.Identity, ct => StillAsync(running, ct), _plane, _space, _targets, _connectorPrefix, _options, _rate, _time, _alerts, running.Direction, state?.S3AckedAt, running.SweepPlan, sweepCaches, FirstHoldOf);
+            var runner = new MoverUnitRunner(_group, unit, running.MoveId, running.Identity, ct => StillAsync(running, ct), _plane, _space, _targets, _connectorPrefix, _options, _rate, _time, _alerts, running.Direction, state?.S3AckedAt, running.SweepPlan, sweepCaches);
             var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var task = Task.Run(() => RunUnitAsync(runner, stop.Token), CancellationToken.None);
             lock (_running)

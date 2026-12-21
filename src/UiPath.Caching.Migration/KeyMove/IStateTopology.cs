@@ -15,6 +15,9 @@ internal interface IStateTopology
 
     Task<IMasterChannel> OpenAsync(EndPoint master, CancellationToken cancellationToken);
 
+    /// <summary>Whether the run id of the master can be read over the connection that scans and moves its keys: a connection without admin mode reads it through a script, so it is false when the server refuses that too. A topology that cannot tell says true.</summary>
+    Task<bool> IdentityReadableAsync(EndPoint master, CancellationToken cancellationToken) => Task.FromResult(true);
+
     /// <summary>The master's clock against this node's; null where the topology cannot read it.</summary>
     Task<ClockReading?> ClockAsync(EndPoint master, CancellationToken cancellationToken) => Task.FromResult<ClockReading?>(null);
 }

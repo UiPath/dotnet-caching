@@ -24,7 +24,6 @@ internal sealed class DryRunner
     private readonly Action<KeyMoveAlert>? _alert;
     private bool _stopOnFailedRead;
     private string? _paused;
-    private bool _held;
 
     public DryRunner(string group, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, IScanUnits units, string connectorPrefix, IMoveRate rate, TimeProvider time, MoverOptions? moverOptions = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, MoveSide side = MoveSide.InPlace, Action<KeyMoveAlert>? alert = null)
     {
@@ -353,12 +352,11 @@ internal sealed class DryRunner
         }
     }
 
-    // A health read the client refuses for want of admin mode does not pause the run: it reads at the start rate, as it always does, and says so once.
+    // A health read neither admin mode nor a script can make does not pause the run: it reads at the start rate, as it always does, and says so once for the group, with the mover.
     private void ReportHold(ScanUnit unit)
     {
-        if (_rate.HoldDetail(unit.Id) is { } detail && !_held)
+        if (_rate.HoldDetail(unit.Id) is { } detail && _rate.FirstHold(_group))
         {
-            _held = true;
             _alert?.Invoke(new KeyMoveAlert(_group, AimdMoveRate.AdminUnavailableAlert, detail));
         }
     }
