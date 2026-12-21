@@ -164,7 +164,7 @@ public sealed class KeyMoveBuilder
             .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g.Select(r => r.Key).Order(StringComparer.Ordinal)], StringComparer.Ordinal);
         var facts = new RegisteredGroupFacts(caches, claimWired: true, sourceless, [.. registrations.Where(r => r.InstanceMove).Select(r => r.Name)]);
         // A set is never copied, so the scans, sweeps, purges and inventories of the key space never see its keys.
-        var keySpace = new RegisteredKeySpace([.. caches.Where(c => c.Kind != KeyMoveKind.Set)], prefix, _alert, [.. _excluded], new Dictionary<string, TimeSpan>(_moveMinTtl), composer, [.. caches.Where(c => c.Kind == KeyMoveKind.Set).Select(c => c.PatternOf(MoveSide.Standard))], composers is { Count: > 0 } ? composers : null);
+        var keySpace = new RegisteredKeySpace([.. caches.Where(c => c.Kind != KeyMoveKind.Set)], prefix, _alert, [.. _excluded], new Dictionary<string, TimeSpan>(_moveMinTtl), composer, [.. caches.Where(c => c.Kind == KeyMoveKind.Set).Select(c => c.PatternOf(MoveSide.Standard))], composers is { Count: > 0 } ? composers : null, [.. caches.Where(c => c.Kind == KeyMoveKind.Set)]);
         return new KeyMoveSetup(registrations, stages, facts, keySpace, Claim: null, prefix)
         {
             Composer = composer,

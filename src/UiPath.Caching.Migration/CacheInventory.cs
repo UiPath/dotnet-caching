@@ -9,6 +9,7 @@ internal sealed class CacheInventory
     private readonly Dictionary<string, long> _counts = [with(StringComparer.Ordinal)];
     private readonly long[] _sizes = new long[BucketLimits.Count + 1];
     private long _movableSourceBytes;
+    private long _duplicateBytes;
     private long _started;
 
     public IReadOnlyDictionary<string, long> Counts => _counts;
@@ -24,7 +25,7 @@ internal sealed class CacheInventory
 
     public long EncodedBytes { get; private set; }
 
-    /// <summary>The movable keys whose encoded length is in <see cref="EncodedBytes"/>.</summary>
+    /// <summary>The movable keys whose encoded length is in <see cref="EncodedBytes"/>; a duplicate is measured on its own, so neither field holds one.</summary>
     public long EncodedKeys { get; private set; }
 
     /// <summary>Some key was selected for classification without decoding.</summary>
@@ -32,8 +33,11 @@ internal sealed class CacheInventory
 
     public long Movable => _counts.GetValueOrDefault(DryRunClasses.Movable);
 
-    /// <summary>The mean encoded length of the sample times the movable keys; the movable source bytes when there is no encoded sample.</summary>
-    public long EstimatedStandardBytes => EncodedKeys == 0 ? _movableSourceBytes : (long)((double)EncodedBytes / EncodedKeys * Movable);
+    /// <summary>The keys the mover will copy once the standard key a start tolerated is purged: the movable ones, and the duplicates, whose standard key is replaced by the copy.</summary>
+    public long Copied => Movable + _counts.GetValueOrDefault(DryRunClasses.Duplicate);
+
+    /// <summary>What the mover copies: the mean encoded length of the movable sample times the movable keys (their source bytes when there is no sample), plus the bytes measured of every duplicate, which are all decoded and so are not part of that mean.</summary>
+    public long EstimatedStandardBytes => (EncodedKeys == 0 ? _movableSourceBytes : (long)((double)EncodedBytes / EncodedKeys * Movable)) + _duplicateBytes;
 
     /// <summary>Whether the next probed key is decoded: every key up to the cap, then one in every <see cref="DryRunOptions.SampleEvery"/>; the probes started and not yet added count as probed.</summary>
     public bool ShouldDecode(DryRunOptions options)
@@ -52,7 +56,7 @@ internal sealed class CacheInventory
 
     public CacheInventory Clone()
     {
-        var copy = new CacheInventory { SourceBytes = SourceBytes, Decoded = Decoded, EncodedBytes = EncodedBytes, EncodedKeys = EncodedKeys, Sampled = Sampled, Probed = Probed, _movableSourceBytes = _movableSourceBytes };
+        var copy = new CacheInventory { SourceBytes = SourceBytes, Decoded = Decoded, EncodedBytes = EncodedBytes, EncodedKeys = EncodedKeys, Sampled = Sampled, Probed = Probed, _movableSourceBytes = _movableSourceBytes, _duplicateBytes = _duplicateBytes };
         foreach (var (name, count) in _counts)
         {
             copy._counts[name] = count;
@@ -90,7 +94,12 @@ internal sealed class CacheInventory
         }
         Sampled |= !decodeRequested;
 
-        if (probe.EncodedBytes is { } encoded)
+        if (probe.Class == DryRunClasses.Duplicate)
+        {
+            // The copy that replaces the standard key: its encoded length, or the source bytes when it was not measured.
+            _duplicateBytes += probe.EncodedBytes ?? probe.SourceBytes ?? 0;
+        }
+        else if (probe.EncodedBytes is { } encoded)
         {
             EncodedBytes += encoded;
             EncodedKeys++;

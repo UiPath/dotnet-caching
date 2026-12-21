@@ -494,13 +494,17 @@ public sealed class HashMoverTests(RedisFixture fixture)
         await kit.SetAsync(kit.N("duplicate"), new Dictionary<string, string> { ["field"] = "value" });
         var target = Target(kit);
 
-        (await target.ProbeAsync("valid", TimeSpan.Zero, true, Ct)).Should().Be(new DryRunProbe(DryRunClasses.Movable, 10, 10));
+        (await target.ProbeAsync("valid", TimeSpan.Zero, true, Ct)).Should().Be(new DryRunProbe(DryRunClasses.Movable, 10, 10, Decoded: true));
         (await target.ProbeAsync("valid", TimeSpan.Zero, false, Ct)).Should().Be(new DryRunProbe(DryRunClasses.Movable, 10, null));
         (await target.ProbeAsync("valid", TimeSpan.FromMinutes(10), true, Ct)).Should().Be(new DryRunProbe(DryRunClasses.ShortTtl, 10, null));
         (await target.ProbeAsync("large", TimeSpan.Zero, true, Ct)).Class.Should().Be(DryRunClasses.TooLarge);
         (await target.ProbeAsync("junk", TimeSpan.Zero, true, Ct)).Class.Should().Be(DryRunClasses.Unreadable);
         (await target.ProbeAsync("empty", TimeSpan.Zero, true, Ct)).Class.Should().Be(DryRunClasses.NullNotCached);
         (await target.ProbeAsync("duplicate", TimeSpan.Zero, true, Ct)).Class.Should().Be(DryRunClasses.Duplicate);
+        (await target.ProbeAsync("duplicate", TimeSpan.Zero, false, Ct)).Decoded.Should().BeTrue("a duplicate is decoded whether or not the key was sampled");
+        (await target.ProbeAsync("junk", TimeSpan.Zero, true, Ct)).Decoded.Should().BeTrue("a decode that rejects the key was still a decode");
+        (await target.ProbeAsync("empty", TimeSpan.Zero, true, Ct)).Decoded.Should().BeTrue();
+        (await target.ProbeAsync("valid", TimeSpan.FromMinutes(10), true, Ct)).Decoded.Should().BeFalse("a key skipped before the decode was not decoded");
         (await target.ProbeAsync("absent", TimeSpan.Zero, true, Ct)).Class.Should().Be(DryRunClasses.Absent);
         kit.Kit.Schedule.Steps.Should().OnlyContain(step => step == SchedulePointStep.ReadSource || step == SchedulePointStep.ConfirmDestination);
         (await kit.Kit.ExistsAsync(kit.N("valid"))).Should().BeFalse();

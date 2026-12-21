@@ -34,6 +34,7 @@ public class StageDriverReverseTests(RedisContainerFixture fixture)
         var off = await kit.StepUntilAsync("S0", "none");
         off.NPop.Should().Be(0);
         kit.Data.Calls.Should().Contain("purge_n");
+        kit.Data.Guards.Should().OnlyContain(g => g.Revalidate == null && g.Id.Length > 0, "the sweep of the way back deletes the move's own copies under the identity of its state, and asks nothing of a start");
         kit.Mover.Directions.Should().Contain("rev");
     }
 

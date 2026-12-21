@@ -85,6 +85,43 @@ The dry run records counts by class, size buckets, estimated memory growth and e
 | `start.format_settled` | Every advertised node reports the group’s format settled. If the group requests MessagePack, the node waits for the switch to be durably recorded. A group with no pending switch can report its current format settled. |
 | `start.node_list` | Every advertised node is within `Redis:FormatNegotiation:LivenessWindow` and the leader has observed the same membership throughout the stability window. Joins, departures, and lapses restart the window. The same check applies before close and when starting a reverse. |
 | `start.claim_available` | After the other start gates pass, the leader acquires the group's Redis move claim. A competing format or instance move blocks acquisition. Key move groups for the same application can hold their own claims concurrently. |
+| `start.standard_empty` | The standard side holds no key of a registered cache of the group. With `KeyMove:Leftovers` set, it may hold a capped number of keys that have a TTL (see below). A key no cache owns, or two caches claim, always blocks (`unowned_standard_keys`). |
+
+### Standard keys left before the start
+
+A deploy that ran in the library path before the move, such as an instance move at `Off`, writes standard keys. After the switch to key move mode the caches write in-place keys again, and those standard keys stay until their TTL ends. By default the start refuses them: `start_blocked:start.standard_empty:standard_keys:7`.
+
+The standard side must be empty at the start for three reasons. The move copies a key only when its standard key is absent, so a standard key that is already there would keep its older value and the mover would then drop the fresher in-place copy. Once `Copying` begins, reads take the standard key first. And the leader deletes any owned standard key before it enters `Copying`, so the move would delete keys nobody asked it to delete.
+
+`KeyMove:Leftovers` lets the start accept a capped number of such keys. The leader still deletes them before `Copying`, so a tolerated key never wins over an in-place value. A node that has no current state, such as one that just started, reads the standard key first, so a tolerated key can still be served until the leader deletes it; the TTL requirement bounds that.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `KeyMove:Leftovers:MaxStandardKeys` | `0` | Count cap, 0 to 100,000. |
+| `KeyMove:Leftovers:MaxStandardPercent` | `0` | Percent cap, 0 to 100. The base is the in-place keys the dry run found to copy, with those whose standard key already exists. |
+| `KeyMove:Leftovers:RequireExpiry` | `true` | A key with no TTL blocks the start. |
+| `KeyMove:Leftovers:LogKeyNames` | `false` | The alert lists the first 20 key names in sorted order, as a JSON array. Names may hold personal data. |
+
+The cap is the larger of the count and the rounded-down percent, never above 100,000. With both at 0 nothing changes. The start counts distinct keys and reads their TTLs only when a cap is set. The percent cap is taken of a dry run that counts each in-place key once, so with a percent cap the dry run drops the repeated hits of a scan and keeps a set of key hashes while it runs. The memory check counts the keys the move copies after the purge: the movable ones by the mean encoded size of the sample, and every duplicate by its own encoded size. With a percent cap the dry run counts a key once across all primaries of the group, so a key that resharding left on two of them is one key. A dry run an older version wrote, or one that did not drop repeated hits when a percent cap is set, is run again before keys are tolerated against it. A key with no TTL in any reading counts as having none. Above the cap, or with a key that has no TTL while `RequireExpiry` is on, the start is refused and the reason shows the counts, such as `standard_keys:7/5,standard_no_ttl:0`. Past 100,000 distinct keys the walk stops tracking, the counts are only lower bounds, and the start is refused with `standard_keys:over_100000/CAP,standard_no_ttl:unknown`. A key that any registered cache reads and writes in place through its key map, in the version the node runs or in the version the key carries (its in-place keys sit inside a standard pattern, its own or another cache's), that another cache claims as an in-place key by its predicate or its parser, or that a registered set claims on either side, is claimed twice and blocks too, as does a key whose Redis type is not the kind its cache stores. Within the cap the start goes on and raises one `standard_keys_tolerated` alert, when the start commits, with the same counts. A leader that fails after the commit and before the alert leaves the alert in the move's state, without key names, and the next step raises it before it goes on and clears it, so a failover can raise it a second time but never loses it. The key names (see `LogKeyNames`) reach only the alert raised at the commit. Known limit: during a rolling upgrade, a leader running an older version that takes over after the start committed does not raise the alert from the state and goes on, so a tolerated start across mixed versions can lose the alert. A group of an instance move keeps the strict gate.
+
+The purge before `Copying` does not rely on the checks of the start:
+
+- The start stores what it accepted in the move's state: the number of keys it counted and whether a TTL is required. Every leader purges by those stored rules, whatever its own `KeyMove:Leftovers` settings are.
+- The server checks each key in the same step that deletes it: the control record still holds the move's identity, the key has the type its cache stores, and it has a TTL when one is required. A writer cannot change the key between the check and the delete.
+- The name of each key is judged again next to its delete: one owner and no other claimant.
+- The purges of one start delete no more keys in all than the start counted. The leader first counts the keys it would delete, and deletes none when there are more than are left of that number. It records the keys in the state before it deletes them and gives back the ones the server left.
+
+A key that fails a check is left in place. The `standard_key_unsafe` alert names it and why; the alert of a count names no key. The step holds with `stage_pending:standard_keys_unsafe` until the key expires or is gone, or the move is rolled back and started again. The key is never copied over.
+
+Limits of the purge:
+
+- A leader that fails after it recorded keys and before it deleted them has counted them. What is left then holds the step until it expires, or until the move is rolled back and started again.
+- A start that accepted no key stores no rules. Its purge deletes the owned keys that appeared since the start, as it did before, and still leaves a key of another type or one a cache claims in place.
+- A state that recovery rebuilt after it was lost no longer says what the start accepted. Its purge deletes no standard key, and the step holds until the keys are gone or the move is started again.
+- On a server that refuses scripts the same checks run in a transaction that watches the key. Before Redis 7.0 such a transaction cannot hold the TTL check to the delete, so a key that must have a TTL is left and the step holds.
+- During a rolling upgrade, a leader running an older version purges without the stored rules.
+
+Deploying in key move mode from the start avoids the case.
 
 ### Register an instance move
 

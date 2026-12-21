@@ -125,6 +125,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
         await RetireSweepAsync(group, state, cancellationToken).ConfigureAwait(false);
         await DeleteAllowedKeysAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
+        await DeliverToleratedAsync(group, state).ConfigureAwait(false);
         var input = await InputAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
         var plan = WithDryRunPause(await StepPlanner.DecideAsync(input, options).ConfigureAwait(false), state, memory);
         if (plan.Kind != StepKind.ColdStart)
@@ -383,7 +384,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             stateOptions.StaleAfter(stateOptions.PollInterval),
             services.Facts,
             replicasOnly => services.Preflight.CheckAsync(replicasOnly, readMemoryLimit: options.MemoryCapacityBytes is null, cancellationToken, sourceLayoutScripts: services.SourceLayoutScripts?.Invoke(group), drainCaches: services.HoldsDrainCaches?.Invoke(group) == true),
-            () => _standard.ReadAsync(group, state.Id, cancellationToken, holdStandard),
+            () => _standard.ReadAsync(group, state.Id, cancellationToken, holdStandard, forTolerance: options.Leftovers.Tolerates && !services.Facts.SidesOnInstances(group)),
             drain,
             inventory,
             () => services.Retire is { } gate ? gate.CheckAsync(group, state, cancellationToken) : Task.FromResult(new RetireVerdict(false, 0, Complete: false)),

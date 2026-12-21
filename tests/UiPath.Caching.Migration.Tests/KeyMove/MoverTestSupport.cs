@@ -110,6 +110,13 @@ internal sealed class ProxyUnits(IScanUnits inner, Func<ScanUnit, ScanUnit> map)
     public async Task<IReadOnlyList<ScanUnit>> ListAsync(CancellationToken cancellationToken) => [.. (await inner.ListAsync(cancellationToken)).Select(u => _mapped.GetOrAdd(u.Id, _ => map(u)))];
 }
 
+// Lists every unit of the inner list twice, each under its own id, mapped by its own call of the map: two primaries that hold the same keys.
+internal sealed class SplitUnits(IScanUnits inner, Func<ScanUnit, ScanUnit> map) : IScanUnits
+{
+    public async Task<IReadOnlyList<ScanUnit>> ListAsync(CancellationToken cancellationToken) =>
+        [.. (await inner.ListAsync(cancellationToken)).SelectMany(u => new[] { map(u with { Id = u.Id + "-a" }), map(u with { Id = u.Id + "-b" }) })];
+}
+
 // Does a writer's work at the first publish of the mover, between its capture and its publish.
 internal sealed class WriterAtPublish(Func<Task> write) : ISchedulePoint
 {

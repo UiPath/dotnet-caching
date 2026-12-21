@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Runs the Redis checks only after the checks against local evidence pass.</summary>
@@ -8,6 +10,9 @@ internal static class StartGates
     public const string InventoryPending = "inventory_pending";
 
     public const string StandardInventoryPending = "standard_inventory_pending";
+
+    /// <summary>The alert of a start that went on with standard keys of registered caches left in place.</summary>
+    public const string StandardTolerated = "standard_keys_tolerated";
 
     public static readonly string[] ReverseGates = [KeyMoveGateIds.StartKeyMoveSupport, KeyMoveGateIds.StartCutovers, KeyMoveGateIds.StartNodeList, KeyMoveGateIds.StartSnapshotFreshness];
 
@@ -92,16 +97,23 @@ internal static class StartGates
         }
     }
 
-    /// <summary>A start requires an empty standard keyspace for the managed caches.</summary>
-    public static async Task<GateFailure?> StandardEmptyAsync(StepInput i)
+    /// <summary>A start requires an empty standard keyspace for the managed caches, or one that holds no more than the capped number of keys with a TTL that <see cref="KeyMoveLeftoverSettings"/> allows; a group on two instances tolerates none.</summary>
+    public static async Task<StandardVerdict> StandardEmptyAsync(StepInput i, DryRunStamp dry, KeyMoveLeftoverSettings leftovers)
     {
         return await i.StandardInventory().ConfigureAwait(false) switch
         {
-            null => new GateFailure(KeyMoveGateIds.StartStandardEmpty, InventoryPending),
-            { Stopped: true } => new GateFailure(KeyMoveGateIds.StartStandardEmpty, InventoryStopped),
-            var counted => StandardEmpty((counted.Owned, counted.Blocked), KeyMoveGateIds.StartStandardEmpty),
+            null => new StandardVerdict(new GateFailure(KeyMoveGateIds.StartStandardEmpty, InventoryPending)),
+            { Stopped: true } => new StandardVerdict(new GateFailure(KeyMoveGateIds.StartStandardEmpty, InventoryStopped)),
+            var counted => StandardEmpty(counted, SidesOnInstances(i) ? new KeyMoveLeftoverSettings() : leftovers, KeyMoveBase(dry), KeyMoveGateIds.StartStandardEmpty),
         };
     }
+
+    /// <summary>Whether a start that tolerates keys cannot rely on <paramref name="dry"/>: a stamp of an older leader holds no duplicate copies in its memory estimate, and a percent cap needs a report whose counts are of distinct keys.</summary>
+    public static bool LeftoverEstimateOutdated(DryRunStamp dry, KeyMoveLeftoverSettings leftovers) =>
+        leftovers.Tolerates && (dry.Version < DryRunStamp.CurrentVersion || (leftovers.MaxStandardPercent > 0 && !dry.Has(DryRunStamp.DistinctSource)));
+
+    /// <summary>The in-place keys a move will copy, which the percent cap is taken of: those the dry run found movable, and those whose standard key it found already there.</summary>
+    public static long KeyMoveBase(DryRunStamp dry) => dry.Count(DryRunClasses.Movable) + dry.Count(DryRunClasses.Duplicate);
 
     public static async Task<GateFailure?> ReplicasAsync(StepInput i)
     {
@@ -135,6 +147,33 @@ internal static class StartGates
         }
 
         return stable < options.RequiredNodeListStability ? "view_changed" : null;
+    }
+
+    /// <summary>Whether <paramref name="counted"/> lets a start through: no key at all, or no more than the cap, each with a TTL when the settings ask for one. A foreign key, or one of two caches, always blocks.</summary>
+    internal static StandardVerdict StandardEmpty(StandardCount counted, KeyMoveLeftoverSettings leftovers, long baseKeys, string gate)
+    {
+        if (!leftovers.Tolerates || counted.Blocked || counted.Owned == 0)
+        {
+            return new StandardVerdict(StandardEmpty((counted.Owned, counted.Blocked), gate));
+        }
+
+        var cap = leftovers.CapFor(baseKeys);
+        if (counted.TrackingExceeded)
+        {
+            // Past the keys a walk tracks, the owned and no-TTL counts are lower bounds, so they are not given as counts.
+            return new StandardVerdict(new GateFailure(gate, $"standard_keys:over_{KeyMoveLeftoverSettings.TrackLimit}/{cap},standard_no_ttl:unknown"));
+        }
+
+        var line = $"standard_keys:{counted.Owned}/{cap},standard_no_ttl:{counted.NoTtl}";
+        if (counted.Owned > cap || (leftovers.RequireExpiry && counted.NoTtl > 0))
+        {
+            return new StandardVerdict(new GateFailure(gate, line));
+        }
+
+        // The names go in only when the operator asked: a key name may hold personal data, so they reach the alert raised at the commit and never the move's state.
+        // They are a JSON array, so a name with a comma, a bracket or a line break cannot forge a field.
+        var detail = leftovers.LogKeyNames && counted.Names is { Count: > 0 } names ? $"{line},names:{JsonSerializer.Serialize(names)}" : line;
+        return new StandardVerdict(null, new StageAlert(StandardTolerated, detail, detail == line ? null : line), PurgeRules.Encode(counted.Owned, leftovers.RequireExpiry));
     }
 
     internal static GateFailure? StandardEmpty((long Owned, bool Blocked) inventory, string gate)

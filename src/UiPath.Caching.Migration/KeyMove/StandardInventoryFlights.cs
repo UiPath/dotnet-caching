@@ -7,8 +7,8 @@ internal sealed class StandardInventoryFlights(IGroupDataOps data, TimeProvider 
 {
     private readonly ConcurrentDictionary<string, Entry> _groups = new(StringComparer.Ordinal);
 
-    /// <summary>The last finished inventory that counts for <paramref name="stateId"/>, or null while none does.</summary>
-    public async Task<StandardCount?> ReadAsync(string group, string stateId, CancellationToken cancellationToken, bool hold = false)
+    /// <summary>The last finished inventory that counts for <paramref name="stateId"/>, or null while none does. <paramref name="forTolerance"/> asks the walk to read the TTL of each key, which only a start that tolerates keys needs.</summary>
+    public async Task<StandardCount?> ReadAsync(string group, string stateId, CancellationToken cancellationToken, bool hold = false, bool forTolerance = false)
     {
         var entry = _groups.GetOrAdd(group, _ => new Entry());
         if (entry.Flight is { } running && running.StateId != stateId)
@@ -19,7 +19,7 @@ internal sealed class StandardInventoryFlights(IGroupDataOps data, TimeProvider 
         await TakeFinishedAsync(entry, cancellationToken).ConfigureAwait(false);
         if (entry.Flight is null && !(hold && Counted(entry, stateId) is { Count.Stopped: false }) && IsDue(entry, stateId))
         {
-            entry.Flight = Start(group, stateId, entry, cancellationToken);
+            entry.Flight = Start(group, stateId, entry, forTolerance, cancellationToken);
             await TakeFinishedAsync(entry, cancellationToken).ConfigureAwait(false);
         }
 
@@ -76,23 +76,23 @@ internal sealed class StandardInventoryFlights(IGroupDataOps data, TimeProvider 
             return;
         }
 
-        var (owned, blocked, stopped) = await flight.Read.ConfigureAwait(false);
-        entry.Held = new Held(flight.StateId, flight.Purges, new StandardCount(owned, blocked, stopped, flight.AfterPurge), flight.Began, flight.Ended.Value);
+        var found = await flight.Read.ConfigureAwait(false);
+        entry.Held = new Held(flight.StateId, flight.Purges, new StandardCount(found.Owned, found.Blocked, found.Stopped, flight.AfterPurge, found.NoTtl, found.Names, found.TrackingExceeded), flight.Began, flight.Ended.Value);
     }
 
-    private Flight Start(string group, string stateId, Entry entry, CancellationToken cancellationToken)
+    private Flight Start(string group, string stateId, Entry entry, bool forTolerance, CancellationToken cancellationToken)
     {
         var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var ended = new StrongBox<long>();
-        return new Flight(stateId, entry.Purges, entry.PurgedIn == stateId, time.GetTimestamp(), InspectAsync(group, ended, stop), ended, stop);
+        return new Flight(stateId, entry.Purges, entry.PurgedIn == stateId, time.GetTimestamp(), InspectAsync(group, forTolerance, ended, stop), ended, stop);
     }
 
     // The end is stamped before the count's task completes, so a finished count always has it.
-    private async Task<(long Owned, bool Blocked, bool Stopped)> InspectAsync(string group, StrongBox<long> ended, CancellationTokenSource stop)
+    private async Task<StandardInspection> InspectAsync(string group, bool forTolerance, StrongBox<long> ended, CancellationTokenSource stop)
     {
         try
         {
-            return await data.InspectStandardAsync(group, stop.Token).ConfigureAwait(false);
+            return await data.InspectStandardAsync(group, stop.Token, forTolerance).ConfigureAwait(false);
         }
         finally
         {
@@ -116,7 +116,7 @@ internal sealed class StandardInventoryFlights(IGroupDataOps data, TimeProvider 
         public string? PurgedIn { get; set; }
     }
 
-    private sealed record Flight(string StateId, long Purges, bool AfterPurge, long Began, Task<(long Owned, bool Blocked, bool Stopped)> Read, StrongBox<long> Ended, CancellationTokenSource Cancellation)
+    private sealed record Flight(string StateId, long Purges, bool AfterPurge, long Began, Task<StandardInspection> Read, StrongBox<long> Ended, CancellationTokenSource Cancellation)
     {
         public ScanSpan Span => new(Began, Read.IsCompleted ? Ended.Value : null);
 

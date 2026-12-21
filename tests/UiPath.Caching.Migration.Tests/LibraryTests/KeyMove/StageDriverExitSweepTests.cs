@@ -28,6 +28,7 @@ public class StageDriverExitSweepTests(RedisContainerFixture fixture)
 
         kit.Data.Calls.Should().Contain("purge_n");
         kit.Data.Standard.Should().Be(0);
+        kit.Data.Guards.Should().OnlyContain(g => g.Revalidate == null && g.Id == off.Id, "the sweep of the destination runs under the off state and asks nothing of a start");
         probe.Calls.Should().ContainInConsecutiveOrder("publish", "confirm").And.ContainSingle(c => c == "sweep");
         (await kit.StateAsync()).Field(StateFields.DestinationSweepPending).Should().BeEmpty();
     }

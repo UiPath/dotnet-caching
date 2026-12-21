@@ -56,6 +56,11 @@ internal static partial class StepPlanner
             return await RequestDryRunAsync(i, new GateFailure(KeyMoveGateIds.StartDryRun, "no_recent_dry_run")).ConfigureAwait(false);
         }
 
+        if (!StartGates.SidesOnInstances(i) && StartGates.LeftoverEstimateOutdated(dry, options.Leftovers))
+        {
+            return await RequestDryRunAsync(i, new GateFailure(KeyMoveGateIds.StartDryRun, "dry_run_outdated")).ConfigureAwait(false);
+        }
+
         var unsettled = dry.Unsettled;
         var failures = StartGates.DryRun(i, unsettled);
         if (unsettled.Length > 0 && i.Now - dry.At >= options.DryRunRetry)
@@ -80,14 +85,15 @@ internal static partial class StepPlanner
             return StartBlocked(failures);
         }
 
-        var blocked = await StartGates.StandardEmptyAsync(i).ConfigureAwait(false) ?? await ReceivingSetsAsync(i).ConfigureAwait(false);
+        var standard = await StartGates.StandardEmptyAsync(i, dry, options.Leftovers).ConfigureAwait(false);
+        var blocked = standard.Failure ?? await ReceivingSetsAsync(i).ConfigureAwait(false);
         if (blocked is not null)
         {
             return StartBlocked([blocked]);
         }
 
         var spec = new TransitionSpec("X1", KeyMoveStates.Preparing, "fwd", 0, NewMoveId: true, TakeClaim: i.Facts.TakesClaim(i.Group), Binding: BindingChange.Mint);
-        return new StepPlan(StepKind.Transit, spec);
+        return new StepPlan(StepKind.Transit, spec, CommitAlerts: standard.Tolerated is { } tolerated ? [tolerated] : null, StandardRules: standard.Rules);
     }
 
     private static StepPlan StartBlocked(List<GateFailure> failures) =>

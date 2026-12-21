@@ -709,6 +709,8 @@ public sealed class KeyMoveHostTests(RedisFixture fixture) : IAsyncLifetime
 
         public KeyInspection InspectForSweep(string group, string key) => Inspect(group, MoveSide.InPlace, key);
 
+        public IReadOnlyList<string> InPlaceOwnersOf(string key, IReadOnlyList<string> standardOwners) => [];
+
         public IReadOnlyList<string> OwnersOf(string group, MoveSide side, string key, KeyMoveKind? kind = null) => [];
 
         public bool HasValidDestination(string group, MoveSide side, string cacheId, string key) => true;

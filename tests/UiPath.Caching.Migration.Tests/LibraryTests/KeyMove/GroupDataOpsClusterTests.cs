@@ -36,6 +36,21 @@ public class GroupDataOpsClusterTests
     }
 
     [Fact]
+    public async Task The_inventory_reads_the_TTL_of_a_key_on_every_master()
+    {
+        await using var kit = await DataOpsKit.ClusterAsync("app:");
+        for (var n = 0; n < 60; n++)
+        {
+            await kit.SetAsync(MoveSide.Standard, "a", "k" + n, n % 3 == 0 ? null : TimeSpan.FromMinutes(5));
+        }
+
+        var found = await kit.Data.InspectStandardAsync(kit.Group, CancellationToken.None);
+
+        found.Owned.Should().Be(60);
+        found.NoTtl.Should().Be(20);
+    }
+
+    [Fact]
     public async Task A_purge_under_a_moved_state_is_refused_on_the_cluster()
     {
         await using var kit = await DataOpsKit.ClusterAsync("app:");

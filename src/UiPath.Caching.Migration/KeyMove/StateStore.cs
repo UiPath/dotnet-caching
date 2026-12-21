@@ -7,6 +7,7 @@ internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, Mo
 {
     private const CommandFlags Master = CommandFlags.DemandMaster;
     private const string MovableSuffix = ":movable";
+    private const string DuplicateSuffix = ":duplicate";
     private const string UnownedPrefix = "@unowned:";
 
     private readonly ConcurrentDictionary<(string Group, string Token), (RedisKey? Key, string Reason)> _unconfirmed = new();
@@ -76,16 +77,16 @@ internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, Mo
         return await scripts.HoldSetAsync(names.State(group), HoldField(kind), reason, fence).ConfigureAwait(false) == MoveScripts.Written;
     }
 
-    /// <summary>The keys to move per cache from the stored dry run of one direction; empty when none is stored.</summary>
+    /// <summary>The keys to copy per cache from the stored dry run of one direction, the movable ones and the duplicates a start that tolerates keys purges first; empty when none is stored.</summary>
     public async Task<IReadOnlyDictionary<string, long>> ReadDryRunTotalsAsync(string group, string direction)
     {
         var totals = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var entry in await stateDatabase.HashGetAllAsync(names.DryRun(group, direction), Master).ConfigureAwait(false))
         {
             var field = entry.Name.ToString();
-            if (field.EndsWith(MovableSuffix, StringComparison.Ordinal) && field.Length > MovableSuffix.Length && !field.StartsWith(UnownedPrefix, StringComparison.Ordinal) && entry.Value.TryParse(out long count))
+            if (!field.StartsWith(UnownedPrefix, StringComparison.Ordinal) && entry.Value.TryParse(out long count) && CacheOfCopiedField(field) is { } cache)
             {
-                totals[field[..^MovableSuffix.Length]] = count;
+                totals[cache] = totals.GetValueOrDefault(cache) + count;
             }
         }
 
@@ -189,6 +190,19 @@ internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, Mo
     private static string HoldField(HoldKind kind) => kind == HoldKind.Operator ? StateFields.HoldOp : StateFields.HoldAuto;
 
     private static bool ReconciliationUnavailable(Exception exception) => ContractJournal.Unavailable(exception);
+
+    private static string? CacheOfCopiedField(string field)
+    {
+        foreach (var suffix in new[] { MovableSuffix, DuplicateSuffix })
+        {
+            if (field.Length > suffix.Length && field.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                return field[..^suffix.Length];
+            }
+        }
+
+        return null;
+    }
 
     private async Task<ContractResumeResult?> ReconcileBeforeResumeAsync(string group, CancellationToken cancellationToken)
     {

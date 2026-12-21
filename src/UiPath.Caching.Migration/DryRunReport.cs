@@ -7,10 +7,12 @@ namespace UiPath.Caching.Migration;
 internal sealed class DryRunReport
 {
     private readonly MoveSide _side;
+    private readonly bool _distinctSource;
 
-    public DryRunReport(IReadOnlyDictionary<string, CacheInventory> caches, int units, long scanned, KeyMoveMoverOptions rates, MoveSide side)
+    public DryRunReport(IReadOnlyDictionary<string, CacheInventory> caches, int units, long scanned, KeyMoveMoverOptions rates, MoveSide side, bool distinctSource = false)
     {
         _side = side;
+        _distinctSource = distinctSource;
         Caches = caches ?? throw new ArgumentNullException(nameof(caches));
         Units = units;
         Scanned = scanned;
@@ -46,9 +48,15 @@ internal sealed class DryRunReport
             }
         }
 
-        return totals.Count == 0
-            ? "none"
-            : string.Join(',', totals.OrderByDescending(t => t.Value).ThenBy(t => t.Key, StringComparer.Ordinal).Select(t => string.Create(CultureInfo.InvariantCulture, $"{t.Key}={t.Value}")));
+        var entries = totals.OrderByDescending(t => t.Value).ThenBy(t => t.Key, StringComparer.Ordinal).Select(t => string.Create(CultureInfo.InvariantCulture, $"{t.Key}={t.Value}"));
+
+        // A report whose repeated scan hits were dropped says so, so a percent cap only trusts a count of distinct keys.
+        if (_distinctSource)
+        {
+            entries = entries.Append($"{DryRunStamp.DistinctSource}=1");
+        }
+
+        return totals.Count == 0 && !_distinctSource ? "none" : string.Join(',', entries);
     }
 
     /// <summary>The report as the bounded fields of a hash: totals, and per cache its class counts, size buckets, source bytes, decoded keys and whether it was sampled.</summary>

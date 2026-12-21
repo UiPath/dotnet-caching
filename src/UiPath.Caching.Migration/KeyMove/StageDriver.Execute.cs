@@ -12,6 +12,7 @@ internal sealed partial class StageDriver
     private const string StartBlockedAlert = "start_blocked";
     private const string StagePending = "stage_pending";
     private const string StandardKeysRemain = "standard_keys_remain";
+    private const string StandardKeysUnsafe = "standard_keys_unsafe";
     private const string DestinationSweepAgain = "destination_sweep:not_cleared";
     private const string DrainDiscarded = "drain_discarded";
     private const string DrainDiscardVoid = "drain_discard_void";
@@ -35,6 +36,14 @@ internal sealed partial class StageDriver
         {
             return false;
         }
+    }
+
+    /// <summary>The detail of the alert a tolerated start left with its transition, while the state is the one that transition made; null when there is none.</summary>
+    internal static string? ToleratedStandard(StateRecord state)
+    {
+        var saved = state.Field(StateFields.StandardTolerated);
+        var prefix = state.Id + ":";
+        return saved.StartsWith(prefix, StringComparison.Ordinal) ? saved[prefix.Length..] : null;
     }
 
     // A start whose allowed keys are not written gives back the claim it took and stops.
@@ -248,7 +257,7 @@ internal sealed partial class StageDriver
         }
 
         var ep = state.Ep + 1;
-        var target = CreateTransitTarget(group, state, spec, token, ep, plan.OverriddenGates);
+        var target = CreateTransitTarget(group, state, spec, token, ep, plan);
         if (await ApproveTransitAsync(group, state, gate, target, SequenceFor(group, spec, token, ep, state), spec, token, cancellationToken).ConfigureAwait(false) is not { } sequence)
         {
             return null;
@@ -268,6 +277,7 @@ internal sealed partial class StageDriver
         if (result.Outcome == TransitionOutcome.Completed)
         {
             CountForceReverse(group, plan.OverriddenGates);
+            await RaiseCommitAlertsAsync(group, plan, target.Id).ConfigureAwait(false);
             await AfterCompletedAsync(group, spec, token, ep, target.Id, cancellationToken).ConfigureAwait(false);
         }
         else if (result.Outcome is TransitionOutcome.BarrierStuck or TransitionOutcome.CommitIncomplete or TransitionOutcome.CommitUncertain or TransitionOutcome.ExitSettling)
@@ -276,6 +286,44 @@ internal sealed partial class StageDriver
         }
 
         return result;
+    }
+
+    private async Task RaiseCommitAlertsAsync(string group, StepPlan plan, string id)
+    {
+        foreach (var alert in plan.CommitAlertList)
+        {
+            services.Alert?.Invoke(new KeyMoveAlert(group, alert.Code, alert.Detail));
+        }
+
+        if (plan.CommitAlertList.Any(a => a.Code == StartGates.StandardTolerated))
+        {
+            await ClearToleratedAsync(group, id).ConfigureAwait(false);
+        }
+    }
+
+    // A tolerated start left its alert in the state with its transition. Whoever sees the state durable and the field still there raises it before the step goes on, so a leader that went away between the commit and the alert, or a commit that was uncertain, still gets it raised before the purge.
+    // The field is cleared once raised, so it is raised again only when the leader fails between the two.
+    private async Task DeliverToleratedAsync(string group, StateRecord state)
+    {
+        if (!state.Durable || !services.HoldsLease(group) || ToleratedStandard(state) is not { } detail)
+        {
+            return;
+        }
+
+        services.Alert?.Invoke(new KeyMoveAlert(group, StartGates.StandardTolerated, detail));
+        await ClearToleratedAsync(group, state.Id).ConfigureAwait(false);
+    }
+
+    private async Task ClearToleratedAsync(string group, string id)
+    {
+        try
+        {
+            await services.Scripts.FieldsAsync(services.Names.State(group), id, [], [StateFields.StandardTolerated], Fence(group)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            // The next step raises it again.
+        }
     }
 
     // A pre-step can take minutes on a large group: a hold or a flag change that landed meanwhile calls the step off, and the next pass plans again.
@@ -430,14 +478,38 @@ internal sealed partial class StageDriver
         return null;
     }
 
-    private StateTarget CreateTransitTarget(string group, StateRecord state, TransitionSpec spec, string token, long ep, IReadOnlyList<string>? overriddenGates)
+    private StateTarget CreateTransitTarget(string group, StateRecord state, TransitionSpec spec, string token, long ep, StepPlan plan)
     {
         var id = MoveScripts.NewNonce();
         var (generationSet, generationClear) = Generations.Of(spec.Binding, state, id);
-        // Keep the gates with the transition so a new leader can count the same overrides on completion.
-        var fields = overriddenGates is { Count: > 0 }
-            ? [.. generationSet, (StateFields.ForceReverseGates, $"{id}:{string.Join(',', overriddenGates)}")]
-            : generationSet;
+        // Keep the gates and the alert of a tolerated start with the transition so a new leader can count the same overrides and raise the alert once the transition is durable.
+        // The alert is kept without key names, which only the alert raised at the commit carries.
+        var fields = new List<(string Field, string Value)>(generationSet);
+        if (plan.OverriddenGates is { Count: > 0 } overriddenGates)
+        {
+            fields.Add((StateFields.ForceReverseGates, $"{id}:{string.Join(',', overriddenGates)}"));
+        }
+
+        if (plan.CommitAlertList.FirstOrDefault(a => a.Code == StartGates.StandardTolerated) is { } tolerated)
+        {
+            fields.Add((StateFields.StandardTolerated, $"{id}:{tolerated.RecordedDetail}"));
+        }
+
+        var clear = new List<string>(spec.TakeClaim ? [StateFields.PendToken, StateFields.PendUncertain, .. generationClear] : generationClear);
+        if (spec.Code == "X1")
+        {
+            // A start decides what the purge before copying may delete, whoever leads by then: it stores the rules of the keys it accepted, or removes the ones an earlier start left, and starts their count again.
+            clear.Add(StateFields.StandardPurged);
+            if (plan.StandardRules is { } rules)
+            {
+                fields.Add((StateFields.StandardRules, rules));
+            }
+            else
+            {
+                clear.Add(StateFields.StandardRules);
+            }
+        }
+
         return new(
             spec.State,
             spec.Direction,
@@ -449,7 +521,7 @@ internal sealed partial class StageDriver
             MoveId: spec.NewMoveId ? ep : null,
             Claim: spec.TakeClaim ? token : null,
             Move: spec.TakeClaim ? services.Facts.ClaimDescriptor(group) : null,
-            Clear: spec.TakeClaim ? [StateFields.PendToken, StateFields.PendUncertain, .. generationClear] : generationClear,
+            Clear: clear,
             Set: fields);
     }
 
@@ -586,9 +658,25 @@ internal sealed partial class StageDriver
     // A walk that stops on a hold leaves the step to the next pass; a count begun after an earlier purge that still finds keys says they remain.
     private async Task PurgeResidueAsync(string group, StateRecord state, bool afterPurge, CancellationToken cancellationToken)
     {
-        if (await GuardAsync(group, state.Id).ConfigureAwait(false) is not { } guard
-            || !await services.Data.PurgeStandardAsync(group, guard with { StopWhenHeld = true }, cancellationToken).ConfigureAwait(false))
+        if (await GuardAsync(group, state.Id).ConfigureAwait(false) is not { } guard)
         {
+            return;
+        }
+
+        // Every key is checked again as it is deleted: what passed the start can have changed owner since, and the purge deletes only a key that still passes. One that does not is left, and the step holds.
+        // The rules are the ones the start stored in the state, so a leader with other settings than the one that started the move purges by what that start accepted.
+        var recheck = guard with { StopWhenHeld = true, Revalidate = services.Facts.SidesOnInstances(group) ? null : PurgeRules.Of(state) };
+        try
+        {
+            if (!await services.Data.PurgeStandardAsync(group, recheck, cancellationToken).ConfigureAwait(false))
+            {
+                return;
+            }
+        }
+        catch (PurgeRefusedException)
+        {
+            // The alert names the key; the state keeps no name.
+            await RecordGateAsync(group, state, StagePending, StandardKeysUnsafe).ConfigureAwait(false);
             return;
         }
 
@@ -726,6 +814,13 @@ internal sealed partial class StageDriver
             return result;
         }
 
+        // A resumed start leaves the state durable with its alert in the field, which the next step raises.
+        await AfterResumedAsync(group, state, kind, spec, cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
+    private async Task AfterResumedAsync(string group, StateRecord state, string? kind, TransitionSpec spec, CancellationToken cancellationToken)
+    {
         if (spec.ReleaseClaim)
         {
             Settle(group, await services.Claim.ReleaseIdleAsync(group, state.Claim, Fence(group), cancellationToken).ConfigureAwait(false));
@@ -735,7 +830,5 @@ internal sealed partial class StageDriver
         {
             CountForceReverse(group, ForceReverseGates(state));
         }
-
-        return result;
     }
 }

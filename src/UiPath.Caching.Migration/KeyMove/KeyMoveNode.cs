@@ -466,7 +466,7 @@ internal sealed partial class KeyMoveNode
             mode.Sequence,
             records,
             mode.Upkeep,
-            new GroupDataOps(scanner, Setup.KeySpace, store, stateScripts, controlScripts, names, alert: _ambiguity.Raise),
+            new GroupDataOps(scanner, Setup.KeySpace, store, stateScripts, controlScripts, names, alert: _ambiguity.Raise, database: database, connectorPrefix: prefix),
             new KeyInventory(inventoryScanner, Setup.KeySpace, store, database, prefix, _time, _ambiguity.Raise, Setup.Values),
             new StuckGateReopener(records, controlScripts, database, names, state, _time),
             new MarkerSweeper(control, controlScripts, names, state, _time),

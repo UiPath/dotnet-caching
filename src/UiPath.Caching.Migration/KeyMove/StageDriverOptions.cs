@@ -22,6 +22,9 @@ internal sealed record StageDriverOptions
     /// <summary>The operator-supplied capacity per primary, which takes precedence over the limit reported by Redis.</summary>
     public long? MemoryCapacityBytes { get; init; }
 
+    /// <summary>The standard keys of registered caches a key move start tolerates (<c>KeyMove:Leftovers</c>); none by default.</summary>
+    public KeyMoveLeftoverSettings Leftovers { get; init; } = new();
+
     public TimeSpan CopiedSoak { get; init; } = TimeSpan.FromDays(7);
 
     public TimeSpan? CloseDelay { get; init; }
