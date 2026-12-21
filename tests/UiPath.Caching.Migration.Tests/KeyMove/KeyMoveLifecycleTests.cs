@@ -302,8 +302,8 @@ public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
             (await ProgressAsync(host, "moved")).Should().BePositive("the mover must promote a key during the concurrent traffic");
             if (!applicationAdmin)
             {
-                // The health read of the real source was refused for want of admin mode, so the mover ran at its start rate and said so once for the move.
-                host.Alerts.Where(alert => alert.Code == "health_admin_unavailable").Should().ContainSingle();
+                // The application connection has no admin mode, so INFO is read through a script: the health is judged as with admin mode and nothing is held.
+                host.Alerts.Where(alert => alert.Code == "health_admin_unavailable").Should().BeEmpty();
             }
 
             await traffic.FinishAsync();

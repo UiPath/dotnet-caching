@@ -4,7 +4,7 @@ using UiPath.Caching.Migration.KeyMove;
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
 [Collection("RedisIntegration")]
-public sealed class ServerIdentityTests(RedisFixture fixture)
+public sealed class ServerInfoTests(RedisFixture fixture)
 {
     private const string CategoryTrait = "Category";
     private const string IntegrationCategory = "Integration";
@@ -27,14 +27,30 @@ public sealed class ServerIdentityTests(RedisFixture fixture)
         // Twice: the first call meets the refusal and falls back, the second goes straight to the script.
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            (await ServerIdentity.RunIdAsync(plainServer, Ct)).Should().Be(expected!.Value.RunId);
-            (await ServerIdentity.GenerationAsync(plainServer, Ct)).Should().Be(expected);
+            (await ServerInfo.RunIdAsync(plainServer, Ct)).Should().Be(expected!.Value.RunId);
+            (await ServerInfo.GenerationAsync(plainServer, Ct)).Should().Be(expected);
             (await DoneSweep.GenerationAsync(plainServer, Ct)).Should().Be(expected);
         }
 
-        (await ServerIdentity.RunIdAsync(adminServer, Ct)).Should().Be(expected!.Value.RunId);
+        (await ServerInfo.RunIdAsync(adminServer, Ct)).Should().Be(expected!.Value.RunId);
     }
 
+    [Fact]
+    [Trait(CategoryTrait, IntegrationCategory)]
+    public async Task A_connection_that_may_not_run_scripts_fails_the_read_with_the_admin_refusal_it_started_from()
+    {
+        Assert.SkipUnless(fixture.Enabled, IntegrationDisabled);
+        await using var denied = await NoScriptConnection.CreateAsync(fixture.ConnectionString);
+        var server = Primary(denied.Connection);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var read = async () => await ServerInfo.ReadAsync(server, ["server"], Ct);
+
+            var refused = (await read.Should().ThrowAsync<RedisCommandException>()).Which;
+            RedisUtils.IsAdminModeRequired(refused).Should().BeTrue();
+        }
+    }
     private static IServer Primary(ConnectionMultiplexer connection) =>
         connection.GetServers().First(server => !server.IsReplica);
 }

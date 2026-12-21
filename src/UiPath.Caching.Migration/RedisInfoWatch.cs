@@ -106,9 +106,9 @@ internal sealed class RedisInfoWatch
         await limit.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            // A refusal (an ACL that denies INFO) or an incomplete reply throws, which the rate reads as red.
-            var reply = await server.ExecuteAsync("INFO").WaitAsync(cancellationToken).ConfigureAwait(false);
-            return NodeInfo.Parse(unit, isReplica, (string?)reply ?? string.Empty, node);
+            // The client refuses INFO without admin mode, so it is read through a script then (ServerInfo). A refusal of both, a failure or an incomplete reply throws: the rate holds at its start on the first, and reads red on the others.
+            var reply = await ServerInfo.ReadAsync(server, [], cancellationToken).ConfigureAwait(false);
+            return NodeInfo.Parse(unit, isReplica, reply ?? string.Empty, node);
         }
         finally
         {

@@ -9,7 +9,7 @@ internal sealed class AimdMoveRate : IMoveRate
     internal const string AdminUnavailableAlert = "health_admin_unavailable";
 
     /// <summary>What an operator reads while the client refuses the health read for want of admin mode: the mover holds its start rate and pauses on nothing the read would have judged.</summary>
-    internal const string AdminUnavailableDetail = "the health read needs allowAdmin=true on the move connection, so the move holds its start rate and the memory, load and latency rules are not evaluated";
+    internal const string AdminUnavailableDetail = "the health read needs allowAdmin=true or permission to run scripts on the move connection, so the move holds its start rate and the memory, load and latency rules are not evaluated";
 
     private const string RedPause = "red";
 

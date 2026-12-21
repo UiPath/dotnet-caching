@@ -141,7 +141,7 @@ internal sealed class MoverUnitRunner
         string? runId;
         try
         {
-            runId = await ServerIdentity.RunIdAsync(server, CancellationToken.None).ConfigureAwait(false);
+            runId = await ServerInfo.RunIdAsync(server, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {

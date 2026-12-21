@@ -194,28 +194,99 @@ public sealed class InfoHealthTests(RedisFixture fixture)
 
     [Fact]
     [Trait(CategoryTrait, IntegrationCategory)]
-    public async Task INFO_through_the_call_the_source_uses_is_refused_without_allowAdmin_and_the_rate_holds_its_start_without_pausing()
+    public async Task A_connection_without_admin_mode_reads_INFO_through_a_script_so_the_rate_ramps_and_the_memory_rules_apply()
     {
         Assert.SkipUnless(fixture.Enabled, IntegrationDisabled);
         await using var plain = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
-        var units = new MultiplexerScanUnits(() => plain);
+        await using var admin = await ConnectionMultiplexer.ConnectAsync($"{fixture.ConnectionString},allowAdmin=true");
+        var defaults = new KeyMoveMoverOptions();
+        var options = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions { EvaluationInterval = TimeSpan.FromSeconds(1), IncreaseInterval = TimeSpan.FromSeconds(1) });
+        var time = new ManualTimeProvider(Start);
+        var watch = RedisInfoWatch.Over(new MultiplexerScanUnits(() => plain), options, time);
+        var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, new MoverLatency(time), options), options, time);
+
+        (await watch.ReadAsync(Ct)).Loads.Should().NotBeEmpty("the script gave the text INFO gives");
+        for (var i = 0; i < 4; i++)
+        {
+            (await rate.PauseReasonAsync("u", Ct)).Should().BeNull();
+            rate.Observed("u", MoveResult.Done, TimeSpan.FromMilliseconds(1));
+            time.Advance(TimeSpan.FromSeconds(2));
+        }
+
+        await rate.PauseReasonAsync("u", Ct);
+        rate.RateOf("u").KeysPerSecond.Should().BeGreaterThan(defaults.StartKeysPerSecond, "the health is read as with admin mode, so the rate ramps");
+        rate.HoldDetail("u").Should().BeNull();
+
+        // A ceiling the server is already over: the memory rule reads it through the script and pauses the unit.
+        var server = admin.GetServers().First(s => !s.IsReplica);
+        var before = (await server.ConfigGetAsync("maxmemory")).Single().Value;
+        var used = long.Parse(ConnectionProof.InfoField((await server.InfoRawAsync("memory"))!, "used_memory:")!, System.Globalization.CultureInfo.InvariantCulture);
+        await server.ConfigSetAsync("maxmemory", used + 1);
+        try
+        {
+            time.Advance(TimeSpan.FromSeconds(2));
+            (await rate.PauseReasonAsync("u", Ct)).Should().NotBeNull("a server at its memory ceiling pauses the mover, with no admin mode on the connection");
+        }
+        finally
+        {
+            await server.ConfigSetAsync("maxmemory", before);
+        }
+
+        time.Advance(TimeSpan.FromSeconds(2));
+        (await rate.PauseReasonAsync("u", Ct)).Should().BeNull();
+    }
+
+    [Fact]
+    [Trait(CategoryTrait, IntegrationCategory)]
+    public async Task A_connection_without_admin_mode_that_may_not_run_scripts_holds_the_start_rate_without_pausing()
+    {
+        Assert.SkipUnless(fixture.Enabled, IntegrationDisabled);
+        await using var denied = await NoScriptConnection.CreateAsync(fixture.ConnectionString);
         var options = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions());
         var time = new ManualTimeProvider(Start);
-        var watch = RedisInfoWatch.Over(units, options, time);
+        var watch = RedisInfoWatch.Over(new MultiplexerScanUnits(() => denied.Connection), options, time);
         var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, new MoverLatency(time), options), options, time);
 
         var read = async () => await watch.ReadAsync(Ct);
 
-        (await read.Should().ThrowAsync<RedisCommandException>()).WithMessage("*admin*INFO*");
+        var refused = (await read.Should().ThrowAsync<RedisCommandException>()).Which;
+        RedisUtils.IsAdminModeRequired(refused).Should().BeTrue("the client refuses INFO and the server refuses the script, so the failure is the admin refusal");
         for (var i = 0; i < 3; i++)
         {
             // The watch keeps the failure for the interval and rethrows it wrapped, which the rate still knows for the refusal it is.
-            (await rate.PauseReasonAsync("u", Ct)).Should().BeNull("the client's refusal of INFO for want of admin mode holds the start rate and pauses nothing");
+            (await rate.PauseReasonAsync("u", Ct)).Should().BeNull("a connection that may not read the health holds the start rate and pauses nothing");
+            rate.Observed("u", MoveResult.Done, TimeSpan.FromMilliseconds(1));
             time.Advance(TimeSpan.FromSeconds(10));
         }
 
         rate.RateOf("u").Should().Be((new KeyMoveMoverOptions().StartKeysPerSecond, new KeyMoveMoverOptions().StartBytesPerSecond));
         rate.HoldDetail("u").Should().Be(AimdMoveRate.AdminUnavailableDetail);
+    }
+
+    [Fact]
+    [Trait(CategoryTrait, IntegrationCategory)]
+    public async Task The_health_parsed_from_the_script_is_the_health_parsed_from_INFO()
+    {
+        Assert.SkipUnless(fixture.Enabled, IntegrationDisabled);
+        await using var plain = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        await using var admin = await ConnectionMultiplexer.ConnectAsync($"{fixture.ConnectionString},allowAdmin=true");
+        var viaInfo = (string)(await admin.GetServers().First(s => !s.IsReplica).ExecuteAsync("INFO").WaitAsync(Ct))!;
+        var plainServer = plain.GetServers().First(s => !s.IsReplica);
+
+        var viaScript = await ServerInfo.ReadAsync(plainServer, [], Ct);
+
+        viaScript.Should().Contain("\r\n", "the script returns the text as INFO does, with its line ends");
+        Fields(viaScript!).Except(Fields(viaInfo)).Should().BeEmpty("the script gives no field INFO does not");
+        Fields(viaInfo).Except(Fields(viaScript!)).Should().BeEmpty("the script gives every field INFO does");
+        NodeInfo.Parse("u", false, viaScript!).Should().BeEquivalentTo(
+            NodeInfo.Parse("u", false, viaInfo),
+            options => options.Excluding(n => n.UsedMemory).Excluding(n => n.CpuSeconds).Excluding(n => n.ReplOffset).Excluding(n => n.EvictedKeys));
+
+        // Sections ask for the same text as INFO with them does.
+        var memory = await ServerInfo.ReadAsync(plainServer, ["memory"], Ct);
+        var memoryViaInfo = (string)(await admin.GetServers().First(s => !s.IsReplica).ExecuteAsync("INFO", "memory").WaitAsync(Ct))!;
+        Fields(memory!).Except(Fields(memoryViaInfo)).Should().BeEmpty();
+        Fields(memoryViaInfo).Except(Fields(memory!)).Should().BeEmpty();
     }
 
     [Fact]
@@ -395,6 +466,12 @@ public sealed class InfoHealthTests(RedisFixture fixture)
 
     private static NodeInfo Node(string unit, bool replica, double cpu = 0, long? offset = null, bool? linkUp = null, long evicted = 0, long used = 1024, long max = 0, string policy = "allkeys-lru") =>
         new(unit, replica, used, max, policy, evicted, cpu, offset, replica ? linkUp ?? true : null);
+
+    // The names of the fields, less those that change with the traffic of the server and the format tag a verbatim reply carries before its first line.
+    private static string[] Fields(string text) =>
+        [.. text.Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0 && line[0] != '#' && line.Contains(':', StringComparison.Ordinal))
+            .Select(line => line[..line.IndexOf(':', StringComparison.Ordinal)])
+            .Where(name => name != "txt" && !name.StartsWith("errorstat_", StringComparison.Ordinal) && !(name.Length > 2 && name.StartsWith("db", StringComparison.Ordinal) && char.IsDigit(name[2])))];
 
     private sealed class Listed(ScanUnit unit) : IScanUnits
     {

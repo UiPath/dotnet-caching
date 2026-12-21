@@ -74,9 +74,9 @@ internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IData
         return await ConfirmWriteAsync(master, key, control: false, Write, generation: null, cancellationToken).ConfigureAwait(false);
     }
 
-    // Over the application connection too, which has no admin mode: see ServerIdentity.
+    // Over the application connection too, which has no admin mode: see ServerInfo.
     internal static Task<ServerGeneration?> GenerationAsync(IServer server, CancellationToken cancellationToken) =>
-        ServerIdentity.GenerationAsync(server, cancellationToken);
+        ServerInfo.GenerationAsync(server, cancellationToken);
 
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 

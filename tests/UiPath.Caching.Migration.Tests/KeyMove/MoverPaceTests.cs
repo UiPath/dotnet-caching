@@ -73,6 +73,32 @@ public sealed class MoverPaceTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task A_connection_that_refuses_the_health_read_and_the_script_holds_the_start_rate_and_alerts_once()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 to run.");
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync([.. Enumerable.Range(0, 20).Select(i => $"k{i}")]);
+        var unit = (await kit.UnitIdsAsync()).Should().ContainSingle().Subject;
+        await using var denied = await NoScriptConnection.CreateAsync(fixture.ConnectionString);
+        var options = Quiet(o => o.StartKeysPerSecond = 1e9);
+        var watch = RedisInfoWatch.Over(new MultiplexerScanUnits(() => denied.Connection), options, kit.Kit.Time.Manual);
+        var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, new MoverLatency(kit.Kit.Time.Manual), options), options, kit.Kit.Time.Manual);
+        var host = kit.Host(rate: rate);
+        host.Start();
+        try
+        {
+            await kit.WaitForPassAsync(host);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+
+        (await kit.ProgressAsync())[MovedField].Should().Be(20, "nothing paused the runner");
+        rate.RateOf(unit).KeysPerSecond.Should().Be(1e9, "the unit stayed at its start rate");
+        kit.Kit.Plane.Alerts.Where(a => a.Code == "health_admin_unavailable").Should().ContainSingle();
+    }
+    [Fact]
     public async Task The_admin_alert_is_raised_once_for_the_move_however_long_the_hold_lasts()
     {
         await using var kit = await MoverKit.CreateAsync(fixture);
