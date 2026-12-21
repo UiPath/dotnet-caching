@@ -24,7 +24,8 @@ public sealed class InstanceMoveGateSideTests(RedisContainerFixture fixture)
         var generations = Substitute.For<IGenerationSource>();
         var first = new ServerGeneration("before", "replication");
         var second = new ServerGeneration("after", "replication");
-        generations.ReadAsync(role, Arg.Any<CancellationToken>()).Returns(first, first, first, first, first, second);
+        var readsBeforeChange = int.MaxValue;
+        generations.ReadAsync(role, Arg.Any<CancellationToken>()).Returns(_ => Interlocked.Decrement(ref readsBeforeChange) >= 0 ? first : second);
         var adverts = Substitute.For<IAdvertSource>();
         var flag = 5;
         adverts.ReadAsync(ct).Returns(_ => Task.FromResult<IReadOnlyList<NodeAdvert>>([PlannerKit.Advert("node", fl: flag, group: kit.Group)]));
@@ -67,6 +68,9 @@ public sealed class InstanceMoveGateSideTests(RedisContainerFixture fixture)
         reused.Should().BeFalse();
         firstInventory.Generation.Should().Be(first);
         kit.Time.Advance(InventoryMoverStatus.ReuseFor);
+
+        // The generation changes right after the refresh has read it, however many reads the scans before it took.
+        Volatile.Write(ref readsBeforeChange, 1);
         var refresh = () => side.Inventory(null, new(true), ct);
         // The refresh starts a background scan. On a fast host the scan can finish before the call looks at it, and then the call itself reports the changed generation.
         var refused = (await refresh.Should().ThrowAsync<InstanceEvidenceException>()).Which;
