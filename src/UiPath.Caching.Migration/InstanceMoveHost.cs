@@ -251,7 +251,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
     // The in-place keys of a string or hash cache of the move may be left on the source; those of a set never are, as sets drain by their own gates.
     internal static InPlaceLeftoverPattern[] InPlaceLeftoverPatternsOf(IReadOnlyList<KeyMoveCache> caches, IReadOnlyList<string> groups) =>
         [.. caches.Where(cache => groups.Contains(cache.Group) && cache.Kind != KeyMoveKind.Set && cache.KindOf(MoveSide.InPlace) != KeyMoveKind.Set)
-            .Select(cache => new InPlaceLeftoverPattern(cache.Name, cache.InPlacePattern, key => InstanceKeyRegistration.OwnedInPlace(cache, key), key => InstanceKeyRegistration.MayOwnInPlace(cache, key)))];
+            .Select(cache => new InPlaceLeftoverPattern(cache.Name, cache.InPlacePattern, key => cache.ParseInPlace(key) is not null && cache.OwnsInPlace?.Invoke(key) != false))];
 
     // Where the data keys end with an affix, a registered set's keys end with one as well, so the sides take them for owned data. The inventory must tell them from data by the sets' own
     // key maps, as the sets they are; a layout that leads with the affix keeps them outside the owned prefix, where they were never read as data.

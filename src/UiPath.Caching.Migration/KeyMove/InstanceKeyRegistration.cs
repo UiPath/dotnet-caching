@@ -90,12 +90,6 @@ internal sealed record InstanceKeyRegistration(
     public static bool OwnedBySet(IEnumerable<KeyMoveCache> caches, string key) =>
         caches.Any(cache => cache.Kind == KeyMoveKind.Set && (Owns(cache.ParseInPlace, cache.OwnsInPlace, key) || Owns(cache.ParseStandard, cache.OwnsStandard, key)));
 
-    /// <summary>Whether the cache takes the key as its own in place, by its key map and its ownership predicate. A parser or predicate that throws proves nothing, so the key is not taken for the cache's.</summary>
-    public static bool OwnedInPlace(KeyMoveCache cache, string key) => Owns(cache.ParseInPlace, cache.OwnsInPlace, key);
-
-    /// <summary>Whether the cache may take the key as its own in place: unlike <see cref="OwnedInPlace"/>, a key map or ownership predicate that throws leaves the key claimed, so that a key the cache cannot rule out is never taken for an orphan.</summary>
-    public static bool MayOwnInPlace(KeyMoveCache cache, string key) => Claims(cache.ParseInPlace, cache.OwnsInPlace, key);
-
     /// <summary>Whether the set drain of a group would throw on the key. The drain scans every set pattern of the scanned side of the group (the old side's on the source, the new side's on the destination), then asks each set of the group in registration order whether it owns a scanned key, and stops at the first that does. A key map or ownership predicate that throws before one owns the key fails the drain, so such a key is no set key and no foreign key, and an inventory must not let it pass for a key to approve.</summary>
     public static bool UnreadableBySet(IEnumerable<KeyMoveCache> caches, string key, bool destination = false) =>
         UnreadableSets(caches)(key, destination);
@@ -232,17 +226,11 @@ internal sealed record InstanceKeyRegistration(
             }
         }
 
-        // What would be foreign or invalid may be an in-place key of a registered cache that no scan of the move can select: the owner of such a key is that cache.
-        if (!pinned && InPlaceLeftoverCache(side, logical, type) is { } cache)
+        // What would be foreign or invalid may be an in-place key of a registered cache that no scan of the move can select, or an orphan that nothing claims: either stays on the source and is never read by the mover.
+        if (ClassifyLeftover(side, logical, type, pinned, ownedData, out var leftoverOwner) is { } leftover)
         {
-            owner = cache;
-            return InstanceKeyClass.InPlaceLeftover;
-        }
-
-        // An orphan under the data affix that nothing claims and no scan can select was an invalid key, and is the same key to the mover: it never reads it.
-        if (ownedData && IsUnclaimedLeftover(side, logical, type))
-        {
-            return InstanceKeyClass.UnclaimedLeftover;
+            owner = leftoverOwner;
+            return leftover;
         }
 
         return ownedData ? InstanceKeyClass.Invalid : InstanceKeyClass.ForeignSource;
@@ -371,25 +359,50 @@ internal sealed record InstanceKeyRegistration(
         return MoveRecordSuffix(prefix, key).StartsWith("ctl:", StringComparison.Ordinal) ? InstanceKeyClass.SlotControl : InstanceKeyClass.Control;
     }
 
-    /// <summary>The registered string or hash cache of the move whose in-place pattern matches the key, when the key passes the safety test of a leftover; otherwise null. A leftover may stay on the source only if no scan of the move can ever select it: no final-format pattern matches it, no cache or set claims it, it is no name of the library, and its type is native. A destination tolerates none.</summary>
-    private string? InPlaceLeftoverCache(InstanceSide side, string logical, RedisType type)
+    /// <summary>The leftover class of a key that is no data key, or null. A key an in-place pattern of a registered string or hash cache matches and the cache claims is that cache's in-place leftover; otherwise a key under the data affix that no cache claims is an unclaimed leftover. Either may stay on the source only if no scan of the move can ever select it: no final-format pattern matches it, no cache or set claims it, it is no name of the library, and its type is native. A destination tolerates none, and an unclaimed leftover needs a registration that gives its final-format patterns.</summary>
+    private InstanceKeyClass? ClassifyLeftover(InstanceSide side, string logical, RedisType type, bool pinned, bool ownedData, out string? owner)
+    {
+        owner = null;
+        var (cache, failed) = pinned ? (null, false) : InPlaceOwnership(side, logical);
+        if (cache is not null)
+        {
+            owner = cache;
+            return LeavesTheSource(side, logical, type) ? InstanceKeyClass.InPlaceLeftover : null;
+        }
+
+        // A parser or predicate that failed cannot rule the key out, so the key is a claimed one and no orphan.
+        return ownedData && !failed && !side.IsDestination && FinalScanPatterns is not null && LeavesTheSource(side, logical, type) ? InstanceKeyClass.UnclaimedLeftover : null;
+    }
+
+    private bool LeavesTheSource(InstanceSide side, string logical, RedisType type) =>
+        NativeTypes.Contains(type) && UnselectableRefusal(side, logical, FinalScanPatterns) is null;
+
+    // Each matching pattern is asked once per key, with three outcomes: a cache claims the key, every matching cache rejects it, or a key map or ownership predicate failed before any cache claimed it.
+    private (string? Cache, bool Failed) InPlaceOwnership(InstanceSide side, string logical)
     {
         if (side.IsDestination || InPlaceLeftoverPatterns is not { Count: > 0 } patterns)
         {
-            return null;
+            return (null, false);
         }
 
-        var cache = patterns.FirstOrDefault(entry => GlobPatterns.Matches(entry.Pattern, logical) && entry.Claims?.Invoke(logical) != false)?.Cache;
-        return cache is not null && NativeTypes.Contains(type) && UnselectableRefusal(side, logical, FinalScanPatterns) is null ? cache : null;
+        var failed = false;
+        foreach (var entry in patterns.Where(entry => GlobPatterns.Matches(entry.Pattern, logical)))
+        {
+            try
+            {
+                if (entry.Claims?.Invoke(logical) != false)
+                {
+                    return (entry.Cache, failed);
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                failed = true;
+            }
+        }
+
+        return (null, failed);
     }
-
-    /// <summary>Whether a key under the data affix may stay on the source as an unclaimed leftover: it passes the same safety test as an in-place leftover, with no in-place claim needed. No final-format pattern matches it, no cache or set claims it, it is no name of the library, and its type is native. A registration that gives no final-format patterns cannot show it, and a destination tolerates none.</summary>
-    private bool IsUnclaimedLeftover(InstanceSide side, string logical, RedisType type) =>
-        !side.IsDestination && FinalScanPatterns is not null && NativeTypes.Contains(type) && !MayBelongToAnInPlaceCache(logical) && UnselectableRefusal(side, logical, FinalScanPatterns) is null;
-
-    // An in-place parser or predicate that throws cannot rule the key out, so the key is a claimed one and no orphan.
-    private bool MayBelongToAnInPlaceCache(string logical) =>
-        InPlaceLeftoverPatterns?.Any(entry => GlobPatterns.Matches(entry.Pattern, logical) && entry.MayClaim?.Invoke(logical) == true) == true;
 
     /// <summary>Why a scan of the move could select the key, or null when none can: it matches one of <paramref name="scanPatterns"/>, a cache claims it, or it is a name of the library. The refusal of an allowed key and the safety test of a leftover differ only in the patterns they hold the key against.</summary>
     private string? UnselectableRefusal(InstanceSide side, string key, IReadOnlyList<string>? scanPatterns)
