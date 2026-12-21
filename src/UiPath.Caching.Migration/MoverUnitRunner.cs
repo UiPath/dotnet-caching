@@ -491,6 +491,12 @@ internal sealed class MoverUnitRunner
             }
         }
 
+        // A health read the client refuses for want of admin mode holds no unit; the alert says the unit runs at its start rate.
+        if (_rate.HoldDetail(_unit.Id) is { } hold)
+        {
+            _alerts.Raise(new KeyMoveAlert(_group, AimdMoveRate.AdminUnavailableAlert, hold));
+        }
+
         return true;
     }
 

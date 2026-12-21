@@ -12,6 +12,9 @@ internal interface IMoveRate
     /// <summary>Why the health read failed, while that failure is what holds the unit; null for any other pause.</summary>
     string? PauseDetail(string unit);
 
+    /// <summary>Why the unit runs at its start rate with no pause, while the client refuses the health read for want of admin mode; null while the read is not refused.</summary>
+    string? HoldDetail(string unit) => null;
+
     /// <summary>Charges keys and bytes against the unit's rate and the cap, and returns how long to wait before the next key is captured.</summary>
     TimeSpan Reserve(string unit, int keys, long bytes);
 

@@ -6,6 +6,11 @@ internal static class RedisUtils
     /// <summary>Phrase a RESP server uses when it does not implement a command, matched as a case-insensitive substring, not a prefix: Redis answers <c>ERR unknown command 'X', with args beginning with:</c>, but a proxy can rewrite the <c>ERR</c> prefix and managed services phrase it their own way.</summary>
     private const string UnknownCommandErrorMessage = "unknown command";
 
+    /// <summary>How the client words a refusal of an admin command on a connection without allowAdmin; the command's name follows.</summary>
+    private const string AdminModeRefusal = "This operation is not available unless admin mode is enabled";
+
+    private const int AdminModeSearchDepth = 4;
+
     private const RegexOptions Matching = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
 
     /// <summary>The whole refusal of EVAL or EVALSHA by the ACL, with or without the user name; an error from a running script ends with the script's name and line, so it does not match.</summary>
@@ -54,6 +59,21 @@ internal static class RedisUtils
     /// <summary>A group that already exists, matched by its BUSYGROUP code since servers reword the text after it.</summary>
     internal static bool IsGroupExists(Exception ex) =>
         ex is RedisServerException && ex.Message.StartsWith("BUSYGROUP", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The client's own refusal of an admin command (<c>INFO</c>, <c>CONFIG</c>) on a connection without allowAdmin, thrown before anything is sent. The server's answer, an ACL denial or any other command error is not one. A wrapper counts when it carries the refusal as an inner exception.</summary>
+    internal static bool IsAdminModeRequired(Exception ex)
+    {
+        var current = ex;
+        for (var depth = 0; current is not null && depth < AdminModeSearchDepth; depth++, current = current.InnerException)
+        {
+            if (current is RedisCommandException && current.Message.StartsWith(AdminModeRefusal, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     internal static bool IsUnsupportedCommand(Exception ex) =>
         ex is RedisCommandException ||

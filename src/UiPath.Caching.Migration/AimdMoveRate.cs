@@ -5,6 +5,12 @@ namespace UiPath.Caching.Migration;
 /// <summary>The adaptive rate of the mover: a rise on green while the unit moves, a halving on amber, a pause on red.</summary>
 internal sealed class AimdMoveRate : IMoveRate
 {
+    /// <summary>The alert code that says the move runs at its start rate for want of admin mode.</summary>
+    internal const string AdminUnavailableAlert = "health_admin_unavailable";
+
+    /// <summary>What an operator reads while the client refuses the health read for want of admin mode: the mover holds its start rate and pauses on nothing the read would have judged.</summary>
+    internal const string AdminUnavailableDetail = "the health read needs allowAdmin=true on the move connection, so the move holds its start rate and the memory, load and latency rules are not evaluated";
+
     private const string RedPause = "red";
 
     private readonly IKeyMoveHealthSource _health;
@@ -22,6 +28,7 @@ internal sealed class AimdMoveRate : IMoveRate
     private KeyMoveHealthState _state = KeyMoveHealthState.Green;
     private string? _memoryPause;
     private string? _readFailure;
+    private bool _adminRefused;
     private TimeSpan _oomUntil;
     private TimeSpan? _globalNext;
     private string? _lastPause;
@@ -46,6 +53,14 @@ internal sealed class AimdMoveRate : IMoveRate
         lock (_lock)
         {
             return CurrentPause(Options(), Elapsed(), _time.GetUtcNow()) == RedPause ? _readFailure : null;
+        }
+    }
+
+    public string? HoldDetail(string unit)
+    {
+        lock (_lock)
+        {
+            return _adminRefused ? AdminUnavailableDetail : null;
         }
     }
 
@@ -321,11 +336,11 @@ internal sealed class AimdMoveRate : IMoveRate
                 return;
             }
 
-            var (health, failed) = await ReadHealthAsync(o, cancellationToken).ConfigureAwait(false);
+            var (health, failed, adminRefused) = await ReadHealthAsync(o, cancellationToken).ConfigureAwait(false);
             string? memory = null;
 
-            // A failed health read is red already; a second read that would wait for the same outage adds nothing.
-            if (!failed)
+            // A failed health read is red already, and one the client refuses for want of admin mode is refused again by the memory read; a second read adds nothing.
+            if (!failed && !adminRefused)
             {
                 try
                 {
@@ -339,7 +354,7 @@ internal sealed class AimdMoveRate : IMoveRate
                 }
             }
 
-            Apply(health, memory, failed, o);
+            Apply(health, memory, failed, adminRefused, o);
         }
         finally
         {
@@ -348,23 +363,26 @@ internal sealed class AimdMoveRate : IMoveRate
     }
 
     // The source's answer, or red when it throws, times out, answers null or answers a state that is not defined; only the caller's own cancellation escapes.
-    private async ValueTask<(KeyMoveHealth Health, bool Failed)> ReadHealthAsync(KeyMoveMoverOptions o, CancellationToken cancellationToken)
+    // A read the client refuses for want of admin mode is neither a verdict nor a failure: it is not red, and the rate holds where it is (AdminRefused).
+    private async ValueTask<(KeyMoveHealth Health, bool Failed, bool AdminRefused)> ReadHealthAsync(KeyMoveMoverOptions o, CancellationToken cancellationToken)
     {
         try
         {
             var health = await BoundedAsync(_healthFlight, _health.GetHealthAsync, o.HealthTimeout, cancellationToken).ConfigureAwait(false);
             if (health is null)
             {
-                return (new KeyMoveHealth(KeyMoveHealthState.Red, "the health source gave no verdict"), true);
+                return (new KeyMoveHealth(KeyMoveHealthState.Red, "the health source gave no verdict"), true, false);
             }
 
             return health.State is KeyMoveHealthState.Green or KeyMoveHealthState.Amber or KeyMoveHealthState.Red
-                ? (health, false)
-                : (new KeyMoveHealth(KeyMoveHealthState.Red, $"the health source gave an undefined state {(int)health.State}"), true);
+                ? (health, false, false)
+                : (new KeyMoveHealth(KeyMoveHealthState.Red, $"the health source gave an undefined state {(int)health.State}"), true, false);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is not OutOfMemoryException)
         {
-            return (new KeyMoveHealth(KeyMoveHealthState.Red, "health unavailable: " + ex.Message), true);
+            return RedisUtils.IsAdminModeRequired(ex)
+                ? (new KeyMoveHealth(KeyMoveHealthState.Green, AdminUnavailableDetail), false, true)
+                : (new KeyMoveHealth(KeyMoveHealthState.Red, "health unavailable: " + ex.Message), true, false);
         }
     }
 
@@ -406,23 +424,23 @@ internal sealed class AimdMoveRate : IMoveRate
         }
     }
 
-    private void Apply(KeyMoveHealth health, string? memory, bool failed, KeyMoveMoverOptions o)
+    private void Apply(KeyMoveHealth health, string? memory, bool failed, bool adminRefused, KeyMoveMoverOptions o)
     {
         var state = health.State;
         lock (_lock)
         {
             var now = Elapsed();
-            (_evaluated, _evaluatedAt, _state, _memoryPause, _readFailure) = (true, now, state, memory, failed ? health.Reason : null);
-            RouterTelemetry.CountMoverHealth(state.ToString().ToLowerInvariant());
+            (_evaluated, _evaluatedAt, _state, _memoryPause, _readFailure, _adminRefused) = (true, now, state, memory, failed ? health.Reason : null, adminRefused);
+            RouterTelemetry.CountMoverHealth(adminRefused ? "admin_unavailable" : state.ToString().ToLowerInvariant());
 
-            // The rate rises only while the unit is moving keys and nothing holds it: a schedule, an OOM backoff, a memory rule or red.
+            // The rate rises only while the unit is moving keys and nothing holds it: a schedule, an OOM backoff, a memory rule or red, or a health read that is not available.
             var held = CurrentPause(o, now, _time.GetUtcNow()) is not null;
             foreach (var rate in _units.Values)
             {
                 switch (state)
                 {
                     case KeyMoveHealthState.Green:
-                        if (held || !rate.Moved)
+                        if (held || adminRefused || !rate.Moved)
                         {
                             rate.LastIncrease = now;
                         }

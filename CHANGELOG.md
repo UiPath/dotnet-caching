@@ -276,6 +276,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - **An instance move refuses to start when its nodes advertise different leftover caps.** A node that tolerates leftovers now advertises `InstanceMove:Leftovers` caps and `RequireExpiry` in the `lc=` token of its router entry, and the leader of a fresh start refuses with `instance.fleet:leftover_caps_differ:<values>` when a fresh node advertises another value than its own, listing the distinct values with their node counts and no node name. A node whose caps are all zero advertises nothing, as a build that predates the caps does, so a fleet that tolerates nothing starts as before; a leader that tolerates leftovers refuses while an older node is in the fleet. The comparison is made again on the node views the start reads last. The caps are not stored with the move, so a leader that takes over a pending start or a close reads its own: keep the caps the same across the fleet for the whole move.
 
+- **A key move on an application connection without `allowAdmin` holds its start rate instead of pausing.** The health read needs `INFO`, which the client refuses without admin mode, and the start dry run and the mover read that refusal as red and waited. They now run at `StartKeysPerSecond` and `StartBytesPerSecond` without ramping, as an instance move does, and raise the `health_admin_unavailable` alert once. Any other failure of the read still reads red. Without admin the memory rules, the load limits and the mover latency backoff of the running mover are not evaluated; the start memory headroom gate, the OOM backoff and the schedule windows still apply.
+
 ## [3.1.1] - 2026-11-10
 
 ### Added

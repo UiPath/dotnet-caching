@@ -47,6 +47,31 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         (await kit.ProgressAsync())[MovedField].Should().Be(20);
     }
 
+    [Fact]
+    public async Task A_health_read_the_client_refuses_for_want_of_admin_mode_does_not_pause_the_runner_and_is_alerted_once()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        var keys = Enumerable.Range(0, 20).Select(i => $"k{i}").ToArray();
+        await kit.SeedAsync(keys);
+        var unit = (await kit.UnitIdsAsync()).Should().ContainSingle().Subject;
+        var health = new MoveRateTests.FakeHealth { Next = () => throw new RedisCommandException("This operation is not available unless admin mode is enabled: INFO") };
+        var rate = Fast(kit.Kit.Time, health, o => o.StartKeysPerSecond = 1e9);
+        var host = kit.Host(rate: rate);
+        host.Start();
+        try
+        {
+            await kit.WaitForPassAsync(host);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+
+        (await kit.ProgressAsync())[MovedField].Should().Be(20, "nothing paused the runner");
+        rate.RateOf(unit).KeysPerSecond.Should().Be(1e9, "the unit stayed at its start rate");
+        kit.Kit.Plane.Alerts.Where(a => a.Code == "health_admin_unavailable").Should().ContainSingle().Which.Detail.Should().Be(AimdMoveRate.AdminUnavailableDetail);
+    }
+
     [Theory]
     [InlineData("memory_ceiling")]
     [InlineData("memory_growth")]

@@ -194,19 +194,28 @@ public sealed class InfoHealthTests(RedisFixture fixture)
 
     [Fact]
     [Trait(CategoryTrait, IntegrationCategory)]
-    public async Task INFO_through_the_call_the_source_uses_is_refused_without_allowAdmin_and_the_rate_reads_red()
+    public async Task INFO_through_the_call_the_source_uses_is_refused_without_allowAdmin_and_the_rate_holds_its_start_without_pausing()
     {
         Assert.SkipUnless(fixture.Enabled, IntegrationDisabled);
         await using var plain = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
         var units = new MultiplexerScanUnits(() => plain);
         var options = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions());
-        var watch = RedisInfoWatch.Over(units, options, new ManualTimeProvider(Start));
-        var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, new MoverLatency(new ManualTimeProvider(Start)), options), options, new ManualTimeProvider(Start));
+        var time = new ManualTimeProvider(Start);
+        var watch = RedisInfoWatch.Over(units, options, time);
+        var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, new MoverLatency(time), options), options, time);
 
         var read = async () => await watch.ReadAsync(Ct);
 
         (await read.Should().ThrowAsync<RedisCommandException>()).WithMessage("*admin*INFO*");
-        (await rate.PauseReasonAsync("u", Ct)).Should().Be(RedPause, "memory is never read as safe when INFO is refused");
+        for (var i = 0; i < 3; i++)
+        {
+            // The watch keeps the failure for the interval and rethrows it wrapped, which the rate still knows for the refusal it is.
+            (await rate.PauseReasonAsync("u", Ct)).Should().BeNull("the client's refusal of INFO for want of admin mode holds the start rate and pauses nothing");
+            time.Advance(TimeSpan.FromSeconds(10));
+        }
+
+        rate.RateOf("u").Should().Be((new KeyMoveMoverOptions().StartKeysPerSecond, new KeyMoveMoverOptions().StartBytesPerSecond));
+        rate.HoldDetail("u").Should().Be(AimdMoveRate.AdminUnavailableDetail);
     }
 
     [Fact]

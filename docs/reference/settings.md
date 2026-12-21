@@ -297,7 +297,7 @@ These settings belong under `KeyMove` in the section passed to `AddCachingRouter
 
 ### Router key move mover pace
 
-These settings belong under `KeyMove:Mover` in the section passed to `AddCachingRouter`. Rates count per scan unit, one per Redis primary. An instance move's mover keeps the same rates and node caps, with each group as one unit. Without `allowAdmin=true` it stays at the start rates. The router validates them at startup and reads changes live. A reload the validator refuses leaves the last valid rates in use. Each dry run reads at the starting rate in force when it begins, never ramps up, and slows on an amber reading until it ends.
+These settings belong under `KeyMove:Mover` in the section passed to `AddCachingRouter`. Rates count per scan unit, one per Redis primary. An instance move's mover keeps the same rates and node caps, with each group as one unit. Without `allowAdmin=true` either move stays at the start rates and does not pause on the refused `INFO` read (the `health_admin_unavailable` alert says so; see [the key move guide](../how-to/key-move.md#claim-and-timing-options)). The router validates them at startup and reads changes live. A reload the validator refuses leaves the last valid rates in use. Each dry run reads at the starting rate in force when it begins, never ramps up, and slows on an amber reading until it ends.
 
 | Key | Default | Valid values and effect |
 |---|---|---|

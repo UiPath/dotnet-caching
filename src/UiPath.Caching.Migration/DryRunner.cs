@@ -24,6 +24,7 @@ internal sealed class DryRunner
     private readonly Action<KeyMoveAlert>? _alert;
     private bool _stopOnFailedRead;
     private string? _paused;
+    private bool _held;
 
     public DryRunner(string group, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, IScanUnits units, string connectorPrefix, IMoveRate rate, TimeProvider time, MoverOptions? moverOptions = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, MoveSide side = MoveSide.InPlace, Action<KeyMoveAlert>? alert = null)
     {
@@ -343,11 +344,22 @@ internal sealed class DryRunner
             if (await _rate.PauseReasonAsync(unit.Id, cancellationToken).ConfigureAwait(false) is not { } reason)
             {
                 _paused = null;
+                ReportHold(unit);
                 return;
             }
 
             ReportPause(unit, reason);
             await Task.Delay(_moverOptions.MoverPollInterval, _time, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // A health read the client refuses for want of admin mode does not pause the run: it reads at the start rate, as it always does, and says so once.
+    private void ReportHold(ScanUnit unit)
+    {
+        if (_rate.HoldDetail(unit.Id) is { } detail && !_held)
+        {
+            _held = true;
+            _alert?.Invoke(new KeyMoveAlert(_group, AimdMoveRate.AdminUnavailableAlert, detail));
         }
     }
 
