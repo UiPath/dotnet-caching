@@ -293,6 +293,7 @@ public sealed class InstanceMoveHashConditionalTests(TwoServerFixture fixture)
     [Fact]
     public async Task A_deadline_merge_changes_nothing_when_the_server_refuses_the_clock()
     {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
         var user = $"notime{Guid.NewGuid():N}"[..20];
         await using var admin = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src + ",allowAdmin=true");
         await admin.GetDatabase().ExecuteAsync("ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-time");

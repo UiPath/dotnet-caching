@@ -45,12 +45,19 @@ internal sealed partial class MoveScripts
         """;
 
     // ARGV 1 id, 2 version field, 3 seed, 4 fence nonce, 5 fence life, 6 '1' for a fence-conditional retry, 7 the observed token, 8.. fields. -6 under a retry whose fence holds neither token.
-    // The fields go first and the fence after them: the old fence is deleted and its replacement tried, so a full server that refuses the new key still deletes, and no token from before the delete is left to match.
+    // The old fence is deleted first, before anything changes: a delete of a key the user may not remove stops the script with the hash as it was, where one after the change could not be undone, and a delete is allowed on a full server. The fields are then deleted and the new fence tried, so a server that refuses the new key still deletes and no token from before the change is left to match.
     private const string HDelCScript = """
         if redis.call('HGET', KEYS[2], 'id') ~= ARGV[1] then return -1 end
         if ARGV[6] ~= '0' then
           local g = redis.call('GET', KEYS[3])
           if not g or (g ~= ARGV[4] and g ~= ARGV[7]) then return -6 end
+        end
+        if #KEYS == 3 then redis.call('DEL', KEYS[3]) end
+        local kind = redis.call('TYPE', KEYS[1])['ok']
+        if kind ~= 'hash' and kind ~= 'none' then
+          -- A key of another kind is refused with the error its first write would raise, and the fence is replaced as it always was.
+          if #KEYS == 3 then redis.pcall('SET', KEYS[3], ARGV[4], 'PX', ARGV[5]) end
+          return redis.error_reply('WRONGTYPE Operation against a key holding the wrong kind of value')
         end
         if ARGV[2] ~= '' and redis.call('EXISTS', KEYS[1]) == 1 then
           redis.call('HSETNX', KEYS[1], ARGV[2], ARGV[3])
@@ -58,30 +65,25 @@ internal sealed partial class MoveScripts
         end
         for i = 8, #ARGV do redis.call('HDEL', KEYS[1], ARGV[i]) end
         if ARGV[2] ~= '' and redis.call('HLEN', KEYS[1]) == 1 and redis.call('HEXISTS', KEYS[1], ARGV[2]) == 1 then redis.call('HDEL', KEYS[1], ARGV[2]) end
-        if #KEYS == 3 then
-          redis.call('DEL', KEYS[3])
-          redis.pcall('SET', KEYS[3], ARGV[4], 'PX', ARGV[5])
-        end
+        if #KEYS == 3 then redis.pcall('SET', KEYS[3], ARGV[4], 'PX', ARGV[5]) end
         return 1
         """;
 
-    // The same order as HDELC: the expiry, which may delete the hash, comes first, then the old fence is deleted and a new one tried.
+    // The same order as HDELC: the old fence goes first, then the change (an expiry may delete the hash), then a new fence is tried.
     private const string HExpCScript = """
         if redis.call('HGET', KEYS[2], 'id') ~= ARGV[1] then return -1 end
-        local function replace_fence()
-          if #KEYS == 3 then
-            redis.call('DEL', KEYS[3])
-            redis.pcall('SET', KEYS[3], ARGV[3], 'PX', ARGV[4])
-          end
+        local function take_fence()
+          if #KEYS == 3 then redis.pcall('SET', KEYS[3], ARGV[3], 'PX', ARGV[4]) end
         end
+        if #KEYS == 3 then redis.call('DEL', KEYS[3]) end
         if redis.call('EXISTS', KEYS[1]) == 0 then
-          replace_fence()
+          take_fence()
           return 0
         end
         -- The metadata first, as the library's refresh does: an expiry that has passed deletes the key, and a field written after it would make a key of its own that never expires.
         if ARGV[5] == 'del' then redis.call('HDEL', KEYS[1], ARGV[6]) elseif ARGV[5] == 'mark' then redis.call('HSET', KEYS[1], ARGV[6], '') end
         if ARGV[2] == '-1' then redis.call('PERSIST', KEYS[1]) else redis.call('PEXPIREAT', KEYS[1], ARGV[2]) end
-        replace_fence()
+        take_fence()
         return 1
         """;
 

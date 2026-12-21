@@ -735,6 +735,7 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
     public async Task A_delete_by_a_user_who_may_not_remove_the_fence_removes_neither_key()
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        Assert.SkipUnless(RedisFixture.GetPrimaryVersion(kit.Db.Multiplexer).Major >= 7, "Needs ACL selectors, which Redis 7 adds.");
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S5", swept: true);
         await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
@@ -798,6 +799,34 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
         (await kit.Kit.FenceAsync("k")).Should().BeNull("the token from before the change is not valid after it");
     }
 
+    // The old fence goes first, before anything changes: a user who may change the hash but not remove the fence gets a refusal with the hash as it was, not a change that nothing can undo while the old token still matches.
+    [Theory]
+    [InlineData("fields")]
+    [InlineData("expiry")]
+    public async Task A_field_delete_or_an_expiry_by_a_user_who_may_not_remove_the_fence_changes_nothing(string operation)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["a"] = "1", ["b"] = "1" });
+        var fence = kit.Kit.Names.ForwardFence(kit.N("k"));
+        await kit.Db.StringSetAsync(fence, "older-token", TimeSpan.FromMinutes(1));
+        var control = kit.Kit.Names.ControlFor(kit.Kit.Group, kit.N("k"));
+        var bump = new FenceBump(fence, "nonce", 60_000);
+
+        await UsingRestrictedUserAsync(kit, "-del", async () =>
+        {
+            var scripts = kit.Kit.Plane.Data!.Scripts;
+            var change = operation == "fields"
+                ? async () => await scripts.HashDeleteFieldsAsync(kit.N("k"), control, kit.Kit.Id, ["a"], fence: bump)
+                : (Func<Task<long>>)(async () => await scripts.HashExpireAsync(kit.N("k"), control, kit.Kit.Id, kit.Kit.Clock.ToDateTimeOffset(TimeSpan.FromSeconds(-1)).ToUnixTimeMilliseconds(), bump));
+
+            await change.Should().ThrowAsync<RedisServerException>();
+        });
+
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "1", ["b"] = "1" });
+        (await kit.Kit.FenceAsync("k")).Should().Be("older-token");
+    }
     private static string GlobEscaped(string key) => key.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("[", "\\[", StringComparison.Ordinal).Replace("]", "\\]", StringComparison.Ordinal).Replace("*", "\\*", StringComparison.Ordinal).Replace("?", "\\?", StringComparison.Ordinal);
     // Runs the body with the data plane on a connection of a user who may run everything but the command named by the rule.
     private async Task UsingRestrictedUserAsync(KeyMoveHashKit kit, string rule, Func<Task> body) => await UsingRestrictedUserAsync(kit, [rule], body);
