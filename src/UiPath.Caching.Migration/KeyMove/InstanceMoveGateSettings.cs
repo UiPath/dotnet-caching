@@ -23,11 +23,31 @@ internal sealed record InstanceMoveGateSettings(
     /// <summary>Literal prefixes of key names, without either side's connector prefix, that both inventories leave out, from the application's factory caches.</summary>
     public IReadOnlyList<string>? AllowedKeyPrefixes { get; init; }
 
+    /// <summary>The most distinct leftover in-place keys of the moved caches the start leaves on the source; zero tolerates none.</summary>
+    public long MaxInPlaceKeys { get; init; }
+
+    /// <summary>The same cap as a percent, from 0 to 100, of the owned data keys the source inventory counts; zero tolerates none. When both caps are set the larger one applies.</summary>
+    public decimal MaxInPlacePercent { get; init; }
+
+    /// <summary>Whether a leftover is tolerated only with an expiry. A leftover without one then blocks the start, whatever the caps say, because after a rollback to a build that reads in-place names it would serve its old value until a write replaced it.</summary>
+    public bool RequireExpiry { get; init; } = true;
+
+    /// <summary>Whether the start report names the first tolerated keys. Key names may hold personal data, so they are never logged by default.</summary>
+    public bool LogKeyNames { get; init; }
+
+    /// <summary>Whether leftovers are tolerated at all: either cap is above zero. A percent cap that falls to zero because the data has drained is still enabled, so the close never refuses what the start tolerated.</summary>
+    public bool LeftoversEnabled => MaxInPlaceKeys > 0 || MaxInPlacePercent > 0;
+
+    public bool LeftoversAreValid => MaxInPlaceKeys >= 0 && MaxInPlacePercent is >= 0 and <= 100;
+
     public bool CapacityIsValid => CapacityGrowthFactor >= 1 && CapacityReserveBytes >= 0;
 
     public bool ForeignSourceListingIsValid => ForeignSourceKeyListingMaxBytes >= 0 && AllowedForeignSourceKeyCount >= 0 &&
         (AllowedForeignSourceKeyCount == 0 ? AllowedForeignSourceKeyListingSha256 is null : IsSha256(AllowedForeignSourceKeyListingSha256)) &&
         KeysAreValid(AllowedSourceKeys) && KeysAreValid(AllowedDestinationKeys);
+
+    /// <summary>The most leftover in-place keys an inventory with <paramref name="movable"/> owned data keys may hold: the larger of the count cap and the percent cap, rounded down.</summary>
+    public long InPlaceCap(long movable) => Math.Max(MaxInPlaceKeys, (long)decimal.Floor(movable * MaxInPlacePercent / 100m));
 
     public bool MatchesForeignSourceKeys(InstanceInventory inventory) => ForeignSourceListingIsValid && inventory.ForeignSourceKeysCollected && inventory.ForeignSourceKeys.Count == AllowedForeignSourceKeyCount &&
         (AllowedForeignSourceKeyCount == 0 || string.Equals(AllowedForeignSourceKeyListingSha256, inventory.ForeignSourceKeyListingSha256, StringComparison.OrdinalIgnoreCase));

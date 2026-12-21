@@ -12,6 +12,16 @@ internal sealed partial class StageDriver
     internal static string GateAlert(InstanceGateDecision decision) =>
         decision.Failures.Count > 0 && decision.Failures.All(failure => failure.Reason == InstanceInventoryCache.Pending) ? StagePending : InstanceGateRefusedAlert;
 
+    // The recheck a leader runs when it resumes a pending transition, followed by a report of what its decision found.
+    internal static Func<string, StateRecord, CancellationToken, Task<InstanceGateDecision>> Reporting(
+        Func<string, StateRecord, CancellationToken, Task<InstanceGateDecision>> recheck, Action<string, InstanceGateDecision> report) =>
+        async (group, pending, cancellationToken) =>
+        {
+            var decision = await recheck(group, pending, cancellationToken).ConfigureAwait(false);
+            report(group, decision);
+            return decision;
+        };
+
     // An instance group checks its start before the claim, so no claim is taken while the start is refused, and no node whose claim scripts refuse the instance fields sees one.
     private async Task<bool> InstanceStartAllowedAsync(string group, StateRecord state, StepInput input, InstanceMoveGateInput? gate, CancellationToken cancellationToken)
     {
@@ -35,7 +45,7 @@ internal sealed partial class StageDriver
     // The approval binds the gated transition to the evidence the gate read; any other transition keeps only the recovery gate.
     private async Task<SequenceOptions?> ApproveInstanceAsync(string group, StateRecord state, InstanceMoveGateInput gate, StateTarget target, SequenceOptions sequence, CancellationToken cancellationToken)
     {
-        var recovering = InstanceMoveGates.WithRecovery(sequence, gate, options);
+        var recovering = RecoveringWithReports(InstanceMoveGates.WithRecovery(sequence, gate, options));
         var check = InstanceGateApproval.ClassifyTransition(target.Prev, target.State, target.Direction, target.NPop).Name switch
         {
             "X1" => InstanceMoveGates.BeforeStartAsync(gate, options, cancellationToken, target),
@@ -60,10 +70,30 @@ internal sealed partial class StageDriver
         IsInstanceGroup(group) && services.Gates is { } gates ? await gates.ForAsync(input, cancellationToken).ConfigureAwait(false) : null;
 
     private async Task<SequenceOptions> RecoveringAsync(string group, SequenceOptions sequence, StepInput input, CancellationToken cancellationToken) =>
-        await GateInputAsync(group, input, cancellationToken).ConfigureAwait(false) is { } gate ? InstanceMoveGates.WithRecovery(sequence, gate, options) : sequence;
+        await GateInputAsync(group, input, cancellationToken).ConfigureAwait(false) is { } gate ? RecoveringWithReports(InstanceMoveGates.WithRecovery(sequence, gate, options)) : sequence;
+
+    // A leader that resumes a pending transition reads the gates again, and what that read finds of leftovers is told as every other decision is.
+    private SequenceOptions RecoveringWithReports(SequenceOptions recovering) =>
+        recovering with { RecheckInstanceGate = Reporting(recovering.RecheckInstanceGate!, (decided, decision) => ReportLeftovers(decided, decision, bound: true)) };
+
+    // What a gate found of leftover in-place keys is told on every decision, whether it passes or not: the gauges follow the last inventory, and the alerts repeat at most once a minute.
+    private void ReportLeftovers(string group, InstanceGateDecision decision, bool bound)
+    {
+        if (decision.Leftovers is not { } leftovers)
+        {
+            return;
+        }
+
+        KeyMoveTelemetry.RecordLeftovers(group, leftovers.InPlace, leftovers.Cap);
+        if (leftovers.AlertFor(decision.Failures.Count == 0, bound) is { } alert)
+        {
+            Notify(group, alert.Code, alert.Detail);
+        }
+    }
 
     private async Task<bool> AcceptedAsync(string group, StateRecord state, InstanceGateDecision decision, bool bound)
     {
+        ReportLeftovers(group, decision, bound);
         if (Accepts(decision, bound))
         {
             return true;

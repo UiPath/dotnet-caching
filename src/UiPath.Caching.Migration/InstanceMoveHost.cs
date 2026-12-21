@@ -225,7 +225,10 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             CacheScanPatterns: [.. registered.SelectMany(cache => new[] { cache.StandardPattern, cache.InPlacePattern }), .. routedPatterns ?? []],
             StreamNamesOwned: () => streams.StreamsWritten,
             SetOwned: key => InstanceKeyRegistration.OwnedBySet(registered, key),
-            ApplicationMaintainer: gates.ApplicationMaintainer);
+            ApplicationMaintainer: gates.ApplicationMaintainer,
+            SetUnreadable: key => InstanceKeyRegistration.UnreadableBySet(registered, key),
+            FinalScanPatterns: [.. registered.Select(cache => cache.StandardPattern), .. routedPatterns ?? []],
+            InPlaceLeftoverPatterns: InPlaceLeftoverPatternsOf(registered, groups));
 
         var broadcast = new InstanceMoveBroadcast(BroadcastOf(options.SourceTopics), BroadcastOf(options.DestinationTopics), gates.DestinationPubSubOptIn, options.DestinationClearsOnGap);
         return new InstanceGateParts(
@@ -244,6 +247,11 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             streams.KeysOf,
             streams.Caches);
     }
+
+    // The in-place keys of a string or hash cache of the move may be left on the source; those of a set never are, as sets drain by their own gates.
+    internal static InPlaceLeftoverPattern[] InPlaceLeftoverPatternsOf(IReadOnlyList<KeyMoveCache> caches, IReadOnlyList<string> groups) =>
+        [.. caches.Where(cache => groups.Contains(cache.Group) && cache.Kind != KeyMoveKind.Set && cache.KindOf(MoveSide.InPlace) != KeyMoveKind.Set)
+            .Select(cache => new InPlaceLeftoverPattern(cache.Name, cache.InPlacePattern, key => InstanceKeyRegistration.OwnedInPlace(cache, key)))];
 
     // Where the data keys end with an affix, a registered set's keys end with one as well, so the sides take them for owned data. The inventory must tell them from data by the sets' own
     // key maps, as the sets they are; a layout that leads with the affix keeps them outside the owned prefix, where they were never read as data.

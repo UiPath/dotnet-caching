@@ -39,6 +39,10 @@ internal static partial class InstanceMoveGates
     private static InstanceGateDecision InvalidTransition() => new([new GateFailure(GenerationGate, ScopeMismatch)]);
 
     private static InstanceGateDecision Decide(
+        InstanceMoveGateInput input, StageDriverOptions options, GateWindow window, GenerationPair? generations, List<GateFailure> failures, string transition) =>
+        Authorize(input, options, window, generations, failures, transition) with { Leftovers = window.Leftovers };
+
+    private static InstanceGateDecision Authorize(
         InstanceMoveGateInput input, StageDriverOptions options, GateWindow window, GenerationPair? generations, List<GateFailure> failures, string transition)
     {
         if (failures.Count != 0 || !window.AuthorizesTransition || generations is not { } pair)
@@ -149,7 +153,7 @@ internal static partial class InstanceMoveGates
 
         // A pending hash keeps the predecessor's drain fields.
         var prior = window.Pending is null ? stored : InstanceGateApproval.PreviousState(stored)!;
-        CheckCloseResidue(input.Caches, prior, inventory, failures);
+        CheckCloseResidue(input, prior, inventory, window, failures);
         if (failures.Count != 0)
         {
             return;
@@ -226,6 +230,9 @@ internal static partial class InstanceMoveGates
         /// <summary>The allowed keys of the move's record, read once at the head of the gate; null for a fresh start, which has none.</summary>
         public InstanceAllowedKeys? Allowed { get; set; }
 
+        /// <summary>The leftover in-place keys the gate's source inventory found, against the cap; null until an inventory is read.</summary>
+        public InstanceLeftoverReport? Leftovers { get; set; }
+
         public DateTimeOffset StartedAt { get; } = Clock?.GetUtcNow() ?? default;
 
         public long StartedTimestamp { get; } = Clock?.GetTimestamp() ?? 0;
@@ -260,7 +267,11 @@ internal static partial class InstanceMoveGates
             return monotonic < at ? monotonic : at;
         }
 
-        public void Reset() => ExpiresAt = DateTimeOffset.MaxValue;
+        public void Reset()
+        {
+            ExpiresAt = DateTimeOffset.MaxValue;
+            Leftovers = null;
+        }
 
         public void Include(DateTimeOffset deadline)
         {

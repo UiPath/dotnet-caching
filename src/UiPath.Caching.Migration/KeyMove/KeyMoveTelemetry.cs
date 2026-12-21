@@ -29,12 +29,15 @@ internal static class KeyMoveTelemetry
     internal const string StageDurationInstrument = "uipath.caching.keymove.stage_duration";
     internal const string KeysTotalInstrument = "uipath.caching.keymove.keys_total";
     internal const string KeysLeftInstrument = "uipath.caching.keymove.keys_left";
+    internal const string LeftoverKeysInstrument = "uipath.caching.keymove.leftover_keys";
+    internal const string LeftoverCapInstrument = "uipath.caching.keymove.leftover_cap";
 
     private const string GroupTag = "group";
     private const string CacheTag = "cache";
     private const string StageTag = "stage";
     private const string DirectionTag = "direction";
     private const string HeldTag = "held";
+    private const string KindTag = "kind";
     private const string Seconds = "s";
 
     private static readonly Meter KeyMoveMeter = new(MeterName, typeof(KeyMoveTelemetry).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
@@ -64,6 +67,9 @@ internal static class KeyMoveTelemetry
     private static readonly ObservableGauge<double> StageAgeGauge = KeyMoveMeter.CreateObservableGauge(StageAgeInstrument, AgeMeasurements, Seconds);
     private static readonly ObservableGauge<long> KeysTotalGauge = KeyMoveMeter.CreateObservableGauge(KeysTotalInstrument, TotalMeasurements);
     private static readonly ObservableGauge<long> KeysLeftGauge = KeyMoveMeter.CreateObservableGauge(KeysLeftInstrument, LeftMeasurements);
+    private static readonly ConcurrentDictionary<string, (long Keys, long Cap)> Leftovers = new(StringComparer.Ordinal);
+    private static readonly ObservableGauge<long> LeftoverKeysGauge = KeyMoveMeter.CreateObservableGauge(LeftoverKeysInstrument, () => LeftoverMeasurements(static leftover => leftover.Keys));
+    private static readonly ObservableGauge<long> LeftoverCapGauge = KeyMoveMeter.CreateObservableGauge(LeftoverCapInstrument, () => LeftoverMeasurements(static leftover => leftover.Cap));
     private static readonly ObservableGauge<long> ExpectedUnmappedGauge = KeyMoveMeter.CreateObservableGauge(InventoryExpectedUnmappedInstrument, () => Measurements(static snapshot => snapshot.ExpectedUnmapped));
 
     /// <summary>An exception operation applied to the group.</summary>
@@ -154,6 +160,13 @@ internal static class KeyMoveTelemetry
         LastInventory[group] = new InventorySnapshot(writtenAfterCopying, expectedUnmapped);
     }
 
+    /// <summary>The leftover in-place keys the gate's last source inventory found and the cap that applies, per group.</summary>
+    public static void RecordLeftovers(string group, long keys, long cap)
+    {
+        _ = (LeftoverKeysGauge, LeftoverCapGauge);
+        Leftovers[group] = (keys, cap);
+    }
+
     public static void RecordSweepPending(string group, TimeSpan? age)
     {
         _ = SweepPendingGauge;
@@ -210,6 +223,7 @@ internal static class KeyMoveTelemetry
     {
         Stages.TryRemove(group, out _);
         KeysTotal.TryRemove(group, out _);
+        Leftovers.TryRemove(group, out _);
     }
 
     /// <summary>Drops every series of a group that is gone or done and swept.</summary>
@@ -250,6 +264,9 @@ internal static class KeyMoveTelemetry
 
     private static Measurement<long> CacheMeasurement(string group, string cache, long value) =>
         new(value, new KeyValuePair<string, object?>(GroupTag, group), new KeyValuePair<string, object?>(CacheTag, cache));
+
+    private static IEnumerable<Measurement<long>> LeftoverMeasurements(Func<(long Keys, long Cap), long> valueOf) =>
+        Leftovers.Select(entry => new Measurement<long>(valueOf(entry.Value), new KeyValuePair<string, object?>(GroupTag, entry.Key), new KeyValuePair<string, object?>(KindTag, "in_place")));
 
     private static IEnumerable<Measurement<double>> SweepMeasurements() =>
         SweepAges.Select(entry => new Measurement<double>(entry.Value, new KeyValuePair<string, object?>("group", entry.Key)));

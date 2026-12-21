@@ -10,6 +10,9 @@ internal sealed class InstanceForeignSourceKeyListing(long limit)
 
     public IReadOnlyCollection<InstanceForeignSourceKey> Keys => _keys;
 
+    /// <summary>The budget one entry is charged: 128 bytes and four for each byte of the physical key.</summary>
+    public static long EntryBytes(int physicalKeyLength) => 128L + (4L * physicalKeyLength);
+
     public void Add(int database, RedisKey key)
     {
         ReadOnlySpan<byte> physical = (byte[]?)key;
@@ -19,7 +22,7 @@ internal sealed class InstanceForeignSourceKeyListing(long limit)
             return;
         }
 
-        var bytes = 128L + (4L * physical.Length);
+        var bytes = EntryBytes(physical.Length);
         if (bytes > limit - _used)
         {
             throw new InstanceForeignSourceKeyListingLimitException(limit);

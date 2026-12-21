@@ -470,13 +470,19 @@ public sealed class InstanceInventoryScopeTests
 
         InstanceKeyRegistration.OwnedBySet([set], "queue:boom").Should().BeFalse("a throw is no proof");
         InstanceKeyRegistration.ClaimedBySet([set], "queue:boom").Should().BeTrue("it still protects a cache's claim");
-        var registration = new InstanceKeyRegistration((_, _) => null, SetPatterns: [set.InPlacePattern, set.StandardPattern], SetOwned: key => InstanceKeyRegistration.OwnedBySet([set], key));
+        var registration = new InstanceKeyRegistration(
+            (_, _) => null,
+            SetPatterns: [set.InPlacePattern, set.StandardPattern],
+            SetOwned: key => InstanceKeyRegistration.OwnedBySet([set], key),
+            SetUnreadable: key => InstanceKeyRegistration.UnreadableBySet([set], key));
 
         var inventory = await ReadAsync(primary, RecordSide.Src, registration: registration);
 
         inventory.Sets.Should().Be(1);
-        inventory.ForeignSourceKeys.Should().Equal(Convert.ToHexString("app:queue:boom"u8));
+        inventory.Invalid.Should().Be(1, "the set drain fails on the same key, so the move must not start");
+        inventory.ForeignSourceKeys.Should().BeEmpty("a foreign key the operator could approve would let the move start and fail at the close");
     }
+
     [Fact]
     public async Task A_prefix_layout_registers_no_set_patterns_and_reads_its_sets_as_before()
     {

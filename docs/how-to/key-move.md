@@ -124,6 +124,42 @@ During an instance move, `ClearAsync` deletes the cache's keys on both instances
 
 Gated state writes refuse an active operator or automatic hold. Redis enforces the approval deadline when the write executes, with a reserve for clock skew. The WATCH fallback uses a same-slot key with an absolute expiration. A replacement leader reads the current evidence again for a pending transition, including after the commit marker. If either Redis generation changes, publication waits for reconciliation. The commit marker still prevents abandonment.
 
+### Leave leftover in-place keys on the source
+
+An application that wrote keys in the old in-place format may still hold some after its caches moved on: a key that matches the in-place pattern of a registered string or hash cache of the move but that no scan of the move selects. Such a key is a leftover. By default it blocks the start, as an invalid key when it sits under the data affix and as a foreign source key when it does not. `InstanceMove:Leftovers` lets the start leave a capped number of them on the source, in the router section:
+
+- `InstanceMove:Leftovers:MaxInPlaceKeys`, a count, default `0`.
+- `InstanceMove:Leftovers:MaxInPlacePercent`, a decimal from `0` to `100`, default `0`. The percent applies to the owned data keys of the same source inventory, rounded down.
+- `InstanceMove:Leftovers:RequireExpiry`, a boolean, default `true`. A leftover is tolerated only when it has an expiry (see below).
+- `InstanceMove:Leftovers:LogKeyNames`, a boolean, default `false`. The start report then names the first 20 tolerated keys, in the order of their bytes (see below).
+
+When both are set the larger cap applies: `max(MaxInPlaceKeys, floor(movable * MaxInPlacePercent / 100))`, where `movable` counts each owned data key once even if a scan returned it twice. Tolerance is on when either setting is above zero, and it stays on for the whole move: a percent cap that falls to zero because the data has drained is not the same as a deployment that tolerates nothing. A negative value or a percent above `100` is refused at startup. The defaults tolerate nothing, so a deployment that sets neither setting behaves as before: each leftover counts as invalid or foreign, and an existing `AllowedForeignSourceKeyCount` and digest still approve the foreign ones.
+
+A key is a leftover only when no scan of the move could ever select it. It must match an in-place pattern of a string or hash cache in the move's groups and be taken as its own by that cache's in-place key map and ownership predicate (one that throws takes nothing), and none of the following may hold: a final-format scan pattern of any registered cache (routed versions included) matches it, a cache or set claims it, it is a name of the library, or its Redis type is not a native one. The leftover listing has a budget of its own, the default of the foreign key listing, and `ForeignSourceKeyListingMaxBytes` applies to foreign keys only. A listing that outgrows its budget keeps counting: the keys past it are counted by a hash of their name, their names are not kept, and the digest then covers the listed keys only. The overflow is diagnostic and never blocks the start within the cap or the close. A key that fails this test keeps its class and is never tolerated. Sets never leave leftovers. The destination does not tolerate leftovers: a key of that shape on it still makes it not empty.
+
+The `instance.source_inventory` gate prints the count and the cap beside the other counts:
+
+```
+invalid=0,foreign_source_keys=0,in_place=3/10,in_place_no_ttl=0,base=1000,listing=not_collected
+```
+
+With a cap above zero, leftovers do not count as invalid or foreign, and the start passes while `in_place` stays within the cap. `base` is the owned data key count the percent applies to and `in_place_no_ttl` the leftovers with no expiry. Above the cap the start is refused with `in_place_over_cap:in_place=C/CAP,in_place_no_ttl=K,base=B,caches=a=1;b=2,in_place_listing=<sha256>`, where `caches` holds the leftovers of each cache and the listing is the SHA-256 of the distinct physical keys, computed as the foreign listing is. No key name is logged by default: review the keys with an authorized inventory of the source and compare the digest. When a cap is set, an approval of foreign keys must not list a key the cap now tolerates, or its count and digest no longer match. With no cap, the foreign keys and the leftovers that read as foreign share the one foreign listing budget, so a start that counts both can refuse with the budget reason where either alone fit.
+
+Expiry. The source inventory reads `PTTL` for each leftover, pipelined with the page of keys it came from. Owned data keys are never read for their expiry. A hash that has field expiries and no key expiry counts as having none. A key the scan returns twice is one key, and a read that found it without an expiry decides. With `RequireExpiry` on and a cap above zero, a leftover with no expiry blocks the start whatever the caps say: it is counted in `in_place_no_ttl` on the gate line, and the gate line is raised even when `invalid` and `foreign_source_keys` are within their approvals. The reason is the rollback: a deployment rolled back to a build that reads the in-place names serves a leftover's old value, which ends by itself when the key expires and otherwise lasts until a write replaces it. An operator who accepts permanent leftovers sets `RequireExpiry` to `false`.
+
+Key names. Names may hold personal data, so the alert, the gate line and the metrics carry counts and a digest only. With `LogKeyNames` on, the `instance_leftovers_tolerated` alert also carries `keys=` and a JSON array of the first 20 tolerated physical keys, connector prefix included, in the order of their bytes. The over-cap refusal and the close alert never carry names.
+
+What a tolerated key means:
+
+- It stays on the source. The move never copies, deletes or reads it, and the destination never receives it.
+- It is lost when the source is retired. Its data is not in the new format on the destination, so a cache read after the move misses it.
+- If the application is rolled back to a build that reads the in-place names after the move, a tolerated key serves its old value until it expires. That is why an expiry is required by default.
+- The close gate does not fail on leftovers while tolerance is on. It raises the `instance_leftovers_grew` alert when their count passes the cap, for example because something wrote more in-place keys during the move. With a percent cap alone and no owned data key left to count, the cap of the start is not known at the close, so the close raises no growth alert. A leader that takes over a pending close reports the leftovers it finds the same way, with the alert and the gauges.
+
+A start that passes with leftovers raises the `instance_leftovers_tolerated` alert once its transition is bound, with the counts and the digest in the detail. The gauges `uipath.caching.keymove.leftover_keys` and `uipath.caching.keymove.leftover_cap` report the count and the cap of each group, tagged `group` and `kind` (`in_place`).
+
+A set whose scan pattern matches a key and whose key map throws on it is no longer reported as a foreign key. The set drain fails on the same key at the close, so the source inventory counts it as invalid and the start is refused until the key or the map is fixed.
+
 ### Claim and timing options
 
 `UseKeyMove` wires the claim automatically. With a library key prefix of `orders:` and an application `KeyNamespace` of `Orders`, the claim lives at `orders:mx:{orders}` under the connector's key prefix. The claim stays held while the move is active, including across leader changes. The leader uses its 30-second lease, renewed every 10 seconds, and waits 60 seconds before releasing a pending claim with no matching state token.
@@ -289,6 +325,7 @@ Progress of each group, from the state and counts the leader and the movers alre
 - `uipath.caching.keymove.stage_duration`, a histogram in seconds tagged `group`, `stage` and `direction`: the time spent in a stage the leader saw the group leave, from the stored entry times. A transition across a change of leader is not recorded. Its count is the number of transitions.
 - `uipath.caching.keymove.keys_total`, a gauge tagged `group` and `cache`: the keys the leader's last start dry run found to move. A new leader, or one that sees the direction change, reads the stored report of that direction once.
 - `uipath.caching.keymove.keys_left`, a gauge tagged `group` and `cache`: the keys the last full pass of the movers on this node found and did not move. It is an estimate: writes during the move add keys. A drained group reads 0. A node drops its value once it sees another node hold the unit or start its next pass, so the sum across nodes counts each unit once, except while a node that ended a pass waits for its next attempt, at most one pass interval (`MoverPassInterval`).
+- `uipath.caching.keymove.leftover_keys` and `uipath.caching.keymove.leftover_cap`, gauges tagged `group` and `kind` (`in_place`): the leftover in-place keys the gate's last source inventory found, and the cap that applies. Only the group's leader reports them.
 - `uipath.caching.keymove.keys_moved` (meter `UiPath.Caching.Migration`), tagged `cache` and `group`, counts the keys both movers moved; the percent done is its sum over `uipath.caching.keymove.keys_total`.
 
 The stage and age gauges stop for a group that is removed, or done and swept. A failed read of the state keeps them as they were.

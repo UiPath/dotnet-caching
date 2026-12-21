@@ -16,7 +16,10 @@ internal sealed record InstanceKeyRegistration(
     IReadOnlyList<string>? CacheScanPatterns = null,
     Func<bool>? StreamNamesOwned = null,
     Func<string, bool>? SetOwned = null,
-    MaintainerKeys? ApplicationMaintainer = null)
+    MaintainerKeys? ApplicationMaintainer = null,
+    Func<string, bool>? SetUnreadable = null,
+    IReadOnlyList<string>? FinalScanPatterns = null,
+    IReadOnlyList<InPlaceLeftoverPattern>? InPlaceLeftoverPatterns = null)
 {
     private const string VersionSet = "vers:";
     private const string VersionAnchors = "vers-anchor:";
@@ -86,6 +89,16 @@ internal sealed record InstanceKeyRegistration(
     /// <summary>Whether a registered set takes the key as its own, on either side, by its key map and its ownership predicate, as the set drain reads a key. Unlike <see cref="ClaimedBySet"/>, a parser or predicate that throws proves nothing: the key is not taken for the set's, and is classified as any other.</summary>
     public static bool OwnedBySet(IEnumerable<KeyMoveCache> caches, string key) =>
         caches.Any(cache => cache.Kind == KeyMoveKind.Set && (Owns(cache.ParseInPlace, cache.OwnsInPlace, key) || Owns(cache.ParseStandard, cache.OwnsStandard, key)));
+
+    /// <summary>Whether the cache takes the key as its own in place, by its key map and its ownership predicate. A parser or predicate that throws proves nothing, so the key is not taken for the cache's.</summary>
+    public static bool OwnedInPlace(KeyMoveCache cache, string key) => Owns(cache.ParseInPlace, cache.OwnsInPlace, key);
+
+    /// <summary>Whether a registered set whose scan pattern matches the key has a key map or an ownership predicate that throws on it. Such a key is no set key and no foreign key: the set drain asks the same map and fails on it, so an inventory must not let it pass for a key to approve.</summary>
+    public static bool UnreadableBySet(IEnumerable<KeyMoveCache> caches, string key) =>
+        caches.Any(cache => cache.Kind == KeyMoveKind.Set &&
+            ((GlobPatterns.Matches(cache.InPlacePattern, key) && Throws(cache.ParseInPlace, cache.OwnsInPlace, key)) ||
+             (GlobPatterns.Matches(cache.StandardPattern, key) && Throws(cache.ParseStandard, cache.OwnsStandard, key))));
+
     /// <summary>Whether a set cache of one of <paramref name="groups"/> claims a key by its key map, in place or on the new side. A set is no part of the key space the data claims read, so its claim is asked here; a map that cannot say counts as claiming.</summary>
     public static Func<string, bool> SetClaims(IEnumerable<KeyMoveCache> caches, IReadOnlyList<string> groups)
     {
@@ -163,32 +176,9 @@ internal sealed record InstanceKeyRegistration(
     public string? AllowedKeyRefusal(InstanceSide side, string key)
     {
         // The application maintainer's lock is named here only by its lease, which a key the operator allows has not been shown to hold: its name does not refuse an allowance.
-        if (ApplicationMaintainer is not null)
-        {
-            return (this with { ApplicationMaintainer = null }).AllowedKeyRefusal(side, key);
-        }
-
-        if (Matches(CacheScanPatterns, key))
-        {
-            return "cache_pattern";
-        }
-
-        if (ClaimedAsAny(key))
-        {
-            return "cache_claim";
-        }
-
-        // The physical name is rebuilt with the connector prefix: when that is the library's own, a name outside the library prefix still lands on a raw record of the move.
-        // With no stack writing Redis Streams, a stream of the namespace is another writer's: its name is the operator's to allow, by its exact entry.
-        try
-        {
-            return side.IsRawRecordKey(key) || NativeTypes.Any(type => ClassifyLibrary(side, key, type) is not null) ? "library_name" : null;
-        }
-        catch (FormatException)
-        {
-            // A reserved name with a malformed group is no key an operator may allow; it is refused, not thrown.
-            return "malformed_library_name";
-        }
+        return ApplicationMaintainer is not null
+            ? (this with { ApplicationMaintainer = null }).AllowedKeyRefusal(side, key)
+            : UnselectableRefusal(side, key, CacheScanPatterns);
     }
 
     /// <summary>Why a key prefix may not be allowed: it starts, or is started by, a cache scan pattern, a cache claim or a library name; null when it may be.</summary>
@@ -222,13 +212,25 @@ internal sealed record InstanceKeyRegistration(
             return type is RedisType.Unknown or RedisType.VectorSet ? InstanceKeyClass.Invalid : known;
         }
 
-        if (!side.IsOwnedLogicalKey(logical) || Matches(PinnedPatterns, logical))
+        var pinned = Matches(PinnedPatterns, logical);
+        var ownedData = !pinned && side.IsOwnedLogicalKey(logical);
+        if (ownedData)
         {
-            return InstanceKeyClass.ForeignSource;
+            owner = FinalOwner(logical, type);
+            if (owner is not null)
+            {
+                return InstanceKeyClass.Data;
+            }
         }
 
-        owner = FinalOwner(logical, type);
-        return owner is not null ? InstanceKeyClass.Data : InstanceKeyClass.Invalid;
+        // What would be foreign or invalid may be an in-place key of a registered cache that no scan of the move can select: the owner of such a key is that cache.
+        if (!pinned && InPlaceLeftoverCache(side, logical, type) is { } cache)
+        {
+            owner = cache;
+            return InstanceKeyClass.InPlaceLeftover;
+        }
+
+        return ownedData ? InstanceKeyClass.Invalid : InstanceKeyClass.ForeignSource;
     }
 
     // A cache that excludes a key by its ownership predicate does not claim it, as the drain gate reads it; a parser or predicate that throws leaves the key claimed.
@@ -255,6 +257,20 @@ internal sealed record InstanceKeyRegistration(
             return false;
         }
     }
+
+    private static bool Throws(Func<string, string?> parse, Func<string, bool>? owns, string key)
+    {
+        try
+        {
+            _ = parse(key) is not null && owns?.Invoke(key) != false;
+            return false;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return true;
+        }
+    }
+
     private static bool IsWriteDeadline(string library, string logical)
     {
         var suffix = logical.IndexOf(MoveKeyNames.WriteDeadlineSuffix, StringComparison.Ordinal);
@@ -331,6 +347,44 @@ internal sealed record InstanceKeyRegistration(
         }
 
         return MoveRecordSuffix(prefix, key).StartsWith("ctl:", StringComparison.Ordinal) ? InstanceKeyClass.SlotControl : InstanceKeyClass.Control;
+    }
+
+    /// <summary>The registered string or hash cache of the move whose in-place pattern matches the key, when the key passes the safety test of a leftover; otherwise null. A leftover may stay on the source only if no scan of the move can ever select it: no final-format pattern matches it, no cache or set claims it, it is no name of the library, and its type is native. A destination tolerates none.</summary>
+    private string? InPlaceLeftoverCache(InstanceSide side, string logical, RedisType type)
+    {
+        if (side.IsDestination || InPlaceLeftoverPatterns is not { Count: > 0 } patterns)
+        {
+            return null;
+        }
+
+        var cache = patterns.FirstOrDefault(entry => GlobPatterns.Matches(entry.Pattern, logical) && entry.Claims?.Invoke(logical) != false)?.Cache;
+        return cache is not null && NativeTypes.Contains(type) && UnselectableRefusal(side, logical, FinalScanPatterns) is null ? cache : null;
+    }
+
+    /// <summary>Why a scan of the move could select the key, or null when none can: it matches one of <paramref name="scanPatterns"/>, a cache claims it, or it is a name of the library. The refusal of an allowed key and the safety test of a leftover differ only in the patterns they hold the key against.</summary>
+    private string? UnselectableRefusal(InstanceSide side, string key, IReadOnlyList<string>? scanPatterns)
+    {
+        if (Matches(scanPatterns, key))
+        {
+            return "cache_pattern";
+        }
+
+        if (ClaimedAsAny(key))
+        {
+            return "cache_claim";
+        }
+
+        // The physical name is rebuilt with the connector prefix: when that is the library's own, a name outside the library prefix still lands on a raw record of the move.
+        // With no stack writing Redis Streams, a stream of the namespace is another writer's: its name is the operator's to allow, by its exact entry.
+        try
+        {
+            return side.IsRawRecordKey(key) || NativeTypes.Any(type => ClassifyLibrary(side, key, type) is not null) ? "library_name" : null;
+        }
+        catch (FormatException)
+        {
+            // A reserved name with a malformed group is no key an operator may allow; it is refused, not thrown.
+            return "malformed_library_name";
+        }
     }
 
     // A cutover record of the router counts only with its Redis type. The record of a group outside the move is written only on the destination,
@@ -461,9 +515,18 @@ internal sealed record InstanceKeyRegistration(
         }
 
         // A scan pattern only finds candidates: the set's own key map and ownership predicate confirm them, as the drain gate reads its sets.
-        if (Matches(SetPatterns, key) && (SetOwned?.Invoke(key) ?? true))
+        if (Matches(SetPatterns, key))
         {
-            return type == RedisType.Set ? InstanceKeyClass.Set : InstanceKeyClass.Invalid;
+            // A map that throws on the key makes the drain gate fail on it too, so it is a conflict to resolve before the move, not a foreign key to approve.
+            if (SetUnreadable?.Invoke(key) == true)
+            {
+                return InstanceKeyClass.Invalid;
+            }
+
+            if (SetOwned?.Invoke(key) ?? true)
+            {
+                return type == RedisType.Set ? InstanceKeyClass.Set : InstanceKeyClass.Invalid;
+            }
         }
 
         return null;
