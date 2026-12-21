@@ -875,7 +875,47 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
         // The transaction's own conditions use EXISTS, so only the script is held to doing without it.
         await UsingRestrictedUserAsync(kit, scripts ? ["-exists", "-type"] : ["-type"], async () => result = await kit.Kit.Plane.Data!.Scripts.StandardDeleteAsync(keys, kit.Kit.Id, "nonce", 60_000), scripts);
 
-        result.Should().Be(dataThere ? 1 : 0);
+        // The count says that a key went, not which: one removed reads as 1, and never as a negative result, which a caller reads as a changed identity.
+        result.Should().Be(dataThere || fenceThere ? 1 : 0);
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+    }
+
+    // A failed command reports WRONGTYPE as a table or as a plain string, and a server that wraps its errors (Kvrocks: "Invalid argument: WRONGTYPE ...") puts a prefix before it: the type error is found anywhere in the text and any other error is not taken for it.
+    [Theory]
+    [InlineData("WRONGTYPE Operation against a key holding the wrong kind of value", "string", "WRONGTYPE Operation against a key holding the wrong kind of value")]
+    [InlineData("WRONGTYPE Operation against a key holding the wrong kind of value", "table", "WRONGTYPE Operation against a key holding the wrong kind of value")]
+    [InlineData("Invalid argument: WRONGTYPE Operation against a key holding the wrong kind of value", "string", "WRONGTYPE Operation against a key holding the wrong kind of value")]
+    [InlineData("Invalid argument: WRONGTYPE Operation against a key holding the wrong kind of value", "table", "WRONGTYPE Operation against a key holding the wrong kind of value")]
+    [InlineData("OOM command not allowed when used memory > 'maxmemory'.", "string", "")]
+    [InlineData("OOM command not allowed when used memory > 'maxmemory'.", "table", "")]
+    public async Task A_type_error_is_found_in_the_error_text_of_a_failed_command_in_either_form(string message, string form, string expected)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        var script = MoveScripts.WrongTypeLua + "local failure = ARGV[1]\nif ARGV[2] == 'table' then failure = { err = ARGV[1] } end\nreturn wrong_type(failure) or ''";
+
+        var found = await kit.Db.ScriptEvaluateAsync(script, null, [message, form]);
+
+        ((string?)found).Should().Be(expected);
+    }
+
+    // A first attempt does not read the fence, so a user who may not read it (GET) still deletes, with scripts and in the transaction; only a retry, which has to judge the fence, reads it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_first_delete_of_the_standard_copy_needs_no_read_of_the_fence(bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        var fence = kit.Kit.Names.ForwardFence(kit.N("k"));
+        var keys = new FencedKeys(fence, kit.N("k"), kit.Kit.Names.ControlFor(kit.Kit.Group, kit.N("k")));
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1" });
+        await kit.Db.StringSetAsync(fence, "older-token", TimeSpan.FromMinutes(1));
+
+        long result = 0;
+        await UsingRestrictedUserAsync(kit, ["-get"], async () => result = await kit.Kit.Plane.Data!.Scripts.StandardDeleteAsync(keys, kit.Kit.Id, "nonce", 60_000), scripts);
+
+        result.Should().Be(1);
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
     }
 

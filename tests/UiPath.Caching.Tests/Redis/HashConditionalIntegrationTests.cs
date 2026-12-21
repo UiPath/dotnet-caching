@@ -108,9 +108,9 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
         Assert.SkipUnless(fixture.SupportsAcl, "Needs ACL SETUSER, which this server does not allow.");
         var user = $"notime{Guid.NewGuid():N}"[..20];
         await using var admin = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
-        await RedisTestKeys.OnPrimariesAsync(admin, "ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-time");
         try
         {
+            await RedisTestKeys.OnPrimariesAsync(admin, "ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-time");
             var cache = Hashes("a", fieldBatch: 100, connectionString: $"{fixture.ConnectionString},user={user},password=pw");
             var key = (CacheKey)$"it-{Guid.NewGuid():N}";
             (await cache.SetAsync<string>(key, Fields(("T", "1"), ("F", "1")), TimeSpan.FromMinutes(30), Ct)).Should().BeTrue();
@@ -145,9 +145,9 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
         Assert.SkipUnless(fixture.SupportsAcl, "Needs ACL SETUSER, which this server does not allow.");
         var user = $"nopexpireat{Guid.NewGuid():N}"[..20];
         await using var admin = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
-        await RedisTestKeys.OnPrimariesAsync(admin, "ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-pexpireat");
         try
         {
+            await RedisTestKeys.OnPrimariesAsync(admin, "ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-pexpireat");
             var cache = Hashes("a", fieldBatch: 100, connectionString: $"{fixture.ConnectionString},user={user},password=pw");
             var key = (CacheKey)$"it-{Guid.NewGuid():N}";
             (await cache.SetAsync<string>(key, Fields(("T", "1"), ("F", "1")), TimeSpan.FromMinutes(30), Ct)).Should().BeTrue();

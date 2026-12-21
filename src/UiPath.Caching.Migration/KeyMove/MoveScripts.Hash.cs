@@ -4,6 +4,18 @@ namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed partial class MoveScripts
 {
+    // The message of a failed hash command from WRONGTYPE on, or nil for any other failure. A server gives the error as a table with the message in err or as the message itself, and one that wraps it
+    // (Kvrocks: "Invalid argument: WRONGTYPE ...") puts something before it, so it is looked for anywhere in the text.
+    internal const string WrongTypeLua = """
+        local function wrong_type(failure)
+          local message = type(failure) == 'table' and failure.err or failure
+          if type(message) ~= 'string' then return nil end
+          local at = string.find(message, 'WRONGTYPE', 1, true)
+          if not at then return nil end
+          return string.sub(message, at)
+        end
+        """ + "\n";
+
     // The count is read back as a string: a Lua number holds 53 bits and a version needs 62.
     // ARGV 1 id, 2 mode, 3 expiry, 4 drop field, 5 version field, 6 seed, 7 fence nonce, 8 fence life, 9 '1' for a fence-conditional retry, 10 the observed token, 11 marker field (setm), 12 first, 13 dl (as BUMP setm), 14 tag field, then field and value pairs.
     // -6 under a retry whose fence holds neither token; with setm, -6 -7 -8 as BUMP setm. Each changes nothing. A setm reply is {result, HLEN, marker}.
@@ -46,7 +58,7 @@ internal sealed partial class MoveScripts
 
     // ARGV 1 id, 2 version field, 3 seed, 4 fence nonce, 5 fence life, 6 '1' for a fence-conditional retry, 7 the observed token, 8.. fields. -6 under a retry whose fence holds neither token.
     // The old fence is deleted first, before anything changes: a delete of a key the user may not remove stops the script with the hash as it was, where one after the change could not be undone, and a delete is allowed on a full server. The fields are then deleted and the new fence tried, so a server that refuses the new key still deletes and no token from before the change is left to match.
-    private const string HDelCScript = """
+    private const string HDelCScript = WrongTypeLua + """
         if redis.call('HGET', KEYS[2], 'id') ~= ARGV[1] then return -1 end
         if ARGV[6] ~= '0' then
           local g = redis.call('GET', KEYS[3])
@@ -63,11 +75,10 @@ internal sealed partial class MoveScripts
         end)
         if not changed then
           -- A key of another kind is refused with the error of the first hash command, which changed nothing, and the fence is replaced as it always was. The kind is learned from that error, so no command beyond the ones that change the hash is needed.
-          -- Depending on the server the error is a table with the message in err or the message itself.
-          local message = type(failure) == 'table' and failure.err or failure
-          if type(message) == 'string' and string.sub(message, 1, 9) == 'WRONGTYPE' then
+          local wrong = wrong_type(failure)
+          if wrong then
             if #KEYS == 3 then redis.pcall('SET', KEYS[3], ARGV[4], 'PX', ARGV[5]) end
-            return redis.error_reply(message)
+            return redis.error_reply(wrong)
           end
           error(failure)
         end
