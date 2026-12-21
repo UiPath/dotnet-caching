@@ -224,7 +224,7 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         var pause = await rate.PauseReasonAsync("b", Ct);
 
         pause.Should().NotBeNull("the node that answered is red, whatever the other one refused");
-        rate.HoldDetail("b").Should().BeNull();
+        rate.HoldDetail("b").Should().Be(AimdMoveRate.PartialRefusalDetail, "the refusal is named, but it holds nothing");
     }
 
     [Fact]
@@ -256,11 +256,10 @@ public sealed class InfoHealthTests(RedisFixture fixture)
 
     [Fact]
     [Trait(CategoryTrait, IntegrationCategory)]
-    public async Task A_connection_without_admin_mode_reads_INFO_through_a_script_so_the_rate_ramps_and_the_memory_rules_apply()
+    public async Task A_connection_without_admin_mode_reads_INFO_through_a_script_so_the_rate_ramps()
     {
         Assert.SkipUnless(fixture.Enabled, IntegrationDisabled);
         await using var plain = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
-        await using var admin = await ConnectionMultiplexer.ConnectAsync($"{fixture.ConnectionString},allowAdmin=true");
         var defaults = new KeyMoveMoverOptions();
         var options = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions { EvaluationInterval = TimeSpan.FromSeconds(1), IncreaseInterval = TimeSpan.FromSeconds(1) });
         var time = new ManualTimeProvider(Start);
@@ -278,24 +277,23 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         await rate.PauseReasonAsync("u", Ct);
         rate.RateOf("u").KeysPerSecond.Should().BeGreaterThan(defaults.StartKeysPerSecond, "the health is read as with admin mode, so the rate ramps");
         rate.HoldDetail("u").Should().BeNull();
+    }
 
-        // A ceiling the server is already over: the memory rule reads it through the script and pauses the unit.
-        var server = admin.GetServers().First(s => !s.IsReplica);
-        var before = (await server.ConfigGetAsync("maxmemory")).Single().Value;
-        var used = long.Parse(ConnectionProof.InfoField((await server.InfoRawAsync("memory"))!, "used_memory:")!, System.Globalization.CultureInfo.InvariantCulture);
-        await server.ConfigSetAsync("maxmemory", used + 1);
-        try
-        {
-            time.Advance(TimeSpan.FromSeconds(2));
-            (await rate.PauseReasonAsync("u", Ct)).Should().NotBeNull("a server at its memory ceiling pauses the mover, with no admin mode on the connection");
-        }
-        finally
-        {
-            await server.ConfigSetAsync("maxmemory", before);
-        }
+    [Fact]
+    public async Task A_memory_ceiling_in_the_text_the_script_gives_pauses_the_unit_when_the_client_refuses_INFO()
+    {
+        // The server is faked, not lowered: the maxmemory of a real server is shared with every other test.
+        var server = Substitute.For<IServer>();
+        server.Multiplexer.Returns(Substitute.For<IConnectionMultiplexer>());
+        server.ExecuteAsync("INFO", Arg.Any<object[]>()).Returns(Task.FromException<RedisResult>(new RedisCommandException("This operation is not available unless admin mode is enabled: INFO")));
+        server.ExecuteAsync("EVAL", Arg.Any<object[]>()).Returns(Task.FromResult(RedisResult.Create((RedisValue)PrimaryText.Replace("used_memory:1048576", "used_memory:96").Replace("maxmemory:0", "maxmemory:100"))));
+        var options = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions());
+        var time = new ManualTimeProvider(Start);
+        var watch = RedisInfoWatch.Over(new ListedUnits([new ScanUnit("a", server, null)]), options, time);
+        var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, new MoverLatency(time), options), options, time);
 
-        time.Advance(TimeSpan.FromSeconds(2));
-        (await rate.PauseReasonAsync("u", Ct)).Should().BeNull();
+        (await rate.PauseReasonAsync("a", Ct)).Should().NotBeNull("a server at its memory ceiling pauses the mover, with no admin mode on the connection");
+        rate.HoldDetail("a").Should().BeNull();
     }
 
     [Fact]

@@ -11,8 +11,10 @@ public sealed class MoverCursorTests(RedisFixture fixture)
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    [Fact]
-    public async Task A_replica_that_refuses_the_read_of_its_run_id_leaves_the_pass_to_the_primary_and_it_still_copies()
+    [Theory]
+    [InlineData(InfoFault.Denied)]
+    [InlineData(InfoFault.Refused)]
+    public async Task A_replica_that_refuses_the_read_of_its_run_id_leaves_the_pass_to_the_primary_and_it_still_copies(InfoFault refusal)
     {
         await using var kit = await MoverKit.CreateAsync(fixture);
         var keys = Enumerable.Range(0, 12).Select(i => $"k{i}").ToArray();
@@ -25,7 +27,7 @@ public sealed class MoverCursorTests(RedisFixture fixture)
             Replica = ScanRecordingServer.Over(u.Primary, out replicaScans),
         });
         await units.ListAsync(Ct);
-        replicaScans!.Info = InfoFault.Denied;
+        replicaScans!.Info = refusal;
         var host = kit.Host(Options, units: units);
         host.Start();
         try

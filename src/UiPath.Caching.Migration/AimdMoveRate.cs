@@ -11,6 +11,12 @@ internal sealed class AimdMoveRate : IMoveRate
     /// <summary>What an operator reads while the client refuses the health read for want of admin mode: the mover holds its start rate and pauses on nothing the read would have judged.</summary>
     internal const string AdminUnavailableDetail = "the health read needs allowAdmin=true or permission to run scripts on the move connection, so the move holds its start rate and the memory, load and latency rules are not evaluated";
 
+    /// <summary>What an operator reads while some nodes refuse the health read and the others are judged: the rate follows the nodes that answered, and the refused ones are not evaluated.</summary>
+    internal const string PartialRefusalDetail = "some nodes need allowAdmin=true or permission to run scripts on the move connection for the health read, so they are not evaluated, and the nodes that answered set the pace";
+
+    /// <summary>The prefix of the units the start dry run reads under: a run reads at the start rate in force when it begins and never ramps.</summary>
+    internal const string DryUnitPrefix = "dry:";
+
     private const string RedPause = "red";
 
     private readonly IKeyMoveHealthSource _health;
@@ -30,6 +36,7 @@ internal sealed class AimdMoveRate : IMoveRate
     private string? _memoryPause;
     private string? _readFailure;
     private bool _adminRefused;
+    private bool _partialRefused;
     private TimeSpan _oomUntil;
     private TimeSpan? _globalNext;
     private string? _lastPause;
@@ -47,7 +54,7 @@ internal sealed class AimdMoveRate : IMoveRate
 
     /// <summary>The rate the mover uses with no other source: <c>INFO</c> of the units' nodes, and the mover's own measurements.</summary>
     public static AimdMoveRate CreateDefault(IScanUnits units, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time) =>
-        Compose(RedisInfoWatch.Reader(units), options, time);
+        ComposeOver(shared => RedisInfoWatch.Over(units, shared, time), options, time);
 
     public string? PauseDetail(string unit)
     {
@@ -61,7 +68,7 @@ internal sealed class AimdMoveRate : IMoveRate
     {
         lock (_lock)
         {
-            return _adminRefused ? AdminUnavailableDetail : null;
+            return _adminRefused ? AdminUnavailableDetail : _partialRefused ? PartialRefusalDetail : null;
         }
     }
 
@@ -69,7 +76,7 @@ internal sealed class AimdMoveRate : IMoveRate
     {
         lock (_lock)
         {
-            return _adminRefused && _holdAlerted.Add(group);
+            return (_adminRefused || _partialRefused) && _holdAlerted.Add(group);
         }
     }
 
@@ -249,10 +256,13 @@ internal sealed class AimdMoveRate : IMoveRate
     }
 
     /// <summary>The default rate over any reader of the nodes; the watch, the source and the rate share one validated snapshot of the options.</summary>
-    internal static AimdMoveRate Compose(Func<CancellationToken, Task<IReadOnlyList<NodeInfo>>> read, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time)
+    internal static AimdMoveRate Compose(Func<CancellationToken, Task<IReadOnlyList<NodeInfo>>> read, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time) =>
+        ComposeOver(shared => new RedisInfoWatch(read, shared, time), options, time);
+
+    private static AimdMoveRate ComposeOver(Func<IOptionsMonitor<KeyMoveMoverOptions>, RedisInfoWatch> watchOver, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time)
     {
         var shared = LastGoodOptions.Over(options);
-        var watch = new RedisInfoWatch(read, shared, time);
+        var watch = watchOver(shared);
         var latency = new MoverLatency(time);
         return new AimdMoveRate(new RedisInfoHealthSource(watch, latency, shared), shared, time, latency);
     }
@@ -477,10 +487,11 @@ internal sealed class AimdMoveRate : IMoveRate
         lock (_lock)
         {
             var now = Elapsed();
-            (_evaluated, _evaluatedAt, _state, _memoryPause, _readFailure, _adminRefused) = (true, now, state, memory, failed ? health.Reason : null, adminRefused);
-            if (!adminRefused && !failed)
+            var partial = !adminRefused && !failed && health.PartialRefusal;
+            (_evaluated, _evaluatedAt, _state, _memoryPause, _readFailure, _adminRefused, _partialRefused) = (true, now, state, memory, failed ? health.Reason : null, adminRefused, partial);
+            if (!adminRefused && !failed && !partial)
             {
-                // Only a read that worked ends a hold episode; a timeout or a malformed reply in between does not make the next refusal a new one.
+                // Only a complete reading with no refusal ends a hold episode: a timeout, a malformed reply or a verdict from the nodes that answered, while others still refuse, does not make the next refusal a new one.
                 _holdAlerted.Clear();
             }
 
@@ -488,11 +499,15 @@ internal sealed class AimdMoveRate : IMoveRate
 
             // The rate rises only while the unit is moving keys and nothing holds it: a schedule, an OOM backoff, a memory rule or red, or a health read that is not available.
             var held = CurrentPause(o, now, _time.GetUtcNow()) is not null;
-            foreach (var rate in _units.Values)
+            foreach (var (unit, rate) in _units)
             {
                 if (adminRefused)
                 {
-                    HoldAtStart(rate, o, now);
+                    // A dry run reads at the start rate in force when it began, and an amber reading slows it until it ends: a refusal does not give back what it lost.
+                    if (!unit.StartsWith(DryUnitPrefix, StringComparison.Ordinal))
+                    {
+                        HoldAtStart(rate, o, now);
+                    }
                 }
                 else
                 {

@@ -15,20 +15,19 @@ internal sealed class RedisInfoHealthSource(RedisInfoWatch watch, MoverLatency l
     {
         var o = _options.CurrentValue;
         var reading = await watch.ReadAsync(cancellationToken).ConfigureAwait(false);
-        if (reading.MemoryPause is { } memory)
+        var health = reading.MemoryPause is { } memory ? new KeyMoveHealth(KeyMoveHealthState.Red, "memory: " + memory) : Judge(reading, o);
+        if (reading.Refusal is not { } refusal)
         {
-            return new KeyMoveHealth(KeyMoveHealthState.Red, "memory: " + memory);
+            return health;
         }
 
-        var health = Judge(reading, o);
-
-        // Nodes that refused admin mode and scripts are not judged: when the nodes that answered are green, the refusal holds the rate at its start; when one is amber or red, that verdict stands.
-        if (reading.Refusal is { } refusal && health.State == KeyMoveHealthState.Green)
+        // Nodes that refused admin mode and scripts are not judged: when the nodes that answered are green, the refusal holds the rate at its start; when one is amber or red, that verdict stands, marked as partial.
+        if (health.State == KeyMoveHealthState.Green)
         {
             ExceptionDispatchInfo.Capture(refusal).Throw();
         }
 
-        return health;
+        return new KeyMoveHealth(health.State, health.Reason) { PartialRefusal = true };
     }
 
     private static bool JudgeLoad(NodeLoad load, KeyMoveMoverOptions o, Worst worst)

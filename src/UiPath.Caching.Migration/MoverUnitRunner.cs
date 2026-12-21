@@ -143,8 +143,9 @@ internal sealed class MoverUnitRunner
         {
             runId = await ServerInfo.RunIdAsync(server, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        catch (Exception ex) when (ex is RedisException or TimeoutException || RedisUtils.IsAdminModeRequired(ex) || RedisUtils.RefusesScript(ex))
         {
+            // A refusal that stays is a RedisCommandException or a server error: neither derives from RedisException, and both end the read for good.
             return (null, RedisUtils.IsAdminModeRequired(ex) || RedisUtils.RefusesScript(ex));
         }
 
@@ -592,25 +593,7 @@ internal sealed class MoverUnitRunner
     // One SCAN call, bound to the server that issues the cursor: a cursor of another server, a restarted one or another pattern list starts the pass from zero.
     private async Task<(ScanCursor Next, List<string> Keys, KeyMoveKind? Kind)?> ScanAsync(KeyMoveData data, ScanCursor at, IReadOnlyList<MoveScan> patterns, CancellationToken cancellationToken)
     {
-        var confirming = _direction == DoneSweep.Confirm;
-        var server = confirming || (at.Source.Length > 0 && SameEndpoint(at.Source, _unit.Primary)) ? _unit.Primary : _unit.ScanServer;
-        string? named;
-        if (confirming)
-        {
-            named = await ConfirmSourceAsync(server, cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            bool refused;
-            (named, refused) = await ReadSourceAsync(server).ConfigureAwait(false);
-            if (named is null && refused && !ReferenceEquals(server, _unit.Primary))
-            {
-                // A replica that refuses the read of its run id cannot be told from its restart, so the pass scans the primary, whose run id is read over the same connection the start checked.
-                server = _unit.Primary;
-                named = await SourceOfAsync(server).ConfigureAwait(false);
-            }
-        }
-
+        var (server, named) = await ChooseScanServerAsync(at, cancellationToken).ConfigureAwait(false);
         if (named is not { } source)
         {
             return null;
@@ -636,19 +619,36 @@ internal sealed class MoverUnitRunner
         catch (RedisException) when (!ReferenceEquals(server, _unit.Primary))
         {
             // A replica cursor is never sent to the primary: the pass starts again from zero there and stays there.
-            server = _unit.Primary;
-            if (await SourceOfAsync(server).ConfigureAwait(false) is not { } primarySource)
+            if (await SourceOfAsync(_unit.Primary).ConfigureAwait(false) is not { } primarySource)
             {
                 return null;
             }
 
-            source = primarySource;
-            at = ScanCursor.Start(_identity, source, at.Patterns);
-            reply = await ExecuteScanAsync(server, data, at, patterns, cancellationToken).ConfigureAwait(false);
+            at = ScanCursor.Start(_identity, primarySource, at.Patterns);
+            reply = await ExecuteScanAsync(_unit.Primary, data, at, patterns, cancellationToken).ConfigureAwait(false);
         }
 
         var keys = MasterScanner.ReadScanReply(reply, _connectorPrefix, out var cursor);
         return (cursor == "0" ? at with { Pattern = at.Pattern + 1, Cursor = "0" } : at with { Cursor = cursor }, keys, patterns[at.Pattern].Kind);
+    }
+
+    // The server the pass scans and its endpoint and run id, null when the run id cannot be read.
+    private async Task<(IServer Server, string? Source)> ChooseScanServerAsync(ScanCursor at, CancellationToken cancellationToken)
+    {
+        if (_direction == DoneSweep.Confirm)
+        {
+            return (_unit.Primary, await ConfirmSourceAsync(_unit.Primary, cancellationToken).ConfigureAwait(false));
+        }
+
+        var server = at.Source.Length > 0 && SameEndpoint(at.Source, _unit.Primary) ? _unit.Primary : _unit.ScanServer;
+        var (named, refused) = await ReadSourceAsync(server).ConfigureAwait(false);
+        if (named is not null || !refused || ReferenceEquals(server, _unit.Primary))
+        {
+            return (server, named);
+        }
+
+        // A replica that refuses the read of its run id cannot be told from its restart, so the pass scans the primary, whose run id is read over the same connection the start checked.
+        return (_unit.Primary, await SourceOfAsync(_unit.Primary).ConfigureAwait(false));
     }
 
     private Task<RedisResult> ExecuteScanAsync(IServer server, KeyMoveData data, ScanCursor at, IReadOnlyList<MoveScan> patterns, CancellationToken cancellationToken)

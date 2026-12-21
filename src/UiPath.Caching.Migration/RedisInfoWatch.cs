@@ -9,7 +9,7 @@ internal sealed class RedisInfoWatch
     // The most INFO calls one reading has in flight.
     private const int MaxConcurrentReads = 4;
 
-    private readonly Func<CancellationToken, Task<IReadOnlyList<NodeInfo>>> _read;
+    private readonly Func<CancellationToken, Task<NodeReading>> _read;
     private readonly LastGoodOptions _options;
     private readonly TimeProvider _time;
     private readonly MemoryRules _rules = new();
@@ -22,6 +22,11 @@ internal sealed class RedisInfoWatch
     private long _lastAt;
 
     public RedisInfoWatch(Func<CancellationToken, Task<IReadOnlyList<NodeInfo>>> read, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time)
+        : this(Wrapped(read), options, time)
+    {
+    }
+
+    private RedisInfoWatch(Func<CancellationToken, Task<NodeReading>> read, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time)
     {
         _read = read ?? throw new ArgumentNullException(nameof(read));
         _options = LastGoodOptions.Over(options);
@@ -31,10 +36,7 @@ internal sealed class RedisInfoWatch
 
     /// <summary>A watch that reads <c>INFO</c> from the primary and the replica of every scan unit.</summary>
     public static RedisInfoWatch Over(IScanUnits units, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time) =>
-        new(Reader(units), options, time);
-
-    /// <summary>The read of every primary and replica of the units, in the order the units list them.</summary>
-    public static Func<CancellationToken, Task<IReadOnlyList<NodeInfo>>> Reader(IScanUnits units) => ct => ReadUnitsAsync(units, ct);
+        new(ct => ReadUnitsAsync(units, ct), options, time);
 
     /// <summary>The latest reading, or a new one when it is older than the interval; a failed read is kept for the interval too.</summary>
     public async ValueTask<InfoReading> ReadAsync(CancellationToken cancellationToken)
@@ -55,17 +57,8 @@ internal sealed class RedisInfoWatch
 
             try
             {
-                IReadOnlyList<NodeInfo> nodes;
-                Exception? refusal = null;
-                try
-                {
-                    nodes = await _read(cancellationToken).ConfigureAwait(false);
-                }
-                catch (InfoRefusedException partial) when (!cancellationToken.IsCancellationRequested)
-                {
-                    // Some nodes refused admin mode and scripts; the others were read, and what they show is judged before the refusal holds the rate.
-                    (nodes, refusal) = (partial.Read, partial.Refusal);
-                }
+                // When some nodes refused admin mode and scripts, the others were read, and what they show is judged before the refusal holds the rate.
+                var (nodes, refusal) = await _read(cancellationToken).ConfigureAwait(false);
 
                 var stamp = _time.GetTimestamp();
                 var loads = Loads(nodes, stamp);
@@ -94,7 +87,10 @@ internal sealed class RedisInfoWatch
     }
 
 
-    private static async Task<IReadOnlyList<NodeInfo>> ReadUnitsAsync(IScanUnits units, CancellationToken cancellationToken)
+    private static Func<CancellationToken, Task<NodeReading>> Wrapped(Func<CancellationToken, Task<IReadOnlyList<NodeInfo>>> read) =>
+        read is null ? throw new ArgumentNullException(nameof(read)) : async ct => new NodeReading(await read(ct).ConfigureAwait(false));
+
+    private static async Task<NodeReading> ReadUnitsAsync(IScanUnits units, CancellationToken cancellationToken)
     {
         // All nodes are read together, so the time limit of a reading covers the slowest node, not their sum.
         // At most a few INFO calls are in flight, so a large topology does not open a burst on the connection.
@@ -112,7 +108,7 @@ internal sealed class RedisInfoWatch
 
         try
         {
-            return await Task.WhenAll(reads).ConfigureAwait(false);
+            return new NodeReading(await Task.WhenAll(reads).ConfigureAwait(false));
         }
         catch (Exception) when (reads.Exists(read => read.IsFaulted))
         {
@@ -124,7 +120,7 @@ internal sealed class RedisInfoWatch
             if (other is null && reads.Exists(read => read.IsCompletedSuccessfully))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                throw new InfoRefusedException([.. reads.Where(read => read.IsCompletedSuccessfully).Select(read => read.Result)], failures[0]);
+                return new NodeReading([.. reads.Where(read => read.IsCompletedSuccessfully).Select(read => read.Result)], failures[0]);
             }
 
             ExceptionDispatchInfo.Capture(other ?? failures[0]).Throw();
@@ -196,13 +192,5 @@ internal sealed class RedisInfoWatch
         }
 
         return loads;
-    }
-
-    // The nodes that were read when the others refused admin mode and scripts, with the first refusal.
-    private sealed class InfoRefusedException(IReadOnlyList<NodeInfo> read, Exception refusal) : Exception("INFO was refused on some nodes: " + refusal.Message, refusal)
-    {
-        public IReadOnlyList<NodeInfo> Read { get; } = read;
-
-        public Exception Refusal { get; } = refusal;
     }
 }

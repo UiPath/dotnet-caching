@@ -194,6 +194,55 @@ public sealed class MoveRateTests
     }
 
     [Fact]
+    public async Task A_verdict_of_the_nodes_that_answered_does_not_end_the_hold_episode_while_others_still_refuse()
+    {
+        var rig = new Rig();
+        rig.Health.Next = () => new KeyMoveHealth(KeyMoveHealthState.Amber, "cpu") { PartialRefusal = true };
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.HoldDetail("u1").Should().Be(AimdMoveRate.PartialRefusalDetail, "the refusal is reported although the nodes that answered set the pace");
+        rig.Rate.FirstHold("g").Should().BeTrue();
+
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = () => new KeyMoveHealth(KeyMoveHealthState.Red, "cpu") { PartialRefusal = true };
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = () => new KeyMoveHealth(KeyMoveHealthState.Amber, "cpu") { PartialRefusal = true };
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.FirstHold("g").Should().BeFalse("it is one episode as long as some node refuses");
+
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = null;
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.HoldDetail("u1").Should().BeNull();
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = () => new KeyMoveHealth(KeyMoveHealthState.Amber, "cpu") { PartialRefusal = true };
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+
+        rig.Rate.FirstHold("g").Should().BeTrue("a complete reading with no refusal ended the episode");
+    }
+
+    [Fact]
+    public async Task A_refusal_after_an_amber_halving_keeps_the_reduced_dry_run_rate_until_it_restarts()
+    {
+        var rig = new Rig();
+        var dry = AimdMoveRate.DryUnitPrefix + "u1";
+        rig.Rate.Begin(dry);
+        rig.Rate.Begin("u1");
+        rig.Health.State = KeyMoveHealthState.Amber;
+        await rig.Rate.PauseReasonAsync(dry, Ct);
+        rig.Rate.RateOf(dry).KeysPerSecond.Should().Be(50);
+
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = () => throw new RedisCommandException(AdminRefusal);
+        await rig.Rate.PauseReasonAsync(dry, Ct);
+
+        rig.Rate.RateOf(dry).KeysPerSecond.Should().Be(50, "an amber reading slows the dry run until it ends, whatever the next read does");
+        rig.Rate.RateOf("u1").KeysPerSecond.Should().Be(100, "a mover unit holds at its start rate");
+        rig.Rate.Restart(dry);
+        rig.Rate.RateOf(dry).KeysPerSecond.Should().Be(100);
+    }
+
+    [Fact]
     public async Task A_read_that_fails_in_between_does_not_end_the_hold_episode()
     {
         var rig = new Rig();

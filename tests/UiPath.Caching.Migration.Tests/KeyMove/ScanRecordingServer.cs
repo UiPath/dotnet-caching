@@ -69,9 +69,15 @@ public class ScanRecordingServer : DispatchProxy
             {
                 InfoFault.Fail => Task.FromException<RedisResult>(new RedisException("INFO failed.")),
                 InfoFault.Denied => Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, "NOPERM User x has no permissions to run the 'info' command")),
+                InfoFault.Refused => Task.FromException<RedisResult>(new RedisCommandException("This operation is not available unless admin mode is enabled: INFO")),
                 InfoFault.NoRunId => Task.FromResult(RedisResult.Create((RedisValue)"# Server\r\nredis_version:7.0.0\r\n")),
                 _ => Task.FromResult(RedisResult.Create((RedisValue)$"# Server\r\nrun_id:{RunId}\r\n")),
             };
+        }
+
+        if (Info == InfoFault.Refused && targetMethod.Name == "ExecuteAsync" && args is ["EVAL", ..])
+        {
+            return Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, "NOPERM User x has no permissions to run the 'eval' command"));
         }
 
         if (targetMethod.Name == "ExecuteAsync" && args is [int, "SCAN", ICollection<object> scan, ..] && RecordScan(scan) is { } recorded)
