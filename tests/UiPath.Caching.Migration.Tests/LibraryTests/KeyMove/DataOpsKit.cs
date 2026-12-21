@@ -19,7 +19,7 @@ internal sealed class DataOpsKit : IAsyncDisposable
         Space = new FakeKeySpace(tag + ":n:", tag + ":l:");
         Scanner = new MasterScanner(() => kit.Mux.GetServers(), kit.Topology, 0, prefix, kit.Time, TimeSpan.Zero);
         DataScripts = new MoveScripts(kit.ControlDb, true, kit.Mux.GetServers().Min(s => s.Version)!);
-        Data = new GroupDataOps(Scanner, Space, kit.Store, kit.Scripts, DataScripts, kit.Names, batch, checkEvery: checkEvery);
+        Data = new GroupDataOps(Scanner, Space, kit.Store, kit.Scripts, DataScripts, kit.Names, batch, checkEvery: checkEvery, database: kit.Db, connectorPrefix: prefix);
         Inventory = new KeyInventory(Scanner, Space, kit.Store, kit.Db, prefix, kit.Time);
     }
 

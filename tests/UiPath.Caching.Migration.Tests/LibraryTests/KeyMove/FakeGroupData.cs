@@ -8,6 +8,11 @@ internal sealed class FakeGroupData : IGroupDataOps
 
     public bool Blocked { get; set; }
 
+    // Of the keys in Standard, how many have no TTL, and the first names in sorted order.
+    public long StandardNoTtl { get; set; }
+
+    public IReadOnlyList<string>? StandardNames { get; set; }
+
     // A walk that stopped between pages on a hold or another identity.
     public bool Stopped { get; set; }
 
@@ -29,7 +34,7 @@ internal sealed class FakeGroupData : IGroupDataOps
 
     public List<DataGuard> Guards { get; } = [];
 
-    public async Task<(long Owned, bool Blocked, bool Stopped)> InspectStandardAsync(string group, CancellationToken cancellationToken)
+    public async Task<StandardInspection> InspectStandardAsync(string group, CancellationToken cancellationToken)
     {
         Calls.Add("count");
         if (EachCount is { } each)
@@ -50,7 +55,7 @@ internal sealed class FakeGroupData : IGroupDataOps
             await hook();
         }
 
-        return (found, Blocked, Stopped);
+        return new StandardInspection(found, Blocked, Stopped, StandardNoTtl, StandardNames);
     }
 
     public async Task<bool> PurgeStandardAsync(string group, DataGuard guard, CancellationToken cancellationToken)

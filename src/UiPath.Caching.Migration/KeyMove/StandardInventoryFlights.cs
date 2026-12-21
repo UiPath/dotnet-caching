@@ -76,8 +76,8 @@ internal sealed class StandardInventoryFlights(IGroupDataOps data, TimeProvider 
             return;
         }
 
-        var (owned, blocked, stopped) = await flight.Read.ConfigureAwait(false);
-        entry.Held = new Held(flight.StateId, flight.Purges, new StandardCount(owned, blocked, stopped, flight.AfterPurge), flight.Began, flight.Ended.Value);
+        var found = await flight.Read.ConfigureAwait(false);
+        entry.Held = new Held(flight.StateId, flight.Purges, new StandardCount(found.Owned, found.Blocked, found.Stopped, flight.AfterPurge, found.NoTtl, found.Names), flight.Began, flight.Ended.Value);
     }
 
     private Flight Start(string group, string stateId, Entry entry, CancellationToken cancellationToken)
@@ -88,7 +88,7 @@ internal sealed class StandardInventoryFlights(IGroupDataOps data, TimeProvider 
     }
 
     // The end is stamped before the count's task completes, so a finished count always has it.
-    private async Task<(long Owned, bool Blocked, bool Stopped)> InspectAsync(string group, StrongBox<long> ended, CancellationTokenSource stop)
+    private async Task<StandardInspection> InspectAsync(string group, StrongBox<long> ended, CancellationTokenSource stop)
     {
         try
         {
@@ -116,7 +116,7 @@ internal sealed class StandardInventoryFlights(IGroupDataOps data, TimeProvider 
         public string? PurgedIn { get; set; }
     }
 
-    private sealed record Flight(string StateId, long Purges, bool AfterPurge, long Began, Task<(long Owned, bool Blocked, bool Stopped)> Read, StrongBox<long> Ended, CancellationTokenSource Cancellation)
+    private sealed record Flight(string StateId, long Purges, bool AfterPurge, long Began, Task<StandardInspection> Read, StrongBox<long> Ended, CancellationTokenSource Cancellation)
     {
         public ScanSpan Span => new(Began, Read.IsCompleted ? Ended.Value : null);
 

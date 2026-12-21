@@ -438,6 +438,7 @@ public static partial class RouterServiceCollectionExtensions
             AdvertFresh = advertLifetime ?? driver.AdvertFresh,
             NodeListStableWindow = stable ?? driver.NodeListStableWindow,
             MemoryCapacityBytes = capacity ?? driver.MemoryCapacityBytes,
+            Leftovers = KeyMoveLeftoverConfiguration.Read(router, driver.Leftovers),
         };
     }
 

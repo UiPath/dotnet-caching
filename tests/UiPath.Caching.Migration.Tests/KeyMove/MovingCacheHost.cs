@@ -59,9 +59,10 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private int _stage;
     private string? _observedPass;
 
-    private MovingCacheHost(ConnectionMultiplexer redis, ObservedClock clock, bool cluster, bool acceptRefill, TimeSpan clockSkewBound, TimeSpan? clockSkewInterval, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead, bool versioned)
+    private MovingCacheHost(ConnectionMultiplexer redis, ObservedClock clock, bool cluster, bool acceptRefill, TimeSpan clockSkewBound, TimeSpan? clockSkewInterval, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead, bool versioned, KeyMoveLeftoverSettings? leftovers)
     {
         _versioned = versioned;
+        _driverOptions = _driverOptions with { Leftovers = leftovers ?? _driverOptions.Leftovers };
         _redis = redis;
         Clock = clock;
         MoverClock = new ObservedClock(clock.GetUtcNow());
@@ -150,7 +151,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     private MoverHostedService Mover => _router.Library!.Started.OfType<MoverHostedService>().Single();
 
-    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null, bool versioned = false, bool failInitialVersionStamp = false, bool applicationAdmin = true, Action<ConfigurationOptions>? configureApplication = null)
+    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null, bool versioned = false, bool failInitialVersionStamp = false, bool applicationAdmin = true, Action<ConfigurationOptions>? configureApplication = null, KeyMoveLeftoverSettings? leftovers = null)
     {
         var connection = cluster ? Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING") : fixture.ConnectionString;
         var requireCluster = Environment.GetEnvironmentVariable("KEYMOVE_E2E_REQUIRE_CLUSTER") == "1";
@@ -183,7 +184,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             throw;
         }
 
-        var host = new MovingCacheHost(redis, new ObservedClock(await KeyMoveKit.ServerTimeAsync(redis.GetDatabase())), cluster, acceptRefill, clockSkewBound ?? NoSkewCheck, clockSkewInterval, clockRead, versioned);
+        var host = new MovingCacheHost(redis, new ObservedClock(await KeyMoveKit.ServerTimeAsync(redis.GetDatabase())), cluster, acceptRefill, clockSkewBound ?? NoSkewCheck, clockSkewInterval, clockRead, versioned, leftovers);
         try
         {
             // The application connection of the router keeps admin mode off when asked; the test's own connection above is the one that reads the server.
@@ -232,6 +233,10 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         }
     }
 
+    /// <summary>Writes the standard key of <paramref name="key"/> as the library does when no move runs, as a deploy that ran in the library path left it.</summary>
+    public async Task SeedStandardAsync(string key, List<long> value, DateTimeOffset deadline) =>
+        Assert.True(await Library.SetAsync(CacheKey.Verbatim(Standard(key)), value, await ClientDeadlineAsync(deadline), policy: null, token: Ct));
+
     public async Task<DateTimeOffset> ClientDeadlineAsync(DateTimeOffset deadline) =>
         Clock.ToDateTimeOffset(deadline - await KeyMoveKit.ServerTimeAsync(Db));
 
@@ -241,7 +246,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         var retryClock = new ManualTimeProvider(Clock.GetUtcNow());
         var inventory = await CompleteInventoryAsync(Inventory(retryClock, inventoryTopology).RunAsync(Group, Ct), retryClock);
         var estimate = 1024L * inventory!.Movable;
-        var dryRun = new DryRunStamp(_dryRunAt, estimate, "in-place keys scanned", state.Id);
+        var dryRun = new DryRunStamp(_dryRunAt, estimate, $"{DryRunClasses.Movable}={inventory.Movable}", state.Id);
         await Scripts.FieldsAsync(Names.State(Group), state.Id, [(StateFields.DryRun, dryRun.Encode())], []).WaitAsync(Ct);
     }
 
@@ -423,8 +428,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             approved => new PreflightChecker(Topology, _stateOptions).CheckAsync(approved, Ct),
             async () =>
             {
-                var (owned, blocked, stopped) = await Runtime.Data.InspectStandardAsync(Group, Ct);
-                return (StandardCount?)new StandardCount(owned, blocked, stopped, false);
+                var found = await Runtime.Data.InspectStandardAsync(Group, Ct);
+                return (StandardCount?)new StandardCount(found.Owned, found.Blocked, found.Stopped, false, found.NoTtl, found.Names);
             },
             () => mover.DrainSettledAsync(Group, state, Ct),
             () => mover.ResidueSettledAsync(Group, state, Ct),

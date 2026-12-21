@@ -27,6 +27,21 @@ internal sealed record DryRunStamp(DateTimeOffset At, long EstimatedBytes, strin
         return LeaderStateId is null ? report : $"{report}|{LeaderStateId}";
     }
 
+    /// <summary>The count the report gives <paramref name="name"/>, such as <c>movable</c>; 0 when it names none.</summary>
+    public long Count(string name)
+    {
+        foreach (var count in Summary.Split(','))
+        {
+            var separator = count.IndexOf('=');
+            if (separator > 0 && count.AsSpan(0, separator).SequenceEqual(name) && long.TryParse(count.AsSpan(separator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var keys))
+            {
+                return keys;
+            }
+        }
+
+        return 0;
+    }
+
     // A forward dry run records a bare hash when it has no bound target to probe.
     private static bool IsUnsettled(string count)
     {

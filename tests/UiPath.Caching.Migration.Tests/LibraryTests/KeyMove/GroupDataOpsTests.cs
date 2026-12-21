@@ -63,6 +63,38 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
         walked.Should().BeLessThan(moveAt + checkEvery);
     }
 
+    [Fact]
+    public async Task The_inventory_counts_each_owned_key_once_reads_its_TTL_and_names_the_first_twenty_in_sorted_order()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        for (var i = 0; i < 300; i++)
+        {
+            // The TTL reads go out in batches of 256 keys, so these run in two.
+            await kit.SetAsync(MoveSide.Standard, "a", $"k{i:D3}", i % 100 == 0 ? null : TimeSpan.FromMinutes(5));
+        }
+
+        await kit.SetAsync(MoveSide.Standard, "c", "unmanaged");
+
+        var found = await kit.Data.InspectStandardAsync(kit.Group, Ct);
+
+        found.Owned.Should().Be(300);
+        found.NoTtl.Should().Be(3);
+        found.Blocked.Should().BeFalse();
+        found.Names.Should().HaveCount(20).And.BeInAscendingOrder(StringComparer.Ordinal);
+        found.Names![0].Should().EndWith("a:k000");
+    }
+
+    [Fact]
+    public async Task A_key_whose_TTL_cannot_be_read_counts_as_having_none()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        await kit.SetAsync(MoveSide.Standard, "a", "k", TimeSpan.FromMinutes(5));
+        var withoutDatabase = new GroupDataOps(kit.Scanner, kit.Space, kit.Kit.Store, kit.Kit.Scripts, kit.DataScripts, kit.Kit.Names);
+
+        (await withoutDatabase.InspectStandardAsync(kit.Group, Ct)).NoTtl.Should().Be(1);
+        (await kit.Data.InspectStandardAsync(kit.Group, Ct)).NoTtl.Should().Be(0);
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(true, true)]

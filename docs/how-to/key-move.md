@@ -85,6 +85,26 @@ The dry run records counts by class, size buckets, estimated memory growth and e
 | `start.format_settled` | Every advertised node reports the group’s format settled. If the group requests MessagePack, the node waits for the switch to be durably recorded. A group with no pending switch can report its current format settled. |
 | `start.node_list` | Every advertised node is within `Redis:FormatNegotiation:LivenessWindow` and the leader has observed the same membership throughout the stability window. Joins, departures, and lapses restart the window. The same check applies before close and when starting a reverse. |
 | `start.claim_available` | After the other start gates pass, the leader acquires the group's Redis move claim. A competing format or instance move blocks acquisition. Key move groups for the same application can hold their own claims concurrently. |
+| `start.standard_empty` | The standard side holds no key of a registered cache of the group. With `KeyMove:Leftovers` set, it may hold a capped number of keys that have a TTL (see below). A key no cache owns, or two caches claim, always blocks (`unowned_standard_keys`). |
+
+### Standard keys left before the start
+
+A deploy that ran in the library path before the move, such as an instance move at `Off`, writes standard keys. After the switch to key move mode the caches write in-place keys again, and those standard keys stay until their TTL ends. By default the start refuses them: `start_blocked:start.standard_empty:standard_keys:7`.
+
+The standard side must be empty at the start for three reasons. The move copies a key only when its standard key is absent, so a standard key that is already there would keep its older value and the mover would then drop the fresher in-place copy. Once `Copying` begins, reads take the standard key first. And the leader deletes any owned standard key before it enters `Copying`, so the move would delete keys nobody asked it to delete.
+
+`KeyMove:Leftovers` lets the start accept a capped number of such keys. The leader still deletes them before `Copying`, so a tolerated key never wins over an in-place value. A node that has no current state, such as one that just started, reads the standard key first, so a tolerated key can still be served until the leader deletes it; the TTL requirement bounds that.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `KeyMove:Leftovers:MaxStandardKeys` | `0` | Count cap, 0 to 100,000. |
+| `KeyMove:Leftovers:MaxStandardPercent` | `0` | Percent cap, 0 to 100. The base is the in-place keys the dry run found to copy, with those whose standard key already exists. |
+| `KeyMove:Leftovers:RequireExpiry` | `true` | A key with no TTL blocks the start. |
+| `KeyMove:Leftovers:LogKeyNames` | `false` | The alert lists the first 20 key names in sorted order. Names may hold personal data. |
+
+The cap is the larger of the count and the rounded-down percent, never above 100,000. With both at 0 nothing changes. The start counts distinct keys. A key with no TTL in any reading counts as having none. Above the cap, or with a key that has no TTL while `RequireExpiry` is on, the start is refused and the reason shows the counts, such as `standard_keys:7/5,standard_no_ttl:0`. Within the cap the start goes on and raises one `standard_keys_tolerated` alert with the same counts and no key names. A group of an instance move keeps the strict gate.
+
+Deploying in key move mode from the start avoids the case.
 
 ### Register an instance move
 

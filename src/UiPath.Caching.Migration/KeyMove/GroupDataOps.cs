@@ -1,13 +1,15 @@
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary><c>PurgeData</c> and the owned-key inventory, every delete checked by the control record of its key's slot.</summary>
-internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, StateStore store, MoveScripts stateScripts, MoveScripts dataScripts, MoveKeyNames names, int batchSize = 128, int maxPasses = 5, Action<KeyMoveAlert>? alert = null, int checkEvery = 2000) : IGroupDataOps
+internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, StateStore store, MoveScripts stateScripts, MoveScripts dataScripts, MoveKeyNames names, int batchSize = 128, int maxPasses = 5, Action<KeyMoveAlert>? alert = null, int checkEvery = 2000, IDatabase? database = null, string connectorPrefix = "") : IGroupDataOps
 {
-    public async Task<(long Owned, bool Blocked, bool Stopped)> InspectStandardAsync(string group, CancellationToken cancellationToken)
+    private const int LifeBatch = 256;
+
+    public async Task<StandardInspection> InspectStandardAsync(string group, CancellationToken cancellationToken)
     {
         if (await store.ReadStoredAsync(group, cancellationToken).ConfigureAwait(false) is not { } state)
         {
-            return default;
+            return new StandardInspection(0, false, false);
         }
 
         return await InspectAsync(group, state.Id, state.CacheIds, cancellationToken).ConfigureAwait(false);
@@ -45,34 +47,67 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
     private static List<string> Managed(IReadOnlyList<string> owners, IReadOnlyList<string> cacheIds) =>
         [.. owners.Where(o => cacheIds.Contains(o, StringComparer.Ordinal))];
 
-    private Task<(long Owned, bool Blocked, bool Stopped)> InspectAsync(string group, string id, IReadOnlyList<string> cacheIds, CancellationToken cancellationToken)
+    private Task<StandardInspection> InspectAsync(string group, string id, IReadOnlyList<string> cacheIds, CancellationToken cancellationToken)
     {
-        async Task<(long Owned, bool Blocked, bool Stopped)> Inspect(IAsyncEnumerable<string> keys)
+        async Task<StandardInspection> Inspect(IAsyncEnumerable<string> keys)
         {
-            long found = 0;
+            // Each attempt of the scan starts a fresh tally, so the keys of an attempt the slot map voided are dropped with it.
+            var tally = new StandardTally();
+            var pending = new List<string>(LifeBatch);
             long walked = 0;
             var blocked = false;
             await foreach (var key in keys.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
                 if (await DueAndHeldAsync(++walked, group, id, cancellationToken).ConfigureAwait(false))
                 {
-                    return (found, blocked, true);
+                    return tally.Result(blocked, true);
                 }
 
                 // A key a managed cache owns is counted as present, and one that two caches claim, managed or not, is reported, so the standard inventory never passes over it.
                 var inspection = space.Inspect(group, MoveSide.Standard, key);
                 blocked |= ReportBlockers(group, key, inspection.Blockers, cacheIds);
-                if (Managed(inspection.Owners, cacheIds).Count > 0)
+                if (Managed(inspection.Owners, cacheIds).Count == 0)
                 {
-                    found++;
-                    Report(group, key, inspection.Owners);
+                    continue;
+                }
+
+                Report(group, key, inspection.Owners);
+                if (tally.Add(key))
+                {
+                    pending.Add(key);
+                }
+
+                if (pending.Count == LifeBatch)
+                {
+                    await ObserveLivesAsync(tally, pending).ConfigureAwait(false);
                 }
             }
 
-            return (found, blocked, false);
+            await ObserveLivesAsync(tally, pending).ConfigureAwait(false);
+            return tally.Result(blocked, false);
         }
 
         return scanner.RunAsync(space.Patterns(group, MoveSide.Standard), Inspect, cancellationToken);
+    }
+
+    // A key whose TTL cannot be read counts as having none, so a connection without a database never lets a key pass as expiring.
+    private async Task ObserveLivesAsync(StandardTally tally, List<string> pending)
+    {
+        if (pending.Count == 0)
+        {
+            return;
+        }
+
+        var lives = database is null
+            ? null
+            : await Task.WhenAll(pending.Select(key => database.ExecuteAsync("PTTL", [(RedisKey)(connectorPrefix + key)], CommandFlags.DemandMaster))).ConfigureAwait(false);
+        for (var n = 0; n < pending.Count; n++)
+        {
+            // PTTL answers -1 for a key with no expiry and -2 for one that expired since the scan, which needs no TTL.
+            tally.Observe(pending[n], lives is null || (long)lives[n] == -1);
+        }
+
+        pending.Clear();
     }
 
     private async Task<bool> DueAndHeldAsync(long walked, string group, string id, CancellationToken cancellationToken) =>

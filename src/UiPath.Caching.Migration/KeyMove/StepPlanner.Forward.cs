@@ -80,14 +80,15 @@ internal static partial class StepPlanner
             return StartBlocked(failures);
         }
 
-        var blocked = await StartGates.StandardEmptyAsync(i).ConfigureAwait(false) ?? await ReceivingSetsAsync(i).ConfigureAwait(false);
+        var standard = await StartGates.StandardEmptyAsync(i, dry, options.Leftovers).ConfigureAwait(false);
+        var blocked = standard.Failure ?? await ReceivingSetsAsync(i).ConfigureAwait(false);
         if (blocked is not null)
         {
             return StartBlocked([blocked]);
         }
 
         var spec = new TransitionSpec("X1", KeyMoveStates.Preparing, "fwd", 0, NewMoveId: true, TakeClaim: i.Facts.TakesClaim(i.Group), Binding: BindingChange.Mint);
-        return new StepPlan(StepKind.Transit, spec);
+        return new StepPlan(StepKind.Transit, spec, Alerts: standard.Tolerated is { } tolerated ? [tolerated] : null);
     }
 
     private static StepPlan StartBlocked(List<GateFailure> failures) =>

@@ -89,7 +89,7 @@ public sealed class StandardKeyOwnershipTests(RedisFixture fixture)
         await kit.Db.StringSetAsync(broken[0], "value");
         await kit.Db.ListRightPushAsync(broken[1], "value");
 
-        (await data.InspectStandardAsync(kit.Group, Ct)).Should().Be((0L, true, false));
+        AssertInspection(await data.InspectStandardAsync(kit.Group, Ct), 0, true);
         alerts.Should().ContainSingle().Which.Code.Should().Be("unparseable_standard_key");
         (await inventory.RunAsync(kit.Group, Ct))!.Blocking.Should().Be(2);
         (await inventory.RunAsync(kit.Group, Ct))!.Blocking.Should().Be(2);
@@ -148,9 +148,9 @@ public sealed class StandardKeyOwnershipTests(RedisFixture fixture)
             await db.StringSetAsync(key, "value");
         }
 
-        (await data.InspectStandardAsync(kit.Group, Ct)).Should().Be((1L, true, false));
+        AssertInspection(await data.InspectStandardAsync(kit.Group, Ct), 1, true);
         (await data.PurgeDataAsync(kit.Group, Ct)).Should().Be(PurgeOutcome.Purged);
-        (await data.InspectStandardAsync(kit.Group, Ct)).Should().Be((0L, true, false));
+        AssertInspection(await data.InspectStandardAsync(kit.Group, Ct), 0, true);
         (await db.KeyExistsAsync(current)).Should().BeFalse();
 
         var sweep = new KeyMoveSweep(scanner, setup.KeySpace, db, kit.Names);
@@ -359,6 +359,9 @@ public sealed class StandardKeyOwnershipTests(RedisFixture fixture)
         blockedAlerts.Should().ContainSingle().Which.Detail.Should().Contain(foreign);
         await CheckHashDrainAsync(kit, setup, foreign);
     }
+
+    private static void AssertInspection(StandardInspection found, long owned, bool blocked) =>
+        (found.Owned, found.Blocked, found.Stopped).Should().Be((owned, blocked, false));
 
     private static async Task AssertSameBlockedSetAsync(KeyMoveKit kit, KeyMoveSetup setup)
     {
