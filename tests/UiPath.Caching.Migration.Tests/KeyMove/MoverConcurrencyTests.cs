@@ -44,13 +44,25 @@ public sealed class MoverConcurrencyTests(RedisFixture fixture)
         await kit.SeedAsync(keys);
         var meeting = new Meeting(4);
 
-        // SCAN does not return the keys in the order they were written, so the key that ends the batch is the first one the mover starts.
+        // SCAN does not return the keys in the order they were written, so the key that ends the batch is the one that fills the window.
+        // It answers without a wait, so the mover closes the window while it starts that key, before it asks for a place for the next one:
+        // the three keys that run by then may finish at any time and no other key starts.
         string? stopper = null;
-        var ending = new TaskCompletionSource<MoveResult?>();
-        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = 0;
         var target = new CountingTarget(kit.Target)
         {
-            Before = (key, _) => Interlocked.CompareExchange(ref stopper, key, null) is null ? EndingAsync() : RunningAsync(),
+            Before = async (key, _) =>
+            {
+                var last = Interlocked.Increment(ref started) == 4;
+                await meeting.ArriveAsync();
+                if (!last)
+                {
+                    return null;
+                }
+
+                stopper = key;
+                return MoveResult.Skip(MoveResult.OwnershipLost);
+            },
         };
 
         await RunAsync(kit, target, 4);
@@ -59,28 +71,6 @@ public sealed class MoverConcurrencyTests(RedisFixture fixture)
         target.Total.Should().Be(4, "the keys beyond the window were never started");
         target.TotalMoved.Should().Be(3, "the three keys that were running finished");
         (await kit.Db.StringGetAsync(kit.Kit.L(stopper!))).HasValue.Should().BeTrue("the key that ended the batch stays where it was");
-
-        // The mover awaits the answer before the other keys start, and does no I/O after it,
-        // so it takes the answer and closes the batch inside the call that sets it: no running key goes on before that.
-        Task<MoveResult?> EndingAsync()
-        {
-            _ = AnswerAsync();
-            return ending.Task;
-
-            async Task AnswerAsync()
-            {
-                await meeting.ArriveAsync();
-                ending.SetResult(MoveResult.Skip(MoveResult.OwnershipLost));
-                closed.SetResult();
-            }
-        }
-
-        async Task<MoveResult?> RunningAsync()
-        {
-            await meeting.ArriveAsync();
-            await closed.Task;
-            return null;
-        }
     }
 
     [Theory]
