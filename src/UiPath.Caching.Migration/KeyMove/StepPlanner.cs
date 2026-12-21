@@ -48,7 +48,7 @@ internal static partial class StepPlanner
 
         if (i.Conflict is not null)
         {
-            return StepPlan.Wait(i.Conflict, i.Group);
+            return StepPlan.Wait(i.Conflict, i.ConflictDetail ?? i.Group);
         }
 
         if (!state.Durable)

@@ -20,6 +20,8 @@ internal sealed class TwoServerStateReader(StateStore dstStore, ControlSampler d
     public Task<FormatMoveCheck> CheckFormatMoveAsync(string group, string id, CancellationToken cancellationToken) =>
         finishedFormat?.CheckAsync(group, id, cancellationToken) ?? Task.FromResult(FormatMoveCheck.Other);
 
+    public IReadOnlyList<string> EnrollmentRecordNames(string group) => finishedFormat?.EnrollmentRecordNames(group) ?? [];
+
     private async Task<ControlSample?> MergedAsync(string group, Func<string, CancellationToken, Task<ControlSample?>> dst, CancellationToken cancellationToken)
     {
         var dstSample = await dst(group, cancellationToken).ConfigureAwait(false);

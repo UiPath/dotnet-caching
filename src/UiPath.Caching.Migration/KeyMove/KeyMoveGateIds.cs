@@ -57,4 +57,11 @@ internal static class KeyMoveGateIds
     public const string MirrorOpenUnavailable = "mirror_open_unavailable";
     public const string PendWaitUnavailable = "pend_wait_unavailable";
     public const string BaselineUnavailable = "baseline_unavailable";
+    public const string IdentityConflict = "identity_conflict";
+
+    /// <summary>The destination holds an instance state that is older than a finished key move of the same group: the conflict has one known cause and one fix.</summary>
+    public const string InstanceStateBeforeKeyMove = "instance_state_before_key_move";
+
+    /// <summary>Both codes mean the records show another identity than the state: writes fail closed and no acknowledgement stands.</summary>
+    public static bool IsIdentityConflict(string? code) => code is IdentityConflict or InstanceStateBeforeKeyMove;
 }

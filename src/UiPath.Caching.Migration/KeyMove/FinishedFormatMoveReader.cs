@@ -13,6 +13,9 @@ internal sealed class FinishedFormatMoveReader(MoveViews views, SideConnections 
         return state is { Durable: true, State: KeyMoveStates.Done } && state.Swept == state.Id && await ClosedAsync(group, state, cancellationToken).ConfigureAwait(false) ? state : null;
     }
 
+    /// <summary>The names of the records an instance enrollment of the group leaves behind, which an enable made before the key move left standing.</summary>
+    public IReadOnlyList<string> EnrollmentRecordNames(string group) => placement.EnrollmentRecordNames(group);
+
     public async Task<FormatMoveCheck> CheckAsync(string group, string id, CancellationToken cancellationToken)
     {
         var state = await ReadStateAsync(group, cancellationToken).ConfigureAwait(false);

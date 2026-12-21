@@ -301,6 +301,13 @@ internal sealed class MoveKeyNames
         return true;
     }
 
+    /// <summary>The glob of the group's control records of every slot, as a logical pattern.</summary>
+    internal string ControlPattern(string group)
+    {
+        ValidateName(group, nameof(group));
+        return $"{KeyComposer.EscapeGlob(LibraryPrefix + Keyspace)}:{(Cluster ? "{*}:" : string.Empty)}ctl:{KeyComposer.EscapeGlob(group)}";
+    }
+
     internal RedisKey InstanceEnrollment(string group, RecordSide side) =>
         (side == RecordSide.Dst ? State(group) : Control(group, 0)).Append(":enrollment");
 

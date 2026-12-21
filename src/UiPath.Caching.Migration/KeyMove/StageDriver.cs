@@ -364,7 +364,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         var stage = StepPlanner.StageFlagOf(state);
         var verdict = flags.Sample(group, fresh, stage, state is { State: KeyMoveStates.Copied, Direction: "fwd" } ? 5 : null);
         var stable = stability.Observe(group, advertised, options.AdvertFresh);
-        var conflict = services.Monitor?.RulesFor(group).Alerts.FirstOrDefault(a => a is "identity_conflict" or "commit_mismatch");
+        var conflict = services.Monitor?.RulesFor(group).Alerts.FirstOrDefault(a => KeyMoveGateIds.IsIdentityConflict(a) || a == "commit_mismatch");
         var zero = memory.DurZeroFor(state, time);
         var mover = services.Mover;
         var drain = Memoize(ct => mover.DrainAsync(group, state, ct), cancellationToken);
@@ -391,6 +391,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             services.Sets is { } sets && sets.Holds(group) ? side => sets.LatestResidueAsync(group, state.Id, side, cancellationToken, side == DrainSides.New && holdSets) : null)
         {
             StreamsLeft = services.Streams is { } streams ? () => streams.LeftAsync(group, state, cancellationToken) : null,
+            ConflictDetail = conflict == KeyMoveGateIds.InstanceStateBeforeKeyMove ? services.Monitor?.ConflictDetail(group) : null,
         };
     }
 

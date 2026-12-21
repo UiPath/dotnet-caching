@@ -14,4 +14,6 @@ internal sealed class InstanceMonitorReader(StateStore store, TwoServerStateRead
     public Task<ControlSample?> SampleDestinationAsync(string group, CancellationToken cancellationToken) => samples.SampleDestinationAsync(group, cancellationToken);
 
     public Task<FormatMoveCheck> CheckFormatMoveAsync(string group, string id, CancellationToken cancellationToken) => samples.CheckFormatMoveAsync(group, id, cancellationToken);
+
+    public IReadOnlyList<string> EnrollmentRecordNames(string group) => samples.EnrollmentRecordNames(group);
 }

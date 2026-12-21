@@ -125,5 +125,7 @@ public sealed class InstanceControlWatchTests
         public Task<ControlSample?> SampleDestinationAsync(string group, CancellationToken cancellationToken) => Task.FromResult(Destination);
 
         public Task<FormatMoveCheck> CheckFormatMoveAsync(string group, string id, CancellationToken cancellationToken) => Task.FromResult(FormatMoveCheck.Other);
+
+        public IReadOnlyList<string> EnrollmentRecordNames(string group) => [];
     }
 }

@@ -15,6 +15,9 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
 
     internal Action<Task>? PollScheduled { get; init; }
 
+    /// <summary>Receives an alert that has a text of its own (group, code, detail) in place of the plain callback.</summary>
+    internal Action<string, string, string>? DetailedAlert { get; init; }
+
     internal ISchedulePoint Schedule { get; init; } = NoSchedulePoint.Instance;
 
     private IInstanceStateReader InstanceReader =>
@@ -89,6 +92,33 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
             tracker.Reading.Release();
         }
     }
+    /// <summary>The text for an alert that names a cause and the fix: set while the group's records show an instance state older than a finished key move; null otherwise.</summary>
+    public string? ConflictDetail(string group)
+    {
+        if (!_groups.TryGetValue(group, out var tracker))
+        {
+            return null;
+        }
+
+        var view = tracker.View();
+        if (view is not { Conflict: KeyMoveGateIds.InstanceStateBeforeKeyMove, State: { } stale, Sample: { } keyMove })
+        {
+            return null;
+        }
+
+        IReadOnlyList<string> records;
+        try
+        {
+            records = InstanceReader.EnrollmentRecordNames(group);
+        }
+        catch (Exception ex) when (ex is NotSupportedException or RedisException)
+        {
+            records = [];
+        }
+
+        return InstanceStateBeforeKeyMoveAdvice.Describe(group, stale, keyMove.Ep, keyMove.Id, records);
+    }
+
     /// <summary>How many state reads of the group the node made; 0 for a group it does not follow.</summary>
     public long StateReads(string group) => _groups.TryGetValue(group, out var tracker) ? tracker.Reads : 0;
 
@@ -144,7 +174,7 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         }
 
         var rules = GroupRuleEvaluator.Evaluate(tracker.View(), options);
-        return rules.WithdrawAcks || rules.Alerts.Contains("identity_conflict") || rules.Alerts.Contains("commit_mismatch")
+        return rules.WithdrawAcks || rules.Alerts.Any(KeyMoveGateIds.IsIdentityConflict) || rules.Alerts.Contains("commit_mismatch")
             ? null
             : new AckedIdentity(acked.Ep, acked.Id, acked.State, acked.Direction);
     }
@@ -361,6 +391,12 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
                 await CheckFinishedFormatMoveAsync(tracker, sample, cancellationToken).ConfigureAwait(false);
             }
 
+            // Only a state in conflict with a newer done record is read against the source's key move, and once per identity.
+            if (record is not null && srcAlert is null && sample is { } newer && tracker.NeedsPriorStateCheck(record, newer))
+            {
+                await CheckFinishedFormatMoveAsync(tracker, newer, cancellationToken).ConfigureAwait(false);
+            }
+
             tracker.Probed(sample, srcAlert);
             tracker.Read(record);
             return srcAlert is null;
@@ -484,6 +520,12 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     {
         try
         {
+            if (code == KeyMoveGateIds.InstanceStateBeforeKeyMove && DetailedAlert is { } detailed && ConflictDetail(group) is { } detail)
+            {
+                detailed(group, code, detail);
+                return;
+            }
+
             alert?.Invoke(group, code);
         }
         catch (Exception)

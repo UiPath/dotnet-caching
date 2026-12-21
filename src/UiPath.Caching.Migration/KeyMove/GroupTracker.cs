@@ -2,7 +2,7 @@ namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed class GroupTracker(GroupRegistration registration, TimeProvider time)
 {
-    private const string IdentityConflict = "identity_conflict";
+    private const string IdentityConflict = KeyMoveGateIds.IdentityConflict;
 
     // Off before any state, under no identity.
     private static readonly StateRecord NoStateYet = new(KeyMoveStates.Off, "none", 0, string.Empty, true, 0, string.Empty, null, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty);
@@ -228,6 +228,15 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         }
     }
 
+    /// <summary>True while an instance state older than a newer finished-looking source record is in conflict with it, and that record's identity has not been checked yet: the one case where the source's key move is read for a state that exists.</summary>
+    public bool NeedsPriorStateCheck(StateRecord record, ControlSample sample)
+    {
+        lock (_gate)
+        {
+            return IsPriorToKeyMove(record, sample) && (_formatCheck is not { } check || check.Ep != sample.Ep || check.Id != sample.Id);
+        }
+    }
+
     public void FormatChecked(ControlSample sample, FormatMoveCheck check)
     {
         if (check == FormatMoveCheck.Unfinished)
@@ -280,6 +289,11 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
             var now = time.GetTimestamp();
             var pending = Registration.InstanceMove && _dstReadFailed;
             var conflict = _regressed ? IdentityConflict : StateConflict(_state, _sample, pending);
+            if (conflict == IdentityConflict && !_regressed && _state is { } stale && _sample is { } seen && IsPriorToKeyMove(stale, seen) && IsFinishedFormatMove(seen))
+            {
+                conflict = KeyMoveGateIds.InstanceStateBeforeKeyMove;
+            }
+
             return new GroupView(
                 Registration,
                 _answer,
@@ -318,6 +332,10 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         _ when sample.Ep == state.Ep && sample.Durable && !state.Durable => "commit_mismatch",
         _ => null,
     };
+
+    // An instance state whose identity the source's control records have outgrown, with the done record of a key move on top: an enable made before that key move.
+    private bool IsPriorToKeyMove(StateRecord state, ControlSample sample) =>
+        Registration.InstanceMove && sample is { Durable: true, State: KeyMoveStates.Done, Conflicting: false } && sample.Ep > state.Ep;
 
     // The source keeps a finished format move's control records until the instance move's first transition clears them.
     private bool IsFinishedFormatMove(ControlSample sample) => _formatCheck is { Finished: true } check && check.Ep == sample.Ep && check.Id == sample.Id;

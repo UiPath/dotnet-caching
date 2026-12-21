@@ -76,6 +76,20 @@ internal sealed class MovePlacement(MoveViews views, string app, string libraryP
         return new InstanceDurableWait(side => side == RecordSide.Src ? srcWait : dstWait, changes, options, time);
     }
 
+    /// <summary>The physical names of what an instance enrollment of the group leaves on the two instances: the destination's state and control record, then the destination's and the source's enrollment records; a control record held per slot is named by its glob.</summary>
+    public IReadOnlyList<string> EnrollmentRecordNames(string group)
+    {
+        var dstNames = Names(RecordSide.Dst);
+        var control = dstNames.SlotSet().Count == 1 ? dstNames.Control(group, dstNames.SlotSet()[0]).ToString() : dstNames.ControlPattern(group);
+        return
+        [
+            dstNames.ConnectorPrefix + dstNames.State(group).ToString(),
+            dstNames.ConnectorPrefix + control,
+            dstNames.ConnectorPrefix + dstNames.InstanceEnrollment(group, RecordSide.Dst).ToString(),
+            Names(RecordSide.Src).ConnectorPrefix + Names(RecordSide.Src).InstanceEnrollment(group, RecordSide.Src).ToString(),
+        ];
+    }
+
     internal MoveScripts WitnessScripts(RecordSide side) =>
         (side == RecordSide.Src ? src : dst).MoveScriptsOn(Database(side), SideCapabilities.Label(side));
 

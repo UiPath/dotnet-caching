@@ -79,7 +79,8 @@ internal sealed partial class KeyMoveNode
             generations,
             tokens,
             group => _leases.TryGetValue(group, out var lease) ? lease.Fence : null);
-        var samples = new TwoServerStateReader(store, sampler, new SrcRecordReader(() => views.SourcePrefixed, srcNames), new FinishedFormatMoveReader(views, connections, placement));
+        var finishedFormat = new FinishedFormatMoveReader(views, connections, placement);
+        var samples = new TwoServerStateReader(store, sampler, new SrcRecordReader(() => views.SourcePrefixed, srcNames), finishedFormat);
         var pause = new InstanceMovePass(new InstanceMovePassParts(
             placement,
             stateScripts,
@@ -98,7 +99,7 @@ internal sealed partial class KeyMoveNode
             store,
             stateScripts,
             sequence,
-            new InstanceControlUpkeep(records, sequence, store, recovery, state, _time, report),
+            new InstanceControlUpkeep(records, sequence, store, recovery, state, _time, report, finishedFormat),
             new StateRecovery(store, samples, records, sequence, _time, reader, recovery, new InstanceAllowedKeyRecords(parts.Placement)),
             steps,
             new InstanceMonitorReader(store, samples),
