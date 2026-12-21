@@ -56,6 +56,11 @@ internal static partial class StepPlanner
             return await RequestDryRunAsync(i, new GateFailure(KeyMoveGateIds.StartDryRun, "no_recent_dry_run")).ConfigureAwait(false);
         }
 
+        if (!StartGates.SidesOnInstances(i) && StartGates.LeftoverEstimateOutdated(dry, options.Leftovers))
+        {
+            return await RequestDryRunAsync(i, new GateFailure(KeyMoveGateIds.StartDryRun, "dry_run_outdated")).ConfigureAwait(false);
+        }
+
         var unsettled = dry.Unsettled;
         var failures = StartGates.DryRun(i, unsettled);
         if (unsettled.Length > 0 && i.Now - dry.At >= options.DryRunRetry)

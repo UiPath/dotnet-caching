@@ -97,6 +97,32 @@ public class KeyMoveLeftoverSettingsTests
         new DryRunStamp(DateTimeOffset.UnixEpoch, 0, summary).Count(name).Should().Be(expected);
 
     [Fact]
+    public void A_stamp_with_a_leader_carries_its_version_after_the_identity_and_one_without_none()
+    {
+        var stamp = new DryRunStamp(DateTimeOffset.UnixEpoch, 10, "movable=1", "id7");
+
+        stamp.Encode().Should().Be($"0|10|movable=1|id7|{DryRunStamp.CurrentVersion}");
+        DryRunStamp.TryParse(stamp.Encode()).Should().Be(stamp);
+        new DryRunStamp(DateTimeOffset.UnixEpoch, 10, "movable=1").Encode().Should().Be("0|10|movable=1");
+    }
+
+    [Fact]
+    public void A_stamp_an_older_leader_wrote_reads_as_version_one()
+    {
+        var stamp = DryRunStamp.TryParse("0|10|movable=1|id7")!;
+
+        stamp.Version.Should().Be(1);
+        stamp.LeaderStateId.Should().Be("id7");
+    }
+
+    [Theory]
+    [InlineData("movable=1,distinct_source=1", true)]
+    [InlineData("movable=1", false)]
+    [InlineData("none", false)]
+    public void The_stamp_tells_whether_its_report_dropped_repeated_scan_hits(string summary, bool expected) =>
+        new DryRunStamp(DateTimeOffset.UnixEpoch, 0, summary).Has(DryRunStamp.DistinctSource).Should().Be(expected);
+
+    [Fact]
     public void The_base_of_the_percent_is_the_keys_the_dry_run_found_to_copy_with_those_whose_standard_key_is_already_there() =>
         StartGates.KeyMoveBase(new DryRunStamp(DateTimeOffset.UnixEpoch, 0, "movable=70,duplicate=30,short_ttl=500")).Should().Be(100);
 

@@ -31,12 +31,14 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         }
 
         var exists = await reads.ExistsAsync(parts.Destination, parts.StandardKey(key), SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false);
-        if (exists != false)
+        if (exists is null)
         {
-            return new DryRunProbe(exists is null ? DryRunClasses.Unavailable : DryRunClasses.Duplicate, bytes, null);
+            return new DryRunProbe(DryRunClasses.Unavailable, bytes, null);
         }
 
-        return decode ? ProbeDecoded(key, snap, bytes) : new DryRunProbe(DryRunClasses.Movable, bytes, null);
+        // A duplicate is copied once the purge of a start that tolerates it has run, so it is decoded, sampled or not: it counts as one only when decoding accepts it, and its encoded size goes to the memory estimate.
+        var probe = decode || exists == true ? ProbeDecoded(key, snap, bytes) : new DryRunProbe(DryRunClasses.Movable, bytes, null);
+        return exists == true && probe.Class == DryRunClasses.Movable ? probe with { Class = DryRunClasses.Duplicate } : probe;
     }
 
     internal static bool IsMemoryRefusal(RedisServerException ex) => ex.Message.Contains("OOM ", StringComparison.Ordinal);

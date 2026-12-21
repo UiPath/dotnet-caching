@@ -106,6 +106,10 @@ internal static class StartGates
         };
     }
 
+    /// <summary>Whether a start that tolerates keys cannot rely on <paramref name="dry"/>: a stamp of an older leader holds no duplicate copies in its memory estimate, and a percent cap needs a report whose counts are of distinct keys.</summary>
+    public static bool LeftoverEstimateOutdated(DryRunStamp dry, KeyMoveLeftoverSettings leftovers) =>
+        leftovers.Tolerates && (dry.Version < DryRunStamp.CurrentVersion || (leftovers.MaxStandardPercent > 0 && !dry.Has(DryRunStamp.DistinctSource)));
+
     /// <summary>The in-place keys a move will copy, which the percent cap is taken of: those the dry run found movable, and those whose standard key it found already there.</summary>
     public static long KeyMoveBase(DryRunStamp dry) => dry.Count(DryRunClasses.Movable) + dry.Count(DryRunClasses.Duplicate);
 

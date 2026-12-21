@@ -112,6 +112,45 @@ public class StepPlannerStandardLeftoverTests
     }
 
     [Fact]
+    public async Task A_stamp_of_an_older_leader_is_run_again_before_keys_are_tolerated_against_it()
+    {
+        var input = Input(Off("movable=100", version: 1), data: new FakeGroupData { Standard = 1 });
+
+        var plan = await StepPlanner.DecideAsync(input, Defaults with { Leftovers = new KeyMoveLeftoverSettings { MaxStandardKeys = 5 } });
+
+        plan.Kind.Should().Be(StepKind.RunDryRun);
+        plan.AlertList.Should().ContainSingle().Which.Should().Be(new StageAlert("start_blocked", $"{KeyMoveGateIds.StartDryRun}:dry_run_outdated"));
+    }
+
+    [Fact]
+    public async Task A_stamp_of_an_older_leader_still_serves_a_start_that_tolerates_nothing()
+    {
+        var input = Input(Off("movable=100", version: 1), data: new FakeGroupData());
+
+        var plan = await StepPlanner.DecideAsync(input, Defaults);
+
+        Started(plan);
+    }
+
+    [Fact]
+    public async Task A_percent_cap_runs_the_dry_run_again_when_its_counts_are_not_of_distinct_keys()
+    {
+        var input = Input(Off("movable=100"), data: new FakeGroupData { Standard = 1 });
+
+        var plan = await StepPlanner.DecideAsync(input, Defaults with { Leftovers = new KeyMoveLeftoverSettings { MaxStandardPercent = 10 } });
+
+        plan.Kind.Should().Be(StepKind.RunDryRun);
+    }
+
+    [Fact]
+    public async Task A_count_cap_needs_no_distinct_keys()
+    {
+        var plan = await StepPlanner.DecideAsync(Input(Off("movable=100"), data: new FakeGroupData { Standard = 1 }), Defaults with { Leftovers = new KeyMoveLeftoverSettings { MaxStandardKeys = 5 } });
+
+        Started(plan);
+    }
+
+    [Fact]
     public async Task A_refused_start_raises_no_commit_alert()
     {
         var plan = await DecideAsync(new FakeGroupData { Standard = 6 }, new KeyMoveLeftoverSettings { MaxStandardKeys = 5 });
@@ -152,11 +191,12 @@ public class StepPlannerStandardLeftoverTests
         plan.AlertList.Should().NotContain(a => a.Detail.Contains("names", StringComparison.Ordinal));
     }
 
-    private static StateRecord Off(string summary) =>
-        State(fields: (StateFields.DryRun, new DryRunStamp(DateTimeOffset.UnixEpoch.AddDays(29), 1_000, summary, "id10").Encode()));
+    private static StateRecord Off(string summary, int version = DryRunStamp.CurrentVersion) =>
+        State(fields: (StateFields.DryRun, new DryRunStamp(DateTimeOffset.UnixEpoch.AddDays(29), 1_000, summary, "id10", version).Encode()));
 
+    // A percent cap needs a report of distinct keys, which the summary of the dry run says.
     private static Task<StepPlan> DecideAsync(FakeGroupData data, KeyMoveLeftoverSettings settings, string summary = "movable=100") =>
-        StepPlanner.DecideAsync(Input(Off(summary), data: data), Defaults with { Leftovers = settings });
+        StepPlanner.DecideAsync(Input(Off(settings.MaxStandardPercent > 0 ? $"{summary},{DryRunStamp.DistinctSource}=1" : summary), data: data), Defaults with { Leftovers = settings });
 
     private static void Started(StepPlan plan) =>
         plan.Should().Match<StepPlan>(p => p.Kind == StepKind.Transit && p.Spec!.Code == "X1");

@@ -144,7 +144,7 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
         var exists = await ExistsAsync(_p.StandardKey(key), SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false);
         return exists switch
         {
-            true => probe with { Class = DryRunClasses.Duplicate, EncodedBytes = null },
+            true => await DuplicateOfAsync(key, mover, snap, probe, decode, cancellationToken).ConfigureAwait(false),
             null => probe with { Class = DryRunClasses.Unavailable, EncodedBytes = null },
             false => probe,
         };
@@ -772,6 +772,13 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
         }
 
         return default;
+    }
+
+    // A duplicate is copied once the purge of a start that tolerates it has run, so it counts as one only when decoding accepts it, and its encoded size is kept for the memory estimate.
+    private async ValueTask<DryRunProbe> DuplicateOfAsync(string key, MoverFlavor mover, KeyMoveSnap snap, DryRunProbe probe, bool decoded, CancellationToken cancellationToken)
+    {
+        var checkedProbe = decoded ? probe : await ProbeDecodedAsync(key, mover, snap, cancellationToken).ConfigureAwait(false);
+        return checkedProbe.Class == DryRunClasses.Movable ? checkedProbe with { Class = DryRunClasses.Duplicate } : checkedProbe;
     }
 
     private async ValueTask<DryRunProbe> ProbeDecodedAsync(string key, MoverFlavor mover, KeyMoveSnap snap, CancellationToken cancellationToken)

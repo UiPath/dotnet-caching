@@ -51,59 +51,43 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
     {
         async Task<StandardInspection> Inspect(IAsyncEnumerable<string> keys)
         {
-            // Each attempt of the scan starts a fresh tally, so the keys of an attempt the slot map voided are dropped with it.
-            var tally = new StandardTally();
-            long counted = 0;
-            var pending = new List<string>(LifeBatch);
+            // Each attempt of the scan starts a fresh walk, so the keys of an attempt the slot map voided are dropped with it.
+            var walk = new StandardWalk(forTolerance);
             long walked = 0;
-            var blocked = false;
             await foreach (var key in keys.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
                 if (await DueAndHeldAsync(++walked, group, id, cancellationToken).ConfigureAwait(false))
                 {
-                    return forTolerance ? tally.Result(blocked, true) : new StandardInspection(counted, blocked, true);
+                    return walk.Result(true);
                 }
 
-                // A key a managed cache owns is counted as present, and one that two caches claim, managed or not, is reported, so the standard inventory never passes over it.
-                var inspection = space.Inspect(group, MoveSide.Standard, key);
-                blocked |= ReportBlockers(group, key, inspection.Blockers, cacheIds);
-                if (Managed(inspection.Owners, cacheIds).Count == 0)
+                if (Take(group, key, cacheIds, walk) && walk.Pending.Count == LifeBatch)
                 {
-                    continue;
-                }
-
-                Report(group, key, inspection.Owners);
-                if (!forTolerance)
-                {
-                    counted++;
-                    continue;
-                }
-
-                // A tolerated key is purged before the copy, and a purge refuses a key that two caches claim, so such a key blocks the start.
-                blocked |= inspection.Owners.Count > 1;
-                if (tally.Add(key))
-                {
-                    pending.Add(key);
-                }
-
-                if (pending.Count == LifeBatch)
-                {
-                    await ObserveLivesAsync(tally, pending).ConfigureAwait(false);
+                    await ObserveLivesAsync(walk.Tally, walk.Pending).ConfigureAwait(false);
                 }
             }
 
-            if (!forTolerance)
-            {
-                return new StandardInspection(counted, blocked, false);
-            }
-
-            await ObserveLivesAsync(tally, pending).ConfigureAwait(false);
-            return tally.Result(blocked, false);
+            await ObserveLivesAsync(walk.Tally, walk.Pending).ConfigureAwait(false);
+            return walk.Result(false);
         }
 
         return scanner.RunAsync(space.Patterns(group, MoveSide.Standard), Inspect, cancellationToken);
     }
 
+    // A key a managed cache owns is counted as present, and one that two caches claim, managed or not, is reported, so the standard inventory never passes over it.
+    private bool Take(string group, string key, IReadOnlyList<string> cacheIds, StandardWalk walk)
+    {
+        var inspection = space.Inspect(group, MoveSide.Standard, key);
+        walk.Blocked |= ReportBlockers(group, key, inspection.Blockers, cacheIds);
+        if (Managed(inspection.Owners, cacheIds).Count == 0)
+        {
+            return false;
+        }
+
+        Report(group, key, inspection.Owners);
+        walk.Take(key, inspection.Owners.Count > 1);
+        return true;
+    }
     // A key whose TTL cannot be read counts as having none, so a connection without a database never lets a key pass as expiring.
     private async Task ObserveLivesAsync(StandardTally tally, List<string> pending)
     {
@@ -259,5 +243,36 @@ internal sealed class GroupDataOps(MasterScanner scanner, IGroupKeySpace space, 
                 _ => $"The state of '{group}' moved.",
             });
         }
+    }
+
+    // What one walk of the owned standard keys has met. Without tolerance it only counts; with it, the keys are told apart and their TTLs read.
+    private sealed class StandardWalk(bool forTolerance)
+    {
+        private long _counted;
+
+        public StandardTally Tally { get; } = new();
+
+        public List<string> Pending { get; } = [];
+
+        public bool Blocked { get; set; }
+
+        /// <summary>Notes an owned key; <paramref name="claimedTwice"/> blocks a start that tolerates keys, since the purge it needs refuses a key that two caches claim.</summary>
+        public void Take(string key, bool claimedTwice)
+        {
+            if (!forTolerance)
+            {
+                _counted++;
+                return;
+            }
+
+            Blocked |= claimedTwice;
+            if (Tally.Add(key))
+            {
+                Pending.Add(key);
+            }
+        }
+
+        public StandardInspection Result(bool stopped) =>
+            forTolerance ? Tally.Result(Blocked, stopped) : new StandardInspection(_counted, Blocked, stopped);
     }
 }

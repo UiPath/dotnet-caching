@@ -37,6 +37,14 @@ internal sealed partial class StageDriver
         }
     }
 
+    /// <summary>The detail of the alert a tolerated start left with its transition, while the state is the one that transition made; null when there is none.</summary>
+    internal static string? ToleratedStandard(StateRecord state)
+    {
+        var saved = state.Field(StateFields.StandardTolerated);
+        var prefix = state.Id + ":";
+        return saved.StartsWith(prefix, StringComparison.Ordinal) ? saved[prefix.Length..] : null;
+    }
+
     // A start whose allowed keys are not written gives back the claim it took and stops.
     internal async Task<TransitionResult?> AllowedKeysUnwrittenAsync(string group, StateTarget target, InstanceMoveGateInput? gate, TransitionSpec spec, string token, CancellationToken cancellationToken)
     {
@@ -248,7 +256,7 @@ internal sealed partial class StageDriver
         }
 
         var ep = state.Ep + 1;
-        var target = CreateTransitTarget(group, state, spec, token, ep, plan.OverriddenGates);
+        var target = CreateTransitTarget(group, state, spec, token, ep, plan);
         if (await ApproveTransitAsync(group, state, gate, target, SequenceFor(group, spec, token, ep, state), spec, token, cancellationToken).ConfigureAwait(false) is not { } sequence)
         {
             return null;
@@ -439,14 +447,22 @@ internal sealed partial class StageDriver
         return null;
     }
 
-    private StateTarget CreateTransitTarget(string group, StateRecord state, TransitionSpec spec, string token, long ep, IReadOnlyList<string>? overriddenGates)
+    private StateTarget CreateTransitTarget(string group, StateRecord state, TransitionSpec spec, string token, long ep, StepPlan plan)
     {
         var id = MoveScripts.NewNonce();
         var (generationSet, generationClear) = Generations.Of(spec.Binding, state, id);
-        // Keep the gates with the transition so a new leader can count the same overrides on completion.
-        var fields = overriddenGates is { Count: > 0 }
-            ? [.. generationSet, (StateFields.ForceReverseGates, $"{id}:{string.Join(',', overriddenGates)}")]
-            : generationSet;
+        // Keep the gates and the alert of a tolerated start with the transition so a new leader can count the same overrides and raise the alert on completion.
+        var fields = new List<(string Field, string Value)>(generationSet);
+        if (plan.OverriddenGates is { Count: > 0 } overriddenGates)
+        {
+            fields.Add((StateFields.ForceReverseGates, $"{id}:{string.Join(',', overriddenGates)}"));
+        }
+
+        if (plan.CommitAlertList.FirstOrDefault(a => a.Code == StartGates.StandardTolerated) is { } tolerated)
+        {
+            fields.Add((StateFields.StandardTolerated, $"{id}:{tolerated.Detail}"));
+        }
+
         return new(
             spec.State,
             spec.Direction,
@@ -743,6 +759,11 @@ internal sealed partial class StageDriver
         if (kind == "X7" && !state.Durable)
         {
             CountForceReverse(group, ForceReverseGates(state));
+        }
+
+        if (kind == "X1" && ToleratedStandard(state) is { } tolerated)
+        {
+            services.Alert?.Invoke(new KeyMoveAlert(group, StartGates.StandardTolerated, tolerated));
         }
 
         return result;

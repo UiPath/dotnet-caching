@@ -64,6 +64,7 @@ internal static class StateFields
     public const string ResiduePrefix = "res:";
     public const string ApprovalPrefix = "appr:";
     public const string ForceReverseGates = "forcedReverseGates";
+    public const string StandardTolerated = "standardTolerated";
     public const string CopiedAt = "drainedAt";
     public const string DoneAt = "closedAt";
     public const string DryRun = "dry";

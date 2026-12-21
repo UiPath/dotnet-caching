@@ -699,7 +699,63 @@ public sealed class DryRunTests(RedisFixture fixture)
 
         var probe = await kit.Target.ProbeAsync("k", TimeSpan.Zero, decode, Ct);
 
-        probe.Should().Be(new DryRunProbe(DryRunClasses.Duplicate, 2, null, decode));
+        probe.Class.Should().Be(DryRunClasses.Duplicate);
+        probe.SourceBytes.Should().Be(2);
+        probe.EncodedBytes.Should().BeGreaterThan(0, "the copy that replaces the standard key is measured, sampled or not");
+        probe.Decoded.Should().BeTrue("a duplicate is decoded, so one that decoding rejects is not counted as a copy");
+    }
+
+    [Fact]
+    public async Task A_duplicate_that_decoding_rejects_is_not_a_duplicate()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.Db.StringSetAsync(kit.Kit.L("k"), "junk:1");
+        await kit.Db.StringSetAsync(kit.Kit.N("k"), "n");
+
+        var probe = await kit.Target.ProbeAsync("k", TimeSpan.Zero, false, Ct);
+
+        probe.Class.Should().Be(DryRunClasses.Unreadable, "a sample that was not decoded would have counted it as a copy");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(100)]
+    public async Task Duplicates_that_are_large_give_the_estimate_their_own_size_whatever_the_sample(int decodeCap)
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.Db.StringSetAsync(kit.Kit.L("small"), "v");
+        for (var n = 0; n < 5; n++)
+        {
+            await kit.Db.StringSetAsync(kit.Kit.L("big" + n), new string('x', 10_000));
+            await kit.Db.StringSetAsync(kit.Kit.N("big" + n), "old");
+        }
+
+        var report = await Runner(kit, options: new DryRunOptions { DecodeCap = decodeCap, SampleEvery = 1000 }).RunAsync(Ct);
+
+        report.Caches[kit.Kit.Cid].Counts[DryRunClasses.Duplicate].Should().Be(5);
+        report.EstimatedStandardBytes.Should().BeGreaterThan(40_000, "five copies of 10 KB each follow the purge of their standard keys");
+    }
+
+    [Fact]
+    public async Task A_key_a_scan_returns_twice_counts_once_when_the_run_asks_for_distinct_keys()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.Db.StringSetAsync(kit.Kit.L("a"), "vv");
+        var units = new ProxyUnits(kit.Units, u =>
+        {
+            var server = ScanRecordingServer.Over(u.Primary, out var recorder);
+            recorder.ScanReply = _ => Page("0", kit.Kit.L("a"), kit.Kit.L("a"));
+            return u with { Primary = server, Replica = null };
+        });
+
+        var plain = await Runner(kit, units: units).RunAsync(Ct);
+        var distinct = await Runner(kit, units: units, distinctKeys: true).RunAsync(Ct);
+
+        plain.Caches[kit.Kit.Cid].Movable.Should().Be(2, "a run that is not asked for distinct keys counts what the scan returns");
+        distinct.Caches[kit.Kit.Cid].Movable.Should().Be(1);
+        distinct.Scanned.Should().Be(1);
+        plain.Summary().Should().NotContain(DryRunStamp.DistinctSource);
+        distinct.Summary().Should().Be($"movable=1,{DryRunStamp.DistinctSource}=1");
     }
 
     [Theory]
@@ -791,6 +847,28 @@ public sealed class DryRunTests(RedisFixture fixture)
         reader.Observe().Where(m => m.Name == KeyMoveTelemetry.KeysTotalInstrument).Select(m => (m.Tags["cache"], m.Value)).Should().Equal((kit.Kit.Cid, 2d));
     }
 
+    [Fact]
+    public async Task The_leaders_start_dry_run_counts_the_duplicates_it_will_copy_in_the_total()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        using var reader = new ProgressReader("group", kit.Kit.Group);
+        await kit.SeedAsync("k0", "k1");
+        await kit.Db.StringSetAsync(kit.Kit.L("k2"), "vv");
+        await kit.Db.StringSetAsync(kit.Kit.N("k2"), "old");
+        var store = new StateStore(kit.Db, kit.Kit.Names, kit.Kit.Scripts, null!, kit.Kit.Clock);
+        var caches = StateRecord.EncodeCaches([kit.Kit.Cid]);
+        (await kit.Kit.Scripts.InitAsync(kit.Kit.Names.State(kit.Kit.Group), caches, StateRecord.HashOfCaches(caches), 0, 1)).Code.Should().Be(MoveScripts.StateCreated);
+        var id = (await store.ReadAsync(kit.Kit.Group, Ct))!.Id;
+        var fence = new LeaseFence(kit.Kit.Names.Lead(kit.Kit.Group), "leader");
+        await kit.Db.StringSetAsync(fence.Key, fence.Token);
+        var setup = new KeyMoveSetup([], null!, null!, kit.Space, null, string.Empty);
+        var service = new DryRunService(setup, null!, (_, _) => Runner(kit), kit.Kit.Clock);
+
+        (await service.RunBeforeStartAsync(store, kit.Kit.Group, id, fence, Ct)).Should().BeTrue();
+
+        reader.Observe().Where(m => m.Name == KeyMoveTelemetry.KeysTotalInstrument).Select(m => (m.Tags["cache"], m.Value)).Should().Equal((kit.Kit.Cid, 3d));
+    }
+
     private static RedisResult Page(string cursor, params string[] keys) =>
         RedisResult.Create([RedisResult.Create((RedisValue)cursor), RedisResult.Create(keys.Select(key => (RedisValue)key).ToArray())]);
 
@@ -852,7 +930,7 @@ public sealed class DryRunTests(RedisFixture fixture)
         await run;
     }
 
-    private static DryRunner Runner(MoverKit kit, IMoveRate? rate = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, IScanUnits? units = null, MoverOptions? moverOptions = null, IGroupKeySpace? space = null, IReadOnlyDictionary<string, IMoveTarget>? targets = null, Action<KeyMoveAlert>? alert = null) =>
+    private static DryRunner Runner(MoverKit kit, IMoveRate? rate = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, IScanUnits? units = null, MoverOptions? moverOptions = null, IGroupKeySpace? space = null, IReadOnlyDictionary<string, IMoveTarget>? targets = null, Action<KeyMoveAlert>? alert = null, bool distinctKeys = false) =>
         new(
             kit.Kit.Group,
             kit.Kit.Plane,
@@ -865,7 +943,8 @@ public sealed class DryRunTests(RedisFixture fixture)
             moverOptions ?? MoverKit.Quick,
             options,
             rates,
-            alert: alert);
+            alert: alert,
+            distinctKeys: distinctKeys);
 
     // Pauses for the first calls and charges a wait for every key, and keeps the bytes it was asked to reserve.
     private sealed class SlowRate(int pauses, TimeSpan wait) : IMoveRate

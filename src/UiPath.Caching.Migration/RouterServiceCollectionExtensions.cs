@@ -1366,7 +1366,7 @@ public static partial class RouterServiceCollectionExtensions
         return new DryRunService(
             setup,
             node,
-            (group, side) => new DryRunner(group, plane, setup.KeySpace, movers.Of(group), units, prefix, rate, time, moverOptions, rates: rates.CurrentValue, side: side, alert: alerts.Raise, holdAlert: alerts.RaiseNow),
+            (group, side) => new DryRunner(group, plane, setup.KeySpace, movers.Of(group), units, prefix, rate, time, moverOptions, rates: rates.CurrentValue, side: side, alert: alerts.Raise, holdAlert: alerts.RaiseNow, distinctKeys: setup.Driver.Leftovers.MaxStandardPercent > 0),
             time);
     }
 

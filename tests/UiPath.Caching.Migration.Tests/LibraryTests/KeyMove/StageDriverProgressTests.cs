@@ -93,6 +93,18 @@ public class StageDriverProgressTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task The_totals_count_the_duplicates_a_tolerated_start_copies_with_the_movable_keys()
+    {
+        await using var kit = await OffAsync();
+        using var reader = new ProgressReader(GroupTag, kit.Group);
+        await kit.Kit.Db.HashSetAsync(kit.Kit.Names.DryRun(kit.Group), [new("a:movable", 7), new("a:duplicate", 3), new("b:duplicate", 2), new("@unowned:duplicate", 5), new("b:short_ttl", 4)]);
+
+        await kit.StepAsync();
+
+        Totals(reader.Observe()).Should().BeEquivalentTo(new Dictionary<string, double> { ["a"] = 10, ["b"] = 2 });
+    }
+
+    [Fact]
     public async Task The_leader_reads_the_totals_of_the_direction_the_group_moves_in_again_when_it_changes()
     {
         await using var kit = await OffAsync();
