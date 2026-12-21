@@ -5,6 +5,7 @@ internal sealed class StreamSuffixShardedChannelStrategy : IRedisChannelStrategy
     private readonly IRedisStreamKeyStrategy _streamKeyStrategy;
     private readonly KeyComposer _composer;
     private readonly string _name;
+    private KeyLayout? _layout;
 
     public StreamSuffixShardedChannelStrategy(IRedisStreamKeyStrategy streamKeyStrategy, CacheOptions options, string? name)
     {
@@ -12,10 +13,9 @@ internal sealed class StreamSuffixShardedChannelStrategy : IRedisChannelStrategy
         var (separator, resolved) = StreamSuffixChannel.Resolve(options, name);
         _composer = new KeyComposer(separator, KeyPlacement.Suffix, shardKey: true);
         _name = resolved;
-        Layout = new(separator, KeyPlacement.Suffix, resolved, shardKey: true);
     }
 
-    public KeyLayout Layout { get; }
+    public KeyLayout Layout => _layout ??= new(_composer.Separator, KeyPlacement.Suffix, _name, shardKey: true);
 
     public RedisChannel GetRedisChannel(TopicKey topicKey)
     {
