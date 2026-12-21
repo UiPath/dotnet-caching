@@ -7,7 +7,7 @@ internal sealed partial class RedisHashCache
 {
     private const long GuardHeld = 1;
 
-    // KEYS 1 hash. ARGV 1 guard field, 2 guard bytes, 3 life in milliseconds ('-1' leaves the life, '0' is a life that is over), 4 count field, 5 tag field, then field and value pairs.
+    // KEYS 1 hash. ARGV 1 guard field, 2 guard bytes, 3 life in milliseconds ('-1' leaves the life, '-2' takes the expiry off, '0' is a life that is over), 4 count field, 5 tag field, then field and value pairs.
     // Nothing is written unless the key is a hash that holds the guard field with exactly the guard bytes. A hash that carries a count keeps counting, so peers that follow it see the write.
     private const string SetFieldsIfScript = """
         if redis.call('TYPE', KEYS[1])['ok'] ~= 'hash' then return 0 end
@@ -19,7 +19,7 @@ internal sealed partial class RedisHashCache
         for i = 6, #ARGV, 1024 do redis.call('HSET', KEYS[1], unpack(ARGV, i, math.min(i + 1023, #ARGV))) end
         redis.call('HDEL', KEYS[1], ARGV[5])
         if redis.call('HEXISTS', KEYS[1], ARGV[4]) == 1 then redis.call('HINCRBY', KEYS[1], ARGV[4], 1) end
-        if ARGV[3] ~= '-1' then redis.call('PEXPIRE', KEYS[1], ARGV[3]) end
+        if ARGV[3] == '-2' then redis.call('PERSIST', KEYS[1]) elseif ARGV[3] ~= '-1' then redis.call('PEXPIRE', KEYS[1], ARGV[3]) end
         return 1
         """;
 
@@ -31,11 +31,11 @@ internal sealed partial class RedisHashCache
         return 1
         """;
 
-    public ValueTask<bool> SetFieldsIfFieldEqualsAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) =>
-        CommittedAsync(SetFieldsIfStoreAsync(cacheKey, guardField, guardValue, fields, options, policy, throwOnInvalid: true, token));
+    public ValueTask<ConditionalWriteResult> SetFieldsIfFieldEqualsAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) =>
+        ResultOfAsync(SetFieldsIfStoreAsync(cacheKey, guardField, guardValue, fields, options, policy, throwOnInvalid: true, token));
 
-    public ValueTask<bool> RemoveIfFieldEqualsAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, CachePolicy? policy, CancellationToken token = default) =>
-        CommittedAsync(RemoveIfStoreAsync(cacheKey, guardField, guardValue, policy, throwOnInvalid: true, token));
+    public ValueTask<ConditionalWriteResult> RemoveIfFieldEqualsAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, CachePolicy? policy, CancellationToken token = default) =>
+        ResultOfAsync(RemoveIfStoreAsync(cacheKey, guardField, guardValue, policy, throwOnInvalid: true, token));
 
     ValueTask<StoreOutcome> IMigrationHashCache.WriteIfAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token) where T : default =>
         SetFieldsIfStoreAsync(cacheKey, guardField, guardValue, values, options, policy, throwOnInvalid: false, token);
@@ -43,7 +43,14 @@ internal sealed partial class RedisHashCache
     ValueTask<StoreOutcome> IMigrationHashCache.DeleteIfAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, CachePolicy? policy, CancellationToken token) where T : default =>
         RemoveIfStoreAsync(cacheKey, guardField, guardValue, policy, throwOnInvalid: false, token);
 
-    private static async ValueTask<bool> CommittedAsync(ValueTask<StoreOutcome> outcome) => await outcome.ConfigureAwait(false) == StoreOutcome.Committed;
+    // The script answered that the guard held (committed) or did not (failed); not sent is a command that never left; anything else may have run.
+    private static async ValueTask<ConditionalWriteResult> ResultOfAsync(ValueTask<StoreOutcome> outcome) => await outcome.ConfigureAwait(false) switch
+    {
+        StoreOutcome.Committed => ConditionalWriteResult.Applied,
+        StoreOutcome.Failed => ConditionalWriteResult.ConditionNotMet,
+        StoreOutcome.NotSent => ConditionalWriteResult.Unavailable,
+        _ => ConditionalWriteResult.Unknown,
+    };
 
     private static string Milliseconds(TimeSpan left) => RedisUtils.ScriptMilliseconds(left).ToString(CultureInfo.InvariantCulture);
 
@@ -74,6 +81,9 @@ internal sealed partial class RedisHashCache
             NotCacheableException.ThrowIfNotCacheable<T>();
             HashFields.ValidateFieldForRead(guardField);
             HashFields.ValidateForWrite(fields);
+
+            // A life that is given is checked before the connection or the token is, so an invalid one throws whatever the state of the cache.
+            var life = GuardedLife(options);
             if (token.IsCancellationRequested || !IsConnected)
             {
                 token.ThrowIfCancellationRequested();
@@ -81,7 +91,6 @@ internal sealed partial class RedisHashCache
             }
 
             redisKey = ToRedisKey(cacheKey, token);
-            var life = GuardedLife(options);
             var writer = FormatFor(policy, forWrite: true).Writer;
             var (entries, written) = SerializeFields(fields, metadata: null, writer);
             payloads = written;
@@ -153,14 +162,14 @@ internal sealed partial class RedisHashCache
         }
     }
 
-    /// <summary>The life in milliseconds the script applies: '-1' when the options name none, '0' for a deadline that has passed.</summary>
+    /// <summary>The life in milliseconds the script applies: '-1' when the options name none, '-2' for no expiry, '0' for a deadline that has passed.</summary>
     private string GuardedLife(HashCacheEntryOptions options)
     {
         if (options.ExpireTime is { } at)
         {
             if (at == DateTimeOffset.MaxValue)
             {
-                return "-1";
+                return "-2";
             }
 
             var left = at - Clock.GetUtcNow();

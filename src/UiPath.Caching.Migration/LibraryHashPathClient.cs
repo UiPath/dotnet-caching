@@ -109,7 +109,7 @@ internal sealed class LibraryHashPathClient<T>(IMigrationHashCache store, IConne
             async (cacheKey, token) =>
             {
                 using var lease = WritePolicy?.Invoke();
-                var entry = new HashCacheEntryOptions(options.Deadline ?? DateTimeOffset.MaxValue, null, options.Metadata, HashCacheSetOption.KeyReplace);
+                var entry = new HashCacheEntryOptions(options.Persist ? DateTimeOffset.MaxValue : options.Deadline, null, options.Metadata, HashCacheSetOption.KeyReplace);
                 return await store.WriteIfAsync(cacheKey, guardField, guardValue, fields, entry, lease?.Policy, token).ConfigureAwait(false);
             },
             cancellationToken,

@@ -42,16 +42,17 @@ internal sealed partial class RoutedHashCache<T>
 
     ValueTask<bool> ISpanKeyHashCache<T>.RemoveFieldsAsync(CacheKey cacheKey, string[] fields, CancellationToken token) => FieldsRemovedAsync(KeyOf(cacheKey), fields, token);
 
-    ValueTask<bool> ISpanKeyHashCache<T>.SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CancellationToken token) =>
+    ValueTask<ConditionalWriteResult> ISpanKeyHashCache<T>.SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CancellationToken token) =>
         FieldsStoredIfAsync(KeyOf(cacheKey), guardField, guardValue, fields, ConditionalExpiryOf(options), token);
 
-    ValueTask<bool> ISpanKeyHashCache<T>.RemoveIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, CancellationToken token) =>
+    ValueTask<ConditionalWriteResult> ISpanKeyHashCache<T>.RemoveIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, CancellationToken token) =>
         RemovedIfAsync(KeyOf(cacheKey), guardField, guardValue, token);
 
     ValueTask<bool> IHashCache<T>.SetMetadataAsync(CacheKey cacheKey, IDictionary<string, string?> metadata, CancellationToken token) =>
         throw new NotSupportedException($"Hash cache '{_registration.Name}' cannot set metadata on its own: write it with the fields through SetAsync with options, or with a refresh.");
 
     // An explicit expiry only: none keeps the lifetime the hash has, so the registration's default does not apply, and a deadline that has elapsed is let through to delete the hash on a match.
+    // The default value is that none; a deadline of MaxValue is an expiry taken off.
     private static CacheExpiry ConditionalExpiryOf(HashCacheEntryOptions options)
     {
         if (options.ExpireTime is { } at)
@@ -64,10 +65,29 @@ internal sealed partial class RoutedHashCache<T>
 
     private static string KeyOf(CacheKey cacheKey) => cacheKey.IsNull ? throw new ArgumentException("A cache key is required.", nameof(cacheKey)) : cacheKey.Name;
 
-    private static WriteResult Noted(WriteResult result, System.Runtime.CompilerServices.StrongBox<bool> unmet)
+    // What a conditional command answered about its condition, when it did: a result that is not a failure to send but an answer, which no other client is asked to overrule.
+    private static WriteResult Noted(WriteResult result, System.Runtime.CompilerServices.StrongBox<ConditionalWriteResult?> answer)
     {
-        unmet.Value |= result.ConditionNotMet;
+        if (result.ConditionNotMet)
+        {
+            answer.Value = ConditionalWriteResult.ConditionNotMet;
+        }
+        else if (result.ConditionUnavailable)
+        {
+            answer.Value = ConditionalWriteResult.Unavailable;
+        }
+
         return result;
+    }
+
+    private static ConditionalWriteResult ConditionalResultOf(WriteOutcome outcome, ConditionalWriteResult? answer)
+    {
+        if (outcome == WriteOutcome.Committed)
+        {
+            return ConditionalWriteResult.Applied;
+        }
+
+        return answer ?? (outcome == WriteOutcome.Unknown ? ConditionalWriteResult.Unknown : ConditionalWriteResult.Unavailable);
     }
 
     private static IDictionary<string, T?> WholeHash(HashRead<T> read) => read.Kind == ReadOutcome.Found && read.Fields is { } found ? found : Empty();
@@ -335,52 +355,54 @@ internal sealed partial class RoutedHashCache<T>
             : VersionDeleteRetries.SweepAsync(_versionedKeys, _sweep, version, _registration.Name, _core.StopToken);
 
     // The conditional writes take the route, the write fence and the key lock of a Set or a Remove, so a move treats them the same. The condition is evaluated by the client
-    // that holds the hash for the route (the library, or the source in the source path), and a failed condition is an answer: it does not fall back to the other client and writes
-    // nothing. Other versions of a versioned cache are not touched: the condition is about the hash of this version alone.
-    private async ValueTask<bool> FieldsStoredIfAsync(string key, string guardField, T? guardValue, IDictionary<string, T?> fields, CacheExpiry expiry, CancellationToken token)
+    // that holds the hash for the route (the library, or the source in the source path), and an answer about the condition (it did not hold, or the move state does not support it) is not
+    // a failure to send: it does not fall back to the other client and writes nothing. Other versions of a versioned cache are not touched: the condition is about the hash of this version alone.
+    private async ValueTask<ConditionalWriteResult> FieldsStoredIfAsync(string key, string guardField, T? guardValue, IDictionary<string, T?> fields, CacheExpiry expiry, CancellationToken token)
     {
         HashFields.ValidateFieldForRead(guardField);
         HashFields.ValidateForWrite(fields);
         using var admission = Admit(out var route);
         token.ThrowIfCancellationRequested();
-        var options = new HashWriteOptions(HashCacheSetOption.HashReplace, ExpiryDeadline.Of(expiry, _core.Clock, null), null);
-        var unmet = new System.Runtime.CompilerServices.StrongBox<bool>();
+
+        // Omitted and infinite are different: the deadline is null for both, and Persist says the caller asked for none.
+        var options = new HashWriteOptions(HashCacheSetOption.HashReplace, ExpiryDeadline.Of(expiry, _core.Clock, null), null) { Persist = expiry.Deadline == DateTimeOffset.MaxValue };
+        var answer = new System.Runtime.CompilerServices.StrongBox<ConditionalWriteResult?>();
         try
         {
             var outcome = await MutateAsync(
                 key,
                 route,
-                async (client, ct) => Noted(await StoreOnClientIfAsync(client, key, guardField, guardValue, fields, options, ct).ConfigureAwait(false), unmet),
+                async (client, ct) => Noted(await StoreOnClientIfAsync(client, key, guardField, guardValue, fields, options, ct).ConfigureAwait(false), answer),
                 null,
                 token,
-                () => unmet.Value).ConfigureAwait(false);
-            return outcome == WriteOutcome.Committed;
+                () => answer.Value is not null).ConfigureAwait(false);
+            return ConditionalResultOf(outcome, answer.Value);
         }
         catch (CacheUnavailableException)
         {
-            return false;
+            return ConditionalWriteResult.Unavailable;
         }
     }
 
-    private async ValueTask<bool> RemovedIfAsync(string key, string guardField, T? guardValue, CancellationToken token)
+    private async ValueTask<ConditionalWriteResult> RemovedIfAsync(string key, string guardField, T? guardValue, CancellationToken token)
     {
         HashFields.ValidateFieldForRead(guardField);
         using var admission = Admit(out var route);
-        var unmet = new System.Runtime.CompilerServices.StrongBox<bool>();
+        var answer = new System.Runtime.CompilerServices.StrongBox<ConditionalWriteResult?>();
         try
         {
             var outcome = await MutateAsync(
                 key,
                 route,
-                async (client, ct) => Noted(await client.RemoveIfAsync(key, guardField, guardValue, ct).ConfigureAwait(false), unmet),
+                async (client, ct) => Noted(await client.RemoveIfAsync(key, guardField, guardValue, ct).ConfigureAwait(false), answer),
                 null,
                 token,
-                () => unmet.Value).ConfigureAwait(false);
-            return outcome == WriteOutcome.Committed;
+                () => answer.Value is not null).ConfigureAwait(false);
+            return ConditionalResultOf(outcome, answer.Value);
         }
         catch (CacheUnavailableException)
         {
-            return false;
+            return ConditionalWriteResult.Unavailable;
         }
     }
 
@@ -389,7 +411,6 @@ internal sealed partial class RoutedHashCache<T>
         IsLive(options.Deadline)
             ? client.SetFieldsIfAsync(key, guardField, guardValue, fields, options, token)
             : client.RemoveIfAsync(key, guardField, guardValue, token);
-
     private async ValueTask<bool> FieldsRemovedAsync(string key, string[] fields, CancellationToken token)
     {
         HashFields.ValidateFieldsForWrite(fields);

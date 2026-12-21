@@ -113,7 +113,7 @@ internal sealed class InstanceWriter
         var side = program == InstanceWriteProgram.PlainSource ? RecordSide.Src : RecordSide.Dst;
         var data = _witness.Effect(group, logical, side).Data;
         var scripts = _witness.ScriptsOf(side);
-        var call = new WriteCall(group, logical, adopted.Id, effect is null ? RedisValue.Null : HashWritten, lifetime, MoveScripts.NewNonce(), null, false, effect);
+        var call = new WriteCall(group, logical, adopted.Id, effect is null ? RedisValue.Null : HashWritten, lifetime == MoveScripts.KeepLife ? MoveScripts.NoExpiry : lifetime, MoveScripts.NewNonce(), null, false, effect);
         try
         {
             // The command is not abandoned once sent: a cancellation could not tell a landed write from one never sent.

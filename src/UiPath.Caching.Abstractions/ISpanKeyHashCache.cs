@@ -70,23 +70,33 @@ public interface ISpanKeyHashCache
     ValueTask<bool> RemoveFieldsAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token = default) =>
         throw new NotSupportedException($"{GetType().Name} does not remove single fields of a hash.");
 
-    /// <summary>Merges <paramref name="fields"/> into the hash in one atomic step, only while <paramref name="guardField"/> of the stored hash holds the bytes <paramref name="guardValue"/> is written as.</summary>
+    /// <summary>Merges <paramref name="fields"/> into the hash in one atomic step, only while <paramref name="guardField"/> of the stored hash holds the bytes <paramref name="guardValue"/> is written as. Supported by the Redis hash cache and by the router's hash cache over it; a hash cache with a local memory tier, and a memory-only one, does not write conditionally.</summary>
     /// <param name="guardField">The field that is compared. It is written only when <paramref name="fields"/> names it too.</param>
     /// <param name="guardValue">Encoded with the writer the cache uses for a field value of that type under <paramref name="policy"/>, which is the encoding a field write stores; the stored bytes of the field are compared with the result, byte for byte. It matches only while the field holds exactly those bytes, so a value that another writer stored in another encoding does not match, and the encoding of the type has to be deterministic.</param>
-    /// <param name="options">Only <see cref="HashCacheEntryOptions.ExpireTime"/> and <see cref="HashCacheEntryOptions.TimeToLive"/> are used: with neither, the lifetime of the hash is left as it is; with one, the hash takes it. The metadata and the set option are ignored.</param>
-    /// <returns>True when the guard held and the fields were written; false when the hash or the field is absent, the stored bytes differ, or the write did not go out. Nothing is written for false.</returns>
+    /// <param name="options">Only <see cref="HashCacheEntryOptions.ExpireTime"/> and <see cref="HashCacheEntryOptions.TimeToLive"/> are used; the metadata and the set option are ignored. With neither, the lifetime of the hash is left as it is, and the default expiry of the cache or of its registration does not apply. With one, the hash takes it: a time to live counts from the write, an <see cref="HashCacheEntryOptions.ExpireTime"/> of <see cref="DateTimeOffset.MaxValue"/> removes the expiry, and a deadline that has passed deletes the hash, as the write does when the guard matches.</param>
+    /// <returns>
+    /// <see cref="ConditionalWriteResult.Applied"/>: the guard matched and the fields are stored.
+    /// <see cref="ConditionalWriteResult.ConditionNotMet"/>: the guard did not match, or the hash or the guard field is missing; nothing changed.
+    /// <see cref="ConditionalWriteResult.Unavailable"/>: nothing was sent (the cache is not connected or the call was cancelled first), or the keys are in a state of a move that does not support conditional writes; nothing changed, so try again later.
+    /// <see cref="ConditionalWriteResult.Unknown"/>: the command may have run and its reply was lost, so the fields may have been stored; read the hash again before acting.
+    /// </returns>
     /// <exception cref="NotSupportedException">The cache has no conditional write.</exception>
-    ValueTask<bool> SetFieldsIfFieldEqualsAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) =>
+    /// <exception cref="ArgumentOutOfRangeException">The time to live is not positive.</exception>
+    ValueTask<ConditionalWriteResult> SetFieldsIfFieldEqualsAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) =>
         throw new NotSupportedException($"{GetType().Name} does not write fields of a hash conditionally.");
 
-    /// <summary>Deletes the hash in one atomic step, only while <paramref name="guardField"/> of the stored hash holds the bytes <paramref name="guardValue"/> is written as.</summary>
+    /// <summary>Deletes the hash in one atomic step, only while <paramref name="guardField"/> of the stored hash holds the bytes <paramref name="guardValue"/> is written as. Supported where <see cref="SetFieldsIfFieldEqualsAsync{T}(CacheKey, string, T, IDictionary{string, T}, HashCacheEntryOptions, CachePolicy, CancellationToken)"/> is.</summary>
     /// <param name="guardField">The field that is compared.</param>
     /// <param name="guardValue">Compared as in <see cref="SetFieldsIfFieldEqualsAsync{T}(CacheKey, string, T, IDictionary{string, T}, HashCacheEntryOptions, CachePolicy, CancellationToken)"/>.</param>
-    /// <returns>True when the guard held and the hash was deleted; false when the hash or the field is absent, the stored bytes differ, or the delete did not go out. Nothing is deleted for false.</returns>
+    /// <returns>
+    /// <see cref="ConditionalWriteResult.Applied"/>: the guard matched and the hash is deleted.
+    /// <see cref="ConditionalWriteResult.ConditionNotMet"/>: the guard did not match, or the hash or the guard field is missing; nothing changed.
+    /// <see cref="ConditionalWriteResult.Unavailable"/>: nothing was sent, or the keys are in a state of a move that does not support conditional writes; nothing changed, so try again later.
+    /// <see cref="ConditionalWriteResult.Unknown"/>: the command may have run and its reply was lost, so the hash may have been deleted; read it again before acting.
+    /// </returns>
     /// <exception cref="NotSupportedException">The cache has no conditional delete.</exception>
-    ValueTask<bool> RemoveIfFieldEqualsAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, CachePolicy? policy, CancellationToken token = default) =>
+    ValueTask<ConditionalWriteResult> RemoveIfFieldEqualsAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, CachePolicy? policy, CancellationToken token = default) =>
         throw new NotSupportedException($"{GetType().Name} does not delete a hash conditionally.");
-
     /// <inheritdoc cref="ISpanKeyCache.RemoveManyAsync{T}(IEnumerable{CacheKey}, CancellationToken)"/>
     ValueTask<IReadOnlyList<CacheKey>> RemoveManyAsync<T>(IEnumerable<CacheKey> cacheKeys, CancellationToken token = default) =>
         this is IHashCache cache

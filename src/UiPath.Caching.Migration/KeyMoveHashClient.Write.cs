@@ -42,20 +42,20 @@ internal sealed partial class KeyMoveHashClient<T>
         return plan.Mode == KeyMoveMode.Plain ? _p.Plain.RemoveFieldsAsync(key, fields, cancellationToken) : WriteManagedAsync(key, HashWriteKind.DeleteFields, null, default, fields, plan, null, cancellationToken);
     }
 
-    // The conditional writes run on the plain path where the cache is not moving. While the group moves, the forms write two copies in steps and a condition cannot be held
-    // through both, so the call answers that the condition did not hold and writes nothing; the caller's retry finds the move finished or the state changed.
+    // The conditional writes run against the one standard copy: where the cache is not moving, and once the move is done and swept, when the in-place copy is gone and the forms leave only the standard step.
+    // While the group moves, the forms write two copies in steps and a condition cannot be held through both, so the call is not sent and answers that it is unavailable; the caller's retry finds the move finished or the state changed.
     public ValueTask<WriteResult> SetFieldsIfAsync(string key, string guardField, T? guardValue, IDictionary<string, T?> fields, HashWriteOptions options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(fields);
-        return PlanFor(write: true).Mode == KeyMoveMode.Plain
+        return RunsOnOneCopy(PlanFor(write: true))
             ? _p.Plain.SetFieldsIfAsync(key, guardField, guardValue, fields, options, cancellationToken)
-            : ValueTask.FromResult(new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true });
+            : ValueTask.FromResult(new WriteResult(WriteOutcome.NotSent) { ConditionUnavailable = true });
     }
 
     public ValueTask<WriteResult> RemoveIfAsync(string key, string guardField, T? guardValue, CancellationToken cancellationToken) =>
-        PlanFor(write: true).Mode == KeyMoveMode.Plain
+        RunsOnOneCopy(PlanFor(write: true))
             ? _p.Plain.RemoveIfAsync(key, guardField, guardValue, cancellationToken)
-            : ValueTask.FromResult(new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true });
+            : ValueTask.FromResult(new WriteResult(WriteOutcome.NotSent) { ConditionUnavailable = true });
 
     internal ValueTask<WriteResult> RemoveSharedAsync(string key, StandardDeleteSet? standards, CancellationToken cancellationToken)
     {
@@ -119,6 +119,8 @@ internal sealed partial class KeyMoveHashClient<T>
 
     // A first step that failed changed nothing, unless an earlier attempt of this write applied its marked set.
     private static WriteOutcome FirstStepFailure(Form form, WriteOutcome failed) => form.Prior ? WriteOutcome.Unknown : failed;
+
+    private static bool RunsOnOneCopy(KeyMovePlan plan) => plan.Mode == KeyMoveMode.Plain || (plan.Mode == KeyMoveMode.Done && plan.Act is { Swept: true });
 
     private static HashEntry[] EntriesOf(IReadOnlyList<KeyValuePair<string, byte[]>> stored) =>
         [.. stored.Select(e => new HashEntry(e.Key, e.Value))];

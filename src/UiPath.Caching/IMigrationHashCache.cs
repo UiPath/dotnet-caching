@@ -15,7 +15,7 @@ internal interface IMigrationHashCache
     /// <summary>Announces like <c>RemoveFieldsAsync</c>; differs only in telling a delete that was never sent from one whose result is unknown.</summary>
     ValueTask<StoreOutcome> DeleteFieldsAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token = default);
 
-    /// <summary>The compare-and-merge of <c>SetFieldsIfFieldEqualsAsync</c>, one atomic command on the primary, with the outcome told as the other writes tell it. <see cref="StoreOutcome.Failed"/> is the answer that the guard did not hold, so nothing was written. Only the lifetime of <paramref name="options"/> is used.</summary>
+    /// <summary>The compare-and-merge of <c>SetFieldsIfFieldEqualsAsync</c>, one atomic command on the primary, with the outcome told as the other writes tell it; only the Redis hash cache has it, and the one with a local tier throws <see cref="NotSupportedException"/>. <see cref="StoreOutcome.Failed"/> is the answer that the guard did not hold, so nothing was written. Only the lifetime of <paramref name="options"/> is used.</summary>
     ValueTask<StoreOutcome> WriteIfAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default);
 
     /// <summary>The compare-and-delete of <c>RemoveIfFieldEqualsAsync</c>, one atomic command on the primary. <see cref="StoreOutcome.Failed"/> is the answer that the guard did not hold, so nothing was deleted.</summary>

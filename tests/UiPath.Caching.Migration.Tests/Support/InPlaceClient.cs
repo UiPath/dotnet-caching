@@ -200,16 +200,21 @@ internal sealed class InPlaceHashSource(IConnectionMultiplexer redis, string cac
         return WriteOutcome.Committed;
     }
 
-    // The guard is the value in the older client's own format, compared byte for byte with the stored field in one script; a merge keeps the lifetime unless a deadline is given.
+    // The guard is the value in the older client's own format, compared byte for byte with the stored field in one script. A merge keeps the lifetime unless a deadline is given, and a deadline of MaxValue takes the expiry off.
     public async ValueTask<WriteResult> SetFieldsIfFieldEqualsAsync(string key, string guardField, List<long>? guardValue, IDictionary<string, List<long>?> fields, CacheExpiry expiry, CancellationToken cancellationToken)
     {
         const string script = """
             if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
-            redis.call('HSET', KEYS[1], unpack(ARGV, 4))
-            if ARGV[3] ~= '-1' then redis.call('PEXPIREAT', KEYS[1], ARGV[3]) end
+            if #ARGV >= 4 then redis.call('HSET', KEYS[1], unpack(ARGV, 4)) end
+            if ARGV[3] == '-2' then redis.call('PERSIST', KEYS[1]) elseif ARGV[3] ~= '-1' then redis.call('PEXPIREAT', KEYS[1], ARGV[3]) end
             return 1
             """;
-        var at = expiry.Deadline is { } deadline && deadline != DateTimeOffset.MaxValue ? deadline.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture) : "-1";
+        var at = expiry.Deadline switch
+        {
+            null => "-1",
+            var deadline when deadline == DateTimeOffset.MaxValue => "-2",
+            var deadline => deadline.Value.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture),
+        };
         var pairs = fields.SelectMany(f => new RedisValue[] { f.Key, f.Value is null ? RedisValue.EmptyString : InPlaceEnvelope.Write(f.Value) });
         var reply = await redis.GetDatabase().ScriptEvaluateAsync(script, [RedisKey(key)], [guardField, Guard(guardValue), at, .. pairs]).ConfigureAwait(false);
         return Answer((long)reply);

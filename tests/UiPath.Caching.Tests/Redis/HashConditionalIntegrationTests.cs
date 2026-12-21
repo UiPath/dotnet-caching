@@ -25,7 +25,7 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
         var ttl = TimeSpan.FromMinutes(10);
         (await cache.SetAsync<string>(key, Fields(("D", "json"), ("T", "100"), ("F", "1")), ttl, Ct)).Should().BeTrue();
 
-        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "100", Fields(("F", "0")), null, Ct)).Should().BeTrue();
+        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "100", Fields(("F", "0")), null, Ct)).Should().Be(ConditionalWriteResult.Applied);
 
         (await cache.GetAsync<string>(key, Ct)).Should().BeEquivalentTo(Fields(("D", "json"), ("T", "100"), ("F", "0")));
         (await cache.TimeToLiveAsync<string>(key, Ct)).Should().BeCloseTo(ttl, TimeSpan.FromSeconds(30), "the merge does not touch the lifetime");
@@ -39,7 +39,7 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
         var key = (CacheKey)$"it-{Guid.NewGuid():N}";
         (await cache.SetAsync<string>(key, Fields(("T", "101"), ("F", "1")), Ct)).Should().BeTrue();
 
-        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "100", Fields(("F", "0"), ("X", "x")), null, Ct)).Should().BeFalse();
+        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "100", Fields(("F", "0"), ("X", "x")), null, Ct)).Should().Be(ConditionalWriteResult.ConditionNotMet);
 
         (await cache.GetAsync<string>(key, Ct)).Should().BeEquivalentTo(Fields(("T", "101"), ("F", "1")));
     }
@@ -51,7 +51,7 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
         var cache = Hashes("a", fieldBatch: 100);
         var key = (CacheKey)$"it-{Guid.NewGuid():N}";
 
-        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "100", Fields(("F", "0")), null, Ct)).Should().BeFalse();
+        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "100", Fields(("F", "0")), null, Ct)).Should().Be(ConditionalWriteResult.ConditionNotMet);
 
         (await cache.ContainsAsync<string>(key, Ct)).Should().BeFalse();
     }
@@ -64,7 +64,7 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
         var key = (CacheKey)$"it-{Guid.NewGuid():N}";
         (await cache.SetAsync<string>(key, Fields(("F", "1")), Ct)).Should().BeTrue();
 
-        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "100", Fields(("F", "0")), null, Ct)).Should().BeFalse();
+        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "100", Fields(("F", "0")), null, Ct)).Should().Be(ConditionalWriteResult.ConditionNotMet);
 
         (await cache.GetAsync<string>(key, Ct)).Should().BeEquivalentTo(Fields(("F", "1")));
     }
@@ -77,7 +77,7 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
         var key = (CacheKey)$"it-{Guid.NewGuid():N}";
         (await cache.SetAsync<string>(key, Fields(("T", "1")), TimeSpan.FromMinutes(10), Ct)).Should().BeTrue();
 
-        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "1", Fields(("T", "2")), TimeSpan.FromMinutes(2), null, Ct)).Should().BeTrue();
+        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "1", Fields(("T", "2")), TimeSpan.FromMinutes(2), null, Ct)).Should().Be(ConditionalWriteResult.Applied);
 
         (await cache.GetAsync<string>(key, Ct)).Should().BeEquivalentTo(Fields(("T", "2")));
         (await cache.TimeToLiveAsync<string>(key, Ct)).Should().BeCloseTo(TimeSpan.FromMinutes(2), TimeSpan.FromSeconds(30));
@@ -91,12 +91,12 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
         var key = (CacheKey)$"it-{Guid.NewGuid():N}";
         (await cache.SetAsync<string>(key, Fields(("T", "100"), ("F", "1")), Ct)).Should().BeTrue();
 
-        (await cache.RemoveIfFieldEqualsAsync<string>(key, "T", "99", null, Ct)).Should().BeFalse();
+        (await cache.RemoveIfFieldEqualsAsync<string>(key, "T", "99", null, Ct)).Should().Be(ConditionalWriteResult.ConditionNotMet);
         (await cache.ContainsAsync<string>(key, Ct)).Should().BeTrue();
-        (await cache.RemoveIfFieldEqualsAsync<string>(key, "F", "1", null, Ct)).Should().BeTrue("the guard may be any field");
+        (await cache.RemoveIfFieldEqualsAsync<string>(key, "F", "1", null, Ct)).Should().Be(ConditionalWriteResult.Applied, "the guard may be any field");
 
         (await cache.ContainsAsync<string>(key, Ct)).Should().BeFalse();
-        (await cache.RemoveIfFieldEqualsAsync<string>(key, "T", "100", null, Ct)).Should().BeFalse("the key is gone");
+        (await cache.RemoveIfFieldEqualsAsync<string>(key, "T", "100", null, Ct)).Should().Be(ConditionalWriteResult.ConditionNotMet, "the key is gone");
     }
 
     [Fact]
@@ -107,7 +107,7 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
         var key = (CacheKey)$"it-{Guid.NewGuid():N}";
         (await cache.SetAsync<string>(key, Fields(("F", "1")), Ct)).Should().BeTrue();
 
-        (await cache.RemoveIfFieldEqualsAsync<string>(key, "T", "100", null, Ct)).Should().BeFalse();
+        (await cache.RemoveIfFieldEqualsAsync<string>(key, "T", "100", null, Ct)).Should().Be(ConditionalWriteResult.ConditionNotMet);
 
         (await cache.ContainsAsync<string>(key, Ct)).Should().BeTrue();
     }
@@ -124,8 +124,8 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
         var seen = (await cache.GetAsync<string>(key, ["T"], Ct))["T"];
         (await cache.SetAsync<string>(key, Fields(("T", "200"), ("F", "1")), new HashCacheEntryOptions(SetOption: HashCacheSetOption.HashReplace), Ct)).Should().BeTrue();
 
-        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", seen, Fields(("F", "0")), null, Ct)).Should().BeFalse();
-        (await cache.RemoveIfFieldEqualsAsync<string>(key, "T", seen, null, Ct)).Should().BeFalse();
+        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", seen, Fields(("F", "0")), null, Ct)).Should().Be(ConditionalWriteResult.ConditionNotMet);
+        (await cache.RemoveIfFieldEqualsAsync<string>(key, "T", seen, null, Ct)).Should().Be(ConditionalWriteResult.ConditionNotMet);
 
         (await cache.GetAsync<string>(key, Ct)).Should().BeEquivalentTo(Fields(("T", "200"), ("F", "1")), "the newer write stands and still needs its flush");
     }
@@ -147,7 +147,7 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
                 {
                     var current = (await cache.GetAsync<string>(key, ["N"], Ct))["N"]!;
                     var next = (int.Parse(current, System.Globalization.CultureInfo.InvariantCulture) + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
-                    if (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "N", current, Fields(("N", next)), null, Ct))
+                    if (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "N", current, Fields(("N", next)), null, Ct) == ConditionalWriteResult.Applied)
                     {
                         done++;
                     }
@@ -159,24 +159,49 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
     }
 
     [Fact]
-    public async Task A_peer_drops_its_local_copy_when_another_node_writes_conditionally()
+    public async Task A_merge_that_asks_for_no_expiry_takes_the_expiry_off_while_one_that_names_none_keeps_it()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
-        var writer = Hashes("a");
-        var peer = Hashes("b");
+        var cache = Hashes("a", fieldBatch: 100);
         var key = (CacheKey)$"it-{Guid.NewGuid():N}";
-        (await writer.SetAsync<string>(key, Fields(("T", "1"), ("F", "1")), Ct)).Should().BeTrue();
-        (await peer.GetAsync<string>(key, Ct)).Should().HaveCount(2);
+        (await cache.SetAsync<string>(key, Fields(("T", "1"), ("F", "1")), TimeSpan.FromMinutes(10), Ct)).Should().BeTrue();
 
-        (await writer.SetFieldsIfFieldEqualsAsync<string>(key, "T", "1", Fields(("F", "0")), null, Ct)).Should().BeTrue();
+        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "1", Fields(("F", "2")), null, Ct)).Should().Be(ConditionalWriteResult.Applied);
+        (await cache.TimeToLiveAsync<string>(key, Ct)).Should().NotBeNull("a merge that names no expiry keeps the one the hash has");
 
-        (await writer.GetAsync<string>(key, Ct)).Should().BeEquivalentTo(Fields(("T", "1"), ("F", "0")));
-        await EventuallyAsync(async () => (await peer.GetAsync<string>(key, Ct)).TryGetValue("F", out var seen) && seen == "0");
+        (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "1", Fields(("F", "3")), DateTimeOffset.MaxValue, null, Ct)).Should().Be(ConditionalWriteResult.Applied);
 
-        (await writer.RemoveIfFieldEqualsAsync<string>(key, "T", "1", null, Ct)).Should().BeTrue();
-        await EventuallyAsync(async () => (await peer.GetAsync<string>(key, Ct)).Count == 0);
+        (await cache.TimeToLiveAsync<string>(key, Ct)).Should().BeNull("an expiry of MaxValue is no expiry");
+        (await cache.GetAsync<string>(key, Ct)).Should().BeEquivalentTo(Fields(("T", "1"), ("F", "3")));
     }
 
+    [Fact]
+    public async Task A_nonpositive_lifetime_throws_whatever_the_state_of_the_hash()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var cache = Hashes("a", fieldBatch: 100);
+        var key = (CacheKey)$"it-{Guid.NewGuid():N}";
+
+        var act = async () => await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "1", Fields(("F", "0")), TimeSpan.Zero, null, Ct);
+
+        await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public async Task A_hash_cache_with_a_local_memory_tier_refuses_the_conditional_writes()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var layered = Hashes("a");
+        var key = (CacheKey)$"it-{Guid.NewGuid():N}";
+        (await layered.SetAsync<string>(key, Fields(("T", "1"), ("F", "1")), Ct)).Should().BeTrue();
+
+        var merge = async () => await layered.SetFieldsIfFieldEqualsAsync<string>(key, "T", "1", Fields(("F", "0")), null, Ct);
+        var removal = async () => await layered.RemoveIfFieldEqualsAsync<string>(key, "T", "1", null, Ct);
+
+        await merge.Should().ThrowAsync<NotSupportedException>();
+        await removal.Should().ThrowAsync<NotSupportedException>();
+        (await layered.GetAsync<string>(key, Ct)).Should().BeEquivalentTo(Fields(("T", "1"), ("F", "1")));
+    }
     public void Dispose()
     {
         foreach (var node in _nodes)
@@ -188,8 +213,6 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
     }
 
     private static Dictionary<string, string?> Fields(params (string Name, string? Value)[] pairs) => pairs.ToDictionary(p => p.Name, p => p.Value);
-
-    private Task<bool> EventuallyAsync(Func<Task<bool>> condition) => _signals.UntilAsync(condition, Ct);
 
     private IHashCache Hashes(string source, int fieldBatch = 1000)
     {

@@ -413,25 +413,10 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private protected void RemoveLocal(string key) =>
         _background.Apply(key, (Cache: this, Key: key), static s =>
         {
-            if (s.Cache.LocalRemoveLock(s.Key) is { } gate)
-            {
-                lock (gate)
-                {
-                    s.Cache.RemovingLocal(s.Key);
-                    s.Cache.RemoveEntry(s.Key);
-                }
-            }
-            else
-            {
-                s.Cache.RemovingLocal(s.Key);
-                s.Cache.RemoveEntry(s.Key);
-            }
-
+            s.Cache.RemovingLocal(s.Key);
+            s.Cache.RemoveEntry(s.Key);
             return true;
         });
-
-    /// <summary>A lock the removal of the key's local entry holds, taken after the key's local turn as every other holder takes it; null when the cache has none.</summary>
-    private protected virtual Lock? LocalRemoveLock(string name) => null;
 
     /// <summary>Runs in the key's local turn, before <see cref="RemoveLocal"/> takes its entry.</summary>
     private protected virtual void RemovingLocal(string name)

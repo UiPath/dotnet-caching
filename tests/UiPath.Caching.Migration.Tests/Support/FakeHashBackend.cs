@@ -24,6 +24,9 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
     /// <summary>With an unknown outcome, whether the command lands anyway, as a late commit does.</summary>
     public bool UnknownLands { get; set; }
 
+    /// <summary>A conditional write is not sent, as a key move state that does not support it answers.</summary>
+    public bool ConditionalUnavailable { get; set; }
+
     public TimeSpan? SettleWithin { get; set; }
 
     public bool? ContainsAnswer { get; set; }
@@ -263,7 +266,7 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
         SetAsync(key, fields, new HashWriteOptions(mode, expiry.Deadline), cancellationToken);
 
     ValueTask<WriteResult> ISourceHashCache<Item>.SetFieldsIfFieldEqualsAsync(string key, string guardField, Item? guardValue, IDictionary<string, Item?> fields, CacheExpiry expiry, CancellationToken cancellationToken) =>
-        SetFieldsIfAsync(key, guardField, guardValue, fields, new HashWriteOptions(HashCacheSetOption.HashReplace, expiry.Deadline), cancellationToken);
+        SetFieldsIfAsync(key, guardField, guardValue, fields, new HashWriteOptions(HashCacheSetOption.HashReplace, expiry.Deadline == DateTimeOffset.MaxValue ? null : expiry.Deadline) { Persist = expiry.Deadline == DateTimeOffset.MaxValue }, cancellationToken);
 
     ValueTask<WriteResult> ISourceHashCache<Item>.RemoveIfFieldEqualsAsync(string key, string guardField, Item? guardValue, CancellationToken cancellationToken) =>
         RemoveIfAsync(key, guardField, guardValue, cancellationToken);
@@ -307,6 +310,11 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
     // The guard is read and the effect applied under one lock, as one script does. A condition that does not hold is an answer with nothing applied.
     private WriteResult Conditional(string key, string guardField, Item? guardValue, Action effect)
     {
+        if (ConditionalUnavailable)
+        {
+            return new WriteResult(WriteOutcome.NotSent) { ConditionUnavailable = true };
+        }
+
         if (WriteOutcome != WriteOutcome.Committed && !(WriteOutcome == WriteOutcome.Unknown && UnknownLands))
         {
             return Result(WriteOutcome);
@@ -364,7 +372,7 @@ internal sealed class FakeHashBackend(Dictionary<string, StoredHash> store, Manu
                     existing.Fields[name] = value;
                 }
 
-                existing.Expiration = options.Deadline ?? existing.Expiration;
+                existing.Expiration = options.Persist ? null : options.Deadline ?? existing.Expiration;
                 return;
             }
 

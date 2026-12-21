@@ -63,11 +63,11 @@ public interface ISpanKeyHashCache<T>
         throw new NotSupportedException($"{GetType().Name} does not remove single fields of a hash.");
 
     /// <inheritdoc cref="ISpanKeyHashCache.SetFieldsIfFieldEqualsAsync{T}(CacheKey, string, T, IDictionary{string, T}, HashCacheEntryOptions, CachePolicy, CancellationToken)"/>
-    ValueTask<bool> SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CancellationToken token = default) =>
+    ValueTask<ConditionalWriteResult> SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CancellationToken token = default) =>
         throw new NotSupportedException($"{GetType().Name} does not write fields of a hash conditionally.");
 
     /// <inheritdoc cref="ISpanKeyHashCache.RemoveIfFieldEqualsAsync{T}(CacheKey, string, T, CachePolicy, CancellationToken)"/>
-    ValueTask<bool> RemoveIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, CancellationToken token = default) =>
+    ValueTask<ConditionalWriteResult> RemoveIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, CancellationToken token = default) =>
         throw new NotSupportedException($"{GetType().Name} does not delete a hash conditionally.");
 
     /// <inheritdoc cref="ISpanKeyCache.RemoveManyAsync{T}(IEnumerable{CacheKey}, CancellationToken)"/>

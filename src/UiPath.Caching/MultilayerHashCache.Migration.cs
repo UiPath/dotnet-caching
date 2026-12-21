@@ -39,30 +39,6 @@ internal sealed partial class MultilayerHashCache : IMigrationHashCache
             token);
     }
 
-    /// <summary>As <see cref="WriteAsync{T}"/>, for the compare-and-merge; the local copy goes whatever the guard says, as the inner write may have landed. An inner tier without <see cref="IMigrationHashCache"/> reports <see cref="StoreOutcome.Committed"/> for a true answer and <see cref="StoreOutcome.Unknown"/> otherwise.</summary>
-    public ValueTask<StoreOutcome> WriteIfAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) =>
-        StoredAsync<T>(
-            cacheKey,
-            async ct => _innerCache switch
-            {
-                IMigrationHashCache migration => await migration.WriteIfAsync(Composed<T>(cacheKey, ct), guardField, guardValue, values, options, policy, ct).ConfigureAwait(false),
-                ISpanKeyHashCache inner => Plain(await inner.SetFieldsIfFieldEqualsAsync(Composed<T>(cacheKey, ct), guardField, guardValue, values, options, policy, ct).ConfigureAwait(false)),
-                _ => StoreOutcome.NotSent,
-            },
-            token);
-
-    /// <summary>As <see cref="WriteIfAsync{T}"/>, for the compare-and-delete.</summary>
-    public ValueTask<StoreOutcome> DeleteIfAsync<T>(CacheKey cacheKey, string guardField, T? guardValue, CachePolicy? policy, CancellationToken token = default) =>
-        StoredAsync<T>(
-            cacheKey,
-            async ct => _innerCache switch
-            {
-                IMigrationHashCache migration => await migration.DeleteIfAsync(Composed<T>(cacheKey, ct), guardField, guardValue, policy, ct).ConfigureAwait(false),
-                ISpanKeyHashCache inner => Plain(await inner.RemoveIfFieldEqualsAsync(Composed<T>(cacheKey, ct), guardField, guardValue, policy, ct).ConfigureAwait(false)),
-                _ => StoreOutcome.NotSent,
-            },
-            token);
-
     /// <summary>As <see cref="WriteAsync{T}"/>, for the refresh of the lifetime and the metadata.</summary>
     public ValueTask<StoreOutcome> RenewAsync<T>(CacheKey cacheKey, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) =>
         StoredAsync<T>(
@@ -82,9 +58,6 @@ internal sealed partial class MultilayerHashCache : IMigrationHashCache
             token);
 
     private static StoreOutcome Plain(bool done) => done ? StoreOutcome.Committed : StoreOutcome.Unknown;
-
-    // The key the inner tier stores under: the multilayer key strategy applied, as an ordinary write sends it.
-    private CacheKey Composed<T>(CacheKey cacheKey, CancellationToken token) => _entryBuilder.BuildEntryOptions<T>(cacheKey, default, token: token).CacheKey;
 
     // The local copy goes first and every other node is told after, as for a delete; the store call is ordered with the key's other writes and is the only one that records the outcome.
     private async ValueTask<StoreOutcome> StoredAsync<T>(CacheKey cacheKey, Func<CancellationToken, ValueTask<StoreOutcome>> store, CancellationToken token)

@@ -265,10 +265,10 @@ public class HashCache<T> : IHashCache<T>, ISpanKeyHashCache<T>
     public ValueTask<bool> RemoveFieldsAsync(CacheKey cacheKey, string[] fields, CancellationToken token = default) =>
         _cache.RemoveFieldsAsync<T>(GetCacheKey(cacheKey), fields, token);
 
-    public ValueTask<bool> SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CancellationToken token = default) =>
+    public ValueTask<ConditionalWriteResult> SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CancellationToken token = default) =>
         _cache.SetFieldsIfFieldEqualsAsync(GetCacheKey(cacheKey), guardField, guardValue, fields, options, Policy, token);
 
-    public ValueTask<bool> RemoveIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, CancellationToken token = default) =>
+    public ValueTask<ConditionalWriteResult> RemoveIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, CancellationToken token = default) =>
         _cache.RemoveIfFieldEqualsAsync(GetCacheKey(cacheKey), guardField, guardValue, Policy, token);
 
     public ValueTask<IReadOnlyList<CacheKey>> RemoveManyAsync(IEnumerable<CacheKey> cacheKeys, CancellationToken token = default)

@@ -6,6 +6,10 @@ namespace UiPath.Caching.Migration.KeyMove;
 internal sealed partial class MoveScripts
 {
     public const long NoExpiry = -1;
+
+    /// <summary>For a conditional merge only: leave the life the hash has, which <see cref="NoExpiry"/> would take off.</summary>
+    public const long KeepLife = -2;
+
     public const long IdentityMismatch = -1;
     public const long Found = 2;
     public const long GateRefused = -2;

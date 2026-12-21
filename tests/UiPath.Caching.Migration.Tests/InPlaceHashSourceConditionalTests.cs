@@ -33,9 +33,9 @@ public sealed class InPlaceHashSourceConditionalTests(RedisFixture fixture) : IA
         await source.SetAsync("k", Fields(("T", 1), ("F", 1), ("D", 7)), HashCacheSetOption.KeyReplace, CacheExpiry.At(DateTimeOffset.MaxValue), Ct);
         await _redis!.GetDatabase().KeyExpireAsync(source.RedisKey("k"), TimeSpan.FromMinutes(10));
 
-        (await source.SetFieldsIfFieldEqualsAsync("k", "T", [1], Fields(("F", 0)), CacheExpiry.At(DateTimeOffset.MaxValue), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
-        var stale = await source.SetFieldsIfFieldEqualsAsync("k", "T", [2], Fields(("F", 9)), CacheExpiry.At(DateTimeOffset.MaxValue), Ct);
-        var missing = await source.SetFieldsIfFieldEqualsAsync("none", "T", [1], Fields(("F", 9)), CacheExpiry.At(DateTimeOffset.MaxValue), Ct);
+        (await source.SetFieldsIfFieldEqualsAsync("k", "T", [1], Fields(("F", 0)), CacheExpiry.Default, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        var stale = await source.SetFieldsIfFieldEqualsAsync("k", "T", [2], Fields(("F", 9)), CacheExpiry.Default, Ct);
+        var missing = await source.SetFieldsIfFieldEqualsAsync("none", "T", [1], Fields(("F", 9)), CacheExpiry.Default, Ct);
 
         stale.ConditionNotMet.Should().BeTrue();
         missing.ConditionNotMet.Should().BeTrue();
@@ -44,6 +44,32 @@ public sealed class InPlaceHashSourceConditionalTests(RedisFixture fixture) : IA
         read.Value["D"].Should().Equal(7);
         (await _redis!.GetDatabase().KeyTimeToLiveAsync(source.RedisKey("k"))).Should().BeGreaterThan(TimeSpan.FromMinutes(5), "a merge with no deadline keeps the lifetime");
         (await source.GetAsync("none", null, Ct)).Kind.Should().Be(ReadOutcome.Absent);
+    }
+
+    [Fact]
+    public async Task A_merge_with_no_fields_changes_only_the_lifetime_after_the_guard()
+    {
+        var source = new InPlaceHashSource(_redis!, _cacheName);
+        await source.SetAsync("k", Fields(("T", 1), ("D", 7)), HashCacheSetOption.KeyReplace, CacheExpiry.At(DateTimeOffset.MaxValue), Ct);
+
+        (await source.SetFieldsIfFieldEqualsAsync("k", "T", [1], Fields(), CacheExpiry.At(new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero)), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        (await _redis!.GetDatabase().KeyTimeToLiveAsync(source.RedisKey("k"))).Should().BeGreaterThan(TimeSpan.FromMinutes(5), "an empty merge still moves the expiry");
+        var stale = await source.SetFieldsIfFieldEqualsAsync("k", "T", [2], Fields(), CacheExpiry.Default, Ct);
+
+        stale.ConditionNotMet.Should().BeTrue("the guard is checked for an empty merge too");
+        (await source.GetAsync("k", null, Ct)).Value!["D"].Should().Equal(7);
+    }
+
+    [Fact]
+    public async Task A_merge_with_a_deadline_of_max_value_takes_the_expiry_off()
+    {
+        var source = new InPlaceHashSource(_redis!, _cacheName);
+        await source.SetAsync("k", Fields(("T", 1)), HashCacheSetOption.KeyReplace, CacheExpiry.At(DateTimeOffset.MaxValue), Ct);
+        await _redis!.GetDatabase().KeyExpireAsync(source.RedisKey("k"), TimeSpan.FromMinutes(10));
+
+        (await source.SetFieldsIfFieldEqualsAsync("k", "T", [1], Fields(("F", 0)), CacheExpiry.At(DateTimeOffset.MaxValue), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await _redis!.GetDatabase().KeyTimeToLiveAsync(source.RedisKey("k"))).Should().BeNull();
     }
 
     [Fact]

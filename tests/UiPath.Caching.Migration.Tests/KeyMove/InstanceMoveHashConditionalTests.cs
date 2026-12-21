@@ -5,7 +5,7 @@ using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
 // The conditional writes of the instance move hash client: in the one-copy states (off, and done after the sweep) the guard and the effect run in one script on the copy that holds the hash;
-// while the move writes two copies the call answers that the condition did not hold, and nothing is written on either side.
+// while the move writes two copies the call is not sent and is unavailable, and nothing is written on either side.
 [Collection("TwoServers")]
 [Trait("Category", "Integration")]
 public sealed class InstanceMoveHashConditionalTests(TwoServerFixture fixture)
@@ -14,6 +14,9 @@ public sealed class InstanceMoveHashConditionalTests(TwoServerFixture fixture)
 
     private static readonly HashWriteOptions Replace = new(HashCacheSetOption.KeyReplace, null);
     private static readonly HashWriteOptions Merge = new(HashCacheSetOption.HashReplace, null);
+    private static readonly HashWriteOptions NoExpiry = new(HashCacheSetOption.HashReplace, null) { Persist = true };
+    private static readonly HashWriteOptions Elapsed = new(HashCacheSetOption.HashReplace, DateTimeOffset.UnixEpoch);
+    private static readonly HashWriteOptions Later = new(HashCacheSetOption.HashReplace, new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
     public static TheoryData<string> OneCopyStages => [KeyMoveStates.Off, InstanceMoveRig.DoneSwept];
 
@@ -72,6 +75,45 @@ public sealed class InstanceMoveHashConditionalTests(TwoServerFixture fixture)
         stale.ConditionNotMet.Should().BeTrue("the guard is checked for an empty merge too");
         (await ReadAsync(client)).Should().BeEquivalentTo(Names(("T", "1"), ("D", "d")));
     }
+
+    [Theory]
+    [MemberData(nameof(OneCopyStages))]
+    public async Task A_merge_that_asks_for_no_expiry_takes_it_off_and_one_with_a_deadline_sets_it_while_one_that_names_none_keeps_it(string stage)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(stage);
+        var client = rig.HashClient;
+        (await client.SetAsync(Key, Fields(("T", "1"), ("D", "d")), Replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        var side = stage == KeyMoveStates.Off ? RecordSide.Src : RecordSide.Dst;
+        var data = rig.Data(side, Key);
+        await rig.Raw(side).KeyExpireAsync(data, TimeSpan.FromMinutes(10));
+
+        (await client.SetFieldsIfAsync(Key, "T", new Item("1"), Fields(("F", "0")), Merge, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        (await rig.Raw(side).KeyTimeToLiveAsync(data)).Should().NotBeNull("a merge that names no expiry keeps the one the hash has");
+
+        (await client.SetFieldsIfAsync(Key, "T", new Item("1"), Fields(("F", "1")), NoExpiry, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        (await rig.Raw(side).KeyTimeToLiveAsync(data)).Should().BeNull("an expiry that is asked for none is taken off");
+
+        (await client.SetFieldsIfAsync(Key, "T", new Item("1"), Fields(("F", "2")), Later, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        (await rig.Raw(side).KeyTimeToLiveAsync(data)).Should().BeGreaterThan(TimeSpan.FromDays(1));
+    }
+
+    [Theory]
+    [MemberData(nameof(OneCopyStages))]
+    public async Task A_deadline_that_has_passed_when_the_command_goes_out_deletes_the_hash_only_when_the_guard_holds(string stage)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(stage);
+        var client = rig.HashClient;
+        (await client.SetAsync(Key, Fields(("T", "1"), ("D", "d")), Replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await client.SetFieldsIfAsync(Key, "T", new Item("0"), Fields(("F", "0")), Elapsed, Ct)).ConditionNotMet.Should().BeTrue();
+        (await ReadAsync(client)).Should().BeEquivalentTo(Names(("T", "1"), ("D", "d")));
+
+        (await client.SetFieldsIfAsync(Key, "T", new Item("1"), Fields(("F", "0")), Elapsed, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        (await client.ReadAsync(Key, null, Ct)).Kind.Should().Be(ReadOutcome.Absent);
+    }
+
     [Theory]
     [MemberData(nameof(OneCopyStages))]
     public async Task A_removal_whose_guard_holds_deletes_the_hash_and_a_missing_hash_or_guard_field_never_matches(string stage)
@@ -95,7 +137,7 @@ public sealed class InstanceMoveHashConditionalTests(TwoServerFixture fixture)
 
     [Theory]
     [MemberData(nameof(MovingStages))]
-    public async Task While_the_move_writes_two_copies_a_conditional_write_answers_that_the_condition_did_not_hold_and_writes_nothing(string stage, bool reverse)
+    public async Task While_the_move_writes_two_copies_a_conditional_write_is_unavailable_and_writes_nothing(string stage, bool reverse)
     {
         await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
         await rig.UseAsync(stage, reverse);
@@ -106,8 +148,10 @@ public sealed class InstanceMoveHashConditionalTests(TwoServerFixture fixture)
         var merge = await client.SetFieldsIfAsync(Key, "T", new Item("1"), Fields(("F", "0")), Merge, Ct);
         var removal = await client.RemoveIfAsync(Key, "T", new Item("1"), Ct);
 
-        merge.ConditionNotMet.Should().BeTrue();
-        removal.ConditionNotMet.Should().BeTrue();
+        merge.ConditionUnavailable.Should().BeTrue();
+        removal.ConditionUnavailable.Should().BeTrue();
+        merge.ConditionNotMet.Should().BeFalse();
+        merge.Outcome.Should().Be(WriteOutcome.NotSent);
         (await ReadAsync(client)).Should().BeEquivalentTo(before);
     }
 

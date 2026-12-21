@@ -20,7 +20,7 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         var (node, target, other) = Node(mode);
         Seed("k");
 
-        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().BeTrue();
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().Be(ConditionalWriteResult.Applied);
 
         Hashes["k"].Fields.Should().Equal(new Dictionary<string, Item?> { [Guard] = Held, ["F"] = new Item("0"), ["D"] = new Item("data") });
         target.ConditionalSets.Should().Be(1);
@@ -35,7 +35,7 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         var (node, target, other) = Node(mode);
         Seed("k");
 
-        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Stale, Flag("0"), Ct)).Should().BeFalse();
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Stale, Flag("0"), Ct)).Should().Be(ConditionalWriteResult.ConditionNotMet);
 
         Hashes["k"].Fields["F"].Should().Be(new Item("1"));
         target.ConditionalSets.Should().Be(1);
@@ -50,8 +50,8 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         var (node, _, _) = Node(mode);
         Hashes["bare"] = new StoredHash { Fields = new Dictionary<string, Item?> { ["D"] = new Item("data") } };
 
-        (await node.Surface.SetFieldsIfFieldEqualsAsync("none", Guard, Held, Flag("0"), Ct)).Should().BeFalse();
-        (await node.Surface.SetFieldsIfFieldEqualsAsync("bare", Guard, Held, Flag("0"), Ct)).Should().BeFalse();
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("none", Guard, Held, Flag("0"), Ct)).Should().Be(ConditionalWriteResult.ConditionNotMet);
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("bare", Guard, Held, Flag("0"), Ct)).Should().Be(ConditionalWriteResult.ConditionNotMet);
 
         Hashes.Keys.Should().BeEquivalentTo("bare");
         Hashes["bare"].Fields.Keys.Should().Equal("D");
@@ -65,11 +65,11 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         Seed("k");
         Seed("m");
 
-        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Stale, Ct)).Should().BeFalse();
+        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Stale, Ct)).Should().Be(ConditionalWriteResult.ConditionNotMet);
         Hashes.Should().ContainKey("k");
-        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Held, Ct)).Should().BeTrue();
+        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Held, Ct)).Should().Be(ConditionalWriteResult.Applied);
         Hashes.Should().NotContainKey("k");
-        (await node.Surface.RemoveIfFieldEqualsAsync("gone", Guard, Held, Ct)).Should().BeFalse();
+        (await node.Surface.RemoveIfFieldEqualsAsync("gone", Guard, Held, Ct)).Should().Be(ConditionalWriteResult.ConditionNotMet);
 
         target.ConditionalRemoves.Should().Be(3);
         target.Removes.Should().Be(0);
@@ -84,8 +84,8 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         Seed("k");
         library.WriteOutcome = WriteOutcome.NotSent;
 
-        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().BeTrue();
-        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Held, Ct)).Should().BeTrue();
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().Be(ConditionalWriteResult.Applied);
+        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Held, Ct)).Should().Be(ConditionalWriteResult.Applied);
 
         library.ConditionalSets.Should().Be(1);
         source.ConditionalSets.Should().Be(1);
@@ -100,7 +100,7 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         Seed("k");
         library.WriteOutcome = WriteOutcome.Unknown;
 
-        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().BeFalse();
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().Be(ConditionalWriteResult.Unknown);
 
         source.ConditionalSets.Should().Be(0, "an unknown outcome is never replayed on the other client");
     }
@@ -113,10 +113,10 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         Seed("k");
         var life = TimeSpan.FromMinutes(5);
 
-        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), life, Ct)).Should().BeTrue();
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), life, Ct)).Should().Be(ConditionalWriteResult.Applied);
         target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, Clock.GetUtcNow() + life));
-        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("1"), Ct)).Should().BeTrue();
-        target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, mode == "library" ? null : DateTimeOffset.MaxValue));
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("1"), Ct)).Should().Be(ConditionalWriteResult.Applied);
+        target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, null));
     }
 
     [Fact]
@@ -153,7 +153,7 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         gate.SetResult();
 
         (await set).Should().BeTrue();
-        (await flush).Should().BeFalse("the guard no longer holds");
+        (await flush).Should().Be(ConditionalWriteResult.ConditionNotMet, "the guard no longer holds");
         Hashes["k"].Fields[Guard].Should().Be(new Item("2"));
         Hashes["k"].Fields["F"].Should().Be(new Item("1"), "the flag the newer write set is not cleared");
     }
@@ -165,8 +165,8 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         node.Router.Start();
         Seed("k");
 
-        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().BeFalse();
-        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Held, Ct)).Should().BeFalse();
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().Be(ConditionalWriteResult.Unavailable);
+        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Held, Ct)).Should().Be(ConditionalWriteResult.Unavailable);
 
         Hashes.Should().ContainKey("k");
         node.Library.ConditionalSets.Should().Be(0);
@@ -181,9 +181,68 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         var target = mode == "library" ? node.Library : node.Source;
         Seed("k");
 
-        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().BeTrue();
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().Be(ConditionalWriteResult.Applied);
 
-        target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, mode == "library" ? null : DateTimeOffset.MaxValue));
+        target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, null));
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task A_merge_that_asks_for_no_expiry_is_told_apart_from_one_that_names_none(string mode)
+    {
+        var (node, target, _) = Node(mode);
+        Seed("k");
+        Hashes["k"].Expiration = Clock.GetUtcNow().AddHours(1);
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), DateTimeOffset.MaxValue, Ct)).Should().Be(ConditionalWriteResult.Applied);
+
+        target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, null) { Persist = true });
+        Hashes["k"].Expiration.Should().BeNull();
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task A_merge_the_move_state_does_not_support_is_unavailable_writes_nothing_and_does_not_fall_back(string mode)
+    {
+        var (node, target, other) = Node(mode);
+        Seed("k");
+        target.ConditionalUnavailable = true;
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().Be(ConditionalWriteResult.Unavailable);
+        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Held, Ct)).Should().Be(ConditionalWriteResult.Unavailable);
+
+        Hashes["k"].Fields["F"].Should().Be(new Item("1"));
+        other.ConditionalSets.Should().Be(0);
+        other.ConditionalRemoves.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_conditional_write_that_neither_client_sent_is_unavailable()
+    {
+        var (node, library, source) = Node("library");
+        Seed("k");
+        library.WriteOutcome = WriteOutcome.NotSent;
+        source.WriteOutcome = WriteOutcome.NotSent;
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), Ct)).Should().Be(ConditionalWriteResult.Unavailable);
+        (await node.Surface.RemoveIfFieldEqualsAsync("k", Guard, Held, Ct)).Should().Be(ConditionalWriteResult.Unavailable);
+
+        Hashes.Should().ContainKey("k");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-3)]
+    public async Task A_nonpositive_lifetime_is_rejected_before_any_route_is_chosen(int seconds)
+    {
+        var (node, library, source) = Node("library");
+        Seed("k");
+
+        var act = async () => await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), TimeSpan.FromSeconds(seconds), Ct);
+
+        await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        library.Log.Should().BeEmpty();
+        source.Log.Should().BeEmpty();
     }
 
     [Fact]
@@ -194,9 +253,9 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         Seed("m");
         var past = Clock.GetUtcNow().AddMinutes(-1);
 
-        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Stale, Flag("0"), past, Ct)).Should().BeFalse();
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Stale, Flag("0"), past, Ct)).Should().Be(ConditionalWriteResult.ConditionNotMet);
         Hashes.Should().ContainKey("k");
-        (await node.Surface.SetFieldsIfFieldEqualsAsync("m", Guard, Held, Flag("0"), past, Ct)).Should().BeTrue();
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("m", Guard, Held, Flag("0"), past, Ct)).Should().Be(ConditionalWriteResult.Applied);
 
         Hashes.Should().NotContainKey("m");
         library.ConditionalSets.Should().Be(0);
@@ -221,6 +280,7 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         library.Log.Should().BeEmpty();
         source.Log.Should().BeEmpty();
     }
+
     private static Dictionary<string, Item?> Flag(string value) => new Dictionary<string, Item?> { ["F"] = new Item(value) };
 
     private void Seed(string key) =>

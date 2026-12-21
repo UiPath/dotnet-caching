@@ -15,7 +15,7 @@ public interface ISourceHashCache<T>
 
     /// <summary>Merges <paramref name="fields"/> into the hash only while <paramref name="guardField"/> holds <paramref name="guardValue"/>, in one atomic step on the source.</summary>
     /// <param name="guardValue">The value the guard field must hold, as the application's own client reads it back. The adapter compares it in the format it stores, which for an older client that keeps raw values is the raw bytes; a missing hash or field never matches.</param>
-    /// <param name="expiry">As for <see cref="SetAsync"/>; <see cref="DateTimeOffset.MaxValue"/> keeps the lifetime the hash already has.</param>
+    /// <param name="expiry">An absolute deadline from the router, which has not passed when the call is made; <see cref="DateTimeOffset.MaxValue"/> means to take the expiry off the hash. <c>default</c> (<see cref="CacheExpiry.Default"/>) keeps the lifetime the hash already has.</param>
     /// <returns>Committed when the condition held and the fields were written; a result with <see cref="WriteResult.ConditionNotMet"/> set when the condition did not hold and nothing was written.</returns>
     ValueTask<WriteResult> SetFieldsIfFieldEqualsAsync(string key, string guardField, T? guardValue, IDictionary<string, T?> fields, CacheExpiry expiry, CancellationToken cancellationToken);
 

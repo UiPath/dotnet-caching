@@ -137,56 +137,59 @@ public partial interface IHashCache<T>
     /// <inheritdoc cref="ISpanKeyHashCache.SetFieldsIfFieldEqualsAsync{T}(CacheKey, string, T, IDictionary{string, T}, HashCacheEntryOptions, CachePolicy, CancellationToken)"/>
     /// <remarks>The lifetime of the hash is left as it is.</remarks>
     /// <exception cref="NotSupportedException">The cache does not implement <see cref="ISpanKeyHashCache{T}"/>.</exception>
-    sealed ValueTask<bool> SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, CancellationToken token = default) =>
+    sealed ValueTask<ConditionalWriteResult> SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, CancellationToken token = default) =>
         SetFieldsIfFieldEqualsAsync(cacheKey, guardField, guardValue, fields, default(HashCacheEntryOptions), token);
 
     /// <inheritdoc cref="ISpanKeyHashCache.SetFieldsIfFieldEqualsAsync{T}(CacheKey, string, T, IDictionary{string, T}, HashCacheEntryOptions, CachePolicy, CancellationToken)"/>
     /// <remarks>The hash lives <paramref name="expiration"/> from the write.</remarks>
-    sealed ValueTask<bool> SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, TimeSpan expiration, CancellationToken token = default) =>
+    sealed ValueTask<ConditionalWriteResult> SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, TimeSpan expiration, CancellationToken token = default) =>
         SetFieldsIfFieldEqualsAsync(cacheKey, guardField, guardValue, fields, new HashCacheEntryOptions(TimeToLive: expiration), token);
 
     /// <inheritdoc cref="ISpanKeyHashCache.SetFieldsIfFieldEqualsAsync{T}(CacheKey, string, T, IDictionary{string, T}, HashCacheEntryOptions, CachePolicy, CancellationToken)"/>
     /// <remarks>The hash expires at <paramref name="expiration"/>.</remarks>
-    sealed ValueTask<bool> SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, DateTimeOffset expiration, CancellationToken token = default) =>
+    sealed ValueTask<ConditionalWriteResult> SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, DateTimeOffset expiration, CancellationToken token = default) =>
         SetFieldsIfFieldEqualsAsync(cacheKey, guardField, guardValue, fields, new HashCacheEntryOptions(ExpireTime: expiration), token);
 
     /// <inheritdoc cref="ISpanKeyHashCache.SetFieldsIfFieldEqualsAsync{T}(CacheKey, string, T, IDictionary{string, T}, HashCacheEntryOptions, CachePolicy, CancellationToken)"/>
     /// <exception cref="NotSupportedException">The cache does not implement <see cref="ISpanKeyHashCache{T}"/>.</exception>
-    sealed ValueTask<bool> SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CancellationToken token = default) =>
-        this is ISpanKeyHashCache<T> conditional
+    sealed ValueTask<ConditionalWriteResult> SetFieldsIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CancellationToken token = default)
+    {
+        ConditionalWriteArguments.ThrowIfNotPositive(options);
+        return this is ISpanKeyHashCache<T> conditional
             ? conditional.SetFieldsIfFieldEqualsAsync(cacheKey, guardField, guardValue, fields, options, token)
             : throw new NotSupportedException($"{GetType().Name} does not write fields of a hash conditionally.");
+    }
 
     /// <inheritdoc cref="SetFieldsIfFieldEqualsAsync(CacheKey, string, T, IDictionary{string, T}, CancellationToken)"/>
     [OverloadResolutionPriority(2)]
-    sealed ValueTask<bool> SetFieldsIfFieldEqualsAsync(ref CacheKeyHandler cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, CancellationToken token = default) =>
+    sealed ValueTask<ConditionalWriteResult> SetFieldsIfFieldEqualsAsync(ref CacheKeyHandler cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, CancellationToken token = default) =>
         SetFieldsIfFieldEqualsAsync(cacheKey.ToCacheKey(), guardField, guardValue, fields, token);
 
     /// <inheritdoc cref="SetFieldsIfFieldEqualsAsync(CacheKey, string, T, IDictionary{string, T}, TimeSpan, CancellationToken)"/>
     [OverloadResolutionPriority(2)]
-    sealed ValueTask<bool> SetFieldsIfFieldEqualsAsync(ref CacheKeyHandler cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, TimeSpan expiration, CancellationToken token = default) =>
+    sealed ValueTask<ConditionalWriteResult> SetFieldsIfFieldEqualsAsync(ref CacheKeyHandler cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, TimeSpan expiration, CancellationToken token = default) =>
         SetFieldsIfFieldEqualsAsync(cacheKey.ToCacheKey(), guardField, guardValue, fields, expiration, token);
 
     /// <inheritdoc cref="SetFieldsIfFieldEqualsAsync(CacheKey, string, T, IDictionary{string, T}, DateTimeOffset, CancellationToken)"/>
     [OverloadResolutionPriority(2)]
-    sealed ValueTask<bool> SetFieldsIfFieldEqualsAsync(ref CacheKeyHandler cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, DateTimeOffset expiration, CancellationToken token = default) =>
+    sealed ValueTask<ConditionalWriteResult> SetFieldsIfFieldEqualsAsync(ref CacheKeyHandler cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, DateTimeOffset expiration, CancellationToken token = default) =>
         SetFieldsIfFieldEqualsAsync(cacheKey.ToCacheKey(), guardField, guardValue, fields, expiration, token);
 
     /// <inheritdoc cref="SetFieldsIfFieldEqualsAsync(CacheKey, string, T, IDictionary{string, T}, HashCacheEntryOptions, CancellationToken)"/>
     [OverloadResolutionPriority(2)]
-    sealed ValueTask<bool> SetFieldsIfFieldEqualsAsync(ref CacheKeyHandler cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CancellationToken token = default) =>
+    sealed ValueTask<ConditionalWriteResult> SetFieldsIfFieldEqualsAsync(ref CacheKeyHandler cacheKey, string guardField, T? guardValue, IDictionary<string, T?> fields, HashCacheEntryOptions options, CancellationToken token = default) =>
         SetFieldsIfFieldEqualsAsync(cacheKey.ToCacheKey(), guardField, guardValue, fields, options, token);
 
     /// <inheritdoc cref="ISpanKeyHashCache.RemoveIfFieldEqualsAsync{T}(CacheKey, string, T, CachePolicy, CancellationToken)"/>
     /// <exception cref="NotSupportedException">The cache does not implement <see cref="ISpanKeyHashCache{T}"/>.</exception>
-    sealed ValueTask<bool> RemoveIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, CancellationToken token = default) =>
+    sealed ValueTask<ConditionalWriteResult> RemoveIfFieldEqualsAsync(CacheKey cacheKey, string guardField, T? guardValue, CancellationToken token = default) =>
         this is ISpanKeyHashCache<T> conditional
             ? conditional.RemoveIfFieldEqualsAsync(cacheKey, guardField, guardValue, token)
             : throw new NotSupportedException($"{GetType().Name} does not delete a hash conditionally.");
 
     /// <inheritdoc cref="RemoveIfFieldEqualsAsync(CacheKey, string, T, CancellationToken)"/>
     [OverloadResolutionPriority(2)]
-    sealed ValueTask<bool> RemoveIfFieldEqualsAsync(ref CacheKeyHandler cacheKey, string guardField, T? guardValue, CancellationToken token = default) =>
+    sealed ValueTask<ConditionalWriteResult> RemoveIfFieldEqualsAsync(ref CacheKeyHandler cacheKey, string guardField, T? guardValue, CancellationToken token = default) =>
         RemoveIfFieldEqualsAsync(cacheKey.ToCacheKey(), guardField, guardValue, token);
 
     /// <inheritdoc cref="ISpanKeyCache.RemoveManyAsync{T}(IEnumerable{CacheKey}, CancellationToken)"/>
