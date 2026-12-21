@@ -83,6 +83,61 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
         (await cache.TimeToLiveAsync<string>(key, Ct)).Should().BeCloseTo(TimeSpan.FromMinutes(2), TimeSpan.FromSeconds(30));
     }
 
+    // The deadline reaches the server as the instant it names, so the server's clock decides whether it has passed, not a span counted before the command was sent.
+    [Fact]
+    public async Task A_merge_with_a_deadline_the_server_has_passed_ends_the_hash_though_the_clock_of_the_cache_has_not_reached_it()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var cache = Hashes("a", fieldBatch: 100);
+        var key = (CacheKey)$"it-{Guid.NewGuid():N}";
+        (await cache.SetAsync<string>(key, Fields(("T", "1"), ("F", "1")), TimeSpan.FromMinutes(10), Ct)).Should().BeTrue();
+        _time.StepUtc(TimeSpan.FromHours(-1));
+        var deadline = _time.GetUtcNow().AddMinutes(1);
+
+        var applied = await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "1", Fields(("F", "0")), deadline, null, Ct);
+
+        applied.Should().Be(ConditionalWriteResult.Applied);
+        (await cache.ContainsAsync<string>(key, Ct)).Should().BeFalse("the server had passed the deadline when the script ran");
+    }
+    // The server turns the deadline into the time left, so the user needs no command beyond the expiry commands a write has always used.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_merge_with_a_deadline_needs_no_command_beyond_the_ones_a_cache_user_already_had(bool passed)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var user = $"nopexpireat{Guid.NewGuid():N}"[..20];
+        await using var admin = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        await admin.GetDatabase().ExecuteAsync("ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-pexpireat");
+        try
+        {
+            var cache = Hashes("a", fieldBatch: 100, connectionString: $"{fixture.ConnectionString},user={user},password=pw");
+            var key = (CacheKey)$"it-{Guid.NewGuid():N}";
+            (await cache.SetAsync<string>(key, Fields(("T", "1"), ("F", "1")), TimeSpan.FromMinutes(30), Ct)).Should().BeTrue();
+            if (passed)
+            {
+                _time.StepUtc(TimeSpan.FromHours(-1));
+            }
+
+            var deadline = _time.GetUtcNow().AddMinutes(passed ? 1 : 10);
+
+            (await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "1", Fields(("F", "0")), deadline, null, Ct)).Should().Be(ConditionalWriteResult.Applied);
+
+            if (passed)
+            {
+                (await cache.ContainsAsync<string>(key, Ct)).Should().BeFalse("the server had passed the deadline");
+            }
+            else
+            {
+                (await cache.GetAsync<string>(key, Ct)).Should().BeEquivalentTo(Fields(("T", "1"), ("F", "0")));
+                (await cache.TimeToLiveAsync<string>(key, Ct)).Should().BeCloseTo(TimeSpan.FromMinutes(10), TimeSpan.FromSeconds(30));
+            }
+        }
+        finally
+        {
+            await admin.GetDatabase().ExecuteAsync("ACL", "DELUSER", user);
+        }
+    }
     [Fact]
     public async Task A_remove_whose_guard_holds_deletes_the_hash_and_one_that_differs_keeps_it()
     {
@@ -244,13 +299,13 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
 
     private static Dictionary<string, string?> Fields(params (string Name, string? Value)[] pairs) => pairs.ToDictionary(p => p.Name, p => p.Value);
 
-    private IHashCache Hashes(string source, int fieldBatch = 1000)
+    private IHashCache Hashes(string source, int fieldBatch = 1000, string? connectionString = null)
     {
         var provider = new ServiceCollection().AddSingleton<TimeProvider>(_time)
             .AddCaching(
                 b =>
                 {
-                    b.AddRedisConnection(o => o.ConnectionString = fixture.ConnectionString);
+                    b.AddRedisConnection(o => o.ConnectionString = connectionString ?? fixture.ConnectionString);
                     b.AddRedis(o => o.HashFieldBatchSize = fieldBatch);
                     b.AddBroadcast();
                     b.AddInMemoryRedis(o => o.LocalMaxExpiration = TimeSpan.FromMinutes(1));

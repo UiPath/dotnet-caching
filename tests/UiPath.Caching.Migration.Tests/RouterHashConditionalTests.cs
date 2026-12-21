@@ -114,9 +114,21 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         var life = TimeSpan.FromMinutes(5);
 
         (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), life, Ct)).Should().Be(ConditionalWriteResult.Applied);
-        target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, Clock.GetUtcNow() + life));
+        if (mode == "library")
+        {
+            target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, null) { Relative = life }, "a relative life reaches the client as a span, which the client counts when it sends");
+        }
+        else
+        {
+            target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, Clock.GetUtcNow() + life), "a source reads the deadline, so the span becomes one when it is sent");
+        }
+
+        Hashes["k"].Expiration.Should().Be(Clock.GetUtcNow() + life, "the hash lives that long from the send");
         (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("1"), Ct)).Should().Be(ConditionalWriteResult.Applied);
         target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, null));
+        var deadline = Clock.GetUtcNow() + life;
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("2"), new HashCacheEntryOptions(ExpireTime: deadline), Ct)).Should().Be(ConditionalWriteResult.Applied);
+        target.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, deadline), "a deadline that was given is sent as it is");
     }
 
     [Fact]
@@ -194,7 +206,18 @@ public sealed class RouterHashConditionalTests : RouterTestBase
         (await set).Should().BeTrue();
         (await flush).Should().Be(ConditionalWriteResult.Applied, "the life had not started while the call waited, so the merge is not turned into a delete");
         Hashes["k"].Fields["F"].Should().Be(new Item("0"));
-        library.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, Clock.GetUtcNow() + life));
+        library.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, null) { Relative = life });
+    }
+
+    [Fact]
+    public async Task A_relative_life_that_is_too_long_to_be_a_deadline_keeps_the_lifetime_the_hash_has_as_it_did_before()
+    {
+        var (node, library, _) = Node("library");
+        Seed("k");
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), TimeSpan.FromDays(4_000_000), Ct)).Should().Be(ConditionalWriteResult.Applied);
+
+        library.LastOptions.Should().Be(new HashWriteOptions(HashCacheSetOption.HashReplace, null));
     }
 
     [Theory]

@@ -49,6 +49,40 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
     }
 
     [Fact]
+    public void A_hash_codec_asks_for_the_policy_at_every_guard_encode_and_lets_a_failure_through()
+    {
+        var cache = new RecordingHashCodecCache();
+        var current = WriteFormats.Envelope;
+        var codec = new LibraryKeyMoveHashCodec<Item>(cache, 1024, 16, true, () => new WriteLease(current, null));
+
+        var guard = codec.EncodeGuard("_revision_", new Item("5"), out var lease);
+        lease.Dispose();
+        cache.FailGuards = true;
+        var refused = () => codec.EncodeGuard("_revision_", new Item("5"), out _);
+
+        guard.Key.Should().Be("_revision_");
+        cache.Policies.Should().ContainSingle().Which.Should().Be(WriteFormats.Envelope);
+        refused.Should().Throw<ArgumentException>("the failure of the cache reaches the caller as it is");
+    }
+
+    [Fact]
+    public void A_codec_that_does_not_encode_guards_of_its_own_encodes_the_guard_as_a_single_user_field()
+    {
+        var cache = new FieldCache();
+        IByteHashCodecCache byteCache = cache;
+        IKeyMoveHashCodec<Item> hashCodec = new FieldHashCodec();
+
+        var viaCache = byteCache.EncodeGuard("g", "5", null);
+        var viaCodec = hashCodec.EncodeGuard("g", new Item("5"), out var lease);
+        using var held = lease;
+
+        viaCache.Key.Should().Be("g");
+        viaCache.Value.Should().Equal(1, 2);
+        viaCodec.Key.Should().Be("g");
+        viaCodec.Value.Should().Equal(3);
+    }
+
+    [Fact]
     public void A_binder_gives_each_in_place_codec_the_policy_of_its_group_and_leaves_the_standard_side_alone()
     {
         var inPlace = new RecordingCodecCache();
@@ -281,11 +315,48 @@ public sealed class KeyMoveInPlaceFormatTests(RedisFixture fixture)
         }
     }
 
+    private sealed class FieldCache : IByteHashCodecCache
+    {
+        public bool CachesNulls => false;
+
+        public IReadOnlyList<KeyValuePair<string, byte[]>> EncodeFields<T>(IDictionary<string, T?> values, IDictionary<string, string?>? metadata, CachePolicy? policy) => throw new NotSupportedException();
+
+        public IReadOnlyList<KeyValuePair<string, byte[]>> EncodeUserFields<T>(IDictionary<string, T?> values, CachePolicy? policy) =>
+            [.. values.Select(v => new KeyValuePair<string, byte[]>(v.Key, [1, 2]))];
+
+        public HashDecode<T> DecodeFields<T>(IReadOnlyCollection<KeyValuePair<string, byte[]>> stored, CachePolicy? policy, bool quiet = false) => throw new NotSupportedException();
+    }
+
+    private sealed class FieldHashCodec : IKeyMoveHashCodec<Item>
+    {
+        public bool CachesNulls => false;
+
+        public bool CarriesMetadata => false;
+
+        public IReadOnlyList<KeyValuePair<string, byte[]>> EncodeFields(IDictionary<string, Item?> fields, IDictionary<string, string?>? metadata) =>
+            [.. fields.Select(f => new KeyValuePair<string, byte[]>(f.Key, [3]))];
+
+        public DecodedHash<Item> DecodeFields(IReadOnlyCollection<KeyValuePair<string, byte[]>> stored, bool capped = true) => throw new NotSupportedException();
+    }
+
     private sealed class RecordingHashCodecCache : IByteHashCodecCache
     {
+        public bool FailGuards { get; set; }
+
         public List<CachePolicy?> Policies { get; } = [];
 
         public bool CachesNulls => false;
+
+        public KeyValuePair<string, byte[]> EncodeGuard<T>(string field, T? value, CachePolicy? policy)
+        {
+            if (FailGuards)
+            {
+                throw new ArgumentException("refused");
+            }
+
+            Policies.Add(policy);
+            return new KeyValuePair<string, byte[]>(field, [9]);
+        }
 
         public IReadOnlyList<KeyValuePair<string, byte[]>> EncodeFields<T>(IDictionary<string, T?> values, IDictionary<string, string?>? metadata, CachePolicy? policy)
         {

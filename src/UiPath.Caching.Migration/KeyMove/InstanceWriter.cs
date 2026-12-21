@@ -87,13 +87,19 @@ internal sealed class InstanceWriter
     /// A condition that did not hold is not sent with <see cref="InstanceWriteResult.ConditionNotMet"/> and wrote nothing.
     /// </summary>
     internal async Task<InstanceWriteResult> WriteHashIfAsync(
-        string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, string guardField, RedisValue guard, InstanceHashEffect? effect, long lifetime, CancellationToken cancellationToken)
+        string group, string logical, InstanceMoveCacheRequirements cache, StateRecord adopted, string guardField, RedisValue guard, InstanceHashEffect? effect, long lifetime, bool absolute, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(group);
         ArgumentException.ThrowIfNullOrEmpty(logical);
         ArgumentNullException.ThrowIfNull(cache);
         ArgumentNullException.ThrowIfNull(adopted);
-        cancellationToken.ThrowIfCancellationRequested();
+
+        // A token that was cancelled before the command is built stops it from being sent: that is not sent, not a throw, so the caller learns that nothing can have changed.
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.Cancelled);
+        }
+
         if (IsBroken(group, adopted.Id))
         {
             return new InstanceWriteResult(InstanceWriteOutcome.Closed, InstanceWriteResult.ContractBroken);
@@ -113,13 +119,13 @@ internal sealed class InstanceWriter
         var side = program == InstanceWriteProgram.PlainSource ? RecordSide.Src : RecordSide.Dst;
         var data = _witness.Effect(group, logical, side).Data;
         var scripts = _witness.ScriptsOf(side);
-        var call = new WriteCall(group, logical, adopted.Id, effect is null ? RedisValue.Null : HashWritten, lifetime == MoveScripts.KeepLife ? MoveScripts.NoExpiry : lifetime, MoveScripts.NewNonce(), null, false, effect);
+        var call = new WriteCall(group, logical, adopted.Id, effect is null ? RedisValue.Null : HashWritten, absolute || lifetime == MoveScripts.KeepLife ? MoveScripts.NoExpiry : lifetime, MoveScripts.NewNonce(), null, false, effect);
         try
         {
             // The command is not abandoned once sent: a cancellation could not tell a landed write from one never sent.
             bool? applied = effect is null
                 ? await scripts.PlainDeleteIfAsync(data, guardField, guard).ConfigureAwait(false)
-                : await scripts.PlainHashIfAsync(data, guardField, guard, effect, lifetime).ConfigureAwait(false);
+                : await scripts.PlainHashIfAsync(data, guardField, guard, effect, lifetime, absolute).ConfigureAwait(false);
             return applied switch
             {
                 null => new InstanceWriteResult(InstanceWriteOutcome.NotSent, CheckedMoveResult.HashScriptsRequired),
@@ -129,7 +135,7 @@ internal sealed class InstanceWriter
         }
         catch (Exception ex) when (Failure(ex))
         {
-            return await FailedAsync(call, ex, side, first: true, cancellationToken, ProbeOf(call.Value)).ConfigureAwait(false);
+            return await FailedAsync(call, ex, side, first: true, cancellationToken, ProbeOf(call.Value), conditional: true).ConfigureAwait(false);
         }
     }
 
@@ -619,10 +625,13 @@ internal sealed class InstanceWriter
 
     // A command that was never sent leaves a first step unapplied; anything else may have landed. A source that is down, silent or unable to serve counts for the breaker, a command that never reached it included: that is how an unreachable source shows.
     // A transaction the server discarded hides its cause, so a write of nothing sent alone to the same primary tells a refusal to serve from a client error.
-    private async Task<InstanceWriteResult> FailedAsync(WriteCall call, Exception exception, RecordSide side, bool first, CancellationToken cancellationToken, SourceProbe probe = SourceProbe.Delete)
+    private async Task<InstanceWriteResult> FailedAsync(WriteCall call, Exception exception, RecordSide side, bool first, CancellationToken cancellationToken, SourceProbe probe = SourceProbe.Delete, bool conditional = false)
     {
         await CountSourceFailureAsync(call, exception, side, probe, cancellationToken).ConfigureAwait(false);
-        var outcome = first && MoveScripts.CheckedWriteWasNotSent(exception) ? InstanceWriteOutcome.NotSent : InstanceWriteOutcome.Unknown;
+
+        // A conditional write is one script: an EVAL the server refused ran none of it, which a write of several steps cannot tell from one that landed.
+        var notSent = conditional ? MoveScripts.ConditionalWriteWasNotSent(exception) : MoveScripts.CheckedWriteWasNotSent(exception);
+        var outcome = first && notSent ? InstanceWriteOutcome.NotSent : InstanceWriteOutcome.Unknown;
         return new InstanceWriteResult(outcome, exception.Message);
     }
 

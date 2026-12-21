@@ -11,6 +11,7 @@ namespace UiPath.Caching.Tests.Redis;
 public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testContextAccessor)
 {
     private static readonly Dictionary<string, string?> Fields = new() { ["F"] = "0" };
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
 
     private readonly ManualTimeProvider _time = new(DateTimeOffset.UnixEpoch);
     private readonly IDatabase _database = Substitute.For<IDatabase>();
@@ -49,7 +50,7 @@ public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testConte
     }
 
     [Fact]
-    public async Task The_life_is_sent_as_milliseconds_keep_persist_or_over_by_what_the_options_name()
+    public async Task The_life_is_sent_as_milliseconds_or_a_deadline_keep_persist_or_over_by_what_the_options_name()
     {
         var sut = Create();
         var sent = new List<string>();
@@ -67,7 +68,44 @@ public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testConte
         await Merge(sut, new HashCacheEntryOptions(ExpireTime: _time.GetUtcNow().AddMinutes(1)));
         await Merge(sut, new HashCacheEntryOptions(ExpireTime: _time.GetUtcNow().AddMinutes(-1)));
 
-        sent.Should().Equal("-1", "30000", "-2", "-2", "60000", "0");
+        sent.Should().Equal("-1", "30000", "-2", "-2", "@60000", "0");
+    }
+
+    [Fact]
+    public async Task A_deadline_is_sent_as_the_instant_it_names_so_the_server_judges_it_and_not_as_a_span_counted_here()
+    {
+        var sut = Create();
+        var sent = new List<string>();
+        _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>())
+            .Returns(call =>
+            {
+                sent.Add((string)((RedisValue[])call.Args()[2])[2]!);
+                return Task.FromResult(RedisResult.Create((RedisValue)1L));
+            });
+        var deadline = new DateTimeOffset(2030, 1, 1, 0, 0, 0, 500, TimeSpan.Zero);
+
+        await Merge(sut, new HashCacheEntryOptions(ExpireTime: deadline));
+        _time.Advance(TimeSpan.FromDays(365 * 61));
+        await Merge(sut, new HashCacheEntryOptions(ExpireTime: deadline));
+
+        sent.Should().Equal($"@{deadline.ToUnixTimeMilliseconds()}", "0");
+    }
+
+    [Fact]
+    public async Task Overlapping_attempts_of_a_pipeline_send_the_command_once()
+    {
+        // Both attempts read the clock for the deadline just before they claim the send, and neither goes on until the other has read it, so a check that is not one atomic step lets both through.
+        var clock = new RendezvousClock(_time);
+        var sut = Create(new Overlapping(clock), clock: clock);
+        var release = new TaskCompletionSource<RedisResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>()).Returns(release.Task);
+
+        var merge = Merge(sut, new HashCacheEntryOptions(ExpireTime: _time.GetUtcNow().AddMinutes(1))).AsTask();
+        await clock.BothArrivedAsync().WaitAsync(Wait, Token);
+        release.SetResult(RedisResult.Create((RedisValue)1L));
+
+        (await merge.WaitAsync(Wait, Token)).Should().Be(StoreOutcome.Committed);
+        await _database.Received(1).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>());
     }
 
     [Fact]
@@ -158,6 +196,23 @@ public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testConte
         (await Merge(sut, new HashCacheEntryOptions())).Should().Be(StoreOutcome.Unknown);
     }
 
+    // A guard is encoded as a field is read: a legacy name that a write refuses is a guard, and a name that nothing may read is not.
+    [Fact]
+    public void A_guard_is_encoded_with_the_checks_of_a_read_and_not_those_of_a_write()
+    {
+        var sut = Create();
+        var codec = (IByteHashCodecCache)sut;
+
+        var guard = codec.EncodeGuard("_revision_", "5", null);
+        var write = () => codec.EncodeFields(new Dictionary<string, string?> { ["_revision_"] = "5" }, null, null);
+        var unreadable = () => codec.EncodeGuard(string.Empty, "5", null);
+
+        guard.Key.Should().Be("_revision_");
+        guard.Value.Should().NotBeEmpty();
+        write.Should().Throw<ArgumentException>();
+        unreadable.Should().Throw<ArgumentException>();
+    }
+
     private ValueTask<StoreOutcome> Merge(RedisHashCache sut, HashCacheEntryOptions options, CancellationToken? token = null) =>
         ((IMigrationHashCache)sut).WriteIfAsync<string>("k", "T", "1", Fields, options, null, token ?? Token);
 
@@ -167,7 +222,7 @@ public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testConte
     private void Reply(long value) =>
         _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>()).Returns(Task.FromResult(RedisResult.Create((RedisValue)value)));
 
-    private RedisHashCache Create(IResiliencePipeline? write = null, bool connected = true)
+    private RedisHashCache Create(IResiliencePipeline? write = null, bool connected = true, TimeProvider? clock = null)
     {
         var connector = Substitute.For<IRedisConnector>();
         connector.Database.Returns(_database);
@@ -190,8 +245,64 @@ public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testConte
             options,
             new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true },
             new DefaultCachePolicyFactory(null, null),
-            _time,
+            clock ?? _time,
             NullLogger<RedisHashCache>.Instance);
+    }
+
+    // A clock whose first two reads, once armed, wait for each other: the two attempts of an overlapping pipeline meet there.
+    private sealed class RendezvousClock(TimeProvider inner) : TimeProvider
+    {
+        private readonly Barrier _barrier = new(2);
+        private readonly TaskCompletionSource _arrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _armed;
+        private int _reads;
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public void Arm() => Volatile.Write(ref _armed, 1);
+
+        public Task BothArrivedAsync() => _arrived.Task;
+
+        public override long GetTimestamp() => inner.GetTimestamp();
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            if (Volatile.Read(ref _armed) == 1 && Interlocked.Increment(ref _reads) <= 2)
+            {
+                if (!_barrier.SignalAndWait(TimeSpan.FromSeconds(10)))
+                {
+                    var timeout = new TimeoutException("The second attempt never reached the clock.");
+                    _arrived.TrySetException(timeout);
+                    throw timeout;
+                }
+
+                _arrived.TrySetResult();
+            }
+
+            return inner.GetUtcNow();
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) => inner.CreateTimer(callback, state, dueTime, period);
+    }
+
+    // A resilience pipeline that starts two attempts at once on two threads, as a hedging policy does, and answers with the first that commits.
+    private sealed class Overlapping(RendezvousClock clock) : IResiliencePipeline
+    {
+        public ValueTask<TResult> ExecuteAsync<TResult>(Func<CancellationToken, ValueTask<TResult>> callback, TResult defaultValue, CancellationToken cancellationToken = default) =>
+            RunAsync(callback, defaultValue);
+
+        public ValueTask<TResult> ExecuteAsync<TResult, TState>(Func<TState, CancellationToken, ValueTask<TResult>> callback, TState state, TResult defaultValue, CancellationToken cancellationToken = default) =>
+            RunAsync(token => callback(state, token), defaultValue);
+
+        private async ValueTask<TResult> RunAsync<TResult>(Func<CancellationToken, ValueTask<TResult>> callback, TResult defaultValue)
+        {
+            clock.Arm();
+            var first = Task.Run(() => callback(CancellationToken.None).AsTask());
+            var second = Task.Run(() => callback(CancellationToken.None).AsTask());
+            var results = await Task.WhenAll(first, second);
+            var answered = results.Where(result => !EqualityComparer<TResult>.Default.Equals(result, defaultValue)).ToList();
+            return answered.Count > 0 ? answered[0] : defaultValue;
+        }
     }
 
     // A resilience pipeline that runs the command again after a failure or a false result, up to three times, as a retry policy does.

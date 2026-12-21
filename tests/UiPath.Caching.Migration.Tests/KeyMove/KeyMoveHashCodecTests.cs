@@ -184,6 +184,23 @@ public sealed class KeyMoveHashCodecTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public void A_guard_is_encoded_as_a_field_is_read_so_a_legacy_field_a_write_refuses_can_be_guarded()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
+        var codec = new LibraryKeyMoveHashCodec<HashItem>(Codec(false), 4 * 1024 * 1024, FieldCap, systemFields: true);
+
+        var write = () => codec.EncodeFields(new Dictionary<string, HashItem?> { ["_revision_"] = new("5") }, null);
+        var guard = codec.EncodeGuard("_revision_", new HashItem("5"), out var lease);
+        using var held = lease;
+
+        write.Should().Throw<ArgumentException>();
+        guard.Key.Should().Be("_revision_");
+        codec.DecodeFields([new KeyValuePair<string, byte[]>("a", guard.Value)]).Fields["a"].Should().Be(new HashItem("5"));
+        var plain = codec.EncodeGuard("a", new HashItem("5"), out var plainLease);
+        using var plainHeld = plainLease;
+        plain.Value.Should().Equal(guard.Value, "the bytes of a value are the same whatever the field is called");
+    }
+    [Fact]
     public void The_binder_binds_a_hash_cache_with_the_cap_of_its_registration_or_of_the_options()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");

@@ -1,6 +1,7 @@
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -173,6 +174,120 @@ public sealed class InstanceMoveHashConditionalTests(TwoServerFixture fixture)
         (await ReadAsync(client)).Should().BeEquivalentTo(before);
     }
 
+    [Theory]
+    [MemberData(nameof(OneCopyStages))]
+    public async Task A_cancelled_token_is_not_sent_and_does_not_throw(string stage)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(stage);
+        var client = rig.HashClient;
+        (await client.SetAsync(Key, Fields(("T", "1"), ("F", "1")), Replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        var merge = await client.SetFieldsIfAsync(Key, "T", new Item("1"), Fields(("F", "0")), Merge, cancelled.Token);
+        var removal = await client.RemoveIfAsync(Key, "T", new Item("1"), cancelled.Token);
+
+        merge.Outcome.Should().Be(WriteOutcome.NotSent);
+        removal.Outcome.Should().Be(WriteOutcome.NotSent);
+        (await ReadAsync(client)).Should().BeEquivalentTo(Names(("T", "1"), ("F", "1")));
+    }
+
+    [Theory]
+    [MemberData(nameof(OneCopyStages))]
+    public async Task A_refused_eval_means_the_script_never_ran_so_the_write_is_not_sent_and_not_unknown(string stage)
+    {
+        var refusing = false;
+        IDatabase Refuse(IDatabase database) => InterceptingProxy.Wrap(database, (method, _) =>
+            refusing && method.Name == nameof(IDatabase.ScriptEvaluateAsync)
+                ? Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.Unknown, CommandFlags.None, "ERR unknown command 'EVAL', with args beginning with: "))
+                : InterceptingProxy.Proceed);
+
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: new InstanceMoveRig.RigOptions { EffectsOnSrc = Refuse, EffectsOnDst = Refuse });
+        await rig.UseAsync(stage);
+        var client = rig.HashClient;
+        (await client.SetAsync(Key, Fields(("T", "1"), ("F", "1")), Replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        refusing = true;
+
+        var merge = await client.SetFieldsIfAsync(Key, "T", new Item("1"), Fields(("F", "0")), Merge, Ct);
+        var removal = await client.RemoveIfAsync(Key, "T", new Item("1"), Ct);
+
+        merge.Outcome.Should().Be(WriteOutcome.NotSent);
+        removal.Outcome.Should().Be(WriteOutcome.NotSent);
+        refusing = false;
+        (await ReadAsync(client)).Should().BeEquivalentTo(Names(("T", "1"), ("F", "1")));
+    }
+
+    [Theory]
+    [MemberData(nameof(OneCopyStages))]
+    public async Task A_guard_on_a_field_the_library_reads_but_does_not_let_a_caller_write_is_checked(string stage)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, options: new InstanceMoveRig.RigOptions { HashCodec = new ItemHashCodec(systemFields: true, rejectReserved: true) });
+        await rig.UseAsync(stage);
+        var client = rig.HashClient;
+        (await client.SetAsync(Key, Fields(("F", "1")), Replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        var side = stage == KeyMoveStates.Off ? RecordSide.Src : RecordSide.Dst;
+        await rig.Raw(side).HashSetAsync(rig.Data(side, Key), "_revision_", "5");
+
+        var stale = await client.SetFieldsIfAsync(Key, "_revision_", new Item("4"), Fields(("F", "0")), Merge, Ct);
+        var held = await client.SetFieldsIfAsync(Key, "_revision_", new Item("5"), Fields(("F", "0")), Merge, Ct);
+
+        stale.ConditionNotMet.Should().BeTrue();
+        held.Outcome.Should().Be(WriteOutcome.Committed);
+        (await ReadAsync(client)).Should().Contain("F", "0");
+    }
+
+    [Theory]
+    [MemberData(nameof(OneCopyStages))]
+    public async Task A_data_key_that_is_not_a_hash_is_a_condition_that_does_not_hold_and_not_an_unknown_outcome(string stage)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(stage);
+        var side = stage == KeyMoveStates.Off ? RecordSide.Src : RecordSide.Dst;
+        var data = rig.Data(side, Key);
+        await rig.Raw(side).StringSetAsync(data, "text");
+
+        var merge = await rig.HashClient.SetFieldsIfAsync(Key, "T", new Item("1"), Fields(("F", "0")), Merge, Ct);
+        var removal = await rig.HashClient.RemoveIfAsync(Key, "T", new Item("1"), Ct);
+
+        merge.ConditionNotMet.Should().BeTrue();
+        removal.ConditionNotMet.Should().BeTrue();
+        (await rig.Raw(side).StringGetAsync(data)).ToString().Should().Be("text");
+    }
+
+    // The deadline is an instant the server judges: a clock of this node that has not reached it yet does not give the hash more life.
+    [Theory]
+    [MemberData(nameof(OneCopyStages))]
+    public async Task A_deadline_the_server_has_passed_ends_the_hash_though_the_clock_of_the_node_has_not_reached_it(string stage)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(stage);
+        var client = rig.HashClient;
+        (await client.SetAsync(Key, Fields(("T", "1"), ("F", "1")), Replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        rig.Kit.Time.StepUtc(TimeSpan.FromHours(-1));
+        var deadline = rig.Kit.Time.GetUtcNow().AddMinutes(1);
+
+        var merge = await client.SetFieldsIfAsync(Key, "T", new Item("1"), Fields(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, deadline), Ct);
+
+        merge.Outcome.Should().Be(WriteOutcome.Committed);
+        (await client.ReadAsync(Key, null, Ct)).Kind.Should().Be(ReadOutcome.Absent);
+    }
+
+    [Theory]
+    [MemberData(nameof(OneCopyStages))]
+    public async Task A_relative_life_is_counted_by_the_server_when_the_script_runs(string stage)
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(stage);
+        var client = rig.HashClient;
+        (await client.SetAsync(Key, Fields(("T", "1"), ("F", "1")), Replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        var side = stage == KeyMoveStates.Off ? RecordSide.Src : RecordSide.Dst;
+
+        var merge = await client.SetFieldsIfAsync(Key, "T", new Item("1"), Fields(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, null) { Relative = TimeSpan.FromSeconds(30) }, Ct);
+
+        merge.Outcome.Should().Be(WriteOutcome.Committed);
+        (await rig.Raw(side).KeyTimeToLiveAsync(rig.Data(side, Key))).Should().BeGreaterThan(TimeSpan.FromSeconds(25)).And.BeLessThanOrEqualTo(TimeSpan.FromSeconds(30));
+    }
     private static Dictionary<string, Item?> Fields(params (string Field, string Value)[] fields) =>
         fields.ToDictionary(f => f.Field, f => (Item?)new Item(f.Value), StringComparer.Ordinal);
 

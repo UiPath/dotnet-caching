@@ -189,15 +189,15 @@ internal sealed partial class InstanceMoveHashClient<T>
         return _steps.Typed(key, result, admission);
     }
 
-    // The guard bytes are the guard value in the format the copy holds its fields in, which the codec encodes as it does the fields of a write.
-    // The life is taken from the deadline here, after the fields and the guard are encoded, so it is the time left when the command is about to go out. A deadline that passed by then
-    // makes the call a delete under the same guard; a merge that named no expiry keeps the life the hash has, and one that asked for none takes it off.
+    // The guard bytes are the guard value in the format the copy holds its fields in, which the codec encodes as it does the value of a field of a write; the name is checked as a read checks it.
+    // The life is taken from the options here, after the guard is encoded, as late as the client can: a relative one counts from here, and an absolute one goes to the server as it is, so the
+    // server judges it on its own clock. A deadline that passed by now makes the call a delete under the same guard; a merge that named no expiry keeps the life the hash has, and one that asked for none takes it off.
     private async ValueTask<WriteResult> WriteIfAsync(string key, string guardField, T? guardValue, InstanceHashEffect? effect, HashWriteOptions options, CancellationToken cancellationToken)
     {
-        var encoded = _codec.EncodeFields(new Dictionary<string, T?>(StringComparer.Ordinal) { [guardField] = guardValue }, null, out var guardLease);
+        var stored = _codec.EncodeGuard(guardField, guardValue, out var guardLease);
         using (guardLease)
         {
-            var guard = encoded.Where(entry => entry.Key == guardField).Select(static entry => (RedisValue)entry.Value).FirstOrDefault();
+            RedisValue guard = stored.Value;
             if (guard.IsNull)
             {
                 return new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true };
@@ -209,24 +209,8 @@ internal sealed partial class InstanceMoveHashClient<T>
                 return WriteOutcome.NotSent;
             }
 
-            var life = MoveScripts.NoExpiry;
-            if (effect is not null && !options.Persist)
-            {
-                if (options.Deadline is null)
-                {
-                    life = MoveScripts.KeepLife;
-                }
-                else if (_steps.LifetimeOf(options.Deadline) is { } left)
-                {
-                    life = left;
-                }
-                else
-                {
-                    effect = null;
-                }
-            }
-
-            var result = await _runtime.Writer.WriteHashIfAsync(_group, _standardKey(key), _cache, admission.State, guardField, guard, effect, life, cancellationToken).ConfigureAwait(false);
+            var (life, absolute) = ConditionalLifetime.Of(ref effect, options, _clock);
+            var result = await _runtime.Writer.WriteHashIfAsync(_group, _standardKey(key), _cache, admission.State, guardField, guard, effect, life, absolute, cancellationToken).ConfigureAwait(false);
             if (result is { Outcome: InstanceWriteOutcome.NotSent, Reason: InstanceWriteResult.ConditionNotMet })
             {
                 return new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true };

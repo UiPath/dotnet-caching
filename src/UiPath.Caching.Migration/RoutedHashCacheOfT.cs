@@ -37,7 +37,7 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
         _core = core;
         _registration = registration;
         _cutover = core.CutoverFor(registration.Group);
-        _source = new SourceHashPathClient<T>(registration.Source ?? RetiredHashSource<T>.Instance, registration.Name);
+        _source = new SourceHashPathClient<T>(registration.Source ?? RetiredHashSource<T>.Instance, registration.Name, core.Clock);
         _pending = new PendingMutations(core, registration.Name, _ => ValueTask.CompletedTask, DetachKey);
         _versions = version is null ? null : new VersionUnion(version, registration.PreviousVersion);
         _versionStamp = core.KeyMoveVersions?.StampOf(registration.Name);

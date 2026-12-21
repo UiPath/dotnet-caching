@@ -12,6 +12,10 @@ internal interface IByteHashCodecCache
     /// <summary>The user fields only, as the hash of a client that keeps no system fields stores them: no metadata, no write count and no empty-hash field, whatever the cache's null setting.</summary>
     IReadOnlyList<KeyValuePair<string, byte[]>> EncodeUserFields<T>(IDictionary<string, T?> values, CachePolicy? policy);
 
+    /// <summary>The bytes a guard value is compared as: the value of one field as a write under <paramref name="policy"/> stores it. The field is checked as a read checks one, so a legacy readable name is a valid guard, which a write would refuse.</summary>
+    KeyValuePair<string, byte[]> EncodeGuard<T>(string field, T? value, CachePolicy? policy) =>
+        EncodeUserFields(new Dictionary<string, T?>(StringComparer.Ordinal) { [field] = value }, policy)[0];
+
     /// <summary>What a read makes of <paramref name="stored"/>; unreadable data is an outcome, and only a null argument or an uncacheable <typeparamref name="T"/> throws. It queues no rewrite, and <paramref name="quiet"/> also logs and counts nothing.</summary>
     HashDecode<T> DecodeFields<T>(IReadOnlyCollection<KeyValuePair<string, byte[]>> stored, CachePolicy? policy, bool quiet = false);
 }

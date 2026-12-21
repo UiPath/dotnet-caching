@@ -17,6 +17,7 @@ internal readonly record struct InstanceWriteResult(InstanceWriteOutcome Outcome
     internal const string ContractBroken = "contract_broken";
     internal const string ConditionNotMet = "condition_not_met";
     internal const string ConditionUnsupported = "condition_unsupported";
+    internal const string Cancelled = "cancelled";
 
     internal static InstanceWriteResult Applied { get; } = new(InstanceWriteOutcome.Applied);
 }

@@ -15,6 +15,9 @@ internal sealed class SendTrace
 
     public void MarkSent() => Interlocked.Increment(ref _sent);
 
+    /// <summary>Claims the only send of a call whose attempts must not overlap: true for the one caller that finds none, false for every other while that send stands. A send later proven never to have run is released by the acknowledgement, which frees the claim.</summary>
+    public bool TryClaimSend() => Interlocked.CompareExchange(ref _sent, 1, 0) == 0;
+
     public void MarkAnswered(bool result)
     {
         Interlocked.Increment(ref _answered);

@@ -117,6 +117,13 @@ internal sealed partial class MoveScripts
         exception is OperationCanceledException or RedisCommandException ||
         (exception is RedisTimeoutException or RedisConnectionException && !WriteMayHaveBeenSent(exception));
 
+    /// <summary>A server at its memory limit that refuses a command that would add to it (OOM); reads and deletes still run.</summary>
+    internal static bool IsMemoryRefusal(Exception exception) => exception is RedisServerException && exception.Message.Contains("OOM ", StringComparison.Ordinal);
+
+    /// <summary>Whether a conditional write's command is proven never to have run: one that <see cref="CheckedWriteWasNotSent"/> says was not sent, or whose EVAL the server refused, which runs no part of the script.</summary>
+    internal static bool ConditionalWriteWasNotSent(Exception exception) =>
+        CheckedWriteWasNotSent(exception) || RedisUtils.ScriptNeverRan(exception);
+
     internal static bool QueueAborted(Exception exception) =>
         exception is RedisServerException && exception.Message.StartsWith(ExecAbortReply, StringComparison.OrdinalIgnoreCase);
 

@@ -32,6 +32,21 @@ internal sealed class LibraryKeyMoveHashCodec<T>(IByteHashCodecCache cache, int 
         }
     }
 
+    public KeyValuePair<string, byte[]> EncodeGuard(string field, T? value, out WriteLease lease)
+    {
+        lease = policy?.Invoke() ?? default;
+        try
+        {
+            return cache.EncodeGuard(field, value, lease.Policy);
+        }
+        catch
+        {
+            lease.Dispose();
+            lease = default;
+            throw;
+        }
+    }
+
     public DecodedHash<T> DecodeFields(IReadOnlyCollection<KeyValuePair<string, byte[]>> stored, bool capped = true)
     {
         ArgumentNullException.ThrowIfNull(stored);

@@ -8,7 +8,7 @@ public sealed class SourceHashPathClientTests : RouterTestBase
     public async Task A_source_that_throws_is_unavailable_for_a_read_and_unknown_for_a_write_and_never_throws()
     {
         var source = Source();
-        var client = new SourceHashPathClient<Item>(source, CacheName);
+        var client = new SourceHashPathClient<Item>(source, CacheName, Clock);
         source.Failure = new InvalidOperationException("down");
         IDictionary<string, Item?> fields = new Dictionary<string, Item?> { ["a"] = new Item("1") };
 
@@ -23,7 +23,7 @@ public sealed class SourceHashPathClientTests : RouterTestBase
     public async Task A_conditional_write_to_a_source_that_throws_is_unknown_and_one_that_carries_metadata_is_refused()
     {
         var source = Source();
-        var client = new SourceHashPathClient<Item>(source, CacheName);
+        var client = new SourceHashPathClient<Item>(source, CacheName, Clock);
         IDictionary<string, Item?> fields = new Dictionary<string, Item?> { ["a"] = new Item("1") };
         var withMetadata = new HashWriteOptions(HashCacheSetOption.HashReplace, null, new Dictionary<string, string?> { ["m"] = "x" });
         var refused = async () => await client.SetFieldsIfAsync("k", "T", new Item("1"), fields, withMetadata, Ct);
@@ -39,7 +39,7 @@ public sealed class SourceHashPathClientTests : RouterTestBase
     public async Task A_cancellation_of_the_callers_token_is_not_swallowed()
     {
         var source = Source();
-        var client = new SourceHashPathClient<Item>(source, CacheName);
+        var client = new SourceHashPathClient<Item>(source, CacheName, Clock);
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
         source.Failure = new OperationCanceledException(cts.Token);
@@ -55,7 +55,7 @@ public sealed class SourceHashPathClientTests : RouterTestBase
     public async Task An_empty_dictionary_is_absent_and_a_hash_is_found_with_only_the_fields_asked_for()
     {
         var source = Source();
-        var client = new SourceHashPathClient<Item>(source, CacheName);
+        var client = new SourceHashPathClient<Item>(source, CacheName, Clock);
         _store["empty"] = new StoredHash();
         _store["full"] = new StoredHash { Fields = new Dictionary<string, Item?> { ["a"] = new Item("1"), ["b"] = new Item("2") } };
 
@@ -74,7 +74,7 @@ public sealed class SourceHashPathClientTests : RouterTestBase
     public async Task A_write_that_carries_metadata_is_refused_before_the_source_is_asked()
     {
         var source = Source();
-        var client = new SourceHashPathClient<Item>(source, CacheName);
+        var client = new SourceHashPathClient<Item>(source, CacheName, Clock);
         var options = new HashWriteOptions(HashCacheSetOption.KeyReplace, null, new Dictionary<string, string?> { ["m"] = "x" });
 
         var set = async () => await client.SetAsync("k", new Dictionary<string, Item?> { ["a"] = new Item("1") }, options, Ct);
@@ -89,7 +89,7 @@ public sealed class SourceHashPathClientTests : RouterTestBase
     public async Task A_write_hands_the_source_its_mode_and_its_deadline_and_a_fill_is_a_whole_replace()
     {
         var source = Source();
-        var client = new SourceHashPathClient<Item>(source, CacheName);
+        var client = new SourceHashPathClient<Item>(source, CacheName, Clock);
         var deadline = Clock.GetUtcNow().AddMinutes(3);
         IDictionary<string, Item?> fields = new Dictionary<string, Item?> { ["a"] = new Item("1") };
 
@@ -104,9 +104,27 @@ public sealed class SourceHashPathClientTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_conditional_write_hands_the_source_a_relative_life_as_one_counted_from_when_it_is_sent_and_a_deadline_as_it_is()
+    {
+        var source = Source();
+        var client = new SourceHashPathClient<Item>(source, CacheName, Clock);
+        IDictionary<string, Item?> fields = new Dictionary<string, Item?> { ["a"] = new Item("1") };
+        var life = TimeSpan.FromSeconds(45);
+        var deadline = Clock.GetUtcNow().AddMinutes(3);
+        _store["k"] = new StoredHash { Fields = new Dictionary<string, Item?> { ["T"] = new Item("1") } };
+
+        await client.SetFieldsIfAsync("k", "T", new Item("1"), fields, new HashWriteOptions(HashCacheSetOption.HashReplace, null) { Relative = life }, Ct);
+        source.LastConditionalExpiry.Should().Be(CacheExpiry.At(Clock.GetUtcNow() + life), "a source adapter reads only the deadline of an expiry");
+        source.LastConditionalExpiry!.Value.Relative.Should().BeNull();
+        _store["k"].Expiration.Should().Be(Clock.GetUtcNow() + life, "an adapter that reads only the deadline gives the hash that life");
+        await client.SetFieldsIfAsync("k", "T", new Item("1"), fields, new HashWriteOptions(HashCacheSetOption.HashReplace, deadline), Ct);
+        source.LastConditionalExpiry.Should().Be(CacheExpiry.At(deadline));
+    }
+
+    [Fact]
     public async Task A_presence_check_is_not_answered_and_an_expiry_and_both_refreshes_are_refused()
     {
-        var client = new SourceHashPathClient<Item>(Source(), CacheName);
+        var client = new SourceHashPathClient<Item>(Source(), CacheName, Clock);
 
         (await client.ContainsAsync("k", Ct)).Should().BeNull();
         client.SettleWithin.Should().BeNull();

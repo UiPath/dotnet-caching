@@ -34,4 +34,32 @@ public sealed class SendTraceTests
 
         trace.Outcome().Should().Be(StoreOutcome.Unknown, "the first attempt may still land");
     }
-}
+
+    [Fact]
+    public void Only_one_caller_claims_the_send_while_it_stands()
+    {
+        var trace = new SendTrace();
+
+        trace.TryClaimSend().Should().BeTrue();
+        trace.TryClaimSend().Should().BeFalse("the first send stands and the second must not overlap it");
+        trace.HasSend.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_claim_is_released_when_the_command_provably_never_ran_and_kept_when_it_may_have()
+    {
+        var neverRan = new SendTrace();
+        neverRan.TryClaimSend().Should().BeTrue();
+        var refused = async () => await neverRan.AcknowledgeScriptAsync(0, _ => Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.Unknown, CommandFlags.None, "ERR unknown command 'EVAL', with args beginning with: ")), 1);
+        await refused.Should().ThrowAsync<RedisServerException>();
+
+        neverRan.TryClaimSend().Should().BeTrue("a refused EVAL ran nothing, so the next attempt may send");
+
+        var mayHaveRun = new SendTrace();
+        mayHaveRun.TryClaimSend().Should().BeTrue();
+        var lost = async () => await mayHaveRun.AcknowledgeScriptAsync(0, _ => Task.FromException<RedisResult>(new TimeoutException("the answer was lost")), 1);
+        await lost.Should().ThrowAsync<TimeoutException>();
+
+        mayHaveRun.TryClaimSend().Should().BeFalse("the first send may still land");
+        mayHaveRun.Outcome().Should().Be(StoreOutcome.Unknown);
+    }}

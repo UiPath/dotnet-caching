@@ -10,9 +10,9 @@ internal sealed partial class MoveScripts
     private const string HSetCScript = SmHelpers + """
 
         if redis.call('HGET', KEYS[2], 'id') ~= ARGV[1] then return -1 end
-        if ARGV[9] == '1' then
+        if ARGV[9] ~= '0' then
           local g = redis.call('GET', KEYS[3])
-          if (not g) or (g ~= ARGV[7] and g ~= ARGV[10]) then return -6 end
+          if not g or (g ~= ARGV[7] and g ~= ARGV[10]) then return -6 end
         end
         local b
         if ARGV[11] ~= '' then
@@ -47,9 +47,9 @@ internal sealed partial class MoveScripts
     // ARGV 1 id, 2 version field, 3 seed, 4 fence nonce, 5 fence life, 6 '1' for a fence-conditional retry, 7 the observed token, 8.. fields. -6 under a retry whose fence holds neither token.
     private const string HDelCScript = """
         if redis.call('HGET', KEYS[2], 'id') ~= ARGV[1] then return -1 end
-        if ARGV[6] == '1' then
+        if ARGV[6] ~= '0' then
           local g = redis.call('GET', KEYS[3])
-          if (not g) or (g ~= ARGV[4] and g ~= ARGV[7]) then return -6 end
+          if not g or (g ~= ARGV[4] and g ~= ARGV[7]) then return -6 end
         end
         if #KEYS == 3 then redis.call('SET', KEYS[3], ARGV[4], 'PX', ARGV[5]) end
         if ARGV[2] ~= '' and redis.call('EXISTS', KEYS[1]) == 1 then
@@ -109,7 +109,7 @@ internal sealed partial class MoveScripts
         args[2] = versionSeed;
         args[3] = fence?.Nonce ?? string.Empty;
         args[4] = fence?.TtlMilliseconds ?? 0;
-        args[5] = retry is null ? "0" : "1";
+        args[5] = RetryKind(retry);
         args[6] = retry?.Observed ?? string.Empty;
         for (var i = 0; i < fields.Count; i++)
         {
@@ -219,6 +219,9 @@ internal sealed partial class MoveScripts
         }
     }
 
+    // The retry flag of the scripts: '0' for a first attempt, '1' for a retry, which applies only while the fence holds a token of its own. An absent fence never lets it apply: it may have expired or been evicted.
+    private static string RetryKind(FenceRetry? retry) => retry is null ? "0" : "1";
+
     private async Task<MarkedHashWrite> HashWriteCoreAsync(RedisKey key, RedisKey control, string id, ControlledHashWrite write, FenceBump? fence, FenceRetry? retry, MarkerArguments? marker)
     {
         var args = new RedisValue[14 + (write.Entries.Count * 2)];
@@ -230,7 +233,7 @@ internal sealed partial class MoveScripts
         args[5] = write.VersionSeed;
         args[6] = fence?.Nonce ?? string.Empty;
         args[7] = fence?.TtlMilliseconds ?? 0;
-        args[8] = retry is null ? "0" : "1";
+        args[8] = RetryKind(retry);
         args[9] = retry?.Observed ?? string.Empty;
         args[10] = marker?.MarkerField ?? string.Empty;
         args[11] = marker is { First: true } ? "1" : "0";
@@ -348,7 +351,12 @@ internal sealed partial class MoveScripts
         }
 
         string? held = await _db.StringGetAsync(fence.Fence, Master).ConfigureAwait(false);
-        return held is null || (held != fence.Nonce && held != (retry.Observed ?? string.Empty)) ? (Superseded, null) : (0, held);
+        if (held is null)
+        {
+            return (Superseded, null);
+        }
+
+        return held != fence.Nonce && held != (retry.Observed ?? string.Empty) ? (Superseded, null) : (0, held);
     }
 
     private async Task<long?> TryHashExpireAsync(RedisKey key, RedisKey control, string id, long expireAtMilliseconds, FenceBump? fence, HashMetadataClear clear)
