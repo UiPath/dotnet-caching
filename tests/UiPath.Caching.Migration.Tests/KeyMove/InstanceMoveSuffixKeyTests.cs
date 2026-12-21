@@ -131,6 +131,50 @@ public sealed partial class InstanceMoveSuffixKeyTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task W6_a_key_in_the_old_shape_stays_on_the_source_within_the_leftover_cap_and_the_move_completes()
+    {
+        await using var fleet = await StartAsync(LeftoverCap(1), Suffix);
+        await WriteAsync(fleet, Suffix, 1, 2, 3);
+        var old = $"{fleet.SourcePrefix}orders:42:{Suffix}";
+        await using (var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!))
+        {
+            await src.GetDatabase().StringSetAsync(old, "old");
+        }
+
+        await MoveToDoneAsync(fleet);
+
+        (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Done, fleet.Diagnostics());
+        (await RawAsync(TwoServerFixture.Src!, old)).Should().ContainKey(old).WhoseValue.Should().Be((RedisValue)"old", "a tolerated key is never copied, deleted or read");
+        (await RawAsync(TwoServerFixture.Dst!, old)).Should().BeEmpty("the destination never receives a tolerated key");
+        (await RawAsync(TwoServerFixture.Dst!, DataPattern(fleet))).Should().HaveCount(3);
+        fleet.Alerts.Should().Contain(alert => alert.Code == "instance_leftovers_tolerated" && alert.Detail.StartsWith("in_place=1/1,", StringComparison.Ordinal), fleet.Diagnostics());
+        fleet.Alerts.Should().NotContain(alert => alert.Code == "instance_leftovers_grew");
+        fleet.Alerts.Should().NotContain(alert => alert.Detail.Contains(old, StringComparison.Ordinal), "the report carries no key name");
+    }
+
+    [Fact]
+    public async Task W7_more_old_shaped_keys_than_the_leftover_cap_stop_the_start_with_their_own_reason()
+    {
+        await using var fleet = await StartAsync(LeftoverCap(1), Suffix);
+        var old = new[] { $"{fleet.SourcePrefix}orders:42:{Suffix}", $"{fleet.SourcePrefix}orders:43:{Suffix}" };
+        await using (var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!))
+        {
+            foreach (var key in old)
+            {
+                await src.GetDatabase().StringSetAsync(key, "old");
+            }
+        }
+
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        await fleet.StepUntilAsync(_ => fleet.Alerts.Any(alert => alert.Code == GateRefused && alert.Detail.Contains("in_place_over_cap", StringComparison.Ordinal)));
+
+        fleet.Alerts.Should().Contain(alert => alert.Code == GateRefused && alert.Detail.Contains("in_place_over_cap:in_place=2/1,", StringComparison.Ordinal), fleet.Diagnostics());
+        (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Off);
+        (await RawAsync(TwoServerFixture.Src!, $"{fleet.SourcePrefix}orders:*")).Should().ContainKeys(old);
+    }
+
+    [Fact]
     public void W3_a_library_prefix_equal_to_the_fixed_start_is_refused_because_its_records_share_the_data_keyspace()
     {
         // The standard format makes orders:42:{suffix}, exactly the old shape, and the move's own records would sit under orders:mg: and orders:mx:.
@@ -279,10 +323,15 @@ public sealed partial class InstanceMoveSuffixKeyTests(TwoServerFixture fixture)
     [GeneratedRegex("source_inventory:invalid=0,foreign_source_keys=[1-9]", RegexOptions.CultureInvariant)]
     private static partial Regex ForeignSourceKeys();
 
-    private Task<InstanceMoveFleet> StartAsync(params string[] suffixes) => InstanceMoveFleet.StartAsync(
+    private static Dictionary<string, string> LeftoverCap(int keys) => new(StringComparer.Ordinal) { ["InstanceMove:Leftovers:MaxInPlaceKeys"] = keys.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+
+    private Task<InstanceMoveFleet> StartAsync(params string[] suffixes) => StartAsync(null, suffixes);
+
+    private Task<InstanceMoveFleet> StartAsync(IReadOnlyDictionary<string, string>? routerSettings, params string[] suffixes) => InstanceMoveFleet.StartAsync(
         fixture,
         new InstanceMoveFleet.FleetOptions
         {
+            RouterSettings = routerSettings,
             SharedPrefix = true,
             Caches = [.. suffixes.Select(suffix => new InstanceMoveFleet.FleetCache(
                 new RouterCacheRegistration<Item> { Name = Name(suffix), Group = Group, WithoutSource = true, RedisKey = key => key + ":" + suffix },

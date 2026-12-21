@@ -7,6 +7,7 @@ internal static class InstanceMoveGateConfiguration
     private const string SectionName = "InstanceMove";
     private const string DestinationPubSub = "DestinationPubSub";
     private const string DestinationIsolatedSetting = "DestinationIsolated";
+    private const string LeftoversSection = "Leftovers";
 
     public static InstanceMoveGateInput Bind(InstanceMoveGateInput input, IConfigurationSection router) =>
         input with
@@ -24,6 +25,7 @@ internal static class InstanceMoveGateConfiguration
     public static InstanceMoveGateSettings Read(IConfigurationSection router)
     {
         var section = router.GetSection(SectionName);
+        var leftovers = section.GetSection(LeftoversSection);
         var settings = new InstanceMoveGateSettings(
             section.GetValue<long>(nameof(InstanceMoveGateSettings.AllowedForeignSourceKeyCount)),
             section[nameof(InstanceMoveGateSettings.AllowedForeignSourceKeyListingSha256)],
@@ -31,10 +33,19 @@ internal static class InstanceMoveGateConfiguration
             section.GetValue(nameof(InstanceMoveGateSettings.CapacityGrowthFactor), InstanceMoveGateSettings.DefaultCapacityGrowthFactor),
             section.GetValue(nameof(InstanceMoveGateSettings.CapacityReserveBytes), InstanceMoveGateSettings.DefaultCapacityReserveBytes),
             Keys(section, nameof(InstanceMoveGateSettings.AllowedSourceKeys)),
-            Keys(section, nameof(InstanceMoveGateSettings.AllowedDestinationKeys)));
+            Keys(section, nameof(InstanceMoveGateSettings.AllowedDestinationKeys)))
+        {
+            MaxInPlaceKeys = leftovers.GetValue<long>(nameof(InstanceMoveGateSettings.MaxInPlaceKeys)),
+            MaxInPlacePercent = leftovers.GetValue<decimal>(nameof(InstanceMoveGateSettings.MaxInPlacePercent)),
+        };
         if (!settings.ForeignSourceListingIsValid)
         {
             throw new InvalidOperationException($"{section.Path} requires a non-negative ForeignSourceKeyListingMaxBytes, either a positive AllowedForeignSourceKeyCount with a 64-digit AllowedForeignSourceKeyListingSha256 or neither, and no empty entry in AllowedSourceKeys or AllowedDestinationKeys.");
+        }
+
+        if (!settings.LeftoversAreValid)
+        {
+            throw new InvalidOperationException($"{leftovers.Path} requires MaxInPlaceKeys of zero or more and MaxInPlacePercent from 0 to 100.");
         }
 
         if (!settings.CapacityIsValid)

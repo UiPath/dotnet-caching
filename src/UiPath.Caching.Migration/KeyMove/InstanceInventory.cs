@@ -45,6 +45,9 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
 
     public string? ForeignSourceKeyListingSha256 => ForeignSourceKeysCollected ? HashForeignSourceKeyListing(ForeignSourceKeys) : null;
 
+    /// <summary>The in-place keys of registered caches the source inventory found and left out of <see cref="Invalid"/> and <see cref="ForeignSourceKeys"/>; always empty for a destination.</summary>
+    public InstanceLeftovers InPlaceLeftovers { get; init; } = InstanceLeftovers.None;
+
     public static string HashForeignSourceKeyListing(IEnumerable<string> physicalHexKeys)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -56,4 +59,13 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
 
         return Convert.ToHexString(hash.GetHashAndReset());
     }
+
+    /// <summary>This inventory as it read before leftovers had a class of their own: each leftover key counted as invalid, or as foreign when it was outside the data affix. A cap of zero tolerates nothing, so the gates read it so.</summary>
+    public InstanceInventory WithLeftoversAsBefore() => InPlaceLeftovers.Count == 0
+        ? this
+        : this with
+        {
+            Invalid = Invalid + InPlaceLeftovers.InvalidKeys.Count,
+            ForeignSourceKeys = ForeignSourceKeysCollected ? [.. ForeignSourceKeys.Concat(InPlaceLeftovers.ForeignKeys).Order(StringComparer.Ordinal)] : ForeignSourceKeys,
+        };
 }

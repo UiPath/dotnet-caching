@@ -582,6 +582,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         settings[KeyMove + "CloseDelay"] = StableWindow;
         settings[KeyMove + "CloseConfirm"] = StableWindow;
         settings[KeyMove + "MemoryCapacityBytes"] = (1L << 30).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        foreach (var (setting, value) in _options.RouterSettings ?? new Dictionary<string, string>())
+        {
+            settings[$"{Section}:{setting}"] = value;
+        }
+
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var move = new InstanceMoveOptions
         {
@@ -761,6 +766,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>The app's factory builds a factory cache, which the move registers with AddFactoryCache.</summary>
         public bool FactoryCache { get; init; }
+
+        /// <summary>Settings of the router section, by name below it, such as <c>InstanceMove:Leftovers:MaxInPlaceKeys</c>.</summary>
+        public IReadOnlyDictionary<string, string>? RouterSettings { get; init; }
 
         /// <summary>The node cap of the mover rate in keys a second; null leaves it off.</summary>
         public double? GlobalKeysPerSecond { get; init; }

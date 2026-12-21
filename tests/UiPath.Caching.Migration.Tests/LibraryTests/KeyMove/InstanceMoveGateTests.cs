@@ -535,7 +535,7 @@ public sealed partial class InstanceMoveGateTests
         };
 
         var failure = (await CheckAsync(input)).Single(item => item.Gate == "instance.source_inventory");
-        failure.Reason.Should().MatchRegex("^invalid=0,foreign_source_keys=100,listing=[0-9A-F]{64}$");
+        failure.Reason.Should().MatchRegex("^invalid=0,foreign_source_keys=100,in_place=0/0,listing=[0-9A-F]{64}$");
         reads.Should().Equal(false);
     }
 

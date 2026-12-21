@@ -215,7 +215,9 @@ internal sealed class InstanceInventoryReader(
     private async Task<InstanceInventory> ReadDatabaseAsync(IReadOnlyList<IServer> primaries, long? foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken, (InstanceAllowedKeys Keys, RecordSide Role)? stored = null)
     {
         var listing = foreignSourceKeyListingMaxBytes is { } limit ? new InstanceForeignSourceKeyListing(limit) : null;
-        var inventory = new InventoryTotals(raw.Database, listing);
+        // The leftover listing is always kept: the close gate counts it as well, and its count must not repeat keys a SCAN returns twice.
+        var leftovers = new InstanceLeftoverListing(foreignSourceKeyListingMaxBytes ?? InstanceForeignSourceKeyListing.DefaultForeignSourceKeyListingMaxBytes);
+        var inventory = new InventoryTotals(raw.Database, listing, leftovers);
         foreach (var primary in primaries)
         {
             await foreach (var entry in ReadKeysAsync(primary, raw.Database, side.InventoryScopes, cancellationToken).ConfigureAwait(false))
@@ -233,6 +235,7 @@ internal sealed class InstanceInventoryReader(
             HashTooLarge = inventory.HashTooLarge,
             ReceivingStreams = inventory.ReceivingStreams,
             ForeignSourceKeysCollected = listing is not null,
+            InPlaceLeftovers = leftovers.ToLeftovers(),
             TransferRecords = inventory.TransferRecords,
             Residue = inventory.Residue,
             Classes = inventory.Counts,
@@ -529,10 +532,12 @@ internal sealed class InstanceInventoryReader(
         };
 
         var unclaimed = category == InstanceKeyClass.Invalid && rules.IsUnclaimedName(side, logical, type);
-        return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed);
+        // A leftover under the data affix was counted as invalid before the class existed, and one outside it as foreign.
+        var wasInvalid = category == InstanceKeyClass.InPlaceLeftover && side.IsOwnedLogicalKey(logical);
+        return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed, WasInvalid: wasInvalid);
     }
 
-    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false, bool Unclaimed = false);
+    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false, bool Unclaimed = false, bool WasInvalid = false);
 
     private sealed class DependencyTotals(InstanceForeignSourceKeyListing listing)
     {
@@ -544,14 +549,15 @@ internal sealed class InstanceInventoryReader(
         {
             Counts[entry.Class] = Counts.GetValueOrDefault(entry.Class) + 1;
             Types[entry.Type] = Types.GetValueOrDefault(entry.Type) + 1;
-            if (entry.Class == InstanceKeyClass.ForeignSource)
+            // A key left on the source is lost when the source is retired, so the stop decision still lists it.
+            if (entry.Class is InstanceKeyClass.ForeignSource or InstanceKeyClass.InPlaceLeftover)
             {
                 listing.Add(database, entry.Key);
             }
         }
     }
 
-    private sealed class InventoryTotals(int database, InstanceForeignSourceKeyListing? listing)
+    private sealed class InventoryTotals(int database, InstanceForeignSourceKeyListing? listing, InstanceLeftoverListing leftovers)
     {
         public Dictionary<InstanceKeyClass, long> Counts { get; } = [];
 
@@ -594,6 +600,10 @@ internal sealed class InstanceInventoryReader(
             else if (entry.Class == InstanceKeyClass.ForeignSource)
             {
                 listing?.Add(database, entry.Key);
+            }
+            else if (entry.Class == InstanceKeyClass.InPlaceLeftover)
+            {
+                leftovers.Add(entry.Key, entry.Owner!, entry.WasInvalid);
             }
 
             if (entry.AdmissionGroup is { } admission)

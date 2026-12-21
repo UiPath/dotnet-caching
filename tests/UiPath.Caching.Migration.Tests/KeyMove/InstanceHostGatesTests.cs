@@ -400,6 +400,21 @@ public sealed class InstanceHostGatesTests
         SuffixRegistration(null, set, other).SetPatterns.Should().BeNull();
     }
 
+    [Fact]
+    public void The_registration_the_host_builds_names_the_final_patterns_the_in_place_patterns_and_the_set_that_cannot_be_read()
+    {
+        var set = LibraryTests.KeyMove.RegisteredTraitsTests.Cache("queue") with { Kind = KeyMoveKind.Set, InPlacePattern = "queue:*", StandardPattern = "n:queue:*", ParseInPlace = key => key == "queue:boom" ? throw new InvalidOperationException("no") : null };
+        var rows = LibraryTests.KeyMove.RegisteredTraitsTests.Cache("rows");
+
+        var registration = SuffixRegistration(null, set, rows);
+
+        registration.InPlaceLeftoverPatterns.Should().Equal(new InPlaceLeftoverPattern("rows", rows.InPlacePattern));
+        registration.FinalScanPatterns.Should().BeEquivalentTo(set.StandardPattern, rows.StandardPattern);
+        registration.SetUnreadable!("queue:boom").Should().BeTrue();
+        registration.SetUnreadable("queue:ok").Should().BeFalse();
+        Parts(Options(null), [rows], routedPatterns: ["routed:*"]).Registration.FinalScanPatterns.Should().BeEquivalentTo(rows.StandardPattern, "routed:*");
+    }
+
     [Theory]
     [InlineData("st:", false)]
     [InlineData("", true)]

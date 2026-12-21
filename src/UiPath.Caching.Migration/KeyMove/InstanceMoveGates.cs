@@ -42,6 +42,10 @@ internal static partial class InstanceMoveGates
     public static async Task<IReadOnlyList<GateFailure>> CloseInventoryAsync(InstanceMoveGateInput input, CancellationToken cancellationToken) =>
         (await CloseAsync(input, new StageDriverOptions(), new GateWindow(Clock: input.Time), cancellationToken).ConfigureAwait(false)).Failures;
 
+    /// <summary>The close gate's decision, with the leftover report that goes with its failures; for tests.</summary>
+    internal static Task<InstanceGateDecision> CloseDecisionAsync(InstanceMoveGateInput input, CancellationToken cancellationToken) =>
+        CloseAsync(input, new StageDriverOptions(), new GateWindow(Clock: input.Time), cancellationToken);
+
     /// <summary>The destination's standard keys, less the group's own records: its admission and slot controls and, when allowed, its receiving streams.</summary>
     internal static GateFailure? DestinationNotEmpty(InstanceInventory destination, string group, bool allowStreams)
     {
@@ -60,6 +64,11 @@ internal static partial class InstanceMoveGates
         if (!input.Settings.ForeignSourceListingIsValid)
         {
             return new InstanceGateDecision([new GateFailure(SourceInventory, "invalid_foreign_source_key_settings")]);
+        }
+
+        if (!input.Settings.LeftoversAreValid)
+        {
+            return new InstanceGateDecision([new GateFailure(SourceInventory, "invalid_leftover_settings")]);
         }
 
         if (!input.Settings.CapacityIsValid)
@@ -272,7 +281,7 @@ internal static partial class InstanceMoveGates
         var (source, reusedSource) = await ReadInventoryAsync(input, window, RecordSide.Src, input.Settings.ForeignSourceKeyListingMaxBytes, SourceInventory, failures, new(refresh, Held: holdSource), cancellationToken).ConfigureAwait(false);
         var (destination, reusedDestination) = await ReadInventoryAsync(input, window, RecordSide.Dst, null, DestinationEmpty, failures, new(refresh, Held: holdDestination), cancellationToken).ConfigureAwait(false);
         // The router writes the group's receiving streams and slot controls before any pend, so they are its own records at the start too.
-        CheckInventories(input, source, destination, failures, allowStreams: true);
+        CheckInventories(input, source, destination, failures, allowStreams: true, window);
         if (failures.Count == 0 && source is not null && destination is not null)
         {
             CheckInventoryGeneration(source, generations.Src, "src", failures);
@@ -422,7 +431,7 @@ internal static partial class InstanceMoveGates
             }
             else
             {
-                CheckCloseResidue(input.Caches, input.Start.State, inventory, failures);
+                CheckCloseResidue(input, input.Start.State, inventory, window, failures);
             }
 
             await SameGenerationsAsync(input, generations, failures, cancellationToken).ConfigureAwait(false);
@@ -473,9 +482,14 @@ internal static partial class InstanceMoveGates
         }
     }
 
-    private static void CheckCloseResidue(IReadOnlyList<InstanceMoveCacheRequirements> caches, StateRecord state, InstanceInventory inventory, List<GateFailure> failures)
+    private static void CheckCloseResidue(InstanceMoveGateInput input, StateRecord state, InstanceInventory inventory, GateWindow window, List<GateFailure> failures)
     {
-        if (inventory.Invalid > 0 || !CloseCachesKnown(caches, state, inventory))
+        var caches = input.Caches;
+        // The close never fails on leftovers a cap tolerates; it reports when they grow past it. A cap of zero tolerates none, so they count as invalid as before.
+        var cap = input.Settings.InPlaceCap(inventory.Movable);
+        window.Leftovers = InstanceLeftoverReport.Of(inventory, cap, atClose: true);
+        var counted = cap == 0 ? inventory.WithLeftoversAsBefore() : inventory;
+        if (counted.Invalid > 0 || !CloseCachesKnown(caches, state, inventory))
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseInventory, "unclassified_source_residue"));
         }
@@ -628,15 +642,11 @@ internal static partial class InstanceMoveGates
     };
 
     private static void CheckInventories(
-        InstanceMoveGateInput input, InstanceInventory? source, InstanceInventory? destination, List<GateFailure> failures, bool allowStreams)
+        InstanceMoveGateInput input, InstanceInventory? source, InstanceInventory? destination, List<GateFailure> failures, bool allowStreams, GateWindow? window = null)
     {
         if (source is not null)
         {
-            if (source.Invalid > 0 || !input.Settings.MatchesForeignSourceKeys(source))
-            {
-                failures.Add(new GateFailure(SourceInventory, $"invalid={source.Invalid},foreign_source_keys={source.ForeignSourceKeys.Count},listing={source.ForeignSourceKeyListingSha256 ?? "not_collected"}"));
-            }
-
+            CheckSourceKeys(input.Settings, source, failures, window);
             failures.AddRange(InstanceCapabilityGates.CheckDrain(input, source));
             CheckHashSizes(input, source, failures);
         }
@@ -645,6 +655,24 @@ internal static partial class InstanceMoveGates
         {
             failures.Add(empty);
         }
+    }
+
+    // The source inventory against the foreign key approval and the leftover cap. A cap of zero tolerates no leftover: they count as invalid or foreign, as they did before the class existed.
+    private static void CheckSourceKeys(InstanceMoveGateSettings settings, InstanceInventory source, List<GateFailure> failures, GateWindow? window)
+    {
+        var report = InstanceLeftoverReport.Of(source, settings.InPlaceCap(source.Movable), atClose: false);
+        var counted = report.Cap == 0 ? source.WithLeftoversAsBefore() : source;
+        if (counted.Invalid > 0 || !settings.MatchesForeignSourceKeys(counted))
+        {
+            failures.Add(new GateFailure(SourceInventory, $"invalid={counted.Invalid},foreign_source_keys={counted.ForeignSourceKeys.Count},{report.Pair},listing={counted.ForeignSourceKeyListingSha256 ?? "not_collected"}"));
+        }
+
+        if (report.Cap > 0 && report.InPlace > report.Cap)
+        {
+            failures.Add(new GateFailure(SourceInventory, $"{InstanceLeftoverReport.OverCapReason}:{report.Detail}"));
+        }
+
+        window?.Leftovers = report;
     }
 
     private static void CheckHashSizes(InstanceMoveGateInput input, InstanceInventory source, List<GateFailure> failures)

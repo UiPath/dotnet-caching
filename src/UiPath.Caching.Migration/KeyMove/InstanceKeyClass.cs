@@ -18,6 +18,9 @@ internal enum InstanceKeyClass
     Lock,
     ForeignSource,
 
+    /// <summary>An in-place key of a registered cache that no scan of the move can select, which the start may leave on the source up to a cap.</summary>
+    InPlaceLeftover,
+
     /// <summary>A record the router keeps for a group outside the library prefix, such as its cutover acknowledgements.</summary>
     RouterRecord,
 }

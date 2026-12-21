@@ -163,6 +163,82 @@ public sealed class InstanceMoveGateConfigurationTests
         settings.CapacityReserveBytes.Should().Be(99);
     }
 
+    [Fact]
+    public void The_leftover_caps_default_to_zero_so_that_an_unset_section_tolerates_nothing()
+    {
+        var settings = InstanceMoveGateConfiguration.Bind(Input(), Configuration().GetSection("Router")).Settings;
+
+        settings.MaxInPlaceKeys.Should().Be(0);
+        settings.MaxInPlacePercent.Should().Be(0);
+        settings.InPlaceCap(1_000_000).Should().Be(0);
+    }
+
+    [Fact]
+    public void The_router_section_binds_the_leftover_caps_under_InstanceMove_Leftovers()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Router:InstanceMove:Leftovers:MaxInPlaceKeys"] = "7",
+            ["Router:InstanceMove:Leftovers:MaxInPlacePercent"] = "2.5",
+        }).Build();
+
+        var settings = InstanceMoveGateConfiguration.Bind(Input(), configuration.GetSection("Router")).Settings;
+
+        settings.MaxInPlaceKeys.Should().Be(7);
+        settings.MaxInPlacePercent.Should().Be(2.5m);
+    }
+
+    [Theory]
+    [InlineData("-1", "0")]
+    [InlineData("0", "-0.5")]
+    [InlineData("0", "100.5")]
+    [InlineData("-3", "101")]
+    public void A_negative_cap_or_a_percent_above_100_is_refused_at_startup_with_a_message_that_names_the_settings(string keys, string percent)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Router:InstanceMove:Leftovers:MaxInPlaceKeys"] = keys,
+            ["Router:InstanceMove:Leftovers:MaxInPlacePercent"] = percent,
+        }).Build();
+
+        var read = () => InstanceMoveGateConfiguration.Bind(Input(), configuration.GetSection("Router"));
+
+        read.Should().Throw<InvalidOperationException>().WithMessage("*Router:InstanceMove:Leftovers*MaxInPlaceKeys*MaxInPlacePercent*0 to 100*");
+    }
+
+    [Theory]
+    [InlineData("0", "100")]
+    [InlineData("0", "0")]
+    [InlineData("1", "0.01")]
+    public void The_limits_of_the_leftover_caps_are_valid(string keys, string percent)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Router:InstanceMove:Leftovers:MaxInPlaceKeys"] = keys,
+            ["Router:InstanceMove:Leftovers:MaxInPlacePercent"] = percent,
+        }).Build();
+
+        InstanceMoveGateConfiguration.Bind(Input(), configuration.GetSection("Router")).Settings.LeftoversAreValid.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(0, 0, 1000, 0)]
+    [InlineData(10, 0, 1000, 10)]
+    [InlineData(0, 5, 1000, 50)]
+    [InlineData(10, 5, 1000, 50)]
+    [InlineData(80, 5, 1000, 80)]
+    [InlineData(0, 0.5, 1000, 5)]
+    [InlineData(0, 0.5, 999, 4)]
+    [InlineData(3, 0.5, 10, 3)]
+    [InlineData(0, 50, 0, 0)]
+    [InlineData(0, 100, 7, 7)]
+    public void The_effective_cap_is_the_larger_of_the_count_and_the_percent_of_the_movable_keys_rounded_down(long keys, double percent, long movable, long expected)
+    {
+        var settings = new InstanceMoveGateSettings { MaxInPlaceKeys = keys, MaxInPlacePercent = (decimal)percent };
+
+        settings.InPlaceCap(movable).Should().Be(expected);
+    }
+
     private static InstanceMoveGateInput Input()
     {
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
