@@ -25,6 +25,9 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
     /// <summary>How many leftovers were counted but not listed, because the listing outgrew its budget; the digest then covers the listed keys only.</summary>
     public long Unlisted { get; init; }
 
+    /// <summary>Whether a name was too long to be sampled, so the names the start alert carries may not be the smallest.</summary>
+    public bool NamesSkipped { get; init; }
+
     /// <summary>How many leftovers have no expiry; a start that requires one refuses them.</summary>
     public long NoTtl { get; init; }
 
@@ -52,6 +55,7 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
         {
             NoTtl = leftovers.NoTtl,
             Unlisted = leftovers.Unlisted,
+            NamesSkipped = leftovers.NamesSkipped,
             Names = namesToLog > 0 ? [.. (leftovers.Smallest ?? leftovers.Keys).Take(namesToLog).Select(key => Encoding.UTF8.GetString(Convert.FromHexString(key)))] : null,
         };
     }
@@ -68,5 +72,9 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
     }
 
     // The names are the physical keys in the order of their bytes, as a JSON array, so a name with a separator or a line break cannot forge a field.
-    private string WithNames(string detail) => Names is { Count: > 0 } ? $"{detail},keys={JsonSerializer.Serialize(Names)}" : detail;
+    private string WithNames(string detail)
+    {
+        var named = Names is { Count: > 0 } ? $"{detail},keys={JsonSerializer.Serialize(Names)}" : detail;
+        return Names is not null && NamesSkipped ? $"{named},names_skipped=true" : named;
+    }
 }

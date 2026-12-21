@@ -281,7 +281,7 @@ internal static partial class InstanceMoveGates
         }
 
         var (holdSource, holdDestination) = PairHolds(input);
-        var (source, reusedSource) = await ReadInventoryAsync(input, window, RecordSide.Src, input.Settings.ForeignSourceKeyListingMaxBytes, SourceInventory, failures, new(refresh, Held: holdSource, DistinctMovable: input.Settings.MaxInPlacePercent > 0, LeftoversAsBefore: !input.Settings.LeftoversEnabled), cancellationToken).ConfigureAwait(false);
+        var (source, reusedSource) = await ReadInventoryAsync(input, window, RecordSide.Src, input.Settings.ForeignSourceKeyListingMaxBytes, SourceInventory, failures, new(refresh, Held: holdSource, DistinctMovable: input.Settings.MaxInPlacePercent > 0, LeftoversAsBefore: !input.Settings.LeftoversEnabled, NameSamples: input.Settings.LogKeyNames), cancellationToken).ConfigureAwait(false);
         var (destination, reusedDestination) = await ReadInventoryAsync(input, window, RecordSide.Dst, null, DestinationEmpty, failures, new(refresh, Held: holdDestination), cancellationToken).ConfigureAwait(false);
         // The router writes the group's receiving streams and slot controls before any pend, so they are its own records at the start too.
         CheckInventories(input, source, destination, failures, allowStreams: true, window);

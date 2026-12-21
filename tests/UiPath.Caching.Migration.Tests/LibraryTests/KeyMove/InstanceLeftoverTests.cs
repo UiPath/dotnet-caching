@@ -291,7 +291,7 @@ public sealed class InstanceLeftoverTests
     public void The_smallest_names_are_kept_apart_from_the_listing_whatever_order_the_scan_met_them_in()
     {
         var names = Enumerable.Range(1, 30).Select(number => $"app:rows:{number:D2}").Reverse().ToArray();
-        var listing = new InstanceLeftoverListing(InstanceForeignSourceKeyListing.EntryBytes(names[0].Length) * 3);
+        var listing = new InstanceLeftoverListing(InstanceForeignSourceKeyListing.EntryBytes(names[0].Length) * 3, sampleNames: true);
         foreach (var name in names)
         {
             listing.Add(name, "rows", wasInvalid: false);
@@ -306,8 +306,73 @@ public sealed class InstanceLeftoverTests
         InstanceLeftoverReport.Of(new InstanceInventory(0, 0, [], new Dictionary<int, long>(), []) { InPlaceLeftovers = leftovers }, 100, atClose: false, InstanceLeftoverListing.SmallestKept)
             .Names.Should().Equal(Enumerable.Range(1, 20).Select(number => $"app:rows:{number:D2}"));
     }
+
     [Fact]
-    public void The_leftover_digest_is_the_digest_of_the_sorted_distinct_listing()
+    public void No_names_are_kept_apart_from_the_listing_unless_the_report_asks_for_them()
+    {
+        var listing = new InstanceLeftoverListing(InstanceForeignSourceKeyListing.EntryBytes(10) * 2);
+        for (var number = 0; number < 50; number++)
+        {
+            listing.Add($"app:rows:{number:D2}", "rows", wasInvalid: false);
+        }
+
+        var leftovers = listing.ToLeftovers();
+
+        leftovers.Count.Should().Be(50);
+        leftovers.Smallest.Should().BeNull("a read that is not asked for names holds none outside the listing budget");
+        leftovers.NamesSkipped.Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_name_too_long_to_sample_is_skipped_and_the_report_says_so()
+    {
+        var listing = new InstanceLeftoverListing(1, sampleNames: true);
+        var huge = "app:rows:" + new string('x', InstanceLeftoverListing.MaxSampledNameBytes);
+        listing.Add("app:rows:1", "rows", wasInvalid: false);
+        listing.Add(huge, "rows", wasInvalid: false);
+
+        var leftovers = listing.ToLeftovers();
+        var report = InstanceLeftoverReport.Of(new InstanceInventory(0, 0, [], new Dictionary<int, long>(), []) { InPlaceLeftovers = leftovers }, 100, atClose: false, InstanceLeftoverListing.SmallestKept);
+
+        leftovers.Count.Should().Be(2);
+        leftovers.Smallest.Should().Equal(Convert.ToHexString("app:rows:1"u8));
+        leftovers.NamesSkipped.Should().BeTrue();
+        report.Names.Should().Equal("app:rows:1");
+        report.NamesSkipped.Should().BeTrue();
+        report.AlertFor(gatePassed: true, bound: true)!.Detail.Should().Contain("names_skipped=true");
+    }
+
+    [Fact]
+    public void The_start_read_samples_names_only_when_it_is_asked_for_them_and_the_two_reads_do_not_share_a_cache_entry()
+    {
+        new GateInventoryRead(true).Shape.Should().NotBe(new GateInventoryRead(true, NameSamples: true).Shape);
+        new GateInventoryRead(true).NameSamples.Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_key_the_drain_meets_a_throwing_map_of_another_set_of_the_group_on_is_unreadable_even_when_that_set_does_not_match_it()
+    {
+        var first = RegisteredTraitsTests.Cache("first") with
+        {
+            Kind = KeyMoveKind.Set,
+            InPlacePattern = "first:*",
+            StandardPattern = "shared:*",
+            ParseInPlace = key => key == "shared:k" ? throw new InvalidOperationException("no") : null,
+        };
+        var second = RegisteredTraitsTests.Cache("second") with
+        {
+            Kind = KeyMoveKind.Set,
+            InPlacePattern = "shared:*",
+            StandardPattern = "second:*",
+            ParseInPlace = key => key == "shared:k" ? "k" : null,
+        };
+
+        InstanceKeyRegistration.UnreadableBySet([first, second], "shared:k").Should().BeTrue("the drain asks the first set's old side map before the owner's, and it throws");
+        InstanceKeyRegistration.UnreadableBySet([second, first], "shared:k").Should().BeFalse("the owner comes first, so the drain stops there");
+        InstanceKeyRegistration.UnreadableBySet([first, second with { Group = "other" }], "shared:k").Should().BeFalse("the drain of another group never reads the key's map of this one");
+    }
+
+    [Fact]    public void The_leftover_digest_is_the_digest_of_the_sorted_distinct_listing()
     {
         var leftovers = new InstanceLeftovers(["BB", "AA"], [], new Dictionary<string, long>());
 
