@@ -96,7 +96,7 @@ internal sealed partial class RoutedHashCache<T>
         return answer ?? (outcome == WriteOutcome.Unknown ? ConditionalWriteResult.Unknown : ConditionalWriteResult.Unavailable);
     }
 
-    // Cancelled before the command was handed to a client nothing was sent; after that it may have run.
+    // Cancelled while no command may still land (none was handed to a client, or every client that had it did not send it) nothing was sent; otherwise it may have run.
     private static ConditionalWriteResult CancelledResult(bool started) => started ? ConditionalWriteResult.Unknown : ConditionalWriteResult.Unavailable;
 
     private static IDictionary<string, T?> WholeHash(HashRead<T> read) => read.Kind == ReadOutcome.Found && read.Fields is { } found ? found : Empty();
@@ -387,7 +387,11 @@ internal sealed partial class RoutedHashCache<T>
 
                     // Omitted and infinite are different: the deadline is null for both, and Persist says the caller asked for none.
                     var sent = options ??= new HashWriteOptions(HashCacheSetOption.HashReplace, ExpiryDeadline.Of(expiry, _core.Clock, null), null) { Persist = expiry.Deadline == DateTimeOffset.MaxValue };
-                    return Noted(await StoreOnClientIfAsync(client, key, guardField, guardValue, fields, sent, ct).ConfigureAwait(false), answer);
+                    var result = await StoreOnClientIfAsync(client, key, guardField, guardValue, fields, sent, ct).ConfigureAwait(false);
+
+                    // A client that did not send leaves nothing that may still land.
+                    started.Value = result.Outcome != WriteOutcome.NotSent;
+                    return Noted(result, answer);
                 },
                 null,
                 token,
@@ -418,7 +422,9 @@ internal sealed partial class RoutedHashCache<T>
                 async (client, ct) =>
                 {
                     started.Value = true;
-                    return Noted(await client.RemoveIfAsync(key, guardField, guardValue, ct).ConfigureAwait(false), answer);
+                    var result = await client.RemoveIfAsync(key, guardField, guardValue, ct).ConfigureAwait(false);
+                    started.Value = result.Outcome != WriteOutcome.NotSent;
+                    return Noted(result, answer);
                 },
                 null,
                 token,

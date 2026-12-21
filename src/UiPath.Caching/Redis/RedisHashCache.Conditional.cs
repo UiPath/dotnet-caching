@@ -18,7 +18,7 @@ internal sealed partial class RedisHashCache
         end
         for i = 6, #ARGV, 1024 do redis.call('HSET', KEYS[1], unpack(ARGV, i, math.min(i + 1023, #ARGV))) end
         redis.call('HDEL', KEYS[1], ARGV[5])
-        if redis.call('HEXISTS', KEYS[1], ARGV[4]) == 1 then redis.call('HINCRBY', KEYS[1], ARGV[4], 1) end
+        if redis.call('HEXISTS', KEYS[1], ARGV[4]) == 1 then redis.pcall('HINCRBY', KEYS[1], ARGV[4], 1) end
         if ARGV[3] == '-2' then redis.call('PERSIST', KEYS[1]) elseif ARGV[3] ~= '-1' then redis.call('PEXPIRE', KEYS[1], ARGV[3]) end
         return 1
         """;
@@ -212,6 +212,12 @@ internal sealed partial class RedisHashCache
                     // could apply it again over a hash that was recreated with the same guard.
                     if (s.Trace.HasSend)
                     {
+                        // The failure of the attempt that may have run reaches the pipeline again, so its breaker keeps counting it.
+                        if (s.Trace.Ambiguous is { } earlier)
+                        {
+                            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(earlier);
+                        }
+
                         return false;
                     }
 
@@ -228,9 +234,9 @@ internal sealed partial class RedisHashCache
                     }
                     catch (Exception ex) when (ex is RedisException or TimeoutException && !RedisUtils.ScriptNeverRan(ex) && !SendTrace.NeverWritten(ex))
                     {
-                        // The script may have run: another attempt could apply it twice, so the call ends here as unknown.
-                        s.Self.LogRedisHashCacheException(ex);
-                        return false;
+                        // The script may have run: another attempt could apply it twice, so no other is sent and the call ends as unknown. The failure goes on to the pipeline.
+                        s.Trace.Ambiguous = ex;
+                        throw;
                     }
                 },
                 (Self: this, Script: script, Key: redisKey, Arguments: arguments, Trace: trace, Life: life),

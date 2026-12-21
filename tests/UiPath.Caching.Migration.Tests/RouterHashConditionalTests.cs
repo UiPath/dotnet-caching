@@ -243,6 +243,22 @@ public sealed class RouterHashConditionalTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_token_cancelled_after_the_library_did_not_send_answers_unavailable_not_unknown()
+    {
+        var (node, library, _) = Node("library");
+        Seed("k");
+        using var cancel = new CancellationTokenSource();
+        library.WriteOutcome = WriteOutcome.NotSent;
+        library.BeforeWrite = () =>
+        {
+            cancel.Cancel();
+            return Task.CompletedTask;
+        };
+
+        (await node.Surface.SetFieldsIfFieldEqualsAsync("k", Guard, Held, Flag("0"), cancel.Token)).Should().Be(ConditionalWriteResult.Unavailable);
+    }
+
+    [Fact]
     public async Task A_client_that_is_unavailable_answers_unavailable_for_both_writes()
     {
         var (node, library, _) = Node("library");

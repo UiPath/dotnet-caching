@@ -110,12 +110,14 @@ public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testConte
     [InlineData(true)]
     public async Task A_failure_that_may_have_run_is_unknown_and_is_not_sent_again_by_a_pipeline_that_retries(bool merge)
     {
-        var sut = Create(new Retrying());
+        var pipeline = new Retrying();
+        var sut = Create(pipeline);
         _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>()).Returns(Task.FromException<RedisResult>(new TimeoutException("the answer was lost")));
 
         var outcome = merge ? await Merge(sut, new HashCacheEntryOptions()) : await Remove(sut);
 
         outcome.Should().Be(StoreOutcome.Unknown);
+        pipeline.Failures.Should().BeGreaterThan(0, "the failure of the attempt that may have run reaches the pipeline, so its breaker counts it");
         await _database.Received(1).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>());
     }
 
@@ -195,13 +197,15 @@ public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testConte
     // A resilience pipeline that runs the command again after a failure or a false result, up to three times, as a retry policy does.
     private sealed class Retrying : IResiliencePipeline
     {
+        public int Failures { get; private set; }
+
         public ValueTask<TResult> ExecuteAsync<TResult>(Func<CancellationToken, ValueTask<TResult>> callback, TResult defaultValue, CancellationToken cancellationToken = default) =>
             RunAsync(callback, defaultValue, cancellationToken);
 
         public ValueTask<TResult> ExecuteAsync<TResult, TState>(Func<TState, CancellationToken, ValueTask<TResult>> callback, TState state, TResult defaultValue, CancellationToken cancellationToken = default) =>
             RunAsync(token => callback(state, token), defaultValue, cancellationToken);
 
-        private static async ValueTask<TResult> RunAsync<TResult>(Func<CancellationToken, ValueTask<TResult>> callback, TResult defaultValue, CancellationToken cancellationToken)
+        private async ValueTask<TResult> RunAsync<TResult>(Func<CancellationToken, ValueTask<TResult>> callback, TResult defaultValue, CancellationToken cancellationToken)
         {
             var result = defaultValue;
             for (var attempt = 0; attempt < 3; attempt++)
@@ -212,6 +216,7 @@ public class RedisHashCacheConditionalScriptTests(ITestContextAccessor testConte
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
+                    Failures++;
                     continue;
                 }
 

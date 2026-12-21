@@ -1,3 +1,6 @@
+using StackExchange.Redis;
+using UiPath.Caching.Tests.Redis;
+
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
 // The conditional writes of the key move hash client: where the cache is not moving, or the move is done and swept, they are the plain path's; while its keys move they are not sent and are unavailable.
@@ -70,6 +73,44 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
         merge.Outcome.Should().Be(WriteOutcome.NotSent);
         removal.ConditionUnavailable.Should().BeTrue();
         (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(original);
+    }
+
+    [Fact]
+    public async Task A_failed_standard_step_that_is_still_being_retried_makes_the_conditional_write_unavailable_until_it_ends()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        var original = new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" };
+        await kit.SetAsync(kit.N("k"), original);
+        kit.Client.Retries.Add("k", kit.Kit.Clock.GetUtcNow().AddMinutes(1), _ => Task.FromResult(false));
+        var options = new HashWriteOptions(HashCacheSetOption.HashReplace, null);
+
+        var merge = await kit.Client.SetFieldsIfAsync("k", "T", new Item("1"), KeyMoveHashKit.Items(("F", "0")), options, Ct);
+        var removal = await kit.Client.RemoveIfAsync("k", "T", new Item("1"), Ct);
+
+        merge.ConditionUnavailable.Should().BeTrue();
+        removal.ConditionUnavailable.Should().BeTrue();
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(original);
+    }
+
+    [Fact]
+    public async Task A_command_that_may_have_run_is_unknown_and_keeps_the_settle_bound_of_the_library()
+    {
+        var failing = false;
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, interceptDb: db => InterceptingProxy.Wrap(db, (method, _) =>
+            failing && method.Name == nameof(IDatabase.ScriptEvaluateAsync)
+                ? Task.FromException<RedisResult>(new TimeoutException("the answer was lost"))
+                : InterceptingProxy.Proceed));
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
+        failing = true;
+
+        var merge = await kit.Client.SetFieldsIfAsync("k", "T", new Item("1"), KeyMoveHashKit.Items(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, null), Ct);
+
+        merge.Outcome.Should().Be(WriteOutcome.Unknown);
+        merge.SettleWithin.Should().Be(TimeSpan.FromSeconds(30));
     }
 
     [Fact]

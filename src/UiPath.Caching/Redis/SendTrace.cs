@@ -7,6 +7,9 @@ internal sealed class SendTrace
     private int _committed;
     private int _faulted;
 
+    /// <summary>The failure of an attempt that may have run, for the attempts that the pipeline would make after it.</summary>
+    public Exception? Ambiguous { get; set; }
+
     /// <summary>Whether an attempt has been sent that is not proven to have failed before it left: one that was answered, or whose answer is unknown.</summary>
     public bool HasSend => Volatile.Read(ref _sent) > 0;
 

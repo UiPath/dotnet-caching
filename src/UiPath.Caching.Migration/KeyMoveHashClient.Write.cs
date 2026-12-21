@@ -239,6 +239,12 @@ internal sealed partial class KeyMoveHashClient<T>
             return new WriteResult(WriteOutcome.NotSent) { ConditionNotMet = true };
         }
 
+        // A step of an earlier write of the key that failed is retried in the background under the identity this move keeps after the sweep: it would land over this write, so the call waits for the retry to end.
+        if (_retries.SettledAsync(key) is not null)
+        {
+            return ConditionUnavailable();
+        }
+
         var (admitted, replan) = Admit(promotion: false, plan.Act?.Id);
         using var unit = admitted;
         if (replan || unit is null || _p.Destination is not { } data || cancellationToken.IsCancellationRequested || !data.IsConnected())
@@ -276,8 +282,8 @@ internal sealed partial class KeyMoveHashClient<T>
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            // The command may have run.
-            return WriteOutcome.Unknown;
+            // A command proven not to have been sent is unavailable; any other may have run, and keeps the bound the library settles within.
+            return MoveScripts.CheckedWriteWasNotSent(ex) ? ConditionUnavailable() : Typed(WriteOutcome.Unknown);
         }
     }
 
