@@ -17,6 +17,8 @@ internal sealed class SwitchableMoveRate : IMoveRate
 
     public string? PauseDetail(string unit) => Inner.PauseDetail(unit);
 
+    public string? HoldDetail(string unit) => Inner.HoldDetail(unit);
+
     public TimeSpan Reserve(string unit, int keys, long bytes) => Inner.Reserve(unit, keys, bytes);
 
     public void Owe(string unit, long bytes) => Inner.Owe(unit, bytes);

@@ -40,11 +40,14 @@ internal sealed class MoverUnitRunner
     private readonly string _token = MoveScripts.NewNonce();
     private readonly long? _s3At;
     private readonly KeyProgress? _progress;
+    private readonly Func<long, bool>? _firstHold;
     private long _renewedAt;
     private bool _alertedAmbiguity;
+    private bool _heldAlerted;
 
-    public MoverUnitRunner(string group, ScanUnit unit, long moveId, string identity, Func<CancellationToken, Task<bool>> stillAllowed, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, string connectorPrefix, MoverOptions options, IMoveRate rate, TimeProvider time, ThrottledAlerts alerts, string direction = MoverPasses.Forward, long? s3At = null, string? sweepPlan = null, IReadOnlySet<string>? sweepCaches = null)
+    public MoverUnitRunner(string group, ScanUnit unit, long moveId, string identity, Func<CancellationToken, Task<bool>> stillAllowed, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, string connectorPrefix, MoverOptions options, IMoveRate rate, TimeProvider time, ThrottledAlerts alerts, string direction = MoverPasses.Forward, long? s3At = null, string? sweepPlan = null, IReadOnlySet<string>? sweepCaches = null, Func<long, bool>? firstHold = null)
     {
+        _firstHold = firstHold;
         _s3At = s3At;
         _progress = sweepPlan is null && direction != DoneSweep.Confirm ? new KeyProgress(group, unit.Id) : null;
         (_group, _unit, _moveId, _identity, _stillAllowed, _plane, _space, _targets, _connectorPrefix, _options, _rate, _time, _alerts) = (group, unit, moveId, identity, stillAllowed, plane, space, targets, connectorPrefix, options, rate, time, alerts);
@@ -138,14 +141,14 @@ internal sealed class MoverUnitRunner
         string? runId;
         try
         {
-            runId = (await server.InfoAsync("server").ConfigureAwait(false)).SelectMany(g => g).FirstOrDefault(e => e.Key == "run_id").Value;
+            runId = await ServerIdentity.RunIdAsync(server, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
             return null;
         }
 
-        return string.IsNullOrEmpty(runId) ? null : $"{server.EndPoint}#{runId}";
+        return runId is null ? null : $"{server.EndPoint}#{runId}";
     }
 
     // One pass of the unit from its stored cursor to the cursor's return to zero. Returns how long to wait before the next pass, or null when the pass ended without finishing.
@@ -491,14 +494,17 @@ internal sealed class MoverUnitRunner
             }
         }
 
-        // A health read the client refuses for want of admin mode holds no unit; the alert says the unit runs at its start rate.
-        if (_rate.HoldDetail(_unit.Id) is { } hold)
+        // A health read the client refuses for want of admin mode holds no unit; the alert says the unit runs at its start rate, once for the move.
+        if (_rate.HoldDetail(_unit.Id) is { } hold && FirstHold())
         {
             _alerts.Raise(new KeyMoveAlert(_group, AimdMoveRate.AdminUnavailableAlert, hold));
         }
 
         return true;
     }
+
+    // The host answers for the units that run together; a runner with no host answers for itself.
+    private bool FirstHold() => _firstHold is { } first ? first(_moveId) : !_heldAlerted && (_heldAlerted = true);
 
     private bool RenewalDue(int sinceRenewal) => sinceRenewal >= _options.RenewEveryKeys || _time.GetElapsedTime(_renewedAt) >= _options.LeaseTtl / 3;
 

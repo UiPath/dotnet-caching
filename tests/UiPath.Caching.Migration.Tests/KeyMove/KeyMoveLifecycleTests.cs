@@ -18,6 +18,9 @@ public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
     public async Task A_live_cache_reaches_done_without_losing_data() => await MoveToDoneAsync(cluster: false);
 
     [Fact]
+    public async Task A_live_cache_reaches_done_when_the_application_connection_has_no_admin_mode() => await MoveToDoneAsync(cluster: false, applicationAdmin: false);
+
+    [Fact]
     public async Task A_live_cache_moves_across_the_three_cluster_primaries()
     {
         Assert.SkipWhen(Environment.GetEnvironmentVariable(ClusterReplicasVariable) == "1", "The row moves a cluster whose masters have no replica, and the cluster of eng/keymove-kit.sh gives every master one.");
@@ -225,9 +228,9 @@ public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
     private static async Task<long> ProgressAsync(MovingCacheHost host, string field) =>
         (long?)(await host.Db.HashGetAsync(host.Names.Progress(MovingCacheHost.Group), field, CommandFlags.DemandMaster).WaitAsync(Ct)) ?? 0;
 
-    private async Task MoveToDoneAsync(bool cluster)
+    private async Task MoveToDoneAsync(bool cluster, bool applicationAdmin = true)
     {
-        await using var host = await MovingCacheHost.CreateAsync(fixture, cluster);
+        await using var host = await MovingCacheHost.CreateAsync(fixture, cluster, applicationAdmin: applicationAdmin);
         const int writerCount = 4;
         var writers = Enumerable.Range(0, 16).Select(i => $"write-{i}").ToArray();
         string[] deletes = ["delete-0", "delete-1", "delete-2", "delete-3"];
@@ -297,6 +300,12 @@ public sealed class KeyMoveLifecycleTests(RedisFixture fixture)
             traffic.Continue();
             await traffic.RunUntilAsync(host.WaitForMoverPassAsync());
             (await ProgressAsync(host, "moved")).Should().BePositive("the mover must promote a key during the concurrent traffic");
+            if (!applicationAdmin)
+            {
+                // The health read of the real source was refused for want of admin mode, so the mover ran at its start rate and said so once for the move.
+                host.Alerts.Where(alert => alert.Code == "health_admin_unavailable").Should().ContainSingle();
+            }
+
             await traffic.FinishAsync();
             removals.Should().Be(2 * deletes.Length);
         }

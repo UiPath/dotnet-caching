@@ -192,6 +192,27 @@ public sealed class MoveRateTests
     }
 
     [Fact]
+    public async Task A_reload_of_the_start_rates_reaches_a_unit_that_holds_for_want_of_admin_mode()
+    {
+        var rig = new Rig();
+        rig.Health.Next = () => throw new RedisCommandException(AdminRefusal);
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.RateOf("u1").Should().Be((100d, 1024d * 1024));
+
+        rig.Options.StartKeysPerSecond = 40;
+        rig.Options.StartBytesPerSecond = 512 * 1024;
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.RateOf("u1").Should().Be((40d, 512d * 1024), "a lower start rate applies to the unit already running");
+
+        rig.Options.StartKeysPerSecond = 250;
+        rig.Options.StartBytesPerSecond = 2 * 1024 * 1024;
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.RateOf("u1").Should().Be((250d, 2d * 1024 * 1024), "and so does a higher one, with no ramp on top");
+    }
+
+    [Fact]
     public async Task A_refused_health_read_still_leaves_the_oom_backoff_and_the_schedule_in_force()
     {
         var rig = new Rig(o => o.Windows = [new MoveWindow { Start = TimeSpan.FromHours(22), End = TimeSpan.FromHours(6) }]);

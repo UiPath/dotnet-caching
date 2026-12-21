@@ -72,6 +72,29 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         kit.Kit.Plane.Alerts.Where(a => a.Code == "health_admin_unavailable").Should().ContainSingle().Which.Detail.Should().Be(AimdMoveRate.AdminUnavailableDetail);
     }
 
+    [Fact]
+    public async Task The_admin_alert_is_raised_once_for_the_move_however_long_the_hold_lasts()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync([.. Enumerable.Range(0, 5).Select(i => $"k{i}")]);
+        var health = new MoveRateTests.FakeHealth { Next = () => throw new RedisCommandException("This operation is not available unless admin mode is enabled: INFO") };
+        var rate = new MinutesPerKey(Fast(kit.Kit.Time, health, o => o.StartKeysPerSecond = 1e9), kit.Kit.Time);
+        var host = kit.Host(options: MoverKit.Quick with { AlertEvery = TimeSpan.FromMinutes(1) }, rate: rate);
+        host.Start();
+        try
+        {
+            await kit.WaitForPassAsync(host);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+
+        // Every key took two minutes, so each wait for the pause was past the throttle of the alert: it still came once.
+        (await kit.ProgressAsync())[MovedField].Should().Be(5);
+        kit.Kit.Plane.Alerts.Where(a => a.Code == "health_admin_unavailable").Should().ContainSingle();
+    }
+
     [Theory]
     [InlineData("memory_ceiling")]
     [InlineData("memory_growth")]
@@ -950,6 +973,35 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         public void Observed(string unit, MoveResult result, TimeSpan elapsed) => inner.Observed(unit, result, elapsed);
     }
 
+    // Each key moved costs two minutes of the clock the throttled alerts read.
+    private sealed class MinutesPerKey(IMoveRate inner, ObservedClock clock) : IMoveRate
+    {
+        public ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken) => inner.PauseReasonAsync(unit, cancellationToken);
+
+        public ValueTask EvaluateAsync(string unit, CancellationToken cancellationToken) => inner.EvaluateAsync(unit, cancellationToken);
+
+        public string? PauseDetail(string unit) => inner.PauseDetail(unit);
+
+        public string? HoldDetail(string unit) => inner.HoldDetail(unit);
+
+        public TimeSpan Reserve(string unit, int keys, long bytes) => inner.Reserve(unit, keys, bytes);
+
+        public void Owe(string unit, long bytes) => inner.Owe(unit, bytes);
+
+        public long TakeDebt(string unit) => inner.TakeDebt(unit);
+
+        public TimeSpan? Remaining(string unit) => inner.Remaining(unit);
+
+        public void Begin(string unit) => inner.Begin(unit);
+
+        public void Restart(string unit) => inner.Restart(unit);
+
+        public void Observed(string unit, MoveResult result, TimeSpan elapsed)
+        {
+            inner.Observed(unit, result, elapsed);
+            clock.Advance(TimeSpan.FromMinutes(2));
+        }
+    }
     private sealed class NamedRate(IMoveRate inner, string name) : IMoveRate
     {
         public ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken) => inner.PauseReasonAsync(name, cancellationToken);

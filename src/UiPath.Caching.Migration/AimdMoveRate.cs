@@ -290,6 +290,44 @@ internal sealed class AimdMoveRate : IMoveRate
     private static TimeSpan UnitCost(UnitRate rate, KeyMoveMoverOptions o, int keys, long bytes) =>
         Cost(keys, bytes, Math.Min(rate.Keys, o.MaxKeysPerSecond), Math.Min(rate.Bytes, o.MaxBytesPerSecond));
 
+    // With no health read the rate neither rises nor falls: it is the start rate in force now, so a reload of the start rates reaches a unit that already runs.
+    private static void HoldAtStart(UnitRate rate, KeyMoveMoverOptions o, TimeSpan now)
+    {
+        rate.Keys = Math.Min(o.StartKeysPerSecond, o.MaxKeysPerSecond);
+        rate.Bytes = Math.Min(o.StartBytesPerSecond, o.MaxBytesPerSecond);
+        rate.LastIncrease = now;
+    }
+
+    private static void Step(UnitRate rate, KeyMoveHealthState state, bool held, TimeSpan now, KeyMoveMoverOptions o)
+    {
+        switch (state)
+        {
+            case KeyMoveHealthState.Green:
+                if (held || !rate.Moved)
+                {
+                    rate.LastIncrease = now;
+                }
+                else if (now - rate.LastIncrease >= o.IncreaseInterval)
+                {
+                    rate.Keys = Math.Min(o.MaxKeysPerSecond, rate.Keys * (1 + o.IncreaseStep));
+                    rate.Bytes = Math.Min(o.MaxBytesPerSecond, rate.Bytes * (1 + o.IncreaseStep));
+                    rate.LastIncrease = now;
+                    RouterTelemetry.CountMoverRateChange("up");
+                }
+
+                break;
+            case KeyMoveHealthState.Amber:
+                rate.Keys = Math.Max(o.MinKeysPerSecond, rate.Keys / 2);
+                rate.Bytes = Math.Max(o.MinBytesPerSecond, rate.Bytes / 2);
+                rate.LastIncrease = now;
+                RouterTelemetry.CountMoverRateChange("down");
+                break;
+            default:
+                rate.LastIncrease = now;
+                break;
+        }
+    }
+
     private TimeSpan Elapsed() => _time.GetElapsedTime(_origin);
 
     private KeyMoveMoverOptions Options() => _options.CurrentValue;
@@ -437,31 +475,13 @@ internal sealed class AimdMoveRate : IMoveRate
             var held = CurrentPause(o, now, _time.GetUtcNow()) is not null;
             foreach (var rate in _units.Values)
             {
-                switch (state)
+                if (adminRefused)
                 {
-                    case KeyMoveHealthState.Green:
-                        if (held || adminRefused || !rate.Moved)
-                        {
-                            rate.LastIncrease = now;
-                        }
-                        else if (now - rate.LastIncrease >= o.IncreaseInterval)
-                        {
-                            rate.Keys = Math.Min(o.MaxKeysPerSecond, rate.Keys * (1 + o.IncreaseStep));
-                            rate.Bytes = Math.Min(o.MaxBytesPerSecond, rate.Bytes * (1 + o.IncreaseStep));
-                            rate.LastIncrease = now;
-                            RouterTelemetry.CountMoverRateChange("up");
-                        }
-
-                        break;
-                    case KeyMoveHealthState.Amber:
-                        rate.Keys = Math.Max(o.MinKeysPerSecond, rate.Keys / 2);
-                        rate.Bytes = Math.Max(o.MinBytesPerSecond, rate.Bytes / 2);
-                        rate.LastIncrease = now;
-                        RouterTelemetry.CountMoverRateChange("down");
-                        break;
-                    default:
-                        rate.LastIncrease = now;
-                        break;
+                    HoldAtStart(rate, o, now);
+                }
+                else
+                {
+                    Step(rate, state, held, now, o);
                 }
 
                 rate.Moved = false;

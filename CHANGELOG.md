@@ -278,6 +278,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - **A key move on an application connection without `allowAdmin` holds its start rate instead of pausing.** The health read needs `INFO`, which the client refuses without admin mode, and the start dry run and the mover read that refusal as red and waited. They now run at `StartKeysPerSecond` and `StartBytesPerSecond` without ramping, as an instance move does, and raise the `health_admin_unavailable` alert once. Any other failure of the read still reads red. Without admin the memory rules, the load limits and the mover latency backoff of the running mover are not evaluated; the start memory headroom gate, the OOM backoff and the schedule windows still apply.
 
+- **A key move on an application connection without `allowAdmin` holds its start rate instead of pausing.** The health read needs `INFO`, which the client refuses without admin mode, and the start dry run and the mover read that refusal as red and waited. They now run at `StartKeysPerSecond` and `StartBytesPerSecond` without ramping, as an instance move does, and raise the `health_admin_unavailable` alert once for the move, however many units hold and however long it lasts. The mover and the done sweep also read the run id and replication id of a primary without admin: when the client refuses `INFO`, they read the same text through a script, so a move without admin copies and reaches done. Any other failure of the read still reads red. Without admin the memory rules, the load limits and the mover latency backoff of the running mover are not evaluated; the start memory headroom gate, the OOM backoff and the schedule windows still apply.
+
 ## [3.1.1] - 2026-11-10
 
 ### Added
