@@ -7,26 +7,30 @@ namespace UiPath.Caching.Migration.KeyMove;
 /// <param name="MaxKeys">The keys the start counted and accepted, which is the most the purges of that start may delete in all; null for a start that accepted none, whose purge has no count to hold to.</param>
 internal sealed record PurgeRules(bool RequireExpiry = false, long? MaxKeys = null)
 {
-    /// <summary>The rules for a state whose field cannot be read: no key passes, so nothing is deleted.</summary>
+    private const string NoCount = "*";
+
+    /// <summary>The rules for a state whose field is missing or cannot be read: no key passes, so nothing is deleted.</summary>
     public static PurgeRules Unreadable { get; } = new(true, 0);
 
-    /// <summary>The field a start that accepted <paramref name="keys"/> keys stores with its transition.</summary>
-    public static string Encode(long keys, bool requireExpiry) =>
-        string.Create(CultureInfo.InvariantCulture, $"{keys}:{(requireExpiry ? 1 : 0)}");
+    /// <summary>The field a start stores with its transition: the keys it accepted, or no count for a start that accepted none. Every start stores one, so a state without the field was not written by the start of its move.</summary>
+    public static string Encode(long? keys, bool requireExpiry) =>
+        string.Create(CultureInfo.InvariantCulture, $"{keys?.ToString(CultureInfo.InvariantCulture) ?? NoCount}:{(requireExpiry ? 1 : 0)}");
 
-    /// <summary>The rules of the start that made the move of <paramref name="state"/>: the ones it stored, or those of a start that accepted no key when it stored none.</summary>
+    /// <summary>The rules of the start that made the move of <paramref name="state"/>. A state that stores none says nothing of what its start accepted, so its purge deletes no key.</summary>
     public static PurgeRules Of(StateRecord state)
     {
-        var stored = state.Field(StateFields.StandardRules);
-        if (stored.Length == 0)
+        if (state.Field(StateFields.StandardRules).Split(':') is not [var keys, "0" or "1"] parts)
         {
-            return new PurgeRules();
+            return Unreadable;
         }
 
-        var parts = stored.Split(':');
-        return parts is [var keys, "0" or "1"] && long.TryParse(keys, NumberStyles.None, CultureInfo.InvariantCulture, out var accepted)
-            ? new PurgeRules(parts[1] == "1", accepted)
-            : Unreadable;
+        var requireExpiry = parts[1] == "1";
+        if (keys == NoCount)
+        {
+            return new PurgeRules(requireExpiry);
+        }
+
+        return long.TryParse(keys, NumberStyles.None, CultureInfo.InvariantCulture, out var accepted) ? new PurgeRules(requireExpiry, accepted) : Unreadable;
     }
 
     /// <summary>The keys the purges of this start have reserved to delete so far; an unreadable count leaves none.</summary>

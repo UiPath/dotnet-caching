@@ -283,6 +283,72 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
         (await kit.StateAsync()).Field(StateFields.StandardPurged).Should().Be("1", "one key was deleted by the purge, the other expired on its own");
     }
 
+    [Fact]
+    public async Task A_purge_whose_count_no_replica_confirmed_deletes_no_key_and_gives_the_count_back()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var key = await kit.SetAsync(MoveSide.Standard, "a", "k0", Life);
+        kit.Kit.Topology.Layout = (layout, _) => new ClusterLayout([.. layout.Masters.Select(master => master with { ConfiguredReplicas = 1 })], layout.Unsettled, layout.ReplicaEndpoints);
+        kit.Kit.Topology.Wait = (_, _) => 0;
+        var state = await kit.StateAsync();
+        var rules = Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 1));
+
+        var act = () => Revalidating(kit, []).PurgeStandardAsync(kit.Group, rules, Ct);
+
+        (await act.Should().ThrowAsync<PurgeRefusedException>().WithMessage("*not confirmed on a replica*no key is deleted*")).Which.Reason.Should().Be(PurgeRefusal.CountNotConfirmed);
+        (await kit.ExistsAsync(key)).Should().BeTrue("the master of the state could fail and come back without the count");
+        (await kit.StateAsync()).Field(StateFields.StandardPurged).Should().Be("0", "nothing was deleted, so a purge that fails here does not use up what the start accepted");
+
+        kit.Kit.Topology.Wait = (_, _) => 1;
+
+        (await Revalidating(kit, []).PurgeStandardAsync(kit.Group, rules, Ct)).Should().BeTrue();
+        (await kit.ExistsAsync(key)).Should().BeFalse();
+        (await kit.StateAsync()).Field(StateFields.StandardPurged).Should().Be("1");
+    }
+
+    [Fact]
+    public async Task A_counted_purge_with_nowhere_to_confirm_its_count_deletes_no_key()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
+        var key = await kit.SetAsync(MoveSide.Standard, "a", "k0", Life);
+        var state = await kit.StateAsync();
+        var data = new GroupDataOps(kit.Scanner, kit.Space, kit.Kit.Store, kit.Kit.Scripts, kit.DataScripts, kit.Kit.Names, database: kit.Kit.Db, connectorPrefix: kit.Prefix);
+
+        var act = () => data.PurgeStandardAsync(kit.Group, Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 1)), Ct);
+
+        (await act.Should().ThrowAsync<PurgeRefusedException>()).Which.Reason.Should().Be(PurgeRefusal.CountNotConfirmed);
+        (await kit.ExistsAsync(key)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_hold_that_lands_between_the_batches_of_a_counted_purge_stops_it_and_gives_back_the_keys_it_did_not_delete()
+    {
+        await using var kit = await DataOpsKit.StandaloneAsync(fixture, true, batch: 1);
+        var keys = new[] { await kit.SetAsync(MoveSide.Standard, "a", "k0", Life), await kit.SetAsync(MoveSide.Standard, "a", "k1", Life), await kit.SetAsync(MoveSide.Standard, "b", "k2", Life) };
+        var state = await kit.StateAsync();
+        var asked = 0;
+        kit.Space.OnOwnerOf = _ =>
+        {
+            // The walk asks once for each key; the fourth question is the first batch, on its way to its delete.
+            if (Interlocked.Increment(ref asked) == keys.Length + 1)
+            {
+                kit.ControlDb.HashSet(kit.Kit.Names.State(kit.Group), StateFields.HoldOp, "pause");
+            }
+        };
+
+        var done = await Revalidating(kit, [], batch: 1).PurgeStandardAsync(kit.Group, Rechecked(state, new PurgeRules(RequireExpiry: true, MaxKeys: 3)) with { StopWhenHeld = true }, Ct);
+
+        done.Should().BeFalse("the purge stopped on the hold");
+        var left = 0;
+        foreach (var key in keys)
+        {
+            left += await kit.ExistsAsync(key) ? 1 : 0;
+        }
+
+        left.Should().Be(2, "the batch that was on its way when the hold landed is the last one deleted");
+        (await kit.StateAsync()).Field(StateFields.StandardPurged).Should().Be("1", "the two keys that were reserved and not deleted are given back");
+    }
+
     [Theory]
     [InlineData("x", "")]
     [InlineData("1", "")]
@@ -310,12 +376,15 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task The_rules_a_start_stored_are_read_back_from_the_state_and_a_state_without_them_is_one_that_accepted_no_key()
+    public async Task The_rules_a_start_stored_are_read_back_from_the_state_and_a_state_without_them_lets_no_key_pass()
     {
         await using var kit = await DataOpsKit.StandaloneAsync(fixture, true);
 
-        PurgeRules.Of(await kit.StateAsync()).Should().Be(new PurgeRules(RequireExpiry: false, MaxKeys: null));
+        PurgeRules.Of(await kit.StateAsync()).Should().Be(new PurgeRules(RequireExpiry: true, MaxKeys: 0), "no start wrote this state, so nothing says what a purge may delete");
         PurgeRules.Spent(await kit.StateAsync()).Should().Be(0);
+
+        await kit.Kit.Db.HashSetAsync(kit.Kit.StateKey, StateFields.StandardRules, PurgeRules.Encode(null, requireExpiry: false));
+        PurgeRules.Of(await kit.StateAsync()).Should().Be(new PurgeRules(RequireExpiry: false, MaxKeys: null), "a start that accepted no key says so");
 
         await kit.Kit.Db.HashSetAsync(kit.Kit.StateKey, StateFields.StandardRules, PurgeRules.Encode(3, requireExpiry: true));
         PurgeRules.Of(await kit.StateAsync()).Should().Be(new PurgeRules(RequireExpiry: true, MaxKeys: 3));
@@ -670,7 +739,7 @@ public class GroupDataOpsTests(RedisContainerFixture fixture)
 
     // With dataScripts off the deletes go through the transactions a server that refuses scripts gets.
     private static GroupDataOps Revalidating(DataOpsKit kit, List<KeyMoveAlert> alerts, bool dataScripts = true, int batch = 128) =>
-        new(kit.Scanner, kit.Space, kit.Kit.Store, kit.Kit.Scripts, dataScripts ? kit.DataScripts : new MoveScripts(kit.ControlDb, useScripts: false, ServerVersion(kit)), kit.Kit.Names, batch, alert: alerts.Add, database: kit.Kit.Db, connectorPrefix: kit.Prefix);
+        new(kit.Scanner, kit.Space, kit.Kit.Store, kit.Kit.Scripts, dataScripts ? kit.DataScripts : new MoveScripts(kit.ControlDb, useScripts: false, ServerVersion(kit)), kit.Kit.Names, batch, alert: alerts.Add, database: kit.Kit.Db, connectorPrefix: kit.Prefix, ledger: kit.Ledger);
 
     private static Version ServerVersion(DataOpsKit kit) => kit.Kit.Mux.GetServers().Min(s => s.Version)!;
 

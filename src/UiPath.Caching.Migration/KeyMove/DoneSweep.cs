@@ -120,40 +120,9 @@ internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IData
             : null;
     }
 
-    private async Task<bool> ConfirmWriteAsync(MasterLayout master, RedisKey key, bool control, Action<ITransaction> write, ServerGeneration? generation, CancellationToken cancellationToken)
-    {
-        for (var attempt = 0; attempt < options.BarrierRetries; attempt++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                await using var channel = await topology.OpenAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
-                var connection = control ? channel.ControlDatabase : channel.StateDatabase;
-                var barrier = new ServerBarrier(connection, key, time, replicaFree: master.ConfiguredReplicas == 0)
-                {
-                    Retries = 0,
-                    Timeout = options.BarrierWait,
-                };
-                var outcome = await barrier.WriteAndWaitAsync(write, wayBack: false).ConfigureAwait(false);
-                if (outcome is BarrierOutcome.Confirmed or BarrierOutcome.NoReplica
-                    && barrier.LastProof is { } proof)
-                {
-                    return generation is null || generation.Value.Includes(proof.RunId, proof.ReplicationId);
-                }
-
-                if (barrier.LastError is not null)
-                {
-                    return false;
-                }
-            }
-            catch (Exception ex) when (ex is RedisException or TimeoutException)
-            {
-                // Retry using a fresh dedicated connection.
-            }
-        }
-
-        return false;
-    }
+    private async Task<bool> ConfirmWriteAsync(MasterLayout master, RedisKey key, bool control, Action<ITransaction> write, ServerGeneration? generation, CancellationToken cancellationToken) =>
+        await new ConfirmedWriter(topology, options, time).WriteAsync(master, key, control, write, cancellationToken).ConfigureAwait(false) is { } proof
+        && (generation is null || generation.Value.Includes(proof.RunId, proof.ReplicationId));
 
     private async Task<(string? Phase, string Plan)> PhaseAsync(string group, StateRecord state, View view, CancellationToken cancellationToken)
     {

@@ -45,7 +45,7 @@ public class StageDriverReverseTests(RedisContainerFixture fixture)
         await ToCopiedAsync(kit);
         kit.Fleet.All(n => n.Fl = 2);
         await kit.StepUntilAsync("S4", "rev", advance: Ten);
-        kit.Data.AfterStandardPurge = () => throw new PurgeRefusedException("test refusal");
+        kit.Data.AfterStandardPurge = () => throw new PurgeRefusedException(PurgeRefusal.UnsafeKey, "test refusal");
         await kit.StepAsync();
 
         var waiting = await kit.StateAsync();
