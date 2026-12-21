@@ -95,8 +95,16 @@ internal sealed record InstanceKeyRegistration(
 
     /// <summary>Whether the set drain of a group would throw on the key. The drain scans every set pattern of the scanned side of the group (the old side's on the source, the new side's on the destination), then asks each set of the group in registration order whether it owns a scanned key, and stops at the first that does. A key map or ownership predicate that throws before one owns the key fails the drain, so such a key is no set key and no foreign key, and an inventory must not let it pass for a key to approve.</summary>
     public static bool UnreadableBySet(IEnumerable<KeyMoveCache> caches, string key, bool destination = false) =>
-        caches.Where(cache => cache.Kind == KeyMoveKind.Set).GroupBy(cache => cache.Group)
-            .Any(group => group.Any(cache => GlobPatterns.Matches(destination ? cache.StandardPattern : cache.InPlacePattern, key)) && DrainThrows(group, key, destination));
+        UnreadableSets(caches)(key, destination);
+
+    /// <summary><see cref="UnreadableBySet"/> with the sets grouped once, in registration order, for an inventory that asks it for every key.</summary>
+    public static Func<string, bool, bool> UnreadableSets(IEnumerable<KeyMoveCache> caches)
+    {
+        var groups = caches.Where(cache => cache.Kind == KeyMoveKind.Set).GroupBy(cache => cache.Group).Select(group => group.ToArray()).ToArray();
+        return (key, destination) => Array.Exists(groups, group =>
+            Array.Exists(group, cache => GlobPatterns.Matches(destination ? cache.StandardPattern : cache.InPlacePattern, key)) && DrainThrows(group, key, destination));
+    }
+
     /// <summary>Whether a set cache of one of <paramref name="groups"/> claims a key by its key map, in place or on the new side. A set is no part of the key space the data claims read, so its claim is asked here; a map that cannot say counts as claiming.</summary>
     public static Func<string, bool> SetClaims(IEnumerable<KeyMoveCache> caches, IReadOnlyList<string> groups)
     {
