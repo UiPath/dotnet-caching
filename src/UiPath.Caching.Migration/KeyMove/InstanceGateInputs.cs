@@ -48,6 +48,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             Settings = gates.Settings,
             DestinationBarrierAllowsAdmin = AllowsAdmin(node.Connections.Barrier(RecordSide.Dst).Multiplexer),
             AllowedKeyRefusal = fresh ? AllowedKeyRefusalOf(gates) ?? PrefixFleetRefusal(gates.Settings, group, start.Fresh) : null,
+            LeftoverFleetRefusal = fresh ? LeftoverFleetRefusalOf(gates.Settings, start.Fresh) : null,
             ApprovedAllowedKeys = fresh ? InstanceAllowedKeys.Encode(gates.Settings, gates.Source, gates.Destination) : null,
             AllowedRecords = AllowedRecords,
             SourceControlSplit = SplitsControl(node.Placement.Names(RecordSide.Src), capabilities.Source),
@@ -105,6 +106,21 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         var expected = NodeAdvert.FactoryCachePrefixId(settings.AllowedKeyPrefixes);
         var differing = string.Join(',', fresh.Where(advert => advert.FactoryCachePrefixIdOf(group) != expected).Select(advert => advert.Node));
         return differing.Length == 0 ? null : new GateFailure(KeyMoveGateIds.StartAllowedKey, $"prefix_fleet:{differing}");
+    }
+
+    /// <summary>The start failure when a fresh node advertises other leftover caps than this node's: a node that tolerates nothing, an older build that cannot advertise caps included, advertises none, so the fleet agrees only when every node does the same. The reason lists the distinct values with the number of nodes behind each, and no node name.</summary>
+    internal static GateFailure? LeftoverFleetRefusalOf(InstanceMoveGateSettings settings, IReadOnlyList<NodeAdvert> fresh)
+    {
+        var expected = settings.AdvertisedLeftoverCaps;
+        if (fresh.All(advert => advert.LeftoverCaps == expected))
+        {
+            return null;
+        }
+
+        var counts = fresh.GroupBy(advert => advert.LeftoverCaps ?? NodeAdvert.NoLeftoverCaps).ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
+        counts.TryAdd(expected ?? NodeAdvert.NoLeftoverCaps, 0);
+        var values = string.Join('|', counts.OrderBy(entry => entry.Key, StringComparer.Ordinal).Select(entry => entry.Value == 0 ? entry.Key : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{entry.Key}*{entry.Value}")));
+        return new GateFailure(KeyMoveGateIds.InstanceFleet, $"leftover_caps_differ:{values}");
     }
 
     /// <summary>The keys the settings allow, for the dry run, which runs before any record holds them; null when the start gate would refuse the list, so an invalid list never takes a cache-owned key out of the estimate.</summary>

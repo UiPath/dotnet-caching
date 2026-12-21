@@ -50,6 +50,11 @@ internal sealed record InstanceMoveGateSettings(
     /// <summary>Whether a percent cap of either kind needs the distinct owned data keys as its base.</summary>
     public bool NeedsDistinctBase => MaxInPlacePercent > 0 || MaxUnclaimedPercent > 0;
 
+    /// <summary>What a node advertises of its leftover settings, so the leader can see that the fleet agrees on them: the four caps and the expiry rule, in one token value; null when no cap tolerates a leftover, which is also what a build that knows no leftover caps advertises. The log setting changes no verdict and is left out.</summary>
+    public string? AdvertisedLeftoverCaps => InPlaceEnabled || UnclaimedEnabled
+        ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"ik{MaxInPlaceKeys}/ip{Canonical(MaxInPlacePercent)}/uk{MaxUnclaimedKeys}/up{Canonical(MaxUnclaimedPercent)}/rx{(RequireExpiry ? 1 : 0)}")
+        : null;
+
     public bool LeftoversAreValid => MaxInPlaceKeys >= 0 && MaxInPlacePercent is >= 0 and <= 100 && MaxUnclaimedKeys >= 0 && MaxUnclaimedPercent is >= 0 and <= 100;
 
     public bool CapacityIsValid => CapacityGrowthFactor >= 1 && CapacityReserveBytes >= 0;
@@ -66,6 +71,9 @@ internal sealed record InstanceMoveGateSettings(
 
     public bool MatchesForeignSourceKeys(InstanceInventory inventory) => ForeignSourceListingIsValid && inventory.ForeignSourceKeysCollected && inventory.ForeignSourceKeys.Count == AllowedForeignSourceKeyCount &&
         (AllowedForeignSourceKeyCount == 0 || string.Equals(AllowedForeignSourceKeyListingSha256, inventory.ForeignSourceKeyListingSha256, StringComparison.OrdinalIgnoreCase));
+
+    // The same cap written as 10 or 10.00 is one value.
+    private static string Canonical(decimal percent) => (percent / 1.0000000000000000000000000000m).ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     // An empty entry would name no key, and a mistyped one is better refused than ignored.
     private static bool KeysAreValid(IReadOnlyList<string>? keys) => keys is null || keys.All(key => !string.IsNullOrWhiteSpace(key));

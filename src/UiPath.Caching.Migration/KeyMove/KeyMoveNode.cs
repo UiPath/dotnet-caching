@@ -59,7 +59,8 @@ internal sealed partial class KeyMoveNode
             Versions.Own,
             setup.Facts.SourcelessCaches,
             NewSideSets(setup.Caches, setup.Groups),
-            NodeAdvert.FactoryCachePrefixId(setup.FactoryCachePrefixes));
+            NodeAdvert.FactoryCachePrefixId(setup.FactoryCachePrefixes),
+            setup.LeftoverCaps);
     }
 
     public KeyMoveAdvertTokens Tokens { get; }

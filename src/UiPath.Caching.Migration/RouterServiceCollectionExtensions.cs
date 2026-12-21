@@ -1102,7 +1102,7 @@ public static partial class RouterServiceCollectionExtensions
             var timings = builder.KeyMove is { Groups.Count: > 0 } ? ReadKeyMoveOptions(section) : null;
             var listening = builder.InstanceMove?.Groups.ToDictionary(group => group, _ => new InstanceListening(), StringComparer.Ordinal);
             var keyMove = builder.KeyMove is { } phaseSetup
-                ? CreateKeyMoveNode(root, builder, WithListening(phaseSetup, listening, streams) with { FactoryCachePrefixes = factoryCachePrefixes }, section, setup?.LivenessWindow, timings, core.Clock)
+                ? CreateKeyMoveNode(root, builder, WithListening(phaseSetup, listening, streams) with { FactoryCachePrefixes = factoryCachePrefixes, LeftoverCaps = builder.InstanceMove is not null ? InstanceMoveGateConfiguration.Read(section).AdvertisedLeftoverCaps : null }, section, setup?.LivenessWindow, timings, core.Clock)
                 : null;
             core.KeyMoveVersions = keyMove?.Versions;
             if (streams is not null && keyMove is not null)

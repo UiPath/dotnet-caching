@@ -19,6 +19,9 @@ internal sealed record InstanceMoveGateInput(
     /// <summary>The first operator-allowed key a cache could own or scan, or a library name, which refuses the start; null when every allowed key is one the move can never select.</summary>
     public GateFailure? AllowedKeyRefusal { get; init; }
 
+    /// <summary>The start failure when the fresh nodes of the fleet do not all advertise the leftover caps of this node, an older build that advertises none included while a cap here tolerates leftovers; null when they agree or the move has begun.</summary>
+    public GateFailure? LeftoverFleetRefusal { get; init; }
+
     /// <summary>The allowed keys of each side as the start writes them to the move's record, before its transition; no later step reads the settings again. Null for a move that has begun.</summary>
     public (string Source, string Destination)? ApprovedAllowedKeys { get; init; }
 

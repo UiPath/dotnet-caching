@@ -15,6 +15,9 @@ internal sealed record KeyMoveSetup(
     /// <summary>The key prefixes of <see cref="FactoryCaches"/>, known once the router is created.</summary>
     public IReadOnlyList<string> FactoryCachePrefixes { get; init; } = [];
 
+    /// <summary>The leftover caps this node advertises, as <see cref="InstanceMoveGateSettings.AdvertisedLeftoverCaps"/> writes them; null for a node that tolerates no leftover or has no instance move.</summary>
+    public string? LeftoverCaps { get; init; }
+
     /// <summary>The composer of the application's cache keys, as its key strategy reports it; null when none is known and <see cref="LibraryPrefix"/> is read as a leading prefix.</summary>
     public KeyComposer? Composer { get; init; }
 

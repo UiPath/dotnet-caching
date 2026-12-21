@@ -194,6 +194,33 @@ public sealed partial class InstanceMoveSuffixKeyTests
         fleet.Alerts.Should().NotContain(alert => (alert.Code == GateRefused && TellsOfKeys(alert.Detail)) || alert.Code == "instance_leftovers_grew", fleet.Diagnostics());
     }
 
+    // The leader of a fresh start compares the caps every fresh node advertises with its own, whichever node leads.
+    [Theory]
+    [InlineData("2", "ik1/ip0/uk0/up0/rx1*1|ik2/ip0/uk0/up0/rx1*1")]
+    [InlineData("0", "ik1/ip0/uk0/up0/rx1*1|none*1")]
+    public async Task F_a_start_is_refused_while_a_node_advertises_other_leftover_caps_or_none_and_leaves_the_source_alone(string otherNodeKeys, string values)
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(
+            fixture,
+            new InstanceMoveFleet.FleetOptions
+            {
+                RouterSettings = LeftoverSettings(1),
+                NodeRouterSettings = node => node == "n1" ? new Dictionary<string, string> { ["InstanceMove:Leftovers:MaxInPlaceKeys"] = otherNodeKeys } : null,
+                SharedPrefix = true,
+                Caches = [new InstanceMoveFleet.FleetCache(new RouterCacheRegistration<Item> { Name = Name(Suffix), Group = Group, WithoutSource = true, RedisKey = key => key + ":" + Suffix }, library => Move(library, Suffix))],
+            });
+        await WriteAsync(fleet, Suffix, 1, 2, 3);
+
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        await fleet.StepUntilAsync(_ => fleet.Alerts.Any(alert => alert.Code == GateRefused && alert.Detail.Contains("leftover_caps_differ", StringComparison.Ordinal)));
+
+        fleet.Alerts.Should().Contain(alert => alert.Code == GateRefused && alert.Detail.Contains("instance.fleet:leftover_caps_differ:", StringComparison.Ordinal) && alert.Detail.Contains(values, StringComparison.Ordinal), fleet.Diagnostics());
+        fleet.Alerts.Should().NotContain(alert => alert.Detail.Contains("urn:ime-", StringComparison.Ordinal), "no node name is in the reason");
+        (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Off);
+        (await RawAsync(TwoServerFixture.Src!, DataPattern(fleet))).Should().HaveCount(3);
+    }
+
     // A refusal while the nodes still agree on their view is no news; one that names the keys of the source is.
     private static bool TellsOfKeys(string detail) => detail.Contains("in_place", StringComparison.Ordinal) || detail.Contains("unclaimed", StringComparison.Ordinal) || detail.Contains("invalid=", StringComparison.Ordinal) || detail.Contains("foreign_source_keys=", StringComparison.Ordinal);
 

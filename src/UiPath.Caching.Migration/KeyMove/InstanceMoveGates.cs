@@ -85,6 +85,12 @@ internal static partial class InstanceMoveGates
             return new InstanceGateDecision([refused]);
         }
 
+        // As the allowed keys, the caps are this node's own settings: only a fresh start asks the fleet to agree on them.
+        if (window.Pending is null && input.LeftoverFleetRefusal is { } disagreement)
+        {
+            return new InstanceGateDecision([disagreement]);
+        }
+
         if (CheckGateReaders(input, window) is { } unavailable)
         {
             return new InstanceGateDecision([unavailable]);
