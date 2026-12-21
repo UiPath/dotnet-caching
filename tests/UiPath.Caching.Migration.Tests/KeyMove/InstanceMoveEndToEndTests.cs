@@ -284,7 +284,9 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         await fleet.StampDryRunAsync();
         await fleet.AdvanceAsync(KeyMoveStates.Copying);
 
-        var waits = await fleet.StepMoverPassTimedAsync();
+        // The rate reads the health of the nodes through the connection, and a read that is not done at once is waited on for its own timeout; that is no pacing.
+        var healthTimeout = new KeyMoveMoverOptions().HealthTimeout;
+        var waits = (await fleet.StepMoverPassTimedAsync()).Where(wait => wait != healthTimeout);
 
         var key = TimeSpan.FromSeconds(1.25);
         waits.Should().Equal([key, key], "a key costs 1.25 s under a node cap of 0.8 keys a second");

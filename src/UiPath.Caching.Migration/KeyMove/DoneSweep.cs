@@ -74,15 +74,9 @@ internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IData
         return await ConfirmWriteAsync(master, key, control: false, Write, generation: null, cancellationToken).ConfigureAwait(false);
     }
 
-    internal static async Task<ServerGeneration?> GenerationAsync(IServer server, CancellationToken cancellationToken)
-    {
-        var info = (string?)await server.ExecuteAsync("INFO").WaitAsync(cancellationToken).ConfigureAwait(false);
-        return ConnectionProof.InfoField(info, "role:") == "master"
-            && ConnectionProof.InfoField(info, "run_id:") is { Length: > 0 } runId
-            && ConnectionProof.InfoField(info, "master_replid:") is { Length: > 0 } replicationId
-            ? new ServerGeneration(runId, replicationId)
-            : null;
-    }
+    // Over the application connection too, which has no admin mode: see ServerInfo.
+    internal static Task<ServerGeneration?> GenerationAsync(IServer server, CancellationToken cancellationToken) =>
+        ServerInfo.GenerationAsync(server, cancellationToken);
 
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 

@@ -5,7 +5,7 @@ namespace UiPath.Caching.Migration;
 /// <summary>The mover's scan with every step that writes taken out: reads the keys of a group and reports what a move would do with them; on the standard side it only sorts the keys by ownership.</summary>
 internal sealed class DryRunner
 {
-    private const string DryUnit = "dry:";
+    private const string DryUnit = AimdMoveRate.DryUnitPrefix;
     private const string PausedAlert = "dry_run_paused";
     private const string ReadFailedKind = ":read_failed";
 
@@ -22,12 +22,13 @@ internal sealed class DryRunner
     private readonly KeyMoveMoverOptions _rates;
     private readonly MoveSide _side;
     private readonly Action<KeyMoveAlert>? _alert;
+    private readonly Action<KeyMoveAlert>? _holdAlert;
     private bool _stopOnFailedRead;
     private string? _paused;
 
-    public DryRunner(string group, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, IScanUnits units, string connectorPrefix, IMoveRate rate, TimeProvider time, MoverOptions? moverOptions = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, MoveSide side = MoveSide.InPlace, Action<KeyMoveAlert>? alert = null)
+    public DryRunner(string group, IKeyMovePlane plane, IGroupKeySpace space, IReadOnlyDictionary<string, IMoveTarget> targets, IScanUnits units, string connectorPrefix, IMoveRate rate, TimeProvider time, MoverOptions? moverOptions = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, MoveSide side = MoveSide.InPlace, Action<KeyMoveAlert>? alert = null, Action<KeyMoveAlert>? holdAlert = null)
     {
-        _alert = alert;
+        (_alert, _holdAlert) = (alert, holdAlert ?? alert);
         _group = group ?? throw new ArgumentNullException(nameof(group));
         _plane = plane ?? throw new ArgumentNullException(nameof(plane));
         _space = space ?? throw new ArgumentNullException(nameof(space));
@@ -343,11 +344,22 @@ internal sealed class DryRunner
             if (await _rate.PauseReasonAsync(unit.Id, cancellationToken).ConfigureAwait(false) is not { } reason)
             {
                 _paused = null;
+                ReportHold(unit);
                 return;
             }
 
             ReportPause(unit, reason);
             await Task.Delay(_moverOptions.MoverPollInterval, _time, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // A health read neither admin mode nor a script can make does not pause the run: it reads at the start rate, as it always does, and says so once for the group, with the mover.
+    private void ReportHold(ScanUnit unit)
+    {
+        if (_rate.HoldDetail(unit.Id) is { } detail && _rate.FirstHold(_group))
+        {
+            // The rate names each episode once, so no throttle may drop it; the mover raises it the same way.
+            _holdAlert?.Invoke(new KeyMoveAlert(_group, AimdMoveRate.AdminUnavailableAlert, detail));
         }
     }
 

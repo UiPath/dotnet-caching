@@ -7,6 +7,7 @@ namespace UiPath.Caching.Migration.KeyMove;
 internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOptions options, TimeProvider? time = null)
 {
     internal const string ReplicasMismatch = "replicas_mismatch";
+    internal const string ServerIdentityUnreadable = "server_identity_admin_or_script_required";
     private const string ClockSkew = "clock_skew";
     private const string EvictionPolicy = "eviction_policy";
     private const string EvictionPolicyMismatch = "eviction_policy_mismatch";
@@ -26,6 +27,12 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         {
             var probe = await topology.ProbeAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
             CheckReplicas(failures, master, probe);
+            if (!replicasOnly && !await topology.IdentityReadableAsync(master.Endpoint, cancellationToken).ConfigureAwait(false))
+            {
+                // The mover binds each scan cursor to the run id of its server, and never scans a server whose run id it cannot read.
+                failures.Add(new PreflightFailure(ServerIdentityUnreadable, $"{master.Endpoint}: the run id cannot be read over the application connection, which needs allowAdmin=true or permission to run scripts"));
+            }
+
             var (info, limit) = await CheckProtocolAsync(failures, master.Endpoint, !replicasOnly && readMemoryLimit, sourceLayoutScripts, drainCaches, cancellationToken).ConfigureAwait(false);
             CheckEviction(failures, master.Endpoint, probe.MaxmemoryPolicy ?? MultiplexerTopology.EvictionPolicyFromInfo(info), replicasOnly);
             if (!replicasOnly)

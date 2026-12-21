@@ -12,6 +12,42 @@ public sealed class MoverCursorTests(RedisFixture fixture)
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
+    [InlineData(InfoFault.Denied)]
+    [InlineData(InfoFault.Refused)]
+    public async Task A_replica_that_refuses_the_read_of_its_run_id_leaves_the_pass_to_the_primary_and_it_still_copies(InfoFault refusal)
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        var keys = Enumerable.Range(0, 12).Select(i => $"k{i}").ToArray();
+        await kit.SeedAsync(keys);
+        ScanRecordingServer? replicaScans = null;
+        ScanRecordingServer? primaryScans = null;
+        var units = new ProxyUnits(kit.Units, u => u with
+        {
+            Primary = ScanRecordingServer.Over(u.Primary, out primaryScans),
+            Replica = ScanRecordingServer.Over(u.Primary, out replicaScans),
+        });
+        await units.ListAsync(Ct);
+        replicaScans!.Info = refusal;
+        var host = kit.Host(Options, units: units);
+        host.Start();
+        try
+        {
+            await kit.WaitForPassAsync(host);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+
+        replicaScans.Cursors.Should().BeEmpty("the replica cannot be told from its restart, so no cursor of it is made");
+        primaryScans!.Cursors.Should().NotBeEmpty().And.StartWith("0");
+        foreach (var key in keys)
+        {
+            (await kit.Kit.GetAsync(kit.Kit.N(key))).Should().Be("v-" + key);
+        }
+    }
+
+    [Theory]
     [InlineData(InfoFault.Fail)]
     [InlineData(InfoFault.NoRunId)]
     public async Task A_stored_cursor_is_never_resumed_while_the_run_id_of_the_server_cannot_be_verified(InfoFault fault)

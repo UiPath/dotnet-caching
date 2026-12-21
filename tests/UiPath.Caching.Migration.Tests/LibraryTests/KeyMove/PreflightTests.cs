@@ -153,6 +153,19 @@ public class PreflightTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_key_move_start_is_refused_when_the_application_connection_cannot_read_the_run_id()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, Attested);
+        kit.Topology.IdentityReadable = _ => false;
+
+        var key = await kit.Preflight.CheckAsync(replicasOnly: false, CancellationToken.None);
+        var replicas = await kit.Preflight.CheckAsync(replicasOnly: true, CancellationToken.None);
+
+        key.Failures.Should().ContainSingle().Which.Code.Should().Be(PreflightChecker.ServerIdentityUnreadable);
+        replicas.Ok.Should().BeTrue("the replica check does not read the run id");
+    }
+
+    [Fact]
     public async Task A_policy_the_probe_cannot_read_comes_from_the_info_of_the_dedicated_connection_before_the_attested_one()
     {
         await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true);

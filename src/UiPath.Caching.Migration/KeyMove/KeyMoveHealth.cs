@@ -7,6 +7,9 @@ internal sealed class KeyMoveHealth(KeyMoveHealthState state, string reason)
     /// <summary>How much load the mover may put on Redis.</summary>
     public KeyMoveHealthState State { get; } = state;
 
+    /// <summary>Whether some nodes refused the read (admin mode and scripts) and the verdict covers only the others.</summary>
+    public bool PartialRefusal { get; init; }
+
     /// <summary>A short text for logs and alerts, never for a decision.</summary>
     public string Reason { get; } = reason ?? throw new ArgumentNullException(nameof(reason));
 }

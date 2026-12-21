@@ -2,12 +2,14 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
 public sealed class MoveRateTests
 {
+    private const string AdminRefusal = "This operation is not available unless admin mode is enabled: INFO";
     private const string EvictionPause = "evicted";
     private const string OomPause = "oom_backoff";
     private const string SchedulePause = "schedule";
@@ -142,6 +144,208 @@ public sealed class MoveRateTests
         rig.Health.Throw = false;
         rig.Time.Advance(TimeSpan.FromSeconds(10));
         (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_health_read_the_client_refuses_for_want_of_admin_mode_holds_the_start_rate_and_pauses_nothing(bool cachedByTheWatch)
+    {
+        var rig = new Rig();
+        var refusal = new RedisCommandException(AdminRefusal);
+        rig.Health.Next = () => throw (cachedByTheWatch ? new InvalidOperationException("INFO could not be read: " + AdminRefusal, refusal) : refusal);
+
+        // The memory read is the same INFO: it is not made, so it cannot turn the refusal into red.
+        rig.Health.MemoryThrows = true;
+
+        for (var i = 0; i < 12; i++)
+        {
+            (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().BeNull("admin mode that is not enabled is not a pause");
+            rig.Move("u1");
+            rig.Time.Advance(TimeSpan.FromSeconds(10));
+        }
+
+        rig.Rate.RateOf("u1").Should().Be((100d, 1024d * 1024), "the unit holds its start rate and never ramps");
+        rig.Rate.PauseDetail("u1").Should().BeNull("a refused read is not a failed one");
+        rig.Rate.HoldDetail("u1").Should().Be(AimdMoveRate.AdminUnavailableDetail);
+        rig.Health.Reads.Should().BeGreaterThan(1, "the refusal is read again each interval, so an enabled admin mode is seen");
+    }
+
+    [Fact]
+    public async Task One_hold_episode_names_its_group_once_whoever_asks_and_a_new_episode_names_it_again()
+    {
+        var rig = new Rig();
+        rig.Rate.FirstHold("g").Should().BeFalse("nothing is held yet");
+        rig.Health.Next = () => throw new RedisCommandException(AdminRefusal);
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+
+        rig.Rate.FirstHold("g").Should().BeTrue("the dry run asks first");
+        rig.Rate.FirstHold("g").Should().BeFalse("the mover of the same group does not name it again");
+        rig.Rate.FirstHold("other").Should().BeTrue("another group is its own");
+
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = null;
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = () => throw new RedisCommandException(AdminRefusal);
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+
+        rig.Rate.FirstHold("g").Should().BeTrue("the read worked in between, so this is a new episode");
+    }
+
+    [Fact]
+    public async Task A_verdict_of_the_nodes_that_answered_does_not_end_the_hold_episode_while_others_still_refuse()
+    {
+        var rig = new Rig();
+        rig.Health.Next = () => new KeyMoveHealth(KeyMoveHealthState.Amber, "cpu") { PartialRefusal = true };
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.HoldDetail("u1").Should().Be(AimdMoveRate.PartialRefusalDetail, "the refusal is reported although the nodes that answered set the pace");
+        rig.Rate.FirstHold("g").Should().BeTrue();
+
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = () => new KeyMoveHealth(KeyMoveHealthState.Red, "cpu") { PartialRefusal = true };
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = () => new KeyMoveHealth(KeyMoveHealthState.Amber, "cpu") { PartialRefusal = true };
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.FirstHold("g").Should().BeFalse("it is one episode as long as some node refuses");
+
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = null;
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.HoldDetail("u1").Should().BeNull();
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = () => new KeyMoveHealth(KeyMoveHealthState.Amber, "cpu") { PartialRefusal = true };
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+
+        rig.Rate.FirstHold("g").Should().BeTrue("a complete reading with no refusal ended the episode");
+    }
+
+    [Fact]
+    public async Task A_refusal_after_an_amber_halving_keeps_the_reduced_dry_run_rate_until_it_restarts()
+    {
+        var rig = new Rig();
+        var dry = AimdMoveRate.DryUnitPrefix + "u1";
+        rig.Rate.Begin(dry);
+        rig.Rate.Begin("u1");
+        rig.Health.State = KeyMoveHealthState.Amber;
+        await rig.Rate.PauseReasonAsync(dry, Ct);
+        rig.Rate.RateOf(dry).KeysPerSecond.Should().Be(50);
+
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = () => throw new RedisCommandException(AdminRefusal);
+        await rig.Rate.PauseReasonAsync(dry, Ct);
+
+        rig.Rate.RateOf(dry).KeysPerSecond.Should().Be(50, "an amber reading slows the dry run until it ends, whatever the next read does");
+        rig.Rate.RateOf("u1").KeysPerSecond.Should().Be(100, "a mover unit holds at its start rate");
+        rig.Rate.Restart(dry);
+        rig.Rate.RateOf(dry).KeysPerSecond.Should().Be(100);
+    }
+
+    [Fact]
+    public async Task A_read_that_fails_in_between_does_not_end_the_hold_episode()
+    {
+        var rig = new Rig();
+        rig.Health.Next = () => throw new RedisCommandException(AdminRefusal);
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.FirstHold("g").Should().BeTrue();
+
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = () => throw new InvalidOperationException("INFO timed out");
+        (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().NotBeNull("a failed read is red");
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        rig.Health.Next = () => throw new RedisCommandException(AdminRefusal);
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+
+        rig.Rate.FirstHold("g").Should().BeFalse("only a read that worked starts a new episode");
+    }
+
+    [Fact]
+    public async Task A_unit_ramps_again_once_the_health_read_is_no_longer_refused()
+    {
+        var rig = new Rig();
+        rig.Health.Next = () => throw new RedisCommandException(AdminRefusal);
+        for (var i = 0; i < 3; i++)
+        {
+            await rig.Rate.PauseReasonAsync("u1", Ct);
+            rig.Move("u1");
+            rig.Time.Advance(TimeSpan.FromSeconds(10));
+        }
+
+        rig.Health.Next = null;
+        (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().BeNull();
+        rig.Rate.HoldDetail("u1").Should().BeNull();
+
+        // The unit moved a key in the interval the read was refused in, and the first reading that works raises its rate.
+        rig.Rate.RateOf("u1").KeysPerSecond.Should().BeApproximately(110, 1e-9);
+    }
+
+    [Fact]
+    public async Task A_reload_of_the_start_rates_reaches_a_unit_that_holds_for_want_of_admin_mode()
+    {
+        var rig = new Rig();
+        rig.Health.Next = () => throw new RedisCommandException(AdminRefusal);
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.RateOf("u1").Should().Be((100d, 1024d * 1024));
+
+        rig.Options.StartKeysPerSecond = 40;
+        rig.Options.StartBytesPerSecond = 512 * 1024;
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.RateOf("u1").Should().Be((40d, 512d * 1024), "a lower start rate applies to the unit already running");
+
+        rig.Options.StartKeysPerSecond = 250;
+        rig.Options.StartBytesPerSecond = 2 * 1024 * 1024;
+        rig.Time.Advance(TimeSpan.FromSeconds(10));
+        await rig.Rate.PauseReasonAsync("u1", Ct);
+        rig.Rate.RateOf("u1").Should().Be((250d, 2d * 1024 * 1024), "and so does a higher one, with no ramp on top");
+    }
+
+    [Fact]
+    public async Task A_refused_health_read_still_leaves_the_oom_backoff_and_the_schedule_in_force()
+    {
+        var rig = new Rig(o => o.Windows = [new MoveWindow { Start = TimeSpan.FromHours(22), End = TimeSpan.FromHours(6) }]);
+        rig.Health.Next = () => throw new RedisCommandException(AdminRefusal);
+
+        (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().Be(SchedulePause);
+
+        rig.Time.Advance(TimeSpan.FromHours(11));
+        (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().BeNull();
+        rig.Rate.Observed("u1", MoveResult.Skip("oom"), TimeSpan.FromMilliseconds(5));
+        (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().Be(OomPause);
+    }
+
+    [Theory]
+    [InlineData("command_map")]
+    [InlineData("admin_in_a_wrapper_text_only")]
+    [InlineData("timeout")]
+    [InlineData("other_command_error")]
+    public async Task Any_other_failure_of_the_health_read_still_reads_red_and_pauses(string failure)
+    {
+        var rig = new Rig();
+        rig.Health.Next = () => throw (failure switch
+        {
+            "command_map" => new RedisCommandException("This operation has been disabled in the command-map and cannot be used: INFO"),
+            "admin_in_a_wrapper_text_only" => new InvalidOperationException(AdminRefusal),
+            "timeout" => new TimeoutException("The health read timed out."),
+            _ => new RedisCommandException("Multi-key operations must involve a single slot"),
+        });
+
+        (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().Be("red");
+
+        rig.Rate.PauseDetail("u1").Should().StartWith("health unavailable: ");
+        rig.Rate.HoldDetail("u1").Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_red_verdict_from_a_health_read_that_works_still_pauses_and_holds_nothing()
+    {
+        var rig = new Rig();
+        rig.Health.State = KeyMoveHealthState.Red;
+
+        (await rig.Rate.PauseReasonAsync("u1", Ct)).Should().Be("red");
+
+        rig.Rate.HoldDetail("u1").Should().BeNull();
     }
 
     [Fact]

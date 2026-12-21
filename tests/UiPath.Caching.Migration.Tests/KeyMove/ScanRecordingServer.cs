@@ -15,7 +15,7 @@ public class ScanRecordingServer : DispatchProxy
 
     public bool Fail { get; set; }
 
-    /// <summary>How INFO answers: as the server does, with an error, or with no run id.</summary>
+    /// <summary>How INFO answers: as the server does, with an error, with no run id, or refused by an ACL.</summary>
     public InfoFault Info { get; set; }
 
     /// <summary>When set, INFO names this run id instead of the server's own.</summary>
@@ -63,14 +63,21 @@ public class ScanRecordingServer : DispatchProxy
             return false;
         }
 
-        if (targetMethod!.Name == "InfoAsync" && (Info != InfoFault.None || RunId is not null))
+        if (targetMethod!.Name == "ExecuteAsync" && args is ["INFO", ..] && (Info != InfoFault.None || RunId is not null))
         {
             return Info switch
             {
-                InfoFault.Fail => Task.FromException<IGrouping<string, KeyValuePair<string, string>>[]>(new RedisException("INFO failed.")),
-                InfoFault.NoRunId => Task.FromResult(new[] { new KeyValuePair<string, string>("redis_version", "7.0.0") }.GroupBy(_ => "Server").ToArray()),
-                _ => Task.FromResult(new[] { new KeyValuePair<string, string>("run_id", RunId!) }.GroupBy(_ => "Server").ToArray()),
+                InfoFault.Fail => Task.FromException<RedisResult>(new RedisException("INFO failed.")),
+                InfoFault.Denied => Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, "NOPERM User x has no permissions to run the 'info' command")),
+                InfoFault.Refused => Task.FromException<RedisResult>(new RedisCommandException("This operation is not available unless admin mode is enabled: INFO")),
+                InfoFault.NoRunId => Task.FromResult(RedisResult.Create((RedisValue)"# Server\r\nredis_version:7.0.0\r\n")),
+                _ => Task.FromResult(RedisResult.Create((RedisValue)$"# Server\r\nrun_id:{RunId}\r\n")),
             };
+        }
+
+        if (Info == InfoFault.Refused && targetMethod.Name == "ExecuteAsync" && args is ["EVAL", ..])
+        {
+            return Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, "NOPERM User x has no permissions to run the 'eval' command"));
         }
 
         if (targetMethod.Name == "ExecuteAsync" && args is [int, "SCAN", ICollection<object> scan, ..] && RecordScan(scan) is { } recorded)

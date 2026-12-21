@@ -6,4 +6,8 @@ public enum InfoFault
     None,
     Fail,
     NoRunId,
+    Denied,
+
+    // The client refuses INFO for want of admin mode and the server refuses the script that reads it instead.
+    Refused,
 }

@@ -5,6 +5,18 @@ namespace UiPath.Caching.Migration;
 /// <summary>The adaptive rate of the mover: a rise on green while the unit moves, a halving on amber, a pause on red.</summary>
 internal sealed class AimdMoveRate : IMoveRate
 {
+    /// <summary>The alert code that says the move runs at its start rate for want of admin mode.</summary>
+    internal const string AdminUnavailableAlert = "health_admin_unavailable";
+
+    /// <summary>What an operator reads while the client refuses the health read for want of admin mode: the mover holds its start rate and pauses on nothing the read would have judged.</summary>
+    internal const string AdminUnavailableDetail = "the health read needs allowAdmin=true or permission to run scripts on the move connection, so the move holds its start rate and the memory, load and latency rules are not evaluated";
+
+    /// <summary>What an operator reads while some nodes refuse the health read and the others are judged: the rate follows the nodes that answered, and the refused ones are not evaluated.</summary>
+    internal const string PartialRefusalDetail = "some nodes need allowAdmin=true or permission to run scripts on the move connection for the health read, so they are not evaluated, and the nodes that answered set the pace";
+
+    /// <summary>The prefix of the units the start dry run reads under: a run reads at the start rate in force when it begins and never ramps.</summary>
+    internal const string DryUnitPrefix = "dry:";
+
     private const string RedPause = "red";
 
     private readonly IKeyMoveHealthSource _health;
@@ -17,11 +29,14 @@ internal sealed class AimdMoveRate : IMoveRate
     private readonly Flight<KeyMoveHealth> _healthFlight = new();
     private readonly Flight<string?> _memoryFlight = new();
     private readonly Dictionary<string, UnitRate> _units = [with(StringComparer.Ordinal)];
+    private readonly HashSet<string> _holdAlerted = [with(StringComparer.Ordinal)];
     private bool _evaluated;
     private TimeSpan _evaluatedAt;
     private KeyMoveHealthState _state = KeyMoveHealthState.Green;
     private string? _memoryPause;
     private string? _readFailure;
+    private bool _adminRefused;
+    private bool _partialRefused;
     private TimeSpan _oomUntil;
     private TimeSpan? _globalNext;
     private string? _lastPause;
@@ -39,13 +54,34 @@ internal sealed class AimdMoveRate : IMoveRate
 
     /// <summary>The rate the mover uses with no other source: <c>INFO</c> of the units' nodes, and the mover's own measurements.</summary>
     public static AimdMoveRate CreateDefault(IScanUnits units, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time) =>
-        Compose(RedisInfoWatch.Reader(units), options, time);
+        ComposeOver(shared => RedisInfoWatch.Over(units, shared, time), options, time);
 
     public string? PauseDetail(string unit)
     {
         lock (_lock)
         {
             return CurrentPause(Options(), Elapsed(), _time.GetUtcNow()) == RedPause ? _readFailure : null;
+        }
+    }
+
+    public string? HoldDetail(string unit)
+    {
+        lock (_lock)
+        {
+            if (_adminRefused)
+            {
+                return AdminUnavailableDetail;
+            }
+
+            return _partialRefused ? PartialRefusalDetail : null;
+        }
+    }
+
+    public bool FirstHold(string group)
+    {
+        lock (_lock)
+        {
+            return (_adminRefused || _partialRefused) && _holdAlerted.Add(group);
         }
     }
 
@@ -225,10 +261,13 @@ internal sealed class AimdMoveRate : IMoveRate
     }
 
     /// <summary>The default rate over any reader of the nodes; the watch, the source and the rate share one validated snapshot of the options.</summary>
-    internal static AimdMoveRate Compose(Func<CancellationToken, Task<IReadOnlyList<NodeInfo>>> read, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time)
+    internal static AimdMoveRate Compose(Func<CancellationToken, Task<IReadOnlyList<NodeInfo>>> read, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time) =>
+        ComposeOver(shared => new RedisInfoWatch(read, shared, time), options, time);
+
+    private static AimdMoveRate ComposeOver(Func<IOptionsMonitor<KeyMoveMoverOptions>, RedisInfoWatch> watchOver, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time)
     {
         var shared = LastGoodOptions.Over(options);
-        var watch = new RedisInfoWatch(read, shared, time);
+        var watch = watchOver(shared);
         var latency = new MoverLatency(time);
         return new AimdMoveRate(new RedisInfoHealthSource(watch, latency, shared), shared, time, latency);
     }
@@ -274,6 +313,44 @@ internal sealed class AimdMoveRate : IMoveRate
 
     private static TimeSpan UnitCost(UnitRate rate, KeyMoveMoverOptions o, int keys, long bytes) =>
         Cost(keys, bytes, Math.Min(rate.Keys, o.MaxKeysPerSecond), Math.Min(rate.Bytes, o.MaxBytesPerSecond));
+
+    // With no health read the rate neither rises nor falls: it is the start rate in force now, so a reload of the start rates reaches a unit that already runs.
+    private static void HoldAtStart(UnitRate rate, KeyMoveMoverOptions o, TimeSpan now)
+    {
+        rate.Keys = Math.Min(o.StartKeysPerSecond, o.MaxKeysPerSecond);
+        rate.Bytes = Math.Min(o.StartBytesPerSecond, o.MaxBytesPerSecond);
+        rate.LastIncrease = now;
+    }
+
+    private static void Step(UnitRate rate, KeyMoveHealthState state, bool held, TimeSpan now, KeyMoveMoverOptions o)
+    {
+        switch (state)
+        {
+            case KeyMoveHealthState.Green:
+                if (held || !rate.Moved)
+                {
+                    rate.LastIncrease = now;
+                }
+                else if (now - rate.LastIncrease >= o.IncreaseInterval)
+                {
+                    rate.Keys = Math.Min(o.MaxKeysPerSecond, rate.Keys * (1 + o.IncreaseStep));
+                    rate.Bytes = Math.Min(o.MaxBytesPerSecond, rate.Bytes * (1 + o.IncreaseStep));
+                    rate.LastIncrease = now;
+                    RouterTelemetry.CountMoverRateChange("up");
+                }
+
+                break;
+            case KeyMoveHealthState.Amber:
+                rate.Keys = Math.Max(o.MinKeysPerSecond, rate.Keys / 2);
+                rate.Bytes = Math.Max(o.MinBytesPerSecond, rate.Bytes / 2);
+                rate.LastIncrease = now;
+                RouterTelemetry.CountMoverRateChange("down");
+                break;
+            default:
+                rate.LastIncrease = now;
+                break;
+        }
+    }
 
     private TimeSpan Elapsed() => _time.GetElapsedTime(_origin);
 
@@ -321,11 +398,11 @@ internal sealed class AimdMoveRate : IMoveRate
                 return;
             }
 
-            var (health, failed) = await ReadHealthAsync(o, cancellationToken).ConfigureAwait(false);
+            var (health, failed, adminRefused) = await ReadHealthAsync(o, cancellationToken).ConfigureAwait(false);
             string? memory = null;
 
-            // A failed health read is red already; a second read that would wait for the same outage adds nothing.
-            if (!failed)
+            // A failed health read is red already, and one the client refuses for want of admin mode is refused again by the memory read; a second read adds nothing.
+            if (!failed && !adminRefused)
             {
                 try
                 {
@@ -339,7 +416,7 @@ internal sealed class AimdMoveRate : IMoveRate
                 }
             }
 
-            Apply(health, memory, failed, o);
+            Apply(health, memory, failed, adminRefused, o);
         }
         finally
         {
@@ -348,23 +425,26 @@ internal sealed class AimdMoveRate : IMoveRate
     }
 
     // The source's answer, or red when it throws, times out, answers null or answers a state that is not defined; only the caller's own cancellation escapes.
-    private async ValueTask<(KeyMoveHealth Health, bool Failed)> ReadHealthAsync(KeyMoveMoverOptions o, CancellationToken cancellationToken)
+    // A read the client refuses for want of admin mode is neither a verdict nor a failure: it is not red, and the rate holds where it is (AdminRefused).
+    private async ValueTask<(KeyMoveHealth Health, bool Failed, bool AdminRefused)> ReadHealthAsync(KeyMoveMoverOptions o, CancellationToken cancellationToken)
     {
         try
         {
             var health = await BoundedAsync(_healthFlight, _health.GetHealthAsync, o.HealthTimeout, cancellationToken).ConfigureAwait(false);
             if (health is null)
             {
-                return (new KeyMoveHealth(KeyMoveHealthState.Red, "the health source gave no verdict"), true);
+                return (new KeyMoveHealth(KeyMoveHealthState.Red, "the health source gave no verdict"), true, false);
             }
 
             return health.State is KeyMoveHealthState.Green or KeyMoveHealthState.Amber or KeyMoveHealthState.Red
-                ? (health, false)
-                : (new KeyMoveHealth(KeyMoveHealthState.Red, $"the health source gave an undefined state {(int)health.State}"), true);
+                ? (health, false, false)
+                : (new KeyMoveHealth(KeyMoveHealthState.Red, $"the health source gave an undefined state {(int)health.State}"), true, false);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is not OutOfMemoryException)
         {
-            return (new KeyMoveHealth(KeyMoveHealthState.Red, "health unavailable: " + ex.Message), true);
+            return RedisUtils.IsAdminModeRequired(ex)
+                ? (new KeyMoveHealth(KeyMoveHealthState.Green, AdminUnavailableDetail), false, true)
+                : (new KeyMoveHealth(KeyMoveHealthState.Red, "health unavailable: " + ex.Message), true, false);
         }
     }
 
@@ -406,44 +486,37 @@ internal sealed class AimdMoveRate : IMoveRate
         }
     }
 
-    private void Apply(KeyMoveHealth health, string? memory, bool failed, KeyMoveMoverOptions o)
+    private void Apply(KeyMoveHealth health, string? memory, bool failed, bool adminRefused, KeyMoveMoverOptions o)
     {
         var state = health.State;
         lock (_lock)
         {
             var now = Elapsed();
-            (_evaluated, _evaluatedAt, _state, _memoryPause, _readFailure) = (true, now, state, memory, failed ? health.Reason : null);
-            RouterTelemetry.CountMoverHealth(state.ToString().ToLowerInvariant());
-
-            // The rate rises only while the unit is moving keys and nothing holds it: a schedule, an OOM backoff, a memory rule or red.
-            var held = CurrentPause(o, now, _time.GetUtcNow()) is not null;
-            foreach (var rate in _units.Values)
+            var partial = !adminRefused && !failed && health.PartialRefusal;
+            (_evaluated, _evaluatedAt, _state, _memoryPause, _readFailure, _adminRefused, _partialRefused) = (true, now, state, memory, failed ? health.Reason : null, adminRefused, partial);
+            if (!adminRefused && !failed && !partial)
             {
-                switch (state)
-                {
-                    case KeyMoveHealthState.Green:
-                        if (held || !rate.Moved)
-                        {
-                            rate.LastIncrease = now;
-                        }
-                        else if (now - rate.LastIncrease >= o.IncreaseInterval)
-                        {
-                            rate.Keys = Math.Min(o.MaxKeysPerSecond, rate.Keys * (1 + o.IncreaseStep));
-                            rate.Bytes = Math.Min(o.MaxBytesPerSecond, rate.Bytes * (1 + o.IncreaseStep));
-                            rate.LastIncrease = now;
-                            RouterTelemetry.CountMoverRateChange("up");
-                        }
+                // Only a complete reading with no refusal ends a hold episode: a timeout, a malformed reply or a verdict from the nodes that answered, while others still refuse, does not make the next refusal a new one.
+                _holdAlerted.Clear();
+            }
 
-                        break;
-                    case KeyMoveHealthState.Amber:
-                        rate.Keys = Math.Max(o.MinKeysPerSecond, rate.Keys / 2);
-                        rate.Bytes = Math.Max(o.MinBytesPerSecond, rate.Bytes / 2);
-                        rate.LastIncrease = now;
-                        RouterTelemetry.CountMoverRateChange("down");
-                        break;
-                    default:
-                        rate.LastIncrease = now;
-                        break;
+            RouterTelemetry.CountMoverHealth(adminRefused ? "admin_unavailable" : state.ToString().ToLowerInvariant());
+
+            // The rate rises only while the unit is moving keys and nothing holds it: a schedule, an OOM backoff, a memory rule or red, or a health read that is not available.
+            var held = CurrentPause(o, now, _time.GetUtcNow()) is not null;
+            foreach (var (unit, rate) in _units)
+            {
+                if (adminRefused)
+                {
+                    // A dry run reads at the start rate in force when it began, and an amber reading slows it until it ends: a refusal does not give back what it lost.
+                    if (!unit.StartsWith(DryUnitPrefix, StringComparison.Ordinal))
+                    {
+                        HoldAtStart(rate, o, now);
+                    }
+                }
+                else
+                {
+                    Step(rate, state, held, now, o);
                 }
 
                 rate.Moved = false;

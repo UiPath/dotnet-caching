@@ -526,6 +526,49 @@ public sealed class DryRunTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task A_leader_run_does_not_stop_for_a_health_read_the_client_refuses_for_want_of_admin_mode_and_alerts_once()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync("key");
+        var health = new MoveRateTests.FakeHealth { Next = () => throw new RedisCommandException("This operation is not available unless admin mode is enabled: INFO") };
+        var rate = new AimdMoveRate(health, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), kit.Kit.Clock);
+        var alerts = new List<KeyMoveAlert>();
+
+        var run = Runner(kit, rate: rate, alert: alerts.Add).RunAsync(stopOnFailedRead: true, Ct);
+        await kit.Kit.Time.AdvanceNextTimerWhileRunningAsync(run, Ct);
+
+        (await run).Caches[kit.Kit.Cid].Movable.Should().Be(1, "the run read its key at the start rate instead of stopping");
+        alerts.Should().ContainSingle().Which.Should().BeEquivalentTo(new { Code = "health_admin_unavailable", Detail = AimdMoveRate.AdminUnavailableDetail });
+    }
+
+    [Fact]
+    public async Task The_dry_run_and_the_mover_of_one_group_share_one_alert_for_a_refused_health_read()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync("key");
+        var health = new MoveRateTests.FakeHealth { Next = () => throw new RedisCommandException("This operation is not available unless admin mode is enabled: INFO") };
+        var rate = new AimdMoveRate(health, new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions()), kit.Kit.Clock);
+        var alerts = new List<KeyMoveAlert>();
+        var run = Runner(kit, rate: rate, alert: alerts.Add).RunAsync(stopOnFailedRead: true, Ct);
+        await kit.Kit.Time.AdvanceNextTimerWhileRunningAsync(run, Ct);
+        await run;
+
+        var host = kit.Host(rate: rate);
+        host.Start();
+        try
+        {
+            await kit.WaitForPassAsync(host);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+
+        alerts.Should().ContainSingle(alert => alert.Code == "health_admin_unavailable");
+        kit.Kit.Plane.Alerts.Should().NotContain(alert => alert.Code == "health_admin_unavailable", "the dry run named the hold of the group already");
+    }
+
+    [Fact]
     public async Task A_diagnostic_run_alerts_once_while_the_health_read_fails_and_finishes_once_it_reads()
     {
         await using var kit = await MoverKit.CreateAsync(fixture);

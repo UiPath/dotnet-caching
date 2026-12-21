@@ -47,6 +47,99 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         (await kit.ProgressAsync())[MovedField].Should().Be(20);
     }
 
+    [Fact]
+    public async Task A_health_read_the_client_refuses_for_want_of_admin_mode_does_not_pause_the_runner_and_is_alerted_once()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        var keys = Enumerable.Range(0, 20).Select(i => $"k{i}").ToArray();
+        await kit.SeedAsync(keys);
+        var unit = (await kit.UnitIdsAsync()).Should().ContainSingle().Subject;
+        var health = new MoveRateTests.FakeHealth { Next = () => throw new RedisCommandException("This operation is not available unless admin mode is enabled: INFO") };
+        var rate = Fast(kit.Kit.Time, health, o => o.StartKeysPerSecond = 1e9);
+        var host = kit.Host(rate: rate);
+        host.Start();
+        try
+        {
+            await kit.WaitForPassAsync(host);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+
+        (await kit.ProgressAsync())[MovedField].Should().Be(20, "nothing paused the runner");
+        rate.RateOf(unit).KeysPerSecond.Should().Be(1e9, "the unit stayed at its start rate");
+        kit.Kit.Plane.Alerts.Where(a => a.Code == "health_admin_unavailable").Should().ContainSingle().Which.Detail.Should().Be(AimdMoveRate.AdminUnavailableDetail);
+    }
+
+    [Fact]
+    public async Task A_connection_that_refuses_the_health_read_and_the_script_holds_the_start_rate_and_alerts_once()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 to run.");
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync([.. Enumerable.Range(0, 20).Select(i => $"k{i}")]);
+        var unit = (await kit.UnitIdsAsync()).Should().ContainSingle().Subject;
+        await using var denied = await NoScriptConnection.CreateAsync(fixture.ConnectionString);
+        var options = Quiet(o => o.StartKeysPerSecond = 1e9);
+        var watch = RedisInfoWatch.Over(new MultiplexerScanUnits(() => denied.Connection), options, kit.Kit.Time.Manual);
+        var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, new MoverLatency(kit.Kit.Time.Manual), options), options, kit.Kit.Time.Manual);
+        var host = kit.Host(rate: rate);
+        host.Start();
+        try
+        {
+            await kit.WaitForPassAsync(host);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+
+        (await kit.ProgressAsync())[MovedField].Should().Be(20, "nothing paused the runner");
+        rate.RateOf(unit).KeysPerSecond.Should().Be(1e9, "the unit stayed at its start rate");
+        kit.Kit.Plane.Alerts.Where(a => a.Code == "health_admin_unavailable").Should().ContainSingle();
+    }
+    [Fact]
+    public async Task A_hold_alert_inside_the_throttle_of_an_equal_earlier_alert_is_still_delivered_because_its_episode_is_named_once()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync(["k0", "k1"]);
+        var unit = (await kit.Units.ListAsync(Ct)).Single();
+        var sent = new List<KeyMoveAlert>();
+        var alerts = new ThrottledAlerts(sent.Add, kit.Kit.Clock, TimeSpan.FromHours(1));
+        alerts.Raise(new KeyMoveAlert(kit.Kit.Group, AimdMoveRate.AdminUnavailableAlert, AimdMoveRate.AdminUnavailableDetail));
+        sent.Clear();
+        var health = new MoveRateTests.FakeHealth { Next = () => throw new RedisCommandException("This operation is not available unless admin mode is enabled: INFO") };
+        var rate = Fast(kit.Kit.Time, health, o => o.StartKeysPerSecond = 1e9);
+        var runner = new MoverUnitRunner(kit.Kit.Group, unit, MoverKit.MoveId, kit.Kit.Id, _ => Task.FromResult(true), kit.Kit.Plane, kit.Space, new Dictionary<string, IMoveTarget> { [kit.Kit.Cid] = kit.Target }, string.Empty, MoverKit.Quick, rate, kit.Kit.Clock, alerts);
+
+        await runner.RunOnceAsync(kit.Kit.Plane.Data!, Ct);
+
+        sent.Should().ContainSingle(a => a.Code == AimdMoveRate.AdminUnavailableAlert);
+    }
+
+    [Fact]
+    public async Task The_admin_alert_is_raised_once_for_the_move_however_long_the_hold_lasts()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await kit.SeedAsync([.. Enumerable.Range(0, 5).Select(i => $"k{i}")]);
+        var health = new MoveRateTests.FakeHealth { Next = () => throw new RedisCommandException("This operation is not available unless admin mode is enabled: INFO") };
+        var rate = new MinutesPerKey(Fast(kit.Kit.Time, health, o => o.StartKeysPerSecond = 1e9), kit.Kit.Time);
+        var host = kit.Host(options: MoverKit.Quick with { AlertEvery = TimeSpan.FromMinutes(1) }, rate: rate);
+        host.Start();
+        try
+        {
+            await kit.WaitForPassAsync(host);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+
+        // Every key took two minutes, so each wait for the pause was past the throttle of the alert: it still came once.
+        (await kit.ProgressAsync())[MovedField].Should().Be(5);
+        kit.Kit.Plane.Alerts.Where(a => a.Code == "health_admin_unavailable").Should().ContainSingle();
+    }
+
     [Theory]
     [InlineData("memory_ceiling")]
     [InlineData("memory_growth")]
@@ -925,6 +1018,37 @@ public sealed class MoverPaceTests(RedisFixture fixture)
         public void Observed(string unit, MoveResult result, TimeSpan elapsed) => inner.Observed(unit, result, elapsed);
     }
 
+    // Each key moved costs two minutes of the clock the throttled alerts read.
+    private sealed class MinutesPerKey(IMoveRate inner, ObservedClock clock) : IMoveRate
+    {
+        public ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken) => inner.PauseReasonAsync(unit, cancellationToken);
+
+        public ValueTask EvaluateAsync(string unit, CancellationToken cancellationToken) => inner.EvaluateAsync(unit, cancellationToken);
+
+        public string? PauseDetail(string unit) => inner.PauseDetail(unit);
+
+        public string? HoldDetail(string unit) => inner.HoldDetail(unit);
+
+    public bool FirstHold(string group) => inner.FirstHold(group);
+
+        public TimeSpan Reserve(string unit, int keys, long bytes) => inner.Reserve(unit, keys, bytes);
+
+        public void Owe(string unit, long bytes) => inner.Owe(unit, bytes);
+
+        public long TakeDebt(string unit) => inner.TakeDebt(unit);
+
+        public TimeSpan? Remaining(string unit) => inner.Remaining(unit);
+
+        public void Begin(string unit) => inner.Begin(unit);
+
+        public void Restart(string unit) => inner.Restart(unit);
+
+        public void Observed(string unit, MoveResult result, TimeSpan elapsed)
+        {
+            inner.Observed(unit, result, elapsed);
+            clock.Advance(TimeSpan.FromMinutes(2));
+        }
+    }
     private sealed class NamedRate(IMoveRate inner, string name) : IMoveRate
     {
         public ValueTask<string?> PauseReasonAsync(string unit, CancellationToken cancellationToken) => inner.PauseReasonAsync(name, cancellationToken);

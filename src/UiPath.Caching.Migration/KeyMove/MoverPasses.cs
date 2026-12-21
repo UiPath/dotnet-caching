@@ -57,8 +57,8 @@ internal sealed class MoverPasses(IScanUnits units, IDatabase database, MoveKeyN
             }
 
             // The live run id of the primary too: a restart since the record changes the evidence, and an unreadable one is no evidence.
-            var runId = (await unit.Primary.InfoAsync("server").ConfigureAwait(false)).SelectMany(g => g).FirstOrDefault(e => e.Key == "run_id").Value;
-            if (string.IsNullOrEmpty(runId))
+            var runId = await ServerInfo.RunIdAsync(unit.Primary, cancellationToken).ConfigureAwait(false);
+            if (runId is null)
             {
                 return null;
             }
