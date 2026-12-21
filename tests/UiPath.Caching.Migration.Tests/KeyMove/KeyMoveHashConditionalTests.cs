@@ -731,8 +731,10 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
     }
 
     // The data and the old fence go in one command, so a user who may not remove the fence loses nothing: the server refuses the command before it removes either key.
-    [Fact]
-    public async Task A_delete_by_a_user_who_may_not_remove_the_fence_removes_neither_key()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_delete_by_a_user_who_may_not_remove_the_fence_removes_neither_key(bool scripts)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
         Assert.SkipUnless(RedisFixture.GetPrimaryVersion(kit.Db.Multiplexer).Major >= 7, "Needs ACL selectors, which Redis 7 adds.");
@@ -743,15 +745,29 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
         await kit.Db.StringSetAsync(fence, "older-token", TimeSpan.FromMinutes(1));
         var keys = new FencedKeys(fence, kit.N("k"), kit.Kit.Names.ControlFor(kit.Kit.Group, kit.N("k")));
 
-        await UsingRestrictedUserAsync(kit, ["-del", $"(~{GlobEscaped(kit.N("k"))} +del)"], async () =>
+        async Task Attempt()
         {
-            var removal = await kit.Client.RemoveIfAsync("k", "T", new Item("1"), Ct);
-            removal.Outcome.Should().NotBe(WriteOutcome.Committed);
+            if (scripts)
+            {
+                var removal = await kit.Client.RemoveIfAsync("k", "T", new Item("1"), Ct);
+                removal.Outcome.Should().NotBe(WriteOutcome.Committed);
+            }
 
-            var scripts = kit.Kit.Plane.Data!.Scripts;
-            var direct = async () => await scripts.StandardDeleteAsync(keys, kit.Kit.Id, "nonce", 60_000);
-            await direct.Should().ThrowAsync<RedisServerException>();
-        });
+            var moveScripts = kit.Kit.Plane.Data!.Scripts;
+            var direct = async () => await moveScripts.StandardDeleteAsync(keys, kit.Kit.Id, "nonce", 60_000);
+            if (scripts)
+            {
+                await direct.Should().ThrowAsync<RedisServerException>();
+                return;
+            }
+
+            // A transaction with a command the user may not run is refused whole when it is queued: it fails or never commits, and what matters is that neither key is gone.
+            await Record.ExceptionAsync(async () => await direct());
+        }
+
+        // A script removes keys with DEL and the client's transaction with UNLINK, so the command that is held back is the one that the path uses.
+        var command = scripts ? "del" : "unlink";
+        await UsingRestrictedUserAsync(kit, [$"-{command}", $"(~{GlobEscaped(kit.N("k"))} +{command})"], Attempt, scripts);
 
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeTrue("the data was not removed without the fence");
         (await kit.Kit.FenceAsync("k")).Should().Be("older-token");
@@ -827,11 +843,106 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
         (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "1", ["b"] = "1" });
         (await kit.Kit.FenceAsync("k")).Should().Be("older-token");
     }
+
+    // The delete of the standard copy needs GET and DEL and nothing else for its result: the count of the one DEL is the data less the fence that was there, with scripts and in the transaction.
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, false, false)]
+    public async Task A_delete_of_the_standard_copy_reports_whether_the_data_was_there_whether_or_not_the_fence_was(bool scripts, bool dataThere, bool fenceThere)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        var fence = kit.Kit.Names.ForwardFence(kit.N("k"));
+        var keys = new FencedKeys(fence, kit.N("k"), kit.Kit.Names.ControlFor(kit.Kit.Group, kit.N("k")));
+        if (dataThere)
+        {
+            await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1" });
+        }
+
+        if (fenceThere)
+        {
+            await kit.Db.StringSetAsync(fence, "older-token", TimeSpan.FromMinutes(1));
+        }
+
+        long result = 0;
+        // The transaction's own conditions use EXISTS, so only the script is held to doing without it.
+        await UsingRestrictedUserAsync(kit, scripts ? ["-exists", "-type"] : ["-type"], async () => result = await kit.Kit.Plane.Data!.Scripts.StandardDeleteAsync(keys, kit.Kit.Id, "nonce", 60_000), scripts);
+
+        // The count says that a key went, not which: one removed reads as 1, and never as a negative result, which a caller reads as a changed identity.
+        result.Should().Be(dataThere || fenceThere ? 1 : 0);
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+    }
+
+    // A failed command reports WRONGTYPE as a table or as a plain string, and a server that wraps its errors (Kvrocks: "Invalid argument: WRONGTYPE ...") puts a prefix before it: the type error is found anywhere in the text and any other error is not taken for it.
+    [Theory]
+    [InlineData("WRONGTYPE Operation against a key holding the wrong kind of value", "string", "WRONGTYPE Operation against a key holding the wrong kind of value")]
+    [InlineData("WRONGTYPE Operation against a key holding the wrong kind of value", "table", "WRONGTYPE Operation against a key holding the wrong kind of value")]
+    [InlineData("Invalid argument: WRONGTYPE Operation against a key holding the wrong kind of value", "string", "WRONGTYPE Operation against a key holding the wrong kind of value")]
+    [InlineData("Invalid argument: WRONGTYPE Operation against a key holding the wrong kind of value", "table", "WRONGTYPE Operation against a key holding the wrong kind of value")]
+    [InlineData("OOM command not allowed when used memory > 'maxmemory'.", "string", "")]
+    [InlineData("OOM command not allowed when used memory > 'maxmemory'.", "table", "")]
+    public async Task A_type_error_is_found_in_the_error_text_of_a_failed_command_in_either_form(string message, string form, string expected)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        var script = MoveScripts.WrongTypeLua + "local failure = ARGV[1]\nif ARGV[2] == 'table' then failure = { err = ARGV[1] } end\nreturn wrong_type(failure) or ''";
+
+        var found = await kit.Db.ScriptEvaluateAsync(script, null, [message, form]);
+
+        ((string?)found).Should().Be(expected);
+    }
+
+    // A first attempt does not read the fence, so a user who may not read it (GET) still deletes, with scripts and in the transaction; only a retry, which has to judge the fence, reads it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_first_delete_of_the_standard_copy_needs_no_read_of_the_fence(bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        var fence = kit.Kit.Names.ForwardFence(kit.N("k"));
+        var keys = new FencedKeys(fence, kit.N("k"), kit.Kit.Names.ControlFor(kit.Kit.Group, kit.N("k")));
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1" });
+        await kit.Db.StringSetAsync(fence, "older-token", TimeSpan.FromMinutes(1));
+
+        long result = 0;
+        await UsingRestrictedUserAsync(kit, ["-get"], async () => result = await kit.Kit.Plane.Data!.Scripts.StandardDeleteAsync(keys, kit.Kit.Id, "nonce", 60_000), scripts);
+
+        result.Should().Be(1);
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+    }
+
+    // The kind of the key is learned from the error of the first hash command, so a user who may change the hash but not ask for its type still deletes the fields, and the fence is replaced.
+    [Fact]
+    public async Task A_field_delete_by_a_user_who_may_not_ask_for_the_type_deletes_the_fields_and_replaces_the_fence()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["a"] = "1", ["b"] = "1" });
+        var fence = kit.Kit.Names.ForwardFence(kit.N("k"));
+        await kit.Db.StringSetAsync(fence, "older-token", TimeSpan.FromMinutes(1));
+        var control = kit.Kit.Names.ControlFor(kit.Kit.Group, kit.N("k"));
+
+        await UsingRestrictedUserAsync(kit, "-type", async () =>
+            (await kit.Kit.Plane.Data!.Scripts.HashDeleteFieldsAsync(kit.N("k"), control, kit.Kit.Id, ["a"], fence: new FenceBump(fence, "nonce", 60_000))).Should().Be(1));
+
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["b"] = "1" });
+        (await kit.Kit.FenceAsync("k")).Should().Be("nonce");
+    }
+
     private static string GlobEscaped(string key) => key.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("[", "\\[", StringComparison.Ordinal).Replace("]", "\\]", StringComparison.Ordinal).Replace("*", "\\*", StringComparison.Ordinal).Replace("?", "\\?", StringComparison.Ordinal);
     // Runs the body with the data plane on a connection of a user who may run everything but the command named by the rule.
-    private async Task UsingRestrictedUserAsync(KeyMoveHashKit kit, string rule, Func<Task> body) => await UsingRestrictedUserAsync(kit, [rule], body);
+    private async Task UsingRestrictedUserAsync(KeyMoveHashKit kit, string rule, Func<Task> body, bool scripts = true) => await UsingRestrictedUserAsync(kit, [rule], body, scripts);
 
-    private async Task UsingRestrictedUserAsync(KeyMoveHashKit kit, string[] rules, Func<Task> body)
+    private async Task UsingRestrictedUserAsync(KeyMoveHashKit kit, string[] rules, Func<Task> body, bool scripts = true)
     {
         var user = $"restricted{Guid.NewGuid():N}"[..20];
         await kit.Db.ExecuteAsync("ACL", ["SETUSER", user, "on", ">pw", "~*", "&*", "+@all", .. rules]);
@@ -843,7 +954,7 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
             await using var restricted = await ConnectionMultiplexer.ConnectAsync(options);
             var db = restricted.GetDatabase();
             var data = kit.Kit.Plane.Held!;
-            kit.Kit.Plane.Data = data with { Db = db, Scripts = new MoveScripts(db, true, new Version(7, 0)) };
+            kit.Kit.Plane.Data = data with { Db = db, Scripts = new MoveScripts(db, scripts, new Version(7, 0)) };
             await body();
         }
         finally
