@@ -99,6 +99,41 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
         applied.Should().Be(ConditionalWriteResult.Applied);
         (await cache.ContainsAsync<string>(key, Ct)).Should().BeFalse("the server had passed the deadline when the script ran");
     }
+
+    // The time left is read before the first write: a user who may write but may not read the clock gets a script that fails with nothing changed, not a hash with new fields and its old life.
+    [Fact]
+    public async Task A_merge_with_a_deadline_changes_nothing_when_the_server_refuses_the_clock()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var user = $"notime{Guid.NewGuid():N}"[..20];
+        await using var admin = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        await admin.GetDatabase().ExecuteAsync("ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-time");
+        try
+        {
+            var cache = Hashes("a", fieldBatch: 100, connectionString: $"{fixture.ConnectionString},user={user},password=pw");
+            var key = (CacheKey)$"it-{Guid.NewGuid():N}";
+            (await cache.SetAsync<string>(key, Fields(("T", "1"), ("F", "1")), TimeSpan.FromMinutes(30), Ct)).Should().BeTrue();
+
+            ConditionalWriteResult merge;
+            try
+            {
+                merge = await cache.SetFieldsIfFieldEqualsAsync<string>(key, "T", "1", Fields(("F", "0")), _time.GetUtcNow().AddMinutes(10), null, Ct);
+            }
+            catch (RedisException)
+            {
+                merge = ConditionalWriteResult.Unknown;
+            }
+
+            merge.Should().NotBe(ConditionalWriteResult.Applied, "the script could not run");
+            (await cache.GetAsync<string>(key, Ct)).Should().BeEquivalentTo(Fields(("T", "1"), ("F", "1")), "nothing was written before the script failed");
+            (await cache.TimeToLiveAsync<string>(key, Ct)).Should().BeGreaterThan(TimeSpan.FromMinutes(25));
+        }
+        finally
+        {
+            await admin.GetDatabase().ExecuteAsync("ACL", "DELUSER", user);
+        }
+    }
+
     // The server turns the deadline into the time left, so the user needs no command beyond the expiry commands a write has always used.
     [Theory]
     [InlineData(false)]

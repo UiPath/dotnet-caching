@@ -16,17 +16,21 @@ internal sealed partial class MoveScripts
 
     // KEYS 1 data, 2 control, 3 fence. ARGV 1 id, 2 guard field, 3 guard bytes, 4 life as above, 5 the tag field, 6 the fence nonce, 7 the fence life in milliseconds, 8 the hash effect ('x' deletes the key), then its arguments. -1 the identity changed, 0 the guard did not hold, 1 applied.
     // A change that applies replaces the fence, so a step of an earlier write that is retried under the fence finds it moved and ends there instead of landing over this change.
+    // The delete deletes first and then drops the old fence (which allocates nothing, and an absent fence makes a retry drop) before it tries to leave its own, so a full server that refuses the new key still ends with no token that an older retry could match. A deadline is turned into the time left before the fence is written.
     private const string ControlledHashIfScript = HashEffectLua + """
         if redis.call('HGET', KEYS[2], 'id') ~= ARGV[1] then return -1 end
         if redis.call('TYPE', KEYS[1])['ok'] ~= 'hash' then return 0 end
         if redis.call('HGET', KEYS[1], ARGV[2]) ~= ARGV[3] then return 0 end
-        redis.call('SET', KEYS[3], ARGV[6], 'PX', ARGV[7])
         if ARGV[8] == 'x' then
           redis.call('DEL', KEYS[1])
+          redis.call('DEL', KEYS[3])
+          redis.pcall('SET', KEYS[3], ARGV[6], 'PX', ARGV[7])
           return 1
         end
         local life = ARGV[4]
-        hash_effect(KEYS[1], ARGV[8], 9, #ARGV, life)
+        local left = life_left(life)
+        redis.call('SET', KEYS[3], ARGV[6], 'PX', ARGV[7])
+        hash_effect(KEYS[1], ARGV[8], 9, #ARGV, life, left)
         if ARGV[8] == 'm' then redis.call('HDEL', KEYS[1], ARGV[5]) end
         return 1
         """;

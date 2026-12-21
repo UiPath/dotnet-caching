@@ -288,6 +288,29 @@ public sealed class InstanceMoveHashConditionalTests(TwoServerFixture fixture)
         merge.Outcome.Should().Be(WriteOutcome.Committed);
         (await rig.Raw(side).KeyTimeToLiveAsync(rig.Data(side, Key))).Should().BeGreaterThan(TimeSpan.FromSeconds(25)).And.BeLessThanOrEqualTo(TimeSpan.FromSeconds(30));
     }
+    // The clock is read before the first write: where the server refuses it, a merge that carries a deadline fails with the hash as it was.
+    [Fact]
+    public async Task A_deadline_merge_changes_nothing_when_the_server_refuses_the_clock()
+    {
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
+        await rig.UseAsync(KeyMoveStates.Off);
+        var client = rig.HashClient;
+        (await client.SetAsync(Key, Fields(("T", "1"), ("F", "1")), Replace, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        var server = rig.Raw(RecordSide.Src).Multiplexer.GetServers()[0];
+        await server.ExecuteAsync("ACL", "SETUSER", "default", "-time");
+        try
+        {
+            var merge = await client.SetFieldsIfAsync(Key, "T", new Item("1"), Fields(("F", "0")), new HashWriteOptions(HashCacheSetOption.HashReplace, rig.Kit.Time.GetUtcNow().AddMinutes(10)), Ct);
+
+            merge.Outcome.Should().NotBe(WriteOutcome.Committed);
+        }
+        finally
+        {
+            await server.ExecuteAsync("ACL", "SETUSER", "default", "+time");
+        }
+
+        (await ReadAsync(client)).Should().BeEquivalentTo(Names(("T", "1"), ("F", "1")), "nothing was written before the script failed");
+    }
     private static Dictionary<string, Item?> Fields(params (string Field, string Value)[] fields) =>
         fields.ToDictionary(f => f.Field, f => (Item?)new Item(f.Value), StringComparer.Ordinal);
 

@@ -7,12 +7,17 @@ internal sealed partial class RedisHashCache
 {
     private const long GuardHeld = 1;
 
-    // KEYS 1 hash. ARGV 1 guard field, 2 guard bytes, 3 life ('-1' leaves the life, '-2' takes the expiry off, '0' is a life that is over, '@' and Unix milliseconds is an absolute deadline, which the script turns into the time left by the clock of the server, so only PEXPIRE is needed, any other number a life in milliseconds), 4 count field, 5 tag field, then field and value pairs.
+    // KEYS 1 hash. ARGV 1 guard field, 2 guard bytes, 3 life ('-1' leaves the life, '-2' takes the expiry off, '0' is a life that is over, '@' and Unix milliseconds is an absolute deadline, which the script turns into the time left by the clock of the server before it writes anything, so only PEXPIRE is needed, any other number a life in milliseconds), 4 count field, 5 tag field, then field and value pairs.
     // Nothing is written unless the key is a hash that holds the guard field with exactly the guard bytes. A hash that carries a count keeps counting, so peers that follow it see the write.
     private const string SetFieldsIfScript = """
         if redis.call('TYPE', KEYS[1])['ok'] ~= 'hash' then return 0 end
         if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
-        if ARGV[3] == '0' then
+        local left
+        if string.sub(ARGV[3], 1, 1) == '@' then
+          local t = redis.call('TIME')
+          left = tonumber(string.sub(ARGV[3], 2)) - (t[1] * 1000 + math.floor(t[2] / 1000))
+        end
+        if ARGV[3] == '0' or (left and left <= 0) then
           redis.call('DEL', KEYS[1])
           return 1
         end
@@ -20,10 +25,7 @@ internal sealed partial class RedisHashCache
         redis.call('HDEL', KEYS[1], ARGV[5])
         if redis.call('HEXISTS', KEYS[1], ARGV[4]) == 1 then redis.pcall('HINCRBY', KEYS[1], ARGV[4], 1) end
         if ARGV[3] == '-2' then redis.call('PERSIST', KEYS[1])
-        elseif string.sub(ARGV[3], 1, 1) == '@' then
-          local t = redis.call('TIME')
-          local left = tonumber(string.sub(ARGV[3], 2)) - (t[1] * 1000 + math.floor(t[2] / 1000))
-          if left > 0 then redis.call('PEXPIRE', KEYS[1], string.format('%.0f', left)) else redis.call('DEL', KEYS[1]) end
+        elseif left then redis.call('PEXPIRE', KEYS[1], string.format('%.0f', left))
         elseif ARGV[3] ~= '-1' then redis.call('PEXPIRE', KEYS[1], ARGV[3]) end
         return 1
         """;

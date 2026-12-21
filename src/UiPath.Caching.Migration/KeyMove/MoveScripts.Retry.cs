@@ -19,7 +19,7 @@ internal sealed partial class MoveScripts
         """;
 
     // KEYS 1 fence, 2 data, 3 control. ARGV 1 id, 2 fence nonce, 3 fence life, 4 '0' for a first attempt, '1' for a retry that applies while the fence holds a token of its own, 5 the observed token.
-    // -1 the identity changed, -6 a retry whose fence holds neither token; else the number of keys deleted. The fence is replaced in the same step, after the delete, so a full server that refuses new keys still deletes; a fence it refuses leaves the retry without a token, and it is then dropped.
+    // -1 the identity changed, -6 a retry whose fence holds neither token; else the number of keys deleted. The old fence is deleted in the same step, after the data (which allocates nothing), and the new one is then set; a fence a full server refuses leaves no token at all, and a retry that finds none is dropped.
     private const string StandardDeleteScript = """
         if redis.call('HGET', KEYS[3], 'id') ~= ARGV[1] then return -1 end
         if ARGV[4] ~= '0' then
@@ -27,6 +27,7 @@ internal sealed partial class MoveScripts
           if not g or (g ~= ARGV[2] and g ~= ARGV[5]) then return -6 end
         end
         local deleted = redis.call('DEL', KEYS[2])
+        redis.call('DEL', KEYS[1])
         redis.pcall('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
         return deleted
         """;
@@ -139,12 +140,8 @@ internal sealed partial class MoveScripts
             transaction.AddCondition(Condition.StringEqual(keys.Fence, held));
         }
 
-        // A retry replaces the fence in the same transaction, which it judged. A first attempt deletes alone and takes the fence after, so a full server that refuses a new key still deletes.
-        if (retry is not null)
-        {
-            queued.Add(transaction.StringSetAsync(keys.Fence, nonce, TimeSpan.FromMilliseconds(fenceTtlMilliseconds), When.Always, Master));
-        }
-
+        // The old fence goes in the same transaction as the data, so no token that was valid before the delete is valid after it, and a delete frees memory where a new key would not. The new fence is taken after it, only where none has been set since.
+        queued.Add(transaction.KeyDeleteAsync(keys.Fence, Master));
         var deleted = transaction.KeyDeleteAsync(keys.Data, Master);
         queued.Add(deleted);
 
@@ -154,20 +151,17 @@ internal sealed partial class MoveScripts
             return null;
         }
 
-        if (retry is null)
-        {
-            await TakeFenceAfterDeleteAsync(keys.Fence, nonce, fenceTtlMilliseconds).ConfigureAwait(false);
-        }
+        await TakeFenceAfterDeleteAsync(keys.Fence, nonce, fenceTtlMilliseconds).ConfigureAwait(false);
 
         return await deleted.ConfigureAwait(false) ? 1 : 0;
     }
 
-    // The fence of a delete that has applied: without it a retry is dropped, which is allowed, so a server that refuses the key (it is full) does not fail the delete.
+    // The fence of a delete that has applied, set only where none is: a peer that wrote since the delete has set a newer one, which stays. Without a fence a retry is dropped, which is allowed, so a server that refuses the key (it is full) does not fail the delete.
     private async Task TakeFenceAfterDeleteAsync(RedisKey fence, string nonce, long fenceTtlMilliseconds)
     {
         try
         {
-            await _db.StringSetAsync(fence, nonce, TimeSpan.FromMilliseconds(fenceTtlMilliseconds), When.Always, Master).ConfigureAwait(false);
+            await _db.StringSetAsync(fence, nonce, TimeSpan.FromMilliseconds(fenceTtlMilliseconds), When.NotExists, Master).ConfigureAwait(false);
         }
         catch (RedisServerException ex) when (IsMemoryRefusal(ex))
         {
