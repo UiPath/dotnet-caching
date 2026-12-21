@@ -382,6 +382,17 @@ public sealed partial class InstanceMoveGateTests
         (await CheckAsync(WithSource(Ready(), inventory), new InstanceMoveGateSettings { MaxUnclaimedKeys = 2 })).Should().ContainSingle().Which.Reason.Should().Contain("unclaimed=3/2,").And.Contain("unclaimed_unlisted=2");
     }
 
+    [Fact]
+    public async Task The_copy_gate_reads_both_kinds_of_leftover_as_before_so_that_no_expiry_is_asked_of_a_key_it_does_not_use()
+    {
+        var requests = new List<(RecordSide Role, GateInventoryRead Request)>();
+        var (input, target) = CopyCase();
+        input = Recording(input, requests) with { Settings = new InstanceMoveGateSettings(CapacityReserveBytes: 10) { MaxInPlaceKeys = 1, MaxUnclaimedKeys = 1 } };
+
+        await InstanceMoveGates.BeforeCopyAsync(input, PlannerKit.Defaults, Ct, target);
+
+        requests.Where(read => read.Role == RecordSide.Src).Should().NotBeEmpty().And.OnlyContain(read => read.Request.InPlaceAsBefore && read.Request.UnclaimedAsBefore);
+    }
     // The reader folds a kind back into the invalid keys it was when the request says so; a fake that ignores the request would hide what the gate asks it for.
     private static InstanceMoveGateInput AsTheReaderAnswers(InstanceMoveGateInput input)
     {

@@ -1089,14 +1089,16 @@ public static partial class RouterServiceCollectionExtensions
             var setup = AdvertisementSetup.TryCreate(root, builder, processId, section, logger);
             var timings = builder.KeyMove is { Groups.Count: > 0 } ? ReadKeyMoveOptions(section) : null;
             var listening = builder.InstanceMove?.Groups.ToDictionary(group => group, _ => new InstanceListening(), StringComparer.Ordinal);
-            var keyMove = KeyMoveNodeOf(root, builder, section, setup, streams, factoryCachePrefixes, listening, timings, core.Clock);
+            // One reading of the settings: the caps a node advertises and the gates it runs are the same ones.
+            var gateSettings = GateSettingsOf(builder, section, factoryCachePrefixes);
+            var keyMove = KeyMoveNodeOf(root, builder, section, setup, streams, gateSettings, factoryCachePrefixes, listening, timings, core.Clock);
             core.KeyMoveVersions = keyMove?.Versions;
             if (streams is not null && keyMove is not null)
             {
                 streams.ReadsOf = keyMove.Monitor.StateReads;
             }
 
-            var gates = GatesOf(root, builder, section, setup, streams, factoryCachePrefixes);
+            var gates = GatesOf(root, builder, section, setup, streams, gateSettings);
 
             // Everything that builds, starts or reaches the library is behind the factory: a throw or a hang there leaves the router on the source.
             var instanceStreams = streams is null ? null : InstanceStreamPartsOf(root, builder, section, streams);
@@ -1150,33 +1152,33 @@ public static partial class RouterServiceCollectionExtensions
         }
     }
 
-    private static KeyMoveNode? KeyMoveNodeOf(IServiceProvider root, RouterBuilder builder, IConfigurationSection section, AdvertisementSetup? setup, InstanceStreams? streams, IReadOnlyList<string> factoryCachePrefixes, Dictionary<string, InstanceListening>? listening, KeyMoveOptions? timings, TimeProvider clock)
+    private static KeyMoveNode? KeyMoveNodeOf(IServiceProvider root, RouterBuilder builder, IConfigurationSection section, AdvertisementSetup? setup, InstanceStreams? streams, InstanceMoveGateSettings? gateSettings, IReadOnlyList<string> factoryCachePrefixes, Dictionary<string, InstanceListening>? listening, KeyMoveOptions? timings, TimeProvider clock)
     {
         if (builder.KeyMove is not { } phaseSetup)
         {
             return null;
         }
 
-        var advertised = WithListening(phaseSetup, listening, streams) with { FactoryCachePrefixes = factoryCachePrefixes, LeftoverCaps = LeftoverCapsOf(builder, section) };
+        var advertised = WithListening(phaseSetup, listening, streams) with { FactoryCachePrefixes = factoryCachePrefixes, LeftoverCaps = gateSettings?.AdvertisedLeftoverCaps };
         return CreateKeyMoveNode(root, builder, advertised, section, setup?.LivenessWindow, timings, clock);
     }
 
-    // What the node tells the leader of the leftover caps it reads; nothing when it has no instance move or tolerates no leftover.
-    private static string? LeftoverCapsOf(RouterBuilder builder, IConfigurationSection section)
+    // The gate settings read once from the router section, with the factory cache prefixes the application registered; null when the router has no instance move.
+    private static InstanceMoveGateSettings? GateSettingsOf(RouterBuilder builder, IConfigurationSection section, IReadOnlyList<string> factoryCachePrefixes)
     {
         if (builder.InstanceMove is null)
         {
             return null;
         }
 
-        return InstanceMoveGateConfiguration.Read(section).AdvertisedLeftoverCaps;
+        return InstanceMoveGateConfiguration.Read(section) with { AllowedKeyPrefixes = factoryCachePrefixes };
     }
 
     // The checks that need no connection; the tagged source prefix is read at library start.
     // The settings were read once when the router was built, so a bad one already failed the host.
-    private static InstanceHostGates? GatesOf(IServiceProvider root, RouterBuilder builder, IConfigurationSection section, AdvertisementSetup? setup, InstanceStreams? streams, IReadOnlyList<string> factoryCachePrefixes) =>
-        builder.InstanceMove is not null && setup?.SourceStore is { } source && streams is not null
-            ? new InstanceHostGates(new RouterAdvertSource(source), source.Key.ToString(), InstanceMoveGateConfiguration.Read(section) with { AllowedKeyPrefixes = factoryCachePrefixes }, InstanceMoveGateConfiguration.DestinationPubSubOptIn(section), streams)
+    private static InstanceHostGates? GatesOf(IServiceProvider root, RouterBuilder builder, IConfigurationSection section, AdvertisementSetup? setup, InstanceStreams? streams, InstanceMoveGateSettings? gateSettings) =>
+        builder.InstanceMove is not null && gateSettings is not null && setup?.SourceStore is { } source && streams is not null
+            ? new InstanceHostGates(new RouterAdvertSource(source), source.Key.ToString(), gateSettings, InstanceMoveGateConfiguration.DestinationPubSubOptIn(section), streams)
             {
                 RouterRecords = RouterRecordsOf(builder.InstanceMove.Groups, setup.Scope),
                 DestinationOnlyRecords = RouterRecordsOf(GroupsOutsideMove(builder), setup.Scope),

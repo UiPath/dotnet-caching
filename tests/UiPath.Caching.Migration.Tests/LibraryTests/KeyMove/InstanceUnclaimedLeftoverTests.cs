@@ -269,6 +269,31 @@ public sealed class InstanceUnclaimedLeftoverTests
         inventory.Invalid.Should().Be(1);
     }
     [Fact]
+    public async Task A_key_an_in_place_cache_may_claim_because_its_parser_or_predicate_throws_is_no_unclaimed_leftover()
+    {
+        var registration = Registration() with
+        {
+            InPlaceLeftoverPatterns = [new InPlaceLeftoverPattern("rows", "lib:rows:*", _ => false, _ => true), new InPlaceLeftoverPattern("rows", "lib:clean:*", _ => false, _ => false)],
+        };
+
+        var inventory = await ReadAsync(Keys(("lib:rows:1", "string"), ("lib:clean:1", "string"), ("lib:orphan:1", "string")), registration: registration);
+
+        inventory.Invalid.Should().Be(1, "the key a cache cannot rule out stays the invalid key it was");
+        inventory.InPlaceLeftovers.Count.Should().Be(0);
+        inventory.UnclaimedLeftovers.Count.Should().Be(2, "a cache that cleanly does not claim a key leaves it unclaimed");
+    }
+
+    [Fact]
+    public void A_cache_whose_parser_throws_claims_nothing_as_a_leftover_but_may_own_the_key_so_it_is_no_orphan()
+    {
+        var cache = RegisteredTraitsTests.Cache("rows") with { ParseInPlace = _ => throw new InvalidOperationException("no") };
+        var pattern = InstanceMoveHost.InPlaceLeftoverPatternsOf([cache], ["g1"]).Single();
+
+        pattern.Claims!("l:rows:1").Should().BeFalse();
+        pattern.MayClaim!("l:rows:1").Should().BeTrue();
+        InstanceMoveHost.InPlaceLeftoverPatternsOf([RegisteredTraitsTests.Cache("rows") with { OwnsInPlace = _ => false }], ["g1"]).Single().MayClaim!("l:rows:1").Should().BeFalse("a predicate that says no is an answer");
+    }
+    [Fact]
     public async Task The_distinct_movable_count_is_the_base_of_the_unclaimed_percent_too()
     {
         var primary = Keys(("lib:fin:1", "string"), ("lib:fin:2", "string"), ("lib:orphan:1", "string"));
