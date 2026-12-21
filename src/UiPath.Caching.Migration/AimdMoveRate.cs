@@ -37,7 +37,7 @@ internal sealed class AimdMoveRate : IMoveRate
     private string? _readFailure;
     private bool _adminRefused;
     private bool _partialRefused;
-    private string? _refusalNote;
+    private ReplicaRefusal? _replicaRefusal;
     private TimeSpan _oomUntil;
     private TimeSpan? _globalNext;
     private string? _lastPause;
@@ -71,7 +71,7 @@ internal sealed class AimdMoveRate : IMoveRate
         {
             if (_adminRefused)
             {
-                return _refusalNote is { } denied ? DeniedDetail(denied, "the move holds its start rate") : AdminUnavailableDetail;
+                return _replicaRefusal is { } denied ? ReplicaDetail(denied, "the move holds its start rate") : AdminUnavailableDetail;
             }
 
             if (!_partialRefused)
@@ -79,7 +79,7 @@ internal sealed class AimdMoveRate : IMoveRate
                 return null;
             }
 
-            return _refusalNote is { } partial ? DeniedDetail(partial, "the nodes that answered set the pace") : PartialRefusalDetail;
+            return _replicaRefusal is { } partial ? ReplicaDetail(partial, "the nodes that answered set the pace") : PartialRefusalDetail;
         }
     }
 
@@ -320,9 +320,10 @@ internal sealed class AimdMoveRate : IMoveRate
     private static TimeSpan UnitCost(UnitRate rate, KeyMoveMoverOptions o, int keys, long bytes) =>
         Cost(keys, bytes, Math.Min(rate.Keys, o.MaxKeysPerSecond), Math.Min(rate.Bytes, o.MaxBytesPerSecond));
 
-    // What an operator reads when a replica's INFO is denied to the connection by an ACL: the replica and the denial, and the advice that fits (allow INFO, not admin mode).
-    private static string DeniedDetail(string note, string effect) =>
-        $"the server denies INFO to the move connection on {note}; that node is not evaluated and {effect}. Allow the INFO command for the connection's ACL user; allowAdmin does not change an ACL denial";
+    // What an operator reads when a replica's INFO is refused for good: the replica and the server's own error, and the advice that fits. Permission is advised only for a real ACL denial; a disabled or unknown command has none to give.
+    private static string ReplicaDetail(ReplicaRefusal refusal, string effect) => refusal.Acl
+        ? $"the server denies INFO to the move connection on {refusal.Note}; that node is not evaluated and {effect}. Allow the INFO command for the connection's ACL user; allowAdmin does not change an ACL denial"
+        : $"INFO cannot be run on {refusal.Note}; that node is not evaluated and {effect}. The server does not run the command (disabled, renamed or unknown), which no permission fixes: enable it on that server";
 
     // With no health read the rate neither rises nor falls: it is the start rate in force now, so a reload of the start rates reaches a unit that already runs.
     private static void HoldAtStart(UnitRate rate, KeyMoveMoverOptions o, TimeSpan now)
@@ -453,7 +454,7 @@ internal sealed class AimdMoveRate : IMoveRate
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is not OutOfMemoryException)
         {
             return RedisUtils.IsAdminModeRequired(ex)
-                ? (new KeyMoveHealth(KeyMoveHealthState.Green, AdminUnavailableDetail) { RefusalNote = RedisInfoWatch.ReplicaDenial(ex) }, false, true)
+                ? (new KeyMoveHealth(KeyMoveHealthState.Green, AdminUnavailableDetail) { Replica = RedisInfoWatch.ReplicaDenial(ex) }, false, true)
                 : (new KeyMoveHealth(KeyMoveHealthState.Red, "health unavailable: " + ex.Message), true, false);
         }
     }
@@ -504,7 +505,7 @@ internal sealed class AimdMoveRate : IMoveRate
             var now = Elapsed();
             var partial = !adminRefused && !failed && health.PartialRefusal;
             (_evaluated, _evaluatedAt, _state, _memoryPause, _readFailure, _adminRefused, _partialRefused) = (true, now, state, memory, failed ? health.Reason : null, adminRefused, partial);
-            _refusalNote = adminRefused || partial ? health.RefusalNote : null;
+            _replicaRefusal = adminRefused || partial ? health.Replica : null;
             if (!adminRefused && !failed && !partial)
             {
                 // Only a complete reading with no refusal ends a hold episode: a timeout, a malformed reply or a verdict from the nodes that answered, while others still refuse, does not make the next refusal a new one.

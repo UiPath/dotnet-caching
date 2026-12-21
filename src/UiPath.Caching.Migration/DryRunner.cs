@@ -24,6 +24,7 @@ internal sealed class DryRunner
     private readonly Action<KeyMoveAlert>? _alert;
     private readonly Action<KeyMoveAlert>? _holdAlert;
     private readonly bool _distinctKeys;
+    private long _pauseWaits;
     private bool _stopOnFailedRead;
     private string? _paused;
 
@@ -132,6 +133,19 @@ internal sealed class DryRunner
         return server;
     }
 
+    // Reads the replica's identity again: a refusal is thrown, for the unit to start again on the primary, and a failure that may pass is left to the scan.
+    private static async Task EnsureReadableAsync(IServer server, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await ServerInfo.RunIdAsync(server, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when ((ex is RedisException or TimeoutException) && !RedisUtils.IsAdminModeRequired(ex) && !RedisUtils.RefusesScript(ex))
+        {
+            // Not a refusal: the scan that follows fails on its own if the replica is really gone.
+        }
+    }
+
     private async Task<Run> ScanGroupAsync(KeyMoveData data, IReadOnlyList<ScanUnit> units, VersionScan versions, CancellationToken cancellationToken)
     {
         var space = versions.Space;
@@ -212,9 +226,18 @@ internal sealed class DryRunner
         var pattern = patterns[index];
         var earlier = patterns.Take(index).Where(p => GlobPatterns.MayOverlap(p, pattern)).ToArray();
         var cursor = "0";
+        var waits = Volatile.Read(ref _pauseWaits);
         do
         {
             await WaitWhilePausedAsync(unit, cancellationToken).ConfigureAwait(false);
+
+            // A pause can last long enough for the replica to stop being readable; a refusal then ends this unit's scan here, and it starts again from zero on the primary, as it does when the scan fails.
+            if (!ReferenceEquals(server, unit.Primary) && Volatile.Read(ref _pauseWaits) is var now && now != waits)
+            {
+                waits = now;
+                await EnsureReadableAsync(server, cancellationToken).ConfigureAwait(false);
+            }
+
             var reply = await ScanAsync(server, data, cursor, pattern, cancellationToken).ConfigureAwait(false);
             var keys = MasterScanner.ReadScanReply(reply, _connectorPrefix, out cursor);
             var fresh = keys.Where(key => !earlier.Any(p => GlobPatterns.Matches(p, key)) && (seen is null || seen.Add(NameHash(key)))).ToList();
@@ -396,6 +419,7 @@ internal sealed class DryRunner
 
             ReportPause(unit, reason);
             ReportHold(unit);
+            Interlocked.Increment(ref _pauseWaits);
             await Task.Delay(_moverOptions.MoverPollInterval, _time, cancellationToken).ConfigureAwait(false);
         }
     }
