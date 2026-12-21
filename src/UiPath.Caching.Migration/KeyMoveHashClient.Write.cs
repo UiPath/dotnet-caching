@@ -194,6 +194,10 @@ internal sealed partial class KeyMoveHashClient<T>
         !run.Applied && (run.Kind == HashWriteKind.Merge && run.Plan.Mode is KeyMoveMode.Copying or KeyMoveMode.Copied or KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4
             || run.Kind == HashWriteKind.DeleteFields && run.Plan.Mode is KeyMoveMode.Copied or KeyMoveMode.ReverseS4);
 
+    // A write of the standard copy with an earlier step: it is fenced, and so are its retries.
+    private static bool IsFencedStandard(Form form) =>
+        !form.Reverse && form.Steps.Length > 1 && form.Steps.Any(static s => s is HashWriteStep.StandardWrite or HashWriteStep.StandardFieldsDel or HashWriteStep.StandardDel);
+
     private static Turn EmptyWrite(WriteRun run)
     {
         if (run.Kind == HashWriteKind.Merge)
@@ -767,7 +771,15 @@ internal sealed partial class KeyMoveHashClient<T>
 
     private async ValueTask<StepSent> SendAsync(Form form, HashWriteStep step, CancellationToken cancellationToken, bool retry = false)
     {
-        if (step is HashWriteStep.DstWrite or HashWriteStep.DstFieldsDel or HashWriteStep.BumpDel or HashWriteStep.StandardWrite or HashWriteStep.StandardFieldsDel or HashWriteStep.StandardDel && !retry)
+        if (!retry && step == form.Steps[0] && IsFencedStandard(form))
+        {
+            // Before the first step, so that a write whose later step is retried has the token it will be judged against, and a failure to take it leaves the source as it was.
+            if (!await TakeBaselineAsync(form).ConfigureAwait(false))
+            {
+                return StepSent.NotSent;
+            }
+        }
+        else if (step is HashWriteStep.DstWrite or HashWriteStep.DstFieldsDel or HashWriteStep.BumpDel && !retry)
         {
             await ObserveFenceAsync(form).ConfigureAwait(false);
         }
@@ -854,10 +866,10 @@ internal sealed partial class KeyMoveHashClient<T>
         var conditional = retry ? new FenceRetry(form.Observed) : (FenceRetry?)null;
 
         // A step of the standard copy that follows an earlier step is fenced like a Dst step, so a conditional write or delete that lands on the copy meanwhile, from any node, moves the fence and ends the retry.
-        // Nothing has set a fence there, so a retry that finds none counts as unmoved while the fence it saw before the first attempt was none and a fence set since would still be alive.
+        // The fence holds a token from before the first attempt (the baseline), so a retry applies only on an exact match: an absent fence, which may have expired or been evicted, ends it too.
         var fenced = form.Steps.Length > 1;
         var standard = fenced ? fence : (FenceBump?)null;
-        var standardRetry = retry && fenced ? new FenceRetry(form.Observed, FenceUnmoved(form)) : (FenceRetry?)null;
+        var standardRetry = retry && fenced ? new FenceRetry(form.Observed) : (FenceRetry?)null;
         return step switch
         {
             HashWriteStep.DstWrite => await data.Scripts.HashWriteAsync(Key(n), ControlOf(data, n), form.Id, form.Counting(form.Standard!), fence, conditional).ConfigureAwait(false),
@@ -869,9 +881,6 @@ internal sealed partial class KeyMoveHashClient<T>
         };
     }
 
-    // Whether no fence at all still proves that nothing moved it: none was there when it was last read, and that was recently enough for a fence set since to be alive.
-    private bool FenceUnmoved(Form form) =>
-        form is { Observed: null, ObservedAt: { } at } && _p.Clock.GetUtcNow() - at < _options.FenceTtl - _options.SkewBound;
     // The target of a reverse move is L in its own format, under GL.
     private async ValueTask<long> ReverseTargetStepAsync(KeyMoveData data, Form form, HashWriteStep step, bool retry)
     {
@@ -932,11 +941,43 @@ internal sealed partial class KeyMoveHashClient<T>
     private string? MarkerFieldOfSource(KeyMoveData destination, string key) =>
         _p.SourceOrShared(destination)?.Names.MarkerField(InPlace(key));
 
+    // The token the retries of a fenced standard write are judged against: the fence that is there, or one set now if none is, so that a retry never has to apply over an absent fence.
+    // Absence proves nothing: an eviction policy may drop the key before its life ends, and a retry may reach the server after it expired. A retry that finds the fence gone is superseded, not applied.
+    // False when the token could not be taken: the caller sends nothing, so the source is left as it was.
+    private async Task<bool> TakeBaselineAsync(Form form)
+    {
+        if (form.Looked)
+        {
+            return form.Observed is not null;
+        }
+
+        var data = _p.Destination;
+        if (data is null || !data.IsConnected())
+        {
+            return false;
+        }
+
+        await At(SchedulePointStep.FenceObserve).ConfigureAwait(false);
+        try
+        {
+            var fence = data.Names.ForwardFence(Standard(form.KeyName));
+            var token = MoveScripts.NewNonce();
+            RedisValue held = await data.Db.StringSetAsync(fence, token, TimeSpan.FromMilliseconds(FenceTtlMs), When.NotExists, Master).ConfigureAwait(false) ? token : await data.Db.StringGetAsync(fence, Master).ConfigureAwait(false);
+            form.Looked = true;
+            form.Observed = held.IsNull ? null : (string?)held;
+            return form.Observed is not null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && ex is not OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
     // The first attempt of a fence step that has an earlier step may be retried, so the token in force just before it is kept: the retry may apply over it or over the nonce this attempt sets.
     private async Task ObserveFenceAsync(Form form)
     {
         var data = form.Reverse ? _p.Source : _p.Destination;
-        if (form.Steps[0] is HashWriteStep.DstWrite or HashWriteStep.DstWriteMarked or HashWriteStep.DstFieldsDel or HashWriteStep.BumpDel or HashWriteStep.StandardWrite or HashWriteStep.StandardFieldsDel or HashWriteStep.StandardDel || form.Looked || data is null || !data.IsConnected())
+        if (form.Steps[0] is HashWriteStep.DstWrite or HashWriteStep.DstWriteMarked or HashWriteStep.DstFieldsDel or HashWriteStep.BumpDel || form.Looked || data is null || !data.IsConnected())
         {
             return;
         }
@@ -947,7 +988,6 @@ internal sealed partial class KeyMoveHashClient<T>
         {
             var fence = form.Reverse ? data.Names.ReverseFence(InPlace(form.KeyName)) : data.Names.ForwardFence(Standard(form.KeyName));
             form.Observed = await data.Db.StringGetAsync(fence, Master).ConfigureAwait(false);
-            form.ObservedAt = _p.Clock.GetUtcNow();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && ex is not OperationCanceledException)
         {
@@ -1015,9 +1055,6 @@ internal sealed partial class KeyMoveHashClient<T>
         public HashCacheSetOption Mode => Kind == HashWriteKind.Replace ? HashCacheSetOption.KeyReplace : HashCacheSetOption.HashReplace;
 
         public string? Observed { get; set; }
-
-        /// <summary>When <see cref="Observed"/> was read; null when it could not be.</summary>
-        public DateTimeOffset? ObservedAt { get; set; }
 
         /// <summary>Src is N and the target is L under GL.</summary>
         public bool Reverse { get; init; }

@@ -18,22 +18,22 @@ internal sealed partial class MoveScripts
         return 1
         """;
 
-    // KEYS 1 fence, 2 data, 3 control. ARGV 1 id, 2 fence nonce, 3 fence life, 4 '0' for a first attempt, '1' for a retry that applies while the fence holds a token of its own, '2' for one that also applies over an absent fence, 5 the observed token.
+    // KEYS 1 fence, 2 data, 3 control. ARGV 1 id, 2 fence nonce, 3 fence life, 4 '0' for a first attempt, '1' for a retry that applies while the fence holds a token of its own, 5 the observed token.
     // -1 the identity changed, -6 a retry whose fence holds neither token; else the number of keys deleted. The fence is replaced in the same step.
     private const string StandardDeleteScript = """
         if redis.call('HGET', KEYS[3], 'id') ~= ARGV[1] then return -1 end
         if ARGV[4] ~= '0' then
           local g = redis.call('GET', KEYS[1])
-          if (not g and ARGV[4] ~= '2') or (g and g ~= ARGV[2] and g ~= ARGV[5]) then return -6 end
+          if not g or (g ~= ARGV[2] and g ~= ARGV[5]) then return -6 end
         end
         redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
         return redis.call('DEL', KEYS[2])
         """;
 
-    /// <summary>The delete of the standard copy of a move whose write has an earlier step, under the identity, replacing the fence in the same step so that a retry of it, or of any other step of an earlier write, finds it moved. A retry applies only while the fence holds the nonce of the first attempt or the token seen before it (or none, with <see cref="FenceRetry.AllowAbsent"/>). -1 when the identity changed, <see cref="Superseded"/> when the fence moved, else 1 when a key was deleted and 0 when there was none.</summary>
+    /// <summary>The delete of the standard copy of a move whose write has an earlier step, under the identity, replacing the fence in the same step so that a retry of it, or of any other step of an earlier write, finds it moved. A retry applies only while the fence holds the nonce of the first attempt or the token seen before it. -1 when the identity changed, <see cref="Superseded"/> when the fence moved, else 1 when a key was deleted and 0 when there was none.</summary>
     public async Task<long> StandardDeleteAsync(FencedKeys keys, string id, string nonce, long fenceTtlMilliseconds, FenceRetry? retry = null)
     {
-        var kind = retry is null ? "0" : retry.Value.AllowAbsent ? "2" : "1";
+        var kind = retry is null ? "0" : "1";
         var reply = await EvaluateAsync(StandardDeleteScript, [keys.Fence, keys.Data, keys.Control], [id, nonce, fenceTtlMilliseconds, kind, retry?.Observed ?? string.Empty]).ConfigureAwait(false);
         if (reply is not null)
         {
@@ -136,10 +136,6 @@ internal sealed partial class MoveScripts
         if (held is not null)
         {
             transaction.AddCondition(Condition.StringEqual(keys.Fence, held));
-        }
-        else if (retry is { AllowAbsent: true })
-        {
-            transaction.AddCondition(Condition.KeyNotExists(keys.Fence));
         }
 
         queued.Add(transaction.StringSetAsync(keys.Fence, nonce, TimeSpan.FromMilliseconds(fenceTtlMilliseconds), When.Always, Master));

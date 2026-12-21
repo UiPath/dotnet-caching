@@ -218,6 +218,7 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S5", swept: false);
+        await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
         await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" });
         kit.Kit.Schedule.Hook = (step, _) =>
         {
@@ -231,6 +232,7 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
         (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("F", "9")), new HashWriteOptions(HashCacheSetOption.KeyReplace, null), Ct)).Outcome.Should().Be(WriteOutcome.Unknown);
         kit.Kit.Schedule.Hook = null;
         kit.Kit.Connected = true;
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse("the source was deleted before the disconnection");
 
         await kit.Client.Retries.RunDueAsync(all: true);
 
@@ -238,8 +240,13 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
         kit.Client.Retries.Count.Should().Be(0);
     }
 
-    [Fact]
-    public async Task A_retry_that_saw_no_fence_longer_ago_than_a_fence_lives_is_dropped_because_a_conditional_write_could_have_come_and_gone()
+    // The fence is a key of its own, so it can be evicted before its life ends (a volatile-* policy does) or expire between two attempts. Absence proves nothing, so the retry that finds it gone is dropped.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_retry_that_finds_the_fence_gone_is_dropped_whether_it_was_evicted_or_expired_and_whether_or_not_a_conditional_write_applied(bool peerApplied, bool expired)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
         await kit.Kit.PrepareAsync("k");
@@ -257,11 +264,61 @@ public sealed class KeyMoveHashConditionalTests(RedisFixture fixture)
         (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("F", "9")), new HashWriteOptions(HashCacheSetOption.KeyReplace, null), Ct)).Outcome.Should().Be(WriteOutcome.Unknown);
         kit.Kit.Schedule.Hook = null;
         kit.Kit.Connected = true;
-        kit.Kit.Time.Advance(TimeSpan.FromSeconds(59));
+        (await kit.Kit.FenceAsync("k")).Should().NotBeNull("the token the retry is judged against was taken before the first attempt");
+        if (peerApplied)
+        {
+            kit.Kit.ApplyRules("S5", swept: true);
+            (await kit.CreatePeer().RemoveIfAsync("k", "T", new Item("1"), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        }
+
+        var fence = kit.Kit.Names.ForwardFence(kit.N("k"));
+        if (expired)
+        {
+            (await kit.Db.KeyExpireAsync(fence, new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc))).Should().BeTrue();
+        }
+        else
+        {
+            (await kit.Db.KeyDeleteAsync(fence)).Should().BeTrue();
+        }
 
         await kit.Client.Retries.RunDueAsync(all: true);
 
-        (await kit.FieldsAsync(kit.N("k"))).Should().Contain("F", "1");
+        kit.Client.Retries.Count.Should().Be(0);
+        if (peerApplied)
+        {
+            (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse("the retry must not bring back what the conditional delete removed");
+        }
+        else
+        {
+            (await kit.FieldsAsync(kit.N("k"))).Should().Contain("F", "1", "a retry that cannot prove that nothing moved is not applied");
+        }
+    }
+
+    // The token is taken before the source is touched, so a failure to take it leaves the source as it was and nothing pending.
+    [Fact]
+    public async Task A_write_whose_fence_token_cannot_be_taken_leaves_the_source_and_the_copy_as_they_were()
+    {
+        var failing = false;
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, interceptDb: db => InterceptingProxy.Wrap(db, (method, _) =>
+            failing && method.Name == nameof(IDatabase.StringSetAsync)
+                ? Task.FromException<bool>(new TimeoutException("the connection dropped"))
+                : InterceptingProxy.Proceed));
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S5", swept: false);
+        var original = new Dictionary<string, string> { ["T"] = "1", ["F"] = "1" };
+        await kit.SetAsync(kit.L("k"), original);
+        await kit.SetAsync(kit.N("k"), original);
+        kit.Kit.Schedule.Hook = (step, _) =>
+        {
+            failing = step == SchedulePointStep.FenceObserve;
+            return Task.CompletedTask;
+        };
+
+        var result = await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("F", "9")), new HashWriteOptions(HashCacheSetOption.KeyReplace, null), Ct);
+
+        result.Outcome.Should().Be(WriteOutcome.NotSent);
+        (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(original, "the source copy is deleted only once the token is held");
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(original);
         kit.Client.Retries.Count.Should().Be(0);
     }
 

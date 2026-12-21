@@ -5,14 +5,14 @@ namespace UiPath.Caching.Migration.KeyMove;
 internal sealed partial class MoveScripts
 {
     // The count is read back as a string: a Lua number holds 53 bits and a version needs 62.
-    // ARGV 1 id, 2 mode, 3 expiry, 4 drop field, 5 version field, 6 seed, 7 fence nonce, 8 fence life, 9 '1' for a fence-conditional retry or '2' for one that also applies over an absent fence, 10 the observed token, 11 marker field (setm), 12 first, 13 dl (as BUMP setm), 14 tag field, then field and value pairs.
+    // ARGV 1 id, 2 mode, 3 expiry, 4 drop field, 5 version field, 6 seed, 7 fence nonce, 8 fence life, 9 '1' for a fence-conditional retry, 10 the observed token, 11 marker field (setm), 12 first, 13 dl (as BUMP setm), 14 tag field, then field and value pairs.
     // -6 under a retry whose fence holds neither token; with setm, -6 -7 -8 as BUMP setm. Each changes nothing. A setm reply is {result, HLEN, marker}.
     private const string HSetCScript = SmHelpers + """
 
         if redis.call('HGET', KEYS[2], 'id') ~= ARGV[1] then return -1 end
         if ARGV[9] ~= '0' then
           local g = redis.call('GET', KEYS[3])
-          if (not g and ARGV[9] ~= '2') or (g and g ~= ARGV[7] and g ~= ARGV[10]) then return -6 end
+          if not g or (g ~= ARGV[7] and g ~= ARGV[10]) then return -6 end
         end
         local b
         if ARGV[11] ~= '' then
@@ -44,12 +44,12 @@ internal sealed partial class MoveScripts
         return r
         """;
 
-    // ARGV 1 id, 2 version field, 3 seed, 4 fence nonce, 5 fence life, 6 '1' for a fence-conditional retry or '2' for one that also applies over an absent fence, 7 the observed token, 8.. fields. -6 under a retry whose fence holds neither token.
+    // ARGV 1 id, 2 version field, 3 seed, 4 fence nonce, 5 fence life, 6 '1' for a fence-conditional retry, 7 the observed token, 8.. fields. -6 under a retry whose fence holds neither token.
     private const string HDelCScript = """
         if redis.call('HGET', KEYS[2], 'id') ~= ARGV[1] then return -1 end
         if ARGV[6] ~= '0' then
           local g = redis.call('GET', KEYS[3])
-          if (not g and ARGV[6] ~= '2') or (g and g ~= ARGV[4] and g ~= ARGV[7]) then return -6 end
+          if not g or (g ~= ARGV[4] and g ~= ARGV[7]) then return -6 end
         end
         if #KEYS == 3 then redis.call('SET', KEYS[3], ARGV[4], 'PX', ARGV[5]) end
         if ARGV[2] ~= '' and redis.call('EXISTS', KEYS[1]) == 1 then
@@ -219,8 +219,8 @@ internal sealed partial class MoveScripts
         }
     }
 
-    // The retry flag of the scripts: '0' for a first attempt, '1' for a retry that applies while the fence holds a token of its own, '2' for one that also applies over a fence that is absent.
-    private static string RetryKind(FenceRetry? retry) => retry is null ? "0" : retry.Value.AllowAbsent ? "2" : "1";
+    // The retry flag of the scripts: '0' for a first attempt, '1' for a retry, which applies only while the fence holds a token of its own. An absent fence never lets it apply: it may have expired or been evicted.
+    private static string RetryKind(FenceRetry? retry) => retry is null ? "0" : "1";
 
     private async Task<MarkedHashWrite> HashWriteCoreAsync(RedisKey key, RedisKey control, string id, ControlledHashWrite write, FenceBump? fence, FenceRetry? retry, MarkerArguments? marker)
     {
@@ -274,10 +274,6 @@ internal sealed partial class MoveScripts
         if (held is not null)
         {
             transaction.AddCondition(Condition.StringEqual(fence!.Value.Fence, held));
-        }
-        else if (retry is { AllowAbsent: true })
-        {
-            transaction.AddCondition(Condition.KeyNotExists(fence!.Value.Fence));
         }
 
         if (marker is { } m)
@@ -357,7 +353,7 @@ internal sealed partial class MoveScripts
         string? held = await _db.StringGetAsync(fence.Fence, Master).ConfigureAwait(false);
         if (held is null)
         {
-            return retry.AllowAbsent ? (0, null) : (Superseded, null);
+            return (Superseded, null);
         }
 
         return held != fence.Nonce && held != (retry.Observed ?? string.Empty) ? (Superseded, null) : (0, held);
@@ -419,10 +415,6 @@ internal sealed partial class MoveScripts
         if (held is not null)
         {
             transaction.AddCondition(Condition.StringEqual(fence!.Value.Fence, held));
-        }
-        else if (retry is { AllowAbsent: true })
-        {
-            transaction.AddCondition(Condition.KeyNotExists(fence!.Value.Fence));
         }
 
         if (versionField is not null)
