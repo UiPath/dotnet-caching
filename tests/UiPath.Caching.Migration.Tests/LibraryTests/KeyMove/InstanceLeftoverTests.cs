@@ -162,7 +162,7 @@ public sealed class InstanceLeftoverTests
     }
 
     [Fact]
-    public void A_cache_takes_a_key_in_place_by_its_key_map_and_ownership_and_a_map_that_throws_takes_none()
+    public void A_cache_takes_a_key_in_place_by_its_key_map_and_ownership_and_a_map_that_throws_fails_the_question()
     {
         var cache = RegisteredTraitsTests.Cache("rows") with { OwnsInPlace = key => !key.EndsWith(":no", StringComparison.Ordinal) };
         var patterns = InstanceMoveHost.InPlaceLeftoverPatternsOf([cache], ["g1"]);
@@ -170,7 +170,7 @@ public sealed class InstanceLeftoverTests
         patterns.Single().Claims!($"l:rows:1").Should().BeTrue();
         patterns.Single().Claims!("l:rows:no").Should().BeFalse("its ownership predicate refuses it");
         patterns.Single().Claims!("l:other:1").Should().BeFalse("its key map does not read it");
-        InstanceKeyRegistration.OwnedInPlace(cache with { ParseInPlace = _ => throw new InvalidOperationException("no") }, "l:rows:1").Should().BeFalse();
+        InstanceMoveHost.InPlaceLeftoverPatternsOf([cache with { ParseInPlace = _ => throw new InvalidOperationException("no") }], ["g1"]).Single().Claims!.Invoking(claims => claims("l:rows:1")).Should().Throw<InvalidOperationException>("the registration asks once and takes a failure as a claim it cannot rule out");
     }
 
     [Fact]
