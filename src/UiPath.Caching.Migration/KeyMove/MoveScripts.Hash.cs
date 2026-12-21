@@ -53,18 +53,24 @@ internal sealed partial class MoveScripts
           if not g or (g ~= ARGV[4] and g ~= ARGV[7]) then return -6 end
         end
         if #KEYS == 3 then redis.call('DEL', KEYS[3]) end
-        local kind = redis.call('TYPE', KEYS[1])['ok']
-        if kind ~= 'hash' and kind ~= 'none' then
-          -- A key of another kind is refused with the error its first write would raise, and the fence is replaced as it always was.
-          if #KEYS == 3 then redis.pcall('SET', KEYS[3], ARGV[4], 'PX', ARGV[5]) end
-          return redis.error_reply('WRONGTYPE Operation against a key holding the wrong kind of value')
+        local changed, failure = pcall(function()
+          if ARGV[2] ~= '' and redis.call('EXISTS', KEYS[1]) == 1 then
+            redis.call('HSETNX', KEYS[1], ARGV[2], ARGV[3])
+            redis.pcall('HINCRBY', KEYS[1], ARGV[2], 1)
+          end
+          for i = 8, #ARGV do redis.call('HDEL', KEYS[1], ARGV[i]) end
+          if ARGV[2] ~= '' and redis.call('HLEN', KEYS[1]) == 1 and redis.call('HEXISTS', KEYS[1], ARGV[2]) == 1 then redis.call('HDEL', KEYS[1], ARGV[2]) end
+        end)
+        if not changed then
+          -- A key of another kind is refused with the error of the first hash command, which changed nothing, and the fence is replaced as it always was. The kind is learned from that error, so no command beyond the ones that change the hash is needed.
+          -- Depending on the server the error is a table with the message in err or the message itself.
+          local message = type(failure) == 'table' and failure.err or failure
+          if type(message) == 'string' and string.sub(message, 1, 9) == 'WRONGTYPE' then
+            if #KEYS == 3 then redis.pcall('SET', KEYS[3], ARGV[4], 'PX', ARGV[5]) end
+            return redis.error_reply(message)
+          end
+          error(failure)
         end
-        if ARGV[2] ~= '' and redis.call('EXISTS', KEYS[1]) == 1 then
-          redis.call('HSETNX', KEYS[1], ARGV[2], ARGV[3])
-          redis.pcall('HINCRBY', KEYS[1], ARGV[2], 1)
-        end
-        for i = 8, #ARGV do redis.call('HDEL', KEYS[1], ARGV[i]) end
-        if ARGV[2] ~= '' and redis.call('HLEN', KEYS[1]) == 1 and redis.call('HEXISTS', KEYS[1], ARGV[2]) == 1 then redis.call('HDEL', KEYS[1], ARGV[2]) end
         if #KEYS == 3 then redis.pcall('SET', KEYS[3], ARGV[4], 'PX', ARGV[5]) end
         return 1
         """;

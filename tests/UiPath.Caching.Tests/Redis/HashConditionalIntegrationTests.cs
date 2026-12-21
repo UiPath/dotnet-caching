@@ -105,9 +105,10 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
     public async Task A_merge_with_a_deadline_changes_nothing_when_the_server_refuses_the_clock()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        Assert.SkipUnless(fixture.SupportsAcl, "Needs ACL SETUSER, which this server does not allow.");
         var user = $"notime{Guid.NewGuid():N}"[..20];
         await using var admin = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
-        await admin.GetDatabase().ExecuteAsync("ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-time");
+        await RedisTestKeys.OnPrimariesAsync(admin, "ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-time");
         try
         {
             var cache = Hashes("a", fieldBatch: 100, connectionString: $"{fixture.ConnectionString},user={user},password=pw");
@@ -130,7 +131,7 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
         }
         finally
         {
-            await admin.GetDatabase().ExecuteAsync("ACL", "DELUSER", user);
+            await RedisTestKeys.OnPrimariesAsync(admin, "ACL", "DELUSER", user);
         }
     }
 
@@ -141,9 +142,10 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
     public async Task A_merge_with_a_deadline_needs_no_command_beyond_the_ones_a_cache_user_already_had(bool passed)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        Assert.SkipUnless(fixture.SupportsAcl, "Needs ACL SETUSER, which this server does not allow.");
         var user = $"nopexpireat{Guid.NewGuid():N}"[..20];
         await using var admin = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
-        await admin.GetDatabase().ExecuteAsync("ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-pexpireat");
+        await RedisTestKeys.OnPrimariesAsync(admin, "ACL", "SETUSER", user, "on", ">pw", "~*", "&*", "+@all", "-pexpireat");
         try
         {
             var cache = Hashes("a", fieldBatch: 100, connectionString: $"{fixture.ConnectionString},user={user},password=pw");
@@ -170,9 +172,10 @@ public sealed class HashConditionalIntegrationTests(RedisContainerFixture fixtur
         }
         finally
         {
-            await admin.GetDatabase().ExecuteAsync("ACL", "DELUSER", user);
+            await RedisTestKeys.OnPrimariesAsync(admin, "ACL", "DELUSER", user);
         }
     }
+
     [Fact]
     public async Task A_remove_whose_guard_holds_deletes_the_hash_and_one_that_differs_keeps_it()
     {
