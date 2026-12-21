@@ -137,6 +137,49 @@ public sealed class DryRunTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task A_replica_that_starts_denying_INFO_during_a_pause_is_not_scanned_after_the_wait()
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        await SeedEveryClassAsync(kit);
+        var expected = await Runner(kit).RunAsync(Ct);
+        var replicas = new List<ScanRecordingServer>();
+        var primaries = new List<ScanRecordingServer>();
+        var units = new ProxyUnits(kit.Units, u =>
+        {
+            var replica = ScanRecordingServer.Over(u.Primary, out var readable);
+            replicas.Add(readable);
+            var primary = ScanRecordingServer.Over(u.Primary, out var recorded);
+            primaries.Add(recorded);
+            return u with { Primary = primary, Replica = replica };
+        });
+        var rate = new PausedMoveRate(NoLimit.Instance);
+
+        var run = Runner(kit, rate: rate, units: units).RunAsync(Ct);
+        await kit.Kit.Time.NextTimerWhileRunningAsync(run, Ct);
+        replicas.Should().ContainSingle().Which.Cursors.Should().BeEmpty("the run is still waiting on the schedule");
+
+        replicas[0].Info = InfoFault.Denied;
+        rate.Pause = null;
+        kit.Kit.Time.Advance(MoverKit.Quick.MoverPollInterval);
+        while (!run.IsCompleted)
+        {
+            var next = kit.Kit.Time.NextTimerAsync(_ => true, Ct);
+            if (await Task.WhenAny(run, next) == run)
+            {
+                break;
+            }
+
+            kit.Kit.Time.Advance(await next);
+        }
+
+        var report = await run;
+        replicas[0].Cursors.Should().BeEmpty("the replica was readable when the unit was picked and denied INFO during the wait");
+        primaries.Should().ContainSingle().Which.Cursors.Should().NotBeEmpty();
+        report.Scanned.Should().Be(expected.Scanned);
+        Counts(report, kit.Kit.Cid).Should().BeEquivalentTo(Counts(expected, kit.Kit.Cid));
+    }
+
+    [Fact]
     public async Task A_primary_scan_that_fails_fails_the_run_without_a_retry()
     {
         await using var kit = await MoverKit.CreateAsync(fixture);

@@ -27,7 +27,7 @@ internal sealed class RedisInfoHealthSource(RedisInfoWatch watch, MoverLatency l
             ExceptionDispatchInfo.Capture(refusal).Throw();
         }
 
-        return new KeyMoveHealth(health.State, health.Reason) { PartialRefusal = true, RefusalNote = RedisInfoWatch.ReplicaDenial(refusal) };
+        return new KeyMoveHealth(health.State, health.Reason) { PartialRefusal = true, Replica = RedisInfoWatch.ReplicaDenial(refusal) };
     }
 
     private static bool JudgeLoad(NodeLoad load, KeyMoveMoverOptions o, Worst worst)

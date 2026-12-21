@@ -246,6 +246,25 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         detail.Should().Contain(primaryRed ? "nodes that answered set the pace" : "holds its start rate");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_replica_whose_INFO_command_is_disabled_is_named_with_its_error_and_gets_no_ACL_advice(bool primaryRed)
+    {
+        var options = new StaticOptionsMonitor<KeyMoveMoverOptions>(new KeyMoveMoverOptions());
+        var time = new ManualTimeProvider(Start);
+        var text = primaryRed ? PrimaryText.Replace("used_memory:1048576", "used_memory:96").Replace("maxmemory:0", "maxmemory:100") : PrimaryText;
+        var watch = RedisInfoWatch.Over(new ListedUnits([new ScanUnit("b", AnsweringNode(text), DisabledNode())]), options, time);
+        var rate = new AimdMoveRate(new RedisInfoHealthSource(watch, new MoverLatency(time), options), options, time);
+
+        await rate.PauseReasonAsync("b", Ct);
+
+        var detail = rate.HoldDetail("b");
+        detail.Should().Contain("replica b/replica of b").And.Contain("unknown command").And.Contain("no permission fixes");
+        detail.Should().NotContain("ACL user").And.NotContain("denies INFO").And.NotContain("allowAdmin=true or permission to run scripts");
+        detail.Should().Contain(primaryRed ? "nodes that answered set the pace" : "holds its start rate");
+    }
+
     [Fact]
     public async Task Nodes_that_answered_green_leave_the_refusal_to_hold_the_rate_at_its_start()
     {
@@ -561,6 +580,15 @@ public sealed class InfoHealthTests(RedisFixture fixture)
         var server = Substitute.For<IServer>();
         server.Multiplexer.Returns(Substitute.For<IConnectionMultiplexer>());
         server.ExecuteAsync("INFO", Arg.Any<object[]>()).Returns(Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, "NOPERM User x has no permissions to run the 'info' command")));
+        server.IsConnected.Returns(true);
+        return server;
+    }
+
+    private static IServer DisabledNode()
+    {
+        var server = Substitute.For<IServer>();
+        server.Multiplexer.Returns(Substitute.For<IConnectionMultiplexer>());
+        server.ExecuteAsync("INFO", Arg.Any<object[]>()).Returns(Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.UnknownError, CommandFlags.None, "ERR unknown command 'INFO', with args beginning with:")));
         server.IsConnected.Returns(true);
         return server;
     }

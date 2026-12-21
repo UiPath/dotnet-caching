@@ -9,8 +9,9 @@ internal sealed class RedisInfoWatch
     // The most INFO calls one reading has in flight.
     private const int MaxConcurrentReads = 4;
 
-    // What the message of a replica's refusal says before it names the replica.
-    private const string DenialMarker = "INFO is refused on ";
+    // What the message of a replica's refusal says before it names the replica: an ACL denial (NOPERM), or a command the server does not run (disabled, renamed, unknown).
+    private const string AclMarker = "INFO is denied by the ACL on ";
+    private const string UnavailableMarker = "INFO cannot be run on ";
 
     private const int DenialSearchDepth = 4;
 
@@ -43,14 +44,19 @@ internal sealed class RedisInfoWatch
     public static RedisInfoWatch Over(IScanUnits units, IOptionsMonitor<KeyMoveMoverOptions> options, TimeProvider time) =>
         new(ct => ReadUnitsAsync(units, ct), options, time);
 
-    /// <summary>The replica a refusal names and what the server said ("replica r of u: NOPERM ..."), or null when the refusal is not a replica's denial of INFO.</summary>
-    public static string? ReplicaDenial(Exception? refusal)
+    /// <summary>The replica a refusal names and what the server said ("replica r of u: NOPERM ..."), with whether it is an ACL denial; null when the refusal is not a replica's refusal of INFO.</summary>
+    public static ReplicaRefusal? ReplicaDenial(Exception? refusal)
     {
         for (var depth = 0; refusal is not null && depth < DenialSearchDepth; depth++, refusal = refusal.InnerException)
         {
-            if (refusal.Message.IndexOf(DenialMarker, StringComparison.Ordinal) is var at and >= 0)
+            if (Named(refusal.Message, AclMarker) is { } acl)
             {
-                return refusal.Message[(at + DenialMarker.Length)..];
+                return new ReplicaRefusal(acl, true);
+            }
+
+            if (Named(refusal.Message, UnavailableMarker) is { } unavailable)
+            {
+                return new ReplicaRefusal(unavailable, false);
             }
         }
 
@@ -147,6 +153,9 @@ internal sealed class RedisInfoWatch
         }
     }
 
+    private static string? Named(string message, string marker) =>
+        message.IndexOf(marker, StringComparison.Ordinal) is var at and >= 0 ? message[(at + marker.Length)..] : null;
+
     private static async Task<NodeInfo> InfoAsync(SemaphoreSlim limit, string unit, bool isReplica, string node, IServer server, CancellationToken cancellationToken)
     {
         await limit.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -159,8 +168,9 @@ internal sealed class RedisInfoWatch
         catch (Exception ex) when (isReplica && !RedisUtils.IsAdminModeRequired(ex) && RedisUtils.RefusesScript(ex))
         {
             // A replica that refuses INFO for good (an ACL, with admin mode on) is as unreadable as one the client refuses it for: it is not judged, and the primaries are. A primary that refuses stays a failure.
-            // The replica and the denial stay in the message, so the alert can name them (ReplicaDenial).
-            throw new RedisCommandException($"{RedisUtils.AdminModeRefusal}: {DenialMarker}replica {node} of {unit}: {ex.Message}", ex);
+            // The replica and the server's own error stay in the message, so the alert can name them (ReplicaDenial); only a real ACL denial is marked as one.
+            var marker = RedisUtils.IsDenied(ex) ? AclMarker : UnavailableMarker;
+            throw new RedisCommandException($"{RedisUtils.AdminModeRefusal}: {marker}replica {node} of {unit}: {ex.Message}", ex);
         }
         finally
         {

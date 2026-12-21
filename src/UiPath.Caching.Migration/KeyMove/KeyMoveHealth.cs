@@ -10,8 +10,8 @@ internal sealed class KeyMoveHealth(KeyMoveHealthState state, string reason)
     /// <summary>Whether some nodes refused the read (admin mode and scripts) and the verdict covers only the others.</summary>
     public bool PartialRefusal { get; init; }
 
-    /// <summary>The replica whose INFO the server denies and what it said, when that is the refusal; null for a refusal of admin mode.</summary>
-    public string? RefusalNote { get; init; }
+    /// <summary>The replica whose INFO the server refuses and what it said, when that is the refusal; null for a refusal of admin mode.</summary>
+    public ReplicaRefusal? Replica { get; init; }
 
     /// <summary>A short text for logs and alerts, never for a decision.</summary>
     public string Reason { get; } = reason ?? throw new ArgumentNullException(nameof(reason));
