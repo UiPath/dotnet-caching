@@ -50,6 +50,28 @@ public sealed class CutoverGateTests
     }
 
     [Fact]
+    public async Task A_closed_gate_logs_its_reason_at_debug_once_per_change_for_each_group()
+    {
+        var logger = new RecordingLogger();
+        var cutovers = Coordinator("a", _ => true, logger: logger);
+        cutovers.EvaluateCutovers();
+        _store.Nodes.AddRange([Node("a", "cut=g", "ap=app")]);
+        IEnumerable<string> Holds() => logger.Entries.Where(entry => entry.Level == LogLevel.Debug).Select(entry => entry.Message);
+
+        await cutovers.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
+
+        Holds().Should().Equal("The format gate is closed for group g: format_not_wanted.");
+
+        _store.WritesDown = true;
+        cutovers.Hold();
+        await cutovers.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
+
+        Holds().Should().Equal("The format gate is closed for group g: format_not_wanted.", "The format gate is closed for group g: state_not_written.");
+    }
+
+    [Fact]
     public async Task A_switch_that_cannot_be_recorded_keeps_the_gate_closed()
     {
         var cutovers = Coordinator("a", _ => true);

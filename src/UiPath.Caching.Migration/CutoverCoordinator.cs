@@ -525,7 +525,28 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
             LogGate(reason ?? "open");
         }
 
+        LogGroupHolds(groups, wanted, reason);
+
         return reason is not (NodeListUnreadable or StreamReadersUnreadable or StateNotWritten or AckNotRecorded or AckChanged or ViewStale);
+    }
+
+    // A group that does not ask while others do is held for that, whatever holds the ones that ask.
+    private void LogGroupHolds(GroupCutover[] groups, GroupCutover[] wanted, string? reason)
+    {
+        foreach (var group in groups)
+        {
+            var hold = wanted.Length > 0 && Array.IndexOf(wanted, group) < 0 ? NotWanted : reason;
+            if (hold == group.LoggedHold)
+            {
+                continue;
+            }
+
+            group.LoggedHold = hold;
+            if (hold is not null)
+            {
+                LogGroupHold(group.Group, hold);
+            }
+        }
     }
 
     // The listing is told which groups a live router entry accounts for, so it looks up only the others. It is told on every pass, since it lists whether a format is wanted or not. An entry counts until it is three intervals short of stale: by the time it is stale, a listing made after it stopped counting has looked its group up, so a node that went without a word does not close the gate.
@@ -779,6 +800,9 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
 
     [LoggerMessage(Level = LogLevel.Information, Message = "The format gate is {State}.")]
     private partial void LogGate(string state);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "The format gate is closed for group {Group}: {Reason}.")]
+    private partial void LogGroupHold(string group, string reason);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "The first read of the cutover state failed or was late. Groups with unknown state fail closed until a read succeeds.")]
     private partial void LogInitializeFailed(Exception exception);
