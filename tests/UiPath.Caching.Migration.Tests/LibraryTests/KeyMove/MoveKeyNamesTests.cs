@@ -27,30 +27,6 @@ public class MoveKeyNamesTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void The_control_pattern_matches_the_control_record_of_every_slot_and_no_other_record_of_the_group(bool cluster)
-    {
-        var names = new MoveKeyNames("app:", "lib?*:", cluster);
-        var pattern = names.ControlPattern(Group);
-
-        foreach (var slot in names.SlotSet().Where(slot => slot % 4001 == 0))
-        {
-            GlobPatterns.Matches(pattern, names.Control(Group, slot).ToString()).Should().BeTrue();
-        }
-
-        GlobPatterns.Matches(pattern, names.Control(Group, 0).ToString() + ":enrollment").Should().BeFalse();
-        GlobPatterns.Matches(pattern, names.State(Group).ToString()).Should().BeFalse();
-        GlobPatterns.Matches(pattern, names.Control("g2", 0).ToString()).Should().BeFalse();
-        GlobPatterns.Matches(pattern, "libXY:" + names.Control(Group, 0).ToString()["lib?*:".Length..]).Should().BeFalse("the library prefix is matched as written");
-    }
-
-    [Fact]
-    public void The_control_pattern_refuses_a_name_that_cannot_take_part_in_a_move()
-    {
-        new MoveKeyNames("app:", "lib:", cluster: false).Invoking(names => names.ControlPattern("a{b")).Should().Throw<ArgumentException>();
-    }
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
     public void A_marker_record_name_matches_the_marker_scan_and_gives_back_its_data_key_and_no_other_record_does(bool cluster)
     {
         var names = new MoveKeyNames("app:", "lib?*", cluster);

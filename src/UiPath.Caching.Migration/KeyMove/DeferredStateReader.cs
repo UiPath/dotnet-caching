@@ -22,8 +22,4 @@ internal sealed class DeferredStateReader : IInstanceStateReader
     public Task<ControlSample?> SampleDestinationAsync(string group, CancellationToken cancellationToken) => Instance.SampleDestinationAsync(group, cancellationToken);
 
     public Task<FormatMoveCheck> CheckFormatMoveAsync(string group, string id, CancellationToken cancellationToken) => Instance.CheckFormatMoveAsync(group, id, cancellationToken);
-
-    public IReadOnlyList<string> EnrollmentRecordNames(string group) => Instance.EnrollmentRecordNames(group);
-
-    public Task<bool> EnrollmentOwnedAsync(string group, StateRecord state, CancellationToken cancellationToken) => Instance.EnrollmentOwnedAsync(group, state, cancellationToken);
 }

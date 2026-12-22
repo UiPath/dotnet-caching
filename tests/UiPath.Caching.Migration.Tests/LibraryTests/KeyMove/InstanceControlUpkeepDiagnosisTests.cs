@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
@@ -109,27 +110,14 @@ public sealed class InstanceControlUpkeepDiagnosisTests
     }
 
     [Fact]
-    public async Task A_finished_key_move_gives_the_advice_with_the_records_to_remove()
+    public async Task A_finished_key_move_gives_the_advice_for_the_stale_and_the_key_move_identities()
     {
         _format.Result = FormatMoveCheck.Finished;
 
         var advice = await Upkeep().PriorStateAdviceAsync(Group, InitialOff(5, "old"), (9, "km"), TestContext.Current.CancellationToken);
 
-        advice.Should().Contain("Group g1").And.Contain("ep 5, id old").And.Contain("ep 9, id km")
-            .And.Contain("destination state dst:state").And.Contain("source enrollment record src:enrollment");
+        advice.Should().Contain("Group g1").And.Contain("ep 5, id old").And.Contain("ep 9, id km");
         _format.Checked.Should().Equal("km");
-    }
-
-    [Fact]
-    public async Task A_destination_control_record_of_another_identity_leaves_the_conflict_plain()
-    {
-        _records.Add(RecordSide.Src, 9, "km", done: true);
-        _records.Add(RecordSide.Dst, 7, "newer");
-
-        var (verdict, _, srcAhead) = await Upkeep().JudgeAsync(Group, InitialOff(5), diagnoseInitial: true, TestContext.Current.CancellationToken);
-
-        verdict.Should().Be(UpkeepVerdict.IdentityConflict);
-        srcAhead.Should().BeNull();
     }
 
     [Theory]
@@ -150,16 +138,6 @@ public sealed class InstanceControlUpkeepDiagnosisTests
         srcAhead.Should().BeNull();
     }
 
-    [Fact]
-    public async Task An_enrollment_record_of_another_identity_gives_no_advice()
-    {
-        _format.Result = FormatMoveCheck.Finished;
-        _format.Owned = false;
-
-        var advice = await Upkeep().PriorStateAdviceAsync(Group, InitialOff(5), (9, "km"), TestContext.Current.CancellationToken);
-
-        advice.Should().BeNull();
-    }
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -203,15 +181,22 @@ public sealed class InstanceControlUpkeepDiagnosisTests
     }
 
     [Fact]
-    public void The_advice_lists_every_record_given_and_keeps_a_surplus_one_unlabelled_and_names_none_when_it_has_none()
+    public void The_advice_names_the_group_both_identities_and_the_guide_and_no_record_to_delete()
     {
-        var stale = InitialOff(5, "old");
+        var advice = InstanceStateBeforeKeyMoveAdvice.Describe(Group, InitialOff(5, "old"), 9, "km");
 
-        var many = InstanceStateBeforeKeyMoveAdvice.Describe(Group, stale, 9, "km", ["a", "b", "c", "d", "e"]);
-        var none = InstanceStateBeforeKeyMoveAdvice.Describe(Group, stale, 9, "km", []);
+        advice.Should().Contain("Group g1").And.Contain("ep 5, id old").And.Contain("ep 9, id km").And.Contain("may predate").And.Contain("docs/how-to/key-move.md")
+            .And.NotContain("remove").And.NotContain("delete");
+    }
 
-        many.Should().EndWith("destination state a; destination control record b; destination enrollment record c; source enrollment record d; e.");
-        none.Should().EndWith("remove the records of that enrollment, then enable the instance move again.");
+    [Fact]
+    public async Task A_read_of_the_records_that_fails_leaves_the_enrollment_as_it_was()
+    {
+        _records.Failure = new RedisTimeoutException(CommandFlags.None, "the destination timed out", CommandStatus.Sent);
+
+        var (verdict, srcMissing, srcAhead) = await Upkeep().JudgeAsync(Group, InitialOff(5), diagnoseInitial: true, TestContext.Current.CancellationToken);
+
+        (verdict, srcMissing, srcAhead).Should().Be((UpkeepVerdict.NotApplicable, false, ((long, string)?)null));
     }
 
     private static StateRecord InitialOff(long ep, string id = "id") =>
@@ -230,6 +215,8 @@ public sealed class InstanceControlUpkeepDiagnosisTests
         private readonly List<(RecordSide Side, int Slot, IReadOnlyDictionary<string, string> Fields)> _all = [];
 
         public int Reads { get; private set; }
+
+        public Exception? Failure { get; set; }
 
         public void Add(RecordSide side, long? ep, string id, bool complete = false, bool done = false, bool durable = true)
         {
@@ -259,6 +246,11 @@ public sealed class InstanceControlUpkeepDiagnosisTests
         public Task<IReadOnlyList<(RecordSide Side, int Slot, IReadOnlyDictionary<string, string> Fields)>> ReadAllAsync(string group, CancellationToken cancellationToken)
         {
             Reads++;
+            if (Failure is { } failure)
+            {
+                return Task.FromException<IReadOnlyList<(RecordSide, int, IReadOnlyDictionary<string, string>)>>(failure);
+            }
+
             return Task.FromResult<IReadOnlyList<(RecordSide, int, IReadOnlyDictionary<string, string>)>>([.. _all]);
         }
 
@@ -274,16 +266,10 @@ public sealed class InstanceControlUpkeepDiagnosisTests
 
         public List<string> Checked { get; } = [];
 
-        public bool Owned { get; set; } = true;
-
         public Task<FormatMoveCheck> CheckAsync(string group, string id, CancellationToken cancellationToken)
         {
             Checked.Add(id);
             return Failure is { } failure ? Task.FromException<FormatMoveCheck>(failure) : Task.FromResult(Result);
         }
-
-        public IReadOnlyList<string> EnrollmentRecordNames(string group) => ["dst:state", "dst:ctl", "dst:enrollment", "src:enrollment"];
-
-        public Task<bool> EnrollmentOwnedAsync(string group, StateRecord state, CancellationToken cancellationToken) => Task.FromResult(Owned);
     }
 }

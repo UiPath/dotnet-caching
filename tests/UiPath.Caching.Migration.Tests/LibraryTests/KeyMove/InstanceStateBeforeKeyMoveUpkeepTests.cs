@@ -12,7 +12,7 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
     private const string KeyMoveId = "km0123456789abcdef0123456789abcdef";
 
     [Fact]
-    public async Task An_initial_enrollment_older_than_a_finished_key_move_is_reported_with_the_records_to_remove_and_is_not_rebuilt()
+    public async Task An_initial_enrollment_older_than_a_finished_key_move_is_reported_with_the_guide_to_follow_and_is_not_rebuilt()
     {
         await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
         var state = await InitialEnrollmentAsync(rk);
@@ -23,11 +23,7 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
         var report = rk.Reports.Should().ContainSingle().Subject;
         report.Kind.Should().Be("instance_state_before_key_move");
         report.Detail.Should().Contain(rk.Kit.Group).And.Contain($"ep {state.Ep}, id {state.Id}").And.Contain($"ep {state.Ep + 10}, id {KeyMoveId}");
-        foreach (var name in rk.Kit.Placement.EnrollmentRecordNames(rk.Kit.Group))
-        {
-            report.Detail.Should().Contain(name);
-        }
-
+        report.Detail.Should().Contain("docs/how-to/key-move.md").And.NotContain("remove").And.NotContain("delete");
         (await rk.Kit.ReadStateAsync())!.Identity.Should().Be(state.Identity, "upkeep reports an Off enrollment and never rebuilds it");
     }
 
@@ -39,27 +35,6 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
         await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
         var state = await InitialEnrollmentAsync(rk);
         await WriteKeyMoveAsync(rk, state.Ep + 10, finished: false, stateRecord: keyMove == "unfinished");
-
-        await rk.Upkeep.CheckOnceAsync(rk.Kit.Group, TestContext.Current.CancellationToken);
-
-        rk.Reports.Should().ContainSingle().Which.Kind.Should().Be("identity_conflict");
-    }
-
-    [Fact]
-    public async Task An_enrollment_record_or_destination_control_record_of_another_identity_is_reported_as_a_plain_identity_conflict()
-    {
-        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
-        var state = await InitialEnrollmentAsync(rk);
-        await WriteKeyMoveAsync(rk, state.Ep + 10, finished: true);
-        await WriteEnrollmentsAsync(rk, state, "used:someoneelse:cs");
-
-        await rk.Upkeep.CheckOnceAsync(rk.Kit.Group, TestContext.Current.CancellationToken);
-
-        rk.Reports.Should().ContainSingle().Which.Kind.Should().Be("identity_conflict");
-
-        rk.Reports.Clear();
-        await WriteEnrollmentsAsync(rk, state, $"used:{state.Id}:{state.CacheSet}");
-        await rk.Kit.RawDst.HashSetAsync(rk.Kit.DstRecord, [new(StateFields.Ep, state.Ep + 5), new(StateFields.Id, "newer"), new(StateFields.State, KeyMoveStates.Off), new(StateFields.Durable, "1")]);
 
         await rk.Upkeep.CheckOnceAsync(rk.Kit.Group, TestContext.Current.CancellationToken);
 
@@ -81,6 +56,25 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
         rk.Reports.Should().ContainSingle().Which.Kind.Should().Be("identity_conflict");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_failed_diagnostic_read_never_keeps_the_claim_recovery_from_running(bool failingRead)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await InitialEnrollmentAsync(rk);
+        var claimReads = 0;
+        kit.BeforeHashGetAllOf = (_, key) => claimReads += key == rk.SrcClaimKey || key == rk.DstClaimKey ? 1 : 0;
+        IRecordReader records = failingRead ? new UnreadableRecords() : rk.Records;
+        var upkeep = new InstanceControlUpkeep(records, kit.Sequence, rk.Store, rk.Recovery, kit.Options, rk.Time, (kind, detail) => rk.Reports.Add((kind, detail)), rk.FinishedFormat);
+
+        await upkeep.CheckOnceAsync(kit.Group, ct);
+
+        claimReads.Should().BePositive("the claim recovery after the check reads the claims of a group that is off, whatever the diagnosis read does");
+        rk.Reports.Should().NotContain(report => report.Kind == "upkeep_failed");
+    }
     [Fact]
     public async Task A_state_past_its_initial_enrollment_is_reported_as_a_plain_identity_conflict_even_behind_a_finished_key_move()
     {
@@ -111,15 +105,7 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
         await rk.Kit.RawDst.HashSetAsync(rk.Kit.StateKey, StateFields.FreshInstance, seeded.Id);
         var state = (await rk.Kit.ReadStateAsync())!;
         state.IsInitialEnrollment.Should().BeTrue();
-        await WriteEnrollmentsAsync(rk, state, $"used:{state.Id}:{state.CacheSet}");
         return state;
-    }
-
-    private static async Task WriteEnrollmentsAsync(InstanceRecoveryKit rk, StateRecord state, string source)
-    {
-        var kit = rk.Kit;
-        await kit.RawDst.HashSetAsync(kit.Placement.Names(RecordSide.Dst).InstanceEnrollment(kit.Group, RecordSide.Dst), MoveScripts.EnrollmentField, $"used:{state.Id}:{state.CacheSet}");
-        await kit.RawSrc.HashSetAsync(kit.Placement.Names(RecordSide.Src).InstanceEnrollment(kit.Group, RecordSide.Src), MoveScripts.EnrollmentField, source);
     }
 
     // The group's key move as it stays on the source: its control record, and its own state hash, which the instance move's check reads.
@@ -148,5 +134,14 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
             method.Name == nameof(IDatabase.HashGetAllAsync) ? Task.FromException<HashEntry[]>(new TimeoutException("the source is down")) : InterceptingProxy.Proceed);
         var failing = InterceptingProxy.Wrap<IConnectionMultiplexer>(mux, (method, _) => method.Name == nameof(IConnectionMultiplexer.GetDatabase) ? raw : InterceptingProxy.Proceed);
         return InterceptingProxy.Wrap(prefixed, (method, _) => method.Name == "get_Multiplexer" ? failing : InterceptingProxy.Proceed);
+    }
+
+    private sealed class UnreadableRecords : IRecordReader
+    {
+        public Task<IReadOnlyList<(RecordSide Side, int Slot, IReadOnlyDictionary<string, string> Fields)>> ReadAllAsync(string group, CancellationToken cancellationToken) =>
+            throw new RedisTimeoutException(CommandFlags.None, "the control records timed out", CommandStatus.Sent);
+
+        public Task<IReadOnlyDictionary<string, string>> ReadSampledAsync(string group, ControlSample sample, CancellationToken cancellationToken) =>
+            throw new RedisTimeoutException(CommandFlags.None, "the control records timed out", CommandStatus.Sent);
     }
 }

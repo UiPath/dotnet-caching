@@ -92,6 +92,7 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
             tracker.Reading.Release();
         }
     }
+
     /// <summary>The text for an alert that names a cause and the fix: set while the group's records show an instance state older than a finished key move; null otherwise.</summary>
     public string? ConflictDetail(string group)
     {
@@ -106,17 +107,7 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
             return null;
         }
 
-        IReadOnlyList<string> records;
-        try
-        {
-            records = InstanceReader.EnrollmentRecordNames(group);
-        }
-        catch (Exception ex) when (ex is NotSupportedException or RedisException)
-        {
-            records = [];
-        }
-
-        return InstanceStateBeforeKeyMoveAdvice.Describe(group, stale, keyMove.Ep, keyMove.Id, records);
+        return InstanceStateBeforeKeyMoveAdvice.Describe(group, stale, keyMove.Ep, keyMove.Id);
     }
 
     /// <summary>How many state reads of the group the node made; 0 for a group it does not follow.</summary>
@@ -397,7 +388,7 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
             // The snapshot above already fails closed under the plain conflict. Only an unused initial enrollment in conflict with a newer done record is read against the source's key move, once per identity, and its answer upgrades the reason alone.
             if (record is not null && srcAlert is null && sample is { } newer && tracker.NeedsPriorStateCheck(record, newer))
             {
-                await DiagnosePriorStateAsync(tracker, record, newer, cancellationToken).ConfigureAwait(false);
+                await DiagnosePriorStateAsync(tracker, newer, cancellationToken).ConfigureAwait(false);
             }
 
             return srcAlert is null;
@@ -462,23 +453,14 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         }
     }
 
-    // Reads, off the critical path, what proves a state older than a finished key move: the destination's control record and both enrollment records belong to the initial enrollment, and the source's record is a finished key move. Every read is bounded, so a source that stalls holds the loop for one retry interval at most; a failed, timed out or unproven read leaves the plain conflict.
-    private async Task DiagnosePriorStateAsync(GroupTracker tracker, StateRecord record, ControlSample sample, CancellationToken cancellationToken)
+    // Reads, off the critical path, whether the source's record is a finished key move. The read is bounded, so a source that stalls holds the loop for one retry interval at most; a failed, timed out or unfinished read leaves the plain conflict.
+    private async Task DiagnosePriorStateAsync(GroupTracker tracker, ControlSample sample, CancellationToken cancellationToken)
     {
         using var bound = new CancellationTokenSource(options.RetryInterval, time);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, bound.Token);
         try
         {
-            var group = tracker.Registration.Name;
-            var destination = await InstanceReader.SampleDestinationAsync(group, linked.Token).ConfigureAwait(false);
-            if (destination is not null && (destination.Ep != record.Ep || destination.Id != record.Id || destination.Conflicting)
-                || !await InstanceReader.EnrollmentOwnedAsync(group, record, linked.Token).ConfigureAwait(false))
-            {
-                tracker.PriorStateRejected(record, sample);
-                return;
-            }
-
-            tracker.FormatChecked(sample, await InstanceReader.CheckFormatMoveAsync(group, sample.Id, linked.Token).ConfigureAwait(false));
+            tracker.FormatChecked(sample, await InstanceReader.CheckFormatMoveAsync(tracker.Registration.Name, sample.Id, linked.Token).ConfigureAwait(false));
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {

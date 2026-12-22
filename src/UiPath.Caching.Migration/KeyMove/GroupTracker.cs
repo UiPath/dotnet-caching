@@ -34,7 +34,6 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private StateRecord? _standing;
     private ActedState? _standingOf;
     private (long Ep, string Id, bool Finished)? _formatCheck;
-    private (long StateEp, string StateId, long Ep, string Id)? _priorRejected;
 
     public GroupRegistration Registration { get; } = registration;
 
@@ -238,15 +237,6 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         }
     }
 
-    /// <summary>The records of the state are not all the initial enrollment's, so the conflict with this source record stays the plain one.</summary>
-    public void PriorStateRejected(StateRecord record, ControlSample sample)
-    {
-        lock (_gate)
-        {
-            _priorRejected = (record.Ep, record.Id, sample.Ep, sample.Id);
-        }
-    }
-
     public void FormatChecked(ControlSample sample, FormatMoveCheck check)
     {
         if (check == FormatMoveCheck.Unfinished)
@@ -345,8 +335,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
 
     // An unused initial enrollment that the source's control records have outgrown, with the done record of a key move on top. The epoch alone proves nothing, as the enrollment's comes from the destination's clock, so only a state nothing has moved past qualifies.
     private bool IsPriorToKeyMove(StateRecord state, ControlSample sample) =>
-        Registration.InstanceMove && state.IsInitialEnrollment && sample is { Durable: true, State: KeyMoveStates.Done, Conflicting: false } && sample.Ep > state.Ep
-        && _priorRejected != (state.Ep, state.Id, sample.Ep, sample.Id);
+        Registration.InstanceMove && state.IsInitialEnrollment && sample is { Durable: true, State: KeyMoveStates.Done, Conflicting: false } && sample.Ep > state.Ep;
 
     // The source keeps a finished format move's control records until the instance move's first transition clears them.
     private bool IsFinishedFormatMove(ControlSample sample) => _formatCheck is { Finished: true } check && check.Ep == sample.Ep && check.Id == sample.Id;

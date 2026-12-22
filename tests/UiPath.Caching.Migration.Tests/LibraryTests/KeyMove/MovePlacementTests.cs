@@ -169,42 +169,6 @@ public sealed class MovePlacementTests
         kit.Placement.Invoking(p => p.Control(RecordSide.Dst, "a=b")).Should().Throw<ArgumentException>();
     }
 
-    [Fact]
-    public void The_enrollment_records_of_a_cluster_destination_name_the_control_records_by_a_glob_that_escapes_the_connection_prefix()
-    {
-        var kit = new Kit("p:", srcCluster: false, dstCluster: true, dstPrefix: "a*b?[x]:");
-
-        var names = kit.Placement.EnrollmentRecordNames("g1");
-
-        names.Should().Equal(
-            "a*b?[x]:lib:mg:{g1}:state",
-            @"a\*b\?\[x\]:lib:mg:{*}:ctl:g1",
-            "a*b?[x]:lib:mg:{g1}:state:enrollment",
-            "p:lib:mg:ctl:g1:enrollment");
-    }
-
-    [Fact]
-    public void The_enrollment_records_of_a_destination_with_one_control_record_keep_the_connection_prefix_literal()
-    {
-        var kit = new Kit("p:", srcCluster: false, dstCluster: false, dstPrefix: "a*b?[x]:");
-
-        var names = kit.Placement.EnrollmentRecordNames("g1");
-
-        names.Should().Equal(
-            "a*b?[x]:lib:mg:{g1}:state",
-            "a*b?[x]:lib:mg:ctl:g1",
-            "a*b?[x]:lib:mg:{g1}:state:enrollment",
-            "p:lib:mg:ctl:g1:enrollment");
-    }
-
-    [Fact]
-    public void The_finished_key_move_reader_names_the_enrollment_records_of_the_placement()
-    {
-        var kit = new Kit("p:", srcCluster: false, dstCluster: false);
-        var reader = new FinishedFormatMoveReader(kit.Views, null!, kit.Placement);
-
-        reader.EnrollmentRecordNames("g1").Should().Equal(kit.Placement.EnrollmentRecordNames("g1"));
-    }
     private static SideCapabilities CreateCapabilities(bool slotEnforced = false) => new([Master], ScanMode.PerShard, slotEnforced, [], []);
 
     private sealed class Kit
