@@ -68,7 +68,7 @@ public class KeyMoveRegistrationTests
 
         var tooShort = () => RouterServiceCollectionExtensions.ReadKeyMoveDriver(driver, router, minimum - TimeSpan.FromTicks(1), instanceMove: true, advertiseInterval: interval);
 
-        tooShort.Should().Throw<InvalidOperationException>().WithMessage($"*LivenessWindow ({minimum - TimeSpan.FromTicks(1)}) is too short for Router:KeyMove:StepInterval ({driver.StepInterval})*AdvertiseInterval ({interval}), which is {minimum}*");
+        tooShort.Should().Throw<InvalidOperationException>().WithMessage($"*LivenessWindow ({minimum - TimeSpan.FromTicks(1)}) is too short for an instance move*every {driver.StepInterval}*AdvertiseInterval ({interval}), which is {minimum}. Raise Redis:FormatNegotiation:LivenessWindow or lower Redis:FormatNegotiation:AdvertiseInterval.");
         RouterServiceCollectionExtensions.ReadKeyMoveDriver(driver, router, minimum, instanceMove: true, advertiseInterval: interval).AdvertFresh.Should().Be(minimum);
     }
 

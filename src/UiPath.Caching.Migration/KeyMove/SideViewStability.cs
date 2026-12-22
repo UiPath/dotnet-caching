@@ -28,7 +28,7 @@ internal sealed class SideViewStability(TimeProvider time, TimeSpan advertFresh)
         return _destination.Observe(group, destination, advertFresh);
     }
 
-    /// <summary>Reads and observes the source adverts: one more read of a node list per pass. A source that cannot be read starts its view over.</summary>
+    /// <summary>Reads and observes the source adverts: one more read of a node list per pass. A source that cannot be read starts its view over, and so does a read that another caller cancelled while sharing it: only the caller's own cancellation ends the pass.</summary>
     public async Task ObserveSourceAsync(string group, IAdvertSource source, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -36,12 +36,13 @@ internal sealed class SideViewStability(TimeProvider time, TimeSpan advertFresh)
         {
             _source.Observe(group, await source.ReadAsync(cancellationToken).ConfigureAwait(false), advertFresh);
         }
-        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException or InvalidOperationException or IOException)
+        catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException or InvalidOperationException or IOException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
             // A view that could not be read is not one that stayed the same.
             _source.Reset(group);
         }
     }
+
     /// <summary>Starts both sides over, as the driver's own tracker does when this node stops leading the group or cannot read the node list.</summary>
     public void Forget(string group)
     {

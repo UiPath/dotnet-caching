@@ -25,7 +25,7 @@ public static partial class RouterServiceCollectionExtensions
     // The router's streams carry key names, and a node behind the trimmed window only clears its local tier, so they keep far fewer entries than the library default.
     private const long DefaultStreamMaxLength = 2_048;
     private static readonly ConditionalWeakTable<IServiceProvider, TransportSelection> Selections = [];
-    private static readonly CompositeFormat LivenessBelowSteps = CompositeFormat.Parse("{0} ({1}) is too short for {2}:StepInterval ({3}): an instance move compares the node lists of each leader pass, so {0} must be at least 2 x StepInterval + Redis:FormatNegotiation:AdvertiseInterval ({4}), which is {5}. Raise {0} or lower StepInterval.");
+    private static readonly CompositeFormat LivenessBelowSteps = CompositeFormat.Parse("{0} ({1}) is too short for an instance move: it compares the node lists of each leader pass, which come every {2}, so {0} must be at least 2 x that step interval + Redis:FormatNegotiation:AdvertiseInterval ({3}), which is {4}. Raise {0} or lower Redis:FormatNegotiation:AdvertiseInterval.");
     private static readonly CompositeFormat StepIntervalNotBelowReuse = CompositeFormat.Parse("{0}:StepInterval ({1}) must be below the inventory reuse window ({2}), or every step finds its inventory stale and scans again.");
 
     /// <summary>Routes the registered caches between the application source and a Redis-only library stack on the application own connector. <c>AddCaching</c> with <c>AddRedisConnection</c> must be registered too.</summary>
@@ -439,7 +439,7 @@ public static partial class RouterServiceCollectionExtensions
         var minimum = driver.MinimumAdvertFresh(advertiseInterval);
         if (instanceMove && lifetime < minimum)
         {
-            throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, LivenessBelowSteps, "Redis:FormatNegotiation:LivenessWindow", lifetime, section.Path, driver.StepInterval, advertiseInterval, minimum));
+            throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, LivenessBelowSteps, "Redis:FormatNegotiation:LivenessWindow", lifetime, driver.StepInterval, advertiseInterval, minimum));
         }
 
         return driver with

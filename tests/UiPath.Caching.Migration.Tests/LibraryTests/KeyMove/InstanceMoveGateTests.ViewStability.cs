@@ -159,6 +159,30 @@ public sealed partial class InstanceMoveGateTests
         (await rig.StartAsync()).Select(failure => failure.Reason).Should().Equal("view_changed:src:stable=10s/240s", "view_changed:dst:stable=10s/240s");
     }
 
+    [Fact]
+    public async Task A_source_read_that_another_caller_cancelled_starts_the_window_over_and_does_not_fail_the_pass()
+    {
+        var rig = ViewRig(new StageDriverOptions { AdvertFresh = TimeSpan.FromSeconds(120) });
+        await rig.LeaderAsync(TimeSpan.FromSeconds(300));
+
+        // The read is shared with a caller whose token ended it, while this pass's own token is live.
+        await rig.Views.ObserveSourceAsync(Group, new CancelledSource(), Ct);
+
+        rig.Views.Observer(RecordSide.Src)(Group, Fleet()).Should().Be(TimeSpan.Zero);
+    }
+
+    [Fact]
+    public async Task A_source_read_that_the_pass_itself_cancelled_is_not_swallowed()
+    {
+        var rig = ViewRig(new StageDriverOptions { AdvertFresh = TimeSpan.FromSeconds(120) });
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        var observe = () => rig.Views.ObserveSourceAsync(Group, new CancelledSource(), cancelled.Token);
+
+        await observe.Should().ThrowAsync<OperationCanceledException>();
+    }
+
     private static NodeAdvert[] Fleet() => [.. Ready().Start.Advertised];
 
     // The views of both sides have been stable for five seconds, short of the window; with other, the source shows one node more than the destination.
@@ -241,6 +265,11 @@ public sealed partial class InstanceMoveGateTests
 
         public async Task<IReadOnlyList<GateFailure>> StartAsync() =>
             (await InstanceMoveGates.BeforeStartAsync(input, options, Ct)).Failures;
+    }
+
+    private sealed class CancelledSource : IAdvertSource
+    {
+        public Task<IReadOnlyList<NodeAdvert>> ReadAsync(CancellationToken cancellationToken) => Task.FromCanceled<IReadOnlyList<NodeAdvert>>(new CancellationToken(true));
     }
 
     private sealed class FleetSource(Func<IReadOnlyList<NodeAdvert>> read) : IAdvertSource
