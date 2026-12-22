@@ -428,6 +428,24 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await StoreStateFieldAsync(state.Id, StateFields.DryRun, stamp.Encode());
     }
 
+    /// <summary>Flips a done group to off as the cold start of an abandon does, which only an earlier build does for an instance move.</summary>
+    public async Task FlipOffAsync(StateRecord done)
+    {
+        var prev = StateRecord.FormatPrev(done.State, done.Direction, done.NPop, done.Ep, done.Id);
+        var at = Clock.GetUtcNow().ToUnixTimeMilliseconds();
+        var target = new StateTarget(KeyMoveStates.Off, "none", 0, done.Ep + 1, MoveScripts.NewNonce(), prev, at, Clear: [StateFields.Fg, StateFields.Rg]);
+        var flip = await LeaderNode.Sequence!.RunAsync(Group, StateExpectation.Holding(done.Ep, done.Id, 1), target, new SequenceOptions(HoldsLease: () => true, Fence: LeaderNode.FenceOf(Group)), Ct);
+        flip.Outcome.Should().Be(TransitionOutcome.Completed, Diagnostics());
+    }
+
+    /// <summary>The group's instance claim on the source and its mirror on the destination, as stored.</summary>
+    public async Task<string[]> ClaimsAsync()
+    {
+        var (source, sourceKey) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Src);
+        var (destination, destinationKey) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Dst);
+        return [(await source.HashGetAsync(sourceKey, "im:" + Group)).ToString(), (await destination.HashGetAsync(destinationKey, "imd:" + Group)).ToString()];
+    }
+
     /// <summary>Writes one field on the state record of identity <paramref name="id"/>.</summary>
     public async Task StoreStateFieldAsync(string id, string field, string value)
     {

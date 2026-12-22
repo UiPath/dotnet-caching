@@ -332,6 +332,32 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task An_instance_move_group_an_older_leader_flipped_off_still_purges_releases_the_claim_and_clears_the_marker()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        kit.Facts.Claims = true;
+        kit.Facts.AcceptRefill = true;
+        var done = await ToDoneAsync(kit);
+
+        // The older leader does not treat the group as an instance move, so it abandons it.
+        await kit.Commands.AbandonAsync(kit.Group, ApprovalKinds.ConfirmTexts[ApprovalKinds.Abandon], "op", CancellationToken.None);
+        var flipped = await kit.StepUntilAsync("S0", "none");
+        flipped.Field(StateFields.ColdStart).Should().Be(done.Claim);
+        kit.Facts.Instance = true;
+        kit.Fleet.All(n => n.Recycles = true);
+        kit.Data.Calls.Clear();
+        kit.Claim.Calls.Clear();
+
+        await kit.StepAsync();
+
+        kit.Data.Calls.Should().Equal("purge_n", "purge_l");
+        kit.Claim.Calls.Should().Equal("cert:S0", "idle");
+        var recovered = await kit.StateAsync();
+        recovered.Field(StateFields.ColdStart).Should().BeEmpty();
+        recovered.Release.Should().Be($"{done.Claim}:{flipped.Ep}:S0");
+    }
+
+    [Fact]
     public async Task A_cold_start_flip_of_a_claim_that_binds_publication_waits_for_the_claim_guard()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);

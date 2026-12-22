@@ -417,6 +417,35 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         fleet.Alerts.Where(alert => alert.Code == "abandon_marker_cleared").Should().ContainSingle().Which.Group.Should().Be(InstanceMoveFleet.Group);
     }
 
+    [Fact]
+    public async Task An_instance_move_an_older_leader_flipped_off_releases_its_claim_on_both_instances()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        foreach (var (stage, flag) in Forward)
+        {
+            await fleet.SetFlagAsync(flag);
+            await fleet.AdvanceAsync(stage);
+        }
+
+        await fleet.SetFlagAsync(Done);
+        var done = await fleet.AdvanceAsync(KeyMoveStates.Done);
+        done.Swept.Should().NotBe(done.Id, "an older leader could flip only an unswept move off");
+        await fleet.StoreStateFieldAsync(done.Id, StateFields.ColdStart, done.Claim);
+        await fleet.FlipOffAsync(done);
+        await fleet.SetFlagAsync(InstanceMoveFleet.Off);
+        (await fleet.ClaimsAsync()).Should().OnlyContain(claim => claim.StartsWith(ClaimGrammar.Open + "|", StringComparison.Ordinal));
+
+        await fleet.StepUntilAsync(step => step is { Plan.Kind: StepKind.ColdStart, Result.Outcome: TransitionOutcome.Completed });
+
+        var recovered = await fleet.StateAsync();
+        recovered.State.Should().Be(KeyMoveStates.Off);
+        recovered.Field(StateFields.ColdStart).Should().BeEmpty(fleet.Diagnostics());
+        recovered.Release.Should().Be($"{done.Claim}:{recovered.Ep}:{KeyMoveStates.Off}");
+        (await fleet.ClaimsAsync()).Should().OnlyContain(claim => claim.StartsWith(ClaimGrammar.Idle + "|", StringComparison.Ordinal));
+    }
+
     // From a two-copy stage the way back ends with the reverse exit, the destination sweep after Off clears its pending field, and a new move starts.
     [Theory]
     [InlineData(KeyMoveStates.Preparing)]
