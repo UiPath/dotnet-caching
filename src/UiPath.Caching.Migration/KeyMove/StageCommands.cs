@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Migration.KeyMove;
 
-internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveKeyNames names, ISetDrain? sets = null)
+internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveKeyNames names, ISetDrain? sets = null, Func<string, bool>? onInstances = null)
 {
     public Task<InitResult> InitAsync(string group, IEnumerable<string> cacheIds, CancellationToken cancellationToken) => store.InitAsync(group, cacheIds, cancellationToken);
 
@@ -30,7 +30,7 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
             return ApproveResult.NoState;
         }
 
-        if (!Applies(kind, state) || await EvidenceAsync(group, kind, state, cancellationToken).ConfigureAwait(false) is not { } evidence)
+        if (!Applies(group, kind, state) || await EvidenceAsync(group, kind, state, cancellationToken).ConfigureAwait(false) is not { } evidence)
         {
             return ApproveResult.NotApplicable;
         }
@@ -72,11 +72,12 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
         return store.ForceInitializeAsync(group, cacheIds, new ForcedInitialization(operatorId, reason), cancellationToken);
     }
 
-    private static bool Applies(string kind, StateRecord state) => kind switch
+    private bool Applies(string group, string kind, StateRecord state) => kind switch
     {
         ApprovalKinds.DrainDiscard => SetDrainGate.DrainedSide(state) is not null,
         ApprovalKinds.ForceReverse => state is { State: KeyMoveStates.Copying or KeyMoveStates.Copied, Direction: "fwd" },
-        ApprovalKinds.Abandon => state.State == KeyMoveStates.Done,
+        // An instance move has no exit from done: its claim cannot be reopened.
+        ApprovalKinds.Abandon => state.State == KeyMoveStates.Done && onInstances?.Invoke(group) != true,
         _ => false,
     };
 

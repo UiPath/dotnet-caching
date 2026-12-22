@@ -58,7 +58,8 @@ internal static partial class StepPlanner
 
         var side = await SideEffectsAsync(i, options).ConfigureAwait(false);
         var (driftPlan, driftAlerts) = CacheDrift(i);
-        var plan = driftPlan ?? (state.Field(StateFields.ColdStart).Length > 0 ? new StepPlan(StepKind.ColdStart) : await StageStepAsync(i, options, side).ConfigureAwait(false));
+        var abandoning = state.Field(StateFields.ColdStart).Length > 0 && !i.Facts.InstanceMove(i.Group);
+        var plan = driftPlan ?? (abandoning ? new StepPlan(StepKind.ColdStart) : await StageStepAsync(i, options, side).ConfigureAwait(false));
         return plan with
         {
             Alerts = [.. plan.AlertList, .. side.Alerts, .. driftAlerts],

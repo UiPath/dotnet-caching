@@ -385,6 +385,38 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         await SourceDrainedAsync(fleet);
     }
 
+    [Fact]
+    public async Task A_done_instance_move_refuses_abandon_and_clears_a_cold_marker_it_already_carries()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        foreach (var (stage, flag) in Forward)
+        {
+            await fleet.SetFlagAsync(flag);
+            await fleet.AdvanceAsync(stage);
+        }
+
+        await fleet.SetFlagAsync(Done);
+        var done = await fleet.AdvanceAsync(KeyMoveStates.Done);
+        var confirm = KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.Abandon)!;
+
+        (await fleet.Operations.ApproveAsync(InstanceMoveFleet.Group, KeyMoveApprovalKinds.Abandon, confirm, "op", Ct)).Should().Be(KeyMoveApproval.NotApplicable);
+
+        var refused = await fleet.StateAsync();
+        Approval.Of(refused, ApprovalKinds.Abandon).Should().BeNull();
+        refused.Field(StateFields.ColdStart).Should().BeEmpty();
+
+        await fleet.StoreStateFieldAsync(done.Id, StateFields.ColdStart, done.Claim);
+        await fleet.StepUntilAsync(_ => fleet.Alerts.Any(alert => alert.Code == "abandon_marker_cleared"));
+        await fleet.StepAsync();
+
+        var cleared = await fleet.StateAsync();
+        cleared.Should().Match<StateRecord>(state => state.State == KeyMoveStates.Done && state.Ep == done.Ep && state.Id == done.Id);
+        cleared.Field(StateFields.ColdStart).Should().BeEmpty();
+        fleet.Alerts.Where(alert => alert.Code == "abandon_marker_cleared").Should().ContainSingle().Which.Group.Should().Be(InstanceMoveFleet.Group);
+    }
+
     // From a two-copy stage the way back ends with the reverse exit, the destination sweep after Off clears its pending field, and a new move starts.
     [Theory]
     [InlineData(KeyMoveStates.Preparing)]

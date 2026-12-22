@@ -252,7 +252,7 @@ Set the mover's pace under `KeyMove:Mover`, for example `RouterCaching:KeyMove:M
 | Kind | Effect | Confirm text |
 | --- | --- | --- |
 | `force_reverse` | Starts a step back past a failing reverse node gate. The retirement and release checks still apply. | `reverse although a node does not meet the reverse gates` |
-| `abandon` | Starts a closed group cold when every managed cache accepts a refill. | `abandon the move and start every cache of the group cold` |
+| `abandon` | Starts a closed group cold when every managed cache accepts a refill. An instance move group has no abandon: `ApproveAsync` answers `NotApplicable` and stores nothing. | `abandon the move and start every cache of the group cold` |
 | `drain_discard` | Deletes the sets a set cache leaves on the side the next step leaves behind: the old side at Close, the new side on the way back to Off. It covers the sets and member counts at the time of the approval, and a pop or remove since voids it. | `delete the members left on the drained side of the group's set caches` |
 
 Close waits until the old side of every set cache holds no set (`close.sets_drained`), so a set that is only read, never popped, blocks it until a `drain_discard`. The start refuses a set on the new side (`start.receiving_sets`), and the way back to Off waits for the new side to be empty (`receiving_not_empty`, gate `way_back.sets_drained`). `RemoveGroup` refuses a done group while a fresh node, this one included, still keys a set cache of the group on the old side: switch the set cache to the new keys on every node first. Switch them only after Close: before the group is done, a set cache on the new keys refuses every call, and the start, Close and the way back to Off wait while any node keys one there (`sets.new_side_before_done`). The start also refuses while any node registers a cache of the group with no source, and so does `abandon` from Done, which also waits while any advert is stale. Over two instances a set cache keys the same on both sides, so these new-side checks and the `RemoveGroup` layout check do not apply there. `RemoveGroup` also refuses while no node advertises or any advert is stale, and the alert `remove_sets_on_old_keys` names the nodes that block it. These checks read the node list: a node absent from it, and a rollback after `RemoveGroup`, are not fenced. Do not roll back below this build after `RemoveGroup`.
@@ -279,6 +279,7 @@ Common codes:
 - `held`: an operator or automatic hold.
 - `gate_override`: a forced reverse went past a node gate.
 - `abandon_started`: the leader began an approved cold start.
+- `abandon_marker_cleared`: the leader removed the cold start marker from a done instance move group, which has no abandon. The group stays at `Done`.
 
 ### Lost instance witness repair state
 
@@ -294,7 +295,8 @@ Support releases the exact quarantined identity under the destination lease. If 
 | `Preparing`, `Switching` | Set the flag to `off`. | The group returns to `Off`. Nothing was moved. |
 | `Copying`, `Copied` | Set the flag to `off`. If a reverse node gate fails, `force_reverse` is available. | The group steps back with `Reverse` set. It walks `returning`, `copying-back` and `copied-back` while the mover copies the standard keys back. The retirement pass must clear the old markers. At `copied-back`, a complete, unchanged reverse inventory lets the leader sweep the standard keys and return to `Off`. A cache without an origin must accept refill if it still has residue. |
 | `Copied` | Set the flag to `copying`. | The group returns to `Copying`. |
-| `Done` | No step back. Approve `abandon` for caches that accept a refill. | Every cache of the group starts cold on its standard keys. |
+| `Done`, key move | No step back. Approve `abandon` for caches that accept a refill. | Every cache of the group starts cold on its standard keys. |
+| `Done`, instance move | No exit. Roll back before `Done`; `abandon` is refused. | The group stays at `Done`. |
 
 With `Reverse` set, enum values `Preparing`, `Copying` and `Copied` display as `returning`, `copying-back` and `copied-back`, respectively.
 A released reverse group returns to `Off`, displayed as `off`.
@@ -327,7 +329,7 @@ Each control a move uses, in the order a group meets them. Live means a node pic
 | `KeyMove:ExpectedReplicasPerMaster` under the router section | Unset: read from `CLUSTER NODES`, and none on a standalone Redis | Restart | Set the replicas each primary is configured with, 0 or more. A standalone Redis needs it. | Unset on a standalone Redis, `start.server_preflight` blocks with `replicas_unknown`. Fewer connected replicas than configured block (`replica_unhealthy`). More block too (`replicas_mismatch`), at the start and before each later forward step. A replica that is down during every check goes unseen. |
 | `KeyMove:EvictionPolicy` under the router section | Unset | Restart | Set the `maxmemory-policy` of every primary, such as `noeviction`, for a Redis that refuses both `CONFIG GET` and `INFO memory`. | Used only when Redis reports no policy. A reported policy that differs blocks (`eviction_policy_mismatch`), and an attested `allkeys-*` policy blocks. |
 | `KeyMove:MemoryCapacityBytes` under the router section | Unset | Restart | Set a positive capacity in bytes per primary. Use this setting for managed Redis when the service reports a misleading or missing limit. | The setting takes precedence over the Redis limit. A primary with a finite capacity still has to report its memory usage. |
-| Close (`done`) | Not closed | Live, through the flag | Once the close gates pass. | One way. The only exit is `abandon`, which starts every cache of the group cold. |
+| Close (`done`) | Not closed | Live, through the flag | Once the close gates pass. | One way. A key move's only exit is `abandon`, which starts every cache of the group cold. An instance move has no exit, so roll back before `Done`. |
 
 Keep `UseKeyMove` and the code that reads the in-place keys registered while a step back is possible, that is, until the group is `Done` and swept.
 

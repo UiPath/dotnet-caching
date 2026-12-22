@@ -569,7 +569,7 @@ internal sealed partial class KeyMoveNode
     }
 
     private KeyMoveRuntime RuntimeOf(Wiring w) =>
-        new(w.Store, new StageCommands(w.Store, w.StateScripts, w.Names, w.Sets), w.Data, w.Clear, w.Sweep, w.Removal, w.Recovery, _driver);
+        new(w.Store, new StageCommands(w.Store, w.StateScripts, w.Names, w.Sets, OnInstances), w.Data, w.Clear, w.Sweep, w.Removal, w.Recovery, _driver);
 
     // The connector replaces its connection after a failure and on a forced reconnect, and disposes the old one: the services are rebuilt over the new one, keeping the leases and their tokens.
     private async Task RunRewireAsync(string[] names, CancellationToken cancellationToken)

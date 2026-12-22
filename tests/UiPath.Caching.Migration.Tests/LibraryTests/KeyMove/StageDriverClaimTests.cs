@@ -307,6 +307,31 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_cold_marker_on_a_done_instance_move_group_is_cleared_with_one_alert_and_the_group_stays_done()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        kit.Facts.Claims = true;
+        kit.Facts.AcceptRefill = true;
+        var done = await ToDoneAsync(kit);
+        kit.Facts.Instance = true;
+        await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, done.Id, [(StateFields.Swept, done.Id), (StateFields.ColdStart, done.Claim)], []);
+        kit.Claim.Reopen = ClaimOutcome.Failed;
+        kit.Claim.Calls.Clear();
+
+        await kit.StepAsync();
+
+        (await kit.StateAsync()).Field(StateFields.ColdStart).Should().BeEmpty();
+
+        await kit.StepAsync(TimeSpan.FromMinutes(2));
+        await kit.StepAsync();
+
+        (await kit.StateAsync()).Should().Match<StateRecord>(s => s.State == "S5" && s.Ep == done.Ep && s.Id == done.Id);
+        kit.Alerts.Should().ContainSingle(a => a.Code == "abandon_marker_cleared");
+        kit.Alerts.Should().NotContain(a => a.Code == "abandon_refused");
+        kit.Claim.Calls.Should().NotContain("reopen");
+    }
+
+    [Fact]
     public async Task A_cold_start_flip_of_a_claim_that_binds_publication_waits_for_the_claim_guard()
     {
         await using var kit = await DriverKit.CreateAsync(fixture);

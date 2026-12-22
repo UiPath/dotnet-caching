@@ -131,6 +131,13 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
         state = paused;
 
+        if (await ClearAbandonMarkerAsync(group, state, cancellationToken).ConfigureAwait(false) is not { } cleared)
+        {
+            return null;
+        }
+
+        state = cleared;
+
         await RetireSweepAsync(group, state, cancellationToken).ConfigureAwait(false);
         await DeleteAllowedKeysAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
         await DeliverToleratedAsync(group, state).ConfigureAwait(false);
@@ -186,6 +193,23 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             InstancePassOutcome.Written => await ReadStepStateAsync(group, cancellationToken).ConfigureAwait(false),
             _ => null,
         };
+    }
+
+    // An instance move has no abandon, so a cold marker on its done state is cleared; the pass goes on with the state read back.
+    private async Task<StateRecord?> ClearAbandonMarkerAsync(string group, StateRecord state, CancellationToken cancellationToken)
+    {
+        if (state.State != KeyMoveStates.Done || state.Field(StateFields.ColdStart).Length == 0 || !IsInstanceGroup(group))
+        {
+            return state;
+        }
+
+        if (await services.Scripts.FieldsAsync(services.Names.State(group), state.Id, [], [StateFields.ColdStart], Fence(group)).ConfigureAwait(false) != MoveScripts.Written)
+        {
+            return null;
+        }
+
+        Notify(group, "abandon_marker_cleared", $"{group} is an instance move, which has no abandon; its cold marker is removed");
+        return await ReadStepStateAsync(group, cancellationToken).ConfigureAwait(false);
     }
 
     // The allowed-keys record of an instance move goes with the move: when the state is back at Off, or the Done sweep is confirmed, nothing reads it again.

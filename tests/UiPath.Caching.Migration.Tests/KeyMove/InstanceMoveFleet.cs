@@ -71,6 +71,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     public Router Leader => _nodes[0];
 
+    public IKeyMoveOperations Operations => _providers[0].GetRequiredService<IKeyMoveOperations>();
+
     // The control records carry the library prefix, so each fleet has its own and leaves no record another fleet reads.
     public string LibraryPrefix => $"lib{_id}:";
 
@@ -422,11 +424,17 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public async Task StampDryRunAsync()
     {
         var state = await StateAsync();
+        var stamp = new DryRunStamp(Clock.GetUtcNow(), 1024, "ok", state.Id);
+        await StoreStateFieldAsync(state.Id, StateFields.DryRun, stamp.Encode());
+    }
+
+    /// <summary>Writes one field on the state record of identity <paramref name="id"/>.</summary>
+    public async Task StoreStateFieldAsync(string id, string field, string value)
+    {
         await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
         var scripts = new MoveScripts(_options.SharedPrefix ? dst.GetDatabase().WithKeyPrefix(SourcePrefix) : dst.GetDatabase(), true, RedisFixture.GetPrimaryVersion(dst));
-        var stamp = new DryRunStamp(Clock.GetUtcNow(), 1024, "ok", state.Id);
         var key = new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group);
-        (await scripts.FieldsAsync(key, state.Id, [(StateFields.DryRun, stamp.Encode())], [])).Should().Be(MoveScripts.Written);
+        (await scripts.FieldsAsync(key, id, [(field, value)], [])).Should().Be(MoveScripts.Written);
     }
 
     /// <summary>Writes a hash of the hash cache to the source server, as the app's source connection stores it.</summary>
