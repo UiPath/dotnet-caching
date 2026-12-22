@@ -75,6 +75,26 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
         claimReads.Should().BePositive("the claim recovery after the check reads the claims of a group that is off, whatever the diagnosis read does");
         rk.Reports.Should().NotContain(report => report.Kind == "upkeep_failed");
     }
+    [Theory]
+    [InlineData("none")]
+    [InlineData("unfinished")]
+    [InlineData("finished")]
+    public async Task An_initial_enrollment_in_conflict_with_the_source_still_has_its_claims_recovered(string keyMove)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var state = await InitialEnrollmentAsync(rk);
+        await WriteKeyMoveAsync(rk, state.Ep + 10, finished: keyMove == "finished", stateRecord: keyMove == "unfinished");
+        var claimReads = 0;
+        kit.BeforeHashGetAllOf = (_, key) => claimReads += key == rk.SrcClaimKey || key == rk.DstClaimKey ? 1 : 0;
+
+        await rk.Upkeep.CheckOnceAsync(kit.Group, ct);
+
+        rk.Reports.Should().ContainSingle().Which.Kind.Should().Be(keyMove == "finished" ? "instance_state_before_key_move" : "identity_conflict");
+        claimReads.Should().BePositive("the claim recovery runs for an enrollment that is only looked at, whatever the look finds");
+    }
+
     [Fact]
     public async Task A_state_past_its_initial_enrollment_is_reported_as_a_plain_identity_conflict_even_behind_a_finished_key_move()
     {

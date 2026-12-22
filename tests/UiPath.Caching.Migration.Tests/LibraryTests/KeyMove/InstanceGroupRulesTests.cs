@@ -511,6 +511,26 @@ public sealed class InstanceGroupRulesTests
     }
 
     [Fact]
+    public async Task A_diagnosis_of_a_conflict_is_no_evidence_for_a_state_that_later_disappears()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+        await monitor.StepAsync(Group, ct);
+        monitor.RulesFor(Group).Alerts.Should().Contain("instance_state_before_key_move");
+
+        // The source claim has since reopened: the normal check of the absent state is what decides, and it is made at the first absent snapshot.
+        _reader.StoredState = null;
+        _reader.FormatResult = FormatMoveCheck.Unfinished;
+        await monitor.StepAsync(Group, ct);
+
+        _reader.FormatChecks.Should().Be(2);
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("state_missing"));
+    }
+
+    [Fact]
     public async Task A_key_move_read_that_stalls_never_holds_back_the_closed_writes_and_only_upgrades_the_reason()
     {
         var ct = TestContext.Current.CancellationToken;

@@ -43,11 +43,19 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
                     if (await PriorStateAdviceAsync(group, state, srcAhead, cancellationToken).ConfigureAwait(false) is { } advice)
                     {
                         report?.Invoke(KeyMoveGateIds.InstanceStateBeforeKeyMove, advice);
+                    }
+                    else
+                    {
+                        report?.Invoke(KeyMoveGateIds.IdentityConflict, group);
+                    }
+
+                    // An initial Off enrollment is looked at for the report alone: its claims are recovered as they were before the look.
+                    if (ControlUpkeep.Applies(state))
+                    {
                         return;
                     }
 
-                    report?.Invoke(KeyMoveGateIds.IdentityConflict, group);
-                    return;
+                    break;
                 case UpkeepVerdict.Rebuild:
                     report?.Invoke(srcMissing ? "src_records_missing" : "rebuild", group);
                     var result = await RebuildAsync(group, state, sequenceOptions, cancellationToken).ConfigureAwait(false);
@@ -76,7 +84,7 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
     {
         if (!ControlUpkeep.Applies(state))
         {
-            // An initial Off enrollment needs no control rebuild; it is only looked at for a source that has outgrown it.
+            // An initial Off enrollment needs no control rebuild; it is only looked at for a source that has outgrown it, and its claim recovery runs whatever the look says.
             return diagnoseInitial && state.IsInitialEnrollment
                 ? await SourceAheadOfInitialAsync(group, state, cancellationToken).ConfigureAwait(false)
                 : (UpkeepVerdict.NotApplicable, false, null);

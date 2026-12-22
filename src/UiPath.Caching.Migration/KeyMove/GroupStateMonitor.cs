@@ -460,7 +460,7 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, bound.Token);
         try
         {
-            tracker.FormatChecked(sample, await InstanceReader.CheckFormatMoveAsync(tracker.Registration.Name, sample.Id, linked.Token).ConfigureAwait(false));
+            tracker.PriorStateChecked(sample, await InstanceReader.CheckFormatMoveAsync(tracker.Registration.Name, sample.Id, linked.Token).ConfigureAwait(false));
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {

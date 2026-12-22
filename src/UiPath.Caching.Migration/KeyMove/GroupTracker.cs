@@ -34,6 +34,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private StateRecord? _standing;
     private ActedState? _standingOf;
     private (long Ep, string Id, bool Finished)? _formatCheck;
+    private (long Ep, string Id, bool Finished)? _priorKeyMove;
 
     public GroupRegistration Registration { get; } = registration;
 
@@ -233,7 +234,21 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     {
         lock (_gate)
         {
-            return IsPriorToKeyMove(record, sample) && (_formatCheck is not { } check || check.Ep != sample.Ep || check.Id != sample.Id);
+            return IsPriorToKeyMove(record, sample) && (_priorKeyMove is not { } check || check.Ep != sample.Ep || check.Id != sample.Id);
+        }
+    }
+
+    /// <summary>The answer of the diagnosis alone. It is kept apart from <see cref="FormatChecked"/>, which is the evidence that lets an absent state follow Off: a diagnosis of a conflict never authorizes a write.</summary>
+    public void PriorStateChecked(ControlSample sample, FormatMoveCheck check)
+    {
+        if (check == FormatMoveCheck.Unfinished)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            _priorKeyMove = (sample.Ep, sample.Id, check == FormatMoveCheck.Finished);
         }
     }
 
@@ -289,7 +304,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
             var now = time.GetTimestamp();
             var pending = Registration.InstanceMove && _dstReadFailed;
             var conflict = _regressed ? IdentityConflict : StateConflict(_state, _sample, pending);
-            if (conflict == IdentityConflict && !_regressed && _state is { } stale && _sample is { } seen && IsPriorToKeyMove(stale, seen) && IsFinishedFormatMove(seen))
+            if (conflict == IdentityConflict && !_regressed && _state is { } stale && _sample is { } seen && IsPriorToKeyMove(stale, seen) && _priorKeyMove is { Finished: true } prior && prior.Ep == seen.Ep && prior.Id == seen.Id)
             {
                 conflict = KeyMoveGateIds.InstanceStateBeforeKeyMove;
             }
