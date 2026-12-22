@@ -53,6 +53,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     private readonly FleetOptions _options;
     private readonly System.Threading.Channels.Channel<TimeSpan> _stepTimers = System.Threading.Channels.Channel.CreateUnbounded<TimeSpan>();
     private int _flag = Off;
+    private RedisKey[] _filler = [];
     private string _sourceEndpoint = string.Empty;
     private string _destinationEndpoint = string.Empty;
 
@@ -428,6 +429,22 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await StoreStateFieldAsync(state.Id, StateFields.DryRun, stamp.Encode());
     }
 
+    /// <summary>Writes keys of the fleet's own to the destination, so that a scan of it takes several pages, as on a server other tests have written to. They expire on their own.</summary>
+    public async Task FillDestinationAsync(int count)
+    {
+        _filler = [.. Enumerable.Range(0, count).Select(i => (RedisKey)$"ime{_id}:filler:{i}")];
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        var database = dst.GetDatabase();
+        await Task.WhenAll(_filler.Select(key => database.StringSetAsync(key, "filler", TimeSpan.FromMinutes(5))));
+    }
+
+    /// <summary>Deletes the keys <see cref="FillDestinationAsync"/> wrote, and no other.</summary>
+    public async Task DeleteFillerAsync()
+    {
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        await dst.GetDatabase().KeyDeleteAsync(_filler);
+    }
+
     /// <summary>Flips a done group to off as the cold start of an abandon does, which only an earlier build does for an instance move.</summary>
     public async Task FlipOffAsync(StateRecord done)
     {
@@ -680,7 +697,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
         services.AddCachingRouter(
             configuration,
-            router => WithHashCache(WithStringCaches(router
+            router => WithHashCache(WithStringCaches(WithScanPace(router)
                 .UseLibraryWhen(_ => true)
                 .UseCutoverWhen(_ => true)
                 .UseNodeIdentity($"ime{_id}{name}")))
@@ -696,6 +713,17 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await router.KeyMove.Monitor.StopAsync();
         await router.KeyMove.Stages.StopAsync();
         await router.KeyMove.StopLeasesAsync();
+        return router;
+    }
+
+    // Only the builder carries the scan pace; no configuration key sets it.
+    private RouterBuilder WithScanPace(RouterBuilder router)
+    {
+        if (_options.UnpacedScans)
+        {
+            router.MoverOptions = new MoverOptions { MinScanInterval = TimeSpan.Zero };
+        }
+
         return router;
     }
 
@@ -827,6 +855,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>Settings of the router section, by name below it, such as <c>InstanceMove:Leftovers:MaxInPlaceKeys</c>.</summary>
         public IReadOnlyDictionary<string, string>? RouterSettings { get; init; }
+
+        /// <summary>The node's scans wait nothing between pages. They wait on the test clock, so a driver step that scans several pages by itself, as a cold start's purge does, never ends otherwise.</summary>
+        public bool UnpacedScans { get; init; }
 
         /// <summary>Settings of one node by its name (<c>n0</c>, <c>n1</c>, ...), applied after <see cref="RouterSettings"/>, for a fleet whose nodes are configured apart.</summary>
         public Func<string, IReadOnlyDictionary<string, string>?>? NodeRouterSettings { get; init; }
