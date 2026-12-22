@@ -72,6 +72,16 @@ public class StepPlannerStartTests
         plan.AlertList.Should().NotContain(a => a.Detail.Contains(KeyMoveGateIds.SetsNewSideBeforeDone, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(false, "start.node_list:view_changed:stable=0s/12s")]
+    [InlineData(true, "start.node_list:view_changed:dst:stable=0s/12s")]
+    public async Task A_changing_view_names_the_destination_when_the_planner_reads_one_side_of_an_instance_move(bool onInstances, string detail)
+    {
+        var plan = await DecideAsync(Input(ReadyOff(), facts: new FakeGroupFacts { OnInstances = onInstances }, stable: TimeSpan.Zero));
+
+        plan.AlertList.Should().ContainSingle().Which.Detail.Should().Be(detail);
+    }
+
     [Fact]
     public void Over_two_instances_a_set_cache_keyed_the_same_on_both_sides_passes_readiness()
     {

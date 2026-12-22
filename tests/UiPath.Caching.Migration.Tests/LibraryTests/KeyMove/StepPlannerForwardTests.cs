@@ -240,6 +240,19 @@ public class StepPlannerForwardTests
 
     }
 
+    [Theory]
+    [InlineData(false, "close.node_readiness:view_changed:stable=0s/12s")]
+    [InlineData(true, "close.node_readiness:view_changed:dst:stable=0s/12s")]
+    public async Task A_changing_view_names_the_destination_when_the_close_reads_one_side_of_an_instance_move(bool onInstances, string detail)
+    {
+        var soaked = Copied.With((StateFields.CopiedAt, "0")) with { Residue = new Dictionary<string, long> { ["a"] = 2 } };
+        var good = new FakeMoverStatus { Report = FakeMoverStatus.Drained(), Inventory = new Dictionary<string, long> { ["a"] = 2 } };
+
+        var plan = await DecideAsync(Input(soaked, flag: Verdict(min: 5, confirmed: TimeSpan.FromMinutes(2)), mover: good, facts: new FakeGroupFacts { OnInstances = onInstances }, stable: TimeSpan.Zero));
+
+        plan.AlertList.Single(a => a.Code == "close_pending").Detail.Should().Be(detail);
+    }
+
     [Fact]
     public async Task Needs_residue_known_for_every_cache_and_a_NoOrigin_cache_with_residue_has_no_override()
     {

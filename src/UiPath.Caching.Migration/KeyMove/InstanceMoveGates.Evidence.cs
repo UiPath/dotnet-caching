@@ -110,10 +110,14 @@ internal static partial class InstanceMoveGates
 
         var nodes = sample.View.Adverts.Select(node => node with { Age = node.Age + elapsed }).ToArray();
         var known = start.Advertised.Select(node => node.Node).ToHashSet(StringComparer.Ordinal);
-        var stable = nodes.Length == known.Count && known.SetEquals(nodes.Select(node => node.Node)) ? sample.View.StableFor : TimeSpan.Zero;
+        var same = nodes.Length == known.Count && known.SetEquals(nodes.Select(node => node.Node));
+        var stable = same ? sample.View.StableFor : TimeSpan.Zero;
         var flag = SameFlags(start.Fresh, nodes, start.Group) ? sample.View.Flag ?? FlagVerdict.None : FlagVerdict.None;
-        return start with { Advertised = nodes, Fresh = nodes, ViewStable = stable, Now = now, Flag = flag };
+        // The source's view is compared with the destination the planner read, and the destination's with its own earlier read.
+        return start with { Advertised = nodes, Fresh = nodes, ViewStable = stable, Now = now, Flag = flag, ViewDiffers = same ? null : Disagreement(role) };
     }
+
+    private static string Disagreement(RecordSide role) => role == RecordSide.Src ? "differs_from_dst" : "changed_since_read";
 
     // A changed or missing flag across the captures discards confirmation from this read.
     private static bool SameFlags(IReadOnlyList<NodeAdvert> before, NodeAdvert[] now, string group) =>
@@ -123,7 +127,8 @@ internal static partial class InstanceMoveGates
     {
         if (CurrentView(input, options, sample, authoritative, role, now, window, failures) is { } current)
         {
-            failures.AddRange(StartGates.Readiness(current, options, sidesOnInstances: true));
+            var label = SideCapabilities.Label(role);
+            failures.AddRange(StartGates.Readiness(current, options, sidesOnInstances: true, side: label));
 
             // The views are read after the inventories and a fresh node may have joined or restarted since the first look, so the caps are compared here as well, whichever side shows the difference.
             if (input.CompareLeftoverCaps && window.Pending is null && InstanceGateInputs.LeftoverFleetRefusalOf(input.Settings, current.Fresh) is { } disagreement && !failures.Contains(disagreement))
@@ -139,7 +144,7 @@ internal static partial class InstanceMoveGates
             CheckRegistration(input with { Start = current }, window.Pending, failures);
             if (window.AuthorizesTransition && current.Advertised.Any(node => node.FlagOf(current.Group) is not >= 3))
             {
-                failures.Add(new GateFailure(OffGate, $"{SideCapabilities.Label(role)}:missing_start_flag"));
+                failures.Add(new GateFailure(OffGate, $"{label}:missing_start_flag"));
             }
         }
     }
@@ -153,7 +158,7 @@ internal static partial class InstanceMoveGates
 
         var group = current.Group;
         var state = current.State;
-        var reason = StartGates.NodeListReason(current.Advertised, current.ViewStable, options);
+        var reason = StartGates.NodeListReason(current.Advertised, current.ViewStable, options, differs: current.ViewDiffers);
         if (reason is not null || current.Advertised.Any(node => node.Bypasses || readiness.Drain && !HasBoundTokens(node)))
         {
             failures.Add(new GateFailure(DrainGate, $"{SideCapabilities.Label(role)}:{reason ?? "missing_set_or_stream_readiness"}"));

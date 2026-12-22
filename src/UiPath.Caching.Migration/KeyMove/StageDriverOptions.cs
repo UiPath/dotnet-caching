@@ -49,4 +49,7 @@ internal sealed record StageDriverOptions
     public TimeSpan AckInterval { get; init; } = TimeSpan.FromMilliseconds(200);
 
     public TimeSpan RepeatAlertAfter { get; init; } = TimeSpan.FromDays(1);
+
+    /// <summary>The shortest advert lifetime with which an instance move's passes can tell that a node's advert stayed alive from one pass to the next: the step interval for the wait, as much again for the pass and its reads, and one advertise interval, since the latest renewal before a pass can be that far behind it.</summary>
+    public TimeSpan MinimumAdvertFresh(TimeSpan advertiseInterval) => (StepInterval * 2) + advertiseInterval;
 }

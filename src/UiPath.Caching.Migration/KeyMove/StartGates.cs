@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace UiPath.Caching.Migration.KeyMove;
 
@@ -16,10 +18,12 @@ internal static class StartGates
 
     public static readonly string[] ReverseGates = [KeyMoveGateIds.StartKeyMoveSupport, KeyMoveGateIds.StartCutovers, KeyMoveGateIds.StartNodeList, KeyMoveGateIds.StartSnapshotFreshness];
 
-    public static List<GateFailure> Readiness(StepInput i, StageDriverOptions options, bool sidesOnInstances = false)
+    private static readonly Regex StableTiming = new(@"(?<=^|,)((?:start\.node_list|close\.node_readiness|instance\.drain_readiness):(?:(?:src|dst):)?view_changed(?::(?:src|dst))?):stable=\d+s/\d+s", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+    public static List<GateFailure> Readiness(StepInput i, StageDriverOptions options, bool sidesOnInstances = false, string? side = null)
     {
         var failures = new List<GateFailure>();
-        AddNodeListFailures(i, options, failures);
+        AddNodeListFailures(i, options, failures, side);
         AddSnapshotFailures(i, failures);
         if (Nodes(i, a => !a.MeetsReleaseFloor) is { Length: > 0 } belowFloor)
         {
@@ -46,6 +50,12 @@ internal static class StartGates
 
         return failures;
     }
+
+    /// <summary>The detail without the elapsed stable time of the node list gates' <c>view_changed</c> reasons, and only theirs (at the start of a failure, so a key name that looks like one is left alone), which changes on every pass of one wait: the key an alert is deduplicated by and the reason the state records, so a wait is one alert with one start time.</summary>
+    public static string WithoutTiming(string detail) => StableTiming.Replace(detail, "$1");
+
+    /// <summary>Whether <paramref name="detail"/> holds a <c>view_changed</c> reason with its elapsed stable time.</summary>
+    public static bool IsTimed(string detail) => StableTiming.IsMatch(detail);
 
     /// <summary>The caches of the group registered with no source, here or on any fresh node; empty for none.</summary>
     public static string Sourceless(StepInput i) =>
@@ -126,14 +136,15 @@ internal static class StartGates
     public static (List<GateFailure> Failures, IReadOnlyList<string> Overrides) Reverse(StepInput i, StageDriverOptions options)
     {
         var readiness = new List<GateFailure>();
-        AddNodeListFailures(i, options, readiness);
+        AddNodeListFailures(i, options, readiness, SidesOnInstances(i) ? "dst" : null);
         AddSnapshotFailures(i, readiness);
         var failures = readiness.Where(f => ReverseGates.Contains(f.Gate)).ToList();
         var forced = failures.Count > 0 && Approval.ValidFor(i.State, ApprovalKinds.ForceReverse) is not null;
         return forced ? ([], [.. failures.Select(f => f.Gate).Distinct(StringComparer.Ordinal)]) : (failures, []);
     }
 
-    public static string? NodeListReason(IReadOnlyList<NodeAdvert> advertised, TimeSpan stable, StageDriverOptions options)
+    /// <summary>Why the node list does not yet allow a step, or null: <c>view_changed:stable=37s/240s</c> shows the time the view has stayed the same over the window it needs, with <paramref name="side"/> ahead of the time when the view is one side's of an instance move, and <paramref name="differs"/> in place of the time when the view holds other nodes than the one it is judged against.</summary>
+    public static string? NodeListReason(IReadOnlyList<NodeAdvert> advertised, TimeSpan stable, StageDriverOptions options, string? side = null, string? differs = null)
     {
         if (advertised.Count == 0)
         {
@@ -146,7 +157,14 @@ internal static class StartGates
             return $"stale:{stale}";
         }
 
-        return stable < options.RequiredNodeListStability ? "view_changed" : null;
+        // A view that holds other nodes than the one it is judged against has no stable time of its own: it says so, not that it keeps changing.
+        if (differs is not null)
+        {
+            return $"view_changed:{(side is null ? string.Empty : side + ":")}{differs}";
+        }
+
+        var required = options.RequiredNodeListStability;
+        return stable < required ? ViewChanged(stable, required, side) : null;
     }
 
     /// <summary>Whether <paramref name="counted"/> lets a start through: no key at all, or no more than the cap, each with a TTL when the settings ask for one. A foreign key, or one of two caches, always blocks.</summary>
@@ -187,6 +205,14 @@ internal static class StartGates
         return owned == 0 ? null : new GateFailure(gate, $"standard_keys:{owned}");
     }
 
+    private static string ViewChanged(TimeSpan stable, TimeSpan required, string? side)
+    {
+        // The elapsed time is cut down and the window rounded up, so a view short of the window never reads as having reached it.
+        var elapsed = (long)Math.Max(0, stable.TotalSeconds);
+        var window = (long)Math.Ceiling(required.TotalSeconds);
+        return string.Create(CultureInfo.InvariantCulture, $"view_changed:{(side is null ? string.Empty : side + ":")}stable={elapsed}s/{window}s");
+    }
+
     private static string? MemoryReason(PrimaryMemory primary, long estimatedBytes, StageDriverOptions options)
     {
         var limit = options.MemoryCapacityBytes ?? primary.MaxBytes;
@@ -208,10 +234,10 @@ internal static class StartGates
         return used + (decimal)estimatedBytes <= limit.Value * (1 - options.MemoryHeadroom) ? null : "insufficient_headroom";
     }
 
-    private static void AddNodeListFailures(StepInput i, StageDriverOptions options, List<GateFailure> failures)
+    private static void AddNodeListFailures(StepInput i, StageDriverOptions options, List<GateFailure> failures, string? side = null)
     {
         var group = i.Group;
-        if (NodeListReason(i.Advertised, i.ViewStable, options) is { } nodeList)
+        if (NodeListReason(i.Advertised, i.ViewStable, options, side, i.ViewDiffers) is { } nodeList)
         {
             failures.Add(new GateFailure(KeyMoveGateIds.StartNodeList, nodeList));
         }

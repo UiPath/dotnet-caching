@@ -28,6 +28,9 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
     public static bool AllowedKeysAreOver(StateRecord state, bool sweepConfirmed) =>
         state is { State: KeyMoveStates.Off, Durable: true } || (state is { State: KeyMoveStates.Done } && state.Swept == state.Id && sweepConfirmed);
 
+    /// <summary>Whether nothing reads the sides' views any more: the move is done and durable. A done record that is not durable is an interrupted close, which the close gate runs again.</summary>
+    public static bool ReadsNoSideViews(StateRecord state) => state is { State: KeyMoveStates.Done, Durable: true };
+
     public void Start(IEnumerable<string> groups, CancellationToken cancellationToken) =>
         _loops.Start(groups, RunAsync, AlreadyRunning, cancellationToken);
 
@@ -71,12 +74,16 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
     /// <summary>Whether the last step of the group waited on an inventory, for tests.</summary>
     internal bool InventoryWaited(string group) => _waitedOnInventory.ContainsKey(group);
 
+    /// <summary>The look at the views a close takes just before it commits, for tests.</summary>
+    internal Task<TransitionResult?> RecheckClose(string group, IReadOnlyList<string> caches, CancellationToken cancellationToken) => RecheckCloseAsync(group, caches, cancellationToken);
+
     private async Task<StepOutcome?> StepLeaderAsync(string group, CancellationToken cancellationToken)
     {
         _waitedOnInventory.TryRemove(group, out _);
         if (!services.HoldsLease(group))
         {
             stability.Reset(group);
+            ForgetViews(group);
             ForgetLeadership(group);
             await ForgetPauseAsync(group).ConfigureAwait(false);
             return null;
@@ -95,6 +102,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         if (state is null)
         {
             stability.Reset(group);
+            ForgetViews(group);
             KeyMoveTelemetry.RecordSweepPending(group, null);
             if (!unavailable)
             {
@@ -359,11 +367,13 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
     private async Task<StepInput> InputAsync(string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)
     {
+        await ObserveSourceViewAsync(group, state, cancellationToken).ConfigureAwait(false);
         var advertised = await ReadAdvertsAsync(group, cancellationToken).ConfigureAwait(false);
         var fresh = Fresh(advertised);
         var stage = StepPlanner.StageFlagOf(state);
         var verdict = flags.Sample(group, fresh, stage, state is { State: KeyMoveStates.Copied, Direction: "fwd" } ? 5 : null);
-        var stable = stability.Observe(group, advertised, options.AdvertFresh);
+        var observed = stability.Observe(group, advertised, options.AdvertFresh);
+        var stable = ObserveDestinationView(group, state, advertised) ?? observed;
         var conflict = services.Monitor?.RulesFor(group).Alerts.FirstOrDefault(a => KeyMoveGateIds.IsIdentityConflict(a) || a == "commit_mismatch");
         var zero = memory.DurZeroFor(state, time);
         var mover = services.Mover;
@@ -404,9 +414,35 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         catch
         {
             stability.Reset(group);
+            ForgetViews(group);
             throw;
         }
     }
+
+    // An instance move's gates judge each side's view by how long this leader has seen it unchanged, so every pass feeds them, not only a pass that reaches a gate.
+    // A group whose move is done and durable reads nothing more of the sides. A done record that is not durable is an interrupted close, which runs the close gate again.
+    // The source is read before the destination, so its read does not age the destination sample the step plans from.
+    private Task ObserveSourceViewAsync(string group, StateRecord state, CancellationToken cancellationToken)
+    {
+        if (!IsInstanceGroup(group) || services.Gates is not { } gates)
+        {
+            return Task.CompletedTask;
+        }
+
+        if (ReadsNoSideViews(state))
+        {
+            ForgetViews(group);
+            return Task.CompletedTask;
+        }
+
+        return gates.ObserveSourceAsync(group, cancellationToken);
+    }
+
+    // The planner of an instance move takes its stable time from the destination side's tracker, which these passes feed: a node that joined or left, or an advert that lapsed and renewed, between two passes restarts it.
+    private TimeSpan? ObserveDestinationView(string group, StateRecord state, IReadOnlyList<NodeAdvert> advertised) =>
+        IsInstanceGroup(group) && services.Gates is { } gates && !ReadsNoSideViews(state) ? gates.ObserveDestination(group, advertised) : null;
+
+    private void ForgetViews(string group) => services.Gates?.ForgetViews(group);
 
     private IReadOnlyList<NodeAdvert> Fresh(IReadOnlyList<NodeAdvert> advertised) => [.. advertised.Where(a => a.Age <= options.AdvertFresh)];
 
@@ -428,7 +464,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
     private void Notify(string group, string code, string detail)
     {
         NoteInventoryWait(group, detail);
-        var key = $"{group}|{code}|{detail}";
+        var key = $"{group}|{code}|{StartGates.WithoutTiming(detail)}";
         var now = time.GetTimestamp();
         if (_notified.TryGetValue(key, out var sent) && time.GetElapsedTime(sent, now) < DirectAlertEvery)
         {
@@ -442,7 +478,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
     // The reasons a step that takes no step waits for, stored for any node to read, and cleared by the step that is taken. Written only when they change.
     private async Task RecordBlockedAsync(string group, StateRecord state, StepPlan plan)
     {
-        var reasons = plan.Kind is StepKind.None or StepKind.RunDryRun ? string.Join('\n', plan.AlertList.Select(a => $"{a.Code}:{a.Detail}").Distinct(StringComparer.Ordinal)) : string.Empty;
+        var reasons = plan.Kind is StepKind.None or StepKind.RunDryRun ? string.Join('\n', plan.AlertList.Select(a => $"{a.Code}:{StartGates.WithoutTiming(a.Detail)}").Distinct(StringComparer.Ordinal)) : string.Empty;
         if (reasons == state.Field(StateFields.Blocked))
         {
             return;
@@ -477,9 +513,9 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         foreach (var alert in alerts)
         {
             NoteInventoryWait(group, alert.Detail);
-            var key = $"{alert.Code}|{alert.Detail}";
+            var key = $"{alert.Code}|{StartGates.WithoutTiming(alert.Detail)}";
             var since = memory.Alerted.TryGetValue(key, out var earlier) ? earlier : (long?)null;
-            var repeat = alert.Code == "flag_below_closed" && since is { } s && time.GetElapsedTime(s, now) >= options.RepeatAlertAfter;
+            var repeat = since is { } s && RepeatAfter(alert) is { } every && time.GetElapsedTime(s, now) >= every;
             current[key] = since is not null && !repeat ? since.Value : now;
             if (since is null || repeat)
             {
@@ -488,6 +524,17 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         }
 
         memory.Alerted = current;
+    }
+
+    // The alerts that stay while their cause stands and are told again: a close below its flag once a day, a wait on a view that is still changing, with the time it has now, once a minute.
+    private TimeSpan? RepeatAfter(StageAlert alert)
+    {
+        if (alert.Code == "flag_below_closed")
+        {
+            return options.RepeatAlertAfter;
+        }
+
+        return StartGates.IsTimed(alert.Detail) ? DirectAlertEvery : null;
     }
 
     private sealed class GroupMemory

@@ -46,7 +46,8 @@ internal sealed record InstanceMoveGateSide(
         IReadOnlyCollection<string> requiredReceivingStreams,
         Func<CancellationToken, Task<InstanceWaitProof?>>? readWaitProof = null,
         StageDriverOptions? options = null,
-        FlagViews? flagHistory = null)
+        FlagViews? flagHistory = null,
+        Action<string>? forgetMembership = null)
     {
         if (adverts is TwoServerAdverts)
         {
@@ -83,15 +84,32 @@ internal sealed record InstanceMoveGateSide(
         {
             // The instance state lives on the destination. The source reader still checks its local peer states.
             var stored = side == RecordSide.Dst ? await state.ReadAsync(group, cancellationToken).ConfigureAwait(false) : null;
-            var fleet = await adverts.ReadAsync(cancellationToken).ConfigureAwait(false);
+            var fleet = await ReadFleetAsync(group, cancellationToken).ConfigureAwait(false);
             return new InstanceSideView(stored, fleet, observeMembership(group, fleet), SampleFlags(group, fleet));
+        }
+
+        // A view that could not be read is not one that stayed the same, whatever an earlier pass observed. A read the caller cancelled, as the close samplers are when the inventory ends, is no failed read.
+        async Task<IReadOnlyList<NodeAdvert>> ReadFleetAsync(string group, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await adverts.ReadAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                forgetMembership?.Invoke(group);
+                throw;
+            }
         }
 
         async Task ObserveCloseFlagsAsync(string group, CancellationToken cancellationToken)
         {
             try
             {
-                var fleet = await adverts.ReadAsync(cancellationToken).ConfigureAwait(false);
+                var fleet = await ReadFleetAsync(group, cancellationToken).ConfigureAwait(false);
+
+                // A node that joins and leaves while the inventory runs is seen here too, so the close never relies on a window it broke.
+                observeMembership(group, fleet);
                 SampleFlags(group, fleet);
             }
             catch (Exception ex) when (ex is RedisException or RedisCommandException or InvalidOperationException or TimeoutException or IOException)

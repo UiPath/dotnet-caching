@@ -602,8 +602,11 @@ internal sealed partial class StageDriver
     {
         var advertised = await ReadAdvertsAsync(group, cancellationToken).ConfigureAwait(false);
         var fresh = Fresh(advertised);
-        var stable = stability.Observe(group, advertised, options.AdvertFresh);
-        var nodeList = StartGates.NodeListReason(advertised, stable, options);
+
+        // On an instance move the recheck is one more look at the destination's node list, which the planner of the next step judges by: it feeds the same tracker, and a read that failed above has reset it.
+        var onInstances = IsInstanceGroup(group) && services.Gates is not null;
+        var stable = services.Gates is { } instanceGates && onInstances ? instanceGates.ObserveDestination(group, advertised) : stability.Observe(group, advertised, options.AdvertFresh);
+        var nodeList = StartGates.NodeListReason(advertised, stable, options, onInstances ? "dst" : null);
         if (fresh.Count == 0 || fresh.Any(a => a.FlagOf(group) is not { } v || v < 5))
         {
             return new TransitionResult(TransitionOutcome.StateChanged, Detail: ViewsFell);

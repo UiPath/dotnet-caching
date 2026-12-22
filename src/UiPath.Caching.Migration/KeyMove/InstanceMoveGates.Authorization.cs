@@ -214,6 +214,7 @@ internal static partial class InstanceMoveGates
 
         async Task CheckFleetAsync()
         {
+            // The label goes ahead of every reason here, so the node list reason is not given the side as well.
             failures.AddRange((await CloseGates.CheapAsync(bound, options, window.Pending).ConfigureAwait(false))
                 .Select(failure => failure with { Reason = $"{label}:{failure.Reason}" }));
             if (current.Fresh.Any(advert => advert.FlagOf(current.Group) is not >= 5))
