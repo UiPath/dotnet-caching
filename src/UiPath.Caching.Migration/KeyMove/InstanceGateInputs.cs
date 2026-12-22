@@ -9,8 +9,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
     private static readonly TimeSpan ScanRetryDelay = TimeSpan.FromSeconds(1);
     private readonly ConcurrentDictionary<string, Sides> _sides = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _probing = new(1, 1);
-    private readonly ViewStability _srcStability = new(time);
-    private readonly ViewStability _dstStability = new(time);
+    private readonly SideViewStability _views = new(time, options.AdvertFresh);
     private readonly FlagViews _srcFlags = new(options, time);
     private readonly FlagViews _dstFlags = new(options, time);
     private CapabilitySnapshot _capabilities = gates.Capabilities;
@@ -58,6 +57,16 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             ReadCanary = readers.ReadCanary,
         };
     }
+
+    /// <summary>Reads the source adverts on a leader pass and feeds the source stability tracker, so the time a view has been stable counts from when the leader first saw it and not from the first pass that reaches a gate. The read is one more of a node list per pass.</summary>
+    public Task ObserveSourceAsync(string group, CancellationToken cancellationToken) =>
+        _views.ObserveSourceAsync(group, gates.SourceAdverts, cancellationToken);
+
+    /// <summary>Observes the destination adverts the pass read, and returns how long that view has stayed the same.</summary>
+    public TimeSpan ObserveDestination(string group, IReadOnlyList<NodeAdvert> destination) => _views.ObserveDestination(group, destination);
+
+    /// <summary>Starts both sides' stability over, as the driver's own does when this node stops leading the group or cannot read the node list.</summary>
+    public void ForgetViews(string group) => _views.Forget(group);
 
     // No plain write of the state is in flight once every node is fresh and acknowledges it, or, while it is pending, its committed predecessor:
     // a node acknowledges only a durable identity, and only after the writes of older identities drained.
@@ -199,7 +208,20 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
     private async Task<bool> PlainWritesDrainedAsync(string group, CancellationToken cancellationToken)
     {
         var stored = await readers.DestinationState.ReadAsync(group, cancellationToken).ConfigureAwait(false);
-        var adverts = await readers.DestinationAdverts.ReadAsync(cancellationToken).ConfigureAwait(false);
+
+        // The read is one more sample of the destination's node list: a node that joined and left in between is not a view that stayed the same.
+        IReadOnlyList<NodeAdvert> adverts;
+        try
+        {
+            adverts = await readers.DestinationAdverts.ReadAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            _views.Forgetter(RecordSide.Dst)(group);
+            throw;
+        }
+
+        _views.ObserveDestination(group, adverts);
         return Acknowledged(adverts, group, stored, options.AdvertFresh);
     }
 
@@ -211,7 +233,6 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         var source = side == RecordSide.Src;
         var topology = source ? node.SourceTopology : node.DestinationTopology;
         var scanner = new MasterScanner(raw.Multiplexer.GetServers, topology, raw.Database, string.Empty, time, ScanRetryDelay, pace: pace);
-        var stability = source ? _srcStability : _dstStability;
         var durable = readers.Caches.Any(cache => cache.Group == group && cache.Durable);
         var hashCap = readers.Caches.Where(cache => cache.Group == group).Select(Requirements).DefaultIfEmpty().Max(requirements => requirements?.MaxHashFields ?? 0);
         return InstanceMoveGateSide.FromReaders(
@@ -219,7 +240,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             source ? readers.SourceClaim : readers.DestinationClaim,
             source ? new PerReadState(readers.SourceState) : readers.DestinationState,
             source ? gates.SourceAdverts : readers.DestinationAdverts,
-            (g, fleet) => stability.Observe(g, fleet, options.AdvertFresh),
+            _views.Observer(side),
             new InstanceInventoryReader(scanner, source ? gates.Source : gates.Destination, raw, gates.Registration, time, hashCap: hashCap, allowedKeys: source ? gates.Settings.AllowedSourceKeys : gates.Settings.AllowedDestinationKeys, allowedPrefixes: AllowedPrefixesBeforeStart(gates)),
             node.Generations,
             new PreflightChecker(topology, state, time),
@@ -230,7 +251,8 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             source ? [] : gates.ReceivingStreams(group),
             durable ? cancellationToken => readers.WaitProof(group, side, cancellationToken) : null,
             options,
-            source ? _srcFlags : _dstFlags);
+            source ? _srcFlags : _dstFlags,
+            _views.Forgetter(side));
     }
 
     // The sides of a group over one source connection and one capability probe; Changed is when they replaced the sides of another.

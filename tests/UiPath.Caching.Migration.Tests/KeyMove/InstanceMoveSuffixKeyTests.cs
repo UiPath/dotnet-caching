@@ -76,7 +76,7 @@ public sealed partial class InstanceMoveSuffixKeyTests(TwoServerFixture fixture)
         await fleet.AdvanceAsync(KeyMoveStates.Preparing);
 
         // The node list needs a window of stable views first, which refuses the first start; no other gate may.
-        fleet.Alerts.Where(alert => alert.Code == GateRefused).Should().OnlyContain(alert => alert.Detail.Split(',', StringSplitOptions.None).All(reason => reason == NodeListSettling), fleet.Diagnostics());
+        fleet.Alerts.Where(alert => alert.Code == GateRefused).Should().OnlyContain(alert => alert.Detail.Split(',', StringSplitOptions.None).All(reason => reason.StartsWith(NodeListSettling, StringComparison.Ordinal)), fleet.Diagnostics());
         (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Preparing);
         (await RawAsync(TwoServerFixture.Src!, DataPattern(fleet))).Should().HaveCount(3, "the keys are still on the source");
     }

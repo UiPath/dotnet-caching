@@ -60,7 +60,15 @@ public class StepPlannerReverseTests
 
         (await DecideAsync(Input(Copying, [Advert("n1"), Advert("n2", cutover: false)], lowered))).AlertList.Should().Contain(a => a.Code == "reverse_blocked" && a.Detail == "start.cutovers:n2");
         (await DecideAsync(Input(Copying, [Advert("n1"), Advert("n2", snap: 90)], lowered))).AlertList.Should().Contain(a => a.Code == "reverse_blocked" && a.Detail == "start.snapshot_freshness:n2");
-        (await DecideAsync(Input(Copying, flag: lowered, stable: TimeSpan.Zero))).AlertList.Should().Contain(a => a.Code == "reverse_blocked" && a.Detail == "start.node_list:view_changed");
+        (await DecideAsync(Input(Copying, flag: lowered, stable: TimeSpan.Zero))).AlertList.Should().Contain(a => a.Code == "reverse_blocked" && a.Detail == "start.node_list:view_changed:stable=0s/12s");
+    }
+
+    [Fact]
+    public async Task A_reverse_of_an_instance_move_names_the_destination_when_its_view_is_changing()
+    {
+        var plan = await DecideAsync(Input(Copying, flag: Verdict(min: 3, lowered: 1), facts: new FakeGroupFacts { OnInstances = true }, stable: TimeSpan.Zero));
+
+        plan.AlertList.Should().Contain(a => a.Code == "reverse_blocked" && a.Detail == "start.node_list:view_changed:dst:stable=0s/12s");
     }
 
     [Fact]

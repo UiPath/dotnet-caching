@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
@@ -7,6 +8,144 @@ namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class InstanceMoveGateSideTests(RedisContainerFixture fixture)
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_failed_read_of_the_side_adverts_starts_its_membership_view_over(bool closeFlags)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction" };
+        await using var kit = await StateKit.StandaloneAsync(fixture, true, options);
+        using var views = MoveViews.Create(kit.Db, kit.Db, string.Empty);
+        var caps = new SideCapabilities([], ScanMode.PerShard, false, [], []);
+        var keys = new InstanceSide(views, RecordSide.Src, kit.Names, caps, [kit.Names.LibraryPrefix]);
+        var scanner = new MasterScanner(kit.Mux.GetServers, kit.Topology, kit.Db.Database, string.Empty, kit.Time, TimeSpan.Zero, attempts: 1);
+        var inventory = new InstanceInventoryReader(scanner, keys, kit.Db, new InstanceKeyRegistration((_, _) => null), kit.Time);
+        var adverts = Substitute.For<IAdvertSource>();
+        adverts.ReadAsync(ct).Returns(Task.FromException<IReadOnlyList<NodeAdvert>>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "the node list is down")));
+        await using var admin = await SettledConnections.ConnectAsync(fixture.ConnectionString + ",allowAdmin=true");
+        var forgotten = new List<string>();
+        var side = InstanceMoveGateSide.FromReaders(
+            RecordSide.Src,
+            new ClaimStore(kit.Db, kit.Names.Claim(kit.Group), useScripts: true, serverVersion: fixture.ServerVersion),
+            kit.Store,
+            adverts,
+            (_, _) => TimeSpan.Zero,
+            inventory,
+            Substitute.For<IGenerationSource>(),
+            kit.Preflight,
+            caps,
+            new ServerGeneration("run", "replication"),
+            primaryOnly: true,
+            preflightAdmin: admin,
+            requiredReceivingStreams: [],
+            forgetMembership: forgotten.Add);
+
+        if (closeFlags)
+        {
+            await side.ObserveCloseFlags!(kit.Group, ct);
+        }
+        else
+        {
+            await side.ReadView!.Invoking(read => read(kit.Group, ct)).Should().ThrowAsync<RedisConnectionException>();
+        }
+
+        forgotten.Should().Equal(kit.Group);
+    }
+
+    [Fact]
+    public async Task A_successful_close_sampler_read_feeds_the_membership_view_as_well_as_the_flags()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction" };
+        await using var kit = await StateKit.StandaloneAsync(fixture, true, options);
+        using var views = MoveViews.Create(kit.Db, kit.Db, string.Empty);
+        var caps = new SideCapabilities([], ScanMode.PerShard, false, [], []);
+        var keys = new InstanceSide(views, RecordSide.Src, kit.Names, caps, [kit.Names.LibraryPrefix]);
+        var scanner = new MasterScanner(kit.Mux.GetServers, kit.Topology, kit.Db.Database, string.Empty, kit.Time, TimeSpan.Zero, attempts: 1);
+        var inventory = new InstanceInventoryReader(scanner, keys, kit.Db, new InstanceKeyRegistration((_, _) => null), kit.Time);
+        var fleet = new[] { PlannerKit.Advert("node", group: kit.Group), PlannerKit.Advert("joined", group: kit.Group) };
+        var adverts = Substitute.For<IAdvertSource>();
+        adverts.ReadAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult<IReadOnlyList<NodeAdvert>>(fleet));
+        await using var admin = await SettledConnections.ConnectAsync(fixture.ConnectionString + ",allowAdmin=true");
+        var observed = new List<(string Group, int Nodes)>();
+        var side = InstanceMoveGateSide.FromReaders(
+            RecordSide.Src,
+            new ClaimStore(kit.Db, kit.Names.Claim(kit.Group), useScripts: true, serverVersion: fixture.ServerVersion),
+            kit.Store,
+            adverts,
+            (group, nodes) =>
+            {
+                observed.Add((group, nodes.Count));
+                return TimeSpan.Zero;
+            },
+            inventory,
+            Substitute.For<IGenerationSource>(),
+            kit.Preflight,
+            caps,
+            new ServerGeneration("run", "replication"),
+            primaryOnly: true,
+            preflightAdmin: admin,
+            requiredReceivingStreams: []);
+
+        await side.ObserveCloseFlags!(kit.Group, ct);
+
+        observed.Should().Equal([(kit.Group, 2)]);
+    }
+
+    [Fact]
+    public async Task A_cancelled_sampler_read_of_an_unchanged_fleet_keeps_its_window_and_the_gate_passes_it()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var options = new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction" };
+        await using var kit = await StateKit.StandaloneAsync(fixture, true, options);
+        using var views = MoveViews.Create(kit.Db, kit.Db, string.Empty);
+        var caps = new SideCapabilities([], ScanMode.PerShard, false, [], []);
+        var keys = new InstanceSide(views, RecordSide.Src, kit.Names, caps, [kit.Names.LibraryPrefix]);
+        var scanner = new MasterScanner(kit.Mux.GetServers, kit.Topology, kit.Db.Database, string.Empty, kit.Time, TimeSpan.Zero, attempts: 1);
+        var inventory = new InstanceInventoryReader(scanner, keys, kit.Db, new InstanceKeyRegistration((_, _) => null), kit.Time);
+        var fleet = new[] { PlannerKit.Advert("node", group: kit.Group) };
+        var adverts = Substitute.For<IAdvertSource>();
+        adverts.ReadAsync(Arg.Any<CancellationToken>()).Returns(call => call.Arg<CancellationToken>().IsCancellationRequested
+            ? Task.FromCanceled<IReadOnlyList<NodeAdvert>>(call.Arg<CancellationToken>())
+            : Task.FromResult<IReadOnlyList<NodeAdvert>>(fleet));
+        await using var admin = await SettledConnections.ConnectAsync(fixture.ConnectionString + ",allowAdmin=true");
+        var gateOptions = new StageDriverOptions();
+        var stability = new SideViewStability(kit.Time, gateOptions.AdvertFresh);
+        var side = InstanceMoveGateSide.FromReaders(
+            RecordSide.Src,
+            new ClaimStore(kit.Db, kit.Names.Claim(kit.Group), useScripts: true, serverVersion: fixture.ServerVersion),
+            kit.Store,
+            adverts,
+            stability.Observer(RecordSide.Src),
+            inventory,
+            Substitute.For<IGenerationSource>(),
+            kit.Preflight,
+            caps,
+            new ServerGeneration("run", "replication"),
+            primaryOnly: true,
+            preflightAdmin: admin,
+            requiredReceivingStreams: [],
+            options: gateOptions,
+            forgetMembership: stability.Forgetter(RecordSide.Src));
+
+        // The leader samples the fleet while its adverts keep renewing, so the window runs without a lapse.
+        _ = await side.ReadView!(kit.Group, ct);
+        var step = gateOptions.AdvertFresh / 2;
+        for (var sampled = TimeSpan.Zero; sampled < gateOptions.RequiredNodeListStability; sampled += step)
+        {
+            kit.Time.Advance(step);
+            _ = await side.ReadView(kit.Group, ct);
+        }
+        // The inventory ended while a sampler read was in flight, so the read is cancelled.
+        using var ended = new CancellationTokenSource();
+        await ended.CancelAsync();
+        await side.ObserveCloseFlags!.Invoking(observe => observe(kit.Group, ended.Token)).Should().ThrowAsync<OperationCanceledException>();
+        var view = await side.ReadView(kit.Group, ct);
+
+        view.StableFor.Should().Be(gateOptions.RequiredNodeListStability, "a cancelled read is not a failed one");
+        StartGates.NodeListReason(view.Adverts, view.StableFor, gateOptions).Should().BeNull();
+    }
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

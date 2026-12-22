@@ -42,7 +42,9 @@ internal static partial class StepPlanner
             return StepPlan.Nothing;
         }
 
-        var failures = StartGates.Readiness(i, options, StartGates.SidesOnInstances(i));
+        // An instance move's planner reads the destination's node list, so a view that is not stable names that side.
+        var onInstances = StartGates.SidesOnInstances(i);
+        var failures = StartGates.Readiness(i, options, onInstances, onInstances ? "dst" : null);
         return failures.Count == 0
             ? await StartWithDryRunAsync(i, options).ConfigureAwait(false)
             : StartBlocked(failures);
@@ -255,7 +257,8 @@ internal static partial class StepPlanner
             return StepPlan.Nothing;
         }
 
-        var failures = await CloseGates.CheapAsync(i, options).ConfigureAwait(false);
+        // An instance move's planner reads the destination's node list, so a view that is not stable names that side.
+        var failures = await CloseGates.CheapAsync(i, options, side: StartGates.SidesOnInstances(i) ? "dst" : null).ConfigureAwait(false);
         if (failures.Count == 0 && await CloseGates.InventoryAsync(i).ConfigureAwait(false) is { } inventory)
         {
             failures.Add(inventory);

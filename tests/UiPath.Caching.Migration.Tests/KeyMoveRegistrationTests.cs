@@ -59,6 +59,31 @@ public class KeyMoveRegistrationTests
     }
 
     [Fact]
+    public static void An_instance_move_needs_an_advert_lifetime_of_two_step_intervals_and_one_advertise_interval_and_the_message_names_both_settings_and_the_minimum()
+    {
+        var router = new ConfigurationBuilder().Build().GetSection("Router");
+        var driver = new StageDriverOptions { StepInterval = TimeSpan.FromSeconds(2) };
+        var interval = TimeSpan.FromSeconds(1);
+        var minimum = TimeSpan.FromSeconds(5);
+
+        var tooShort = () => RouterServiceCollectionExtensions.ReadKeyMoveDriver(driver, router, minimum - TimeSpan.FromTicks(1), instanceMove: true, advertiseInterval: interval);
+
+        tooShort.Should().Throw<InvalidOperationException>().WithMessage($"*LivenessWindow ({minimum - TimeSpan.FromTicks(1)}) is too short for Router:KeyMove:StepInterval ({driver.StepInterval})*AdvertiseInterval ({interval}), which is {minimum}*");
+        RouterServiceCollectionExtensions.ReadKeyMoveDriver(driver, router, minimum, instanceMove: true, advertiseInterval: interval).AdvertFresh.Should().Be(minimum);
+    }
+
+    [Fact]
+    public static void The_defaults_of_an_instance_move_and_any_lifetime_of_a_move_that_has_no_instance_groups_are_accepted()
+    {
+        var router = new ConfigurationBuilder().Build().GetSection("Router");
+        var negotiation = new FormatNegotiationOptions();
+
+        RouterServiceCollectionExtensions.ReadKeyMoveDriver(new StageDriverOptions(), router, negotiation.LivenessWindow, instanceMove: true, advertiseInterval: negotiation.AdvertiseInterval).AdvertFresh.Should().Be(negotiation.LivenessWindow);
+        RouterServiceCollectionExtensions.ReadKeyMoveDriver(new StageDriverOptions(), router, null, instanceMove: true).AdvertFresh.Should().Be(new StageDriverOptions().AdvertFresh);
+        RouterServiceCollectionExtensions.ReadKeyMoveDriver(new StageDriverOptions(), router, TimeSpan.FromMilliseconds(1)).AdvertFresh.Should().Be(TimeSpan.FromMilliseconds(1), "only an instance move compares node lists pass by pass");
+    }
+
+    [Fact]
     public static void A_valid_registration_builds_a_setup_with_the_traits_the_driver_reads()
     {
         var setup = Builder(Routed("a", "g1"), Routed("b", "g1")).UseKeyMove(new Stage(), p => p

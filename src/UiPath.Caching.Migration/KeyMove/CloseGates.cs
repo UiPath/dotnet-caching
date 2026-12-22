@@ -2,8 +2,8 @@ namespace UiPath.Caching.Migration.KeyMove;
 
 internal static class CloseGates
 {
-    /// <summary>Checks the fleet, soak and stored residue before reading the master inventory.</summary>
-    public static async Task<List<GateFailure>> CheapAsync(StepInput i, StageDriverOptions options, StateRecord? pending = null)
+    /// <summary>Checks the fleet, soak and stored residue before reading the master inventory. The node list reason names <paramref name="side"/> when the view is one side's of an instance move, unless the caller labels every reason itself.</summary>
+    public static async Task<List<GateFailure>> CheapAsync(StepInput i, StageDriverOptions options, StateRecord? pending = null, string? side = null)
     {
         var state = i.State;
         var failures = new List<GateFailure>();
@@ -29,7 +29,7 @@ internal static class CloseGates
 
         failures.AddRange(ResidueFailures(i, state));
         failures.AddRange(AdvertFailures(i.Fresh, i.Group, state.CacheIds));
-        if (StartGates.NodeListReason(i.Advertised, i.ViewStable, options) is { } nodeList)
+        if (StartGates.NodeListReason(i.Advertised, i.ViewStable, options, side, i.ViewDiffers) is { } nodeList)
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseNodeReadiness, nodeList));
         }

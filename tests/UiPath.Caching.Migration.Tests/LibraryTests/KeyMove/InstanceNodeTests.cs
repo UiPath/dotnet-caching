@@ -590,6 +590,126 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_acknowledgement_read_of_the_destination_adverts_counts_as_a_sample_of_its_view(bool readFails)
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await rk.MoveToS1Async();
+        var probed = await SnapshotAsync(kit, Ct);
+        IReadOnlyList<NodeAdvert> fleet = [];
+        var failing = false;
+        using var stepped = new SemaphoreSlim(0);
+        var driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1), AdvertFresh = TimeSpan.FromMinutes(10), NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero };
+        var node = Node(kit, [], stepped: stepped, driver: driver, gates: Gates(kit, Adverts(() => []), probed, TimeSpan.FromSeconds(3)));
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, Adverts(() => failing ? throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "the node list is down") : fleet), "s1", Ct);
+        try
+        {
+            await stepped.WaitAsync(Ct);
+            var state = (await kit.ReadStateAsync())!;
+            var steady = PlannerKit.Advert("on-dst", acks: state, group: kit.Group);
+            fleet = [steady];
+            var gate = await node.GateInputs!.ForAsync(PlannerKit.Input(state, fresh: fleet) with { Group = kit.Group }, Ct);
+            _ = await gate.Destination.ReadView!(kit.Group, Ct);
+            kit.Time.Advance(TimeSpan.FromSeconds(60));
+
+            // A node joins while the acknowledgements are read, or the read fails, and the view is as before when the gate reads it next.
+            if (readFails)
+            {
+                failing = true;
+                await gate.ReadPlainWritesDrained!.Invoking(read => read(Ct)).Should().ThrowAsync<RedisConnectionException>();
+                failing = false;
+            }
+            else
+            {
+                fleet = [steady, new NodeAdvert("joined", TimeSpan.Zero, [])];
+                (await gate.ReadPlainWritesDrained!(Ct)).Should().BeFalse();
+                fleet = [steady];
+            }
+
+            _ = await gate.Destination.ReadView(kit.Group, Ct);
+            kit.Time.Advance(TimeSpan.FromSeconds(5));
+
+            (await gate.Destination.ReadView(kit.Group, Ct)).StableFor.Should().Be(TimeSpan.FromSeconds(5), "the view started over when the acknowledgements were read and did not hold the node list that was there before");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task The_planner_of_an_instance_move_takes_the_stable_time_of_the_destination_from_the_side_tracker_that_the_passes_feed()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await rk.MoveToS1Async();
+        var probed = await SnapshotAsync(kit, Ct);
+        IReadOnlyList<NodeAdvert> fleet = [];
+        var driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1), AdvertFresh = TimeSpan.FromMinutes(10), NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.FromMinutes(5) };
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, [], stepped: stepped, driver: driver, facts: new FakeGroupFacts { Instance = true, OnInstances = true }, clockSkew: TimeSpan.FromDays(1), gates: Gates(kit, Adverts(() => []), probed, TimeSpan.FromSeconds(3)));
+        await node.StartAsync(Connector(kit), string.Empty, Adverts(() => fleet), "s1", Ct);
+        try
+        {
+            await stepped.WaitAsync(Ct);
+            await LeadingStepAsync(node, kit);
+            var state = (await kit.ReadStateAsync())!;
+            fleet = [PlannerKit.Advert("steady", ca: string.Join(',', state.CacheIds), acks: state, group: kit.Group)];
+            await LeadingStepAsync(node, kit);
+
+            // The same node list at the next pass, but its advert could have expired and renewed in the eleven minutes between two looks, which the side tracker takes for a view that started over.
+            kit.Time.Advance(TimeSpan.FromMinutes(11));
+            var outcome = await LeadingStepAsync(node, kit);
+
+            outcome.Plan.AlertList.Should().Contain(alert => alert.Code == "stage_pending" && alert.Detail == "ack_stable", "the view started over at this pass, and the window is five minutes");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_close_recheck_feeds_the_destination_tracker_that_the_planner_of_the_next_step_reads()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        await rk.MoveToS1Async();
+        var probed = await SnapshotAsync(kit, Ct);
+        IReadOnlyList<NodeAdvert> fleet = [];
+        var driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1), AdvertFresh = TimeSpan.FromMinutes(30), NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.FromMinutes(5) };
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, [], stepped: stepped, driver: driver, facts: new FakeGroupFacts { Instance = true, OnInstances = true }, clockSkew: TimeSpan.FromDays(1), gates: Gates(kit, Adverts(() => []), probed, TimeSpan.FromSeconds(3)));
+        await node.StartAsync(Connector(kit), string.Empty, Adverts(() => fleet), "s1", Ct);
+        try
+        {
+            await stepped.WaitAsync(Ct);
+            await LeadingStepAsync(node, kit);
+            var state = (await kit.ReadStateAsync())!;
+            var steady = PlannerKit.Advert("steady", ca: string.Join(',', state.CacheIds), acks: state, group: kit.Group);
+            fleet = [steady];
+            await LeadingStepAsync(node, kit);
+            kit.Time.Advance(TimeSpan.FromMinutes(3));
+
+            // A node joins while the close rechecks the views and leaves again before the next step, which sees the list it saw before the recheck.
+            fleet = [steady, steady with { Node = "visitor" }];
+            _ = await node.RecheckCloseAsync(kit.Group, state.CacheIds, Ct);
+            fleet = [steady];
+            kit.Time.Advance(TimeSpan.FromMinutes(3));
+            var outcome = await LeadingStepAsync(node, kit);
+
+            outcome.Plan.AlertList.Should().Contain(alert => alert.Code == "stage_pending" && alert.Detail == "ack_stable", "the visitor restarted the view, so it has been stable for no time at this step, and the window is five minutes");
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
     [Fact]
     public async Task A_leader_probes_the_capabilities_again_after_a_primary_change_and_the_gate_reads_them_with_the_new_generation()
     {
@@ -834,14 +954,14 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
                 }
 
                 state!.Field(StateFields.ForceInitOperator).Should().Be("on-call");
-                refusals.Should().ContainSingle().Which.Detail.Should().Be("view_changed");
+                refusals.Should().ContainSingle().Which.Detail.Should().MatchRegex(@"^view_changed:stable=\d+s/5s$");
                 Alerts(alerts, ApprovalKinds.ForceInit).Should().ContainSingle("the force init is reported once its state is written");
             }
             else
             {
                 result.Code.Should().Be(MoveScripts.StateNotInitial);
                 state.Should().BeNull("no floor is proved, so nothing is written");
-                refusals[^1].Detail.Should().Be(reason);
+                refusals[^1].Detail.Should().MatchRegex(reason == "view_changed" ? @"^view_changed:stable=\d+s/5s$" : "^" + System.Text.RegularExpressions.Regex.Escape(reason) + "$");
                 Alerts(alerts, ApprovalKinds.ForceInit).Should().BeEmpty();
             }
         }
@@ -913,7 +1033,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
             else
             {
                 result.Code.Should().Be(MoveScripts.StateNotInitial, "a node joined and left between the sends");
-                Alerts(alerts, InstanceTransitionSequence.ForceInitRefusedAlert)[^1].Detail.Should().Be(reason);
+                Alerts(alerts, InstanceTransitionSequence.ForceInitRefusedAlert)[^1].Detail.Should().MatchRegex(reason == "view_changed" ? @"^view_changed:stable=\d+s/5s$" : "^" + System.Text.RegularExpressions.Regex.Escape(reason) + "$");
             }
         }
         finally
@@ -1085,6 +1205,23 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         var adverts = Substitute.For<IAdvertSource>();
         adverts.ReadAsync(default).ReturnsForAnyArgs(_ => read());
         return adverts;
+    }
+
+    // A step the node leads: the loop's own first step may hold the group for a moment, which a step called at the same time does not wait for.
+    private static async Task<StepOutcome> LeadingStepAsync(KeyMoveNode node, TwoServerKit kit)
+    {
+        using var pause = new SemaphoreSlim(0);
+        for (var attempt = 0; attempt < 50; attempt++)
+        {
+            if (await node.HoldLeaseAsync(kit.Group) && await node.StepDriverAsync(kit.Group, Ct) is { } outcome)
+            {
+                return outcome;
+            }
+
+            await pause.WaitAsync(TimeSpan.FromMilliseconds(100), Ct);
+        }
+
+        throw new InvalidOperationException("The node did not lead a step.");
     }
 
     private static async Task MoveAsync(InstanceRecoveryKit rk)

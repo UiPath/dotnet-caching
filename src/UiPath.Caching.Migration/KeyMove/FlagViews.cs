@@ -58,21 +58,8 @@ internal sealed class FlagViews(StageDriverOptions options, TimeProvider time)
         }
     }
 
-    private bool Discontinuous(NodeSample previous, NodeAdvert advert, long now)
-    {
-        var elapsed = time.GetElapsedTime(previous.ObservedAt, now);
-        if (elapsed > options.AdvertFresh || elapsed - advert.Age > options.AdvertFresh - previous.AdvertAge)
-        {
-            return true;
-        }
-
-        if (previous.PublishedAt is { } before && advert.PublishedAt is { } published)
-        {
-            return published < before || published - (double)before > options.AdvertFresh.TotalMilliseconds;
-        }
-
-        return false;
-    }
+    private bool Discontinuous(NodeSample previous, NodeAdvert advert, long now) =>
+        AdvertContinuity.Lapsed(time.GetElapsedTime(previous.ObservedAt, now), previous.AdvertAge, previous.PublishedAt, advert.Age, advert.PublishedAt, options.AdvertFresh);
 
     // Some node must have stayed below the stage for the hold; the way back goes to the lowest view that persisted for the hold.
     private int? Lowered(GroupSamples samples, int stageFlag, long now)

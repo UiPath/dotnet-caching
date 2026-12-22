@@ -287,6 +287,10 @@ internal sealed partial class KeyMoveNode
     internal Task<StepOutcome?> StepDriverAsync(string group, CancellationToken cancellationToken) =>
         _driver?.StepAsync(group, cancellationToken) ?? Task.FromResult<StepOutcome?>(null);
 
+    /// <summary>The look at the views a close takes just before it commits, for tests.</summary>
+    internal Task<TransitionResult?> RecheckCloseAsync(string group, IReadOnlyList<string> caches, CancellationToken cancellationToken) =>
+        _driver?.RecheckClose(group, caches, cancellationToken) ?? Task.FromResult<TransitionResult?>(null);
+
     /// <summary>The driver's inventories in flight for the group, finished or not, for tests.</summary>
     internal Task InventoryFlights(string group) => _driver?.InventoryFlights(group) ?? Task.CompletedTask;
 

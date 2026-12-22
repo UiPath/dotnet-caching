@@ -50,6 +50,45 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_wait_on_a_changing_node_list_raises_one_alert_and_keeps_its_start_time_while_the_stable_time_grows()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture, options: new StageDriverOptions { AdvertFresh = TimeSpan.FromSeconds(5) });
+        await kit.PrepareAsync();
+
+        await ExpectChangingViewAsync(kit, TimeSpan.FromSeconds(1));
+        var first = await kit.StateAsync();
+        await ExpectChangingViewAsync(kit, TimeSpan.FromSeconds(2));
+        var second = await kit.StateAsync();
+
+        kit.Alerts.Where(a => a.Code == "start_blocked" && a.Detail.StartsWith("start.node_list:view_changed", StringComparison.Ordinal)).Should().ContainSingle()
+            .Which.Detail.Should().MatchRegex(@"^start\.node_list:view_changed:stable=\d+s/10s$", "the alert shows the time over the window");
+        second.Field(StateFields.BlockedAt).Should().NotBeEmpty().And.Be(first.Field(StateFields.BlockedAt), "the wait began once, though the time on the alert grew");
+        second.Field(StateFields.Blocked).Should().Be(first.Field(StateFields.Blocked));
+    }
+
+    [Fact]
+    public async Task A_wait_on_a_changing_node_list_is_told_again_each_minute_with_the_time_it_has_now()
+    {
+        var options = new StageDriverOptions { AdvertFresh = TimeSpan.FromSeconds(5), NodeListStableWindow = TimeSpan.FromHours(1) };
+        await using var kit = await DriverKit.CreateAsync(fixture, options: options);
+        await kit.PrepareAsync();
+
+        await ExpectChangingViewAsync(kit, TimeSpan.FromSeconds(1));
+        var first = await kit.StateAsync();
+        await ExpectChangingViewAsync(kit, TimeSpan.FromSeconds(58));
+        Told(kit).Should().HaveCount(1, "a minute has not passed");
+        await ExpectChangingViewAsync(kit, TimeSpan.FromSeconds(1));
+        Told(kit).Should().HaveCount(1, "a minute has not passed");
+        await ExpectChangingViewAsync(kit, TimeSpan.FromSeconds(1));
+        var last = await kit.StateAsync();
+
+        Told(kit).Select(a => a.Detail).Should().HaveCount(2).And.OnlyHaveUniqueItems();
+        Told(kit)[^1].Detail.Should().MatchRegex(@"^start\.node_list:view_changed:stable=\d+s/3600s$", "the repeat carries the time the view has now");
+        last.Field(StateFields.BlockedAt).Should().Be(first.Field(StateFields.BlockedAt));
+        last.Field(StateFields.Blocked).Should().Be(first.Field(StateFields.Blocked));
+    }
+
+    [Fact]
     public async Task A_stale_advert_that_recovers_restarts_the_stable_window()
     {
         var options = new StageDriverOptions { NodeListStableWindow = TimeSpan.FromSeconds(10) };
@@ -653,13 +692,16 @@ public class StageDriverWalkTests(RedisContainerFixture fixture)
         return string.Join('\n', fields);
     }
 
+    private static List<(string Code, string Detail)> Told(DriverKit kit) =>
+        [.. kit.Alerts.Where(a => a.Code == "start_blocked" && a.Detail.StartsWith("start.node_list:view_changed", StringComparison.Ordinal))];
+
     private static async Task ExpectChangingViewAsync(DriverKit kit, TimeSpan advance)
     {
         await kit.StepAsync(advance);
         var state = await kit.StateAsync();
         state.State.Should().Be(KeyMoveStates.Off);
         state.Field(StateFields.Blocked).Should().Contain("start.node_list:view_changed");
-        kit.Alerts.Should().Contain(("start_blocked", "start.node_list:view_changed"));
+        kit.Alerts.Should().Contain(a => a.Code == "start_blocked" && a.Detail.StartsWith("start.node_list:view_changed", StringComparison.Ordinal));
     }
 
 }

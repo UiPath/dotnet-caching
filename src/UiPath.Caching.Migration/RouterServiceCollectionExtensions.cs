@@ -25,6 +25,7 @@ public static partial class RouterServiceCollectionExtensions
     // The router's streams carry key names, and a node behind the trimmed window only clears its local tier, so they keep far fewer entries than the library default.
     private const long DefaultStreamMaxLength = 2_048;
     private static readonly ConditionalWeakTable<IServiceProvider, TransportSelection> Selections = [];
+    private static readonly CompositeFormat LivenessBelowSteps = CompositeFormat.Parse("{0} ({1}) is too short for {2}:StepInterval ({3}): an instance move compares the node lists of each leader pass, so {0} must be at least 2 x StepInterval + Redis:FormatNegotiation:AdvertiseInterval ({4}), which is {5}. Raise {0} or lower StepInterval.");
     private static readonly CompositeFormat StepIntervalNotBelowReuse = CompositeFormat.Parse("{0}:StepInterval ({1}) must be below the inventory reuse window ({2}), or every step finds its inventory stale and scans again.");
 
     /// <summary>Routes the registered caches between the application source and a Redis-only library stack on the application own connector. <c>AddCaching</c> with <c>AddRedisConnection</c> must be registered too.</summary>
@@ -413,7 +414,8 @@ public static partial class RouterServiceCollectionExtensions
         }
     }
 
-    internal static StageDriverOptions ReadKeyMoveDriver(StageDriverOptions driver, IConfigurationSection router, TimeSpan? advertLifetime)
+    /// <summary>The driver's options for the move: the router section's settings over <paramref name="driver"/>. With an instance move the leader's passes watch each node list, so the advert lifetime must cover two step intervals and one advertise interval, or the view could never count as continuous and the move would wait forever.</summary>
+    internal static StageDriverOptions ReadKeyMoveDriver(StageDriverOptions driver, IConfigurationSection router, TimeSpan? advertLifetime, bool instanceMove = false, TimeSpan advertiseInterval = default)
     {
         var section = router.GetSection(KeyMoveSection);
         var capacity = section.GetValue<long?>(nameof(StageDriverOptions.MemoryCapacityBytes));
@@ -433,9 +435,16 @@ public static partial class RouterServiceCollectionExtensions
             throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, StepIntervalNotBelowReuse, section.Path, driver.StepInterval, StageDriverOptions.InventoryReuse));
         }
 
+        var lifetime = advertLifetime ?? driver.AdvertFresh;
+        var minimum = driver.MinimumAdvertFresh(advertiseInterval);
+        if (instanceMove && lifetime < minimum)
+        {
+            throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture, LivenessBelowSteps, "Redis:FormatNegotiation:LivenessWindow", lifetime, section.Path, driver.StepInterval, advertiseInterval, minimum));
+        }
+
         return driver with
         {
-            AdvertFresh = advertLifetime ?? driver.AdvertFresh,
+            AdvertFresh = lifetime,
             NodeListStableWindow = stable ?? driver.NodeListStableWindow,
             MemoryCapacityBytes = capacity ?? driver.MemoryCapacityBytes,
             Leftovers = KeyMoveLeftoverConfiguration.Read(router, driver.Leftovers),
@@ -1161,7 +1170,7 @@ public static partial class RouterServiceCollectionExtensions
         }
 
         var advertised = WithListening(phaseSetup, listening, streams) with { FactoryCachePrefixes = factoryCachePrefixes, LeftoverCaps = gateSettings?.AdvertisedLeftoverCaps };
-        return CreateKeyMoveNode(root, builder, advertised, section, setup?.LivenessWindow, timings, clock);
+        return CreateKeyMoveNode(root, builder, advertised, section, setup, timings, clock);
     }
 
     // The gate settings read once from the router section, with the factory cache prefixes the application registered; null when the router has no instance move.
@@ -1216,7 +1225,7 @@ public static partial class RouterServiceCollectionExtensions
         LogLibraryOptions(logger, RegistrationValidator.Describe(stackCache, stackRedis));
     }
 
-    private static KeyMoveNode CreateKeyMoveNode(IServiceProvider root, RouterBuilder builder, KeyMoveSetup setup, IConfigurationSection section, TimeSpan? advertLifetime, KeyMoveOptions? timings, TimeProvider time)
+    private static KeyMoveNode CreateKeyMoveNode(IServiceProvider root, RouterBuilder builder, KeyMoveSetup setup, IConfigurationSection section, AdvertisementSetup? advertisement, KeyMoveOptions? timings, TimeProvider time)
     {
         var claimKey = setup.RouterClaimKey;
         if (setup.Claim is null && claimKey is null)
@@ -1230,7 +1239,7 @@ public static partial class RouterServiceCollectionExtensions
             claimKey = new MoveKeyNames(string.Empty, setup.LibraryPrefix, false).Claim(app);
         }
 
-        var driver = ReadKeyMoveDriver(setup.Driver, section, advertLifetime);
+        var driver = ReadKeyMoveDriver(setup.Driver, section, advertisement?.LivenessWindow, setup.Groups.Any(group => group.InstanceMove), advertisement?.RefreshInterval ?? default);
         var state = ReadKeyMoveState(setup.State, section);
         var pause = setup.Groups.Any(group => group.InstanceMove) ? InstanceMovePauseOptions.Reader(root.GetRequiredService<IOptionsMonitor<InstanceMovePauseOptions>>()) : setup.PauseSettings;
         return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey, State = state, PauseSettings = pause, ScanPace = ScanPaceOf(root, builder, timings) }, time) { CountMoved = RouterTelemetry.CountMoverMoved };
