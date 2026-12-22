@@ -446,7 +446,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             var reconnect = ((RedisConnector)_providers[node].GetRequiredService<IRedisConnector>()).ReconnectTask;
             reconnect.Should().NotBeSameAs(Task.CompletedTask, "the node's acknowledgement recycles its connection");
             await reconnect;
-            await _nodes[node].KeyMove!.RewireNowAsync();
+            await RewireAsync(_nodes[node].KeyMove!);
         }
     }
 
@@ -540,6 +540,21 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     }
 
     // Every router writes the same node list, and the two-server tests run one at a time, so an entry left by an earlier test would hold the start's node list and flag checks.
+    // A rewire starts a new driver loop, which StartNodeAsync had stopped, and the loop steps at once. The gate is held until the loop is stopped again, so only the fleet's own steps move the group.
+    private static async Task RewireAsync(KeyMoveNode node)
+    {
+        node.Groups.TryEnter(Group).Should().BeTrue("no step runs while the fleet rewires");
+        try
+        {
+            await node.RewireNowAsync();
+            await node.Runtime!.Driver!.StopAsync();
+        }
+        finally
+        {
+            node.Groups.Exit(Group);
+        }
+    }
+
     private static async Task ClearNodeListAsync(string endpoint)
     {
         await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint);
