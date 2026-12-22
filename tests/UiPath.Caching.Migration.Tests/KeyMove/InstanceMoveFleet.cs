@@ -53,6 +53,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     private readonly FleetOptions _options;
     private readonly System.Threading.Channels.Channel<TimeSpan> _stepTimers = System.Threading.Channels.Channel.CreateUnbounded<TimeSpan>();
     private int _flag = Off;
+    private RedisKey[] _filler = [];
     private string _sourceEndpoint = string.Empty;
     private string _destinationEndpoint = string.Empty;
 
@@ -70,6 +71,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public IReadOnlyCollection<KeyMoveAlert> Alerts => _alerts;
 
     public Router Leader => _nodes[0];
+
+    public IKeyMoveOperations Operations => _providers[0].GetRequiredService<IKeyMoveOperations>();
 
     // The control records carry the library prefix, so each fleet has its own and leaves no record another fleet reads.
     public string LibraryPrefix => $"lib{_id}:";
@@ -422,11 +425,63 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public async Task StampDryRunAsync()
     {
         var state = await StateAsync();
+        var stamp = new DryRunStamp(Clock.GetUtcNow(), 1024, "ok", state.Id);
+        await StoreStateFieldAsync(state.Id, StateFields.DryRun, stamp.Encode());
+    }
+
+    /// <summary>Writes keys of the fleet's own to the destination, so that a scan of it takes several pages, as on a server other tests have written to. They expire on their own.</summary>
+    public async Task FillDestinationAsync(int count)
+    {
+        _filler = [.. Enumerable.Range(0, count).Select(i => (RedisKey)$"ime{_id}:filler:{i}")];
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        var database = dst.GetDatabase();
+        await Task.WhenAll(_filler.Select(key => database.StringSetAsync(key, "filler", TimeSpan.FromMinutes(5))));
+    }
+
+    /// <summary>Deletes the keys <see cref="FillDestinationAsync"/> wrote, and no other.</summary>
+    public async Task DeleteFillerAsync()
+    {
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        await dst.GetDatabase().KeyDeleteAsync(_filler);
+    }
+
+    /// <summary>Flips a done group to off as the cold start of an abandon does, which only an earlier build does for an instance move.</summary>
+    public async Task FlipOffAsync(StateRecord done)
+    {
+        var prev = StateRecord.FormatPrev(done.State, done.Direction, done.NPop, done.Ep, done.Id);
+        var at = Clock.GetUtcNow().ToUnixTimeMilliseconds();
+        var target = new StateTarget(KeyMoveStates.Off, "none", 0, done.Ep + 1, MoveScripts.NewNonce(), prev, at, Clear: [StateFields.Fg, StateFields.Rg]);
+        var flip = await LeaderNode.Sequence!.RunAsync(Group, StateExpectation.Holding(done.Ep, done.Id, 1), target, new SequenceOptions(HoldsLease: () => true, Fence: LeaderNode.FenceOf(Group)), Ct);
+        flip.Outcome.Should().Be(TransitionOutcome.Completed, Diagnostics());
+    }
+
+    /// <summary>Finishes the connection recycle each node's acknowledgement of a cold start asked for: the reconnect runs in the background, and the node rebuilds its services on a check timed by the test clock, so a step taken in between runs over the closed connection.</summary>
+    public async Task FinishRecycleAsync()
+    {
+        for (var node = 0; node < _nodes.Count; node++)
+        {
+            var reconnect = ((RedisConnector)_providers[node].GetRequiredService<IRedisConnector>()).ReconnectTask;
+            reconnect.Should().NotBeSameAs(Task.CompletedTask, "the node's acknowledgement recycles its connection");
+            await reconnect;
+            await RewireAsync(_nodes[node].KeyMove!);
+        }
+    }
+
+    /// <summary>The group's instance claim on the source and its mirror on the destination, as stored.</summary>
+    public async Task<string[]> ClaimsAsync()
+    {
+        var (source, sourceKey) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Src);
+        var (destination, destinationKey) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Dst);
+        return [(await source.HashGetAsync(sourceKey, "im:" + Group)).ToString(), (await destination.HashGetAsync(destinationKey, "imd:" + Group)).ToString()];
+    }
+
+    /// <summary>Writes one field on the state record of identity <paramref name="id"/>.</summary>
+    public async Task StoreStateFieldAsync(string id, string field, string value)
+    {
         await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
         var scripts = new MoveScripts(_options.SharedPrefix ? dst.GetDatabase().WithKeyPrefix(SourcePrefix) : dst.GetDatabase(), true, RedisFixture.GetPrimaryVersion(dst));
-        var stamp = new DryRunStamp(Clock.GetUtcNow(), 1024, "ok", state.Id);
         var key = new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group);
-        (await scripts.FieldsAsync(key, state.Id, [(StateFields.DryRun, stamp.Encode())], [])).Should().Be(MoveScripts.Written);
+        (await scripts.FieldsAsync(key, id, [(field, value)], [])).Should().Be(MoveScripts.Written);
     }
 
     /// <summary>Writes a hash of the hash cache to the source server, as the app's source connection stores it.</summary>
@@ -502,6 +557,21 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     }
 
     // Every router writes the same node list, and the two-server tests run one at a time, so an entry left by an earlier test would hold the start's node list and flag checks.
+    // A rewire starts a new driver loop, which StartNodeAsync had stopped, and the loop steps at once. The gate is held until the loop is stopped again, so only the fleet's own steps move the group.
+    private static async Task RewireAsync(KeyMoveNode node)
+    {
+        node.Groups.TryEnter(Group).Should().BeTrue("no step runs while the fleet rewires");
+        try
+        {
+            await node.RewireNowAsync();
+            await node.Runtime!.Driver!.StopAsync();
+        }
+        finally
+        {
+            node.Groups.Exit(Group);
+        }
+    }
+
     private static async Task ClearNodeListAsync(string endpoint)
     {
         await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint);
@@ -627,7 +697,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         services.AddSingleton<IEventFormatterProxy<ICacheEvent>, CacheEventFormatter>().AddSingleton<ICacheEventFactory, CacheEventFactory>();
         services.AddCachingRouter(
             configuration,
-            router => WithHashCache(WithStringCaches(router
+            router => WithHashCache(WithStringCaches(WithScanPace(router)
                 .UseLibraryWhen(_ => true)
                 .UseCutoverWhen(_ => true)
                 .UseNodeIdentity($"ime{_id}{name}")))
@@ -643,6 +713,17 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await router.KeyMove.Monitor.StopAsync();
         await router.KeyMove.Stages.StopAsync();
         await router.KeyMove.StopLeasesAsync();
+        return router;
+    }
+
+    // Only the builder carries the scan pace; no configuration key sets it.
+    private RouterBuilder WithScanPace(RouterBuilder router)
+    {
+        if (_options.UnpacedScans)
+        {
+            router.MoverOptions = new MoverOptions { MinScanInterval = TimeSpan.Zero };
+        }
+
         return router;
     }
 
@@ -774,6 +855,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>Settings of the router section, by name below it, such as <c>InstanceMove:Leftovers:MaxInPlaceKeys</c>.</summary>
         public IReadOnlyDictionary<string, string>? RouterSettings { get; init; }
+
+        /// <summary>The node's scans wait nothing between pages. They wait on the test clock, so a driver step that scans several pages by itself, as a cold start's purge does, never ends otherwise.</summary>
+        public bool UnpacedScans { get; init; }
 
         /// <summary>Settings of one node by its name (<c>n0</c>, <c>n1</c>, ...), applied after <see cref="RouterSettings"/>, for a fleet whose nodes are configured apart.</summary>
         public Func<string, IReadOnlyDictionary<string, string>?>? NodeRouterSettings { get; init; }

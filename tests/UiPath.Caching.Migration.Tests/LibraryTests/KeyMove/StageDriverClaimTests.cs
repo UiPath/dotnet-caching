@@ -306,6 +306,74 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
         kit.Alerts.Should().Contain(a => a.Code == "abandon_refused");
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_stored_abandon_of_a_done_instance_move_group_is_cleared_with_one_alert_and_the_group_stays_done(bool approved, bool marked)
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        kit.Facts.Claims = true;
+        kit.Facts.AcceptRefill = true;
+        var done = await ToDoneAsync(kit);
+        await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, done.Id, [(StateFields.Swept, done.Id)], []);
+
+        // Stored by a build that does not treat the group as an instance move.
+        if (approved)
+        {
+            (await kit.Commands.AbandonAsync(kit.Group, ApprovalKinds.ConfirmTexts[ApprovalKinds.Abandon], "op", CancellationToken.None)).Should().Be(ApproveResult.Stored);
+        }
+
+        if (marked)
+        {
+            await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, done.Id, [(StateFields.ColdStart, done.Claim)], []);
+        }
+
+        kit.Facts.Instance = true;
+        kit.Claim.Reopen = ClaimOutcome.Failed;
+        kit.Claim.Calls.Clear();
+
+        await kit.StepAsync();
+
+        var cleared = await kit.StateAsync();
+        Approval.Of(cleared, ApprovalKinds.Abandon).Should().BeNull();
+        cleared.Field(StateFields.ColdStart).Should().BeEmpty();
+
+        await kit.StepAsync(TimeSpan.FromMinutes(2));
+        await kit.StepAsync();
+
+        (await kit.StateAsync()).Should().Match<StateRecord>(s => s.State == "S5" && s.Ep == done.Ep && s.Id == done.Id);
+        kit.Alerts.Should().ContainSingle(a => a.Code == "abandon_marker_cleared");
+        kit.Alerts.Should().NotContain(a => a.Code == "abandon_refused");
+        kit.Claim.Calls.Should().NotContain("reopen");
+    }
+
+    [Fact]
+    public async Task An_instance_move_group_an_older_leader_flipped_off_still_purges_releases_the_claim_and_clears_the_marker()
+    {
+        await using var kit = await DriverKit.CreateAsync(fixture);
+        kit.Facts.Claims = true;
+        kit.Facts.AcceptRefill = true;
+        var done = await ToDoneAsync(kit);
+
+        // The older leader does not treat the group as an instance move, so it abandons it.
+        await kit.Commands.AbandonAsync(kit.Group, ApprovalKinds.ConfirmTexts[ApprovalKinds.Abandon], "op", CancellationToken.None);
+        var flipped = await kit.StepUntilAsync("S0", "none");
+        flipped.Field(StateFields.ColdStart).Should().Be(done.Claim);
+        kit.Facts.Instance = true;
+        kit.Fleet.All(n => n.Recycles = true);
+        kit.Data.Calls.Clear();
+        kit.Claim.Calls.Clear();
+
+        await kit.StepAsync();
+
+        kit.Data.Calls.Should().Equal("purge_n", "purge_l");
+        kit.Claim.Calls.Should().Equal("cert:S0", "idle");
+        var recovered = await kit.StateAsync();
+        recovered.Field(StateFields.ColdStart).Should().BeEmpty();
+        recovered.Release.Should().Be($"{done.Claim}:{flipped.Ep}:S0");
+    }
+
     [Fact]
     public async Task A_cold_start_flip_of_a_claim_that_binds_publication_waits_for_the_claim_guard()
     {

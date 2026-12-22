@@ -34,6 +34,21 @@ public class RegisteredTraitsTests
         refused.AlertList.Should().Contain(new StageAlert("abandon_refused", "a cache does not accept a refill"));
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task An_instance_move_group_is_never_cold_started_from_done(bool approved, bool marked)
+    {
+        var done = State("S5", ep: 20, nPop: 1, caches: "a", prev: "S4:fwd:1:19:id19");
+        done = approved ? done.Approved(ApprovalKinds.Abandon) : done;
+        done = marked ? done.With((StateFields.ColdStart, "claim")) : done;
+
+        var plan = await StepPlanner.DecideAsync(Input(done, facts: new FakeGroupFacts { Instance = true, AcceptRefill = true }), Defaults);
+
+        plan.Kind.Should().Be(StepKind.None);
+    }
+
     [Fact]
     public void The_soak_is_bounded_by_the_longest_source_life_only_when_every_cache_states_one()
     {

@@ -101,6 +101,22 @@ public class StageCommandsTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task Approve_refuses_abandon_on_a_done_instance_move_group_and_stores_nothing()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true);
+        var commands = new StageCommands(kit.Store, kit.Scripts, kit.Names, onInstances: group => group == kit.Group);
+        var s0 = await kit.InitAsync("a");
+        await kit.Sequence.RunAsync(kit.Group, StateKit.Expecting(s0), StateKit.TargetFrom(s0, "S5", "fwd", 1), null, CancellationToken.None);
+
+        (await commands.AbandonAsync(kit.Group, ApprovalKinds.ConfirmTexts[ApprovalKinds.Abandon], "op", CancellationToken.None)).Should().Be(ApproveResult.NotApplicable);
+
+        var state = (await kit.Store.ReadAsync(kit.Group, CancellationToken.None))!;
+        state.State.Should().Be("S5");
+        Approval.Of(state, ApprovalKinds.Abandon).Should().BeNull();
+        state.Field(StateFields.ColdStart).Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task Hold_sets_the_operator_class_and_Resume_clears_both_classes()
     {
         await using var kit = await StateKit.StandaloneAsync(fixture, true);

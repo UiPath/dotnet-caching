@@ -193,6 +193,6 @@ The stage flag expresses intent. The leader waits for the next step’s gates, r
 | `baseline_unavailable`, `pend_wait_unavailable`, `mirror_open_unavailable` | The controller could not establish or confirm the generation baselines, the destination mirror pend, or the destination mirror open. |
 | `src_admission_pending`, `mirror_repair_pending` | Source admission needs fresh mirror evidence that the move ended. Destination admission or commit needs a mirror confirmed in the current destination generation. |
 
-Normal stage changes follow the flag and pass through the gates without approval. Use `force_reverse` to bypass the key move support, cutover, node list, or snapshot checks when starting a reversal. Use `abandon` to start a closed group cold when every managed cache accepts a refill. An active hold blocks a forward drain.
+Normal stage changes follow the flag and pass through the gates without approval. Use `force_reverse` to bypass the key move support, cutover, node list, or snapshot checks when starting a reversal. Use `abandon` to start a closed group cold when every managed cache accepts a refill; an instance move group has no abandon. An active hold blocks a forward drain.
 
 See [Operating a key move](key-move.md) for the stage sequence, exception confirmation texts, and rollback paths.

@@ -287,10 +287,10 @@ internal static partial class StepPlanner
         return new StepPlan(StepKind.Transit, new TransitionSpec("X5", KeyMoveStates.Done, "fwd", 1, RecheckViews: true, PostFields: [(StateFields.DoneAt, Number(i.Now.ToUnixTimeMilliseconds()))]));
     }
 
-    // done permits only operator abandon, for groups whose caches all accept a refill.
+    // done permits only operator abandon, for groups whose caches all accept a refill. An instance move has no exit from done.
     private static StepPlan FromDone(StepInput i)
     {
-        if (Approval.ValidFor(i.State, ApprovalKinds.Abandon) is not null)
+        if (!i.Facts.InstanceMove(i.Group) && Approval.ValidFor(i.State, ApprovalKinds.Abandon) is not null)
         {
             // A node that restarts after the abandon could not attach a cache that has no source, and a stale advert may hide one.
             if (StartGates.StaleNodes(i) is { Length: > 0 } stale)

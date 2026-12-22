@@ -8,7 +8,7 @@ public static class KeyMoveApprovalKinds
     /// <summary>Steps back although a node does not meet the gates of the step back.</summary>
     public const string ForceReverse = ApprovalKinds.ForceReverse;
 
-    /// <summary>Abandons a done move and starts every cache of the group cold; only for caches that accept a refill.</summary>
+    /// <summary>Abandons a done move and starts every cache of the group cold; only for caches that accept a refill, and never for an instance move group.</summary>
     public const string Abandon = ApprovalKinds.Abandon;
 
     /// <summary>Deletes the sets left on the side a step leaves behind, which a membership-only set cache never empties; the approval covers the sets and member counts of that moment.</summary>
