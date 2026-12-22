@@ -54,6 +54,9 @@
     <!-- Aspire.Hosting 17.0.0 resolves MessagePack 2.5.307, which already fixes GHSA-qhrr-8q5h-9q3h (fixed in 2.5.303 and 3.1.9).
          The sample app host references this 3.1.x pin directly, so it wins over Aspire's 2.5.x. -->
     <PackageVersion Include="MessagePack" Version="3.1.12" />
+    <!-- Aspire.Hosting 17.0.0 resolves YamlDotNet 18.1.0, which GHSA-r5w3-c3gf-w53h flags (fixed in 18.1.2).
+         The sample app host references this pin directly, so it wins over Aspire's version. -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
     <PackageVersion Include="System.Net.Http" Version="4.3.4" />
     <PackageVersion Include="StackExchange.Redis" Version="3.5.15" />
     <PackageVersion Include="StyleCop.Analyzers" Version="1.3.180" />
