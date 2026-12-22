@@ -120,37 +120,47 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, bound.Token);
         try
         {
-            var ahead = false;
-            var contradicted = false;
-            (long Ep, string Id)? done = null;
-            foreach (var (side, _, fields) in await records.ReadAllAsync(group, linked.Token).ConfigureAwait(false))
-            {
-                if (!fields.TryGetValue(StateFields.Ep, out var text) || !long.TryParse(text, out var ep))
-                {
-                    continue;
-                }
-
-                if (side == RecordSide.Dst)
-                {
-                    contradicted |= ep > state.Ep || (ep == state.Ep && fields.GetValueOrDefault(StateFields.Id) != state.Id);
-                }
-                else if (ep > state.Ep)
-                {
-                    ahead = true;
-                    if (fields.GetValueOrDefault(StateFields.Durable) == "1" && fields.GetValueOrDefault(StateFields.State) == KeyMoveStates.Done)
-                    {
-                        done ??= (ep, fields.GetValueOrDefault(StateFields.Id) ?? string.Empty);
-                    }
-                }
-            }
-
-            return ahead ? (UpkeepVerdict.IdentityConflict, contradicted ? null : done) : (UpkeepVerdict.NotApplicable, null);
+            return Classify(await records.ReadAllAsync(group, linked.Token).ConfigureAwait(false), state);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
             return (UpkeepVerdict.NotApplicable, null);
         }
     }
+
+    private static (UpkeepVerdict Verdict, (long Ep, string Id)? SrcAhead) Classify(IReadOnlyList<(RecordSide Side, int Slot, IReadOnlyDictionary<string, string> Fields)> all, StateRecord state)
+    {
+        var ahead = false;
+        var contradicted = false;
+        (long Ep, string Id)? done = null;
+        foreach (var (side, _, fields) in all)
+        {
+            if (!fields.TryGetValue(StateFields.Ep, out var text) || !long.TryParse(text, out var ep))
+            {
+                continue;
+            }
+
+            if (side == RecordSide.Dst)
+            {
+                contradicted |= ep > state.Ep || (ep == state.Ep && fields.GetValueOrDefault(StateFields.Id) != state.Id);
+            }
+            else if (ep > state.Ep)
+            {
+                ahead = true;
+                done ??= IsDoneRecord(fields) ? (ep, fields.GetValueOrDefault(StateFields.Id) ?? string.Empty) : null;
+            }
+        }
+
+        if (!ahead)
+        {
+            return (UpkeepVerdict.NotApplicable, null);
+        }
+
+        return (UpkeepVerdict.IdentityConflict, contradicted ? null : done);
+    }
+
+    private static bool IsDoneRecord(IReadOnlyDictionary<string, string> fields) =>
+        fields.GetValueOrDefault(StateFields.Durable) == "1" && fields.GetValueOrDefault(StateFields.State) == KeyMoveStates.Done;
 
     // An exit fence over a durable state has no publication; the same-state ENTER at the next epoch lifts it.
     private static bool HoldsUnownedFence(IReadOnlyDictionary<string, string> fields, long ep) =>
