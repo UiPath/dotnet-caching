@@ -435,6 +435,7 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         await fleet.StoreStateFieldAsync(done.Id, StateFields.ColdStart, done.Claim);
         await fleet.FlipOffAsync(done);
         await fleet.SetFlagAsync(InstanceMoveFleet.Off);
+        await fleet.FinishRecycleAsync();
         (await fleet.ClaimsAsync()).Should().OnlyContain(claim => claim.StartsWith(ClaimGrammar.Open + "|", StringComparison.Ordinal));
 
         await fleet.StepUntilAsync(step => step is { Plan.Kind: StepKind.ColdStart, Result.Outcome: TransitionOutcome.Completed });

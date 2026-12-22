@@ -438,6 +438,18 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         flip.Outcome.Should().Be(TransitionOutcome.Completed, Diagnostics());
     }
 
+    /// <summary>Finishes the connection recycle each node's acknowledgement of a cold start asked for: the reconnect runs in the background, and the node rebuilds its services on a check timed by the test clock, so a step taken in between runs over the closed connection.</summary>
+    public async Task FinishRecycleAsync()
+    {
+        for (var node = 0; node < _nodes.Count; node++)
+        {
+            var reconnect = ((RedisConnector)_providers[node].GetRequiredService<IRedisConnector>()).ReconnectTask;
+            reconnect.Should().NotBeSameAs(Task.CompletedTask, "the node's acknowledgement recycles its connection");
+            await reconnect;
+            await _nodes[node].KeyMove!.RewireNowAsync();
+        }
+    }
+
     /// <summary>The group's instance claim on the source and its mirror on the destination, as stored.</summary>
     public async Task<string[]> ClaimsAsync()
     {
