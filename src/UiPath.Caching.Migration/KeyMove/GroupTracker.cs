@@ -121,13 +121,14 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         }
     }
 
-    /// <summary>Takes <paramref name="current"/> as the active alerts and returns the ones that were not active before. The node's start and the monitor loop both step a group, so the swap is made under the lock and no code is told twice.</summary>
-    public IReadOnlyList<string> TakeNewAlerts(IReadOnlyCollection<string> current)
+    /// <summary>Takes <paramref name="current"/> as the active alerts and returns the ones that were not active before. The node's start and the monitor loop both step a group, so the swap is made under the lock and no code is told twice. A <paramref name="deferred"/> code is held back for a later take unless it was told before.</summary>
+    public IReadOnlyList<string> TakeNewAlerts(IReadOnlyCollection<string> current, string? deferred = null)
     {
         lock (_gate)
         {
-            var added = current.Where(code => !_alerted.Contains(code)).ToArray();
-            _alerted = [.. current];
+            // A deferred code is not told yet, and stays untold until a later take does not defer it; one that was told before stays told.
+            var added = current.Where(code => code != deferred && !_alerted.Contains(code)).ToArray();
+            _alerted = [.. current.Where(code => code != deferred || _alerted.Contains(code))];
             return added;
         }
     }
@@ -347,9 +348,9 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         _ => null,
     };
 
-    // An unused initial enrollment that the source's control records have outgrown, with the done record of a key move on top. The epoch alone proves nothing, as the enrollment's comes from the destination's clock, so only a state nothing has moved past qualifies. Both servers have to support it: a destination record that is newer than the enrollment, or at its epoch under another identity, leaves the plain conflict.
+    // An unused initial enrollment that the source's control records have outgrown, with the done record of a key move on top. The epoch alone proves nothing, as the enrollment's comes from the destination's clock, so only a state nothing has moved past qualifies. Both servers have to support it: the record is the source's, and a destination record that is newer than the enrollment, or at its epoch under another identity, leaves the plain conflict.
     private bool IsPriorToKeyMove(StateRecord state, ControlSample sample) =>
-        Registration.InstanceMove && state.IsInitialEnrollment && sample is { Durable: true, State: KeyMoveStates.Done, Conflicting: false } && sample.Ep > state.Ep && !sample.DestinationContradicts(state);
+        Registration.InstanceMove && state.IsInitialEnrollment && sample is { SrcHome: true, Durable: true, State: KeyMoveStates.Done, Conflicting: false } && sample.Ep > state.Ep && !sample.DestinationContradicts(state);
 
     // The source keeps a finished format move's control records until the instance move's first transition clears them.
     private bool IsFinishedFormatMove(ControlSample sample) => _formatCheck is { Finished: true } check && check.Ep == sample.Ep && check.Id == sample.Id;

@@ -276,6 +276,7 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         bool read;
         bool changed;
         IReadOnlyList<(string Code, string? Detail)> raised;
+        ControlSample? target;
         await tracker.Reading.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -283,7 +284,10 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
             read = await ReadSnapshotAsync(group, tracker, cancellationToken).ConfigureAwait(false);
             var after = tracker.View();
             changed = before.Answer != after.Answer || !StateRecord.SameContent(before.State, after.State);
-            raised = await TakeAlertsAsync(group, tracker, after).ConfigureAwait(false);
+
+            // The snapshot fails closed under the plain conflict at once, but its alert waits for the key move to be read, so that the specialized reason replaces it instead of following it.
+            target = read ? tracker.PriorStateTarget() : null;
+            raised = await TakeAlertsAsync(group, tracker, after, deferPlainConflict: target is not null).ConfigureAwait(false);
         }
         finally
         {
@@ -293,8 +297,8 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         // Outside the hold, so a handler that refreshes the group does not wait on this read.
         Publish(group, tracker, changed, raised);
 
-        // The snapshot above already fails closed under the plain conflict. Only an unused initial enrollment in conflict with a newer done record is read against the source's key move, once per identity, outside the hold, and its answer upgrades the reason alone.
-        if (diagnose && read && tracker.PriorStateTarget() is { } target)
+        // Only an unused initial enrollment in conflict with a newer done record is read against the source's key move, once per identity, outside the hold, and its answer upgrades the reason alone. A read that is not made here is made by the next step, which then raises the alert.
+        if (diagnose && target is not null)
         {
             var plain = tracker.View().Conflict;
             await DiagnosePriorStateAsync(tracker, target, cancellationToken).ConfigureAwait(false);
@@ -317,12 +321,12 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     }
 
     // The alert code and its text are taken together from the view that raised them: a later read must not change what was raised.
-    private async Task<IReadOnlyList<(string Code, string? Detail)>> TakeAlertsAsync(string group, GroupTracker tracker, GroupView view)
+    private async Task<IReadOnlyList<(string Code, string? Detail)>> TakeAlertsAsync(string group, GroupTracker tracker, GroupView view, bool deferPlainConflict = false)
     {
         var alerts = GroupRuleEvaluator.Evaluate(view, options).Alerts;
         await Schedule.AtAsync(SchedulePointStep.AlertTake).ConfigureAwait(false);
         var detail = ConflictDetailOf(group, view);
-        return [.. tracker.TakeNewAlerts(alerts).Select(code => (code, code == KeyMoveGateIds.InstanceStateBeforeKeyMove ? detail : null))];
+        return [.. tracker.TakeNewAlerts(alerts, deferPlainConflict ? KeyMoveGateIds.IdentityConflict : null).Select(code => (code, code == KeyMoveGateIds.InstanceStateBeforeKeyMove ? detail : null))];
     }
 
     private void Publish(string group, GroupTracker tracker, bool changed, IReadOnlyList<(string Code, string? Detail)> raised)

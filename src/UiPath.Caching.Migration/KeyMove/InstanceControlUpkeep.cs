@@ -1,6 +1,6 @@
 namespace UiPath.Caching.Migration.KeyMove;
 
-internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTransitionSequence sequence, StateStore store, InstanceClaimRecovery claims, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? report = null, IFinishedFormatMoves? finishedFormat = null, Action<string, string, string>? alert = null) : IControlUpkeep
+internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTransitionSequence sequence, StateStore store, InstanceClaimRecovery claims, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? report = null, IFinishedFormatMoves? finishedFormat = null, Action<string, string, string>? alert = null, Func<string, CancellationToken, Task<StateRecord?>>? reread = null) : IControlUpkeep
 {
     public async Task<(UpkeepVerdict Verdict, bool SrcMissing)> CheckAsync(string group, StateRecord state, CancellationToken cancellationToken)
     {
@@ -59,7 +59,7 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
             }
 
             var sequenceOptions = lease is null ? null : new SequenceOptions(HoldsLease: () => lease.HoldsLease, Fence: lease.Fence);
-            if (state.IsInitialEnrollment)
+            if (state.HasInitialEnrollmentShape)
             {
                 // The claims come first and the look at the source after them: a read that stalls delays nothing that recovers.
                 await RecoverClaimsAsync(group, sequenceOptions, cancellationToken).ConfigureAwait(false);
@@ -128,6 +128,51 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
         }
     }
 
+    // An initial Off enrollment needs no control rebuild; it is only looked at for a source that has outgrown it. The look is a report and nothing else: whatever it finds, or fails to find, changes no recovery. The whole look, its final reread included, has one deadline of a retry interval, so a stalled read delays the groups after this one by no more than that. Once a conflict is known, a look that runs out of time leaves the plain conflict.
+    internal async Task DiagnoseInitialAsync(string group, StateRecord state, CancellationToken cancellationToken)
+    {
+        using var bound = new CancellationTokenSource(options.RetryInterval, time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, bound.Token);
+        var conflict = false;
+        try
+        {
+            var (verdict, srcAhead) = await SourceAheadOfInitialAsync(group, state, linked.Token).ConfigureAwait(false);
+            if (verdict != UpkeepVerdict.IdentityConflict)
+            {
+                return;
+            }
+
+            conflict = true;
+            var advice = await PriorStateAdviceAsync(group, state, srcAhead, linked.Token).ConfigureAwait(false);
+
+            // The driver runs beside the upkeep: a start that moved the enrollment on while it was looked at is no conflict.
+            var now = reread is null ? await store.ReadAsync(group, linked.Token).ConfigureAwait(false) : await reread(group, linked.Token).ConfigureAwait(false);
+            if (now is null || now.Ep != state.Ep || now.Id != state.Id)
+            {
+                return;
+            }
+
+            // A pending acquisition adds nothing to the identity but ends the unused enrollment, so only the plain conflict stands for it.
+            if (advice is null || !now.IsInitialEnrollment)
+            {
+                Raise(group, KeyMoveGateIds.IdentityConflict, group);
+                return;
+            }
+
+            Raise(group, KeyMoveGateIds.InstanceStateBeforeKeyMove, advice);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            if (conflict)
+            {
+                Raise(group, KeyMoveGateIds.IdentityConflict, group);
+            }
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            // The look is optional; the next check makes it again.
+        }
+    }
     private static (UpkeepVerdict Verdict, (long Ep, string Id)? SrcAhead) Classify(IReadOnlyList<(RecordSide Side, int Slot, IReadOnlyDictionary<string, string> Fields)> all, StateRecord state)
     {
         var ahead = false;
@@ -173,40 +218,6 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
             await store.ReadAsync(group, cancellationToken).ConfigureAwait(false),
             cancellationToken,
             (expected, ct) => sequence.RepairPublishedOffAsync(group, expected, sequenceOptions, ct)).ConfigureAwait(false);
-
-    // An initial Off enrollment needs no control rebuild; it is only looked at for a source that has outgrown it. The look is a report and nothing else: whatever it finds, or fails to find, changes no recovery.
-    private async Task DiagnoseInitialAsync(string group, StateRecord state, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var (verdict, srcAhead) = await SourceAheadOfInitialAsync(group, state, cancellationToken).ConfigureAwait(false);
-            if (verdict != UpkeepVerdict.IdentityConflict)
-            {
-                return;
-            }
-
-            var advice = await PriorStateAdviceAsync(group, state, srcAhead, cancellationToken).ConfigureAwait(false);
-
-            // The driver runs beside the upkeep: a start that moved the enrollment on while it was looked at is no conflict.
-            if (await store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is not { } now || now.Ep != state.Ep || now.Id != state.Id)
-            {
-                return;
-            }
-
-            // A pending acquisition adds nothing to the identity but ends the unused enrollment, so only the plain conflict stands for it.
-            if (advice is null || !now.IsInitialEnrollment)
-            {
-                Raise(group, KeyMoveGateIds.IdentityConflict, group);
-                return;
-            }
-
-            Raise(group, KeyMoveGateIds.InstanceStateBeforeKeyMove, advice);
-        }
-        catch (Exception ex) when (ex is RedisException or TimeoutException)
-        {
-            // The look is optional; the next check makes it again.
-        }
-    }
 
     // A report that names its group goes through the group-aware callback when there is one.
     private void Raise(string group, string code, string detail)

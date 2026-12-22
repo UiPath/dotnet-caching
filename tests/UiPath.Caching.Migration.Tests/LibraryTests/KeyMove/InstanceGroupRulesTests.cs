@@ -464,6 +464,75 @@ public sealed class InstanceGroupRulesTests
         _detailed.Should().HaveCount(reported ? 1 : 0);
     }
 
+    [Fact]
+    public async Task A_destination_that_holds_the_same_done_identity_leaves_the_plain_conflict()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.DestinationRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("identity_conflict") && !r.Alerts.Contains("instance_state_before_key_move"));
+        _reader.FormatChecks.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task The_specialized_alert_replaces_the_plain_one_instead_of_following_it()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+
+        await monitor.StepAsync(Group, ct);
+        await monitor.StepAsync(Group, ct);
+
+        _plain.Should().NotContain(a => a.Code == "identity_conflict");
+        _detailed.Should().ContainSingle().Which.Code.Should().Be("instance_state_before_key_move");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_key_move_that_is_not_finished_gives_the_plain_alert_once(bool unfinished)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = unfinished ? FormatMoveCheck.Unfinished : FormatMoveCheck.Other;
+
+        await monitor.StepAsync(Group, ct);
+        await monitor.StepAsync(Group, ct);
+
+        _plain.Should().ContainSingle().Which.Code.Should().Be("identity_conflict");
+        _detailed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task The_plain_alert_waits_for_a_key_move_read_that_stalls_and_is_raised_when_it_is_given_up()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatHang = new TaskCompletionSource<FormatMoveCheck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var step = monitor.StepAsync(Group, ct);
+        await _reader.FormatCheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        monitor.RulesFor(Group).Writes.Should().Be(WriteRule.FailClosed, "the snapshot is available while the key move is read");
+        _plain.Should().BeEmpty("the alert is raised once, after the read, with the reason it ends with");
+        _time.Advance(_options.RetryInterval + TimeSpan.FromMilliseconds(1));
+        await step.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        _plain.Should().ContainSingle().Which.Code.Should().Be("identity_conflict");
+    }
+
     [Theory]
     [InlineData(KeyMoveStates.Copying, 1)]
     [InlineData(KeyMoveStates.Copied, 1)]

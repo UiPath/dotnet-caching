@@ -12,6 +12,7 @@ public sealed class InstanceControlUpkeepDiagnosisTests
     private readonly FormatMoves _format = new();
     private readonly ManualTimeProvider _time = new(DateTimeOffset.UnixEpoch);
     private readonly KeyMoveStateOptions _options = new();
+    private readonly List<(string Group, string Code, string Detail)> _alerts = [];
 
     [Fact]
     public async Task An_initial_enrollment_with_a_source_record_above_it_is_a_conflict_that_names_the_source_identity()
@@ -237,6 +238,103 @@ public sealed class InstanceControlUpkeepDiagnosisTests
         (verdict, srcAhead).Should().Be((UpkeepVerdict.NotApplicable, ((long, string)?)null));
     }
 
+    [Fact]
+    public async Task A_look_that_finds_a_finished_key_move_raises_the_specialized_report_alone()
+    {
+        SourceAhead();
+
+        await Diagnosing(_ => Task.FromResult<StateRecord?>(InitialOff(5))).DiagnoseInitialAsync(Group, InitialOff(5), TestContext.Current.CancellationToken);
+
+        _alerts.Should().ContainSingle().Which.Should().Match<(string Group, string Code, string Detail)>(a => a.Group == Group && a.Code == "instance_state_before_key_move" && a.Detail.Contains("ep 9, id km"));
+    }
+
+    [Theory]
+    [InlineData("pending")]
+    [InlineData("uncertain")]
+    public async Task An_acquisition_that_began_during_the_look_leaves_the_plain_conflict(string marker)
+    {
+        SourceAhead();
+        var acquired = InitialOff(5) with { Values = new Dictionary<string, string> { [StateFields.FreshInstance] = "id", [marker == "pending" ? StateFields.PendToken : StateFields.PendUncertain] = marker == "pending" ? new string('a', 32) : "1" } };
+
+        await Diagnosing(_ => Task.FromResult<StateRecord?>(acquired)).DiagnoseInitialAsync(Group, InitialOff(5), TestContext.Current.CancellationToken);
+
+        _alerts.Should().ContainSingle().Which.Code.Should().Be("identity_conflict");
+    }
+
+    [Fact]
+    public async Task An_enrollment_that_moved_on_during_the_look_raises_nothing()
+    {
+        SourceAhead();
+
+        await Diagnosing(_ => Task.FromResult<StateRecord?>(InitialOff(5, "moved-on"))).DiagnoseInitialAsync(Group, InitialOff(5), TestContext.Current.CancellationToken);
+
+        _alerts.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_look_at_a_state_that_holds_an_acquisition_from_the_start_still_reports_the_plain_conflict_and_reads_no_key_move()
+    {
+        SourceAhead();
+        var acquiring = InitialOff(5) with { Values = new Dictionary<string, string> { [StateFields.FreshInstance] = "id", [StateFields.PendToken] = new string('a', 32) } };
+        acquiring.HasInitialEnrollmentShape.Should().BeTrue();
+        acquiring.IsInitialEnrollment.Should().BeFalse();
+
+        await Diagnosing(_ => Task.FromResult<StateRecord?>(acquiring)).DiagnoseInitialAsync(Group, acquiring, TestContext.Current.CancellationToken);
+
+        _alerts.Should().ContainSingle().Which.Code.Should().Be("identity_conflict");
+        _format.Checked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_final_reread_that_never_answers_is_given_up_after_the_retry_interval_and_leaves_the_plain_conflict()
+    {
+        SourceAhead();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var look = Diagnosing(async token =>
+        {
+            started.TrySetResult();
+            return await new TaskCompletionSource<StateRecord?>().Task.WaitAsync(token);
+        }).DiagnoseInitialAsync(Group, InitialOff(5), TestContext.Current.CancellationToken);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        _time.Advance(_options.RetryInterval + TimeSpan.FromMilliseconds(1));
+        await look.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        _alerts.Should().ContainSingle().Which.Code.Should().Be("identity_conflict");
+    }
+
+    [Fact]
+    public async Task The_whole_look_has_one_deadline_whichever_of_its_reads_use_it()
+    {
+        SourceAhead();
+        _records.Hang = new TaskCompletionSource();
+        _format.Hang = new TaskCompletionSource<FormatMoveCheck>();
+        var look = Diagnosing(_ => Task.FromResult<StateRecord?>(InitialOff(5))).DiagnoseInitialAsync(Group, InitialOff(5), TestContext.Current.CancellationToken);
+        await _records.Started.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        _time.Advance(_options.RetryInterval * 0.6);
+        _records.Hang.SetResult();
+        await _format.Started.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        _time.Advance(_options.RetryInterval * 0.6);
+        await look.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        _alerts.Should().ContainSingle().Which.Code.Should().Be("identity_conflict", "the key move read began late but the look has had its interval");
+    }
+
+    [Fact]
+    public async Task A_look_whose_source_read_runs_out_of_time_before_any_conflict_is_known_raises_nothing()
+    {
+        SourceAhead();
+        _records.Hang = new TaskCompletionSource();
+        var look = Diagnosing(_ => Task.FromResult<StateRecord?>(InitialOff(5))).DiagnoseInitialAsync(Group, InitialOff(5), TestContext.Current.CancellationToken);
+        await _records.Started.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        _time.Advance(_options.RetryInterval + TimeSpan.FromMilliseconds(1));
+        await look.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        _alerts.Should().BeEmpty();
+    }
+
     private static StateRecord InitialOff(long ep, string id = "id") =>
         FakeStateReader.Record(KeyMoveStates.Off, ep, id, direction: "none", nPop: 0) with
         {
@@ -247,6 +345,17 @@ public sealed class InstanceControlUpkeepDiagnosisTests
     private static StateRecord Copying(long ep) => FakeStateReader.Record(KeyMoveStates.Copying, ep, nPop: 1);
 
     private InstanceControlUpkeep Upkeep() => new(_records, null!, null!, null!, _options, _time, null, _format);
+
+    private InstanceControlUpkeep Diagnosing(Func<CancellationToken, Task<StateRecord?>> reread) =>
+        new(_records, null!, null!, null!, _options, _time, null, _format, (group, code, detail) => _alerts.Add((group, code, detail)), (_, token) => reread(token));
+
+    // A committed done record of a key move on the source, above the enrollment, that the key move reader finds finished.
+    private void SourceAhead()
+    {
+        _records.Add(RecordSide.Src, 9, "km", done: true);
+        _records.Add(RecordSide.Dst, 5, "id");
+        _format.Result = FormatMoveCheck.Finished;
+    }
 
     private sealed class Records : IRecordReader
     {

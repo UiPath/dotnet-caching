@@ -150,6 +150,19 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
     }
 
     [Fact]
+    public async Task An_enrollment_that_holds_an_acquisition_from_the_start_is_still_reported_as_a_plain_conflict()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var state = await InitialEnrollmentAsync(rk);
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.PendToken, new string('a', 32));
+        await WriteKeyMoveAsync(rk, state.Ep + 10, finished: true);
+
+        await rk.Upkeep.CheckOnceAsync(kit.Group, TestContext.Current.CancellationToken);
+
+        rk.Reports.Should().ContainSingle().Which.Kind.Should().Be("identity_conflict", "an enrollment that is no longer unused still conflicts with the newer identity");
+    }
+    [Fact]
     public async Task The_report_names_its_group_when_the_node_gives_a_group_aware_callback()
     {
         await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
