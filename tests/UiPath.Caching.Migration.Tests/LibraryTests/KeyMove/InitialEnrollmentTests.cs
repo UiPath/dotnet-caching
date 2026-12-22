@@ -6,10 +6,7 @@ namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 public sealed class InitialEnrollmentTests
 {
     [Fact]
-    public void The_durable_off_the_bootstrap_wrote_and_nothing_touched_is_the_initial_enrollment()
-    {
-        Initial().IsInitialEnrollment.Should().BeTrue();
-    }
+    public void The_durable_off_the_bootstrap_wrote_and_nothing_touched_is_the_initial_enrollment() => Initial().IsInitialEnrollment.Should().BeTrue();
 
     [Theory]
     [InlineData("a transition in flight")]
@@ -50,10 +47,7 @@ public sealed class InitialEnrollmentTests
     [InlineData("identity_other", false)]
     [InlineData("", false)]
     [InlineData(null, false)]
-    public void Both_conflict_codes_are_identity_conflicts_and_nothing_else_is(string? code, bool expected)
-    {
-        KeyMoveGateIds.IsIdentityConflict(code).Should().Be(expected);
-    }
+    public void Both_conflict_codes_are_identity_conflicts_and_nothing_else_is(string? code, bool expected) => KeyMoveGateIds.IsIdentityConflict(code).Should().Be(expected);
 
     private static StateRecord Initial() =>
         FakeStateReader.Record(KeyMoveStates.Off, 5, "id", direction: "none", nPop: 0) with

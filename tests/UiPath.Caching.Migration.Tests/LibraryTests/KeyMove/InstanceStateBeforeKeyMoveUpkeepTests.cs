@@ -20,10 +20,10 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
 
         await rk.Upkeep.CheckOnceAsync(rk.Kit.Group, TestContext.Current.CancellationToken);
 
-        var report = rk.Reports.Should().ContainSingle().Subject;
-        report.Kind.Should().Be("instance_state_before_key_move");
-        report.Detail.Should().Contain(rk.Kit.Group).And.Contain($"ep {state.Ep}, id {state.Id}").And.Contain($"ep {state.Ep + 10}, id {KeyMoveId}");
-        report.Detail.Should().Contain("docs/how-to/key-move.md").And.NotContain("remove").And.NotContain("delete");
+        var (kind, detail) = rk.Reports.Should().ContainSingle().Subject;
+        kind.Should().Be("instance_state_before_key_move");
+        detail.Should().Contain(rk.Kit.Group).And.Contain($"ep {state.Ep}, id {state.Id}").And.Contain($"ep {state.Ep + 10}, id {KeyMoveId}");
+        detail.Should().Contain("docs/how-to/key-move.md").And.NotContain("remove").And.NotContain("delete");
         (await rk.Kit.ReadStateAsync())!.Identity.Should().Be(state.Identity, "upkeep reports an Off enrollment and never rebuilds it");
     }
 

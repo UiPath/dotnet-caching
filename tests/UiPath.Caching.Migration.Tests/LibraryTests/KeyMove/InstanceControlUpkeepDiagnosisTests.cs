@@ -75,16 +75,16 @@ public sealed class InstanceControlUpkeepDiagnosisTests
     {
         var state = Copying(5);
         _records.Add(RecordSide.Src, 9, "km");
-        var source = await Upkeep().CheckAsync(Group, state, TestContext.Current.CancellationToken);
-        var sourceAhead = await Upkeep().JudgeAsync(Group, state, diagnoseInitial: false, TestContext.Current.CancellationToken);
+        var (sourceVerdict, _) = await Upkeep().CheckAsync(Group, state, TestContext.Current.CancellationToken);
+        var (_, _, sourceAhead) = await Upkeep().JudgeAsync(Group, state, diagnoseInitial: false, TestContext.Current.CancellationToken);
 
         _records.Clear();
         _records.Add(RecordSide.Dst, 9, "km");
-        var destination = await Upkeep().JudgeAsync(Group, state, diagnoseInitial: false, TestContext.Current.CancellationToken);
+        var (destinationVerdict, destinationSrcMissing, destinationAhead) = await Upkeep().JudgeAsync(Group, state, diagnoseInitial: false, TestContext.Current.CancellationToken);
 
-        source.Verdict.Should().Be(UpkeepVerdict.IdentityConflict);
-        sourceAhead.SrcAhead.Should().Be((9L, "km"));
-        destination.Should().Be((UpkeepVerdict.IdentityConflict, true, null));
+        sourceVerdict.Should().Be(UpkeepVerdict.IdentityConflict);
+        sourceAhead.Should().Be((9L, "km"));
+        (destinationVerdict, destinationSrcMissing, destinationAhead).Should().Be((UpkeepVerdict.IdentityConflict, true, ((long, string)?)null));
     }
 
     [Fact]
@@ -93,20 +93,20 @@ public sealed class InstanceControlUpkeepDiagnosisTests
         var state = Copying(5);
         _records.Add(RecordSide.Src, 5, "id", complete: true);
         _records.Add(RecordSide.Dst, 5, "id", complete: true);
-        var healthy = await Upkeep().CheckAsync(Group, state, TestContext.Current.CancellationToken);
+        var (healthyVerdict, healthySrcMissing) = await Upkeep().CheckAsync(Group, state, TestContext.Current.CancellationToken);
 
         _records.Clear();
         _records.Add(RecordSide.Src, 5, "id", complete: true);
         _records.Add(RecordSide.Dst, 4, "id", complete: true);
-        var low = await Upkeep().CheckAsync(Group, state, TestContext.Current.CancellationToken);
+        var (lowVerdict, _) = await Upkeep().CheckAsync(Group, state, TestContext.Current.CancellationToken);
 
         _records.Clear();
         _records.Add(RecordSide.Src, 5, "id", complete: false);
-        var incomplete = await Upkeep().CheckAsync(Group, state, TestContext.Current.CancellationToken);
+        var (incompleteVerdict, _) = await Upkeep().CheckAsync(Group, state, TestContext.Current.CancellationToken);
 
-        healthy.Should().Be((UpkeepVerdict.Healthy, false));
-        low.Verdict.Should().Be(UpkeepVerdict.Rebuild);
-        incomplete.Verdict.Should().Be(UpkeepVerdict.Rebuild);
+        (healthyVerdict, healthySrcMissing).Should().Be((UpkeepVerdict.Healthy, false));
+        lowVerdict.Should().Be(UpkeepVerdict.Rebuild);
+        incompleteVerdict.Should().Be(UpkeepVerdict.Rebuild);
     }
 
     [Fact]
