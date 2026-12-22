@@ -229,15 +229,14 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         }
     }
 
-    /// <summary>True while an instance state older than a newer finished-looking source record is in conflict with it, and that record's identity has not been checked yet: the one case where the source's key move is read for a state that exists.</summary>
-    public bool NeedsPriorStateCheck(StateRecord record, ControlSample sample)
+    /// <summary>The newer source record that an unused initial enrollment is in conflict with, while that record's identity has not been checked as a finished key move yet: the one case where the source's key move is read for a state that exists. Null otherwise.</summary>
+    public ControlSample? PriorStateTarget()
     {
         lock (_gate)
         {
-            return IsPriorToKeyMove(record, sample) && (_priorKeyMove is not { } check || check.Ep != sample.Ep || check.Id != sample.Id);
+            return _state is { } record && _sample is { } sample && _srcReadAlert is null && IsPriorToKeyMove(record, sample) && (_priorKeyMove is not { } check || check.Ep != sample.Ep || check.Id != sample.Id) ? sample : null;
         }
     }
-
     /// <summary>The answer of the diagnosis alone. It is kept apart from <see cref="FormatChecked"/>, which is the evidence that lets an absent state follow Off: a diagnosis of a conflict never authorizes a write.</summary>
     public void PriorStateChecked(ControlSample sample, FormatMoveCheck check)
     {

@@ -20,6 +20,8 @@ public sealed class InitialEnrollmentTests
     [InlineData("no bootstrap identity")]
     [InlineData("an earlier state")]
     [InlineData("a forced initialization")]
+    [InlineData("a pending acquisition")]
+    [InlineData("an uncertain acquisition")]
     public void Any_trace_of_use_makes_it_a_different_state(string change)
     {
         var initial = Initial();
@@ -34,6 +36,8 @@ public sealed class InitialEnrollmentTests
             "an automatic hold" => initial with { HoldAuto = "hold" },
             "another bootstrap identity" => initial with { Values = new Dictionary<string, string> { [StateFields.FreshInstance] = "other" } },
             "no bootstrap identity" => initial with { Values = null },
+            "a pending acquisition" => initial with { Values = new Dictionary<string, string> { [StateFields.FreshInstance] = "id", [StateFields.PendToken] = new string('a', 32) } },
+            "an uncertain acquisition" => initial with { Values = new Dictionary<string, string> { [StateFields.FreshInstance] = "id", [StateFields.PendUncertain] = "1" } },
             "a forced initialization" => initial with { Values = new Dictionary<string, string> { [StateFields.FreshInstance] = "id", [StateFields.ForceInitIdentity] = "id" } },
             _ => initial with { Prev = StateRecord.FormatPrev(KeyMoveStates.Done, "fwd", 1, initial.Ep, initial.Id) },
         };

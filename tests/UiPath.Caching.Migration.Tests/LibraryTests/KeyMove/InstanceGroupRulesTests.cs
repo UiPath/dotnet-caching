@@ -12,6 +12,7 @@ public sealed class InstanceGroupRulesTests
     private readonly ManualTimeProvider _time = new(DateTimeOffset.UnixEpoch);
     private readonly KeyMoveStateOptions _options = new();
     private readonly List<(string Group, string Code, string Detail)> _detailed = [];
+    private readonly List<(string Group, string Code)> _plain = [];
 
     [Fact]
     public async Task A_dst_that_is_down_keeps_the_last_known_rules_with_home_on_the_src_and_the_node_stays_ready()
@@ -531,6 +532,51 @@ public sealed class InstanceGroupRulesTests
     }
 
     [Fact]
+    public async Task A_refused_write_is_answered_while_the_diagnosis_of_the_conflict_is_still_reading()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatHang = new TaskCompletionSource<FormatMoveCheck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var poll = monitor.StepAsync(Group, ct);
+        await _reader.FormatCheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        await monitor.CatchUpAsync(Group, TimeSpan.Zero, ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        poll.IsCompleted.Should().BeFalse("only the poll waits for the diagnosis");
+        monitor.RulesFor(Group).Writes.Should().Be(WriteRule.FailClosed);
+        _reader.FormatChecks.Should().Be(1, "a catch-up makes no diagnosis of its own");
+    }
+
+#pragma warning disable xUnit1031 // The handler is a synchronous event and has to run the nested poll to completion.
+    [Fact]
+    public async Task An_alert_carries_the_text_of_the_snapshot_that_raised_it_whatever_the_view_becomes_before_it_is_sent()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+        var changes = 0;
+        monitor.ViewChanged += _ =>
+        {
+            // The second change is the one that upgrades the reason; a later read moves the state on before that alert is sent.
+            if (++changes == 2)
+            {
+                _reader.StoredState = State("S1", 6, 1);
+                monitor.StepAsync(Group, ct).GetAwaiter().GetResult();
+            }
+        };
+
+        await monitor.StepAsync(Group, ct);
+
+        _detailed.Should().ContainSingle().Which.Should().Match<(string Group, string Code, string Detail)>(a => a.Code == "instance_state_before_key_move" && a.Detail.Contains("ep 9, id km"));
+        _plain.Should().NotContain(a => a.Code == "instance_state_before_key_move");
+    }
+#pragma warning restore xUnit1031
+
+    [Fact]
     public async Task A_key_move_read_that_stalls_never_holds_back_the_closed_writes_and_only_upgrades_the_reason()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -779,7 +825,7 @@ public sealed class InstanceGroupRulesTests
 
     private GroupStateMonitor Monitor(bool instance)
     {
-        var monitor = new GroupStateMonitor(_reader, _options, _time) { DetailedAlert = (group, code, detail) => _detailed.Add((group, code, detail)) };
+        var monitor = new GroupStateMonitor(_reader, _options, _time, (group, code) => _plain.Add((group, code))) { DetailedAlert = (group, code, detail) => _detailed.Add((group, code, detail)) };
         monitor.Register([new GroupRegistration(Group, false, true, InstanceMove: instance)]);
         return monitor;
     }
