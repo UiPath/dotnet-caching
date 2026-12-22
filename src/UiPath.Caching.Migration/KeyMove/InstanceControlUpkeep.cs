@@ -193,7 +193,14 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
                 return;
             }
 
-            Raise(group, advice is null ? KeyMoveGateIds.IdentityConflict : KeyMoveGateIds.InstanceStateBeforeKeyMove, advice ?? group);
+            // A pending acquisition adds nothing to the identity but ends the unused enrollment, so only the plain conflict stands for it.
+            if (advice is null || !now.IsInitialEnrollment)
+            {
+                Raise(group, KeyMoveGateIds.IdentityConflict, group);
+                return;
+            }
+
+            Raise(group, KeyMoveGateIds.InstanceStateBeforeKeyMove, advice);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {

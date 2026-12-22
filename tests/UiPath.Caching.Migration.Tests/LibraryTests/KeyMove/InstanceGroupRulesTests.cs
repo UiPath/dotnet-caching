@@ -443,6 +443,28 @@ public sealed class InstanceGroupRulesTests
     }
 
     [Theory]
+    [InlineData(7, "dst", false)]
+    [InlineData(5, "other", false)]
+    [InlineData(5, "id", true)]
+    [InlineData(3, "dst", true)]
+    public async Task A_destination_record_that_is_newer_or_conflicting_leaves_the_plain_conflict_whatever_the_source_key_move_says(long destinationEp, string destinationId, bool reported)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.DestinationRecord = Sample(destinationEp, destinationId, KeyMoveStates.Copying, durable: true, np: 1);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+
+        await monitor.StepAsync(Group, ct);
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("instance_state_before_key_move") == reported && r.Alerts.Contains("identity_conflict") == !reported);
+        _reader.FormatChecks.Should().Be(reported ? 1 : 0, "a key move is read only for a conflict that both servers support");
+        _detailed.Should().HaveCount(reported ? 1 : 0);
+    }
+
+    [Theory]
     [InlineData(KeyMoveStates.Copying, 1)]
     [InlineData(KeyMoveStates.Copied, 1)]
     [InlineData(KeyMoveStates.Preparing, 0)]
@@ -837,6 +859,8 @@ public sealed class InstanceGroupRulesTests
 
         public ControlSample? SampledRecord { get; set; }
 
+        public ControlSample? DestinationRecord { get; set; }
+
         public bool DstDown { get; set; }
 
         public bool SrcDown { get; set; }
@@ -928,7 +952,7 @@ public sealed class InstanceGroupRulesTests
 
             return SrcDown
                 ? Task.FromException<ControlSample?>(new TwoServerStateReader.SourceSampleUnavailableException(null, new TimeoutException("the Src is down")))
-                : Task.FromResult(SampledRecord);
+                : Task.FromResult(DestinationRecord is null ? SampledRecord : SampleMerge.Highest(SampledRecord, DestinationRecord));
         }
     }
 }

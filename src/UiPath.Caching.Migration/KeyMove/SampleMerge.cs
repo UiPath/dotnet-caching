@@ -11,7 +11,8 @@ internal static class SampleMerge
 
         if (src.Ep > dst.Ep)
         {
-            return src;
+            // The lower destination record is dropped from the merge, but what it holds is kept as evidence.
+            return src with { LowerDestination = (dst.Ep, dst.Id) };
         }
 
         if (dst.Ep > src.Ep)

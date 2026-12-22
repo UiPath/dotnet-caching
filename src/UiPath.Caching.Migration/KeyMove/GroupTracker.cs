@@ -347,9 +347,9 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         _ => null,
     };
 
-    // An unused initial enrollment that the source's control records have outgrown, with the done record of a key move on top. The epoch alone proves nothing, as the enrollment's comes from the destination's clock, so only a state nothing has moved past qualifies.
+    // An unused initial enrollment that the source's control records have outgrown, with the done record of a key move on top. The epoch alone proves nothing, as the enrollment's comes from the destination's clock, so only a state nothing has moved past qualifies. Both servers have to support it: a destination record that is newer than the enrollment, or at its epoch under another identity, leaves the plain conflict.
     private bool IsPriorToKeyMove(StateRecord state, ControlSample sample) =>
-        Registration.InstanceMove && state.IsInitialEnrollment && sample is { Durable: true, State: KeyMoveStates.Done, Conflicting: false } && sample.Ep > state.Ep;
+        Registration.InstanceMove && state.IsInitialEnrollment && sample is { Durable: true, State: KeyMoveStates.Done, Conflicting: false } && sample.Ep > state.Ep && !sample.DestinationContradicts(state);
 
     // The source keeps a finished format move's control records until the instance move's first transition clears them.
     private bool IsFinishedFormatMove(ControlSample sample) => _formatCheck is { Finished: true } check && check.Ep == sample.Ep && check.Id == sample.Id;

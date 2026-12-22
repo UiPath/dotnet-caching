@@ -13,6 +13,16 @@ public sealed class SampleMergeTests
     }
 
     [Fact]
+    public void A_dst_record_below_the_src_is_dropped_from_the_merge_but_kept_as_evidence()
+    {
+        var merged = SampleMerge.Highest(Record(9, "c"), Record(7, "b"))!;
+
+        merged.Should().Match<ControlSample>(s => s.Ep == 9 && s.Id == "c");
+        merged.LowerDestination.Should().Be((7L, "b"));
+        SampleMerge.Highest(Record(5), Record(7, "b"))!.LowerDestination.Should().BeNull("the destination's record is the merged one");
+    }
+
+    [Fact]
     public void A_server_with_no_record_leaves_the_other_one()
     {
         SampleMerge.Highest(null, Record(3)).Should().Be(Record(3));
