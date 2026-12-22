@@ -15,6 +15,9 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
 
     internal Action<Task>? PollScheduled { get; init; }
 
+    /// <summary>Receives an alert that has a text of its own (group, code, detail) in place of the plain callback.</summary>
+    internal Action<string, string, string>? DetailedAlert { get; init; }
+
     internal ISchedulePoint Schedule { get; init; } = NoSchedulePoint.Instance;
 
     private IInstanceStateReader InstanceReader =>
@@ -89,6 +92,24 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
             tracker.Reading.Release();
         }
     }
+
+    /// <summary>The text for an alert that names a cause and the fix: set while the group's records show an instance state older than a finished key move; null otherwise.</summary>
+    public string? ConflictDetail(string group)
+    {
+        if (!_groups.TryGetValue(group, out var tracker))
+        {
+            return null;
+        }
+
+        var view = tracker.View();
+        if (view is not { Conflict: KeyMoveGateIds.InstanceStateBeforeKeyMove, State: { } stale, Sample: { } keyMove })
+        {
+            return null;
+        }
+
+        return InstanceStateBeforeKeyMoveAdvice.Describe(group, stale, keyMove.Ep, keyMove.Id);
+    }
+
     /// <summary>How many state reads of the group the node made; 0 for a group it does not follow.</summary>
     public long StateReads(string group) => _groups.TryGetValue(group, out var tracker) ? tracker.Reads : 0;
 
@@ -144,7 +165,7 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         }
 
         var rules = GroupRuleEvaluator.Evaluate(tracker.View(), options);
-        return rules.WithdrawAcks || rules.Alerts.Contains("identity_conflict") || rules.Alerts.Contains("commit_mismatch")
+        return rules.WithdrawAcks || rules.Alerts.Any(KeyMoveGateIds.IsIdentityConflict) || rules.Alerts.Contains("commit_mismatch")
             ? null
             : new AckedIdentity(acked.Ep, acked.Id, acked.State, acked.Direction);
     }
@@ -363,6 +384,13 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
 
             tracker.Probed(sample, srcAlert);
             tracker.Read(record);
+
+            // The snapshot above already fails closed under the plain conflict. Only an unused initial enrollment in conflict with a newer done record is read against the source's key move, once per identity, and its answer upgrades the reason alone.
+            if (record is not null && srcAlert is null && sample is { } newer && tracker.NeedsPriorStateCheck(record, newer))
+            {
+                await DiagnosePriorStateAsync(tracker, newer, cancellationToken).ConfigureAwait(false);
+            }
+
             return srcAlert is null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -425,6 +453,20 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         }
     }
 
+    // Reads, off the critical path, whether the source's record is a finished key move. The read is bounded, so a source that stalls holds the loop for one retry interval at most; a failed, timed out or unfinished read leaves the plain conflict.
+    private async Task DiagnosePriorStateAsync(GroupTracker tracker, ControlSample sample, CancellationToken cancellationToken)
+    {
+        using var bound = new CancellationTokenSource(options.RetryInterval, time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, bound.Token);
+        try
+        {
+            tracker.PriorStateChecked(sample, await InstanceReader.CheckFormatMoveAsync(tracker.Registration.Name, sample.Id, linked.Token).ConfigureAwait(false));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // Left to the next poll.
+        }
+    }
     private async Task TryProbeAsync(GroupTracker tracker, CancellationToken cancellationToken)
     {
         var instance = tracker.Registration.InstanceMove;
@@ -484,6 +526,12 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     {
         try
         {
+            if (code == KeyMoveGateIds.InstanceStateBeforeKeyMove && DetailedAlert is { } detailed && ConflictDetail(group) is { } detail)
+            {
+                detailed(group, code, detail);
+                return;
+            }
+
             alert?.Invoke(group, code);
         }
         catch (Exception)

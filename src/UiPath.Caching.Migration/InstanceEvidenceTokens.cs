@@ -5,8 +5,6 @@ namespace UiPath.Caching.Migration;
 /// <summary>The registration evidence of an instance move that the start and copy gates read in each node's advert.</summary>
 internal sealed class InstanceEvidenceTokens(InstanceMoveRegistrationEvidence evidence, IReadOnlyList<string> groups, Func<string, GroupRules> rules, Func<string, bool> receiving) : IAdvertisementTokens
 {
-    private const string IdentityConflict = "identity_conflict";
-
     /// <summary>Whether the set and stream caches of a node that acts on <paramref name="state"/> read both instances.</summary>
     public static bool ReadsBoth(ActedState state) =>
         state.State is KeyMoveStates.Preparing or KeyMoveStates.Switching or KeyMoveStates.Copying or KeyMoveStates.Copied;
@@ -17,7 +15,7 @@ internal sealed class InstanceEvidenceTokens(InstanceMoveRegistrationEvidence ev
         foreach (var group in groups)
         {
             var current = rules(group);
-            if (current.Acting is { } state && !current.Alerts.Contains(IdentityConflict))
+            if (current.Acting is { } state && !current.Alerts.Any(KeyMoveGateIds.IsIdentityConflict))
             {
                 tokens.AddRange(InstanceMoveRegistrationEvidence.Tokens(group, $"{state.Ep}:{state.Id}", ReadsBoth(state), receiving(group)));
             }

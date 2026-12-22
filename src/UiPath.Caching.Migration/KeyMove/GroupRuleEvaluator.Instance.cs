@@ -74,9 +74,10 @@ internal static partial class GroupRuleEvaluator
     private static GroupRules WhileDstUnreachable(GroupView view, TimeSpan staleAfter, KeyMoveStateOptions options)
     {
         var last = view.LastKnown;
-        if (view.Conflict == "identity_conflict" || view.Sample is { Conflicting: true })
+        if (KeyMoveGateIds.IsIdentityConflict(view.Conflict) || view.Sample is { Conflicting: true })
         {
-            return new GroupRules(true, ReadRule.UnionStandardFirst, WriteRule.FailClosed, last, null, true, true, ["identity_conflict", KeyMoveGateIds.DstUnreachable]);
+            var code = view.Conflict == KeyMoveGateIds.InstanceStateBeforeKeyMove ? view.Conflict : KeyMoveGateIds.IdentityConflict;
+            return new GroupRules(true, ReadRule.UnionStandardFirst, WriteRule.FailClosed, last, null, true, true, [code, KeyMoveGateIds.DstUnreachable]);
         }
 
         if (!view.SrcRetired && view.Sample is { } sample && (last is null || sample.Ep > last.Ep) &&

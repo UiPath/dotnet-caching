@@ -2,7 +2,7 @@ namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed class GroupTracker(GroupRegistration registration, TimeProvider time)
 {
-    private const string IdentityConflict = "identity_conflict";
+    private const string IdentityConflict = KeyMoveGateIds.IdentityConflict;
 
     // Off before any state, under no identity.
     private static readonly StateRecord NoStateYet = new(KeyMoveStates.Off, "none", 0, string.Empty, true, 0, string.Empty, null, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty);
@@ -34,6 +34,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private StateRecord? _standing;
     private ActedState? _standingOf;
     private (long Ep, string Id, bool Finished)? _formatCheck;
+    private (long Ep, string Id, bool Finished)? _priorKeyMove;
 
     public GroupRegistration Registration { get; } = registration;
 
@@ -228,6 +229,29 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         }
     }
 
+    /// <summary>True while an instance state older than a newer finished-looking source record is in conflict with it, and that record's identity has not been checked yet: the one case where the source's key move is read for a state that exists.</summary>
+    public bool NeedsPriorStateCheck(StateRecord record, ControlSample sample)
+    {
+        lock (_gate)
+        {
+            return IsPriorToKeyMove(record, sample) && (_priorKeyMove is not { } check || check.Ep != sample.Ep || check.Id != sample.Id);
+        }
+    }
+
+    /// <summary>The answer of the diagnosis alone. It is kept apart from <see cref="FormatChecked"/>, which is the evidence that lets an absent state follow Off: a diagnosis of a conflict never authorizes a write.</summary>
+    public void PriorStateChecked(ControlSample sample, FormatMoveCheck check)
+    {
+        if (check == FormatMoveCheck.Unfinished)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            _priorKeyMove = (sample.Ep, sample.Id, check == FormatMoveCheck.Finished);
+        }
+    }
+
     public void FormatChecked(ControlSample sample, FormatMoveCheck check)
     {
         if (check == FormatMoveCheck.Unfinished)
@@ -280,6 +304,11 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
             var now = time.GetTimestamp();
             var pending = Registration.InstanceMove && _dstReadFailed;
             var conflict = _regressed ? IdentityConflict : StateConflict(_state, _sample, pending);
+            if (conflict == IdentityConflict && !_regressed && _state is { } stale && _sample is { } seen && IsPriorToKeyMove(stale, seen) && _priorKeyMove is { Finished: true } prior && prior.Ep == seen.Ep && prior.Id == seen.Id)
+            {
+                conflict = KeyMoveGateIds.InstanceStateBeforeKeyMove;
+            }
+
             return new GroupView(
                 Registration,
                 _answer,
@@ -318,6 +347,10 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         _ when sample.Ep == state.Ep && sample.Durable && !state.Durable => "commit_mismatch",
         _ => null,
     };
+
+    // An unused initial enrollment that the source's control records have outgrown, with the done record of a key move on top. The epoch alone proves nothing, as the enrollment's comes from the destination's clock, so only a state nothing has moved past qualifies.
+    private bool IsPriorToKeyMove(StateRecord state, ControlSample sample) =>
+        Registration.InstanceMove && state.IsInitialEnrollment && sample is { Durable: true, State: KeyMoveStates.Done, Conflicting: false } && sample.Ep > state.Ep;
 
     // The source keeps a finished format move's control records until the instance move's first transition clears them.
     private bool IsFinishedFormatMove(ControlSample sample) => _formatCheck is { Finished: true } check && check.Ep == sample.Ep && check.Id == sample.Id;

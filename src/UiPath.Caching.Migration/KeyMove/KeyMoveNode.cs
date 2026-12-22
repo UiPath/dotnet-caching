@@ -44,6 +44,7 @@ internal sealed partial class KeyMoveNode
         Monitor = new GroupStateMonitor(_reader, setup.State, time, (group, code) => setup.Alert?.Invoke(new KeyMoveAlert(group, code, string.Empty)))
         {
             PollScheduled = setup.SnapshotPollScheduled,
+            DetailedAlert = (group, code, detail) => setup.Alert?.Invoke(new KeyMoveAlert(group, code, detail)),
         };
         Stages = new StageFlagPoller(setup.Stages, IsActive, setup.State, time) { PollScheduled = setup.StagePollScheduled };
         Versions = new VersionRegistry(setup.Caches, time, _ambiguity.Raise);
