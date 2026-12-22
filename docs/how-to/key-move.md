@@ -279,7 +279,7 @@ Common codes:
 - `held`: an operator or automatic hold.
 - `gate_override`: a forced reverse went past a node gate.
 - `abandon_started`: the leader began an approved cold start.
-- `abandon_marker_cleared`: the leader removed the cold start marker from a done instance move group, which has no abandon. The group stays at `Done`.
+- `abandon_marker_cleared`: the leader removed a stored `abandon` approval, a cold start marker or both from a done instance move group, which has no abandon. The group stays at `Done`.
 
 ### Lost instance witness repair state
 

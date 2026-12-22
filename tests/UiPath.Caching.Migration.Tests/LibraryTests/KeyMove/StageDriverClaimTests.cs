@@ -306,21 +306,38 @@ public class StageDriverClaimTests(RedisContainerFixture fixture)
         kit.Alerts.Should().Contain(a => a.Code == "abandon_refused");
     }
 
-    [Fact]
-    public async Task A_cold_marker_on_a_done_instance_move_group_is_cleared_with_one_alert_and_the_group_stays_done()
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_stored_abandon_of_a_done_instance_move_group_is_cleared_with_one_alert_and_the_group_stays_done(bool approved, bool marked)
     {
         await using var kit = await DriverKit.CreateAsync(fixture);
         kit.Facts.Claims = true;
         kit.Facts.AcceptRefill = true;
         var done = await ToDoneAsync(kit);
+        await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, done.Id, [(StateFields.Swept, done.Id)], []);
+
+        // Stored by a build that does not treat the group as an instance move.
+        if (approved)
+        {
+            (await kit.Commands.AbandonAsync(kit.Group, ApprovalKinds.ConfirmTexts[ApprovalKinds.Abandon], "op", CancellationToken.None)).Should().Be(ApproveResult.Stored);
+        }
+
+        if (marked)
+        {
+            await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, done.Id, [(StateFields.ColdStart, done.Claim)], []);
+        }
+
         kit.Facts.Instance = true;
-        await kit.Kit.Scripts.FieldsAsync(kit.Kit.StateKey, done.Id, [(StateFields.Swept, done.Id), (StateFields.ColdStart, done.Claim)], []);
         kit.Claim.Reopen = ClaimOutcome.Failed;
         kit.Claim.Calls.Clear();
 
         await kit.StepAsync();
 
-        (await kit.StateAsync()).Field(StateFields.ColdStart).Should().BeEmpty();
+        var cleared = await kit.StateAsync();
+        Approval.Of(cleared, ApprovalKinds.Abandon).Should().BeNull();
+        cleared.Field(StateFields.ColdStart).Should().BeEmpty();
 
         await kit.StepAsync(TimeSpan.FromMinutes(2));
         await kit.StepAsync();
