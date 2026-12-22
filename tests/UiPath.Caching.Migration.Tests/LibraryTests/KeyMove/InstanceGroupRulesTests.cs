@@ -12,6 +12,7 @@ public sealed class InstanceGroupRulesTests
     private readonly ManualTimeProvider _time = new(DateTimeOffset.UnixEpoch);
     private readonly KeyMoveStateOptions _options = new();
     private readonly List<(string Group, string Code, string Detail)> _detailed = [];
+    private readonly List<(string Group, string Code)> _plain = [];
 
     [Fact]
     public async Task A_dst_that_is_down_keeps_the_last_known_rules_with_home_on_the_src_and_the_node_stays_ready()
@@ -442,6 +443,97 @@ public sealed class InstanceGroupRulesTests
     }
 
     [Theory]
+    [InlineData(7, "dst", false)]
+    [InlineData(5, "other", false)]
+    [InlineData(5, "id", true)]
+    [InlineData(3, "dst", true)]
+    public async Task A_destination_record_that_is_newer_or_conflicting_leaves_the_plain_conflict_whatever_the_source_key_move_says(long destinationEp, string destinationId, bool reported)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.DestinationRecord = Sample(destinationEp, destinationId, KeyMoveStates.Copying, durable: true, np: 1);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+
+        await monitor.StepAsync(Group, ct);
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("instance_state_before_key_move") == reported && r.Alerts.Contains("identity_conflict") == !reported);
+        _reader.FormatChecks.Should().Be(reported ? 1 : 0, "a key move is read only for a conflict that both servers support");
+        _detailed.Should().HaveCount(reported ? 1 : 0);
+    }
+
+    [Fact]
+    public async Task A_destination_that_holds_the_same_done_identity_leaves_the_plain_conflict()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.DestinationRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("identity_conflict") && !r.Alerts.Contains("instance_state_before_key_move"));
+        _reader.FormatChecks.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task The_specialized_alert_replaces_the_plain_one_instead_of_following_it()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+
+        await monitor.StepAsync(Group, ct);
+        await monitor.StepAsync(Group, ct);
+
+        _plain.Should().NotContain(a => a.Code == "identity_conflict");
+        _detailed.Should().ContainSingle().Which.Code.Should().Be("instance_state_before_key_move");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_key_move_that_is_not_finished_gives_the_plain_alert_once(bool unfinished)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = unfinished ? FormatMoveCheck.Unfinished : FormatMoveCheck.Other;
+
+        await monitor.StepAsync(Group, ct);
+        await monitor.StepAsync(Group, ct);
+
+        _plain.Should().ContainSingle().Which.Code.Should().Be("identity_conflict");
+        _detailed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task The_plain_alert_waits_for_a_key_move_read_that_stalls_and_is_raised_when_it_is_given_up()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatHang = new TaskCompletionSource<FormatMoveCheck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var step = monitor.StepAsync(Group, ct);
+        await _reader.FormatCheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        monitor.RulesFor(Group).Writes.Should().Be(WriteRule.FailClosed, "the snapshot is available while the key move is read");
+        _plain.Should().BeEmpty("the alert is raised once, after the read, with the reason it ends with");
+        _time.Advance(_options.RetryInterval + TimeSpan.FromMilliseconds(1));
+        await step.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        _plain.Should().ContainSingle().Which.Code.Should().Be("identity_conflict");
+    }
+
+    [Theory]
     [InlineData(KeyMoveStates.Copying, 1)]
     [InlineData(KeyMoveStates.Copied, 1)]
     [InlineData(KeyMoveStates.Preparing, 0)]
@@ -529,6 +621,51 @@ public sealed class InstanceGroupRulesTests
         _reader.FormatChecks.Should().Be(2);
         monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("state_missing"));
     }
+
+    [Fact]
+    public async Task A_refused_write_is_answered_while_the_diagnosis_of_the_conflict_is_still_reading()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatHang = new TaskCompletionSource<FormatMoveCheck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var poll = monitor.StepAsync(Group, ct);
+        await _reader.FormatCheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        await monitor.CatchUpAsync(Group, TimeSpan.Zero, ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        poll.IsCompleted.Should().BeFalse("only the poll waits for the diagnosis");
+        monitor.RulesFor(Group).Writes.Should().Be(WriteRule.FailClosed);
+        _reader.FormatChecks.Should().Be(1, "a catch-up makes no diagnosis of its own");
+    }
+
+#pragma warning disable xUnit1031 // The handler is a synchronous event and has to run the nested poll to completion.
+    [Fact]
+    public async Task An_alert_carries_the_text_of_the_snapshot_that_raised_it_whatever_the_view_becomes_before_it_is_sent()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+        var changes = 0;
+        monitor.ViewChanged += _ =>
+        {
+            // The second change is the one that upgrades the reason; a later read moves the state on before that alert is sent.
+            if (++changes == 2)
+            {
+                _reader.StoredState = State("S1", 6, 1);
+                monitor.StepAsync(Group, ct).GetAwaiter().GetResult();
+            }
+        };
+
+        await monitor.StepAsync(Group, ct);
+
+        _detailed.Should().ContainSingle().Which.Should().Match<(string Group, string Code, string Detail)>(a => a.Code == "instance_state_before_key_move" && a.Detail.Contains("ep 9, id km"));
+        _plain.Should().NotContain(a => a.Code == "instance_state_before_key_move");
+    }
+#pragma warning restore xUnit1031
 
     [Fact]
     public async Task A_key_move_read_that_stalls_never_holds_back_the_closed_writes_and_only_upgrades_the_reason()
@@ -779,7 +916,7 @@ public sealed class InstanceGroupRulesTests
 
     private GroupStateMonitor Monitor(bool instance)
     {
-        var monitor = new GroupStateMonitor(_reader, _options, _time) { DetailedAlert = (group, code, detail) => _detailed.Add((group, code, detail)) };
+        var monitor = new GroupStateMonitor(_reader, _options, _time, (group, code) => _plain.Add((group, code))) { DetailedAlert = (group, code, detail) => _detailed.Add((group, code, detail)) };
         monitor.Register([new GroupRegistration(Group, false, true, InstanceMove: instance)]);
         return monitor;
     }
@@ -790,6 +927,8 @@ public sealed class InstanceGroupRulesTests
         public StateRecord? StoredState { get; set; }
 
         public ControlSample? SampledRecord { get; set; }
+
+        public ControlSample? DestinationRecord { get; set; }
 
         public bool DstDown { get; set; }
 
@@ -882,7 +1021,7 @@ public sealed class InstanceGroupRulesTests
 
             return SrcDown
                 ? Task.FromException<ControlSample?>(new TwoServerStateReader.SourceSampleUnavailableException(null, new TimeoutException("the Src is down")))
-                : Task.FromResult(SampledRecord);
+                : Task.FromResult(DestinationRecord is null ? SampledRecord : SampleMerge.Highest(SampledRecord, DestinationRecord));
         }
     }
 }

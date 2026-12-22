@@ -75,6 +75,7 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
         claimReads.Should().BePositive("the claim recovery after the check reads the claims of a group that is off, whatever the diagnosis read does");
         rk.Reports.Should().NotContain(report => report.Kind == "upkeep_failed");
     }
+
     [Theory]
     [InlineData("none")]
     [InlineData("unfinished")]
@@ -93,6 +94,88 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
 
         rk.Reports.Should().ContainSingle().Which.Kind.Should().Be(keyMove == "finished" ? "instance_state_before_key_move" : "identity_conflict");
         claimReads.Should().BePositive("the claim recovery runs for an enrollment that is only looked at, whatever the look finds");
+    }
+
+    [Fact]
+    public async Task The_claims_are_recovered_before_the_source_is_looked_at()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var state = await InitialEnrollmentAsync(rk);
+        await WriteKeyMoveAsync(rk, state.Ep + 10, finished: true);
+        var order = new List<string>();
+        kit.BeforeHashGetAllOf = (_, key) =>
+        {
+            if (key == rk.SrcClaimKey || key == rk.DstClaimKey)
+            {
+                order.Add("claim");
+            }
+        };
+        var upkeep = new InstanceControlUpkeep(new WatchedRecords(rk.Records, () => order.Add("source")), kit.Sequence, rk.Store, rk.Recovery, kit.Options, rk.Time, (kind, detail) => rk.Reports.Add((kind, detail)), rk.FinishedFormat);
+
+        await upkeep.CheckOnceAsync(kit.Group, TestContext.Current.CancellationToken);
+
+        order.Should().Contain("claim").And.Contain("source");
+        order.IndexOf("claim").Should().BeLessThan(order.IndexOf("source"), "a look that stalls must not delay what recovers");
+    }
+
+    [Fact]
+    public async Task A_start_that_moves_the_enrollment_on_while_it_is_looked_at_raises_no_conflict()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var state = await InitialEnrollmentAsync(rk);
+        await WriteKeyMoveAsync(rk, state.Ep + 10, finished: true);
+        var upkeep = new InstanceControlUpkeep(new WatchedRecords(rk.Records, () => kit.RawDst.HashSet(kit.StateKey, StateFields.Id, "moved-on")), kit.Sequence, rk.Store, rk.Recovery, kit.Options, rk.Time, (kind, detail) => rk.Reports.Add((kind, detail)), rk.FinishedFormat);
+
+        await upkeep.CheckOnceAsync(kit.Group, TestContext.Current.CancellationToken);
+
+        (await kit.ReadStateAsync())!.Id.Should().Be("moved-on");
+        rk.Reports.Should().BeEmpty("the enrollment the look began with is gone");
+    }
+
+    [Fact]
+    public async Task A_start_that_acquires_without_moving_the_identity_leaves_the_plain_conflict()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var state = await InitialEnrollmentAsync(rk);
+        await WriteKeyMoveAsync(rk, state.Ep + 10, finished: true);
+        var upkeep = new InstanceControlUpkeep(new WatchedRecords(rk.Records, () => kit.RawDst.HashSet(kit.StateKey, StateFields.PendToken, new string('a', 32))), kit.Sequence, rk.Store, rk.Recovery, kit.Options, rk.Time, (kind, detail) => rk.Reports.Add((kind, detail)), rk.FinishedFormat);
+
+        await upkeep.CheckOnceAsync(kit.Group, TestContext.Current.CancellationToken);
+
+        (await kit.ReadStateAsync())!.Identity.Should().Be(state.Identity, "the acquisition added no new identity");
+        rk.Reports.Should().ContainSingle().Which.Kind.Should().Be("identity_conflict", "the enrollment is no longer unused, so the report cannot say it is");
+    }
+
+    [Fact]
+    public async Task An_enrollment_that_holds_an_acquisition_from_the_start_is_still_reported_as_a_plain_conflict()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var state = await InitialEnrollmentAsync(rk);
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.PendToken, new string('a', 32));
+        await WriteKeyMoveAsync(rk, state.Ep + 10, finished: true);
+
+        await rk.Upkeep.CheckOnceAsync(kit.Group, TestContext.Current.CancellationToken);
+
+        rk.Reports.Should().ContainSingle().Which.Kind.Should().Be("identity_conflict", "an enrollment that is no longer unused still conflicts with the newer identity");
+    }
+    [Fact]
+    public async Task The_report_names_its_group_when_the_node_gives_a_group_aware_callback()
+    {
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var state = await InitialEnrollmentAsync(rk);
+        await WriteKeyMoveAsync(rk, state.Ep + 10, finished: true);
+        var alerts = new List<(string Group, string Code, string Detail)>();
+        var upkeep = new InstanceControlUpkeep(rk.Records, kit.Sequence, rk.Store, rk.Recovery, kit.Options, rk.Time, (kind, detail) => rk.Reports.Add((kind, detail)), rk.FinishedFormat, (group, code, detail) => alerts.Add((group, code, detail)));
+
+        await upkeep.CheckOnceAsync(kit.Group, TestContext.Current.CancellationToken);
+
+        alerts.Should().ContainSingle().Which.Should().Match<(string Group, string Code, string Detail)>(a => a.Group == kit.Group && a.Code == "instance_state_before_key_move");
+        rk.Reports.Should().BeEmpty();
     }
 
     [Fact]
@@ -154,6 +237,19 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
             method.Name == nameof(IDatabase.HashGetAllAsync) ? Task.FromException<HashEntry[]>(new TimeoutException("the source is down")) : InterceptingProxy.Proceed);
         var failing = InterceptingProxy.Wrap<IConnectionMultiplexer>(mux, (method, _) => method.Name == nameof(IConnectionMultiplexer.GetDatabase) ? raw : InterceptingProxy.Proceed);
         return InterceptingProxy.Wrap(prefixed, (method, _) => method.Name == "get_Multiplexer" ? failing : InterceptingProxy.Proceed);
+    }
+
+    // The control records as they are, told about each read of all of them before it is made.
+    private sealed class WatchedRecords(IRecordReader inner, Action onRead) : IRecordReader
+    {
+        public Task<IReadOnlyList<(RecordSide Side, int Slot, IReadOnlyDictionary<string, string> Fields)>> ReadAllAsync(string group, CancellationToken cancellationToken)
+        {
+            onRead();
+            return inner.ReadAllAsync(group, cancellationToken);
+        }
+
+        public Task<IReadOnlyDictionary<string, string>> ReadSampledAsync(string group, ControlSample sample, CancellationToken cancellationToken) =>
+            inner.ReadSampledAsync(group, sample, cancellationToken);
     }
 
     private sealed class UnreadableRecords : IRecordReader

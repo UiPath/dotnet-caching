@@ -33,8 +33,11 @@ internal sealed record StateRecord(
     /// <summary>A checked write broke the move's contract. The group waits for operator reconciliation.</summary>
     public bool HasContractHold => HoldAuto.StartsWith(StateFields.ContractHoldPrefix, StringComparison.Ordinal);
 
-    /// <summary>The durable Off an instance enrollment starts in and nothing has moved past: the bootstrap identity that created it still names it, it has no earlier state, no move and no hold, and no key was ever populated under it. A state a forced initialization wrote carries the same markers and is not one.</summary>
-    public bool IsInitialEnrollment =>
+    /// <summary>The durable Off an instance enrollment starts in and nothing has moved past: the bootstrap identity that created it still names it, it has no earlier state, no move and no hold, and no key was ever populated under it. A state a forced initialization wrote carries the same markers and is not one, and neither is one that holds an acquisition marker of a start that did not finish.</summary>
+    public bool IsInitialEnrollment => HasInitialEnrollmentShape && Field(StateFields.PendToken).Length == 0 && Field(StateFields.PendUncertain).Length == 0;
+
+    /// <summary>The markers of <see cref="IsInitialEnrollment"/> without its condition on acquisition markers: a state that is only on its way to being used still can be in conflict with a newer identity, but is no longer one that nothing has touched.</summary>
+    public bool HasInitialEnrollmentShape =>
         Durable && State == KeyMoveStates.Off && Direction == "none" && NPop == 0 && MoveId is null && HoldOp.Length == 0 && HoldAuto.Length == 0
         && Field(StateFields.FreshInstance) == Id && Prev == FormatPrev(KeyMoveStates.Off, "none", 0, Ep, Id) && Field(StateFields.ForceInitIdentity) != Id;
 
