@@ -22,6 +22,18 @@ public sealed class SampleMergeTests
         SampleMerge.Highest(Record(5), Record(7, "b"))!.Destination.Should().BeNull("the destination's record is the merged one");
     }
 
+    [Theory]
+    [InlineData(9L)]
+    [InlineData(5L)]
+    public void Disagreeing_dst_slots_stay_a_conflict_of_the_destination_whichever_record_ranks_higher(long srcEp)
+    {
+        var merged = SampleMerge.Highest(Record(srcEp, "km"), Record(5, "id") with { Conflicting = true })!;
+
+        merged.DestinationConflicting.Should().BeTrue();
+        merged.DestinationContradicts(FakeStateReader.Record("S0", 5, "id")).Should().BeTrue("the destination's own slots disagree at the enrollment's epoch");
+        SampleMerge.Highest(Record(9, "km"), Record(5, "id"))!.DestinationContradicts(FakeStateReader.Record("S0", 5, "id")).Should().BeFalse();
+    }
+
     [Fact]
     public void A_dst_record_level_with_the_src_is_kept_as_evidence_too()
     {

@@ -141,7 +141,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             await CompleteSweepAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
         }
 
-        RaiseAlerts(group, memory, plan.AlertList);
+        RaiseAlerts(group, memory, services.Monitor?.WithoutPendingConflict(group, plan.AlertList) ?? plan.AlertList);
         var attemptingTransition = plan.Kind is StepKind.Transit or StepKind.Resume;
         // The destination sweep records its own wait, so the step does not clear it first.
         if (!attemptingTransition && plan.Kind != StepKind.SweepDestination)

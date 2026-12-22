@@ -128,7 +128,7 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
         }
     }
 
-    // An initial Off enrollment needs no control rebuild; it is only looked at for a source that has outgrown it. The look is a report and nothing else: whatever it finds, or fails to find, changes no recovery. The whole look, its final reread included, has one deadline of a retry interval, so a stalled read delays the groups after this one by no more than that. Once a conflict is known, a look that runs out of time leaves the plain conflict.
+    // An initial Off enrollment needs no control rebuild; it is only looked at for a source that has outgrown it. The look is a report and nothing else: whatever it finds, or fails to find, changes no recovery. The whole look, its final reread included, has one deadline of a retry interval, so a stalled read delays the groups after this one by no more than that. Once a conflict is known, a look that runs out of time, or whose reread fails, leaves the plain conflict.
     internal async Task DiagnoseInitialAsync(string group, StateRecord state, CancellationToken cancellationToken)
     {
         using var bound = new CancellationTokenSource(options.RetryInterval, time);
@@ -161,16 +161,13 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
 
             Raise(group, KeyMoveGateIds.InstanceStateBeforeKeyMove, advice);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (ex is RedisException or TimeoutException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
+            // The look is optional and the next check makes it again, but a conflict that is already known is told as the plain one, whether the look ran out of time or a read failed: only a reread that answers and shows the enrollment moved on is silent.
             if (conflict)
             {
                 Raise(group, KeyMoveGateIds.IdentityConflict, group);
             }
-        }
-        catch (Exception ex) when (ex is RedisException or TimeoutException)
-        {
-            // The look is optional; the next check makes it again.
         }
     }
     private static (UpkeepVerdict Verdict, (long Ep, string Id)? SrcAhead) Classify(IReadOnlyList<(RecordSide Side, int Slot, IReadOnlyDictionary<string, string> Fields)> all, StateRecord state)

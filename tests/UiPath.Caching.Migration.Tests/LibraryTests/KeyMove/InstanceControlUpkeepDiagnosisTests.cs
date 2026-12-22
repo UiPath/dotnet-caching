@@ -285,6 +285,29 @@ public sealed class InstanceControlUpkeepDiagnosisTests
         _format.Checked.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("redis")]
+    public async Task A_final_reread_that_fails_leaves_the_plain_conflict_instead_of_dropping_it(string failure)
+    {
+        SourceAhead();
+        Exception error = failure == "timeout" ? new TimeoutException("the destination timed out") : new RedisTimeoutException(CommandFlags.None, "the destination timed out", CommandStatus.Sent);
+
+        await Diagnosing(_ => Task.FromException<StateRecord?>(error)).DiagnoseInitialAsync(Group, InitialOff(5), TestContext.Current.CancellationToken);
+
+        _alerts.Should().ContainSingle().Which.Code.Should().Be("identity_conflict");
+    }
+
+    [Fact]
+    public async Task A_failed_source_read_before_any_conflict_is_known_raises_nothing()
+    {
+        _records.Failure = new RedisTimeoutException(CommandFlags.None, "the source timed out", CommandStatus.Sent);
+
+        await Diagnosing(_ => Task.FromResult<StateRecord?>(InitialOff(5))).DiagnoseInitialAsync(Group, InitialOff(5), TestContext.Current.CancellationToken);
+
+        _alerts.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task A_final_reread_that_never_answers_is_given_up_after_the_retry_interval_and_leaves_the_plain_conflict()
     {

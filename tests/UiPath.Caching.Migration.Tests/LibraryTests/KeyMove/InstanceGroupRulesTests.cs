@@ -465,6 +465,95 @@ public sealed class InstanceGroupRulesTests
     }
 
     [Fact]
+    public async Task Destination_slots_that_disagree_at_the_enrollments_epoch_leave_the_plain_conflict_below_a_higher_source_record()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.DestinationRecord = Sample(5, "id", KeyMoveStates.Off, durable: true, np: 0) with { Conflicting = true };
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Finished;
+
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("identity_conflict") && !r.Alerts.Contains("instance_state_before_key_move"));
+        _reader.FormatChecks.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task An_answer_for_a_view_that_was_replaced_during_the_read_is_thrown_away()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        var stall = new TaskCompletionSource<FormatMoveCheck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _reader.FormatHang = stall;
+        var step = monitor.StepAsync(Group, ct);
+        await _reader.FormatCheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        // A catch-up reads another enrollment while the key move is being read.
+        _reader.StoredState = InitialOff(5, "replacement");
+        await monitor.CatchUpAsync(Group, TimeSpan.Zero, ct);
+        stall.SetResult(FormatMoveCheck.Finished);
+        await step.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        monitor.RulesFor(Group).Alerts.Should().Contain("identity_conflict").And.NotContain("instance_state_before_key_move", "the answer was read for an enrollment that is gone");
+        _detailed.Should().BeEmpty();
+        _plain.Should().BeEmpty("the replacement has not been diagnosed yet");
+
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Alerts.Should().Contain("instance_state_before_key_move");
+        _detailed.Should().ContainSingle().Which.Detail.Should().Contain("id replacement");
+        _plain.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_refused_write_does_not_tell_the_plain_conflict_while_the_key_move_is_being_read()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        var stall = new TaskCompletionSource<FormatMoveCheck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _reader.FormatHang = stall;
+        var step = monitor.StepAsync(Group, ct);
+        await _reader.FormatCheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        await monitor.CatchUpAsync(Group, TimeSpan.Zero, ct);
+        stall.SetResult(FormatMoveCheck.Finished);
+        await step.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        _plain.Should().NotContain(a => a.Code == "identity_conflict");
+        _detailed.Should().ContainSingle().Which.Code.Should().Be("instance_state_before_key_move");
+    }
+
+    [Fact]
+    public async Task The_steps_of_a_closed_group_keep_the_plain_conflict_back_while_its_cause_is_being_read_and_tell_it_after()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Unfinished;
+        var stall = new TaskCompletionSource<FormatMoveCheck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _reader.FormatHang = stall;
+        IReadOnlyList<StageAlert> wait = [new StageAlert("identity_conflict", Group), new StageAlert("flag_below_closed", "x")];
+        var step = monitor.StepAsync(Group, ct);
+        await _reader.FormatCheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        var during = monitor.WithoutPendingConflict(Group, wait);
+        monitor.RulesFor(Group).Writes.Should().Be(WriteRule.FailClosed, "the group stays closed on the conflict");
+        stall.SetResult(FormatMoveCheck.Unfinished);
+        await step.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var after = monitor.WithoutPendingConflict(Group, wait);
+
+        during.Should().ContainSingle().Which.Code.Should().Be("flag_below_closed");
+        after.Should().HaveCount(2, "once the key move was read the plain conflict stands");
+        monitor.WithoutPendingConflict("unknown group", wait).Should().HaveCount(2);
+    }
+    [Fact]
     public async Task A_destination_that_holds_the_same_done_identity_leaves_the_plain_conflict()
     {
         var ct = TestContext.Current.CancellationToken;
