@@ -94,6 +94,27 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         report.Counts.GetValueOrDefault(InstanceKeyClass.Control).Should().Be(prefixed ? 1 : 0);
     }
 
+    [Theory]
+    [InlineData(":vers:c", "zset", "")]
+    [InlineData(":vers-anchor:c", "hash", "{app}:")]
+    [InlineData(":vers-seed:c", "string", "{app}:")]
+    [InlineData(":dry", "hash", "{app}:")]
+    [InlineData(":dry:rev", "hash", "")]
+    public async Task A_move_record_with_an_invalid_group_on_the_source_is_invalid(string suffix, string type, string connection)
+    {
+        await using var environment = await MoveTestEnvironment.CreateAsync(fixture, true, openControl: false, allowAdmin: true);
+        RedisKey key = $"{connection}{environment.KeyPrefix}mg:{{a b}}{suffix}";
+        using var views = MoveViews.Create(connection.Length == 0 ? environment.Db : environment.Db.WithKeyPrefix(connection), environment.Db, connection);
+        var side = new InstanceSide(views, RecordSide.Src, new MoveKeyNames(connection, environment.KeyPrefix, cluster: false), new SideCapabilities([], ScanMode.PerShard, false, [], []), [environment.KeyPrefix]);
+        var scanner = Scanner(environment, [[key]], new Dictionary<RedisKey, string> { [key] = type });
+        var inventory = new InstanceInventoryReader(scanner, side, environment.Db, new InstanceKeyRegistration((_, _) => null), TestTime());
+
+        var read = await inventory.ReadAsync(DefaultBudget, Ct);
+
+        read.Invalid.Should().Be(1);
+        read.ForeignSourceKeys.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task Dependency_inventory_distinguishes_databases_and_retains_each_foreign_source_key_once()
     {

@@ -586,6 +586,13 @@ internal sealed class InstanceInventoryReader(
             category = InstanceKeyClass.Invalid;
         }
 
+        if (category == InstanceKeyClass.Control)
+        {
+            // Throws on a malformed group name in the record families no group is read from, so the record counts as invalid.
+            _ = InstanceKeyRegistration.VersionRecordGroup(side.LibraryPrefix, logical, type);
+            _ = type == RedisType.Hash ? InstanceKeyRegistration.ReverseDryRunGroup(side.LibraryPrefix, logical) : null;
+        }
+
         var (group, admissionGroup) = RecordGroups(category, type, logical);
         var unclaimed = category == InstanceKeyClass.Invalid && rules.IsUnclaimedName(side, logical, type);
         // A leftover under the data affix was counted as invalid before the class existed, and one outside it as foreign.

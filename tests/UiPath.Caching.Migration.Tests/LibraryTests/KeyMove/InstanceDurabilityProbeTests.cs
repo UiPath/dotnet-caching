@@ -35,6 +35,38 @@ public sealed class InstanceDurabilityProbeTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_probe_write_stays_outside_the_connection_key_prefix()
+    {
+        const string prefix = "{app}:";
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, prefix: prefix, connectionString: fixture.ConnectionString + ",allowAdmin=true");
+        kit.Topology.Probe = _ => new MasterProbe(1, "noeviction");
+        kit.Topology.Info = (_, text) => HealthyPersistence + text;
+        await using var probe = Probe(kit, wait: 1);
+
+        (await probe.ProbeAsync(Ct)).Reason.Should().BeNull();
+
+        var key = kit.Names.DurabilityProbe(kit.Group, 0);
+        (await kit.Db.KeyExistsAsync(key)).Should().BeTrue();
+        (await kit.ControlDb.KeyExistsAsync(key)).Should().BeFalse("a probe under the prefix is a record of the destination inventory and can leave its primary");
+    }
+
+    [Fact]
+    public async Task The_probe_of_every_cluster_primary_stays_on_it_under_a_tagged_connection_prefix()
+    {
+        await using var kit = await StateKit.ClusterAsync(true, prefix: "{app}:");
+        var masters = (await kit.Real.ReadLayoutAsync(Ct)).Masters.Where(master => master.Slots.Count > 0).ToArray();
+        masters.Length.Should().BeGreaterThan(1);
+
+        foreach (var master in masters)
+        {
+            await using var channel = await kit.Real.OpenAsync(master.Endpoint, Ct);
+            var owner = await channel.ProbeOwnerAsync(kit.Names.DurabilityProbe(kit.Group, master.Slots[0].From));
+
+            EndPointMatch.Same(owner!, master.Endpoint).Should().BeTrue($"the probe of {master.Endpoint} is owned by {owner}");
+        }
+    }
+
+    [Fact]
     public async Task A_probe_write_no_replica_acknowledges_reports_the_wait_and_drops_the_last_proof()
     {
         await using var kit = await KitAsync();
