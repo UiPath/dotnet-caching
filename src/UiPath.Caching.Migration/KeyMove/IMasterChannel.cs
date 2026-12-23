@@ -15,7 +15,12 @@ internal interface IMasterChannel : IAsyncDisposable
 
     IDatabase StateDatabase { get; }
 
+    /// <summary>The view with no connector prefix, for the durability probes only: a prefix with a hash tag would send every master's probe to one slot.</summary>
+    IDatabase ProbeDatabase { get; }
+
     Task<EndPoint?> ControlOwnerAsync(RedisKey key);
 
     Task<EndPoint?> StateOwnerAsync(RedisKey key);
+
+    Task<EndPoint?> ProbeOwnerAsync(RedisKey key);
 }

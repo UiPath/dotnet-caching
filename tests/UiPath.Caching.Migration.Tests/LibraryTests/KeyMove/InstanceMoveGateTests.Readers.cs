@@ -66,9 +66,11 @@ public sealed partial class InstanceMoveGateTests
         }
     }
 
-    [Fact]
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     [Trait("Category", "Integration")]
-    public async Task Start_refuses_a_peer_whose_legacy_state_is_on_the_raw_source_database()
+    public async Task Start_refuses_an_unfinished_peer_state_only_under_the_connection_prefix(bool prefixed)
     {
         var connectionString = TwoServerFixture.Src;
         Assert.SkipUnless(!string.IsNullOrWhiteSpace(connectionString), "Set TWO_SERVER_SRC to the test source.");
@@ -80,19 +82,19 @@ public sealed partial class InstanceMoveGateTests
         const string prefix = "{legacy}:";
         var library = $"peer-{Guid.NewGuid():N}:";
         var names = new MoveKeyNames(prefix, library, cluster: false);
-        var stateKey = names.State(Peer);
+        var stateKey = prefixed ? (RedisKey)(prefix + (string?)names.State(Peer)) : names.State(Peer);
         using var views = MoveViews.Create(db.WithKeyPrefix(prefix), db, prefix);
         var side = new InstanceSide(views, RecordSide.Src, names, Caps() with { SlotEnforced = false }, [library]);
         var scanner = new MasterScanner(connection.GetServers, topology, db.Database, prefix, input.Time, TimeSpan.Zero, attempts: 1);
         var reader = new InstanceInventoryReader(scanner, side, db, new InstanceKeyRegistration((_, _) => null), input.Time);
         var generations = Substitute.For<IGenerationSource>();
         generations.ReadAsync(RecordSide.Src, Arg.Any<CancellationToken>()).Returns(Generation);
+        var scripts = new MoveScripts(db, true, version);
         var source = input.Source with
         {
             Inventory = (budget, refresh, ct) => reader.ReadForGateAsync(generations, RecordSide.Src, budget, refresh, ct),
-            ReadRawPeerState = reader.ReadRawStateAsync,
+            ReadState = new StateStore(views.SourcePrefixed, names, scripts, null!, input.Time).ReadAsync,
         };
-        var scripts = new MoveScripts(db, true, version);
         try
         {
             var caches = StateRecord.EncodeCaches(["a"]);
@@ -102,7 +104,7 @@ public sealed partial class InstanceMoveGateTests
             (await scripts.TransitAsync(stateKey, StateExpectation.Holding(peer.Ep, peer.Id, 1), target)).Should().Be(MoveScripts.Written);
 
             var failures = await BackgroundInventory.GateSettledAsync(() => CheckAsync(input with { Source = source }), found => found, () => reader.GateInventoryFlight);
-            failures.Should().Contain(failure => failure.Gate == "instance.other_groups" && failure.Reason == Peer);
+            failures.Any(failure => failure.Gate == "instance.other_groups" && failure.Reason == Peer).Should().Be(prefixed);
         }
         finally
         {

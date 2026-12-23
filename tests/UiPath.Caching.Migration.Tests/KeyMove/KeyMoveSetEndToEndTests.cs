@@ -40,6 +40,36 @@ public sealed class KeyMoveSetEndToEndTests(RedisFixture fixture)
     }
 
     [Fact]
+    public async Task Every_record_of_an_in_place_move_is_under_the_connection_key_prefix()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 and REDIS_CONNECTION_STRING to run.");
+        var space = "kmpfx" + Guid.NewGuid().ToString("N")[..8];
+        var prefix = space + "app:";
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        var clock = new ObservedClock(await KeyMoveKit.ServerTimeAsync(mux.GetDatabase()));
+        await using var services = Router(fixture.ConnectionString, space, clock, new PrefixingConnector(mux, prefix), prefix);
+        var router = services.GetRequiredService<IRouter>();
+        await RouterTestBase.WaitForLibraryAsync(router, Ct);
+        var operations = services.GetRequiredService<IKeyMoveOperations>();
+        (await operations.InitializeAsync("g", Ct)).Should().BeTrue();
+        await ((Router)router).KeyMove!.Monitor.StepAsync("g", Ct);
+        await operations.RunDryRunAsync("g", cancellationToken: Ct);
+        await operations.RunDryRunAsync("g", reverse: true, Ct);
+
+        var server = mux.GetServer(mux.GetEndPoints()[0]);
+        var records = new List<string>();
+        await foreach (var key in server.KeysAsync(pattern: $"*{space}:mg:*").WithCancellation(Ct))
+        {
+            records.Add(key.ToString());
+        }
+
+        var group = $"{prefix}{space}:mg:{{g}}:";
+        records.Should().Contain([group + "state", group + "dry", group + "dry:rev"])
+            .And.OnlyContain(key => key.StartsWith(prefix, StringComparison.Ordinal));
+        (await operations.GetStatusAsync("g", Ct)).Should().NotBeNull("the status reads the state the move wrote");
+    }
+
+    [Fact]
     public async Task The_drain_path_stores_what_the_set_cache_serializes_and_takes_its_default_life()
     {
         await using var kit = await KeyMoveSetKit.CreateAsync(fixture);
@@ -59,7 +89,7 @@ public sealed class KeyMoveSetEndToEndTests(RedisFixture fixture)
             .And.BeGreaterThan(await kit.ReferenceAsync(runtime.PolicyLife(null) / 2));
     }
 
-    private static ServiceProvider Router(string connection, string space, TimeProvider clock)
+    private static ServiceProvider Router(string connection, string space, TimeProvider clock, IRedisConnector? connector = null, string keyPrefix = "")
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -73,6 +103,12 @@ public sealed class KeyMoveSetEndToEndTests(RedisFixture fixture)
         }).Build();
         var services = new ServiceCollection().AddLogging().AddSingleton(clock);
         services.AddCaching(configuration, builder => builder.AddRedisConnection().AddRedis().AddQueueRedis());
+        if (connector is not null)
+        {
+            services.AddSingleton(connector);
+            services.Configure<RedisCacheOptions>(options => options.KeyPrefix = keyPrefix);
+        }
+
         services.AddCachingRouter(
             configuration,
             router => router

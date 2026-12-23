@@ -14,8 +14,9 @@ internal sealed class MasterChannel : IMasterChannel
         var database = mux.GetDatabase();
         ControlDatabase = connectorPrefix.Length == 0 ? database : database.WithKeyPrefix(connectorPrefix);
         Control = new MoveScripts(ControlDatabase, useScripts, serverVersion);
-        StateDatabase = database;
-        State = new MoveScripts(database, useScripts, serverVersion);
+        StateDatabase = ControlDatabase;
+        ProbeDatabase = database;
+        State = Control;
     }
 
     public EndPoint Endpoint { get; }
@@ -28,9 +29,13 @@ internal sealed class MasterChannel : IMasterChannel
 
     public IDatabase StateDatabase { get; }
 
+    public IDatabase ProbeDatabase { get; }
+
     public Task<EndPoint?> ControlOwnerAsync(RedisKey key) => ControlDatabase.IdentifyEndpointAsync(key, CommandFlags.DemandMaster);
 
     public Task<EndPoint?> StateOwnerAsync(RedisKey key) => StateDatabase.IdentifyEndpointAsync(key, CommandFlags.DemandMaster);
+
+    public Task<EndPoint?> ProbeOwnerAsync(RedisKey key) => ProbeDatabase.IdentifyEndpointAsync(key, CommandFlags.DemandMaster);
 
     public async ValueTask DisposeAsync() => await _mux.DisposeAsync().ConfigureAwait(false);
 }

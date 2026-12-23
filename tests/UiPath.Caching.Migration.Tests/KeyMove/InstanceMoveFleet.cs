@@ -150,7 +150,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         var token = Guid.NewGuid().ToString("N");
         var stateId = move.StateId ?? id;
         await using var src = await ConnectionMultiplexer.ConnectAsync(_sourceEndpoint);
-        await src.GetDatabase().HashSetAsync(
+        await src.GetDatabase().WithKeyPrefix(SourcePrefix).HashSetAsync(
             new MoveKeyNames(string.Empty, LibraryPrefix, cluster: false).State(Group),
             [
                 new(StateFields.State, KeyMoveStates.Done), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.Ep, 3), new(StateFields.Id, stateId),

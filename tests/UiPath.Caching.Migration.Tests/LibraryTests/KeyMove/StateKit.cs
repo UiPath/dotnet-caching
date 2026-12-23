@@ -21,11 +21,11 @@ internal sealed class StateKit : IAsyncDisposable
         Group = group ?? "g" + Guid.NewGuid().ToString("N")[..12];
         var database = mux.GetDatabase();
         ControlDb = prefix.Length == 0 ? database : StackExchange.Redis.KeyspaceIsolation.DatabaseExtensions.WithKeyPrefix(database, prefix);
-        Scripts = new MoveScripts(database, useScripts, version);
+        Scripts = new MoveScripts(ControlDb, useScripts, version);
         Real = new MultiplexerTopology(mux, prefix, useScripts, version, options.ExpectedReplicasPerMaster, barrierWait: options.BarrierWait);
         Topology = new HookedTopology(Real);
         Sampler = new ControlSampler(ControlDb, names, Topology);
-        Store = new StateStore(database, names, Scripts, Sampler, Time);
+        Store = new StateStore(ControlDb, names, Scripts, Sampler, Time);
         Sequence = new TransitionSequence(Topology, names, options, Time, Report);
         Records = new ControlRecordReader(ControlDb, names);
         Recovery = new StateRecovery(Store, Store, Records, Sequence, Time);
@@ -83,7 +83,7 @@ internal sealed class StateKit : IAsyncDisposable
         return new StateKit(mux, new MoveKeyNames(prefix, Library, cluster: false), options ?? new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0 }, useScripts, fixture.ServerVersion, prefix);
     }
 
-    /// <summary>The in-place move of a group over the source of a two-server kit, with its state raw and its control records under the connection's key prefix, as the application's node keeps them.</summary>
+    /// <summary>The in-place move of a group over the source of a two-server kit, with its state and control records under the connection's key prefix, as the application's node keeps them.</summary>
     public static StateKit OverSource(TwoServerKit two) =>
         new(two.SrcMux, two.Placement.Names(RecordSide.Src), new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction" }, true, two.SrcCapabilities.Version, two.SrcPrefix, two.Group);
 
@@ -115,7 +115,7 @@ internal sealed class StateKit : IAsyncDisposable
     {
         try
         {
-            await Db.KeyDeleteAsync(StateKey);
+            await ControlDb.KeyDeleteAsync(StateKey);
             foreach (var chunk in Names.ControlRecords(Group).Chunk(512))
             {
                 await Task.WhenAll(chunk.Select(r => ControlDb.KeyDeleteAsync(r.Key)));

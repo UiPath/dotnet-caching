@@ -27,10 +27,10 @@ internal sealed class FormatMoveRun : IAsyncDisposable
         Kit.Facts.AcceptRefill = true;
         var claimDb = claimConnection.GetDatabase().WithKeyPrefix(two.SrcPrefix);
         Claims = new ClaimStore(claimDb, two.Placement.Claim(RecordSide.Src).Key, true, two.SrcCapabilities.Version);
-        var tokens = new StateAcquisitionTokens(State.Scripts, State.Db, State.Names.State);
-        Claim = new RouterMoveClaim(Claims, State.Db, tokens, State.Options, State.Time);
+        var tokens = new StateAcquisitionTokens(State.Scripts, State.ControlDb, State.Names.State);
+        Claim = new RouterMoveClaim(Claims, State.ControlDb, tokens, State.Options, State.Time);
         _units = new MultiplexerScanUnits(() => claimConnection);
-        _control = State.Db.WithKeyPrefix(two.SrcPrefix);
+        _control = State.ControlDb;
         _sweep = new DoneSweep(_units, State.Topology, _control, State.Names, new FakeKeySpace("std", two.Group + ":residue:"), State.Options, State.Time);
         _driver = Kit.CreateDriver(Claim, sweeps ? SweepAsync : null);
         Removal = new GroupRemoval(State.Store, State.Scripts, State.Scripts, State.Names, Claim.DropAsync);
@@ -82,6 +82,13 @@ internal sealed class FormatMoveRun : IAsyncDisposable
     {
         await ToStageAsync(KeyMoveStates.Done);
         return await StepUntilAsync(async state => state.State == KeyMoveStates.Done && state.Swept == state.Id && (await ClaimValueAsync())?.Status == ClaimGrammar.Closed);
+    }
+
+    /// <summary>Lowers the flag of every node to off and steps the leader loop until the group is durable at off with nothing left to sweep.</summary>
+    public async Task<StateRecord> ToOffAsync()
+    {
+        Kit.Fleet.All(node => node.Fl = 0);
+        return await StepUntilAsync(state => Task.FromResult(state.State == KeyMoveStates.Off && state.Durable && state.Field(StateFields.DestinationSweepPending) != state.Id));
     }
 
     /// <summary>The leader stops and releases its lease, as the node does when its lease loop ends.</summary>
