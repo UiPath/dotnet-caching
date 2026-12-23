@@ -5,12 +5,14 @@ internal sealed class InstanceStreamDrain(StreamDrainGate gate, Func<string, IRe
 {
     internal const string Unavailable = "unavailable";
 
-    /// <summary>Null once every stream of the group is marked for this move; else the first stream left and why.</summary>
+    /// <summary>Null once every stream of the group is marked for this move, and on the way back also gone again; else the first stream left and why.</summary>
     public async Task<string?> LeftAsync(string group, StateRecord state, CancellationToken cancellationToken)
     {
         foreach (var stream in streamsOf(group))
         {
-            if (StreamDrainGate.IsDrained(state, stream))
+            // On the way back a marked stream is retired again, which answers at once for one that is gone: a node that had not read the stamp yet, or
+            // one of an earlier build, may have written it again, and the step waits until that stream is drained too.
+            if (StreamDrainGate.IsDrained(state, stream) && state.Direction != MoverPasses.Reverse)
             {
                 continue;
             }

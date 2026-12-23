@@ -29,17 +29,21 @@ internal sealed class SideViewStability(TimeProvider time, TimeSpan advertFresh)
     }
 
     /// <summary>Reads and observes the source adverts: one more read of a node list per pass. A source that cannot be read starts its view over, and so does a read that another caller cancelled while sharing it: only the caller's own cancellation ends the pass.</summary>
-    public async Task ObserveSourceAsync(string group, IAdvertSource source, CancellationToken cancellationToken)
+    /// <returns>The source adverts read; null when they could not be read.</returns>
+    public async Task<IReadOnlyList<NodeAdvert>?> ObserveSourceAsync(string group, IAdvertSource source, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(source);
         try
         {
-            _source.Observe(group, await source.ReadAsync(cancellationToken).ConfigureAwait(false), advertFresh);
+            var adverts = await source.ReadAsync(cancellationToken).ConfigureAwait(false);
+            _source.Observe(group, adverts, advertFresh);
+            return adverts;
         }
         catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException or InvalidOperationException or IOException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
             // A view that could not be read is not one that stayed the same.
             _source.Reset(group);
+            return null;
         }
     }
 

@@ -169,6 +169,66 @@ public class StepPlannerSetsTests
         (await DecideAsync(waiting with { Facts = new FakeGroupFacts() })).FieldList.Should().BeEmpty("a move in one instance publishes once");
     }
 
+    // The router refreshes its two adverts apart, so a node of an older build may still be listed on the source after its destination entry was pruned.
+    [Fact]
+    public async Task The_way_back_at_copied_holds_the_stamp_for_an_older_node_listed_on_the_source_alone_or_a_source_list_it_could_not_read()
+    {
+        var (state, _, _, _, input) = Case("X10");
+        var waiting = input(state, null) with { Facts = new FakeGroupFacts { OnInstances = true }, StreamsLeft = () => Task.FromResult<string?>(null) };
+        var older = Advert("old", listensBoth: false, acks: Copied) with { Age = TimeSpan.FromMinutes(1) };
+
+        var behind = await DecideAsync(waiting with { SourceAdvertised = [.. waiting.Advertised, older] });
+        behind.FieldList.Should().NotContain(f => f.Field == StateFields.WayBackSourceOnly, "the older node is still listed on the source");
+        behind.AlertList.Should().Contain(new StageAlert("stage_pending", $"{KeyMoveGateIds.WayBackSourceOnly}:old"));
+
+        var unread = await DecideAsync(waiting with { SourceAdvertised = null });
+        unread.FieldList.Should().NotContain(f => f.Field == StateFields.WayBackSourceOnly, "an unread node list may hold an older node");
+        unread.AlertList.Should().Contain(new StageAlert("stage_pending", $"{KeyMoveGateIds.WayBackSourceOnly}:src_unread"));
+
+        // A node whose destination advert acknowledged the way back adopted it, whatever its older source advert says.
+        var acknowledged = Advert("old", listensBoth: false, acks: state);
+        var mixed = waiting with { Fresh = [.. waiting.Fresh, acknowledged], Advertised = [.. waiting.Advertised, acknowledged], SourceAdvertised = [.. waiting.Advertised, older] };
+        (await DecideAsync(mixed)).FieldList.Should().Contain((StateFields.WayBackSourceOnly, state.Id));
+    }
+
+    // The destination's streams are retired only once the stamp is written: before it, every node still publishes there.
+    [Fact]
+    public async Task Over_two_instances_the_way_back_retires_no_stream_before_the_stamp_is_written()
+    {
+        var (state, _, code, _, input) = Case("X10");
+        var asked = 0;
+        var streams = () =>
+        {
+            asked++;
+            return Task.FromResult<string?>(null);
+        };
+        var onInstances = new FakeGroupFacts { OnInstances = true };
+
+        var unstamped = await DecideAsync(input(state, null) with { Facts = onInstances, StreamsLeft = streams });
+        unstamped.Kind.Should().Be(StepKind.None);
+        unstamped.AlertList.Should().Contain(new StageAlert(code, $"{KeyMoveGateIds.WayBackStreamsDrained}:{KeyMoveGateIds.WayBackSourceOnly}"));
+        unstamped.FieldList.Should().Contain((StateFields.WayBackSourceOnly, state.Id), "the stamp goes out on this step and the retire follows on a later one");
+        asked.Should().Be(0);
+
+        (await DecideAsync(input(state.With((StateFields.WayBackSourceOnly, state.Id)), null) with { Facts = onInstances, StreamsLeft = streams })).Spec!.Code.Should().Be("X10");
+        asked.Should().Be(1);
+    }
+
+    // A node of an earlier build publishes on the destination whatever the stamp says, so a retire that waits names it.
+    [Fact]
+    public async Task A_stamped_way_back_that_waits_on_a_stream_names_the_nodes_of_an_earlier_build()
+    {
+        var (state, _, _, _, input) = Case("X10");
+        var stamped = state.With((StateFields.WayBackSourceOnly, state.Id));
+        var acknowledged = Advert("old", listensBoth: false, acks: stamped);
+        var waiting = input(stamped, null) with { Facts = new FakeGroupFacts { OnInstances = true }, StreamsLeft = () => Task.FromResult<string?>("s1=NotDrained") };
+
+        var plan = await DecideAsync(waiting with { Fresh = [.. waiting.Fresh, acknowledged], Advertised = [.. waiting.Advertised, acknowledged] });
+
+        plan.AlertList.Should().Contain(new StageAlert("stage_pending", $"{KeyMoveGateIds.WayBackSourceOnly}:publishing=old"));
+        (await DecideAsync(waiting)).AlertList.Should().NotContain(a => a.Detail.StartsWith(KeyMoveGateIds.WayBackSourceOnly, StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task A_group_with_no_set_cache_reads_no_side()
     {

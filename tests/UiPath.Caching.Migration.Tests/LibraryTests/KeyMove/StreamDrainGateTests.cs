@@ -506,6 +506,56 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         }
     }
 
+    // A node that had not read the stamp of the way back at copied, or one of an earlier build, can write a retired stream again; it is drained again
+    // before the step leaves, while a mark of the forward close still stands.
+    [Fact]
+    public async Task On_the_way_back_a_marked_stream_written_again_is_not_skipped_until_it_is_drained_again()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var stream = $"back{Guid.NewGuid():N}";
+        var (gate, state) = await ReadyAsync(kit, MoverPasses.Reverse);
+        var drain = new InstanceStreamDrain(gate, _ => [stream]);
+
+        try
+        {
+            (await drain.LeftAsync(kit.Group, state, TestContext.Current.CancellationToken)).Should().BeNull("an absent stream retires at once");
+            var marked = (await kit.ReadStateAsync())!;
+            StreamDrainGate.IsDrained(marked, stream).Should().BeTrue();
+
+            await kit.RawDst.StreamAddAsync(stream, "f", "1");
+            (await drain.LeftAsync(kit.Group, marked, TestContext.Current.CancellationToken)).Should().Be($"{stream}={StreamRetireOutcome.NotDrained}");
+
+            await kit.RawDst.StreamCreateConsumerGroupAsync(stream, "a", StreamConstants.StreamStart);
+            await kit.RawDst.StreamReadGroupAsync(stream, "a", "c", ">");
+            await kit.RawDst.StreamAcknowledgeAsync(stream, "a", (await kit.RawDst.StreamRangeAsync(stream))[0].Id);
+            (await drain.LeftAsync(kit.Group, marked, TestContext.Current.CancellationToken)).Should().BeNull();
+            (await kit.RawDst.KeyExistsAsync(stream)).Should().BeFalse();
+        }
+        finally
+        {
+            await kit.RawDst.KeyDeleteAsync(stream);
+        }
+    }
+
+    [Fact]
+    public async Task A_mark_of_the_forward_close_still_skips_its_stream()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var stream = $"fwd{Guid.NewGuid():N}";
+        var (gate, state) = await ReadyAsync(kit);
+        var drain = new InstanceStreamDrain(gate, _ => [stream]);
+
+        try
+        {
+            (await drain.LeftAsync(kit.Group, state, TestContext.Current.CancellationToken)).Should().BeNull();
+            await kit.RawSrc.StreamAddAsync(stream, "f", "1");
+            (await drain.LeftAsync(kit.Group, (await kit.ReadStateAsync())!, TestContext.Current.CancellationToken)).Should().BeNull("the forward close is unchanged");
+        }
+        finally
+        {
+            await kit.RawSrc.KeyDeleteAsync(stream);
+        }
+    }
     private static Task<StreamRetireOutcome> Retire(StreamDrainGate gate, TwoServerKit kit, StateRecord state) =>
         gate.RetireAsync(kit.Group, state, Stream, TestContext.Current.CancellationToken);
 

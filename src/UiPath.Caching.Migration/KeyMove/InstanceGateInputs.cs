@@ -58,8 +58,8 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         };
     }
 
-    /// <summary>Reads the source adverts on a leader pass and feeds the source stability tracker, so the time a view has been stable counts from when the leader first saw it and not from the first pass that reaches a gate. The read is one more of a node list per pass.</summary>
-    public Task ObserveSourceAsync(string group, CancellationToken cancellationToken) =>
+    /// <summary>Reads the source adverts on a leader pass and feeds the source stability tracker, so the time a view has been stable counts from when the leader first saw it and not from the first pass that reaches a gate. The read is one more of a node list per pass, and its adverts go to the planner; null when the read failed.</summary>
+    public Task<IReadOnlyList<NodeAdvert>?> ObserveSourceAsync(string group, CancellationToken cancellationToken) =>
         _views.ObserveSourceAsync(group, gates.SourceAdverts, cancellationToken);
 
     /// <summary>Observes the destination adverts the pass read, and returns how long that view has stayed the same.</summary>

@@ -174,7 +174,10 @@ internal static class PlannerKit
             () => mover.DrainAsync(Group, state, CancellationToken.None),
             () => mover.ResidueInventoryAsync(Group, state, CancellationToken.None),
             () => Task.FromResult(retire ?? RetireVerdict.Done),
-            sets);
+            sets)
+        {
+            SourceAdvertised = nodes,
+        };
     }
 
     // The off state with a recent dry run, so every start gate holds.
