@@ -15,8 +15,30 @@ public sealed class InstanceBroadcastPlanTests
         { KeyMoveStates.Done, MoverPasses.Forward, false, true, true },
         { KeyMoveStates.Preparing, MoverPasses.Reverse, true, true, false },
         { KeyMoveStates.Copying, MoverPasses.Reverse, true, true, false },
-        { KeyMoveStates.Copied, MoverPasses.Reverse, true, true, false },
+        { KeyMoveStates.Copied, MoverPasses.Reverse, true, false, false },
     };
+
+    // The way back retires the destination's streams at copied; a node that still published there would keep them growing under a steady write load.
+    [Fact]
+    public void The_way_back_at_copied_publishes_nothing_on_the_destination_it_retires()
+    {
+        var copiedBack = FakeStateReader.Record(KeyMoveStates.Copied, 3, direction: MoverPasses.Reverse);
+
+        InstanceBroadcastPlan.Publishes(copiedBack, RecordSide.Dst).Should().BeFalse();
+        InstanceBroadcastPlan.Publishes(copiedBack, RecordSide.Src).Should().BeTrue();
+    }
+
+    // From copying-back on, the nodes acknowledged returning, so each listens on the source, and so does any state that follows.
+    [Theory]
+    [InlineData(KeyMoveStates.Copying, MoverPasses.Reverse)]
+    [InlineData(KeyMoveStates.Copied, MoverPasses.Reverse)]
+    [InlineData(KeyMoveStates.Off, "none")]
+    public void No_node_listens_on_the_destination_once_the_way_back_has_left_returning(string state, string direction)
+    {
+        var record = FakeStateReader.Record(state, 3, direction: direction);
+
+        InstanceBroadcastPlan.Listens(record).Should().Be(RecordSide.Src);
+    }
 
     [Theory]
     [MemberData(nameof(Plan))]
