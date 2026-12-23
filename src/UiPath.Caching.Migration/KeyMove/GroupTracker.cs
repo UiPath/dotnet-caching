@@ -37,7 +37,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private (long Ep, string Id, bool Finished)? _priorKeyMove;
     private (long Ep, string Id, string State)? _priorAttempt;
     private long _conflictGeneration;
-    private bool _priorConflict;
+    private (long Ep, string Id, string State)? _priorConflict;
 
     public GroupRegistration Registration { get; } = registration;
 
@@ -259,7 +259,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         }
     }
 
-    /// <summary>Applies the answer of a diagnosis, null for a read that failed or ran out of time, to the view it was read for. A view that has been replaced since, in its sample or in its state identity, or whose conflict has cleared since, even if it came back, takes nothing and the answer is false. The answer is kept apart from <see cref="FormatChecked"/>, which is the evidence that lets an absent state follow Off: a diagnosis of a conflict never authorizes a write.</summary>
+    /// <summary>Applies the answer of a diagnosis, null for a read that failed or ran out of time, to the view it was read for. A view that has been replaced since, in its sample or in its state identity, or whose conflict has cleared or changed identity since, even if it came back, takes nothing and the answer is false. The answer is kept apart from <see cref="FormatChecked"/>, which is the evidence that lets an absent state follow Off: a diagnosis of a conflict never authorizes a write.</summary>
     public bool PriorStateChecked(PriorStateDiagnosis target, FormatMoveCheck? check)
     {
         lock (_gate)
@@ -383,17 +383,19 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     // The source keeps a finished format move's control records until the instance move's first transition clears them.
     private bool IsFinishedFormatMove(ControlSample sample) => _formatCheck is { Finished: true } check && check.Ep == sample.Ep && check.Id == sample.Id;
 
-    // A diagnosis, attempted or in flight, belongs to one conflict: once the view stops holding it, whether the enrollment was replaced, the source cannot be read or the destination cannot be, the next time it holds is a new conflict with a diagnosis of its own. The generation moves on each time the conflict is set or cleared. Called under the lock.
+    // A diagnosis, attempted or in flight, belongs to one conflict: once the view stops holding it, whether the enrollment was replaced, the source cannot be read or the destination cannot be, the next time it holds is a new conflict with a diagnosis of its own. The generation moves on each time the conflict is set or cleared, or either of its identities changes. Called under the lock.
     private void TrackPriorConflict()
     {
-        var conflict = _state is { } record && _sample is { } sample && _srcReadAlert is null && !_dstReadFailed && IsPriorToKeyMove(record, sample);
+        (long Ep, string Id, string State)? conflict = _state is { } record && _sample is { } sample && _srcReadAlert is null && !_dstReadFailed && IsPriorToKeyMove(record, sample)
+            ? (sample.Ep, sample.Id, record.Identity)
+            : null;
         if (conflict != _priorConflict)
         {
             _priorConflict = conflict;
             _conflictGeneration++;
         }
 
-        if (!conflict)
+        if (conflict is null)
         {
             _priorAttempt = null;
         }

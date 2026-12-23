@@ -650,6 +650,32 @@ public sealed class InstanceGroupRulesTests
     }
 
     [Fact]
+    public async Task An_answer_for_an_identity_that_changed_and_came_back_during_the_read_is_thrown_away()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        var stall = new TaskCompletionSource<FormatMoveCheck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _reader.FormatHang = stall;
+        var step = monitor.StepAsync(Group, ct);
+        await _reader.FormatCheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        _reader.SampledRecord = Sample(9, "km2", KeyMoveStates.Done, durable: true, np: 0);
+        await monitor.CatchUpAsync(Group, TimeSpan.Zero, ct);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        await monitor.CatchUpAsync(Group, TimeSpan.Zero, ct);
+        stall.SetResult(FormatMoveCheck.Other);
+        await step.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        _reader.FormatHang = null;
+        _reader.FormatResult = FormatMoveCheck.Finished;
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Alerts.Should().Contain("instance_state_before_key_move", "the answer was read while another identity was visible, so the identity is read again");
+    }
+
+    [Fact]
     public async Task The_leader_filter_reads_the_pending_diagnosis_and_the_view_together()
     {
         var ct = TestContext.Current.CancellationToken;
