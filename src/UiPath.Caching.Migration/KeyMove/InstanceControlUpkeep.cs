@@ -134,6 +134,7 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
         using var bound = new CancellationTokenSource(options.RetryInterval, time);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, bound.Token);
         var conflict = false;
+        (string Code, string Detail)? found = null;
         try
         {
             var (verdict, srcAhead) = await SourceAheadOfInitialAsync(group, state, linked.Token).ConfigureAwait(false);
@@ -153,21 +154,23 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
             }
 
             // A pending acquisition adds nothing to the identity but ends the unused enrollment, so only the plain conflict stands for it.
-            if (advice is null || !now.IsInitialEnrollment)
-            {
-                Raise(group, KeyMoveGateIds.IdentityConflict, group);
-                return;
-            }
-
-            Raise(group, KeyMoveGateIds.InstanceStateBeforeKeyMove, advice);
+            found = advice is null || !now.IsInitialEnrollment
+                ? (KeyMoveGateIds.IdentityConflict, group)
+                : (KeyMoveGateIds.InstanceStateBeforeKeyMove, advice);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
             // The look is optional and the next check makes it again, but a conflict that is already known is told as the plain one, whether the look ran out of time or a read failed: only a reread that answers and shows the enrollment moved on is silent.
             if (conflict)
             {
-                Raise(group, KeyMoveGateIds.IdentityConflict, group);
+                found = (KeyMoveGateIds.IdentityConflict, group);
             }
+        }
+
+        // Delivered outside the catch: a failure of the callback is not a failed look, and adds no second alert.
+        if (found is { } raised)
+        {
+            Raise(group, raised.Code, raised.Detail);
         }
     }
     private static (UpkeepVerdict Verdict, (long Ep, string Id)? SrcAhead) Classify(IReadOnlyList<(RecordSide Side, int Slot, IReadOnlyDictionary<string, string> Fields)> all, StateRecord state)

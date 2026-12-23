@@ -325,6 +325,27 @@ public sealed class InstanceControlUpkeepDiagnosisTests
         _alerts.Should().ContainSingle().Which.Code.Should().Be("identity_conflict");
     }
 
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("redis")]
+    public async Task A_failed_alert_callback_is_not_taken_for_a_failed_read_and_adds_no_plain_conflict(string failure)
+    {
+        SourceAhead();
+        Exception error = failure == "timeout" ? new TimeoutException("the alert sink timed out") : new RedisTimeoutException(CommandFlags.None, "the alert sink timed out", CommandStatus.Sent);
+        var codes = new List<string>();
+        Action<string, string, string> sink = (_, code, _) =>
+        {
+            codes.Add(code);
+            throw error;
+        };
+        var upkeep = new InstanceControlUpkeep(_records, null!, null!, null!, _options, _time, null, _format, sink, (_, _) => Task.FromResult<StateRecord?>(InitialOff(5)));
+
+        var act = () => upkeep.DiagnoseInitialAsync(Group, InitialOff(5), TestContext.Current.CancellationToken);
+
+        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeSameAs(error);
+        codes.Should().Equal("instance_state_before_key_move");
+    }
+
     [Fact]
     public async Task A_failed_source_read_before_any_conflict_is_known_raises_nothing()
     {
