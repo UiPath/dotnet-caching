@@ -244,6 +244,11 @@ internal sealed record InstanceKeyRegistration(
         return ownedData ? InstanceKeyClass.Invalid : InstanceKeyClass.ForeignSource;
     }
 
+    /// <summary>Whether a name wrapped as a whole in a hash tag is an accepted foreign key, judged by the name inside the tag. Such a key is never data of the move, and any doubt about the name keeps it foreign.</summary>
+    public bool AcceptsWrapped(InstanceSide side, string inner, RedisType type) =>
+        !side.IsDestination && FinalScanPatterns is not null && InPlaceOwnership(side, inner) is (null, false) &&
+        IsAcceptedForeign(side, inner, type, Matches(PinnedPatterns, inner));
+
     // A cache that excludes a key by its ownership predicate does not claim it, as the drain gate reads it; a parser or predicate that throws leaves the key claimed.
     private static bool Claims(Func<string, string?> parse, Func<string, bool>? owns, string key)
     {

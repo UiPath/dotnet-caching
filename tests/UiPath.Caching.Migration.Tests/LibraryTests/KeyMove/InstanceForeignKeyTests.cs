@@ -169,6 +169,87 @@ public sealed class InstanceForeignKeyTests
         limited.Where(m => m.Name == KeyMoveTelemetry.LeftoverCapInstrument).Select(m => m.Value).Should().Equal(9d);
     }
 
+    [Theory]
+    [InlineData("string")]
+    [InlineData("hash")]
+    [InlineData("stream")]
+    public async Task A_foreign_key_wrapped_as_a_whole_in_a_hash_tag_is_accepted_by_the_name_inside_it(string type)
+    {
+        var inventory = await ReadAsync(Raw("{app:old}", type));
+
+        inventory.ForeignLeftovers.Keys.Should().Equal(Convert.ToHexString("{app:old}"u8));
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.ForeignLeftover).Should().Be(1);
+        inventory.ForeignSourceKeys.Should().BeEmpty();
+        inventory.Movable.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_wrapped_foreign_key_without_an_expiry_is_counted_as_one()
+    {
+        var primary = Raw("{app:old}", "string");
+        primary.RemainingLifetimes["{app:old}"] = -1;
+
+        var inventory = await ReadAsync(primary);
+
+        (inventory.ForeignLeftovers.Count, inventory.ForeignLeftovers.NoTtl).Should().Be((1L, 1L));
+    }
+
+    [Theory]
+    [InlineData("{app:st:items}", "stream", "it is a stream of the library")]
+    [InlineData("{app:claimed}", "string", "a cache claims it")]
+    [InlineData("{app:shared:1}", "string", "a scan pattern of a registered cache matches it")]
+    [InlineData("{app:rows:1}", "string", "an in-place cache claims it")]
+    [InlineData("{app:lib:orphan}", "string", "it is under the data affix")]
+    [InlineData("{app:mg:other}", "string", "the name is reserved")]
+    [InlineData("{app:pinned}", "string", "it is pinned")]
+    [InlineData("{app:}", "string", "there is no name inside the tag")]
+    [InlineData("{app:mod}", "ReJSON-RL", "a module type is no native type")]
+    public async Task A_wrapped_key_that_fails_the_safety_test_stays_foreign(string key, string type, string because)
+    {
+        var inventory = await ReadAsync(Raw(key, type), registration: Wrapping());
+
+        inventory.ForeignLeftovers.Count.Should().Be(0, because);
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource).Should().Be(1, because);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task A_wrapped_key_stays_foreign_on_the_destination_and_with_the_setting_off(bool destination, bool accept)
+    {
+        var primary = Raw("{app:old}", "string");
+
+        var inventory = await ReadAsync(primary, destination ? RecordSide.Dst : RecordSide.Src, Registration() with { AcceptForeignKeys = accept });
+
+        inventory.ForeignLeftovers.Count.Should().Be(0);
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource).Should().Be(1);
+        primary.LifetimeReads.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("{app:old}:x")]
+    [InlineData("{app:old")]
+    public async Task A_name_the_tagged_scan_does_not_take_is_not_read(string key)
+    {
+        var inventory = await ReadAsync(Raw(key, "string"));
+
+        inventory.Classes.Should().BeEmpty();
+    }
+
+    private static InstanceKeyRegistration Wrapping() => Registration() with
+    {
+        StreamPatterns = ["st:*"],
+        PinnedPatterns = ["pinned"],
+        InPlaceLeftoverPatterns = [new InPlaceLeftoverPattern("rows", "rows:*")],
+    };
+
+    private static ScriptedPrimary Raw(string key, string type)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [key] = type };
+        return primary;
+    }
+
     private static string Ack(string scope, string group) => RedisCutoverStore.RecordNames(scope, group).Last();
 
     private static ScriptedPrimary Keys(params (string Logical, string Type)[] keys)

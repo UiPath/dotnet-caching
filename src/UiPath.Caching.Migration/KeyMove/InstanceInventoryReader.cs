@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Unicode;
 using UiPath.Caching.Broadcast.Redis;
 
 namespace UiPath.Caching.Migration.KeyMove;
@@ -557,10 +558,10 @@ internal sealed class InstanceInventoryReader(
     }
 
     private InventoryEntry ClassifyKey(int database, RedisKey key, RedisType type, InstanceKeyRegistration rules) =>
-        ClassifyOutsideRules(database, key, type, out var logical) ?? ClassifyByRules(key, type, logical!, rules);
+        ClassifyOutsideRules(database, key, type, rules, out var logical) ?? ClassifyByRules(key, type, logical!, rules);
 
     // The keys whose class does not depend on the registered rules: another database, the library's own records, names outside the connector prefix.
-    private InventoryEntry? ClassifyOutsideRules(int database, RedisKey key, RedisType type, out string? logical)
+    private InventoryEntry? ClassifyOutsideRules(int database, RedisKey key, RedisType type, InstanceKeyRegistration rules, out string? logical)
     {
         logical = null;
         if (database != raw.Database)
@@ -568,7 +569,14 @@ internal sealed class InstanceInventoryReader(
             return new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);
         }
 
-        return side.TryGetLogicalKey(key, out logical) ? null : new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);
+        if (side.TryGetLogicalKey(key, out logical))
+        {
+            return null;
+        }
+
+        // A key the tagged scan found has no logical name, but the name inside its tag can still be judged.
+        var accepted = side.ScopedName(key) is { } name && Utf8.IsValid(name) && rules.AcceptsWrapped(side, Encoding.UTF8.GetString(name), type);
+        return new InventoryEntry(key, type, accepted ? InstanceKeyClass.ForeignLeftover : InstanceKeyClass.ForeignSource, null, null);
     }
 
     private InventoryEntry ClassifyByRules(RedisKey key, RedisType type, string logical, InstanceKeyRegistration rules)
