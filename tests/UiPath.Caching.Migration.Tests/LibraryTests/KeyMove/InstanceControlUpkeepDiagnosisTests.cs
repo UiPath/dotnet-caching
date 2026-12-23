@@ -325,6 +325,45 @@ public sealed class InstanceControlUpkeepDiagnosisTests
         _alerts.Should().ContainSingle().Which.Code.Should().Be("identity_conflict");
     }
 
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("redis")]
+    [InlineData("cancelled")]
+    public async Task A_failed_alert_callback_stays_in_the_look_and_adds_no_plain_conflict(string failure)
+    {
+        SourceAhead();
+        var codes = new List<string>();
+        void Sink(string _, string code, string _1)
+        {
+            codes.Add(code);
+            throw SinkFailure(failure);
+        }
+
+        var upkeep = new InstanceControlUpkeep(_records, null!, null!, null!, _options, _time, null, _format, Sink, (_, _) => Task.FromResult<StateRecord?>(InitialOff(5)));
+
+        await upkeep.DiagnoseInitialAsync(Group, InitialOff(5), TestContext.Current.CancellationToken);
+
+        codes.Should().Equal("instance_state_before_key_move");
+    }
+
+    [Fact]
+    public async Task A_cancellation_from_the_alert_callback_ends_the_look_when_the_upkeep_is_cancelled()
+    {
+        SourceAhead();
+        using var stopped = new CancellationTokenSource();
+        void Sink(string _, string _1, string _2)
+        {
+            stopped.Cancel();
+            stopped.Token.ThrowIfCancellationRequested();
+        }
+
+        var upkeep = new InstanceControlUpkeep(_records, null!, null!, null!, _options, _time, null, _format, Sink, (_, _) => Task.FromResult<StateRecord?>(InitialOff(5)));
+
+        var act = () => upkeep.DiagnoseInitialAsync(Group, InitialOff(5), stopped.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
     [Fact]
     public async Task A_failed_source_read_before_any_conflict_is_known_raises_nothing()
     {
@@ -384,6 +423,13 @@ public sealed class InstanceControlUpkeepDiagnosisTests
 
         _alerts.Should().BeEmpty();
     }
+
+    private static Exception SinkFailure(string failure) => failure switch
+    {
+        "timeout" => new TimeoutException("the alert sink timed out"),
+        "redis" => new RedisTimeoutException(CommandFlags.None, "the alert sink timed out", CommandStatus.Sent),
+        _ => new OperationCanceledException("the alert sink gave up"),
+    };
 
     private static StateRecord InitialOff(long ep, string id = "id") =>
         FakeStateReader.Record(KeyMoveStates.Off, ep, id, direction: "none", nPop: 0) with
