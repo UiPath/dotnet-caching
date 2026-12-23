@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace UiPath.Caching.Migration.KeyMove;
 
-/// <summary>What a source inventory found of leftover keys, in-place and unclaimed, against the caps that apply, for the operator's report. It holds counts and digests, never a key name.</summary>
+/// <summary>What a source inventory found of leftover keys, in-place, unclaimed and foreign, against the caps that apply, for the operator's report. It holds counts and digests, never a key name.</summary>
 /// <param name="InPlace">The distinct leftover in-place keys.</param>
 /// <param name="Cap">The effective cap of the in-place keys: the larger of the count cap and the percent cap.</param>
 /// <param name="Movable">The owned data keys of the same inventory, the base of the percent caps.</param>
@@ -24,6 +24,9 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
 
     /// <summary>The refusal of a start whose unclaimed leftovers pass the cap.</summary>
     public const string UnclaimedOverCapReason = "unclaimed_over_cap";
+
+    /// <summary>The refusal of a start whose accepted foreign keys pass the limit.</summary>
+    public const string ForeignOverCapReason = "foreign_over_cap";
 
     /// <summary>How many in-place leftovers were counted but not listed, because the listing outgrew its budget; the digest then covers the listed keys only.</summary>
     public long Unlisted { get; init; }
@@ -58,8 +61,32 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
     /// <summary>Whether a name of an unclaimed key was too long to be sampled.</summary>
     public bool UnclaimedNamesSkipped { get; init; }
 
+    /// <summary>Whether the settings accept foreign keys; the report tells of them only then.</summary>
+    public bool ForeignAccepted { get; init; }
+
+    /// <summary>The distinct accepted foreign keys.</summary>
+    public long Foreign { get; init; }
+
+    /// <summary>The limit of the accepted foreign keys; null when there is none.</summary>
+    public long? ForeignCap { get; init; }
+
+    /// <summary>How many accepted foreign keys have no expiry; a start that requires one refuses them.</summary>
+    public long ForeignNoTtl { get; init; }
+
+    /// <summary>The first accepted foreign keys by name, sorted, when the settings ask for the names; null otherwise.</summary>
+    public IReadOnlyList<string>? ForeignNames { get; init; }
+
+    /// <summary>The digest of the accepted foreign key listing.</summary>
+    public string ForeignDigest { get; init; } = InstanceLeftovers.None.Digest;
+
+    /// <summary>How many accepted foreign keys were counted but not listed.</summary>
+    public long ForeignUnlisted { get; init; }
+
+    /// <summary>Whether a name of an accepted foreign key was too long to be sampled.</summary>
+    public bool ForeignNamesSkipped { get; init; }
+
     /// <summary>The counts as the gate line prints them: the leftovers over the cap of each kind, those without an expiry and the base of the percent caps.</summary>
-    public string Counts => string.Create(CultureInfo.InvariantCulture, $"in_place={InPlace}/{Cap},in_place_no_ttl={NoTtl},unclaimed={Unclaimed}/{UnclaimedCap},unclaimed_no_ttl={UnclaimedNoTtl},base={Movable}");
+    public string Counts => string.Create(CultureInfo.InvariantCulture, $"in_place={InPlace}/{Cap},in_place_no_ttl={NoTtl},unclaimed={Unclaimed}/{UnclaimedCap},unclaimed_no_ttl={UnclaimedNoTtl}{ForeignCounts},base={Movable}");
 
     /// <summary>The evidence of the over-cap refusals and the alerts: the counts, the in-place keys of each cache and the digests.</summary>
     public string Detail
@@ -68,7 +95,25 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
         {
             var caches = string.Join(';', PerCache.OrderBy(cache => cache.Key, StringComparer.Ordinal).Select(cache => string.Create(CultureInfo.InvariantCulture, $"{cache.Key}={cache.Value}")));
             var unlisted = Unlisted > 0 ? string.Create(CultureInfo.InvariantCulture, $",in_place_unlisted={Unlisted}") : string.Empty;
-            return $"{Counts},caches={caches},in_place_listing={Digest}{unlisted}{UnclaimedDetail}";
+            return $"{Counts},caches={caches},in_place_listing={Digest}{unlisted}{UnclaimedDetail}{ForeignDetail}";
+        }
+    }
+
+    private string ForeignCounts => ForeignAccepted
+        ? string.Create(CultureInfo.InvariantCulture, $",foreign={Foreign}/{ForeignCap?.ToString(CultureInfo.InvariantCulture) ?? "*"},foreign_no_ttl={ForeignNoTtl}")
+        : string.Empty;
+
+    private string ForeignDetail
+    {
+        get
+        {
+            if (Foreign == 0)
+            {
+                return string.Empty;
+            }
+
+            var listing = string.Create(CultureInfo.InvariantCulture, $",foreign_listing={ForeignDigest}");
+            return ForeignUnlisted > 0 ? listing + string.Create(CultureInfo.InvariantCulture, $",foreign_unlisted={ForeignUnlisted}") : listing;
         }
     }
 
@@ -87,10 +132,11 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
         }
     }
 
-    public static InstanceLeftoverReport Of(InstanceInventory inventory, long cap, bool atClose, int namesToLog = 0, long unclaimedCap = 0)
+    public static InstanceLeftoverReport Of(InstanceInventory inventory, long cap, bool atClose, int namesToLog = 0, long unclaimedCap = 0, bool foreignAccepted = false, long? foreignCap = null)
     {
         var leftovers = inventory.InPlaceLeftovers;
         var unclaimed = inventory.UnclaimedLeftovers;
+        var foreign = foreignAccepted ? inventory.ForeignLeftovers : InstanceLeftovers.None;
         return new(leftovers.Count, cap, inventory.CapBase, leftovers.Digest, leftovers.PerCache, atClose)
         {
             NoTtl = leftovers.NoTtl,
@@ -104,6 +150,14 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
             UnclaimedUnlisted = unclaimed.Unlisted,
             UnclaimedNames = NamesOf(unclaimed, namesToLog),
             UnclaimedNamesSkipped = unclaimed.NamesSkipped,
+            ForeignAccepted = foreignAccepted,
+            Foreign = foreign.Count,
+            ForeignCap = foreignCap,
+            ForeignNoTtl = foreign.NoTtl,
+            ForeignDigest = foreign.Digest,
+            ForeignUnlisted = foreign.Unlisted,
+            ForeignNames = foreignAccepted ? NamesOf(foreign, namesToLog) : null,
+            ForeignNamesSkipped = foreign.NamesSkipped,
         };
     }
 
@@ -112,10 +166,10 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
     {
         if (AtClose)
         {
-            return (Cap > 0 && InPlace > Cap) || (UnclaimedCap > 0 && Unclaimed > UnclaimedCap) ? new StageAlert(GrewAlert, Detail) : null;
+            return (Cap > 0 && InPlace > Cap) || (UnclaimedCap > 0 && Unclaimed > UnclaimedCap) || Foreign > ForeignCap ? new StageAlert(GrewAlert, Detail) : null;
         }
 
-        var tolerated = (InPlace is > 0 && InPlace <= Cap) || (Unclaimed is > 0 && Unclaimed <= UnclaimedCap);
+        var tolerated = (InPlace is > 0 && InPlace <= Cap) || (Unclaimed is > 0 && Unclaimed <= UnclaimedCap) || (Foreign > 0 && !(Foreign > ForeignCap));
         return tolerated && gatePassed && bound ? new StageAlert(ToleratedAlert, WithNames(Detail)) : null;
     }
 
@@ -127,6 +181,7 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
     {
         var named = Names is { Count: > 0 } ? $"{detail},keys={JsonSerializer.Serialize(Names)}" : detail;
         named = UnclaimedNames is { Count: > 0 } ? $"{named},unclaimed_keys={JsonSerializer.Serialize(UnclaimedNames)}" : named;
-        return (Names is not null && NamesSkipped) || (UnclaimedNames is not null && UnclaimedNamesSkipped) ? $"{named},names_skipped=true" : named;
+        named = ForeignNames is { Count: > 0 } ? $"{named},foreign_keys={JsonSerializer.Serialize(ForeignNames)}" : named;
+        return (Names is not null && NamesSkipped) || (UnclaimedNames is not null && UnclaimedNamesSkipped) || (ForeignNames is not null && ForeignNamesSkipped) ? $"{named},names_skipped=true" : named;
     }
 }

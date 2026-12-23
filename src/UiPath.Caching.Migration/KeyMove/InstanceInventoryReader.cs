@@ -64,7 +64,7 @@ internal sealed class InstanceInventoryReader(
         async Task<InstanceInventory> ReadCurrentAsync(IReadOnlyList<IServer> primaries, ClusterLayout layout, CancellationToken scanToken)
         {
             long? listingBudget = role == RecordSide.Src ? foreignSourceKeyListingMaxBytes : null;
-            var scanned = await ReadDatabaseAsync(primaries, listingBudget, scanToken, request.Allowed is { } stored ? (stored, role) : null, request.DistinctMovable, new(request.InPlaceAsBefore, request.UnclaimedAsBefore), request.NameSamples).ConfigureAwait(false);
+            var scanned = await ReadDatabaseAsync(primaries, listingBudget, scanToken, request.Allowed is { } stored ? (stored, role) : null, request.DistinctMovable, new(request.InPlaceAsBefore, request.UnclaimedAsBefore, request.ForeignAsBefore), request.NameSamples).ConfigureAwait(false);
             // Publish a cache entry only after the actual scan has a closing layout and generation.
             await scanner.VerifyInstanceLayoutAsync(layout, scanToken).ConfigureAwait(false);
             await CheckGenerationAsync(scanToken).ConfigureAwait(false);
@@ -109,6 +109,11 @@ internal sealed class InstanceInventoryReader(
             return entry with { Class = before, NoTtl = false };
         }
 
+        if (entry.Class == InstanceKeyClass.ForeignLeftover && asBefore.Foreign)
+        {
+            return entry with { Class = InstanceKeyClass.ForeignSource, NoTtl = false };
+        }
+
         return entry.Class == InstanceKeyClass.UnclaimedLeftover && asBefore.Unclaimed ? entry with { Class = InstanceKeyClass.Invalid, Unclaimed = true, NoTtl = false } : entry;
     }
 
@@ -133,7 +138,7 @@ internal sealed class InstanceInventoryReader(
 
     // An unclaimed leftover is such a key as well, so a name the operator allowed is left out whatever the cap, and is no leftover of the cap's.
     private static bool IsExemptClass(InventoryEntry entry) =>
-        entry.Class is InstanceKeyClass.ForeignSource or InstanceKeyClass.UnclaimedLeftover || entry is { Class: InstanceKeyClass.Invalid, Unclaimed: true };
+        entry.Class is InstanceKeyClass.ForeignSource or InstanceKeyClass.UnclaimedLeftover or InstanceKeyClass.ForeignLeftover || entry is { Class: InstanceKeyClass.Invalid, Unclaimed: true };
 
     private static RedisType? ParseType(string? name) => name switch
     {
@@ -212,7 +217,7 @@ internal sealed class InstanceInventoryReader(
     // A hash that holds field expiries and no key expiry has none, as PTTL says.
     private static async Task<List<InventoryEntry>> ReadLifetimesAsync(IServer primary, int database, List<InventoryEntry> entries, CancellationToken cancellationToken)
     {
-        var leftovers = entries.Where(entry => entry.Class is InstanceKeyClass.InPlaceLeftover or InstanceKeyClass.UnclaimedLeftover).ToArray();
+        var leftovers = entries.Where(entry => entry.Class is InstanceKeyClass.InPlaceLeftover or InstanceKeyClass.UnclaimedLeftover or InstanceKeyClass.ForeignLeftover).ToArray();
         if (leftovers.Length == 0)
         {
             return entries;
@@ -276,7 +281,8 @@ internal sealed class InstanceInventoryReader(
         // The leftover listings are always kept: the close gate counts them as well, and their counts must not repeat keys a SCAN returns twice. Each has a budget of its own and never fails the read: the foreign listing budget is for foreign keys only.
         var leftovers = new InstanceLeftoverListing(InstanceForeignSourceKeyListing.DefaultForeignSourceKeyListingMaxBytes, nameSamples);
         var unclaimed = new InstanceLeftoverListing(InstanceForeignSourceKeyListing.DefaultForeignSourceKeyListingMaxBytes, nameSamples);
-        var inventory = new InventoryTotals(raw.Database, listing, leftovers, unclaimed, distinctMovable);
+        var foreign = new InstanceLeftoverListing(InstanceForeignSourceKeyListing.DefaultForeignSourceKeyListingMaxBytes, nameSamples);
+        var inventory = new InventoryTotals(raw.Database, listing, leftovers, unclaimed, foreign, distinctMovable);
         foreach (var primary in primaries)
         {
             await foreach (var entry in ReadKeysAsync(primary, raw.Database, side.InventoryScopes, cancellationToken, asBefore, leaveOutAllowed: true, stored).ConfigureAwait(false))
@@ -296,6 +302,7 @@ internal sealed class InstanceInventoryReader(
             ForeignSourceKeysCollected = listing is not null,
             InPlaceLeftovers = leftovers.ToLeftovers(),
             UnclaimedLeftovers = unclaimed.ToLeftovers(),
+            ForeignLeftovers = foreign.ToLeftovers(),
             DistinctMovable = inventory.DistinctMovable,
             TransferRecords = inventory.TransferRecords,
             Residue = inventory.Residue,
@@ -604,7 +611,7 @@ internal sealed class InstanceInventoryReader(
     }
 
     /// <summary>Which kinds of leftover a read classifies as the invalid or foreign key they were before the class existed, because no cap tolerates them.</summary>
-    private readonly record struct KindsAsBefore(bool InPlace, bool Unclaimed);
+    private readonly record struct KindsAsBefore(bool InPlace, bool Unclaimed, bool Foreign = false);
 
     private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false, bool Unclaimed = false, bool WasInvalid = false, bool NoTtl = false);
 
@@ -619,14 +626,14 @@ internal sealed class InstanceInventoryReader(
             Counts[entry.Class] = Counts.GetValueOrDefault(entry.Class) + 1;
             Types[entry.Type] = Types.GetValueOrDefault(entry.Type) + 1;
             // A key left on the source is lost when the source is retired, so the stop decision still lists it.
-            if (entry.Class is InstanceKeyClass.ForeignSource or InstanceKeyClass.InPlaceLeftover or InstanceKeyClass.UnclaimedLeftover)
+            if (entry.Class is InstanceKeyClass.ForeignSource or InstanceKeyClass.InPlaceLeftover or InstanceKeyClass.UnclaimedLeftover or InstanceKeyClass.ForeignLeftover)
             {
                 listing.Add(database, entry.Key);
             }
         }
     }
 
-    private sealed class InventoryTotals(int database, InstanceForeignSourceKeyListing? listing, InstanceLeftoverListing leftovers, InstanceLeftoverListing unclaimed, bool distinctMovable = false)
+    private sealed class InventoryTotals(int database, InstanceForeignSourceKeyListing? listing, InstanceLeftoverListing leftovers, InstanceLeftoverListing unclaimed, InstanceLeftoverListing foreign, bool distinctMovable = false)
     {
         // The distinct owned data keys by a 64-bit hash of the name, kept only when a percent cap needs them: a key a SCAN returns twice must not raise the base of the cap.
         private readonly HashSet<ulong>? _distinct = distinctMovable ? [] : null;
@@ -684,6 +691,10 @@ internal sealed class InstanceInventoryReader(
             {
                 // No cache owns it, and it was invalid before the class existed.
                 unclaimed.Add(entry.Key, InstanceLeftovers.NoOwner, wasInvalid: true, entry.NoTtl);
+            }
+            else if (entry.Class == InstanceKeyClass.ForeignLeftover)
+            {
+                foreign.Add(entry.Key, InstanceLeftovers.NoOwner, wasInvalid: false, entry.NoTtl);
             }
 
             if (entry.AdmissionGroup is { } admission)

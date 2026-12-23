@@ -103,6 +103,20 @@ internal sealed class RedisCutoverStore(RouterAdvertisementStore nodes, string k
     internal static IEnumerable<KeyValuePair<string, RedisType>> RecordTypes(string? scope, string group) =>
         [new(RecordName(scope, group, StateSuffix), RedisType.String), new(RecordName(scope, group, AckSuffix), RedisType.Hash)];
 
+    /// <summary>Whether the name is exactly the acknowledgements' name of some group of this scope, registered or not.</summary>
+    internal static bool IsAckRecordName(string? scope, string name)
+    {
+        var prefix = $"mg:{{{Encode(scope ?? "_")}:";
+        var suffix = "}" + AckSuffix;
+        if (name.Length <= prefix.Length + suffix.Length || !name.StartsWith(prefix, StringComparison.Ordinal) || !name.EndsWith(suffix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var group = name[prefix.Length..^suffix.Length];
+        return Encode(Decode(group)) == group;
+    }
+
     private static SwitchRead Parse(RedisValue value)
     {
         if (value.IsNull)
@@ -119,4 +133,9 @@ internal sealed class RedisCutoverStore(RouterAdvertisementStore nodes, string k
         text.Replace("%", "%25", StringComparison.Ordinal)
             .Replace("{", "%7B", StringComparison.Ordinal)
             .Replace("}", "%7D", StringComparison.Ordinal);
+
+    private static string Decode(string text) =>
+        text.Replace("%7B", "{", StringComparison.Ordinal)
+            .Replace("%7D", "}", StringComparison.Ordinal)
+            .Replace("%25", "%", StringComparison.Ordinal);
 }

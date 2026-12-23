@@ -1214,6 +1214,7 @@ public static partial class RouterServiceCollectionExtensions
             {
                 RouterRecords = RouterRecordsOf(builder.InstanceMove.Groups, setup.Scope),
                 DestinationOnlyRecords = RouterRecordsOf(GroupsOutsideMove(builder), setup.Scope),
+                RouterAckName = name => RedisCutoverStore.IsAckRecordName(setup.Scope, name),
                 SourceMaintainer = SourceMaintainerKeys(root, builder.InstanceMove),
                 DestinationMaintainer = DestinationMaintainerKeys(root, builder, streams),
                 ApplicationMaintainer = ApplicationMaintainerKeys(root),

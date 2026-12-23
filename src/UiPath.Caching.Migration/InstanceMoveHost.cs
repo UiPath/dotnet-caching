@@ -228,7 +228,9 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             ApplicationMaintainer: gates.ApplicationMaintainer,
             SetUnreadable: InstanceKeyRegistration.UnreadableSets(registered),
             FinalScanPatterns: [.. registered.Select(cache => cache.StandardPattern), .. routedPatterns ?? []],
-            InPlaceLeftoverPatterns: InPlaceLeftoverPatternsOf(registered, groups));
+            InPlaceLeftoverPatterns: InPlaceLeftoverPatternsOf(registered, groups),
+            AcceptForeignKeys: gates.Settings.AcceptForeignKeys,
+            RouterAckName: gates.RouterAckName);
 
         var broadcast = new InstanceMoveBroadcast(BroadcastOf(options.SourceTopics), BroadcastOf(options.DestinationTopics), gates.DestinationPubSubOptIn, options.DestinationClearsOnGap);
         return new InstanceGateParts(

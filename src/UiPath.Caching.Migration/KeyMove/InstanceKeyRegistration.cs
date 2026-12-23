@@ -19,7 +19,9 @@ internal sealed record InstanceKeyRegistration(
     MaintainerKeys? ApplicationMaintainer = null,
     Func<string, bool, bool>? SetUnreadable = null,
     IReadOnlyList<string>? FinalScanPatterns = null,
-    IReadOnlyList<InPlaceLeftoverPattern>? InPlaceLeftoverPatterns = null)
+    IReadOnlyList<InPlaceLeftoverPattern>? InPlaceLeftoverPatterns = null,
+    bool AcceptForeignKeys = false,
+    Func<string, bool>? RouterAckName = null)
 {
     private const string VersionSet = "vers:";
     private const string VersionAnchors = "vers-anchor:";
@@ -226,6 +228,12 @@ internal sealed record InstanceKeyRegistration(
             }
         }
 
+        // The acknowledgements of a group that is registered no longer are still the router's own, and expire by themselves.
+        if (!side.IsDestination && type == RedisType.Hash && RouterAckName?.Invoke(logical) == true)
+        {
+            return InstanceKeyClass.RouterRecord;
+        }
+
         // What would be foreign or invalid may be an in-place key of a registered cache that no scan of the move can select, or an orphan that nothing claims: either stays on the source and is never read by the mover.
         if (ClassifyLeftover(side, logical, type, pinned, ownedData, out var leftoverOwner) is { } leftover)
         {
@@ -391,7 +399,7 @@ internal sealed record InstanceKeyRegistration(
         return MoveRecordSuffix(prefix, key).StartsWith("ctl:", StringComparison.Ordinal) ? InstanceKeyClass.SlotControl : InstanceKeyClass.Control;
     }
 
-    /// <summary>The leftover class of a key that is no data key, or null. A key an in-place pattern of a registered string or hash cache matches and the cache claims is that cache's in-place leftover; otherwise a key under the data affix that no cache claims is an unclaimed leftover. Either may stay on the source only if no scan of the move can ever select it: no final-format pattern matches it, no cache or set claims it, it is no name of the library, and its type is native. A destination tolerates none, and an unclaimed leftover needs a registration that gives its final-format patterns.</summary>
+    /// <summary>The leftover class of a key that is no data key, or null. A key outside the data affix that no cache claims is, when foreign keys are accepted, a foreign leftover. A key an in-place pattern of a registered string or hash cache matches and the cache claims is that cache's in-place leftover; otherwise a key under the data affix that no cache claims is an unclaimed leftover. Either may stay on the source only if no scan of the move can ever select it: no final-format pattern matches it, no cache or set claims it, it is no name of the library, and its type is native. A destination tolerates none, and an unclaimed leftover needs a registration that gives its final-format patterns.</summary>
     private InstanceKeyClass? ClassifyLeftover(InstanceSide side, string logical, RedisType type, bool pinned, bool ownedData, out string? owner)
     {
         owner = null;
@@ -403,8 +411,23 @@ internal sealed record InstanceKeyRegistration(
         }
 
         // A parser or predicate that failed cannot rule the key out, so the key is a claimed one and no orphan.
-        return ownedData && !failed && !side.IsDestination && FinalScanPatterns is not null && LeavesTheSource(side, logical, type) ? InstanceKeyClass.UnclaimedLeftover : null;
+        if (failed || side.IsDestination || FinalScanPatterns is null)
+        {
+            return null;
+        }
+
+        if (ownedData)
+        {
+            return LeavesTheSource(side, logical, type) ? InstanceKeyClass.UnclaimedLeftover : null;
+        }
+
+        return IsAcceptedForeign(side, logical, type, pinned) ? InstanceKeyClass.ForeignLeftover : null;
     }
+
+    // A pinned name under the data affix is not owned data, yet no foreign key either. A reserved name is the library's, another router's records included.
+    private bool IsAcceptedForeign(InstanceSide side, string logical, RedisType type, bool pinned) =>
+        AcceptForeignKeys && !pinned && !side.IsOwnedLogicalKey(logical) && !ReservedKeys.IsReserved(side.LibraryPrefix, logical) &&
+        LeavesTheSource(side, logical, type);
 
     private bool LeavesTheSource(InstanceSide side, string logical, RedisType type) =>
         NativeTypes.Contains(type) && UnselectableRefusal(side, logical, FinalScanPatterns) is null;

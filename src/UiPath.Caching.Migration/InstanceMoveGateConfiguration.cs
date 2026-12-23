@@ -39,6 +39,8 @@ internal static class InstanceMoveGateConfiguration
             MaxInPlacePercent = leftovers.GetValue<decimal>(nameof(InstanceMoveGateSettings.MaxInPlacePercent)),
             MaxUnclaimedKeys = leftovers.GetValue<long>(nameof(InstanceMoveGateSettings.MaxUnclaimedKeys)),
             MaxUnclaimedPercent = leftovers.GetValue<decimal>(nameof(InstanceMoveGateSettings.MaxUnclaimedPercent)),
+            AcceptForeignKeys = leftovers.GetValue<bool>(nameof(InstanceMoveGateSettings.AcceptForeignKeys)),
+            MaxForeignKeys = leftovers.GetValue<long?>(nameof(InstanceMoveGateSettings.MaxForeignKeys)),
             RequireExpiry = leftovers.GetValue(nameof(InstanceMoveGateSettings.RequireExpiry), true),
             LogKeyNames = leftovers.GetValue<bool>(nameof(InstanceMoveGateSettings.LogKeyNames)),
         };
@@ -50,6 +52,11 @@ internal static class InstanceMoveGateConfiguration
         if (!settings.LeftoversAreValid)
         {
             throw new InvalidOperationException($"{leftovers.Path} requires MaxInPlaceKeys and MaxUnclaimedKeys of zero or more and MaxInPlacePercent and MaxUnclaimedPercent from 0 to 100.");
+        }
+
+        if (!settings.ForeignKeysAreValid)
+        {
+            throw new InvalidOperationException($"{leftovers.Path} takes MaxForeignKeys only above zero and with AcceptForeignKeys, and AcceptForeignKeys only without a positive AllowedForeignSourceKeyCount.");
         }
 
         if (!settings.CapacityIsValid)

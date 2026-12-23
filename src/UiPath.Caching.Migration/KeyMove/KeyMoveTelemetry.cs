@@ -38,6 +38,9 @@ internal static class KeyMoveTelemetry
     /// <summary>The kind tag of the unclaimed leftover keys under the data affix.</summary>
     internal const string UnclaimedKind = "unclaimed";
 
+    /// <summary>The kind tag of the accepted foreign keys.</summary>
+    internal const string ForeignKind = "foreign";
+
     private const string GroupTag = "group";
     private const string CacheTag = "cache";
     private const string StageTag = "stage";
@@ -73,7 +76,7 @@ internal static class KeyMoveTelemetry
     private static readonly ObservableGauge<double> StageAgeGauge = KeyMoveMeter.CreateObservableGauge(StageAgeInstrument, AgeMeasurements, Seconds);
     private static readonly ObservableGauge<long> KeysTotalGauge = KeyMoveMeter.CreateObservableGauge(KeysTotalInstrument, TotalMeasurements);
     private static readonly ObservableGauge<long> KeysLeftGauge = KeyMoveMeter.CreateObservableGauge(KeysLeftInstrument, LeftMeasurements);
-    private static readonly ConcurrentDictionary<(string Group, string Kind), (long Keys, long Cap)> Leftovers = new();
+    private static readonly ConcurrentDictionary<(string Group, string Kind), (long Keys, long? Cap)> Leftovers = new();
     private static readonly ObservableGauge<long> LeftoverKeysGauge = KeyMoveMeter.CreateObservableGauge(LeftoverKeysInstrument, () => LeftoverMeasurements(static leftover => leftover.Keys));
     private static readonly ObservableGauge<long> LeftoverCapGauge = KeyMoveMeter.CreateObservableGauge(LeftoverCapInstrument, () => LeftoverMeasurements(static leftover => leftover.Cap));
     private static readonly ObservableGauge<long> ExpectedUnmappedGauge = KeyMoveMeter.CreateObservableGauge(InventoryExpectedUnmappedInstrument, () => Measurements(static snapshot => snapshot.ExpectedUnmapped));
@@ -166,8 +169,8 @@ internal static class KeyMoveTelemetry
         LastInventory[group] = new InventorySnapshot(writtenAfterCopying, expectedUnmapped);
     }
 
-    /// <summary>The leftover keys of one kind the gate's last source inventory found and the cap that applies, per group; the kind is <see cref="InPlaceKind"/> or <see cref="UnclaimedKind"/>.</summary>
-    public static void RecordLeftovers(string group, long keys, long cap, string kind = InPlaceKind)
+    /// <summary>The leftover keys of one kind the gate's last source inventory found and the cap that applies, per group; the kind is <see cref="InPlaceKind"/>, <see cref="UnclaimedKind"/> or <see cref="ForeignKind"/>.</summary>
+    public static void RecordLeftovers(string group, long keys, long? cap, string kind = InPlaceKind)
     {
         _ = (LeftoverKeysGauge, LeftoverCapGauge);
         Leftovers[(group, kind)] = (keys, cap);
@@ -274,8 +277,9 @@ internal static class KeyMoveTelemetry
     private static Measurement<long> CacheMeasurement(string group, string cache, long value) =>
         new(value, new KeyValuePair<string, object?>(GroupTag, group), new KeyValuePair<string, object?>(CacheTag, cache));
 
-    private static IEnumerable<Measurement<long>> LeftoverMeasurements(Func<(long Keys, long Cap), long> valueOf) =>
-        Leftovers.Select(entry => new Measurement<long>(valueOf(entry.Value), new KeyValuePair<string, object?>(GroupTag, entry.Key.Group), new KeyValuePair<string, object?>(KindTag, entry.Key.Kind)));
+    // A kind with no limit has no cap to report.
+    private static IEnumerable<Measurement<long>> LeftoverMeasurements(Func<(long Keys, long? Cap), long?> valueOf) =>
+        Leftovers.Where(entry => valueOf(entry.Value) is not null).Select(entry => new Measurement<long>(valueOf(entry.Value)!.Value, new KeyValuePair<string, object?>(GroupTag, entry.Key.Group), new KeyValuePair<string, object?>(KindTag, entry.Key.Kind)));
 
     private static IEnumerable<Measurement<double>> SweepMeasurements() =>
         SweepAges.Select(entry => new Measurement<double>(entry.Value, new KeyValuePair<string, object?>("group", entry.Key)));

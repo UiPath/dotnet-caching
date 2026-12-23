@@ -216,7 +216,7 @@ What a tolerated key means:
 - If the application is rolled back to a build that reads the in-place names after the move, a tolerated key serves its old value until it expires. That is why an expiry is required by default.
 - The close gate never refuses a leftover that passed the safety test, whatever the caps of the leader that runs it: the caps are not stored with the move, so a replacement leader with other caps, with none, or with a percent cap whose data has drained, closes what the start tolerated. It raises the `instance_leftovers_grew` alert only when that leader's cap is above zero and the count passes it, for example because something wrote more in-place keys during the move; with no cap, or a percent cap of a drained base, it raises none. A leader that takes over a pending close reports the leftovers it finds the same way, with the alert and the gauges. A key that fails the safety test keeps its class at the close as before.
 
-A start that passes with leftovers raises the `instance_leftovers_tolerated` alert once its transition is bound, with the counts and the digest in the detail. The gauges `uipath.caching.keymove.leftover_keys` and `uipath.caching.keymove.leftover_cap` report the count and the cap of each group, tagged `group` and `kind` (`in_place` or `unclaimed`).
+A start that passes with leftovers raises the `instance_leftovers_tolerated` alert once its transition is bound, with the counts and the digest in the detail. The gauges `uipath.caching.keymove.leftover_keys` and `uipath.caching.keymove.leftover_cap` report the count and the cap of each group, tagged `group` and `kind` (`in_place`, `unclaimed` or `foreign`).
 
 ### Leave unclaimed keys on the source
 
@@ -232,6 +232,23 @@ An unclaimed key is tolerated only when all of the following hold. It is on the 
 The gate line adds `unclaimed=C/CAP,unclaimed_no_ttl=K` after the in-place counts. Above the cap the start is refused with `unclaimed_over_cap:` followed by the same counts and `unclaimed_listing=<sha256>`, and the keys without an expiry are refused as `in_place_no_ttl` is, through `unclaimed_no_ttl`. The `instance_leftovers_tolerated` alert carries `unclaimed=`, `unclaimed_no_ttl=` and `unclaimed_listing=` when there are unclaimed keys, and with `LogKeyNames` on it adds `unclaimed_keys=` with the 20 smallest names. The listing, the budget and the digest follow the in-place rules.
 
 What a tolerated unclaimed key means is what it means for an in-place key. It stays on the source and is never copied, read or deleted, the sweep after Done included. It is lost when the source is retired. Unlike an in-place leftover, an unclaimed key has no cache that explains it, so the close reads this kind with the caps of the leader that runs it. With both unclaimed caps at zero, an unclaimed key at the close is an invalid key, exactly as before the kind existed: a key written after the start blocks the close, and the source is not retired over data nobody approved. With a cap above zero, the close never refuses a tolerated unclaimed key and raises `instance_leftovers_grew` only when the count passes that cap. A leader whose unclaimed caps are zero therefore cannot close a move that was started with unclaimed keys tolerated; keep the caps the same for the whole move. The gauges `leftover_keys` and `leftover_cap` carry `kind` `unclaimed` for this kind.
+
+### Accept foreign keys that expire
+
+A source can hold keys under its connector prefix, outside the data affix, that no cache claims. Keys of an earlier application version, whose names start with the version, are typical: they expire by themselves, yet an exact list or an approved listing changes each time one is added or expires. Two settings in `InstanceMove:Leftovers` accept them by rule:
+
+- `InstanceMove:Leftovers:AcceptForeignKeys`, default `false`, which leaves every such key a foreign one, as before.
+- `InstanceMove:Leftovers:MaxForeignKeys`, the most distinct keys to accept, unset by default, which means no limit.
+
+A value of `0` or less, a `MaxForeignKeys` without `AcceptForeignKeys`, and `AcceptForeignKeys` with a positive `AllowedForeignSourceKeyCount` are refused at startup.
+
+A key is accepted only when all of the following hold. It is on the source, outside the data affix, and not one of the allowed keys. Its Redis type is a native one. No final-format scan pattern of any registered cache matches it, no cache or set claims it, and it is not a name of the library. A key that fails the test stays a foreign key. The destination accepts none. An accepted key stays on the source and is never copied, read or deleted, and is lost when the source is retired.
+
+With no connection prefix the inventory reads every key of the database, so the setting then also accepts expiring keys of other applications on that server.
+
+`RequireExpiry` applies: an accepted key without an expiry blocks the start, whatever the limit says. The gate line adds `foreign=C/CAP,foreign_no_ttl=K` after `unclaimed_no_ttl`, with `*` as the cap when there is no limit, and `foreign_source_keys` then counts only the keys that are not accepted. Above the limit the start is refused with `foreign_over_cap:` followed by the counts and `foreign_listing=<sha256>`. With `LogKeyNames` on, the `instance_leftovers_tolerated` alert adds `foreign_keys=` with the 20 smallest names. The close never refuses a foreign key, and raises `instance_leftovers_grew` only when the count passes a limit. The gauges carry `kind` `foreign`, with no `leftover_cap` value when there is no limit. The `lc=` token of the next section ends with `/fk<limit>`, or `/fk*` with no limit, when the setting is on.
+
+The acknowledgement hashes of the router's own groups, `mg:{<scope>:<group>}:ack`, are the router's records on the source even for a group that is registered no longer, with no setting needed. They expire 24 hours after the last write. Those of another scope, and the `:sw` switch records, stay as before.
 
 ### Keep every node on the same leftover caps
 
@@ -408,7 +425,7 @@ Progress of each group, from the state and counts the leader and the movers alre
 - `uipath.caching.keymove.stage_duration`, a histogram in seconds tagged `group`, `stage` and `direction`: the time spent in a stage the leader saw the group leave, from the stored entry times. A transition across a change of leader is not recorded. Its count is the number of transitions.
 - `uipath.caching.keymove.keys_total`, a gauge tagged `group` and `cache`: the keys the leader's last start dry run found to move. A new leader, or one that sees the direction change, reads the stored report of that direction once.
 - `uipath.caching.keymove.keys_left`, a gauge tagged `group` and `cache`: the keys the last full pass of the movers on this node found and did not move. It is an estimate: writes during the move add keys. A drained group reads 0. A node drops its value once it sees another node hold the unit or start its next pass, so the sum across nodes counts each unit once, except while a node that ended a pass waits for its next attempt, at most one pass interval (`MoverPassInterval`).
-- `uipath.caching.keymove.leftover_keys` and `uipath.caching.keymove.leftover_cap`, gauges tagged `group` and `kind` (`in_place` or `unclaimed`): the leftover keys of that kind the gate's last source inventory found, and the cap that applies. Only the group's leader reports them.
+- `uipath.caching.keymove.leftover_keys` and `uipath.caching.keymove.leftover_cap`, gauges tagged `group` and `kind` (`in_place`, `unclaimed` or `foreign`): the leftover keys of that kind the gate's last source inventory found, and the cap that applies. Only the group's leader reports them.
 - `uipath.caching.keymove.keys_moved` (meter `UiPath.Caching.Migration`), tagged `cache` and `group`, counts the keys both movers moved; the percent done is its sum over `uipath.caching.keymove.keys_total`.
 
 The stage and age gauges stop for a group that is removed, or done and swept. A failed read of the state keeps them as they were.
