@@ -26,11 +26,11 @@ internal static class InstanceMoveGateConfiguration
     {
         var section = router.GetSection(SectionName);
         var leftovers = section.GetSection(LeftoversSection);
-        // An empty value, as from an unfilled template, would read as no limit.
+        // An empty value, as from an unfilled template, or a list or an object would read as no limit.
         var limit = leftovers.GetSection(nameof(InstanceMoveGateSettings.MaxForeignKeys));
-        if (limit.Value is { } text && string.IsNullOrWhiteSpace(text))
+        if ((limit.Value is { } text && string.IsNullOrWhiteSpace(text)) || limit.GetChildren().Any())
         {
-            throw new InvalidOperationException($"{leftovers.Path}: MaxForeignKeys is empty; give it a number above zero, or remove it for no limit.");
+            throw new InvalidOperationException($"{leftovers.Path}: MaxForeignKeys is empty or not a single number; give it a number above zero, or remove it for no limit.");
         }
 
         var settings = new InstanceMoveGateSettings(

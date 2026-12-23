@@ -366,8 +366,8 @@ public sealed class InstanceMoveGateConfigurationTests
     [InlineData("false", "3", null, "MaxForeignKeys needs AcceptForeignKeys")]
     [InlineData("true", "0", null, "MaxForeignKeys must be above zero")]
     [InlineData("true", "-1", null, "MaxForeignKeys must be above zero")]
-    [InlineData("true", "", null, "MaxForeignKeys is empty")]
-    [InlineData("true", " ", null, "MaxForeignKeys is empty")]
+    [InlineData("true", "", null, "MaxForeignKeys is empty or not a single number")]
+    [InlineData("true", " ", null, "MaxForeignKeys is empty or not a single number")]
     [InlineData("true", null, "1", "AcceptForeignKeys cannot be combined with a positive AllowedForeignSourceKeyCount")]
     public void A_refused_foreign_key_setting_stops_the_startup_and_names_its_own_settings(string? accept, string? limit, string? approved, string expected)
     {
@@ -387,6 +387,31 @@ public sealed class InstanceMoveGateConfigurationTests
     public void An_absent_foreign_key_limit_is_no_limit()
     {
         InstanceMoveGateConfiguration.Read(Foreign("true", null).GetSection("Router")).MaxForeignKeys.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("[5]")]
+    [InlineData("[]")]
+    [InlineData("{ \"Value\": 5 }")]
+    public void A_structured_foreign_key_limit_stops_the_startup_and_names_the_setting(string limit)
+    {
+        var read = () => InstanceMoveGateConfiguration.Read(ForeignJson($", \"MaxForeignKeys\": {limit}"));
+
+        read.Should().Throw<InvalidOperationException>().Which.Message.Should().StartWith("Router:InstanceMove:Leftovers").And.Contain("MaxForeignKeys");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(", \"MaxForeignKeys\": null")]
+    public void A_null_or_absent_foreign_key_limit_in_json_is_no_limit(string limit)
+    {
+        InstanceMoveGateConfiguration.Read(ForeignJson(limit)).MaxForeignKeys.Should().BeNull();
+    }
+
+    private static IConfigurationSection ForeignJson(string limit)
+    {
+        using var json = new MemoryStream(System.Text.Encoding.UTF8.GetBytes($"{{ \"Router\": {{ \"InstanceMove\": {{ \"Leftovers\": {{ \"AcceptForeignKeys\": true{limit} }} }} }} }}"));
+        return new ConfigurationBuilder().AddJsonStream(json).Build().GetSection("Router");
     }
 
     private static IConfiguration Foreign(string? accept, string? limit, string? approved = null) =>
