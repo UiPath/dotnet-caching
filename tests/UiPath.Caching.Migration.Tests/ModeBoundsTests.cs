@@ -804,18 +804,26 @@ public sealed class ModeBoundsTests : RouterTestBase
     public async Task The_start_waits_for_the_cutover_state_on_the_node_clock_and_gives_up_at_the_bound()
     {
         var startup = new SignalingTimeProvider(Clock);
+        var store = new HangingCutoverStore();
         var bound = TimeSpan.FromMilliseconds(300);
         var wait = bound + TimeSpan.FromSeconds(1);
-        var creating = Task.Run(() => NewNode(useLibrary: _ => false, bypass: TestFlag.On, lazyLibraryAsync: _ => new TaskCompletionSource<LibraryParts>().Task, startBound: bound, cutoverWhen: _ => true, cutoverStore: new HangingCutoverStore(), time: startup), Ct);
+        var creating = Task.Run(() => NewNode(useLibrary: _ => false, bypass: TestFlag.On, lazyLibraryAsync: _ => new TaskCompletionSource<LibraryParts>().Task, startBound: bound, cutoverWhen: _ => true, cutoverStore: store, time: startup), Ct);
 
-        await BoundedAsync(startup.WaitForTimerWhileRunningAsync(wait, creating, Ct), "the cutover state wait to arm its timer");
-        creating.IsCompleted.Should().BeFalse();
-        startup.Advance(wait);
+        try
+        {
+            await BoundedAsync(startup.WaitForTimerWhileRunningAsync(wait, creating, Ct), "the cutover state wait to arm its timer");
+            creating.IsCompleted.Should().BeFalse();
+            startup.Advance(wait);
 
-        // The group has cut over, so the library start follows the state wait, and waits the start bound on the same clock.
-        await BoundedAsync(startup.AdvanceUntilAsync(creating, bound, Ct), "the library start wait to end on the node clock");
+            // The group has cut over, so the library start follows the state wait, and waits the start bound on the same clock.
+            await BoundedAsync(startup.AdvanceUntilAsync(creating, bound, Ct), "the library start wait to end on the node clock");
 
-        await BoundedAsync(creating, "the node to start");
+            await BoundedAsync(creating, "the node to start");
+        }
+        finally
+        {
+            store.Release();
+        }
     }
 
     [Fact]
