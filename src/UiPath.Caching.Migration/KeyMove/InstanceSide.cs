@@ -230,12 +230,13 @@ internal sealed class InstanceSide
     // The record names the move keeps on the source outside the prefix: a state, a dry run report or a version record. A group name is not checked here, so a malformed one is still read and counted invalid.
     private bool IsMaintainerKey(string logical)
     {
-        // The lock of the application's own maintainer is a name of the library on a source too, whichever maintainer sweeps it now.
-        var named = (_maintainer is { Active: true } keys && (logical == keys.LockKey || keys.IsQuarantineKey(logical, _prefix))) ||
-            (_applicationMaintainer is { Active: true } application && logical == application.LockKey);
+        // The keys of the application's own maintainer are names of the library on a source too, whichever maintainer sweeps it now.
+        var named = Names(_maintainer) || Names(_applicationMaintainer);
 
         // A scan does not know the Redis type, and a cache of either kind a move supports may own the name, so a claim under any of them keeps the key as data.
         return named && !(_claimedByCache is { } claimed && (claimed(logical, RedisType.String) || claimed(logical, RedisType.Hash)));
+
+        bool Names(MaintainerKeys? maintainer) => maintainer is { Active: true } keys && (logical == keys.LockKey || keys.IsQuarantineKey(logical, _prefix));
     }
 
     /// <summary>One slice of the server's keys that an inventory of this side reads: a SCAN pattern, the bytes every key of it starts with, and a test of the keys the pattern is too wide for.</summary>

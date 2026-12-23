@@ -178,7 +178,7 @@ internal sealed record InstanceKeyRegistration(
     /// <summary>Why an operator may not allow the key, given without the connector prefix, or null when it may be: a registered cache scans it on either side, a string, hash or set cache claims it, or it is a name of the library (a move or claim record, a stream, the node list, the maintainer's lock or quarantine). A key left out of the inventory must be one the move can never select.</summary>
     public string? AllowedKeyRefusal(InstanceSide side, string key)
     {
-        // The application maintainer's lock is named here only by its lease, which a key the operator allows has not been shown to hold: its name does not refuse an allowance.
+        // The application maintainer's keys are named here only by what the inventory reads of them, which a key the operator allows has not been shown to have: their names do not refuse an allowance.
         return ApplicationMaintainer is not null
             ? (this with { ApplicationMaintainer = null }).AllowedKeyRefusal(side, key)
             : UnselectableRefusal(side, key, CacheScanPatterns);
@@ -353,6 +353,22 @@ internal sealed record InstanceKeyRegistration(
         return suffix;
     }
 
+    // The type the maintainer writes under this name: a string for its lock, a hash for a quarantine; null when the name is neither.
+    private static RedisType? MaintainerTypeOf(MaintainerKeys? maintainer, InstanceSide side, string key)
+    {
+        if (maintainer is not { Active: true })
+        {
+            return null;
+        }
+
+        if (key == maintainer.LockKey)
+        {
+            return RedisType.String;
+        }
+
+        return maintainer.IsQuarantineKey(key, side.ConnectionPrefix) ? RedisType.Hash : null;
+    }
+
     private static bool Related(string first, string second) =>
         first.StartsWith(second, StringComparison.Ordinal) || second.StartsWith(first, StringComparison.Ordinal);
 
@@ -463,36 +479,30 @@ internal sealed record InstanceKeyRegistration(
     private InstanceKeyClass? ClassifyMaintainer(InstanceSide side, string key, RedisType type)
     {
         // The names first, which is cheap; only a key with one of them has its ownership looked at.
-        var sideMaintainer = side.IsDestination ? DestinationMaintainer : SourceMaintainer;
-        var maintainer = sideMaintainer is { Active: true } ? sideMaintainer : null;
-
-        // The application's own maintainer ran on a source before the move, and its lock is still there, under the name its key strategy gives it.
-        var ownLock = maintainer is not null && key == maintainer.LockKey;
-        var applicationLock = !ownLock && ApplicationLockOn(side) == key;
-        if (!ownLock && !applicationLock && (maintainer is null || !maintainer.IsQuarantineKey(key, side.ConnectionPrefix)))
-        {
-            return null;
-        }
+        // The application's own maintainer ran on a source before the move, and its lock and quarantine hashes are still there, under the names its key strategy gives them.
+        var own = MaintainerTypeOf(side.IsDestination ? DestinationMaintainer : SourceMaintainer, side, key);
+        var expected = own ?? MaintainerTypeOf(ApplicationMaintainerOn(side), side, key);
 
         // A key a cache claims, rightly or in conflict with another, is not exempt: a custom key map cannot hide cache data or an ambiguity behind the maintainer's names. A cache of either supported kind counts, whatever type the key has now, since the move would write its own kind over it.
-        if (ClaimedAs(key, RedisType.String) || ClaimedAs(key, RedisType.Hash))
+        if (expected is null || ClaimedAs(key, RedisType.String) || ClaimedAs(key, RedisType.Hash))
         {
             return null;
         }
 
-        // The name alone does not make a key the application maintainer's: another application's key may be there, so it keeps its classification unless the lease the inventory reads proves it.
-        if (applicationLock)
+        if (type == expected)
         {
-            return type == RedisType.String ? InstanceKeyClass.Maintainer : null;
+            return InstanceKeyClass.Maintainer;
         }
 
-        var expected = ownLock ? RedisType.String : RedisType.Hash;
-        return type == expected ? InstanceKeyClass.Maintainer : InstanceKeyClass.Invalid;
+        // The name alone does not make a key the application maintainer's: another application's key may be there, so it keeps its classification unless it has the maintainer's type, and for the lock the lease the inventory reads.
+        return own is null ? null : InstanceKeyClass.Invalid;
     }
 
-    // The lock of the application's maintainer on a source, which no maintainer of the side's own names: the application's key strategy renders it as the router renders its own.
-    private string? ApplicationLockOn(InstanceSide side) =>
-        !side.IsDestination && ApplicationMaintainer is { Active: true } application ? application.LockKey : null;
+    // The application's maintainer on a source, whichever connector the move reaches it by: the application's key strategy renders its keys as the router renders its own.
+    private MaintainerKeys? ApplicationMaintainerOn(InstanceSide side) =>
+        !side.IsDestination && ApplicationMaintainer is { Active: true } application ? application : null;
+
+    private string? ApplicationLockOn(InstanceSide side) => ApplicationMaintainerOn(side)?.LockKey;
 
     // The literal start of each name family ClassifyLibrary takes, for this side.
     private IEnumerable<string> LibraryStarts(InstanceSide side)

@@ -144,6 +144,10 @@ public partial class RedisStreamHealthMaintainer : IHostedService
 
     private IDatabase Database => _redis.Database;
 
+    // Tenfold the longer interval: a hash that expired before the next pass would start its group's wait again on every pass.
+    private TimeSpan QuarantineLifetime =>
+        (_streamOptions.MaintainerQuarantineInterval > _streamOptions.MaintainerCheckInterval ? _streamOptions.MaintainerQuarantineInterval : _streamOptions.MaintainerCheckInterval).Multiply(10);
+
     public Task StartAsync(CancellationToken cancellationToken)
     {
         if (!_cacheOptions.BroadcastEnabled)
@@ -442,17 +446,24 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         return result;
     }
 
-    // Tenfold the interval, in milliseconds and never zero, which a PEXPIRE takes as an expiry at once.
-    private string QuarantineLifetimeMs() => Math.Max(1L, (long)_streamOptions.MaintainerQuarantineInterval.Multiply(10).TotalMilliseconds).ToString(CultureInfo.InvariantCulture);
+    // In milliseconds and never zero, which a PEXPIRE takes as an expiry at once.
+    private string QuarantineLifetimeMs() => Math.Max(1L, (long)QuarantineLifetime.TotalMilliseconds).ToString(CultureInfo.InvariantCulture);
 
     private string FieldOf(string group) => ScopeLockToNamespace ? GroupFieldPrefix + group : group;
 
     private async Task<bool> QuarantineAsync(StreamContext context, string group)
     {
         var now = _clock.GetUtcNow().ToString("O");
-        return ScopeLockToNamespace
-            ? await QuarantineOpAsync(context, QuarantineSet, FieldOf(group), now, QuarantineLifetimeMs()).ConfigureAwait(false) == 1
-            : await Database.HashSetAsync(context.QuarantineKey, group, now, When.Always, CommandFlags.DemandMaster).ConfigureAwait(false);
+        if (ScopeLockToNamespace)
+        {
+            return await QuarantineOpAsync(context, QuarantineSet, FieldOf(group), now, QuarantineLifetimeMs()).ConfigureAwait(false) == 1;
+        }
+
+        // The expiry goes with the write: a node that stops before its next pass must not leave a hash that never expires.
+        var transaction = Database.CreateTransaction();
+        var added = transaction.HashSetAsync(context.QuarantineKey, group, now, When.Always, CommandFlags.DemandMaster);
+        transaction.KeyExpireAsync(context.QuarantineKey, QuarantineLifetime, CommandFlags.DemandMaster).Forget();
+        return await transaction.ExecuteAsync().ConfigureAwait(false) && await added.ConfigureAwait(false);
     }
 
     private Task ClearQuarantineAsync(StreamContext context, string group) =>
@@ -553,7 +564,6 @@ public partial class RedisStreamHealthMaintainer : IHostedService
     {
         var groupInfos = await Database.StreamGroupInfoAsync(context.StreamKey, CommandFlags.DemandMaster).ConfigureAwait(false);
         context.Groups = groupInfos;
-        var lifetime = _streamOptions.MaintainerQuarantineInterval.Multiply(10);
         bool success;
         if (ScopeLockToNamespace)
         {
@@ -564,7 +574,7 @@ public partial class RedisStreamHealthMaintainer : IHostedService
         {
             var transaction = Database.CreateTransaction();
             transaction.HashSetAsync(context.QuarantineKey, [], CommandFlags.DemandMaster).Forget();
-            transaction.KeyExpireAsync(context.QuarantineKey, lifetime, CommandFlags.DemandMaster).Forget();
+            transaction.KeyExpireAsync(context.QuarantineKey, QuarantineLifetime, CommandFlags.DemandMaster).Forget();
             success = await transaction.ExecuteAsync();
         }
 

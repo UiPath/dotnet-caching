@@ -198,6 +198,9 @@ internal sealed partial class MoveScripts
     // PEXPIRETIME, from Redis 7.0.
     private bool ExpiryTime => _serverVersion is { } version && version >= ExpiryTimeMinimum;
 
+    // The copy record of a forward copy: the source expiry the copy's deadline was bounded by, expiring with the copy. In the slot of the marker.
+    internal static RedisKey CopyRecord(CheckedMoveKeys keys) => keys.Marker.Append(CopyRecordSuffix);
+
     /// <summary>CAP of an instance move: the fence in force, created from <paramref name="nonce"/> when absent, and the clock of the server that will publish; a marker answers <see cref="LiveSupersession"/> with its value before any fence is taken.</summary>
     internal async Task<InstanceCapture> InstanceCaptureAsync(CheckedMoveKeys keys, WitnessIndex index, string id, string nonce, long fenceTtlMilliseconds)
     {
@@ -397,9 +400,6 @@ internal sealed partial class MoveScripts
 
     // The deadline of a published value, on the target's clock alone: the capture time plus the life SNAP read after it.
     private static long PublishDeadline(InstancePublication p) => p.CapturedAt + p.Life;
-
-    // The copy record of a forward copy: the source expiry the copy's deadline was bounded by, expiring with the copy. In the slot of the marker.
-    private static RedisKey CopyRecord(CheckedMoveKeys keys) => keys.Marker.Append(CopyRecordSuffix);
 
     private static InstanceSnapshot ReadSnapshot(RedisValue id, RedisValue value, (long Left, long Expiry) life, RedisValue fence, RedisValue marker, RedisValue[][] sets)
     {

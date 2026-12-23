@@ -410,6 +410,37 @@ public sealed class InstanceInventoryScopeTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_quarantine_hash_of_the_applications_maintainer_is_a_library_name_on_a_source_and_blocks_no_start(bool destination)
+    {
+        var keys = RouterServiceCollectionExtensions.MaintainerKeysOf(new RedisCacheOptions(), new CacheOptions { KeyNamespace = "ns" }, scopeToNamespace: false, (prefix, stream) => (prefix + stream).StartsWith(AppPrefix + "ns:st:", StringComparison.Ordinal));
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [AppPrefix + keys.QuarantineKeyOf("ns:st:router:items")] = "hash",
+            [AppPrefix + keys.QuarantineKeyOf("ns:st:router:items").TrimEnd('$')] = "hash",
+            [AppPrefix + keys.QuarantineKeyOf("other:st:items")] = "hash",
+            [AppPrefix + keys.QuarantineKeyOf("ns:st:router:orders")] = "string",
+        };
+        var registration = new InstanceKeyRegistration((_, _) => null, ApplicationMaintainer: keys);
+
+        var inventory = await ReadAsync(primary, destination ? RecordSide.Dst : RecordSide.Src, registration: registration);
+
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Maintainer).Should().Be(destination ? 0 : 1);
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource).Should().Be(destination ? 4 : 3, "a near miss, a stream the maintainer does not scan and a key that is no hash keep their class");
+    }
+
+    [Fact]
+    public void An_allowance_may_name_a_quarantine_hash_of_the_applications_maintainer()
+    {
+        var keys = RouterServiceCollectionExtensions.MaintainerKeysOf(new RedisCacheOptions(), new CacheOptions { KeyNamespace = "ns" }, scopeToNamespace: false);
+        var registration = new InstanceKeyRegistration((_, _) => null, ApplicationMaintainer: keys);
+
+        registration.AllowedKeyRefusal(SideOf(RecordSide.Src, AppPrefix), keys.QuarantineKeyOf("ns:st:router:items")).Should().BeNull("settings that allowed the hash before it was recognized stay valid");
+    }
+
+    [Theory]
     [InlineData("string", "a node id")]
     [InlineData("string", null)]
     [InlineData("hash", null)]
@@ -436,7 +467,7 @@ public sealed class InstanceInventoryScopeTests
     }
 
     [Fact]
-    public void The_mover_and_canary_scan_skips_the_applications_maintainer_lock_on_a_source_and_keeps_a_key_a_cache_claims()
+    public void The_mover_and_canary_scan_skips_the_applications_maintainer_keys_on_a_source_and_keeps_a_key_a_cache_claims()
     {
         var keys = RouterServiceCollectionExtensions.MaintainerKeysOf(new RedisCacheOptions(), new CacheOptions { KeyNamespace = "ns" }, scopeToNamespace: false);
         var source = SideOf(RecordSide.Src, AppPrefix, applicationMaintainer: keys, affixes: ["ns:"]);
@@ -445,6 +476,9 @@ public sealed class InstanceInventoryScopeTests
         var destination = SideOf(RecordSide.Dst, AppPrefix, applicationMaintainer: keys, affixes: ["ns:"]);
 
         source.TryGetOwnedLogicalKey(AppPrefix + keys.LockKey, out _).Should().BeFalse("a broad scan of the source never selects the lock");
+        source.TryGetOwnedLogicalKey(AppPrefix + keys.QuarantineKeyOf("ns:st:items"), out _).Should().BeFalse("nor a quarantine hash");
+        plain.TryGetOwnedLogicalKey(AppPrefix + keys.QuarantineKeyOf("ns:st:items"), out _).Should().BeTrue();
+        destination.TryGetOwnedLogicalKey(AppPrefix + keys.QuarantineKeyOf("ns:st:items"), out _).Should().BeTrue();
         source.TryGetOwnedLogicalKey(AppPrefix + "ns:s:other", out _).Should().BeTrue();
         claiming.TryGetOwnedLogicalKey(AppPrefix + keys.LockKey, out _).Should().BeTrue("a cache that claims the name keeps it as data");
         plain.TryGetOwnedLogicalKey(AppPrefix + keys.LockKey, out _).Should().BeTrue();

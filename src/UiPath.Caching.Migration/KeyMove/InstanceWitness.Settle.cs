@@ -116,8 +116,9 @@ internal sealed partial class InstanceWitness
             return Task.FromResult(false);
         }
 
+        const int RecordsPerKey = 9;
         var members = new RedisValue[logicalKeys.Count];
-        var remove = new RedisKey[logicalKeys.Count * 8];
+        var remove = new RedisKey[logicalKeys.Count * RecordsPerKey];
         RedisKey control = default;
         for (var i = 0; i < logicalKeys.Count; i++)
         {
@@ -129,7 +130,7 @@ internal sealed partial class InstanceWitness
             }
 
             members[i] = logical;
-            var offset = i * 8;
+            var offset = i * RecordsPerKey;
             remove[offset] = records.Effect.Tokens;
             remove[offset + 1] = records.PeerWitnesses;
             remove[offset + 2] = records.TokenDigest;
@@ -138,6 +139,7 @@ internal sealed partial class InstanceWitness
             remove[offset + 5] = names.WitnessKeyReceipt(logical, peer: false);
             remove[offset + 6] = names.WitnessKeyReceipt(logical, peer: true);
             remove[offset + 7] = records.Effect.Fence;
+            remove[offset + 8] = MoveScripts.CopyRecord(records.Effect);
         }
 
         return database.RetireWitnessBatchAsync(control, names.WitnessIndex(group, slot), id, members, remove).WaitAsync(cancellationToken);
