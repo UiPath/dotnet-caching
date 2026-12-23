@@ -690,6 +690,74 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         kit.Reports[1].Detail.Should().StartWith($"{Stream} held by g6 (pending 0");
     }
 
+    [Theory]
+    [InlineData("absent")]
+    [InlineData("left")]
+    public async Task A_group_that_holds_nothing_is_kept_and_the_stream_retires_without_an_approval(string gone)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(WitnessHooks: true));
+        var (gate, state) = gone == "left"
+            ? await ReadyAsync(kit, departed: [GoneNode])
+            : await ReadyAsync(kit, entries: [LiveNode], gone: TimeSpan.FromMilliseconds(-1));
+        var db = kit.RawSrc;
+        await AddReadByAsync(db, Stream, GoneNode);
+        var destroys = 0;
+        kit.BeforeScript = (_, script) => destroys += script == MoveScripts.StreamGroupsDestroyScript ? 1 : 0;
+
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.Retired);
+
+        destroys.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task More_departed_groups_than_one_call_takes_are_all_removed()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var names = Enumerable.Range(0, MoveScripts.MaxDrainMembers + 1).Select(i => $"urn:gone-{i}").ToArray();
+        var (gate, state) = await ReadyAsync(kit, departed: names);
+        var db = kit.RawSrc;
+        await db.StreamAddAsync(Stream, "f", "1");
+        await db.StreamCreateConsumerGroupAsync(Stream, LiveNode, "0-0");
+        await Task.WhenAll(names.Select(name => db.StreamCreateConsumerGroupAsync(Stream, name, "0-0")));
+
+        await Retire(gate, kit, state);
+
+        (await db.StreamGroupInfoAsync(Stream)).Select(g => g.Name).Should().Equal(LiveNode);
+    }
+
+    [Theory]
+    [InlineData("NOPERM this user has no permissions to run the 'xinfo|consumers' command")]
+    [InlineData("ERR Unknown subcommand or wrong number of arguments for 'CONSUMERS'")]
+    [InlineData("ERR unknown command 'XINFO'")]
+    public async Task A_denied_consumer_read_leaves_the_judgement_to_the_position(string refusal)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(WitnessHooks: true));
+        var (gate, state) = await ReadyAsync(kit, entries: [LiveNode], gone: TimeSpan.Zero);
+        await HeldByAsync(kit.RawSrc, GoneNode);
+        kit.ConsumerReadFault = new RedisServerException(RedisErrorKind.None, CommandFlags.None, refusal);
+
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained, "the only group is gone, so the entries wait for a discard");
+
+        (await kit.RawSrc.StreamGroupInfoAsync(Stream)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_usable_discard_retires_the_stream_before_any_group_is_removed()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (gate, state) = await ReadyAsync(kit, entries: [LiveNode], gone: TimeSpan.Zero, countsAttempts: false);
+        var db = kit.RawSrc;
+        await HeldByAsync(db, GoneNode);
+        await db.StreamAddAsync(Stream, "f", "2");
+        await db.StreamReadGroupAsync(Stream, GoneNode, "c", ">", count: 1);
+        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
+        state = (await kit.ReadStateAsync())!;
+
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.Retired);
+
+        (await db.KeyExistsAsync(Stream)).Should().BeFalse();
+    }
+
     [Fact]
     public async Task A_stream_left_undrained_alerts_once_after_the_wait()
     {
@@ -1156,6 +1224,13 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
     }
 
     // An entry the consumer group reads and acknowledges, made with the group when it does not exist yet.
+    // One entry, and a group that was not given it.
+    private static async Task HeldByAsync(IDatabase db, string consumerGroup)
+    {
+        await db.StreamAddAsync(Stream, "f", "1");
+        await db.StreamCreateConsumerGroupAsync(Stream, consumerGroup, "0-0");
+    }
+
     private static async Task AddReadByAsync(IDatabase db, string stream, string consumerGroup)
     {
         await db.StreamAddAsync(stream, "f", "1");

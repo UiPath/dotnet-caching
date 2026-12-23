@@ -12,7 +12,7 @@ internal sealed class AbsentStreamGroups(TimeProvider time, Func<string, long>? 
     public static bool Before(string delivered, string last) => last.Length > 0 && Parse(delivered).CompareTo(Parse(last)) < 0;
 
     /// <summary>The groups judged departed now; <paramref name="idleTimes"/> gives null or nothing for a group with no consumer, and is null where an idle time does not count empty reads.</summary>
-    public async Task<List<StreamGroupEvidence>> JudgeAsync(string group, string stream, string move, DrainNodeList? nodes, string last, IReadOnlyList<(string Name, string Delivered)> groups, Func<string, Task<IReadOnlyList<TimeSpan>?>>? idleTimes)
+    public async Task<List<StreamGroupEvidence>> JudgeAsync(string group, string stream, string move, DrainNodeList? nodes, string last, IReadOnlyList<(string Name, string Delivered, long Pending)> groups, Func<string, Task<IReadOnlyList<TimeSpan>?>>? idleTimes)
     {
         var judged = new List<StreamGroupEvidence>();
         if (nodes?.Listed is not { } listed)
@@ -23,14 +23,15 @@ internal sealed class AbsentStreamGroups(TimeProvider time, Func<string, long>? 
 
         var term = leaderTerm?.Invoke(group) ?? 0;
         var waiting = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (name, delivered) in groups)
+        foreach (var (name, delivered, pending) in groups)
         {
-            if (listed.Contains(name))
+            // A group with nothing pending and nothing left to read does not hold the stream, so it has no reason to go.
+            var undelivered = Before(delivered, last);
+            if (listed.Contains(name) || (pending == 0 && !undelivered))
             {
                 continue;
             }
 
-            var undelivered = Before(delivered, last);
             if (undelivered)
             {
                 waiting.Add(name);
@@ -46,10 +47,7 @@ internal sealed class AbsentStreamGroups(TimeProvider time, Func<string, long>? 
             }
         }
 
-        foreach (var key in _standing.Keys.Where(k => k.Group == group && k.Stream == stream && !waiting.Contains(k.ConsumerGroup)))
-        {
-            _standing.TryRemove(key, out _);
-        }
+        ForgetNotWaiting(group, stream, waiting);
 
         return judged;
     }
@@ -71,6 +69,14 @@ internal sealed class AbsentStreamGroups(TimeProvider time, Func<string, long>? 
         return dash < 0
             ? (ulong.Parse(id, CultureInfo.InvariantCulture), 0)
             : (ulong.Parse(id.AsSpan(0, dash), CultureInfo.InvariantCulture), ulong.Parse(id.AsSpan(dash + 1), CultureInfo.InvariantCulture));
+    }
+
+    private void ForgetNotWaiting(string group, string stream, HashSet<string> waiting)
+    {
+        foreach (var key in _standing.Keys.Where(k => k.Group == group && k.Stream == stream && !waiting.Contains(k.ConsumerGroup)))
+        {
+            _standing.TryRemove(key, out _);
+        }
     }
 
     // Looks further apart than the fresh window are a break: what happened in between was not seen.

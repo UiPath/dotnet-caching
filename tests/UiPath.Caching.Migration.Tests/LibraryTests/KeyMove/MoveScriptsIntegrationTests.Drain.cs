@@ -319,6 +319,25 @@ public partial class MoveScriptsIntegrationTests
     }
 
     [Fact]
+    public async Task Streamgroupsdestroy_leaves_a_group_that_holds_nothing()
+    {
+        await using var env = await DrainEnvironmentAsync();
+        var stream = env.Make("stream");
+        await env.Db.StreamAddAsync(stream, "f", "1");
+        await env.Db.StreamCreateConsumerGroupAsync(stream, "done", "0-0");
+        var read = await env.Db.StreamReadGroupAsync(stream, "done", "c", ">");
+        await env.Db.StreamAcknowledgeAsync(stream, "done", read[0].Id);
+        var at = (await env.Db.StreamGroupInfoAsync(stream))[0].LastDeliveredId!;
+
+        foreach (var evidence in new[] { new StreamGroupEvidence("done"), new StreamGroupEvidence("done", at) })
+        {
+            (await env.Scripts.StreamGroupsDestroyAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, [evidence])).Code.Should().Be(0);
+        }
+
+        (await env.Db.StreamGroupInfoAsync(stream)).Should().ContainSingle();
+    }
+
+    [Fact]
     public async Task Streamgroupsdestroy_leaves_a_group_that_no_longer_matches_what_it_was_judged_on()
     {
         await using var env = await DrainEnvironmentAsync();

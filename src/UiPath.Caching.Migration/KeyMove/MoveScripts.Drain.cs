@@ -94,20 +94,13 @@ internal sealed partial class MoveScripts
     // identity, durable, side, approval arguments, absence, discard counts and last entry, drain test, delete. The last entry binds a discard to the
     // stream it inspected: a stream deleted and written again has other ids, so it needs consent of its own. A group that moved off its approved id is live again. Entries with no live group (none, or every
     // one abandoned) are not drained: only a discard with both counts deletes them.
-    internal const string StreamRetireScript = DrainPrefix + $$"""
+    internal const string StreamRetireScript = DrainPrefix + IdNotBefore + $$"""
         if ARGV[2] == target(c) then return -2 end
         local disc = (ARGV[3] ~= '{{NoApproval}}')
         local alen, apend = whole(ARGV[3]), whole(ARGV[4])
         if disc and ((not alen) or alen < 0 or (not apend) or apend < 0 or ARGV[5] == nil) then return -8 end
         if redis.call('EXISTS', KEYS[1]) == 0 then return 2 end
         local function flat(a) local m = {} for i = 1, #a, 2 do m[a[i]] = a[i + 1] end return m end
-        local function idge(a, b)
-          local am, as = string.match(a, '^(%d+)-(%d+)$')
-          local bm, bs = string.match(b, '^(%d+)-(%d+)$')
-          am, as, bm, bs = tonumber(am), tonumber(as), tonumber(bm), tonumber(bs)
-          if am ~= bm then return am > bm end
-          return as >= bs
-        end
         local len = redis.call('XLEN', KEYS[1])
         local groups = redis.call('XINFO', 'GROUPS', KEYS[1])
         local last = nil
@@ -153,22 +146,24 @@ internal sealed partial class MoveScripts
         """;
 
     // STREAMGRPDEL, the other side. KEYS 1 stream, 2 ctl. ARGV 1 id, 2 side, then per group its name, the last-delivered id it must still have ('' for
-    // any) and the time every consumer it has must still be idle for, in ms ('' for no such test). Destroys each named group that matches, and returns how
-    // many there were, then the names of those left alone.
-    internal const string StreamGroupsDestroyScript = DrainPrefix + """
+    // any) and the time every consumer it has must still be idle for, in ms ('' for no such test). Destroys each named group that matches and still holds
+    // the stream, with a pending entry or one not yet given to it, and returns how many there were, then the names of those left alone.
+    internal const string StreamGroupsDestroyScript = DrainPrefix + IdNotBefore + """
         if ARGV[2] == target(c) then return -2 end
         local out = {0}
         if redis.call('EXISTS', KEYS[1]) == 0 then return out end
         local function flat(a) local m = {} for i = 1, #a, 2 do m[a[i]] = a[i + 1] end return m end
-        local at = {}
+        local newest = redis.call('XREVRANGE', KEYS[1], '+', '-', 'COUNT', 1)[1]
+        local at, holds = {}, {}
         for _, gr in ipairs(redis.call('XINFO', 'GROUPS', KEYS[1])) do
           local g = flat(gr)
           at[g['name']] = g['last-delivered-id']
+          holds[g['name']] = g['pending'] ~= 0 or (newest ~= nil and not idge(g['last-delivered-id'], newest[1]))
         end
         for i = 3, #ARGV, 3 do
           local name, position, idle = ARGV[i], ARGV[i + 1], tonumber(ARGV[i + 2])
           if at[name] then
-            local same = position == '' or at[name] == position
+            local same = holds[name] and (position == '' or at[name] == position)
             if same and idle then
               local consumers = redis.call('XINFO', 'CONSUMERS', KEYS[1], name)
               same = #consumers > 0
@@ -240,6 +235,18 @@ internal sealed partial class MoveScripts
           local n = tonumber(v)
           if n and n % 1 == 0 and n >= -1 and n <= {{MaxWhole}} then return n end
           return nil
+        end
+
+        """;
+
+    // Whether the stream id a is at or after b.
+    private const string IdNotBefore = """
+        local function idge(a, b)
+          local am, as = string.match(a, '^(%d+)-(%d+)$')
+          local bm, bs = string.match(b, '^(%d+)-(%d+)$')
+          am, as, bm, bs = tonumber(am), tonumber(as), tonumber(bm), tonumber(bs)
+          if am ~= bm then return am > bm end
+          return as >= bs
         end
 
         """;
@@ -333,7 +340,7 @@ internal sealed partial class MoveScripts
             .. groups.SelectMany(g => new RedisValue[] { g.Name, g.Delivered ?? string.Empty, g.IdleOver is { } idle ? (long)idle.TotalMilliseconds : RedisValue.EmptyString }),
         ];
         var reply = await DrainEvaluateAsync(StreamGroupsDestroyScript, [stream, control], arguments).ConfigureAwait(false);
-        return reply.Resp2Type == ResultType.Integer ? ((long)reply, []) : ((long)reply[0], [.. ((RedisResult[])reply!).Skip(1).Select(name => name.ToString())]);
+        return reply.Resp2Type == ResultType.Integer ? ((long)reply, []) : ((long)reply[0], [.. ((RedisResult[]?)reply)!.Skip(1).Select(name => name.ToString())]);
     }
 
     /// <summary>SDRAINSET: marks one side of one stream drained, under the state's identity, move and direction.</summary>
