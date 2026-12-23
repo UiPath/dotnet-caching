@@ -623,6 +623,105 @@ public sealed class InstanceGroupRulesTests
         told.Should().ContainSingle().Which.Code.Should().Be("identity_conflict");
     }
     [Fact]
+    public async Task An_answer_for_a_conflict_that_cleared_and_came_back_during_the_read_is_thrown_away()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        var stall = new TaskCompletionSource<FormatMoveCheck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _reader.FormatHang = stall;
+        var step = monitor.StepAsync(Group, ct);
+        await _reader.FormatCheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        _reader.SrcDown = true;
+        await monitor.CatchUpAsync(Group, TimeSpan.Zero, ct);
+        _reader.SrcDown = false;
+        await monitor.CatchUpAsync(Group, TimeSpan.Zero, ct);
+        stall.SetResult(FormatMoveCheck.Finished);
+        await step.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        monitor.RulesFor(Group).Alerts.Should().Contain("identity_conflict").And.NotContain("instance_state_before_key_move", "the answer was read for the conflict that cleared");
+        _detailed.Should().BeEmpty();
+
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Alerts.Should().Contain("instance_state_before_key_move");
+    }
+
+    [Fact]
+    public async Task An_answer_for_an_identity_that_changed_and_came_back_during_the_read_is_thrown_away()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        var stall = new TaskCompletionSource<FormatMoveCheck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _reader.FormatHang = stall;
+        var step = monitor.StepAsync(Group, ct);
+        await _reader.FormatCheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        _reader.SampledRecord = Sample(9, "km2", KeyMoveStates.Done, durable: true, np: 0);
+        await monitor.CatchUpAsync(Group, TimeSpan.Zero, ct);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        await monitor.CatchUpAsync(Group, TimeSpan.Zero, ct);
+        stall.SetResult(FormatMoveCheck.Other);
+        await step.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        _reader.FormatHang = null;
+        _reader.FormatResult = FormatMoveCheck.Finished;
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Alerts.Should().Contain("instance_state_before_key_move", "the answer was read while another identity was visible, so the identity is read again");
+    }
+
+    [Fact]
+    public async Task The_leader_filter_reads_the_pending_diagnosis_and_the_view_together()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var time = new HookedTime();
+        var monitor = new GroupStateMonitor(_reader, _options, time);
+        var tracker = monitor.Register([new GroupRegistration(Group, false, true, InstanceMove: true)]).Single();
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(5, "id", KeyMoveStates.Off, durable: true, np: 0);
+        await monitor.StepAsync(Group, ct);
+
+        // The conflict arrives while the filter is looking at the group.
+        time.Once = () => tracker.Probed(Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0));
+        var told = monitor.WithoutPendingConflict(Group, [new StageAlert("identity_conflict", Group)]);
+
+        told.Should().BeEmpty("the conflict the filter sees has not been diagnosed yet");
+    }
+
+    [Theory]
+    [InlineData("conflicting sample")]
+    [InlineData("regressed state")]
+    public async Task The_leaders_alerts_keep_a_conflict_that_the_outage_rules_report(string conflict)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        if (conflict == "regressed state")
+        {
+            _reader.StoredState = State("S0", 7, nPop: 0, direction: "none");
+            await monitor.StepAsync(Group, ct);
+            _reader.StoredState = InitialOff(5);
+            _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+            _reader.FormatResult = FormatMoveCheck.Unfinished;
+        }
+        else
+        {
+            _reader.SampledRecord = Sample(5, "id", KeyMoveStates.Off, durable: true, np: 0) with { Conflicting = true };
+        }
+
+        await monitor.StepAsync(Group, ct);
+        _reader.DstDown = true;
+        await monitor.StepAsync(Group, ct);
+
+        monitor.RulesFor(Group).Should().Match<GroupRules>(r => r.Writes == WriteRule.FailClosed && r.Alerts.Contains("identity_conflict"));
+        monitor.WithoutPendingConflict(Group, [new StageAlert("identity_conflict", Group)]).Should().ContainSingle();
+    }
+
+    [Fact]
     public async Task A_destination_that_holds_the_same_done_identity_leaves_the_plain_conflict()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -1077,6 +1176,19 @@ public sealed class InstanceGroupRulesTests
         var monitor = new GroupStateMonitor(_reader, _options, _time, (group, code) => _plain.Add((group, code))) { DetailedAlert = (group, code, detail) => _detailed.Add((group, code, detail)) };
         monitor.Register([new GroupRegistration(Group, false, true, InstanceMove: instance)]);
         return monitor;
+    }
+
+    private sealed class HookedTime : TimeProvider
+    {
+        public Action? Once { get; set; }
+
+        public override long GetTimestamp()
+        {
+            var once = Once;
+            Once = null;
+            once?.Invoke();
+            return base.GetTimestamp();
+        }
     }
 
     // The Dst state and the Src sample as two servers that fail separately, with the exceptions of TwoServerStateReader.
