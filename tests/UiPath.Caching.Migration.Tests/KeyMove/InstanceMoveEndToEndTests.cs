@@ -544,7 +544,8 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
             var writer = fleet.Cache(round % 2);
             for (var i = 0; i < Keys; i++)
             {
-                await history.SetAsync(writer, $"items:{round}:k{i}", new Item($"s{round}k{i}"), stage, Ct);
+                // The last key has an expiry, which a copy keeps a record of; the others have none.
+                await history.SetAsync(writer, $"items:{round}:k{i}", new Item($"s{round}k{i}"), stage, Ct, i == Keys - 1 ? TimeSpan.FromDays(1) : null);
             }
 
             if (round > 0)

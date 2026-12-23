@@ -191,7 +191,7 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
         _streamGroupInfos = [g1];
         Sut.Initialize();
         await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
-        await _database.Received().HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue>(), When.Always, CommandFlags.DemandMaster);
+        await _transaction.Received().HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue>(), When.Always, CommandFlags.DemandMaster);
     }
 
     [Fact]
@@ -202,7 +202,7 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
         _streamGroupInfos = [g1];
         Sut.Initialize();
         await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
-        await _database.DidNotReceive().HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue>(), When.Always, CommandFlags.DemandMaster);
+        await _transaction.DidNotReceive().HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue>(), When.Always, CommandFlags.DemandMaster);
     }
 
     [Fact]
@@ -333,7 +333,7 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
         Sut.Initialize();
         await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
 
-        await _database.Received().HashSetAsync(
+        await _transaction.Received().HashSetAsync(
             Arg.Any<RedisKey>(),
             Arg.Is<RedisValue>(v => v == g1.Name),
             Arg.Any<RedisValue>(),
@@ -390,7 +390,7 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
         Sut.Initialize();
         await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
 
-        await _database.DidNotReceive().HashSetAsync(
+        await _transaction.DidNotReceive().HashSetAsync(
             Arg.Any<RedisKey>(),
             Arg.Is<RedisValue>(v => v == g1.Name),
             Arg.Any<RedisValue>(),
@@ -429,7 +429,7 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
         Sut.Initialize();
         await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
 
-        await _database.Received().HashSetAsync(
+        await _transaction.Received().HashSetAsync(
             Arg.Any<RedisKey>(),
             Arg.Is<RedisValue>(v => v == g1.Name),
             Arg.Any<RedisValue>(),
@@ -451,7 +451,7 @@ public class RedisStreamHealthMaintainerTests(ITestContextAccessor testContextAc
         Sut.Initialize();
         await Sut.CheckStreamsAsync(testContextAccessor.Current.CancellationToken);
 
-        await _database.Received().HashSetAsync(
+        await _transaction.Received().HashSetAsync(
             Arg.Any<RedisKey>(),
             Arg.Is<RedisValue>(v => v == g1.Name),
             Arg.Any<RedisValue>(),

@@ -85,6 +85,28 @@ public sealed partial class InstancePromotionTests(TwoServerFixture fixture)
     [InlineData(true, false)]
     [InlineData(false, false)]
     [InlineData(true, true)]
+    public async Task The_copy_record_of_a_promoted_key_goes_with_the_completion(bool scripts, bool hash)
+    {
+        await using var kit = await OpenAsync(scripts);
+        var state = (await kit.ReadStateAsync())!;
+        var logical = kit.LibraryPrefix + "copy-recorded";
+        var witness = Witness(kit);
+        var record = Records(kit, RecordSide.Dst, logical).Effect.Marker.Append(CopyRecordSuffix);
+        await (hash ? kit.RawSrc.HashSetAsync(L(kit, logical), "f", "v1") : kit.RawSrc.StringSetAsync(L(kit, logical), "v1"));
+        await kit.RawSrc.KeyExpireAsync(L(kit, logical), TimeSpan.FromHours(1));
+        (await witness.PromoteAsync(kit.Group, logical, hash ? KeyMoveKind.Hash : KeyMoveKind.String, state, Options(kit), Ct)).Should().Be(InstancePromotionOutcome.Moved);
+        (await kit.RawDst.KeyExistsAsync(record)).Should().BeTrue("a forward copy of a value with an expiry records the expiry it was bounded by");
+
+        (await witness.CompleteAsync(kit.Group, state.Id, () => true, Ct)).Should().BeTrue();
+
+        (await kit.RawDst.KeyExistsAsync(record)).Should().BeFalse("a leftover record refuses the next move as a destination that is not empty");
+        (await kit.RawDst.KeyExistsAsync(N(kit, logical))).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
     public async Task A_rolled_source_is_reported_and_never_published(bool scripts, bool reverse)
     {
         await using var kit = await OpenAsync(scripts, reverse);

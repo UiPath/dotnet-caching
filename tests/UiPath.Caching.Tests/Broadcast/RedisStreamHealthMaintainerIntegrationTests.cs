@@ -299,7 +299,7 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
         var maintainer = new RedisStreamHealthMaintainer(
             connector,
             NullTelemetryProvider.Instance,
-            Options.Create(new RedisStreamsTopicOptions { MaintainerEnabled = true, MaintainerQuarantineInterval = TimeSpan.FromMilliseconds(50) }),
+            Options.Create(new RedisStreamsTopicOptions { MaintainerEnabled = true, MaintainerCheckInterval = TimeSpan.FromMilliseconds(50), MaintainerQuarantineInterval = TimeSpan.FromMilliseconds(50) }),
             Options.Create(new RedisCacheOptions { Enabled = true }),
             Options.Create(cacheOptions),
             NullLogger<RedisStreamHealthMaintainer>.Instance,
@@ -325,6 +325,84 @@ public class RedisStreamHealthMaintainerIntegrationTests(RedisContainerFixture f
             await db.KeyDeleteAsync(streamKey);
         }
     }
+
+    [Fact]
+    public async Task A_quarantine_hash_expires_from_the_pass_that_makes_it()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
+
+        var cacheOptions = new CacheOptions { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10] };
+        var streamOptions = new RedisStreamsTopicOptions { MaintainerEnabled = true };
+        var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions).GetRedisKey("topic");
+        using var connector = NewConnector();
+        await connector.ConnectAsync(TestContext.Current.CancellationToken);
+        var db = connector.Database;
+        await db.StreamAddAsync(streamKey, "field", "value");
+        await db.StreamCreateConsumerGroupAsync(streamKey, "group", "0-0");
+        var maintainer = NewMaintainer(connector, NullTelemetryProvider.Instance, streamOptions, cacheOptions, Clock);
+        var quarantineKey = maintainer.QuarantineKey(streamKey);
+
+        try
+        {
+            await maintainer.CheckStreamsAsync(TestContext.Current.CancellationToken);
+
+            (await db.HashExistsAsync(quarantineKey, "group")).Should().BeTrue();
+            (await db.KeyTimeToLiveAsync(quarantineKey)).Should().BeCloseTo(streamOptions.MaintainerQuarantineInterval.Multiply(10), TimeSpan.FromMinutes(1));
+        }
+        finally
+        {
+            await db.KeyDeleteAsync(quarantineKey);
+            await db.KeyDeleteAsync(streamKey);
+            await db.KeyDeleteAsync(maintainer.LockKey);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_quarantine_hash_outlives_the_check_interval_when_the_quarantine_is_shorter(bool scoped)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        Assert.SkipUnless(fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
+
+        var cacheOptions = new CacheOptions { Enabled = true, KeyNamespace = $"it{Guid.NewGuid():N}"[..10] };
+        var streamOptions = new RedisStreamsTopicOptions { MaintainerEnabled = true, MaintainerQuarantineInterval = TimeSpan.FromMinutes(1) };
+        var streamKey = new PrefixStrategy(RedisKeyspaces.Streams, cacheOptions).GetRedisKey("topic");
+        using var connector = NewConnector();
+        await connector.ConnectAsync(TestContext.Current.CancellationToken);
+        var db = connector.Database;
+        await db.StreamAddAsync(streamKey, "field", "value");
+        await db.StreamCreateConsumerGroupAsync(streamKey, "group", "0-0");
+        var maintainer = new RedisStreamHealthMaintainer(
+            connector,
+            NullTelemetryProvider.Instance,
+            Options.Create(streamOptions),
+            Options.Create(new RedisCacheOptions { Enabled = true }),
+            Options.Create(cacheOptions),
+            NullLogger<RedisStreamHealthMaintainer>.Instance,
+            Clock)
+        {
+            ScopeLockToNamespace = scoped,
+        };
+        maintainer.Initialize();
+        var quarantineKey = maintainer.QuarantineKey(streamKey);
+
+        try
+        {
+            await maintainer.CheckStreamsAsync(TestContext.Current.CancellationToken);
+
+            // The pass that removes the group reads the time in the hash, one check interval later.
+            (await db.KeyTimeToLiveAsync(quarantineKey)).Should().NotBeNull().And.BeGreaterThan(streamOptions.MaintainerCheckInterval);
+        }
+        finally
+        {
+            await db.KeyDeleteAsync(quarantineKey);
+            await db.KeyDeleteAsync(streamKey);
+            await db.KeyDeleteAsync(maintainer.LockKey);
+        }
+    }
+
     [Fact]
     public async Task Two_maintainers_swapping_the_lock_never_both_report()
     {

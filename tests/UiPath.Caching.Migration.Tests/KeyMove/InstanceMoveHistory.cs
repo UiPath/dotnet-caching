@@ -11,9 +11,9 @@ internal sealed class InstanceMoveHistory
     /// <summary>Every key written so far, removed ones included.</summary>
     public IReadOnlyCollection<string> Keys => _acknowledged.Keys;
 
-    public async Task SetAsync(ICache<Item> cache, string key, Item value, string at, CancellationToken cancellationToken)
+    public async Task SetAsync(ICache<Item> cache, string key, Item value, string at, CancellationToken cancellationToken, TimeSpan? expiration = null)
     {
-        if (await cache.SetAsync(key, value, cancellationToken))
+        if (await (expiration is { } life ? cache.SetAsync(key, value, life, cancellationToken) : cache.SetAsync(key, value, cancellationToken)))
         {
             _acknowledged[key] = value;
         }
