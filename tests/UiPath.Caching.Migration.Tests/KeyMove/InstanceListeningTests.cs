@@ -28,7 +28,7 @@ public sealed class InstanceListeningTests
     }
 
     [Fact]
-    public void A_switch_clears_every_registered_cache_once_and_a_repeat_clears_nothing()
+    public void Leaving_a_side_clears_every_registered_cache_once_and_taking_one_more_or_a_repeat_clears_nothing()
     {
         var other = 0;
         _listening.Register(() => _cleared++);
@@ -37,10 +37,28 @@ public sealed class InstanceListeningTests
 
         _listening.BeforeAck(InstanceStates.Acted(KeyMoveStates.Copying, 4));
         _listening.BeforeAck(InstanceStates.Acted(KeyMoveStates.Copied, 5));
+        (_cleared, other).Should().Be((1, 1));
+
+        _listening.BeforeAck(InstanceStates.Acted(KeyMoveStates.Done, 6));
 
         _listening.Takes(RecordSide.Dst).Should().BeTrue();
         _listening.Takes(RecordSide.Src).Should().BeFalse();
         (_cleared, other).Should().Be((2, 2));
+    }
+
+    // A node in forward copying or copied takes both instances, so one that falls behind there and misses a turn back still hears the way back at
+    // copied, which publishes on the source alone.
+    [Theory]
+    [InlineData(KeyMoveStates.Copying)]
+    [InlineData(KeyMoveStates.Copied)]
+    public void A_node_in_forward_copying_or_copied_takes_both_instances(string state)
+    {
+        _listening.BeforeAck(InstanceStates.Acted(KeyMoveStates.Preparing, 3));
+
+        _listening.BeforeAck(InstanceStates.Acted(state, 4));
+
+        _listening.Takes(RecordSide.Src).Should().BeTrue();
+        _listening.Takes(RecordSide.Dst).Should().BeTrue();
     }
 
     [Fact]
@@ -52,7 +70,8 @@ public sealed class InstanceListeningTests
         _listening.BeforeAck(InstanceStates.Acted(KeyMoveStates.Preparing, 4, direction: MoverPasses.Reverse));
 
         _listening.Takes(RecordSide.Src).Should().BeTrue();
-        _cleared.Should().Be(2);
+        _listening.Takes(RecordSide.Dst).Should().BeFalse();
+        _cleared.Should().Be(1);
     }
 
     [Fact]
@@ -61,8 +80,9 @@ public sealed class InstanceListeningTests
         var seen = new List<(bool Src, bool Dst)>();
         _listening.Register(() => seen.Add((_listening.Takes(RecordSide.Src), _listening.Takes(RecordSide.Dst))));
         _listening.BeforeAck(InstanceStates.Acted(KeyMoveStates.Preparing, 3));
+        _listening.BeforeAck(InstanceStates.Acted(KeyMoveStates.Copied, 4));
 
-        _listening.BeforeAck(InstanceStates.Acted(KeyMoveStates.Copying, 4));
+        _listening.BeforeAck(InstanceStates.Acted(KeyMoveStates.Done, 5));
 
         seen.Should().Equal((true, false), (false, true));
     }
@@ -72,7 +92,7 @@ public sealed class InstanceListeningTests
     {
         _listening.Register(() => _cleared++).Dispose();
 
-        _listening.BeforeAck(InstanceStates.Acted(KeyMoveStates.Copying, 3));
+        _listening.BeforeAck(InstanceStates.Acted(KeyMoveStates.Preparing, 3));
 
         _cleared.Should().Be(0);
     }
@@ -86,7 +106,7 @@ public sealed class InstanceListeningTests
 
         source.OnNext(Removed("a"));
         destination.OnNext(Removed("b"));
-        _listening.BeforeAck(InstanceStates.Acted(KeyMoveStates.Copying, 3));
+        _listening.BeforeAck(InstanceStates.Acted(KeyMoveStates.Done, 3));
         source.OnNext(Removed("c"));
         destination.OnNext(Removed("d"));
         source.OnEventsMissed(MissedEventsReason.Lost);

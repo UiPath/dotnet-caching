@@ -1,9 +1,10 @@
 namespace UiPath.Caching.Migration.KeyMove;
 
-// Every move state but two publishes on both instances. A node listens on the destination from forward copying, once every node acknowledged a state
-// that publishes on both; forward done publishes on the destination alone, once every node acknowledged copied and listens there. The way back at
-// copied publishes on the source alone: every node acknowledged returning before copying-back began, so every node listens on the source, and only
-// off follows. The destination's streams then stop growing, so the retire of the way back can find them drained under a steady write load.
+// Every move state but two publishes on both instances. Forward done publishes on the destination alone, once every node acknowledged copied; the way
+// back at copied publishes on the source alone, so the destination's streams stop growing and its retire can find them drained under a steady write
+// load. A node takes the source before forward copying, both instances in forward copying and copied, the destination in forward done, and the
+// source on the way back. Taking both in forward copying and copied keeps a node that fell behind there, which a turn back may leave out of its
+// acknowledgements, on a side the way back at copied still publishes on; an extra eviction costs a local miss, never a stale value.
 /// <summary>Where a node of an instance move group publishes and listens for invalidations in a state.</summary>
 internal static class InstanceBroadcastPlan
 {
@@ -18,14 +19,28 @@ internal static class InstanceBroadcastPlan
         return side == RecordSide.Dst || !ForwardDone(adopted);
     }
 
-    /// <summary>The side whose invalidations a node takes in <paramref name="adopted"/>.</summary>
-    public static RecordSide Listens(StateRecord adopted) => Listens(adopted.State, adopted.Direction);
+    /// <summary>The sides whose invalidations a node takes in <paramref name="adopted"/>.</summary>
+    public static ListenSides Listens(StateRecord adopted) => Listens(adopted.State, adopted.Direction);
 
-    /// <summary>The side whose invalidations a node takes under the identity it acknowledges.</summary>
-    public static RecordSide Listens(ActedState acting) => Listens(acting.State, acting.Direction);
+    /// <summary>The sides whose invalidations a node takes under the identity it acknowledges.</summary>
+    public static ListenSides Listens(ActedState acting) => Listens(acting.State, acting.Direction);
 
-    private static RecordSide Listens(string state, string direction) =>
-        direction != MoverPasses.Reverse && state is KeyMoveStates.Copying or KeyMoveStates.Copied or KeyMoveStates.Done ? RecordSide.Dst : RecordSide.Src;
+    /// <summary>Whether <paramref name="sides"/> takes the invalidations of <paramref name="side"/>.</summary>
+    public static bool Takes(ListenSides sides, RecordSide side) => (sides & Of(side)) != 0;
+
+    /// <summary>Whether a node in <paramref name="publisher"/> publishes on a side that <paramref name="sides"/> takes.</summary>
+    public static bool Reaches(StateRecord publisher, ListenSides sides) =>
+        (Takes(sides, RecordSide.Src) && Publishes(publisher, RecordSide.Src)) || (Takes(sides, RecordSide.Dst) && Publishes(publisher, RecordSide.Dst));
+
+    private static ListenSides Of(RecordSide side) => side == RecordSide.Src ? ListenSides.Src : ListenSides.Dst;
+
+    private static ListenSides Listens(string state, string direction) => (state, direction == MoverPasses.Reverse) switch
+    {
+        (_, true) => ListenSides.Src,
+        (KeyMoveStates.Copying or KeyMoveStates.Copied, false) => ListenSides.Both,
+        (KeyMoveStates.Done, false) => ListenSides.Dst,
+        _ => ListenSides.Src,
+    };
 
     private static bool ForwardDone(StateRecord adopted) => adopted.State == KeyMoveStates.Done && adopted.Direction != MoverPasses.Reverse;
 
