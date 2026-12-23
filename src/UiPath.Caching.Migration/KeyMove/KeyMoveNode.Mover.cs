@@ -66,7 +66,7 @@ internal sealed partial class KeyMoveNode
         InstanceStreamDrain? streams = null;
         if (parts.Streams is { } held)
         {
-            var gate = new StreamDrainGate(parts.Placement, _time, (kind, detail) => Alert(string.Empty, kind, detail), nodeList: held.NodeList, hold: held.Hold, leaderTerm: group => _leases[group].Term);
+            var gate = new StreamDrainGate(parts.Placement, _time, (kind, detail) => Alert(string.Empty, kind, detail), nodeList: held.NodeList, hold: held.Hold, leaderTerm: group => _leases[group] is { HoldsLease: true } lease ? lease.Term : null);
             held.OnLeftCopied?.Invoke(gate.Forget);
             streams = new InstanceStreamDrain(gate, held.StreamsOf);
         }

@@ -709,6 +709,86 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         destroys.Should().Be(0);
     }
 
+    [Theory]
+    [InlineData("listed again")]
+    [InlineData("unreadable")]
+    public async Task An_absent_group_is_kept_when_the_node_list_read_before_the_delete_says(string second)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (_, state) = await ReadyAsync(kit);
+        var reads = 0;
+        var gate = GateOf(kit, () => ++reads == 1 ? Absent() : second == "unreadable" ? null : Absent(GoneNode));
+        await HeldByAsync(kit.RawSrc, GoneNode);
+
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained);
+
+        (await kit.RawSrc.StreamGroupInfoAsync(Stream)).Should().ContainSingle();
+        reads.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_pass_with_no_group_to_remove_reads_the_node_list_once()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (_, state) = await ReadyAsync(kit);
+        var reads = 0;
+        var gate = GateOf(kit, () =>
+        {
+            reads++;
+            return Absent(GoneNode);
+        });
+        await HeldByAsync(kit.RawSrc, GoneNode);
+
+        await Retire(gate, kit, state);
+
+        reads.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(2L)]
+    [InlineData(null)]
+    public async Task An_absent_group_is_kept_when_the_lease_was_lost_or_taken_again_during_the_pass(long? after)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (_, state) = await ReadyAsync(kit);
+        (int Reads, long? Term) lease = (0, 1);
+        var gate = GateOf(
+            kit,
+            () =>
+            {
+                lease.Term = ++lease.Reads == 1 ? 1 : after;
+                return Absent();
+            },
+            _ => lease.Term);
+        await HeldByAsync(kit.RawSrc, GoneNode);
+
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained);
+
+        (await kit.RawSrc.StreamGroupInfoAsync(Stream)).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task A_group_made_again_after_its_removal_waits_the_whole_window_again()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (gate, state) = await ReadyAsync(kit, entries: [LiveNode]);
+        var db = kit.RawSrc;
+        await HeldByAsync(db, GoneNode);
+        await db.StreamCreateConsumerGroupAsync(Stream, LiveNode, "0-0");
+        for (var minute = 0; minute <= 5; minute++)
+        {
+            await Retire(gate, kit, state);
+            kit.Time.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        (await db.StreamGroupInfoAsync(Stream)).Select(g => g.Name).Should().Equal(LiveNode);
+        await db.StreamCreateConsumerGroupAsync(Stream, GoneNode, "0-0");
+
+        await Retire(gate, kit, state);
+
+        (await db.StreamGroupInfoAsync(Stream)).Should().HaveCount(2);
+    }
+
     [Fact]
     public async Task More_departed_groups_than_one_call_takes_are_all_removed()
     {
@@ -1224,6 +1304,12 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
     }
 
     // An entry the consumer group reads and acknowledges, made with the group when it does not exist yet.
+    private static DrainNodeList Absent(params string[] listed) => new(null, listed.Append(LiveNode).ToHashSet(StringComparer.Ordinal), Fresh, TimeSpan.Zero);
+
+    // A gate that judges by position only, with a window of zero.
+    private static StreamDrainGate GateOf(TwoServerKit kit, Func<DrainNodeList?> nodes, Func<string, long?>? term = null) =>
+        new(kit.Placement, kit.Time, nodeList: _ => Task.FromResult(nodes()), countsAttempts: _ => false, leaderTerm: term);
+
     // One entry, and a group that was not given it.
     private static async Task HeldByAsync(IDatabase db, string consumerGroup)
     {

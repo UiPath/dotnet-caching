@@ -4,7 +4,7 @@ using System.Globalization;
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The leader step that retires the drained side of a stream and marks it, with the two approvals that resolve a stuck stream.</summary>
-internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time, Action<string, string>? report = null, TimeSpan? pendingAlert = null, TimeSpan? abandonIdle = null, Func<CancellationToken, Task<DrainNodeList?>>? nodeList = null, StreamMoveHold? hold = null, Func<IDatabase, bool>? countsAttempts = null, Func<string, long>? leaderTerm = null)
+internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time, Action<string, string>? report = null, TimeSpan? pendingAlert = null, TimeSpan? abandonIdle = null, Func<CancellationToken, Task<DrainNodeList?>>? nodeList = null, StreamMoveHold? hold = null, Func<IDatabase, bool>? countsAttempts = null, Func<string, long?>? leaderTerm = null)
 {
     public const string AbandonConfirmation = ApprovalKinds.StreamGroupAbandonConfirmation;
     public const string DiscardConfirmation = ApprovalKinds.StreamDrainDiscardConfirmation;
@@ -25,6 +25,9 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
     // The evidence of a discard approval that a retire has used: it allows no further delete.
     private const string SpentEvidence = "spent";
 
+    // The term of a node that does not hold the lease.
+    private const long NoTerm = -1;
+
     private static readonly TimeSpan DefaultPendingAlert = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan DefaultAbandonIdle = TimeSpan.FromMinutes(5);
 
@@ -33,7 +36,7 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
     private readonly ConcurrentDictionary<string, bool> _departedHeld = new(StringComparer.Ordinal);
     private readonly TimeSpan _pendingAlert = pendingAlert ?? DefaultPendingAlert;
     private readonly TimeSpan _abandonIdle = abandonIdle ?? DefaultAbandonIdle;
-    private readonly AbsentStreamGroups _absent = new(time, leaderTerm);
+    private readonly AbsentStreamGroups _absent = new(time, leaderTerm is { } termOf ? group => termOf(group) ?? NoTerm : null);
     private readonly Func<IDatabase, bool> _countsAttempts = countsAttempts ?? CutoverStreamGroups.PrimariesCountAttempts;
 
     /// <summary>Whether the drained side of the stream is marked for this move and direction; a mark of an earlier move does not count.</summary>
@@ -299,6 +302,7 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         }
 
         var nodes = await (pass?.Invoke() ?? nodeList(cancellationToken)).ConfigureAwait(false);
+        var term = leaderTerm?.Invoke(group);
         var (snapshot, absent) = await JudgeAsync(group, state, stream, nodes, cancellationToken).ConfigureAwait(false);
 
         // Only the drain acts on a judgement of an absent node: the hold lets go of the nodes that left or went stale, and of no other.
@@ -310,27 +314,44 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
             return;
         }
 
+        var stillAbsent = await StillAbsentAsync(group, absent, term, cancellationToken).ConfigureAwait(false);
         var doomed = snapshot.Groups
             .Where(g => Holds(g, snapshot.Last) && (nodes?.Departed?.Contains(g.Name) ?? false))
             .Select(g => new StreamGroupEvidence(g.Name))
-            .Concat(absent)
+            .Concat(stillAbsent)
             .ToList();
         if (doomed.Count == 0)
         {
             return;
         }
 
+        // A removed group that its node makes again starts its wait again, also when the reply of the removal is lost.
+        foreach (var judged in stillAbsent)
+        {
+            _absent.Restart(group, stream, judged.Name);
+        }
+
         var (side, drained) = DrainedSide(state);
         var control = placement.Names(side).ControlFor(group, stream);
         foreach (var chunk in doomed.Chunk(MoveScripts.MaxDrainMembers))
         {
-            var (_, kept) = await placement.WitnessScripts(side).StreamGroupsDestroyAsync(stream, control, state.Id, drained, chunk).WaitAsync(cancellationToken).ConfigureAwait(false);
-            foreach (var name in kept)
-            {
-                _absent.Restart(group, stream, name);
-            }
+            await placement.WitnessScripts(side).StreamGroupsDestroyAsync(stream, control, state.Id, drained, chunk).WaitAsync(cancellationToken).ConfigureAwait(false);
         }
     }
+
+    // The absent groups that may still go: the node list is read again, as a node may have come back since the pass read it, and only the leader that
+    // judged them removes them.
+    private async Task<List<StreamGroupEvidence>> StillAbsentAsync(string group, List<StreamGroupEvidence> absent, long? term, CancellationToken cancellationToken)
+    {
+        if (absent.Count == 0 || (await nodeList!(cancellationToken).ConfigureAwait(false))?.Listed is not { } listed || !StillLeads(group, term))
+        {
+            return [];
+        }
+
+        return [.. absent.Where(judged => !listed.Contains(judged.Name))];
+    }
+
+    private bool StillLeads(string group, long? term) => leaderTerm is null || (term is not null && leaderTerm(group) == term);
 
     private async Task<(StreamSnapshot Snapshot, List<StreamGroupEvidence> Absent)> JudgeAsync(string group, StateRecord state, string stream, DrainNodeList? nodes, CancellationToken cancellationToken)
     {
