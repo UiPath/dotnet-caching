@@ -26,6 +26,13 @@ internal static class InstanceMoveGateConfiguration
     {
         var section = router.GetSection(SectionName);
         var leftovers = section.GetSection(LeftoversSection);
+        // An empty value, as from an unfilled template, or a list or an object would read as no limit.
+        var limit = leftovers.GetSection(nameof(InstanceMoveGateSettings.MaxForeignKeys));
+        if ((limit.Value is { } text && string.IsNullOrWhiteSpace(text)) || limit.GetChildren().Any())
+        {
+            throw new InvalidOperationException($"{leftovers.Path}: MaxForeignKeys is empty or not a single number; give it a number above zero, or remove it for no limit.");
+        }
+
         var settings = new InstanceMoveGateSettings(
             section.GetValue<long>(nameof(InstanceMoveGateSettings.AllowedForeignSourceKeyCount)),
             section[nameof(InstanceMoveGateSettings.AllowedForeignSourceKeyListingSha256)],
@@ -39,6 +46,8 @@ internal static class InstanceMoveGateConfiguration
             MaxInPlacePercent = leftovers.GetValue<decimal>(nameof(InstanceMoveGateSettings.MaxInPlacePercent)),
             MaxUnclaimedKeys = leftovers.GetValue<long>(nameof(InstanceMoveGateSettings.MaxUnclaimedKeys)),
             MaxUnclaimedPercent = leftovers.GetValue<decimal>(nameof(InstanceMoveGateSettings.MaxUnclaimedPercent)),
+            AcceptForeignKeys = leftovers.GetValue<bool>(nameof(InstanceMoveGateSettings.AcceptForeignKeys)),
+            MaxForeignKeys = leftovers.GetValue<long?>(nameof(InstanceMoveGateSettings.MaxForeignKeys)),
             RequireExpiry = leftovers.GetValue(nameof(InstanceMoveGateSettings.RequireExpiry), true),
             LogKeyNames = leftovers.GetValue<bool>(nameof(InstanceMoveGateSettings.LogKeyNames)),
         };
@@ -52,12 +61,30 @@ internal static class InstanceMoveGateConfiguration
             throw new InvalidOperationException($"{leftovers.Path} requires MaxInPlaceKeys and MaxUnclaimedKeys of zero or more and MaxInPlacePercent and MaxUnclaimedPercent from 0 to 100.");
         }
 
+        if (!settings.ForeignKeysAreValid)
+        {
+            throw new InvalidOperationException($"{leftovers.Path}: {ForeignKeyRefusal(settings)}");
+        }
+
         if (!settings.CapacityIsValid)
         {
             throw new InvalidOperationException($"{section.Path} requires CapacityGrowthFactor of at least 1 and a non-negative CapacityReserveBytes.");
         }
 
         return settings;
+    }
+
+    // Names only the settings of the combination that was refused.
+    private static string ForeignKeyRefusal(InstanceMoveGateSettings settings)
+    {
+        if (settings.MaxForeignKeys <= 0)
+        {
+            return "MaxForeignKeys must be above zero; remove it for no limit.";
+        }
+
+        return settings.AcceptForeignKeys
+            ? "AcceptForeignKeys cannot be combined with a positive AllowedForeignSourceKeyCount; remove the count and its SHA-256, or turn AcceptForeignKeys off."
+            : "MaxForeignKeys needs AcceptForeignKeys; set AcceptForeignKeys to true, or remove MaxForeignKeys.";
     }
 
     // A list setting; an entry with no text reads as empty, which the settings refuse. A single string is no list, and reading it as unset would drop the operator's keys without a word.

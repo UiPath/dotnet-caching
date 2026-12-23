@@ -86,6 +86,11 @@ internal sealed partial class StageDriver
 
         KeyMoveTelemetry.RecordLeftovers(group, leftovers.InPlace, leftovers.Cap);
         KeyMoveTelemetry.RecordLeftovers(group, leftovers.Unclaimed, leftovers.UnclaimedCap, KeyMoveTelemetry.UnclaimedKind);
+        if (leftovers.ForeignAccepted)
+        {
+            KeyMoveTelemetry.RecordLeftovers(group, leftovers.Foreign, leftovers.ForeignCap, KeyMoveTelemetry.ForeignKind);
+        }
+
         if (leftovers.AlertFor(decision.Failures.Count == 0, bound) is { } alert)
         {
             Notify(group, alert.Code, alert.Detail);

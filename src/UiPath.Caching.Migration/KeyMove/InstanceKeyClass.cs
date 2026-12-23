@@ -26,4 +26,7 @@ internal enum InstanceKeyClass
 
     /// <summary>A record the router keeps for a group outside the library prefix, such as its cutover acknowledgements.</summary>
     RouterRecord,
+
+    /// <summary>A key outside the data affix, of a native type, that no cache claims and no scan of the move can select, which the start may accept and leave on the source.</summary>
+    ForeignLeftover,
 }

@@ -29,6 +29,23 @@ public class InstanceLeftoverFleetTests
         settings.AdvertisedLeftoverCaps.Should().Be(expected);
     }
 
+    [Theory]
+    [InlineData(null, "ik0/ip0/uk0/up0/rx1/fk*")]
+    [InlineData(7L, "ik0/ip0/uk0/up0/rx1/fk7")]
+    public void Accepting_foreign_keys_adds_the_limit_to_the_advertised_caps(long? limit, string expected) =>
+        new InstanceMoveGateSettings { AcceptForeignKeys = true, MaxForeignKeys = limit }.AdvertisedLeftoverCaps.Should().Be(expected);
+
+    [Fact]
+    public void Nodes_that_differ_in_accepting_foreign_keys_or_in_their_limit_refuse_the_start()
+    {
+        var leader = new InstanceMoveGateSettings { MaxInPlaceKeys = 5, AcceptForeignKeys = true, MaxForeignKeys = 2 };
+
+        foreach (var other in new[] { leader with { MaxForeignKeys = 3 }, leader with { MaxForeignKeys = null }, leader with { AcceptForeignKeys = false, MaxForeignKeys = null } })
+        {
+            InstanceGateInputs.LeftoverFleetRefusalOf(leader, [Node("n1", leader.AdvertisedLeftoverCaps), Node("n2", other.AdvertisedLeftoverCaps)]).Should().NotBeNull();
+        }
+    }
+
     [Fact]
     public void The_same_percent_written_with_other_trailing_zeros_is_one_value_and_key_name_logging_is_no_part_of_it()
     {

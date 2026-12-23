@@ -1089,6 +1089,34 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_instance_leader_reports_the_foreign_gauges_only_when_foreign_keys_are_accepted(bool accept)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        KeyMoveTelemetry.ForgetLeader(kit.Group);
+        using var reader = new ProgressReader("group", kit.Group);
+        using var stepped = new SemaphoreSlim(0);
+        var settings = new InstanceMoveGateSettings { AcceptForeignKeys = accept, MaxForeignKeys = accept ? 5 : null };
+
+        var (node, connector) = await StartReadyAsync(kit, [], stepped, _ => 1L << 30, settings: settings);
+        using var _ = connector;
+        try
+        {
+            var observed = reader.Observe();
+            var foreignKeys = observed.Where(m => m.Name == KeyMoveTelemetry.LeftoverKeysInstrument && m.Tags["kind"] == "foreign").Select(m => m.Value);
+            var foreignCaps = observed.Where(m => m.Name == KeyMoveTelemetry.LeftoverCapInstrument && m.Tags["kind"] == "foreign").Select(m => m.Value);
+            observed.Should().Contain(m => m.Name == KeyMoveTelemetry.LeftoverKeysInstrument && m.Tags["kind"] == "unclaimed", "the start gate read the source");
+            foreignKeys.Should().Equal(accept ? [0d] : []);
+            foreignCaps.Should().Equal(accept ? [5d] : []);
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
     [Fact]
     public async Task An_instance_leader_whose_gate_refuses_after_the_pend_drops_that_pend_on_both_instances()
     {
@@ -1285,7 +1313,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
 
     // The row reads the one pass it steps itself: the loop's own first step ran without the lease, and the long interval keeps the loop from stepping again.
     // With movers the node runs its own dry run on the first step, so no stamp is seeded.
-    private static async Task<(KeyMoveNode Node, IRedisConnector Connector)> StartReadyAsync(TwoServerKit kit, List<KeyMoveAlert> alerts, SemaphoreSlim stepped, Func<RecordSide, long?> maxMemory, bool movers = false)
+    private static async Task<(KeyMoveNode Node, IRedisConnector Connector)> StartReadyAsync(TwoServerKit kit, List<KeyMoveAlert> alerts, SemaphoreSlim stepped, Func<RecordSide, long?> maxMemory, bool movers = false, InstanceMoveGateSettings? settings = null)
     {
         await kit.SeedAsync();
         var seeded = (await kit.ReadStateAsync())!;
@@ -1299,12 +1327,17 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
         var state = (await kit.ReadStateAsync())!;
         var adverts = new[] { PlannerKit.Advert("n1", fl: 5, ca: "c1", acks: state, scope: "s1", group: kit.Group), PlannerKit.Advert("n2", fl: 5, ca: "c1", acks: state, scope: "s1", group: kit.Group) };
         IReadOnlyList<NodeAdvert> fleet = [.. adverts.Select(advert => advert with { Tokens = [.. advert.Tokens, InstanceMoveRegistrationEvidence.OldLibraryRemoved, InstanceMoveRegistrationEvidence.SlotIndependent] })];
+        if (settings?.AdvertisedLeftoverCaps is { } caps)
+        {
+            fleet = [.. fleet.Select(advert => advert with { Tokens = [.. advert.Tokens, NodeAdvert.LeftoverCapsPrefix + caps] })];
+        }
+
         var probed = await CapabilitySnapshot.ReadAsync(kit.Generations, (side, _) => Task.FromResult(Full(side == RecordSide.Src ? kit.SrcCapabilities : kit.DstCapabilities)), Ct);
         KeyMoveCache[] caches = [new KeyMoveCache("c1", kit.Group, false, false, false, null, "l:c1:*", k => "l:c1:" + k, k => k, "n:c1:*", k => "n:c1:" + k, k => k)];
         var driver = new StageDriverOptions { StepInterval = TimeSpan.FromHours(1), NodeListStableWindow = TimeSpan.Zero, AckStableWindow = TimeSpan.Zero };
 
         // The server clocks run on while the test clock stands, so the rows do not check the skew.
-        var node = Node(kit, alerts, gates: Gates(kit, Adverts(() => fleet), probed, TimeSpan.FromSeconds(3)), facts: new FakeGroupFacts { Claims = true, Instance = true }, driver: driver, caches: caches, stepped: stepped, clockSkew: Timeout.InfiniteTimeSpan, movers: movers);
+        var node = Node(kit, alerts, gates: Gates(kit, Adverts(() => fleet), probed, TimeSpan.FromSeconds(3)) with { Settings = settings ?? new InstanceMoveGateSettings() }, facts: new FakeGroupFacts { Claims = true, Instance = true }, driver: driver, caches: caches, stepped: stepped, clockSkew: Timeout.InfiniteTimeSpan, movers: movers);
         var connector = Connector(kit);
         connector.GetPrimaries().Returns(kit.DstMux.GetServers().Where(server => !server.IsReplica));
         await StartWithoutLeaseAsync(kit, node, connector, Adverts(() => fleet), stepped);

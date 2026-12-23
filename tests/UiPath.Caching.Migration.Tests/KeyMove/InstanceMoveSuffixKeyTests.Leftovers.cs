@@ -257,6 +257,29 @@ public sealed partial class InstanceMoveSuffixKeyTests
         fleet.Alerts.Should().NotContain(alert => alert.Code == "instance_leftovers_grew", "one key is within a cap of one");
     }
 
+    [Fact]
+    public async Task A_move_reaches_done_past_accepted_foreign_keys_and_leaves_them_as_they_were()
+    {
+        var settings = new Dictionary<string, string>(StringComparer.Ordinal) { ["InstanceMove:Leftovers:AcceptForeignKeys"] = "true" };
+        await using var fleet = await StartAsync(settings, Suffix);
+        await WriteAsync(fleet, Suffix, 1, 2, 3);
+        var version = $"{fleet.SourcePrefix}2.0.0_Prices::537";
+        var ack = fleet.SourcePrefix + RedisCutoverStore.RecordNames("ime" + fleet.LibraryPrefix[3..^1], "gone").Last();
+        await WriteOldKeysAsync(TimeSpan.FromHours(1), version);
+        await using var src = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        await src.GetDatabase().HashSetAsync(ack, "node", "1:1");
+        await src.GetDatabase().KeyExpireAsync(ack, TimeSpan.FromHours(1));
+
+        await MoveToDoneAsync(fleet);
+
+        (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Done, fleet.Diagnostics());
+        (await src.GetDatabase().StringGetAsync(version)).Should().Be((RedisValue)"old");
+        (await src.GetDatabase().HashGetAllAsync(ack)).Should().Equal(new HashEntry("node", "1:1"));
+        (await RawAsync(TwoServerFixture.Dst!, version)).Should().BeEmpty();
+        (await RawAsync(TwoServerFixture.Dst!, ack)).Should().BeEmpty();
+        fleet.Alerts.Should().Contain(alert => alert.Code == "instance_leftovers_tolerated" && alert.Detail.Contains("foreign=1/*,", StringComparison.Ordinal), fleet.Diagnostics());
+    }
+
     private static async Task MoveToCopiedAsync(InstanceMoveFleet fleet)
     {
         await fleet.SetFlagAsync(Copying);

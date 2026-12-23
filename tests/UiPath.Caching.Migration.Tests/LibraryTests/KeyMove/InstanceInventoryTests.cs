@@ -94,6 +94,54 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         report.Counts.GetValueOrDefault(InstanceKeyClass.Control).Should().Be(prefixed ? 1 : 0);
     }
 
+    [Fact]
+    public async Task The_dependency_inventory_lists_the_accepted_foreign_keys()
+    {
+        await using var environment = await MoveTestEnvironment.CreateAsync(fixture, true, openControl: false, allowAdmin: true);
+        const string connection = "{app}:";
+        RedisKey key = connection + "2.0.0_a";
+        // The expiry is read from the server itself, so the key has to be there.
+        await environment.Mux.GetDatabase().StringSetAsync(key, "old", TimeSpan.FromHours(1));
+        var database = environment.Db.Database;
+        using var views = MoveViews.Create(environment.Db.WithKeyPrefix(connection), environment.Db, connection);
+        var side = new InstanceSide(views, RecordSide.Src, new MoveKeyNames(connection, environment.KeyPrefix, cluster: false), new SideCapabilities([], ScanMode.PerShard, false, [], []), [environment.KeyPrefix]);
+        var role = RedisResult.Create([RedisResult.Create((RedisValue)"master"), RedisResult.Create((RedisValue)0), RedisResult.Create(Array.Empty<RedisResult>())]);
+        var scanner = Scanner(environment, [[key]], new Dictionary<RedisKey, string> { [key] = "string" }, populatedDatabases: [database], primaryRole: role);
+        var registration = new InstanceKeyRegistration((_, _) => null, FinalScanPatterns: [], AcceptForeignKeys: true);
+
+        var report = await new InstanceInventoryReader(scanner, side, environment.Db, registration, TestTime(), dependencyServers: () => []).ReadDependenciesAsync(DefaultBudget, Ct);
+
+        report.Counts.GetValueOrDefault(InstanceKeyClass.ForeignLeftover).Should().Be(1);
+        report.ForeignSourceKeys.Should().Contain(new InstanceForeignSourceKey(database, Convert.ToHexString(((byte[]?)key)!)), "a key left on the source is lost when the source is retired");
+    }
+
+    [Fact]
+    public async Task A_hash_tagged_foreign_key_is_accepted_from_a_real_server_with_its_expiry_read()
+    {
+        await using var environment = await MoveTestEnvironment.CreateAsync(fixture, true, openControl: false, allowAdmin: true);
+        var connection = $"wrapped-{Guid.NewGuid():N}:";
+        RedisKey expiring = "{" + connection + "2.0.0_a}";
+        RedisKey kept = "{" + connection + "2.0.0_b}";
+        var server = environment.Mux.GetDatabase();
+        using var views = MoveViews.Create(environment.Db.WithKeyPrefix(connection), environment.Db, connection);
+        var side = new InstanceSide(views, RecordSide.Src, new MoveKeyNames(connection, environment.KeyPrefix, cluster: false), new SideCapabilities([], ScanMode.PerShard, false, [], []), [environment.KeyPrefix]);
+        var registration = new InstanceKeyRegistration((_, _) => null, FinalScanPatterns: [], AcceptForeignKeys: true);
+        try
+        {
+            await server.StringSetAsync(expiring, "old", TimeSpan.FromHours(1));
+            await server.StringSetAsync(kept, "old");
+
+            var inventory = await new InstanceInventoryReader(Scanner(environment), side, environment.Db, registration, TestTime()).ReadAsync(DefaultBudget, Ct);
+
+            (inventory.ForeignLeftovers.Count, inventory.ForeignLeftovers.NoTtl).Should().Be((2L, 1L));
+            inventory.ForeignSourceKeys.Should().BeEmpty();
+        }
+        finally
+        {
+            await server.KeyDeleteAsync([expiring, kept]);
+        }
+    }
+
     [Theory]
     [InlineData(":vers:c", "zset", "")]
     [InlineData(":vers-anchor:c", "hash", "{app}:")]

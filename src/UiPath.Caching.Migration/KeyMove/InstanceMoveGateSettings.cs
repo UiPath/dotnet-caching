@@ -35,6 +35,12 @@ internal sealed record InstanceMoveGateSettings(
     /// <summary>The same cap as a percent, from 0 to 100, of the owned data keys the source inventory counts; zero tolerates none. When both caps are set the larger one applies.</summary>
     public decimal MaxUnclaimedPercent { get; init; }
 
+    /// <summary>Whether the start accepts a key on the source, outside the data affix, that no cache claims and no scan of the move can select, and leaves it there.</summary>
+    public bool AcceptForeignKeys { get; init; }
+
+    /// <summary>The most distinct accepted foreign keys the start leaves on the source; unset means no limit.</summary>
+    public long? MaxForeignKeys { get; init; }
+
     /// <summary>Whether a leftover is tolerated only with an expiry. A leftover without one then blocks the start, whatever the caps say, because after a rollback to a build that reads in-place names it would serve its old value until a write replaced it.</summary>
     public bool RequireExpiry { get; init; } = true;
 
@@ -50,8 +56,11 @@ internal sealed record InstanceMoveGateSettings(
     /// <summary>Whether a percent cap of either kind needs the distinct owned data keys as its base.</summary>
     public bool NeedsDistinctBase => MaxInPlacePercent > 0 || MaxUnclaimedPercent > 0;
 
-    /// <summary>What a node advertises of its leftover settings, so the leader can see that the fleet agrees on them: the four caps and the expiry rule, in one token value; null when no cap tolerates a leftover, which is also what a build that knows no leftover caps advertises. The log setting changes no verdict and is left out.</summary>
-    public string? AdvertisedLeftoverCaps => InPlaceEnabled || UnclaimedEnabled ? LeftoverCapsToken() : null;
+    /// <summary>What a node advertises of its leftover settings, so the leader can see that the fleet agrees on them: the four caps, the expiry rule and, when foreign keys are accepted, their limit, in one token value; null when nothing tolerates a leftover, which is also what a build that knows no leftover caps advertises. The log setting changes no verdict and is left out.</summary>
+    public string? AdvertisedLeftoverCaps => InPlaceEnabled || UnclaimedEnabled || AcceptForeignKeys ? LeftoverCapsToken() : null;
+
+    /// <summary>Whether a limit is positive and set only with the acceptance, and the acceptance does not meet an exact approval of the foreign listing.</summary>
+    public bool ForeignKeysAreValid => (MaxForeignKeys is null || (AcceptForeignKeys && MaxForeignKeys > 0)) && !(AcceptForeignKeys && AllowedForeignSourceKeyCount > 0);
 
     public bool LeftoversAreValid => MaxInPlaceKeys >= 0 && MaxInPlacePercent is >= 0 and <= 100 && MaxUnclaimedKeys >= 0 && MaxUnclaimedPercent is >= 0 and <= 100;
 
@@ -81,6 +90,12 @@ internal sealed record InstanceMoveGateSettings(
     private string LeftoverCapsToken()
     {
         var expiry = RequireExpiry ? 1 : 0;
-        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"ik{MaxInPlaceKeys}/ip{Canonical(MaxInPlacePercent)}/uk{MaxUnclaimedKeys}/up{Canonical(MaxUnclaimedPercent)}/rx{expiry}");
+        var caps = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"ik{MaxInPlaceKeys}/ip{Canonical(MaxInPlacePercent)}/uk{MaxUnclaimedKeys}/up{Canonical(MaxUnclaimedPercent)}/rx{expiry}");
+        if (!AcceptForeignKeys)
+        {
+            return caps;
+        }
+
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{caps}/fk{MaxForeignKeys?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "*"}");
     }
 }

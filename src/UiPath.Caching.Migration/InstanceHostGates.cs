@@ -17,6 +17,9 @@ internal sealed record InstanceHostGates(IAdvertSource SourceAdverts, string Nod
     /// <summary>The router's own cutover records of the moved groups, as the destination's logical keys.</summary>
     public IReadOnlyDictionary<string, RedisType> RouterRecords { get; init; } = new Dictionary<string, RedisType>(StringComparer.Ordinal);
 
+    /// <summary>Whether a name is the acknowledgements of some group of the router's scope, registered or not.</summary>
+    public Func<string, bool>? RouterAckName { get; init; }
+
     /// <summary>The router's cutover records of its groups outside the move. They go through the library connection too, so they exist only on the destination.</summary>
     public IReadOnlyDictionary<string, RedisType> DestinationOnlyRecords { get; init; } = new Dictionary<string, RedisType>(StringComparer.Ordinal);
 }

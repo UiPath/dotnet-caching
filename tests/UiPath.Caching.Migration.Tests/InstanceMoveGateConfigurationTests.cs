@@ -339,6 +339,86 @@ public sealed class InstanceMoveGateConfigurationTests
         settings.NeedsDistinctBase.Should().Be(percent > 0);
     }
 
+    [Fact]
+    public void Foreign_keys_are_not_accepted_and_have_no_limit_unless_set()
+    {
+        var settings = InstanceMoveGateConfiguration.Read(Configuration().GetSection("Router"));
+
+        settings.AcceptForeignKeys.Should().BeFalse();
+        settings.MaxForeignKeys.Should().BeNull();
+        settings.AdvertisedLeftoverCaps.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("5", 5L)]
+    public void The_router_section_binds_the_foreign_key_settings(string? limit, long? expected)
+    {
+        var settings = InstanceMoveGateConfiguration.Read(Foreign("true", limit).GetSection("Router"));
+
+        settings.AcceptForeignKeys.Should().BeTrue();
+        settings.MaxForeignKeys.Should().Be(expected);
+        settings.LeftoversAreValid.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(null, "3", null, "MaxForeignKeys needs AcceptForeignKeys")]
+    [InlineData("false", "3", null, "MaxForeignKeys needs AcceptForeignKeys")]
+    [InlineData("true", "0", null, "MaxForeignKeys must be above zero")]
+    [InlineData("true", "-1", null, "MaxForeignKeys must be above zero")]
+    [InlineData("true", "", null, "MaxForeignKeys is empty or not a single number")]
+    [InlineData("true", " ", null, "MaxForeignKeys is empty or not a single number")]
+    [InlineData("true", null, "1", "AcceptForeignKeys cannot be combined with a positive AllowedForeignSourceKeyCount")]
+    public void A_refused_foreign_key_setting_stops_the_startup_and_names_its_own_settings(string? accept, string? limit, string? approved, string expected)
+    {
+        var configuration = Foreign(accept, limit, approved);
+
+        var read = () => InstanceMoveGateConfiguration.Read(configuration.GetSection("Router"));
+
+        var message = read.Should().Throw<InvalidOperationException>().Which.Message;
+        message.Should().StartWith("Router:InstanceMove:Leftovers").And.Contain(expected);
+        foreach (var setting in new[] { "MaxForeignKeys", "AcceptForeignKeys", "AllowedForeignSourceKeyCount" })
+        {
+            message.Contains(setting, StringComparison.Ordinal).Should().Be(expected.Contains(setting, StringComparison.Ordinal), setting);
+        }
+    }
+
+    [Fact]
+    public void An_absent_foreign_key_limit_is_no_limit() =>
+        InstanceMoveGateConfiguration.Read(Foreign("true", null).GetSection("Router")).MaxForeignKeys.Should().BeNull();
+
+    [Theory]
+    [InlineData("[5]")]
+    [InlineData("[]")]
+    [InlineData("{ \"Value\": 5 }")]
+    public void A_structured_foreign_key_limit_stops_the_startup_and_names_the_setting(string limit)
+    {
+        var read = () => InstanceMoveGateConfiguration.Read(ForeignJson($", \"MaxForeignKeys\": {limit}"));
+
+        read.Should().Throw<InvalidOperationException>().Which.Message.Should().StartWith("Router:InstanceMove:Leftovers").And.Contain("MaxForeignKeys");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(", \"MaxForeignKeys\": null")]
+    public void A_null_or_absent_foreign_key_limit_in_json_is_no_limit(string limit) =>
+        InstanceMoveGateConfiguration.Read(ForeignJson(limit)).MaxForeignKeys.Should().BeNull();
+
+    private static IConfigurationSection ForeignJson(string limit)
+    {
+        using var json = new MemoryStream(System.Text.Encoding.UTF8.GetBytes($"{{ \"Router\": {{ \"InstanceMove\": {{ \"Leftovers\": {{ \"AcceptForeignKeys\": true{limit} }} }} }} }}"));
+        return new ConfigurationBuilder().AddJsonStream(json).Build().GetSection("Router");
+    }
+
+    private static IConfiguration Foreign(string? accept, string? limit, string? approved = null) =>
+        new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Router:InstanceMove:Leftovers:AcceptForeignKeys"] = accept,
+            ["Router:InstanceMove:Leftovers:MaxForeignKeys"] = limit,
+            ["Router:InstanceMove:AllowedForeignSourceKeyCount"] = approved,
+            ["Router:InstanceMove:AllowedForeignSourceKeyListingSha256"] = approved is null ? null : new string('A', 64),
+        }).Build();
+
     private static InstanceMoveGateInput Input()
     {
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);

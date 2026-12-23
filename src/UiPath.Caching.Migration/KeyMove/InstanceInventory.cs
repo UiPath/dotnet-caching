@@ -51,6 +51,9 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
     /// <summary>The keys under the data affix that no cache claims and no scan of the move can select, which the source inventory found and left out of <see cref="Invalid"/>; always empty for a destination.</summary>
     public InstanceLeftovers UnclaimedLeftovers { get; init; } = InstanceLeftovers.None;
 
+    /// <summary>The accepted foreign keys the source inventory found and left out of <see cref="ForeignSourceKeys"/>; always empty for a destination.</summary>
+    public InstanceLeftovers ForeignLeftovers { get; init; } = InstanceLeftovers.None;
+
     /// <summary>The distinct owned data keys, counted only when a percent cap asks for them; <see cref="Movable"/> counts SCAN repeats. Null when it was not counted.</summary>
     public long? DistinctMovable { get; init; }
 
@@ -70,7 +73,7 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
     }
 
     /// <summary>This inventory as it read before leftovers had a class of their own: each leftover key counted as invalid, or as foreign when it was outside the data affix. A gate reads the source without the class when no cap tolerates leftovers, so this folds back an inventory that was read with it.</summary>
-    public InstanceInventory WithLeftoversAsBefore() => WithInPlaceLeftoversAsBefore().WithUnclaimedLeftoversAsBefore();
+    public InstanceInventory WithLeftoversAsBefore() => WithInPlaceLeftoversAsBefore().WithUnclaimedLeftoversAsBefore().WithForeignLeftoversAsBefore();
 
     /// <summary>This inventory with the in-place leftovers read as they were before the class existed; the unclaimed ones stay as they are.</summary>
     public InstanceInventory WithInPlaceLeftoversAsBefore()
@@ -80,16 +83,26 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
             return this;
         }
 
-        var foreign = ForeignSourceKeys;
-        if (ForeignSourceKeysCollected)
+        return this with { Invalid = Invalid + InPlaceLeftovers.InvalidKeys.Count + InPlaceLeftovers.Unlisted, ForeignSourceKeys = ForeignSourceKeysWith(InPlaceLeftovers.ForeignKeys) };
+    }
+
+    /// <summary>This inventory with the accepted foreign keys listed as the foreign keys they were before the class existed.</summary>
+    public InstanceInventory WithForeignLeftoversAsBefore()
+    {
+        if (ForeignLeftovers.Count == 0)
         {
-            foreign = [.. foreign.Concat(InPlaceLeftovers.ForeignKeys).Order(StringComparer.Ordinal)];
+            return this;
         }
 
-        return this with { Invalid = Invalid + InPlaceLeftovers.InvalidKeys.Count + InPlaceLeftovers.Unlisted, ForeignSourceKeys = foreign };
+        // A key past the listing budget has no name to list, so it counts as invalid and no approval passes over it.
+        return this with { Invalid = Invalid + ForeignLeftovers.Unlisted, ForeignSourceKeys = ForeignSourceKeysWith(ForeignLeftovers.Keys) };
     }
 
     /// <summary>This inventory with the unclaimed leftovers counted as the invalid keys they were before the class existed; the in-place ones stay as they are.</summary>
     public InstanceInventory WithUnclaimedLeftoversAsBefore() =>
         UnclaimedLeftovers.Count == 0 ? this : this with { Invalid = Invalid + UnclaimedLeftovers.Count };
+
+    // A listing that was never read stays empty, so no key appears in it.
+    private IReadOnlyList<string> ForeignSourceKeysWith(IEnumerable<string> keys) =>
+        ForeignSourceKeysCollected ? [.. ForeignSourceKeys.Concat(keys).Order(StringComparer.Ordinal)] : ForeignSourceKeys;
 }

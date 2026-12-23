@@ -9,8 +9,9 @@ namespace UiPath.Caching.Migration.KeyMove;
 /// <param name="NameSamples">Whether the read keeps the smallest leftover names apart from the listing, for a start report that names them.</param>
 /// <param name="InPlaceAsBefore">Whether the read classifies a leftover in-place key as a foreign or an invalid key, as before leftovers had a class of their own: the start does so when no cap tolerates them.</param>
 /// <param name="UnclaimedAsBefore">Whether the read classifies an unclaimed leftover as the invalid key it was before the class existed: the start does so when no cap tolerates them.</param>
-internal readonly record struct GateInventoryRead(bool Refresh, string? Fence = null, bool Held = false, InstanceAllowedKeys? Allowed = null, bool DistinctMovable = false, bool InPlaceAsBefore = false, bool NameSamples = false, bool UnclaimedAsBefore = false)
+/// <param name="ForeignAsBefore">Whether the read classifies an accepted foreign key as the foreign key it was: the copy gate does, so it asks no expiry of them.</param>
+internal readonly record struct GateInventoryRead(bool Refresh, string? Fence = null, bool Held = false, InstanceAllowedKeys? Allowed = null, bool DistinctMovable = false, bool InPlaceAsBefore = false, bool NameSamples = false, bool UnclaimedAsBefore = false, bool ForeignAsBefore = false)
 {
     /// <summary>What a finished scan must have been read with to answer this request, besides its generation, layout and allowed keys.</summary>
-    public (bool DistinctMovable, bool InPlaceAsBefore, bool NameSamples, bool UnclaimedAsBefore) Shape => (DistinctMovable, InPlaceAsBefore, NameSamples, UnclaimedAsBefore);
+    public (bool DistinctMovable, bool InPlaceAsBefore, bool NameSamples, bool UnclaimedAsBefore, bool ForeignAsBefore) Shape => (DistinctMovable, InPlaceAsBefore, NameSamples, UnclaimedAsBefore, ForeignAsBefore);
 }
