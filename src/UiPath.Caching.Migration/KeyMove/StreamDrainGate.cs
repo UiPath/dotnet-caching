@@ -102,7 +102,14 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         return await StoreAsync(group, state, AbandonField(stream) + consumerGroup, ApprovalKinds.StreamGroupAbandon, found.LastDeliveredId ?? string.Empty, confirm, operatorId).ConfigureAwait(false);
     }
 
-    /// <summary>Stores the consent to delete the stream while it still holds the counts <see cref="InspectAsync"/> shows now.</summary>
+    /// <summary>Whether the drained side of the stream holds an entry; false for one that is gone or empty.</summary>
+    public async Task<bool> HoldsEntriesAsync(StateRecord state, string stream)
+    {
+        var (side, _) = DrainedSide(state);
+        return await placement.Database(side).StreamLengthAsync(stream, CommandFlags.DemandMaster).ConfigureAwait(false) > 0;
+    }
+
+    /// <summary>Stores the consent to delete the stream while it still holds the counts <see cref="InspectAsync"/> shows now and the same last entry, so a stream written again after a discard needs consent of its own.</summary>
     public async Task<ApproveResult> ApproveDiscardAsync(string group, StateRecord state, string stream, string confirm, string operatorId)
     {
         RequireConsent(ApprovalKinds.StreamDrainDiscard, DiscardConfirmation, confirm, operatorId);
@@ -117,7 +124,9 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
             return ApproveResult.NotApplicable;
         }
 
-        var evidence = string.Create(CultureInfo.InvariantCulture, $"{counts.Length}{CountSeparator}{counts.Pending}");
+        var (side, _) = DrainedSide(state);
+        var last = await LastEntryAsync(side, stream).ConfigureAwait(false);
+        var evidence = string.Create(CultureInfo.InvariantCulture, $"{counts.Length}{CountSeparator}{counts.Pending}{CountSeparator}{last}");
         return await StoreAsync(group, state, DiscardField(stream), ApprovalKinds.StreamDrainDiscard, evidence, confirm, operatorId).ConfigureAwait(false);
     }
 
@@ -165,7 +174,7 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         return [.. groups.Where(g => approved.TryGetValue(g.Name ?? string.Empty, out var evidence) && evidence == g.LastDeliveredId).Select(g => (g.Name, g.LastDeliveredId ?? string.Empty))];
     }
 
-    private static (long Length, long Pending)? Discard(StateRecord state, string stream)
+    private static (long Length, long Pending, string Last)? Discard(StateRecord state, string stream)
     {
         if (Approval.TryParse(ApprovalKinds.StreamDrainDiscard, state.Field(DiscardField(stream))) is not { } approval || approval.Identity != state.Identity)
         {
@@ -173,10 +182,10 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         }
 
         var parts = approval.Evidence.Split(CountSeparator);
-        return parts.Length == 2
+        return parts.Length == 3
             && long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var length)
             && long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var pending)
-                ? (length, pending)
+                ? (length, pending, parts[2])
                 : null;
     }
 
@@ -213,6 +222,13 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
 
         var (side, _) = DrainedSide(state);
         return Abandoned(state, stream, await GroupsAsync(side, stream).ConfigureAwait(false));
+    }
+
+    // The id of the stream's last entry; empty for a stream with none.
+    private async Task<string> LastEntryAsync(RecordSide side, string stream)
+    {
+        var last = await placement.Database(side).StreamRangeAsync(stream, "-", "+", 1, Order.Descending, CommandFlags.DemandMaster).ConfigureAwait(false);
+        return last.Length == 0 ? string.Empty : last[0].Id.ToString();
     }
 
     private async Task<StreamGroupInfo[]> GroupsAsync(RecordSide side, string stream)

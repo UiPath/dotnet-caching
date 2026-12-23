@@ -66,8 +66,9 @@ internal static partial class StepPlanner
     // The stamp that lets the nodes of an instance move stop publishing on the destination, which the retire drains, written with whatever the step does.
     private static async Task<StepPlan> FromCopiedBackAsync(StepInput i, StepSide side)
     {
+        // A group with no stream to retire, such as one on Pub/Sub or with broadcast off, keeps publishing on both instances and needs no stamp.
         var plan = await CopiedBackStepAsync(i, side).ConfigureAwait(false);
-        if (!StartGates.SidesOnInstances(i))
+        if (!StartGates.SidesOnInstances(i) || i.StreamsLeft is null)
         {
             return plan;
         }
@@ -89,7 +90,8 @@ internal static partial class StepPlanner
 
     // The nodes that keep the way back at copied publishing on the destination: those of either node list, stale ones included, of a build that takes the
     // destination alone in forward copying or copied while no advert of theirs acknowledged it. Such a node, left behind by the turn back, hears only what is
-    // published there. The router refreshes its two adverts apart, so a node may be listed on one instance only. Empty for none; a node list that could not
+    // published there. The router refreshes its two adverts apart, so a node may be listed on one instance only, or, restarted on an earlier build under the
+    // same identity, by an advert of each build: a node takes both sides only when every advert it has says so. Empty for none; a node list that could not
     // be read holds the stamp back as well.
     private static string SourceOnlyHoldouts(StepInput i)
     {
@@ -99,13 +101,13 @@ internal static partial class StepPlanner
         }
 
         return string.Join(',', i.Advertised.Concat(source).GroupBy(a => a.Node, StringComparer.Ordinal)
-            .Where(node => !node.Any(a => a.ListensOnBoth || a.Acknowledges(i.Group, i.State)))
+            .Where(node => !node.All(a => a.ListensOnBoth) && !node.Any(a => a.Acknowledges(i.Group, i.State)))
             .Select(node => node.Key));
     }
 
     // The nodes of either node list whose build publishes on the destination at the way back at copied whatever the stamp says.
     private static string EarlierBuilds(StepInput i) =>
-        string.Join(',', i.Advertised.Concat(i.SourceAdvertised ?? []).GroupBy(a => a.Node, StringComparer.Ordinal).Where(node => !node.Any(a => a.ListensOnBoth)).Select(node => node.Key));
+        string.Join(',', i.Advertised.Concat(i.SourceAdvertised ?? []).GroupBy(a => a.Node, StringComparer.Ordinal).Where(node => !node.All(a => a.ListensOnBoth)).Select(node => node.Key));
 
     // Sweep only after a complete inventory under this identity and a current pass confirming the counts.
     private static async Task<StepPlan> CopiedBackStepAsync(StepInput i, StepSide side)

@@ -327,7 +327,7 @@ public partial class MoveScriptsIntegrationTests
         await env.Db.StreamCreateConsumerGroupAsync(stream, "dead", "0-0");
         await env.Db.StreamReadGroupAsync(stream, "dead", "c", ">");
         var moved = (await env.Db.StreamGroupInfoAsync(stream)).Single(g => g.Name == "dead").LastDeliveredId!;
-        static RedisValue[] AbandonedAt(string position) => [MoveTestEnvironment.Id, Old, "-", "-", "dead", position];
+        static RedisValue[] AbandonedAt(string position) => [MoveTestEnvironment.Id, Old, "-", "-", "-", "dead", position];
 
         ((long)await env.Db.ScriptEvaluateAsync(MoveScripts.StreamRetireScript, [stream, env.Ctl], AbandonedAt("0-0"))).Should().Be(MoveScripts.StreamNotDrained, "the group is no longer where it was checked");
         (await env.Db.KeyExistsAsync(stream)).Should().BeTrue();
@@ -390,19 +390,20 @@ public partial class MoveScriptsIntegrationTests
         await using var env = await DrainEnvironmentAsync();
         var stream = env.Make("stream");
         await env.Db.StreamAddAsync(stream, "f", "1");
-        await env.Db.StreamAddAsync(stream, "f", "2");
+        var last = (await env.Db.StreamAddAsync(stream, "f", "2")).ToString();
         await env.Db.StreamCreateConsumerGroupAsync(stream, "g", "0-0");
         await env.Db.StreamReadGroupAsync(stream, "g", "c", ">", count: 1);
         await env.Db.StreamCreateConsumerGroupAsync(stream, "idle", "0-0");
         await env.Db.StreamReadGroupAsync(stream, "idle", "c", ">", count: 2);
         var idle = (await env.Db.StreamGroupInfoAsync(stream)).Single(g => g.Name == "idle").LastDeliveredId!;
 
-        (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, (2, 1), [])).Should().Be(MoveScripts.DrainCountChanged, "the total counts every group that is not abandoned");
-        (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, (3, 1), [("idle", idle)])).Should().Be(MoveScripts.DrainCountChanged, "the entry count changed");
+        (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, (2, 1, last), [])).Should().Be(MoveScripts.DrainCountChanged, "the total counts every group that is not abandoned");
+        (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, (3, 1, last), [("idle", idle)])).Should().Be(MoveScripts.DrainCountChanged, "the entry count changed");
+        (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, (2, 1, "1-1"), [("idle", idle)])).Should().Be(MoveScripts.DrainCountChanged, "the approval inspected a stream with another last entry");
         ((long)await env.Db.ScriptEvaluateAsync(MoveScripts.StreamRetireScript, [stream, env.Ctl], [MoveTestEnvironment.Id, Old, "x", "1"])).Should().Be(MoveScripts.DrainBadArgument);
         (await env.Db.KeyExistsAsync(stream)).Should().BeTrue();
 
-        (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, (2, 1), [("idle", idle)])).Should().Be(1);
+        (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, (2, 1, last), [("idle", idle)])).Should().Be(1);
         (await env.Db.KeyExistsAsync(stream)).Should().BeFalse();
     }
 
@@ -451,7 +452,7 @@ public partial class MoveScriptsIntegrationTests
         await using var env = await DrainEnvironmentAsync();
         var stream = env.Make("stream");
         await env.Db.StreamAddAsync(stream, "f", "1");
-        await env.Db.StreamAddAsync(stream, "f", "2");
+        var last = (await env.Db.StreamAddAsync(stream, "f", "2")).ToString();
         (string, string)[] abandoned = [];
         if (shape == "every_group_abandoned")
         {
@@ -461,7 +462,7 @@ public partial class MoveScriptsIntegrationTests
 
         (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, null, abandoned)).Should().Be(MoveScripts.StreamNotDrained);
         (await env.Db.KeyExistsAsync(stream)).Should().BeTrue("no live group read the entries");
-        (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, (2, 0), abandoned)).Should().Be(1);
+        (await env.Scripts.StreamRetireAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, (2, 0, last), abandoned)).Should().Be(1);
         (await env.Db.KeyExistsAsync(stream)).Should().BeFalse();
     }
 

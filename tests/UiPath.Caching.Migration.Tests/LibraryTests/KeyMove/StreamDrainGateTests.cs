@@ -537,6 +537,68 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         }
     }
 
+    // On Pub/Sub or with broadcast off a group has no stream key, and the leader gets no stream check, so the way back waits on nothing it cannot drain.
+    [Fact]
+    public async Task A_group_with_no_stream_key_gets_no_stream_check()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (gate, state) = await ReadyAsync(kit, MoverPasses.Reverse);
+
+        new InstanceStreamDrain(gate, _ => []).For(kit.Group, state, TestContext.Current.CancellationToken).Should().BeNull();
+        new InstanceStreamDrain(gate, _ => [Stream]).For(kit.Group, state, TestContext.Current.CancellationToken).Should().NotBeNull();
+    }
+    // A subscriber that makes its consumer group again after a retire leaves an empty stream: deleting it on every pass would only send each node a
+    // missed-event notice that clears its local tier.
+    [Fact]
+    public async Task On_the_way_back_a_marked_stream_made_again_empty_is_left_alone()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var stream = $"back{Guid.NewGuid():N}";
+        var (gate, state) = await ReadyAsync(kit, MoverPasses.Reverse);
+        var drain = new InstanceStreamDrain(gate, _ => [stream]);
+
+        try
+        {
+            (await drain.LeftAsync(kit.Group, state, TestContext.Current.CancellationToken)).Should().BeNull();
+            var marked = (await kit.ReadStateAsync())!;
+            await kit.RawDst.StreamCreateConsumerGroupAsync(stream, "a", "$", createStream: true);
+
+            (await drain.LeftAsync(kit.Group, marked, TestContext.Current.CancellationToken)).Should().BeNull();
+            (await kit.RawDst.KeyExistsAsync(stream)).Should().BeTrue("an empty stream holds nothing to drain");
+        }
+        finally
+        {
+            await kit.RawDst.KeyDeleteAsync(stream);
+        }
+    }
+
+    // A discard is bound to the stream it inspected: one that is deleted and written again with the same counts needs consent of its own.
+    [Fact]
+    public async Task An_approved_discard_does_not_delete_a_stream_written_again_after_it()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var stream = $"back{Guid.NewGuid():N}";
+        var (gate, state) = await ReadyAsync(kit, MoverPasses.Reverse);
+        var drain = new InstanceStreamDrain(gate, _ => [stream]);
+        await kit.RawDst.StreamAddAsync(stream, "f", "1");
+
+        try
+        {
+            (await gate.ApproveDiscardAsync(kit.Group, state, stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+            var approved = (await kit.ReadStateAsync())!;
+            (await drain.LeftAsync(kit.Group, approved, TestContext.Current.CancellationToken)).Should().BeNull();
+            (await kit.RawDst.KeyExistsAsync(stream)).Should().BeFalse();
+
+            await kit.RawDst.StreamAddAsync(stream, "f", "2");
+            var again = (await kit.ReadStateAsync())!;
+            (await drain.LeftAsync(kit.Group, again, TestContext.Current.CancellationToken)).Should().Be($"{stream}={StreamRetireOutcome.DiscardVoid}");
+            (await kit.RawDst.StreamLengthAsync(stream)).Should().Be(1, "the new entry is not read and has no consent");
+        }
+        finally
+        {
+            await kit.RawDst.KeyDeleteAsync(stream);
+        }
+    }
     [Fact]
     public async Task A_mark_of_the_forward_close_still_skips_its_stream()
     {

@@ -7,6 +7,7 @@ internal static partial class StepPlanner
 {
     public static async Task<StepPlan> DecideAsync(StepInput i, StageDriverOptions options)
     {
+        var held = StepPlan.Wait("held", "auto:move contract journal unavailable");
         try
         {
             var plan = await DecideCoreAsync(i, options).ConfigureAwait(false);
@@ -15,13 +16,20 @@ internal static partial class StepPlanner
             {
                 return plan;
             }
+
+            // The stamp of the way back at copied is part of the rollback, which runs on its own gates while the journal is unavailable: without it the
+            // retire never starts and X10 never comes. An explicit contract hold returns before any stamp is planned.
+            if (plan.FieldList.Where(f => f.Field == StateFields.WayBackSourceOnly).ToArray() is [var stamp])
+            {
+                return held with { Fields = [stamp] };
+            }
         }
         catch (Exception ex) when (i.State.ContractJournalUnavailable && ContractJournal.Unavailable(ex))
         {
             // A rollback can still stop on its own data-plane gates while a side is unavailable.
         }
 
-        return StepPlan.Wait("held", "auto:move contract journal unavailable");
+        return held;
     }
 
     /// <summary>The flag value a state stands for: 2 for off, 3 for preparing to copying, 4 for copied, 5 for done.</summary>

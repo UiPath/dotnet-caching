@@ -90,14 +90,15 @@ internal sealed partial class MoveScripts
         """;
 
     // STREAMRETIRE, the other side. KEYS 1 stream, 2 ctl. ARGV 1 id, 2 side, 3 approved entry count ('-' none), 4 approved pending total ('-' none),
-    // 5.. pairs of an abandoned group name and the last-delivered id it was approved at. Checks in order: identity, durable, side, approval arguments,
-    // absence, discard counts, drain test, delete. A group that moved off its approved id is live again. Entries with no live group (none, or every
+    // 5 approved last entry id (empty for none), 6.. pairs of an abandoned group name and the last-delivered id it was approved at. Checks in order:
+    // identity, durable, side, approval arguments, absence, discard counts and last entry, drain test, delete. The last entry binds a discard to the
+    // stream it inspected: a stream deleted and written again has other ids, so it needs consent of its own. A group that moved off its approved id is live again. Entries with no live group (none, or every
     // one abandoned) are not drained: only a discard with both counts deletes them.
     internal const string StreamRetireScript = DrainPrefix + $$"""
         if ARGV[2] == target(c) then return -2 end
         local disc = (ARGV[3] ~= '{{NoApproval}}')
         local alen, apend = whole(ARGV[3]), whole(ARGV[4])
-        if disc and ((not alen) or alen < 0 or (not apend) or apend < 0) then return -8 end
+        if disc and ((not alen) or alen < 0 or (not apend) or apend < 0 or ARGV[5] == nil) then return -8 end
         if redis.call('EXISTS', KEYS[1]) == 0 then return 2 end
         local function flat(a) local m = {} for i = 1, #a, 2 do m[a[i]] = a[i + 1] end return m end
         local function idge(a, b)
@@ -112,7 +113,7 @@ internal sealed partial class MoveScripts
         local last = nil
         if len > 0 then last = redis.call('XREVRANGE', KEYS[1], '+', '-', 'COUNT', 1)[1][1] end
         local approved = {}
-        for i = 5, #ARGV - 1, 2 do approved[ARGV[i]] = ARGV[i + 1] end
+        for i = 6, #ARGV - 1, 2 do approved[ARGV[i]] = ARGV[i + 1] end
         local pend, ok, live = 0, true, 0
         for _, gr in ipairs(groups) do
           local g = flat(gr)
@@ -125,7 +126,7 @@ internal sealed partial class MoveScripts
         end
         if len > 0 and live == 0 then ok = false end
         if disc then
-          if len ~= alen or pend ~= apend then return -4 end
+          if len ~= alen or pend ~= apend or (last or '') ~= ARGV[5] then return -4 end
         elseif not ok then
           return 0
         end
@@ -257,12 +258,12 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>STREAMRETIRE: deletes the other side's stream once drained, or once an approved discard still matches.</summary>
-    public Task<long> StreamRetireAsync(RedisKey stream, RedisKey control, string id, string side, (long Length, long Pending)? discard, IReadOnlyList<(string Group, string Position)> abandoned)
+    public Task<long> StreamRetireAsync(RedisKey stream, RedisKey control, string id, string side, (long Length, long Pending, string Last)? discard, IReadOnlyList<(string Group, string Position)> abandoned)
     {
         ArgumentNullException.ThrowIfNull(abandoned);
         RedisValue[] arguments =
         [
-            id, side, discard is { } d ? (RedisValue)d.Length : NoApproval, discard is { } p ? (RedisValue)p.Pending : NoApproval, .. abandoned.SelectMany(a => new RedisValue[] { a.Group, a.Position }),
+            id, side, discard is { } d ? (RedisValue)d.Length : NoApproval, discard is { } p ? (RedisValue)p.Pending : NoApproval, discard is { } l ? l.Last : NoApproval, .. abandoned.SelectMany(a => new RedisValue[] { a.Group, a.Position }),
         ];
         return DrainLongAsync(StreamRetireScript, stream, control, arguments);
     }

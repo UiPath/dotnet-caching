@@ -191,6 +191,55 @@ public class StepPlannerSetsTests
         (await DecideAsync(mixed)).FieldList.Should().Contain((StateFields.WayBackSourceOnly, state.Id));
     }
 
+    // A router restarted on an earlier build under the same identity can leave an advert of each build, one per node list; the newer one's token does not
+    // speak for the node that runs now.
+    [Fact]
+    public async Task A_node_with_an_advert_of_an_earlier_build_on_either_list_holds_the_stamp_unless_it_acknowledged_the_way_back()
+    {
+        var (state, _, _, _, input) = Case("X10");
+        var waiting = input(state, null) with { Facts = new FakeGroupFacts { OnInstances = true }, StreamsLeft = () => Task.FromResult<string?>(null) };
+        var before = Advert("n3", acks: Copied) with { Age = TimeSpan.FromMinutes(1) };
+        var restarted = Advert("n3", listensBoth: false, acks: Copied) with { Age = TimeSpan.FromMinutes(1) };
+
+        var plan = await DecideAsync(waiting with { Advertised = [.. waiting.Advertised, before], SourceAdvertised = [.. waiting.Advertised, restarted] });
+
+        plan.FieldList.Should().NotContain(f => f.Field == StateFields.WayBackSourceOnly);
+        plan.AlertList.Should().Contain(new StageAlert("stage_pending", $"{KeyMoveGateIds.WayBackSourceOnly}:n3"));
+    }
+
+    // A group with no stream to retire, on Pub/Sub or with broadcast off, steps out of the way back at copied as before: no stamp, no wait.
+    [Fact]
+    public async Task A_way_back_with_no_stream_writes_no_stamp_and_waits_on_no_node_list()
+    {
+        var (state, _, _, _, input) = Case("X10");
+        var onInstances = input(state, null) with { Facts = new FakeGroupFacts { OnInstances = true }, StreamsLeft = null };
+
+        var plan = await DecideAsync(onInstances);
+        plan.Spec!.Code.Should().Be("X10");
+        plan.FieldList.Should().NotContain(f => f.Field == StateFields.WayBackSourceOnly, "the nodes keep publishing on both instances, as without the stamp");
+
+        (await DecideAsync(onInstances with { SourceAdvertised = null })).Spec!.Code.Should().Be("X10");
+    }
+
+    // The stamp is part of the rollback, which goes on while the contract journal cannot be read; an explicit contract hold still stops it.
+    [Fact]
+    public async Task The_stamp_is_written_while_the_contract_journal_is_unavailable_but_not_under_a_contract_hold()
+    {
+        var (state, _, _, _, input) = Case("X10");
+        var streams = () => Task.FromResult<string?>(null);
+        var outage = state with { ContractJournalUnavailable = true };
+
+        var held = await DecideAsync(input(outage, null) with { Facts = new FakeGroupFacts { OnInstances = true }, StreamsLeft = streams });
+        held.Kind.Should().Be(StepKind.None);
+        held.FieldList.Should().Equal((StateFields.WayBackSourceOnly, state.Id));
+
+        var hold = outage with { HoldAuto = StateFields.ContractHoldPrefix + "x" };
+        (await DecideAsync(input(hold, null) with { Facts = new FakeGroupFacts { OnInstances = true }, StreamsLeft = streams })).FieldList.Should().BeEmpty();
+
+        var stamped = outage.With((StateFields.WayBackSourceOnly, state.Id));
+        (await DecideAsync(input(stamped, null) with { Facts = new FakeGroupFacts { OnInstances = true }, StreamsLeft = streams })).Spec!.Code.Should().Be("X10", "X10 runs through a journal outage once the stamp is in");
+    }
+
     // The destination's streams are retired only once the stamp is written: before it, every node still publishes there.
     [Fact]
     public async Task Over_two_instances_the_way_back_retires_no_stream_before_the_stamp_is_written()

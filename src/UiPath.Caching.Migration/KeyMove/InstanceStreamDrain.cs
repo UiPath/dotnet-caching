@@ -5,16 +5,23 @@ internal sealed class InstanceStreamDrain(StreamDrainGate gate, Func<string, IRe
 {
     internal const string Unavailable = "unavailable";
 
-    /// <summary>Null once every stream of the group is marked for this move, and on the way back also gone again; else the first stream left and why.</summary>
+    /// <summary>The check of the group's streams for a step of <paramref name="state"/>; null for a group with no stream, such as one on Pub/Sub or with broadcast off.</summary>
+    public Func<Task<string?>>? For(string group, StateRecord state, CancellationToken cancellationToken) =>
+        streamsOf(group).Count == 0 ? null : () => LeftAsync(group, state, cancellationToken);
+
+    /// <summary>Null once every stream of the group is marked for this move, and on the way back holds no entry again; else the first stream left and why.</summary>
     public async Task<string?> LeftAsync(string group, StateRecord state, CancellationToken cancellationToken)
     {
         foreach (var stream in streamsOf(group))
         {
-            // On the way back a marked stream is retired again, which answers at once for one that is gone: a node that had not read the stamp yet, or
-            // one of an earlier build, may have written it again, and the step waits until that stream is drained too.
-            if (StreamDrainGate.IsDrained(state, stream) && state.Direction != MoverPasses.Reverse)
+            if (StreamDrainGate.IsDrained(state, stream) && await DoneAsync(state, stream).ConfigureAwait(false) is { } done)
             {
-                continue;
+                if (done)
+                {
+                    continue;
+                }
+
+                return $"{stream}={Unavailable}";
             }
 
             if (await RetireAsync(group, state, stream, cancellationToken).ConfigureAwait(false) is { } left)
@@ -24,6 +31,26 @@ internal sealed class InstanceStreamDrain(StreamDrainGate gate, Func<string, IRe
         }
 
         return null;
+    }
+
+    // A marked stream stays done on the forward close. On the way back a node that had not read the stamp yet, or one of an earlier build, may have
+    // written it again: one that holds entries is retired again, while one that is empty, as a subscriber that makes its group again leaves it, stays,
+    // so it is not deleted on every pass. Null for a stream to retire again; false when its length could not be read.
+    private async Task<bool?> DoneAsync(StateRecord state, string stream)
+    {
+        if (state.Direction != MoverPasses.Reverse)
+        {
+            return true;
+        }
+
+        try
+        {
+            return await gate.HoldsEntriesAsync(state, stream).ConfigureAwait(false) ? null : true;
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return false;
+        }
     }
 
     private async Task<string?> RetireAsync(string group, StateRecord state, string stream, CancellationToken cancellationToken)

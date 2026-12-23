@@ -426,7 +426,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             () => services.Retire is { } gate ? gate.CheckAsync(group, state, cancellationToken) : Task.FromResult(new RetireVerdict(false, 0, Complete: false)),
             services.Sets is { } sets && sets.Holds(group) ? side => sets.LatestResidueAsync(group, state.Id, side, cancellationToken, side == DrainSides.New && holdSets) : null)
         {
-            StreamsLeft = services.Streams is { } streams ? () => streams.LeftAsync(group, state, cancellationToken) : null,
+            StreamsLeft = services.Streams?.For(group, state, cancellationToken),
             SourceAdvertised = source,
             ConflictDetail = conflict == KeyMoveGateIds.InstanceStateBeforeKeyMove ? services.Monitor?.ConflictDetail(group) : null,
         };
