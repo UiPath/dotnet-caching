@@ -248,7 +248,16 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             return;
         }
 
+        // A stored marker is confirmed again by each process, as it can reach the state master before its WAIT succeeds.
+        // The confirmation is tried before the age is reported, so a process that starts long after Done raises no alert for a sweep it confirms.
         memory.ConfirmedSweep = null;
+        if (await TryConfirmSweepAsync(group, state, sweep, cancellationToken).ConfigureAwait(false))
+        {
+            memory.ConfirmedSweep = state.Id;
+            KeyMoveTelemetry.RecordSweepPending(group, null);
+            return;
+        }
+
         var now = time.GetUtcNow().ToUnixTimeMilliseconds();
         var closedAt = state.Field(StateFields.DoneAt);
         if (closedAt.Length == 0)
@@ -263,23 +272,23 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         {
             Notify(group, "sweep_pending", "the in-place sweep is still awaiting confirmation");
         }
+    }
 
+    private async Task<bool> TryConfirmSweepAsync(string group, StateRecord state, Func<string, StateRecord, LeaseFence, CancellationToken, Task<bool>> sweep, CancellationToken cancellationToken)
+    {
         if (!DoneSweep.Applies(state) || Fence(group) is not { } fence)
         {
-            return;
+            return false;
         }
 
         try
         {
-            if (await sweep(group, state, fence, cancellationToken).ConfigureAwait(false))
-            {
-                memory.ConfirmedSweep = state.Id;
-                KeyMoveTelemetry.RecordSweepPending(group, null);
-            }
+            return await sweep(group, state, fence, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
             Notify(group, "sweep_failed", ex.GetType().Name);
+            return false;
         }
     }
 

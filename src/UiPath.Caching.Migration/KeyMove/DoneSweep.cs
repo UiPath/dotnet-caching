@@ -6,7 +6,11 @@ using System.Text;
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Collects the two sweep passes of the done stage and confirms their deletes before publishing the state marker.</summary>
-internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IDatabase database, MoveKeyNames names, IGroupKeySpace space, KeyMoveStateOptions options, TimeProvider time)
+/// <remarks>
+/// <paramref name="stateUnderPrefix"/> is true where the state hash and the lease are stored under the connection prefix, as an instance move stores them on the destination;
+/// a key move on the router's connection stores them without it.
+/// </remarks>
+internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IDatabase database, MoveKeyNames names, IGroupKeySpace space, KeyMoveStateOptions options, TimeProvider time, bool stateUnderPrefix = false)
 {
     public const string Replica = "sweep";
     public const string Confirm = "sweep-confirm";
@@ -46,7 +50,7 @@ internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IData
         var layout = state.Swept == state.Id
             ? await topology.ReadLayoutAsync(cancellationToken).ConfigureAwait(false)
             : await ConfirmDeletesAsync(group, state, cancellationToken).ConfigureAwait(false);
-        var slot = HashSlot.Of(key.ToString());
+        var slot = HashSlot.Of(stateUnderPrefix ? names.ConnectorPrefix + key.ToString() : key.ToString());
         if (layout is null || layout.Unsettled.Contains(slot))
         {
             return false;
@@ -71,7 +75,8 @@ internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IData
             _ = transaction.HashSetAsync(key, StateFields.Swept, state.Id, When.Always, CommandFlags.DemandMaster);
         }
 
-        return await ConfirmWriteAsync(master, key, control: false, Write, generation: null, cancellationToken).ConfigureAwait(false);
+        // The state and the fence are written on the view they are stored in: the prefixed control view for an instance move, the raw one otherwise.
+        return await ConfirmWriteAsync(master, key, control: stateUnderPrefix, Write, generation: null, cancellationToken).ConfigureAwait(false);
     }
 
     // Over the application connection too, which has no admin mode: see ServerInfo.
