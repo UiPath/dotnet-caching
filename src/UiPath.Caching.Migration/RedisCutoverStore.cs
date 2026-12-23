@@ -114,7 +114,8 @@ internal sealed class RedisCutoverStore(RouterAdvertisementStore nodes, string k
         }
 
         var group = name[prefix.Length..^suffix.Length];
-        return Encode(Decode(group)) == group;
+        var decoded = Decode(group);
+        return RouterGroupNames.IsValid(decoded) && Encode(decoded) == group;
     }
 
     private static SwitchRead Parse(RedisValue value)

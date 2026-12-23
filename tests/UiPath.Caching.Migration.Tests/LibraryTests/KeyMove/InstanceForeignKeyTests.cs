@@ -77,6 +77,7 @@ public sealed class InstanceForeignKeyTests
     [Theory]
     [InlineData("other", "gone", "hash")]
     [InlineData("svc", "gone", "string")]
+    [InlineData("svc", "bad+group", "hash")]
     public async Task An_acknowledgement_name_of_another_scope_or_of_the_wrong_type_is_neither_a_router_record_nor_accepted(string scope, string group, string type)
     {
         var inventory = await ReadAsync(Keys((Ack(scope, group), type)));
@@ -109,6 +110,10 @@ public sealed class InstanceForeignKeyTests
     [InlineData("svc", "mg:{svc:g}:sw", false)]
     [InlineData("svc", "mg:{svc:g}:ack2", false)]
     [InlineData("svc", "xmg:{svc:g}:ack", false)]
+    [InlineData("svc", "mg:{svc:bad+group}:ack", false)]
+    [InlineData("svc", "mg:{svc:a=b}:ack", false)]
+    [InlineData("svc", "mg:{svc:a@b}:ack", false)]
+    [InlineData("svc", "mg:{svc:a%7Bb}:ack", false)]
     public void Only_the_exact_encoded_form_of_the_own_scope_is_an_acknowledgement_name(string? scope, string name, bool expected)
     {
         RedisCutoverStore.IsAckRecordName(scope, name).Should().Be(expected);
