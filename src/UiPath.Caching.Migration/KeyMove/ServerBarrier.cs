@@ -133,6 +133,12 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         _ => false,
     };
 
+    internal static bool Denies(Exception ex) =>
+        ex is RedisServerException
+        && (ex.Message.Contains("NOPERM", StringComparison.OrdinalIgnoreCase)
+            || ex.Message.Contains("unknown command", StringComparison.OrdinalIgnoreCase)
+            || ex.Message.Contains("ACL failure", StringComparison.OrdinalIgnoreCase));
+
     internal Task<bool> CanGuardActivationAsync(CancellationToken cancellationToken) => CanProveWrites
         ? MoveScripts.CanGuardActivationAsync(database, owner, cancellationToken)
         : Task.FromResult(false);
@@ -240,12 +246,6 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     }
 
     private static bool Transient(Exception ex) => ex is RedisException or RedisTimeoutException;
-
-    private static bool Denies(Exception ex) =>
-        ex is RedisServerException
-        && (ex.Message.Contains("NOPERM", StringComparison.OrdinalIgnoreCase)
-            || ex.Message.Contains("unknown command", StringComparison.OrdinalIgnoreCase)
-            || ex.Message.Contains("ACL failure", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Whether the connection allows the admin commands INFO needs; false when its configuration cannot be read.</summary>
     private static bool AllowsAdmin(IConnectionMultiplexer multiplexer)
