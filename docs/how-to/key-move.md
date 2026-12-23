@@ -321,6 +321,19 @@ Resume a repair whose state hash survives. If the hash is absent and the control
 
 Support releases the exact quarantined identity under the destination lease. If the witness evidence shows one side rolled back, support needs a complete inventory of move-owned keys in the affected slots. Release repairs the affected data and verifies a fresh checkpoint before publishing the recovered stage. Missing or conflicting evidence keeps the group pending, and its operator hold stays in place until publication.
 
+## Stream drain of an instance move
+
+The close and the way back retire each topic stream on the side they leave: the stream is deleted once every consumer group on it has read and acknowledged every entry. Until then the group stays at `Copied`. A `drain_pending` alert, raised after 5 minutes, names the stream and at most 5 consumer groups that hold it, each with its pending count and, on Redis 7.0 or later, its lag: `{stream} held by {group} (pending 1, lag 2)`. A consumer group is named for its node.
+
+A node that was replaced leaves its consumer group behind. The leader destroys the group of a node that left or went stale in the node list. Once the node's entry is gone, and while some node in the list is fresh, it also destroys a group when:
+
+- the group has undelivered entries and its position has not moved for the whole gone window (the longer of 10 advertise intervals and twice the freshness window, 5 minutes by default), seen by one leader without a break; or
+- on Redis 7.2 or later, the group has consumers and each has been idle for longer than that window.
+
+A node that is alive keeps its group while it has an entry. One that lost its entry and stopped reading, and reads again later, finds its group gone: it expires what it cached for the topic and makes the group again.
+
+Before Redis 7.2 a group that has only pending entries is not judged, since an idle time there does not count a read that returns nothing. It keeps the drain waiting. A stream that holds entries and has no consumer group left also keeps it waiting, as when the only group on it was a replaced node's.
+
 ## Rolling back
 
 | From | How | What happens |

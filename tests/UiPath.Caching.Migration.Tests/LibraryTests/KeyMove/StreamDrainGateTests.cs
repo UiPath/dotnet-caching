@@ -15,6 +15,9 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
     private const string NewNode = "urn:new-node";
     private const string OtherIdentity = "9:other";
 
+    private static readonly TimeSpan Fresh = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan Window = TimeSpan.FromMinutes(5);
+
     [Fact]
     public async Task Retire_refuses_unread_and_pending_entries_then_retires_and_marks_the_old_side()
     {
@@ -187,6 +190,109 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
 
         (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained);
         (await db.StreamGroupInfoAsync(Stream)).Select(g => g.Name).Should().Equal(NewNode);
+    }
+
+    [Fact]
+    public async Task A_group_of_a_node_with_no_entry_holds_the_retire_until_it_has_stood_still_for_the_window()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var hold = new StreamMoveHold();
+        var (gate, state) = await ReadyAsync(kit, entries: [LiveNode], hold: hold);
+        hold.Update(kit.Group, state, [Stream]);
+        var db = kit.RawSrc;
+        await AddReadByAsync(db, Stream, LiveNode);
+        await db.StreamCreateConsumerGroupAsync(Stream, GoneNode, "0-0");
+
+        for (var minute = 0; minute < 5; minute++)
+        {
+            (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained);
+            hold.Holds(Stream, GoneNode).Should().BeTrue();
+            kit.Time.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.Retired);
+        hold.Holds(Stream, GoneNode).Should().BeFalse("a group judged departed holds no stream");
+    }
+
+    [Fact]
+    public async Task A_live_nodes_group_with_undelivered_entries_holds_the_retire_however_long_it_stands()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (gate, state) = await ReadyAsync(kit, entries: [LiveNode]);
+        var db = kit.RawSrc;
+        await db.StreamAddAsync(Stream, "f", "1");
+        await db.StreamCreateConsumerGroupAsync(Stream, LiveNode, "0-0");
+
+        for (var minute = 0; minute < 12; minute++)
+        {
+            (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained);
+            kit.Time.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        (await db.StreamGroupInfoAsync(Stream)).Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Idle_consumers_count_only_where_an_empty_read_resets_the_idle_time(bool countsAttempts)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+
+        // Below zero, so that a consumer that has just read is already past it.
+        var (gate, state) = await ReadyAsync(kit, entries: [LiveNode], gone: TimeSpan.FromMilliseconds(-1), countsAttempts: countsAttempts);
+        var db = kit.RawSrc;
+        await AddReadByAsync(db, Stream, LiveNode);
+        await db.StreamAddAsync(Stream, "f", "2");
+        await db.StreamCreateConsumerGroupAsync(Stream, GoneNode, "0-0");
+        await db.StreamReadGroupAsync(Stream, GoneNode, "c", ">");
+        await db.StreamReadGroupAsync(Stream, LiveNode, "c", ">", noAck: true);
+
+        (await Retire(gate, kit, state)).Should().Be(countsAttempts ? StreamRetireOutcome.Retired : StreamRetireOutcome.NotDrained, "pending entries alone judge nothing before 7.2");
+    }
+
+    [Theory]
+    [InlineData("left or stale")]
+    [InlineData("absent")]
+    public async Task A_stream_whose_only_group_was_departed_keeps_its_entries_until_a_discard_is_approved(string departure)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (gate, state) = departure == "absent" ? await ReadyAsync(kit, entries: [LiveNode]) : await ReadyAsync(kit, departed: [GoneNode]);
+        var db = kit.RawSrc;
+        await db.StreamAddAsync(Stream, "f", "1");
+        await db.StreamCreateConsumerGroupAsync(Stream, GoneNode, "0-0");
+
+        for (var minute = 0; minute < 7; minute++)
+        {
+            (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained);
+            kit.Time.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        (await db.StreamGroupInfoAsync(Stream)).Should().BeEmpty("the group was destroyed");
+        (await db.StreamLengthAsync(Stream)).Should().Be(1, "entries that no group read are not deleted on the drain's own word");
+        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+        (await Retire(gate, kit, (await kit.ReadStateAsync())!)).Should().Be(StreamRetireOutcome.Retired);
+    }
+
+    [Fact]
+    public async Task The_alert_names_at_most_five_groups_that_hold_the_stream()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (gate, state) = await ReadyAsync(kit);
+        var db = kit.RawSrc;
+        await db.StreamAddAsync(Stream, "f", "1");
+        foreach (var name in new[] { "g1", "g2", "g3", "g4", "g5", "g6" })
+        {
+            await db.StreamCreateConsumerGroupAsync(Stream, name, "0-0");
+        }
+
+        await db.StreamReadGroupAsync(Stream, "g1", "c", ">");
+        await Retire(gate, kit, state);
+        kit.Time.Advance(TimeSpan.FromMinutes(6));
+        await Retire(gate, kit, state);
+
+        var detail = kit.Reports.Should().ContainSingle().Which.Item2;
+        detail.Should().StartWith($"{Stream} held by g1 (pending 1").And.Contain("g5 (pending 0").And.NotContain("g6");
     }
 
     [Fact]
@@ -914,7 +1020,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
     private static string Mark() => $"sd:{Stream}:{DrainSides.Old}";
 
     // A copied move with every node acknowledged: the state on the Dst and the control record of the drained side, with one identity.
-    private static async Task<(StreamDrainGate Gate, StateRecord State)> ReadyAsync(TwoServerKit kit, string direction = MoverPasses.Forward, TimeSpan? abandonIdle = null, string[]? departed = null, bool listed = false, StreamMoveHold? hold = null)
+    private static async Task<(StreamDrainGate Gate, StateRecord State)> ReadyAsync(TwoServerKit kit, string direction = MoverPasses.Forward, TimeSpan? abandonIdle = null, string[]? departed = null, bool listed = false, StreamMoveHold? hold = null, string[]? entries = null, TimeSpan? gone = null, bool countsAttempts = true)
     {
         var seeded = await kit.SeedAsync();
         HashEntry[] state =
@@ -930,7 +1036,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         var database = side == RecordSide.Src ? kit.RawSrc : kit.RawDst;
         HashEntry[] control = [new(StateFields.Id, seeded.Id), new(StateFields.Durable, "1"), new(StateFields.RecordNPop, "1"), new(StateFields.Direction, direction), new(StateFields.State, KeyMoveStates.Copied)];
         await database.HashSetAsync(side == RecordSide.Src ? kit.SrcRecord : kit.DstRecord, control);
-        var gate = new StreamDrainGate(kit.Placement, kit.Time, (code, detail) => kit.Reports.Add((code, detail)), abandonIdle: abandonIdle, departedNodes: departed is null && !listed ? null : _ => Task.FromResult<IReadOnlyCollection<string>?>(departed), hold: hold);
+        var gate = new StreamDrainGate(kit.Placement, kit.Time, (code, detail) => kit.Reports.Add((code, detail)), abandonIdle: abandonIdle, nodeList: departed is null && !listed && entries is null ? null : _ => Task.FromResult<DrainNodeList?>(new DrainNodeList(departed, entries?.ToHashSet(StringComparer.Ordinal), Fresh, gone ?? Window)), hold: hold, countsAttempts: _ => countsAttempts);
         return (gate, (await kit.ReadStateAsync())!);
     }
 }

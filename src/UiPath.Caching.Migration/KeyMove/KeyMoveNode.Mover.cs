@@ -61,7 +61,7 @@ internal sealed partial class KeyMoveNode
         }
 
         var streams = parts.Streams is { } held
-            ? new InstanceStreamDrain(new StreamDrainGate(parts.Placement, _time, (kind, detail) => Alert(string.Empty, kind, detail), departedNodes: held.DepartedNodes, hold: held.Hold), held.StreamsOf)
+            ? new InstanceStreamDrain(new StreamDrainGate(parts.Placement, _time, (kind, detail) => Alert(string.Empty, kind, detail), nodeList: held.NodeList, hold: held.Hold, leaderTerm: group => _leases[group].Term), held.StreamsOf)
             : null;
         var status = parts.Movers is null ? null : new InstanceMoverStatus(movers.GetValueOrDefault, parts.Generations);
         var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, _time, Setup.Driver.AdvertFresh / 2, ownership: OwnershipOf, records: new InstanceAllowedKeyRecords(parts.Placement));

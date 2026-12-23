@@ -2150,7 +2150,7 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         var streams = router.KeyMove.InstanceParts!.Streams!;
         streams.StreamsOf(Group).Should().NotBeEmpty();
         streams.Hold.Should().NotBeNull();
-        var departed = () => streams.DepartedNodes!(Ct);
+        var departed = () => streams.NodeList!(Ct);
         await departed.Should().NotThrowAsync();
         var dryRun = () => router.DryRunAsync(Group, cancellationToken: Ct);
         await dryRun.Should().ThrowAsync<InvalidOperationException>().WithMessage("*instance move*leader runs the dry run over the source*");

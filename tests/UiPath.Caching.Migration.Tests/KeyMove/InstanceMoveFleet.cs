@@ -540,6 +540,36 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         return _alerts.Any(alert => alert.Detail.Contains(ForeignSourceKeys, StringComparison.Ordinal)) ? $"{alerts} foreign: {ForeignKeys()}" : alerts;
     }
 
+    /// <summary>Stops a node as a killed process leaves it, with its consumer groups and no node entry as after a prune, and starts another one in its place.</summary>
+    public async Task ReplaceNodeAsync(int node)
+    {
+        var name = $"urn:ime-{_id}-n{node}";
+        var identity = $"ime{_id}n{node}";
+        var left = await NodeGroupsAsync(identity);
+        left.Should().NotBeEmpty("the node created its consumer groups");
+
+        // A host that stops removes its groups; a killed one does not, so they are put back where they stood.
+        await _providers[node].DisposeAsync();
+        _providers.RemoveAt(node);
+        _nodes.RemoveAt(node);
+        foreach (var endpoint in new[] { TwoServerFixture.Src!, TwoServerFixture.Dst! })
+        {
+            await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint);
+            var database = mux.GetDatabase();
+            var entries = (await database.HashKeysAsync(NodeList)).Where(field => field.ToString().Contains(identity, StringComparison.Ordinal)).ToArray();
+            await database.HashDeleteAsync(NodeList, entries);
+            foreach (var group in left.Where(group => group.Endpoint == endpoint))
+            {
+                if ((await database.StreamGroupInfoAsync(group.Stream)).All(found => found.Name != group.Name))
+                {
+                    await database.StreamCreateConsumerGroupAsync(group.Stream, group.Name, group.Delivered, createStream: false);
+                }
+            }
+        }
+
+        _nodes.Insert(node, await StartNodeAsync("r" + node));
+    }
+
     public async ValueTask DisposeAsync()
     {
         foreach (var provider in Enumerable.Reverse(_providers))
@@ -580,6 +610,30 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     private static bool At(StateRecord state, string target, string direction) =>
         state.Durable && state.State == target && (target == KeyMoveStates.Off || state.Direction == direction);
+
+    private async Task<List<(string Endpoint, string Stream, string Name, string Delivered)>> NodeGroupsAsync(string identity)
+    {
+        var found = new List<(string, string, string, string)>();
+        foreach (var endpoint in new[] { TwoServerFixture.Src!, TwoServerFixture.Dst! })
+        {
+            await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint);
+            var database = mux.GetDatabase();
+            foreach (var key in mux.GetServers()[0].Keys(pattern: $"*ime{_id}*router:*", pageSize: 100))
+            {
+                if (await database.KeyTypeAsync(key) != RedisType.Stream)
+                {
+                    continue;
+                }
+
+                foreach (var group in (await database.StreamGroupInfoAsync(key)).Where(group => group.Name.Contains(identity, StringComparison.Ordinal)))
+                {
+                    found.Add((endpoint, key.ToString(), group.Name, group.LastDeliveredId ?? "0-0"));
+                }
+            }
+        }
+
+        return found;
+    }
 
     // The source keys outside this fleet, which the source inventory counts as foreign.
     private string ForeignKeys()

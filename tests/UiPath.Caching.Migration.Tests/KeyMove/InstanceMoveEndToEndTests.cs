@@ -503,6 +503,44 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         history.Violations.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(InstanceMoveFleet.Off)]
+    [InlineData(Done)]
+    public async Task A_replaced_node_does_not_block_the_drain_of_its_streams(int flag)
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        await fleet.AdvanceAsync(KeyMoveStates.Preparing);
+        await WriteAsync(fleet, "before");
+
+        await fleet.ReplaceNodeAsync(1);
+        await WriteAsync(fleet, "preparing");
+        await fleet.AdvanceAsync(KeyMoveStates.Copying);
+        await WriteAsync(fleet, "copying");
+        await fleet.SetFlagAsync(Copied);
+        await fleet.AdvanceAsync(KeyMoveStates.Copied);
+        await WriteAsync(fleet, "copied");
+
+        await fleet.SetFlagAsync(flag);
+        if (flag == Done)
+        {
+            await fleet.AdvanceAsync(KeyMoveStates.Done, steps: 90);
+        }
+        else
+        {
+            await fleet.AdvanceAsync(KeyMoveStates.Off, MoverPasses.Reverse, steps: 90);
+        }
+    }
+
+    private static async Task WriteAsync(InstanceMoveFleet fleet, string round)
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            await fleet.Cache(0).SetAsync($"items:{round}:{i}", new Item(round), token: Ct);
+        }
+    }
+
     // Reads every key from the nodes; a read the library could not answer is a miss, which the history lists as a violation.
     private static async Task ReadAllAsync(InstanceMoveFleet fleet, InstanceMoveHistory history, string when, params int[] nodes)
     {

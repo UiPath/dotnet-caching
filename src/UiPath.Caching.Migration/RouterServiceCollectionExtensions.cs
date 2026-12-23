@@ -1535,10 +1535,39 @@ public static partial class RouterServiceCollectionExtensions
 
         var nodes = new NodeListStore(RouterConnector(root, builder), NodeListStore.KeyFor(cache, redis));
         var quarantine = new RedisStreamsTopicOptions().MaintainerQuarantineInterval;
-        return new InstanceStreamParts(
-            streams.KeysOf,
-            async cancellationToken => (await DepartedOwners.ReadAsync(nodes, redis.FormatNegotiation, quarantine, cancellationToken).ConfigureAwait(false))?.DepartedNodes(),
-            streams.Hold);
+        var fields = new RouterAdvertisementStore(
+            async token =>
+            {
+                var connector = RouterConnector(root, builder);
+                await connector.ConnectAsync(token).ConfigureAwait(false);
+                return connector.Database;
+            },
+            nodes.Key);
+
+        // The router entries follow the section's timings whether or not the stack does, so the windows are the longer of the two.
+        var advertised = new FormatNegotiationOptions();
+        section.GetSection(FormatNegotiationSection).Bind(advertised);
+        var (library, router) = (DepartedOwners.Windows(redis.FormatNegotiation), DepartedOwners.Windows(advertised));
+        var fresh = library.Fresh > router.Fresh ? library.Fresh : router.Fresh;
+        var gone = library.Gone > router.Gone ? library.Gone : router.Gone;
+        return new InstanceStreamParts(streams.KeysOf, ReadNodeListAsync, streams.Hold);
+
+        async Task<DrainNodeList?> ReadNodeListAsync(CancellationToken cancellationToken)
+        {
+            if (await DepartedOwners.ReadAsync(nodes, redis.FormatNegotiation, quarantine, cancellationToken).ConfigureAwait(false) is not { } owners)
+            {
+                return null;
+            }
+
+            try
+            {
+                return DrainNodeList.Of(owners.DepartedNodes(), await fields.ReadAllAsync(cancellationToken).ConfigureAwait(false), fresh, gone);
+            }
+            catch (Exception ex) when (ex is RedisException or TimeoutException)
+            {
+                return null;
+            }
+        }
     }
 
     /// <summary>A cache with no source attaches only to a group that is Done and swept, so the node reads the stored state of such a group before the caches attach.</summary>

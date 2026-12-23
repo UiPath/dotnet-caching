@@ -4,7 +4,7 @@ using System.Globalization;
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The leader step that retires the drained side of a stream and marks it, with the two approvals that resolve a stuck stream.</summary>
-internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time, Action<string, string>? report = null, TimeSpan? pendingAlert = null, TimeSpan? abandonIdle = null, Func<CancellationToken, Task<IReadOnlyCollection<string>?>>? departedNodes = null, StreamMoveHold? hold = null)
+internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time, Action<string, string>? report = null, TimeSpan? pendingAlert = null, TimeSpan? abandonIdle = null, Func<CancellationToken, Task<DrainNodeList?>>? nodeList = null, StreamMoveHold? hold = null, Func<IDatabase, bool>? countsAttempts = null, Func<string, long>? leaderTerm = null)
 {
     public const string AbandonConfirmation = ApprovalKinds.StreamGroupAbandonConfirmation;
     public const string DiscardConfirmation = ApprovalKinds.StreamDrainDiscardConfirmation;
@@ -19,6 +19,7 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
     private const string NoGroup = "NOGROUP";
     private const char CountSeparator = ':';
     private const char GroupSeparator = '/';
+    private const int NamedInAlert = 5;
 
     // The evidence of a discard approval that a retire has used: it allows no further delete.
     private const string SpentEvidence = "spent";
@@ -29,6 +30,9 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
     private readonly ConcurrentDictionary<(string Group, string Stream, string StateId), Waiting> _waiting = new();
     private readonly TimeSpan _pendingAlert = pendingAlert ?? DefaultPendingAlert;
     private readonly TimeSpan _abandonIdle = abandonIdle ?? DefaultAbandonIdle;
+    private readonly AbsentStreamGroups _absent = new(time, leaderTerm);
+    private readonly ConcurrentDictionary<(string Group, string Stream), List<string>> _judgedAbsent = new();
+    private readonly Func<IDatabase, bool> _countsAttempts = countsAttempts ?? CutoverStreamGroups.PrimariesCountAttempts;
 
     /// <summary>Whether the drained side of the stream is marked for this move and direction; a mark of an earlier move does not count.</summary>
     public static bool IsDrained(StateRecord state, string stream)
@@ -36,6 +40,15 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         var (_, drained) = DrainedSide(state);
         var mark = state.Field(MoveScripts.DrainMarkField(stream, drained));
         return state.MoveId is { } moveId && mark.StartsWith(string.Create(CultureInfo.InvariantCulture, $"{moveId}:{state.Direction}:{drained}:"), StringComparison.Ordinal);
+    }
+
+    public static void RequireConsent(string kind, string text, string confirm, string operatorId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(operatorId);
+        if (confirm != text)
+        {
+            throw new ArgumentException($"The {kind} approval needs exactly this text: \"{text}\".", nameof(confirm));
+        }
     }
 
     /// <summary>Retires the drained side of the stream once it is drained or an approved discard still matches, then writes the mark; safe to run again.</summary>
@@ -48,6 +61,7 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
             {
                 hold?.UpdateDeparted(null);
                 ForgetWaiting(group);
+                ForgetAbsent(group);
             }
 
             return StreamRetireOutcome.NotReady;
@@ -135,15 +149,6 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         return await StoreAsync(group, state, DiscardField(stream), ApprovalKinds.StreamDrainDiscard, evidence, confirm, operatorId).ConfigureAwait(false);
     }
 
-    private static void RequireConsent(string kind, string text, string confirm, string operatorId)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(operatorId);
-        if (confirm != text)
-        {
-            throw new ArgumentException($"The {kind} approval needs exactly this text: \"{text}\".", nameof(confirm));
-        }
-    }
-
     private static bool IsNoGroup(RedisServerException ex) => ex.Message.StartsWith(NoGroup, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsRetirable(StateRecord state) => state is { State: KeyMoveStates.Copied, NPop: 1, Durable: true } && state.AllAck == state.Id;
@@ -223,27 +228,91 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         return (taken ? counts : null, taken);
     }
 
-    // A group is named for its node; one whose entry left or went stale can never read again, so it must not hold the retire. A name with no entry is the maintainer's to judge.
+    // A group is named for its node. One whose node left, went stale or is judged absent can never read again, so it must not hold the retire.
     private async Task DestroyDepartedAsync(string group, StateRecord state, string stream, CancellationToken cancellationToken)
     {
-        if (departedNodes is null)
+        if (nodeList is null)
         {
             return;
         }
 
-        var judged = await departedNodes(cancellationToken).ConfigureAwait(false);
-        hold?.UpdateDeparted(judged);
-        if (judged is not { } gone)
-        {
-            return;
-        }
-
+        var nodes = await nodeList(cancellationToken).ConfigureAwait(false);
         var (side, drained) = DrainedSide(state);
-        var departed = (await GroupsAsync(side, stream).ConfigureAwait(false)).Where(g => g.Name is not null && gone.Contains(g.Name)).Select(g => g.Name).ToList();
-        if (departed.Count > 0)
+        var snapshot = nodes is { Departed: not null } or { Listed: not null }
+            ? await SnapshotAsync(side, stream).ConfigureAwait(false)
+            : new StreamSnapshot(0, string.Empty, []);
+        var idleTimes = nodes?.Listed is not null && _countsAttempts(placement.Database(side))
+            ? name => IdleTimesAsync(side, stream, name)
+            : (Func<string, Task<IReadOnlyList<TimeSpan>?>>?)null;
+        var move = string.Create(CultureInfo.InvariantCulture, $"{state.MoveId}:{state.Direction}");
+        var absent = await _absent.JudgeAsync(group, stream, move, nodes, snapshot.Last, [.. snapshot.Groups.Select(g => (g.Name, g.Delivered))], idleTimes).ConfigureAwait(false);
+        if (nodes?.Listed is null)
+        {
+            _judgedAbsent.Clear();
+        }
+        else
+        {
+            _judgedAbsent[(group, stream)] = absent;
+        }
+
+        HoldExcept(nodes?.Departed);
+        var gone = snapshot.Groups.Select(g => g.Name).Where(name => (nodes?.Departed?.Contains(name) ?? false) || absent.Contains(name)).ToList();
+        if (gone.Count > 0)
         {
             var control = placement.Names(side).ControlFor(group, stream);
-            await placement.WitnessScripts(side).StreamGroupsDestroyAsync(stream, control, state.Id, drained, departed).WaitAsync(cancellationToken).ConfigureAwait(false);
+            await placement.WitnessScripts(side).StreamGroupsDestroyAsync(stream, control, state.Id, drained, gone).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private void HoldExcept(IReadOnlyCollection<string>? departed)
+    {
+        var absent = _judgedAbsent.Values.SelectMany(names => names).ToList();
+        hold?.UpdateDeparted(departed is null && absent.Count == 0 ? null : (departed ?? []).Concat(absent));
+    }
+
+    private void ForgetAbsent(string group)
+    {
+        _absent.Forget(group);
+        foreach (var key in _judgedAbsent.Keys.Where(k => k.Group == group))
+        {
+            _judgedAbsent.TryRemove(key, out _);
+        }
+    }
+
+    // Null for a group that is gone.
+    private async Task<IReadOnlyList<TimeSpan>?> IdleTimesAsync(RecordSide side, string stream, string consumerGroup)
+    {
+        try
+        {
+            var consumers = await placement.Database(side).StreamConsumerInfoAsync(stream, consumerGroup, CommandFlags.DemandMaster).ConfigureAwait(false);
+            return [.. consumers.Select(c => TimeSpan.FromMilliseconds(c.IdleTimeInMilliseconds))];
+        }
+        catch (RedisServerException ex) when (IsNoGroup(ex) || ex.Message.Contains(NoSuchKey, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+    }
+
+    // The stream, then the groups that hold it with what each has not taken; the lag is left out where the server reports none.
+    private async Task<string> WaitingDetailAsync(StateRecord state, string stream)
+    {
+        try
+        {
+            var (side, _) = DrainedSide(state);
+            var approved = Approved(state, stream);
+            var holding = (await GroupsAsync(side, stream).ConfigureAwait(false))
+                .Where(g => !(approved.TryGetValue(g.Name, out var at) && at == g.LastDeliveredId) && (g.PendingMessageCount > 0 || g.Lag != 0))
+                .OrderBy(g => g.Name, StringComparer.Ordinal)
+                .Take(NamedInAlert)
+                .Select(g => g.Lag is { } lag
+                    ? string.Create(CultureInfo.InvariantCulture, $"{g.Name} (pending {g.PendingMessageCount}, lag {lag})")
+                    : string.Create(CultureInfo.InvariantCulture, $"{g.Name} (pending {g.PendingMessageCount})"))
+                .ToList();
+            return holding.Count == 0 ? stream : $"{stream} held by {string.Join(", ", holding)}";
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return stream;
         }
     }
 
@@ -317,7 +386,11 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
 
                 return await MarkAsync(group, state, stream, retired).ConfigureAwait(false);
             case MoveScripts.StreamNotDrained:
-                NoteWaiting(group, stream, state.Id);
+                if (NoteWaiting(group, stream, state.Id))
+                {
+                    report?.Invoke(DrainPendingAlert, await WaitingDetailAsync(state, stream).ConfigureAwait(false));
+                }
+
                 return StreamRetireOutcome.NotDrained;
             case MoveScripts.DrainCountChanged:
                 return StreamRetireOutcome.DiscardVoid;
@@ -377,13 +450,11 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         }
     }
 
-    private void NoteWaiting(string group, string stream, string stateId)
+    // True once, when the wait has lasted long enough to alert.
+    private bool NoteWaiting(string group, string stream, string stateId)
     {
         var waiting = _waiting.GetOrAdd((group, stream, stateId), _ => new Waiting(time.GetTimestamp()));
-        if (time.GetElapsedTime(waiting.Since) >= _pendingAlert && waiting.TryAlert())
-        {
-            report?.Invoke(DrainPendingAlert, stream);
-        }
+        return time.GetElapsedTime(waiting.Since) >= _pendingAlert && waiting.TryAlert();
     }
 
     private readonly record struct SnapshotGroup(string Name, long Pending, string Delivered);
