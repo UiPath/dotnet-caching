@@ -35,7 +35,7 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         var side = new InstanceSide(views, RecordSide.Src, names, new SideCapabilities([], ScanMode.PerShard, false, [], []), [library]);
         var logical = library + "s:{native}:key";
         var key = side.ToPhysical(logical);
-        var state = names.State(group);
+        var state = side.ToPhysical(names.State(group).ToString());
         RedisKey foreign = (byte[])[.. System.Text.Encoding.UTF8.GetBytes(prefix + library), 0xFF];
         var old = side.ToPhysical(library + "s:legacy");
         var scan = new InstanceInventoryReader(Scanner(environment), side, db, new InstanceKeyRegistration((name, _) => name == logical ? "a" : null), TestTime());
@@ -66,20 +66,22 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
         }
     }
 
-    // A dry run report the in-place move leaves under this library's record names on the source's own database is a library record of its group, whichever group it names.
+    // The records of an in-place move are under the connection prefix; the same names outside it are another application's.
     [Theory]
-    [InlineData("other", ":dry", "hash", false, false)]
-    [InlineData("grp", ":dry:rev", "hash", false, false)]
-    [InlineData("grp", ":dry", "string", false, true)]
-    [InlineData("grp", ":dry:extra", "hash", false, true)]
-    [InlineData("grp", ":dry", "hash", true, true)]
-    public async Task A_raw_dry_run_report_on_the_source_is_a_library_record_and_any_other_name_type_or_database_is_foreign(string group, string suffix, string type, bool otherDatabase, bool foreign)
+    [InlineData(":dry", "hash", true)]
+    [InlineData(":dry:rev", "hash", true)]
+    [InlineData(":vers:c", "zset", true)]
+    [InlineData(":vers-anchor:c", "hash", true)]
+    [InlineData(":vers-seed:c", "string", true)]
+    [InlineData(":dry", "hash", false)]
+    [InlineData(":vers:c", "zset", false)]
+    public async Task A_move_record_on_the_source_is_a_library_record_only_under_the_connection_prefix(string suffix, string type, bool prefixed)
     {
         await using var environment = await MoveTestEnvironment.CreateAsync(fixture, true, openControl: false, allowAdmin: true);
         var library = environment.KeyPrefix;
-        RedisKey key = $"{library}mg:{{{group}}}{suffix}";
-        var database = otherDatabase ? (environment.Db.Database + 1) % 16 : environment.Db.Database;
         const string connection = "{app}:";
+        RedisKey key = $"{(prefixed ? connection : string.Empty)}{library}mg:{{grp}}{suffix}";
+        var database = environment.Db.Database;
         using var views = MoveViews.Create(environment.Db.WithKeyPrefix(connection), environment.Db, connection);
         var side = new InstanceSide(views, RecordSide.Src, new MoveKeyNames(connection, library, cluster: false), new SideCapabilities([], ScanMode.PerShard, false, [], []), [library]);
         var role = RedisResult.Create([RedisResult.Create((RedisValue)"master"), RedisResult.Create((RedisValue)0), RedisResult.Create(Array.Empty<RedisResult>())]);
@@ -88,63 +90,8 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
 
         var report = await inventory.ReadDependenciesAsync(DefaultBudget, Ct);
 
-        report.ForeignSourceKeys.Contains(new InstanceForeignSourceKey(database, Convert.ToHexString(((byte[]?)key)!))).Should().Be(foreign);
-        report.Counts.GetValueOrDefault(InstanceKeyClass.Control).Should().Be(foreign ? 0 : 1);
-        if (!otherDatabase)
-        {
-            (await inventory.ReadAsync(DefaultBudget, Ct)).StateGroups.Should().BeEmpty("a dry run report is never read as a state");
-        }
-    }
-
-    // A versioned cache's version records the in-place move leaves under this library's record names on the source's own database are library records, whichever group they name.
-    [Theory]
-    [InlineData("other", ":vers:c", "zset", false, false)]
-    [InlineData("grp", ":vers-anchor:c", "hash", false, false)]
-    [InlineData("grp", ":vers-seed:c", "string", false, false)]
-    [InlineData("grp", ":vers:c", "hash", false, true)]
-    [InlineData("grp", ":vers-anchor:c", "zset", false, true)]
-    [InlineData("grp", ":vers-seed:c", "hash", false, true)]
-    [InlineData("grp", ":vers:", "zset", false, true)]
-    [InlineData("grp", ":versions:c", "zset", false, true)]
-    [InlineData("grp", ":vers:c", "zset", true, true)]
-    public async Task A_raw_version_record_on_the_source_is_a_library_record_and_any_other_name_type_or_database_is_foreign(string group, string suffix, string type, bool otherDatabase, bool foreign)
-    {
-        await using var environment = await MoveTestEnvironment.CreateAsync(fixture, true, openControl: false, allowAdmin: true);
-        var library = environment.KeyPrefix;
-        RedisKey key = $"{library}mg:{{{group}}}{suffix}";
-        var database = otherDatabase ? (environment.Db.Database + 1) % 16 : environment.Db.Database;
-        const string connection = "{app}:";
-        using var views = MoveViews.Create(environment.Db.WithKeyPrefix(connection), environment.Db, connection);
-        var side = new InstanceSide(views, RecordSide.Src, new MoveKeyNames(connection, library, cluster: false), new SideCapabilities([], ScanMode.PerShard, false, [], []), [library]);
-        var role = RedisResult.Create([RedisResult.Create((RedisValue)"master"), RedisResult.Create((RedisValue)0), RedisResult.Create(Array.Empty<RedisResult>())]);
-        var scanner = Scanner(environment, [[key]], new Dictionary<RedisKey, string> { [key] = type }, populatedDatabases: [database], primaryRole: role);
-        var inventory = new InstanceInventoryReader(scanner, side, environment.Db, new InstanceKeyRegistration((_, _) => null), TestTime(), dependencyServers: () => []);
-
-        var report = await inventory.ReadDependenciesAsync(DefaultBudget, Ct);
-
-        report.ForeignSourceKeys.Contains(new InstanceForeignSourceKey(database, Convert.ToHexString(((byte[]?)key)!))).Should().Be(foreign);
-        report.Counts.GetValueOrDefault(InstanceKeyClass.Control).Should().Be(foreign ? 0 : 1);
-        if (!otherDatabase)
-        {
-            (await inventory.ReadAsync(DefaultBudget, Ct)).StateGroups.Should().BeEmpty("a version record is never read as a state");
-        }
-    }
-
-    [Fact]
-    public async Task A_raw_version_record_with_an_invalid_group_on_the_source_is_invalid()
-    {
-        await using var environment = await MoveTestEnvironment.CreateAsync(fixture, true, openControl: false, allowAdmin: true);
-        RedisKey key = $"{environment.KeyPrefix}mg:{{a b}}:vers:c";
-        const string connection = "{app}:";
-        using var views = MoveViews.Create(environment.Db.WithKeyPrefix(connection), environment.Db, connection);
-        var side = new InstanceSide(views, RecordSide.Src, new MoveKeyNames(connection, environment.KeyPrefix, cluster: false), new SideCapabilities([], ScanMode.PerShard, false, [], []), [environment.KeyPrefix]);
-        var scanner = Scanner(environment, [[key]], new Dictionary<RedisKey, string> { [key] = "zset" });
-        var inventory = new InstanceInventoryReader(scanner, side, environment.Db, new InstanceKeyRegistration((_, _) => null), TestTime());
-
-        var read = await inventory.ReadAsync(DefaultBudget, Ct);
-
-        read.Invalid.Should().Be(1);
-        read.ForeignSourceKeys.Should().BeEmpty();
+        report.ForeignSourceKeys.Contains(new InstanceForeignSourceKey(database, Convert.ToHexString(((byte[]?)key)!))).Should().Be(!prefixed);
+        report.Counts.GetValueOrDefault(InstanceKeyClass.Control).Should().Be(prefixed ? 1 : 0);
     }
 
     [Fact]

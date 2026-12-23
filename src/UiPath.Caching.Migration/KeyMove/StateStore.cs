@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 
 namespace UiPath.Caching.Migration.KeyMove;
 
-/// <summary>The state hash of each group through the view with no connector prefix, and the control record probe of its slots.</summary>
+/// <summary>The state hash of each group through the view with the connector prefix, and the control record probe of its slots.</summary>
 internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, MoveScripts scripts, ControlSampler sampler, TimeProvider time, ContractJournal? journal = null, InstanceTransitionSequence? instanceSequence = null) : IStateReader
 {
     private const CommandFlags Master = CommandFlags.DemandMaster;

@@ -86,7 +86,7 @@ internal sealed class InstanceInventoryReader(
     public async Task<StateRecord?> ReadRawStateAsync(string group, CancellationToken cancellationToken)
     {
         var names = new MoveKeyNames(string.Empty, side.LibraryPrefix, cluster: false);
-        var entries = await raw.HashGetAllAsync(names.State(group), CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
+        var entries = await side.Database.HashGetAllAsync(names.State(group), CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             return StateRecord.Parse(entries);
@@ -573,22 +573,6 @@ internal sealed class InstanceInventoryReader(
         if (database != raw.Database)
         {
             return new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);
-        }
-
-        if (type == RedisType.Hash && side.RawStateGroup(key) is { } rawGroup)
-        {
-            return new InventoryEntry(key, type, InstanceKeyClass.Control, null, rawGroup);
-        }
-
-        if ((type == RedisType.Hash && (side.RawDryRunGroup(key) is not null || side.RawAllowedKeysGroup(key) is not null)) || side.RawVersionRecordGroup(key, type) is not null)
-        {
-            return new InventoryEntry(key, type, InstanceKeyClass.Control, null, null);
-        }
-
-        if (type != RedisType.Hash && side.IsRawStateName(key))
-        {
-            // Under the library's own connector prefix too: a state record of the wrong type is a conflict with the move, not a key to allow.
-            return new InventoryEntry(key, type, InstanceKeyClass.Invalid, null, null);
         }
 
         return side.TryGetLogicalKey(key, out logical) ? null : new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);

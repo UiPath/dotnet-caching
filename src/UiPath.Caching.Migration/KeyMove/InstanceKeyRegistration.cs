@@ -202,7 +202,7 @@ internal sealed record InstanceKeyRegistration(
             return "cache_claim";
         }
 
-        return side.PrefixMeetsRawRecords(prefix) || LibraryStarts(side).Any(start => Related(start, prefix)) ? "library_name" : null;
+        return LibraryStarts(side).Any(start => Related(start, prefix)) ? "library_name" : null;
     }
 
     public InstanceKeyClass Classify(InstanceSide side, string logical, RedisType type, out string? owner)
@@ -356,6 +356,12 @@ internal sealed record InstanceKeyRegistration(
             return InstanceKeyClass.WriteDeadline;
         }
 
+        // A state record of the wrong type is a conflict with the move, not one of its records.
+        if (type != RedisType.Hash && key.StartsWith(prefix + MoveKeyNames.Keyspace + ":{", StringComparison.Ordinal) && key.EndsWith("}:state", StringComparison.Ordinal))
+        {
+            return InstanceKeyClass.Invalid;
+        }
+
         return MoveRecordSuffix(prefix, key).StartsWith("ctl:", StringComparison.Ordinal) ? InstanceKeyClass.SlotControl : InstanceKeyClass.Control;
     }
 
@@ -421,7 +427,7 @@ internal sealed record InstanceKeyRegistration(
         // With no stack writing Redis Streams, a stream of the namespace is another writer's: its name is the operator's to allow, by its exact entry.
         try
         {
-            return side.IsRawRecordKey(key) || NativeTypes.Any(type => ClassifyLibrary(side, key, type) is not null) ? "library_name" : null;
+            return NativeTypes.Any(type => ClassifyLibrary(side, key, type) is not null) ? "library_name" : null;
         }
         catch (FormatException)
         {

@@ -21,11 +21,11 @@ internal sealed class StateKit : IAsyncDisposable
         Group = group ?? "g" + Guid.NewGuid().ToString("N")[..12];
         var database = mux.GetDatabase();
         ControlDb = prefix.Length == 0 ? database : StackExchange.Redis.KeyspaceIsolation.DatabaseExtensions.WithKeyPrefix(database, prefix);
-        Scripts = new MoveScripts(database, useScripts, version);
+        Scripts = new MoveScripts(ControlDb, useScripts, version);
         Real = new MultiplexerTopology(mux, prefix, useScripts, version, options.ExpectedReplicasPerMaster, barrierWait: options.BarrierWait);
         Topology = new HookedTopology(Real);
         Sampler = new ControlSampler(ControlDb, names, Topology);
-        Store = new StateStore(database, names, Scripts, Sampler, Time);
+        Store = new StateStore(ControlDb, names, Scripts, Sampler, Time);
         Sequence = new TransitionSequence(Topology, names, options, Time, Report);
         Records = new ControlRecordReader(ControlDb, names);
         Recovery = new StateRecovery(Store, Store, Records, Sequence, Time);

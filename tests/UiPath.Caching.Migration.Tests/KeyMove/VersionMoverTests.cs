@@ -342,10 +342,12 @@ public sealed class VersionMoverTests(RedisFixture fixture)
     }
 
     [Fact]
-    public async Task A_connector_that_prefixes_its_database_gets_the_prefix_once_on_the_control_view_and_none_on_the_state()
+    public async Task A_connector_that_prefixes_its_database_gets_the_prefix_once_on_every_record()
     {
         await using var run = await VersionRun.CreateAsync(fixture);
         var prefix = $"p{run.Kit.Unique}:";
+        var stateKey = (string)new MoveKeyNames(string.Empty, run.Setup.LibraryPrefix, cluster: false).State(run.Kit.Group)!;
+        (await run.Kit.Db.KeyRenameAsync(stateKey, prefix + stateKey)).Should().BeTrue();
         var node = new KeyMoveNode(run.Setup with { Alert = run.Alerts.Enqueue }, run.Clock);
         await node.StartAsync(new PrefixingConnector(run.Kit.Mux, prefix), prefix, null, null, Ct);
         try
@@ -353,7 +355,7 @@ public sealed class VersionMoverTests(RedisFixture fixture)
             var state = await node.ReadStateAsync(run.Kit.Group, Ct);
             await node.DataAccess!.Db.StringSetAsync("probe", "1");
 
-            state.Should().NotBeNull("the state is read where the state channel writes it, without the prefix");
+            state.Should().NotBeNull("the state is read under the connector prefix, where the state channel writes it");
             state!.Id.Should().Be(run.Kit.Id);
             (await run.Kit.Db.KeyExistsAsync(prefix + "probe")).Should().BeTrue();
             (await run.Kit.Db.KeyExistsAsync(prefix + prefix + "probe")).Should().BeFalse();

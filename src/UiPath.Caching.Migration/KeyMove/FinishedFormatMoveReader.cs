@@ -24,11 +24,10 @@ internal sealed class FinishedFormatMoveReader(MoveViews views, SideConnections 
         return state.Durable && state.Swept == state.Id && await ClosedAsync(group, state, cancellationToken).ConfigureAwait(false) ? FormatMoveCheck.Finished : FormatMoveCheck.Unfinished;
     }
 
-    // The in-place move keeps its state under no connection prefix, and its claim and control records under it.
     private async Task<StateRecord?> ReadStateAsync(string group, CancellationToken cancellationToken)
     {
-        var stateKey = new MoveKeyNames(string.Empty, placement.Names(RecordSide.Src).LibraryPrefix, cluster: false).State(group);
-        return StateRecord.Parse(await views.SourceRaw.HashGetAllAsync(stateKey, Master).WaitAsync(cancellationToken).ConfigureAwait(false));
+        var stateKey = placement.Names(RecordSide.Src).State(group);
+        return StateRecord.Parse(await views.SourcePrefixed.HashGetAllAsync(stateKey, Master).WaitAsync(cancellationToken).ConfigureAwait(false));
     }
 
     private async Task<bool> ClosedAsync(string group, StateRecord state, CancellationToken cancellationToken)

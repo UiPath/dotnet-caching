@@ -14,8 +14,8 @@ internal sealed class MasterChannel : IMasterChannel
         var database = mux.GetDatabase();
         ControlDatabase = connectorPrefix.Length == 0 ? database : database.WithKeyPrefix(connectorPrefix);
         Control = new MoveScripts(ControlDatabase, useScripts, serverVersion);
-        StateDatabase = database;
-        State = new MoveScripts(database, useScripts, serverVersion);
+        StateDatabase = ControlDatabase;
+        State = Control;
     }
 
     public EndPoint Endpoint { get; }
