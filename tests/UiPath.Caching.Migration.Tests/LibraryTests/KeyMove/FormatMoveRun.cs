@@ -84,6 +84,13 @@ internal sealed class FormatMoveRun : IAsyncDisposable
         return await StepUntilAsync(async state => state.State == KeyMoveStates.Done && state.Swept == state.Id && (await ClaimValueAsync())?.Status == ClaimGrammar.Closed);
     }
 
+    /// <summary>Lowers the flag of every node to off and steps the leader loop until the group is durable at off with nothing left to sweep.</summary>
+    public async Task<StateRecord> ToOffAsync()
+    {
+        Kit.Fleet.All(node => node.Fl = 0);
+        return await StepUntilAsync(state => Task.FromResult(state.State == KeyMoveStates.Off && state.Durable && state.Field(StateFields.DestinationSweepPending) != state.Id));
+    }
+
     /// <summary>The leader stops and releases its lease, as the node does when its lease loop ends.</summary>
     public async Task StopLeaderAsync()
     {

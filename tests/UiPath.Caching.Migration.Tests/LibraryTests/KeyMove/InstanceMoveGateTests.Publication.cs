@@ -526,17 +526,6 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Fact]
-    public async Task Raw_peer_state_is_required_only_on_the_source()
-    {
-        var input = Ready();
-        (await CheckAsync(input)).Should().BeEmpty();
-
-        var refused = await CheckAsync(input with { Source = input.Source with { ReadRawPeerState = null } });
-
-        refused.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.other_groups", "src:raw_peer_state_reader_unavailable"));
-    }
-
-    [Fact]
     public async Task Start_refuses_without_admin_on_the_destination_barrier_connection()
     {
         var input = Ready();

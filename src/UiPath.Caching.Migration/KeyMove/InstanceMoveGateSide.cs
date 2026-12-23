@@ -17,8 +17,6 @@ internal sealed record InstanceMoveGateSide(
 
     public Func<string, CancellationToken, Task>? ObserveCloseFlags { get; init; }
 
-    public Func<string, CancellationToken, Task<StateRecord?>>? ReadRawPeerState { get; init; }
-
     // Supplied by the leader from the acknowledged writes on this side.
     public Func<CancellationToken, Task<InstanceWaitProof?>>? ReadWaitProof { get; init; }
 
@@ -73,7 +71,6 @@ internal sealed record InstanceMoveGateSide(
             ReadGeneration = cancellationToken => generations.ReadAsync(side, cancellationToken),
             ReadView = ReadViewAsync,
             ObserveCloseFlags = ObserveCloseFlagsAsync,
-            ReadRawPeerState = side == RecordSide.Src ? inventory.ReadRawStateAsync : null,
             ReadWaitProof = readWaitProof,
             RenewInventoryFence = gateInventory.RenewGateFence,
             InventoryFlight = () => gateInventory.GateInventoryFlight,

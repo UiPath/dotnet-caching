@@ -845,9 +845,8 @@ public sealed partial class InstanceMoveGateTests
         {
             ReadGeneration = _ => Task.FromResult<ServerGeneration?>(Generation),
             CapabilityGeneration = Generation,
-            ReadRawPeerState = (_, _) => Task.FromResult<StateRecord?>(null),
         };
-        var destination = source with { ReadClaim = _ => Claim(), ReadPreflight = _ => Task.FromResult(Preflight(time.GetUtcNow(), RecordSide.Dst)), ReadRawPeerState = null };
+        var destination = source with { ReadClaim = _ => Claim(), ReadPreflight = _ => Task.FromResult(Preflight(time.GetUtcNow(), RecordSide.Dst)) };
         var input = new InstanceMoveGateInput(
             start,
             source,

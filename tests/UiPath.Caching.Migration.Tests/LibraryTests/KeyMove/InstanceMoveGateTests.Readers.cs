@@ -89,12 +89,12 @@ public sealed partial class InstanceMoveGateTests
         var reader = new InstanceInventoryReader(scanner, side, db, new InstanceKeyRegistration((_, _) => null), input.Time);
         var generations = Substitute.For<IGenerationSource>();
         generations.ReadAsync(RecordSide.Src, Arg.Any<CancellationToken>()).Returns(Generation);
+        var scripts = new MoveScripts(db, true, version);
         var source = input.Source with
         {
             Inventory = (budget, refresh, ct) => reader.ReadForGateAsync(generations, RecordSide.Src, budget, refresh, ct),
-            ReadRawPeerState = reader.ReadRawStateAsync,
+            ReadState = new StateStore(views.SourcePrefixed, names, scripts, null!, input.Time).ReadAsync,
         };
-        var scripts = new MoveScripts(db, true, version);
         try
         {
             var caches = StateRecord.EncodeCaches(["a"]);

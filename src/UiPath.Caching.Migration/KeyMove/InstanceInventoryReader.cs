@@ -83,20 +83,6 @@ internal sealed class InstanceInventoryReader(
     public Task<InstanceDependencyInventory> ReadDependenciesAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
         scanner.RunWithLayoutAsync((primaries, layout) => ReadServerAsync(primaries, layout, foreignSourceKeyListingMaxBytes, cancellationToken), cancellationToken, checkReplicaNodeList: true);
 
-    public async Task<StateRecord?> ReadRawStateAsync(string group, CancellationToken cancellationToken)
-    {
-        var names = new MoveKeyNames(string.Empty, side.LibraryPrefix, cluster: false);
-        var entries = await side.Database.HashGetAllAsync(names.State(group), CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            return StateRecord.Parse(entries);
-        }
-        catch (FormatException)
-        {
-            throw new InstanceEvidenceException("raw_peer_state_unreadable");
-        }
-    }
-
     /// <summary>The inventory of the database with the distinct owned data keys counted, as a gate with a percent cap reads it; for tests.</summary>
     internal Task<InstanceInventory> ReadDistinctAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
         scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken, distinctMovable: true), cancellationToken);

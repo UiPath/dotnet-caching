@@ -625,21 +625,19 @@ internal static partial class InstanceMoveGates
     private static async Task CheckPeersAsync(
         InstanceMoveGateInput input, InstanceInventory? source, InstanceInventory? destination, List<GateFailure> failures, CancellationToken cancellationToken)
     {
-        var readRawPeer = input.Source.ReadRawPeerState ?? throw new InstanceEvidenceException("src:raw_peer_state_reader_unavailable");
         var peers = input.OtherGroups.Concat(input.PriorGroups).Concat(source?.StateGroups ?? []).Concat(destination?.StateGroups ?? []);
         foreach (var batch in peers.Distinct(StringComparer.Ordinal).Where(group => group != input.Start.Group).Chunk(32))
         {
-            var open = await Task.WhenAll(batch.Select(group => CheckPeerAsync(input, readRawPeer, group, cancellationToken))).ConfigureAwait(false);
+            var open = await Task.WhenAll(batch.Select(group => CheckPeerAsync(input, group, cancellationToken))).ConfigureAwait(false);
             failures.AddRange(open.OfType<GateFailure>());
         }
     }
 
-    private static async Task<GateFailure?> CheckPeerAsync(InstanceMoveGateInput input, Func<string, CancellationToken, Task<StateRecord?>> readRawPeer, string group, CancellationToken cancellationToken)
+    private static async Task<GateFailure?> CheckPeerAsync(InstanceMoveGateInput input, string group, CancellationToken cancellationToken)
     {
         var source = input.Source.ReadState(group, cancellationToken);
         var destination = input.Destination.ReadState(group, cancellationToken);
-        var rawPeer = readRawPeer(group, cancellationToken);
-        var states = await Task.WhenAll(source, destination, rawPeer).ConfigureAwait(false);
+        var states = await Task.WhenAll(source, destination).ConfigureAwait(false);
         return states.Any(Unfinished) ? new GateFailure(OtherGroups, group) : null;
     }
 

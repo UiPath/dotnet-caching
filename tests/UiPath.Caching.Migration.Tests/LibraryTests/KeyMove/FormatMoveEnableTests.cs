@@ -62,6 +62,43 @@ public sealed class FormatMoveEnableTests(TwoServerFixture fixture)
         await source.KeyDeleteAsync(unprefixed);
     }
 
+    // The same handoff for a move that was aborted on the preview: a node with no earlier view of the group reads it closed until the state is copied.
+    [Fact]
+    public async Task An_aborted_format_move_left_outside_the_prefix_is_written_again_after_its_state_is_copied_under_it()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        await using var run = await FormatMoveRun.StartAsync(kit, sweeps: true);
+        await run.ToStageAsync(KeyMoveStates.Copying);
+        var off = await run.ToOffAsync();
+        var source = kit.SrcMux.GetDatabase();
+        var unprefixed = run.State.StateKey;
+        var prefixed = (RedisKey)(kit.SrcPrefix + (string?)unprefixed);
+        (await source.KeyRenameAsync(prefixed, unprefixed)).Should().BeTrue();
+
+        var missing = await RulesOfAFreshNodeAsync(kit.Group);
+        missing.Writes.Should().Be(WriteRule.FailClosed);
+        missing.Alerts.Should().Contain("state_missing");
+        var neverMoved = await RulesOfAFreshNodeAsync(kit.Group + "-never-moved");
+        neverMoved.Writes.Should().Be(WriteRule.Follow);
+        neverMoved.Alerts.Should().BeEmpty();
+
+        (await source.KeyCopyAsync(unprefixed, prefixed)).Should().BeTrue();
+        var copied = await RulesOfAFreshNodeAsync(kit.Group);
+        copied.Writes.Should().Be(WriteRule.Follow);
+        copied.Alerts.Should().BeEmpty();
+        (await run.State.Store.ReadAsync(kit.Group, Ct))!.Id.Should().Be(off.Id);
+        await source.KeyDeleteAsync(unprefixed);
+
+        async Task<GroupRules> RulesOfAFreshNodeAsync(string group)
+        {
+            var monitor = new GroupStateMonitor(run.State.Store, run.State.Options, run.State.Time);
+            monitor.Register([new GroupRegistration(group, Flagged: true, Listed: false)]);
+            await monitor.StepAsync(group, Ct);
+            return monitor.RulesFor(group);
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

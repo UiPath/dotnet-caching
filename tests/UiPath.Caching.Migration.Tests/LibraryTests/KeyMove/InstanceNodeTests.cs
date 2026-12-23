@@ -486,7 +486,7 @@ public sealed class InstanceNodeTests(TwoServerFixture fixture)
             var rebuiltAt = kit.Time.GetTimestamp();
             var gate = await node.GateInputs.ForAsync(input, Ct);
 
-            await gate.Source.Invoking(side => side.ReadRawPeerState!(kit.Group, Ct)).Should().NotThrowAsync();
+            await gate.Source.Invoking(side => side.ReadState(kit.Group, Ct)).Should().NotThrowAsync();
             await StartScansAsync(gate);
             node.GateInputs.StartSpan(kit.Group)!.Value.Changed.Should().Be(rebuiltAt, "rebuilt sides void the start round of the old ones");
         }
