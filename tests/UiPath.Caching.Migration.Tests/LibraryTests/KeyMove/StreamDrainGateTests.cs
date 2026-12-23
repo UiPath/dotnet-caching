@@ -623,6 +623,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         new InstanceStreamDrain(gate, _ => []).For(kit.Group, state, TestContext.Current.CancellationToken).Should().BeNull();
         new InstanceStreamDrain(gate, _ => [Stream]).For(kit.Group, state, TestContext.Current.CancellationToken).Should().NotBeNull();
     }
+
     // A subscriber that makes its consumer group again after a retire leaves an empty stream: deleting it on every pass would only send each node a
     // missed-event notice that clears its local tier.
     [Fact]
@@ -667,7 +668,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
 
             await kit.RawDst.StreamAddAsync(stream, "f", "2");
             var again = (await kit.ReadStateAsync())!;
-            (await drain.LeftAsync(kit.Group, again, TestContext.Current.CancellationToken)).Should().Be($"{stream}={StreamRetireOutcome.DiscardVoid}");
+            (await drain.LeftAsync(kit.Group, again, TestContext.Current.CancellationToken)).Should().Be($"{stream}={StreamRetireOutcome.NotDrained}", "the retire used the consent up");
             (await kit.RawDst.StreamLengthAsync(stream)).Should().Be(1, "the new entry is not read and has no consent");
         }
         finally
@@ -694,6 +695,204 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
             await kit.RawSrc.KeyDeleteAsync(stream);
         }
     }
+
+    // The retire needs the stored acknowledgement of every node, so a pass held by a journal outage keeps it, with the stamp or on a later pass.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task A_way_back_whose_acknowledgement_came_in_a_journal_outage_still_retires_its_streams_and_finishes(bool stamped, bool returns)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var stream = $"back{Guid.NewGuid():N}";
+        var (gate, _) = await ReadyAsync(kit, MoverPasses.Reverse);
+        var drain = new InstanceStreamDrain(gate, _ => [stream]);
+        await AddReadByAsync(kit.RawDst, stream, "live");
+        await kit.RawDst.HashDeleteAsync(kit.StateKey, StateFields.AllAck);
+        var id = (await kit.ReadStateAsync())!.Id;
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.ResidueId, id);
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.ResiduePrefix + "c1", 0);
+        if (stamped)
+        {
+            await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.WayBackSourceOnly, id);
+        }
+
+        try
+        {
+            var first = await PassAsync(outage: true);
+            first.Kind.Should().Be(StepKind.None, "the outage holds the step");
+            var second = await PassAsync(outage: !returns);
+            (second.Spec?.Code).Should().Be("X10", string.Join(";", second.AlertList));
+            (await kit.RawDst.KeyExistsAsync(stream)).Should().BeFalse();
+        }
+        finally
+        {
+            await kit.RawDst.KeyDeleteAsync(stream);
+        }
+
+        // One pass of the leader: the plan of the state as it is stored, and the side effects the driver writes for it.
+        async Task<StepPlan> PassAsync(bool outage)
+        {
+            var state = (await kit.ReadStateAsync())! with { ContractJournalUnavailable = outage };
+            IReadOnlyList<NodeAdvert> nodes = [PlannerKit.Advert("n1", ca: "c1", acks: state, group: kit.Group)];
+            var mover = new FakeMoverStatus { Report = FakeMoverStatus.Drained(0, ("c1", 0)), Inventory = new Dictionary<string, long> { ["c1"] = 0 } };
+            var input = PlannerKit.Input(state, nodes, mover: mover) with
+            {
+                Group = kit.Group,
+                Facts = new FakeGroupFacts { OnInstances = true },
+                SourceAdvertised = nodes,
+                StreamsLeft = drain.For(kit.Group, state, TestContext.Current.CancellationToken),
+            };
+            var plan = await StepPlanner.DecideAsync(input, PlannerKit.Defaults);
+            var scripts = kit.Placement.WitnessScripts(RecordSide.Dst);
+            if (plan.AllAck)
+            {
+                await scripts.AllAckAsync(kit.StateKey, state.Id);
+            }
+
+            if (plan.FieldList.Count > 0)
+            {
+                await scripts.FieldsAsync(kit.StateKey, state.Id, plan.FieldList, []);
+            }
+
+            return plan;
+        }
+    }
+
+    // Trimmed entries leave their deliveries pending: such a stream has no entry, but a consumer may still handle what it read.
+    [Fact]
+    public async Task On_the_way_back_a_marked_stream_with_no_entry_waits_for_its_pending_deliveries()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var stream = $"back{Guid.NewGuid():N}";
+        var (gate, state) = await ReadyAsync(kit, MoverPasses.Reverse);
+        var drain = new InstanceStreamDrain(gate, _ => [stream]);
+
+        try
+        {
+            (await drain.LeftAsync(kit.Group, state, TestContext.Current.CancellationToken)).Should().BeNull();
+            var marked = (await kit.ReadStateAsync())!;
+            var id = await kit.RawDst.StreamAddAsync(stream, "f", "1");
+            await kit.RawDst.StreamCreateConsumerGroupAsync(stream, "a", "0-0");
+            await kit.RawDst.StreamReadGroupAsync(stream, "a", "c", ">");
+            await kit.RawDst.StreamTrimAsync(stream, 0);
+            (await kit.RawDst.StreamLengthAsync(stream)).Should().Be(0);
+
+            (await drain.LeftAsync(kit.Group, marked, TestContext.Current.CancellationToken)).Should().Be($"{stream}={StreamRetireOutcome.NotDrained}");
+
+            await kit.RawDst.StreamAcknowledgeAsync(stream, "a", id);
+            (await drain.LeftAsync(kit.Group, marked, TestContext.Current.CancellationToken)).Should().BeNull();
+            (await kit.RawDst.KeyExistsAsync(stream)).Should().BeTrue("a stream with nothing left is not deleted on every pass");
+
+            await kit.RawDst.KeyDeleteAsync(stream);
+            await kit.RawDst.StringSetAsync(stream, "x");
+            (await drain.LeftAsync(kit.Group, marked, TestContext.Current.CancellationToken)).Should().Be($"{stream}={InstanceStreamDrain.Unavailable}", "an unreadable stream waits");
+        }
+        finally
+        {
+            await kit.RawDst.KeyDeleteAsync(stream);
+        }
+    }
+
+    // The last entry id does not tell two streams apart when the writer picks the ids, or adds both in one millisecond. The approval is used up by the
+    // retire, also when the leader stops between the delete and its mark, and when the stream drained and needed no discard.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task An_approved_discard_does_not_cover_a_stream_made_again_with_the_same_entry_id_and_counts(bool markLost, bool drained)
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var stream = $"back{Guid.NewGuid():N}";
+        var (gate, state) = await ReadyAsync(kit, MoverPasses.Reverse);
+        var drain = new InstanceStreamDrain(gate, _ => [stream]);
+        async Task WriteAsync()
+        {
+            await kit.RawDst.StreamAddAsync(stream, "f", "v", messageId: "5-1");
+            await kit.RawDst.StreamCreateConsumerGroupAsync(stream, "a", "0-0");
+        }
+
+        await WriteAsync();
+
+        try
+        {
+            (await gate.ApproveDiscardAsync(kit.Group, state, stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+
+            // A pass that read the state before the approval was stored retires a drained stream without it.
+            var read = drained ? state : (await kit.ReadStateAsync())!;
+            if (drained)
+            {
+                await kit.RawDst.StreamReadGroupAsync(stream, "a", "c", ">");
+                await kit.RawDst.StreamAcknowledgeAsync(stream, "a", "5-1");
+            }
+
+            if (markLost)
+            {
+                await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.MoveId, "8");
+            }
+
+            (await drain.LeftAsync(kit.Group, read, TestContext.Current.CancellationToken)).Should().Be(markLost ? $"{stream}={StreamRetireOutcome.StateMoved}" : null);
+            (await kit.RawDst.KeyExistsAsync(stream)).Should().BeFalse();
+            await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.MoveId, MoveId);
+
+            await WriteAsync();
+            var again = (await kit.ReadStateAsync())!;
+            StreamDrainGate.IsDrained(again, stream).Should().Be(!markLost);
+            (await drain.LeftAsync(kit.Group, again, TestContext.Current.CancellationToken)).Should().Be($"{stream}={(markLost ? StreamRetireOutcome.DiscardVoid : StreamRetireOutcome.NotDrained)}");
+            (await kit.RawDst.StreamLengthAsync(stream)).Should().Be(1, "the new entry is not read and has no consent");
+
+            (await gate.ApproveDiscardAsync(kit.Group, again, stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+            (await drain.LeftAsync(kit.Group, (await kit.ReadStateAsync())!, TestContext.Current.CancellationToken)).Should().BeNull("a new consent covers the new stream");
+        }
+        finally
+        {
+            await kit.RawDst.KeyDeleteAsync(stream);
+        }
+    }
+
+    // What an operator inspects is what the approval stores, also for a stream written again after its retire, where no abandonment counts.
+    [Fact]
+    public async Task An_inspection_of_a_stream_written_again_shows_the_pending_count_a_discard_approves()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var stream = $"back{Guid.NewGuid():N}";
+        var (gate, state) = await ReadyAsync(kit, MoverPasses.Reverse, abandonIdle: TimeSpan.Zero);
+        var drain = new InstanceStreamDrain(gate, _ => [stream]);
+        var db = kit.RawDst;
+        async Task DeliverAsync()
+        {
+            await db.StreamAddAsync(stream, "f", "v", messageId: "5-1");
+            await db.StreamCreateConsumerGroupAsync(stream, "dead", "0-0");
+            await db.StreamReadGroupAsync(stream, "dead", "c", ">");
+        }
+
+        await DeliverAsync();
+        await db.StreamCreateConsumerGroupAsync(stream, "live", "0-0");
+        await db.StreamReadGroupAsync(stream, "live", "c", ">");
+
+        try
+        {
+            (await gate.ApproveAbandonAsync(kit.Group, state, stream, "dead", StreamDrainGate.AbandonConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+            var approved = (await kit.ReadStateAsync())!;
+            await db.StreamAcknowledgeAsync(stream, "live", "5-1");
+            (await drain.LeftAsync(kit.Group, approved, TestContext.Current.CancellationToken)).Should().BeNull();
+
+            await DeliverAsync();
+            var marked = (await kit.ReadStateAsync())!;
+            var shown = await gate.InspectAsync(marked, stream);
+            shown.Should().Be(new StreamDrainCounts(1, 1));
+
+            (await gate.ApproveDiscardAsync(kit.Group, marked, stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+            var field = $"{StateFields.ApprovalPrefix}{ApprovalKinds.StreamDrainDiscard}:{stream}";
+            Approval.TryParse(ApprovalKinds.StreamDrainDiscard, (await db.HashGetAsync(kit.StateKey, field)).ToString())!.Evidence.Should().Be($"{shown.Length}:{shown.Pending}:5-1");
+        }
+        finally
+        {
+            await db.KeyDeleteAsync(stream);
+        }
+    }
+
     // An entry the consumer group reads and acknowledges, made with the group when it does not exist yet.
     private static async Task AddReadByAsync(IDatabase db, string stream, string consumerGroup)
     {

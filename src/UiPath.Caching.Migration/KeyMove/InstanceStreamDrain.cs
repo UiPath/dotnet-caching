@@ -34,8 +34,8 @@ internal sealed class InstanceStreamDrain(StreamDrainGate gate, Func<string, IRe
     }
 
     // A marked stream stays done on the forward close. On the way back a node that had not read the stamp yet, or one of an earlier build, may have
-    // written it again: one that holds entries is retired again, while one that is empty, as a subscriber that makes its group again leaves it, stays,
-    // so it is not deleted on every pass. Null for a stream to retire again; false when its length could not be read.
+    // written it again: one that holds entries, or pending deliveries of entries trimmed since, is retired again, while one with neither, as a subscriber
+    // that makes its group again leaves it, stays, so it is not deleted on every pass. Null for a stream to retire again; false when it could not be read.
     private async Task<bool?> DoneAsync(StateRecord state, string stream)
     {
         if (state.Direction != MoverPasses.Reverse)
@@ -45,7 +45,7 @@ internal sealed class InstanceStreamDrain(StreamDrainGate gate, Func<string, IRe
 
         try
         {
-            return await gate.HoldsEntriesAsync(state, stream).ConfigureAwait(false) ? null : true;
+            return await gate.HoldsWorkAsync(state, stream).ConfigureAwait(false) ? null : true;
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {

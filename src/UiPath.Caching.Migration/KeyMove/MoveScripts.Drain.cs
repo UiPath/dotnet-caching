@@ -161,7 +161,8 @@ internal sealed partial class MoveScripts
         return n
         """;
 
-    // SDRAINSET, the per-stream, per-side mark on the state hash. KEYS 1 state. ARGV 1 id, 2 moveId, 3 dir, 4 field, 5 side, 6 count, 7 cleanup.
+    // SDRAINSET, the per-stream, per-side mark on the state hash. KEYS 1 state. ARGV 1 id, 2 moveId, 3 dir, 4 field, 5 side, 6 count, 7 cleanup,
+    // 8 the field of the stream's discard approval, deleted with the mark so it never covers a stream made after the retire (optional).
     internal const string DrainMarkScript = $$"""
         if string.sub(ARGV[4], 1, 3) ~= '{{DrainMarkPrefix}}' or (ARGV[5] ~= '{{DrainSides.Old}}' and ARGV[5] ~= '{{DrainSides.New}}') or #ARGV[4] > {{MaxDrainMarkBytes}} then return -8 end
         if string.sub(ARGV[4], -(#ARGV[5] + 1)) ~= ':' .. ARGV[5] then return -8 end
@@ -169,11 +170,22 @@ internal sealed partial class MoveScripts
         if s[1] ~= ARGV[1] or s[4] ~= '1' then return -1 end
         if s[2] ~= ARGV[2] or s[3] ~= ARGV[3] then return -2 end
         if s[5] ~= '1' and ARGV[7] ~= '1' then return -8 end
+        if ARGV[8] then redis.call('HDEL', KEYS[1], ARGV[8]) end
         local v = ARGV[2] .. ':' .. ARGV[3] .. ':' .. ARGV[5] .. ':' .. ARGV[6]
         local old = redis.call('HGET', KEYS[1], ARGV[4])
         local own = ARGV[2] .. ':' .. ARGV[3] .. ':'
         if old and string.sub(old, 1, #own) == own then return 2 end
         redis.call('HSET', KEYS[1], ARGV[4], v)
+        return 1
+        """;
+
+    // SDISCTAKE, spends a discard approval before the delete it allows. The stream and the state may be on two servers, so the two cannot be one step:
+    // an approval spent first can only be asked for again, while one spent after could cover a stream made between the delete and the mark.
+    // KEYS 1 state. ARGV 1 id, 2 field, 3 the approval as it was read, 4 its spent form.
+    internal const string DiscardTakeScript = $$"""
+        if redis.call('HGET', KEYS[1], '{{StateFields.Id}}') ~= ARGV[1] then return -1 end
+        if redis.call('HGET', KEYS[1], ARGV[2]) ~= ARGV[3] then return 0 end
+        redis.call('HSET', KEYS[1], ARGV[2], ARGV[4])
         return 1
         """;
 
@@ -296,11 +308,16 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>SDRAINSET: marks one side of one stream drained, under the state's identity, move and direction.</summary>
-    public async Task<long> DrainMarkAsync(RedisKey state, string id, string moveId, string direction, string stream, string side, long count, bool cleanup)
+    public async Task<long> DrainMarkAsync(RedisKey state, string id, string moveId, string direction, string stream, string side, long count, bool cleanup, string? discardField = null)
     {
         var field = CheckDrainMarkField(stream, side);
-        return (long)await DrainEvaluateAsync(DrainMarkScript, [state], [id, moveId, direction, field, side, count, cleanup ? "1" : "0"]).ConfigureAwait(false);
+        RedisValue[] arguments = [id, moveId, direction, field, side, count, cleanup ? "1" : "0"];
+        return (long)await DrainEvaluateAsync(DrainMarkScript, [state], discardField is null ? arguments : [.. arguments, discardField]).ConfigureAwait(false);
     }
+
+    /// <summary>SDISCTAKE: replaces the discard approval in <paramref name="field"/> with its spent form, once, while the field still holds <paramref name="approval"/>.</summary>
+    public async Task<bool> DiscardTakeAsync(RedisKey state, string id, string field, string approval, string spent) =>
+        (long)await DrainEvaluateAsync(DiscardTakeScript, [state], [id, field, approval, spent]).ConfigureAwait(false) == Written;
 
     /// <summary>Throws when the mark field of the stream is too long to write, so a retire can check it before it deletes anything.</summary>
     internal static string CheckDrainMarkField(string stream, string side)

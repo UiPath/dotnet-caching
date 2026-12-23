@@ -14,10 +14,14 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
     internal const string DrainDiscardedAlert = "drain_discarded";
 
     private const string BadMark = "The drain mark was refused as a bad argument.";
+    private const string BadSnapshot = "The snapshot of the stream came back in another shape.";
     private const string NoSuchKey = "no such key";
     private const string NoGroup = "NOGROUP";
     private const char CountSeparator = ':';
     private const char GroupSeparator = '/';
+
+    // The evidence of a discard approval that a retire has used: it allows no further delete.
+    private const string SpentEvidence = "spent";
 
     private static readonly TimeSpan DefaultPendingAlert = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan DefaultAbandonIdle = TimeSpan.FromMinutes(5);
@@ -53,10 +57,8 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         MoveScripts.CheckDrainMarkField(stream, drained);
         PruneWaiting(group, stream, state.Id);
         await DestroyDepartedAsync(group, state, stream, cancellationToken).ConfigureAwait(false);
-        // A stream marked for this move was retired once and written again since: an abandonment approved before that names a group of the earlier
-        // stream, which a subscriber may have made again at the same position, so it skips nothing here. A discard names the last entry it saw.
-        var abandoned = IsDrained(state, stream) ? [] : await AbandonedAsync(state, stream).ConfigureAwait(false);
-        var discard = Discard(state, stream);
+        var abandoned = await AbandonedAsync(state, stream).ConfigureAwait(false);
+        var (discard, spent) = await TakeDiscardAsync(group, state, stream).ConfigureAwait(false);
         var control = placement.Names(side).ControlFor(group, stream);
         var scripts = placement.WitnessScripts(side);
         var code = await scripts.StreamRetireAsync(stream, control, state.Id, drained, discard, abandoned).WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -65,10 +67,11 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
             // The approved counts no longer hold; a stream that drained meanwhile needs no discard.
             discard = null;
             code = await scripts.StreamRetireAsync(stream, control, state.Id, drained, null, abandoned).WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (code == MoveScripts.StreamNotDrained)
-            {
-                return StreamRetireOutcome.DiscardVoid;
-            }
+        }
+
+        if (code == MoveScripts.StreamNotDrained && spent)
+        {
+            return StreamRetireOutcome.DiscardVoid;
         }
 
         return await OutcomeAsync(code, group, state, stream, new Retired(drained, abandoned.Count, discard is not null, moveId)).ConfigureAwait(false);
@@ -78,10 +81,8 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
     public async Task<StreamDrainCounts> InspectAsync(StateRecord state, string stream)
     {
         var (side, _) = DrainedSide(state);
-        var length = await placement.Database(side).StreamLengthAsync(stream, CommandFlags.DemandMaster).ConfigureAwait(false);
-        var groups = await GroupsAsync(side, stream).ConfigureAwait(false);
-        var abandoned = Abandoned(state, stream, groups);
-        return new StreamDrainCounts(length, groups.Where(g => !abandoned.Any(a => a.Group == g.Name)).Sum(g => (long)g.PendingMessageCount));
+        var snapshot = await SnapshotAsync(side, stream).ConfigureAwait(false);
+        return new StreamDrainCounts(snapshot.Length, LivePending(state, stream, snapshot));
     }
 
     /// <summary>Stores the consent to skip a group of the stream that exists and has no consumer active within the idle threshold; it holds only while the group stays where it is.</summary>
@@ -104,11 +105,12 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         return await StoreAsync(group, state, AbandonField(stream) + consumerGroup, ApprovalKinds.StreamGroupAbandon, found.LastDeliveredId ?? string.Empty, confirm, operatorId).ConfigureAwait(false);
     }
 
-    /// <summary>Whether the drained side of the stream holds an entry; false for one that is gone or empty.</summary>
-    public async Task<bool> HoldsEntriesAsync(StateRecord state, string stream)
+    /// <summary>Whether the drained side of the stream holds an entry or a pending delivery, which outlives an entry that was trimmed; false for one that is gone.</summary>
+    public async Task<bool> HoldsWorkAsync(StateRecord state, string stream)
     {
         var (side, _) = DrainedSide(state);
-        return await placement.Database(side).StreamLengthAsync(stream, CommandFlags.DemandMaster).ConfigureAwait(false) > 0;
+        var snapshot = await SnapshotAsync(side, stream).ConfigureAwait(false);
+        return snapshot.Length > 0 || snapshot.Groups.Any(g => g.Pending > 0);
     }
 
     /// <summary>Stores the consent to delete the stream while it still holds the counts <see cref="InspectAsync"/> shows now and the same last entry, so a stream written again after a discard needs consent of its own.</summary>
@@ -123,8 +125,7 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         // The counts, the group positions and the last entry come from one read, so the approval describes one stream and not parts of two.
         var (side, _) = DrainedSide(state);
         var snapshot = await SnapshotAsync(side, stream).ConfigureAwait(false);
-        Dictionary<string, string> approved = IsDrained(state, stream) ? [] : Approved(state, stream);
-        var pending = snapshot.Groups.Where(g => !(approved.TryGetValue(g.Name, out var at) && at == g.Delivered)).Sum(g => g.Pending);
+        var pending = LivePending(state, stream, snapshot);
         if (snapshot.Length == 0 && pending == 0)
         {
             return ApproveResult.NotApplicable;
@@ -157,10 +158,17 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
 
     private static string DiscardField(string stream) => $"{StateFields.ApprovalPrefix}{ApprovalKinds.StreamDrainDiscard}{CountSeparator}{stream}";
 
+    // The abandonments that count for the stream. One marked for this move was retired once and written again since: an abandonment approved before that
+    // names a group of the earlier stream, which a subscriber may have made again at the same position, so none counts.
     private static Dictionary<string, string> Approved(StateRecord state, string stream)
     {
-        var prefix = AbandonField(stream);
         var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (IsDrained(state, stream))
+        {
+            return found;
+        }
+
+        var prefix = AbandonField(stream);
         foreach (var (field, value) in state.Values ?? new Dictionary<string, string>())
         {
             if (field.StartsWith(prefix, StringComparison.Ordinal) && Approval.TryParse(ApprovalKinds.StreamGroupAbandon, value) is { } approval && approval.Identity == state.Identity)
@@ -172,25 +180,47 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         return found;
     }
 
+    private static long LivePending(StateRecord state, string stream, StreamSnapshot snapshot)
+    {
+        var approved = Approved(state, stream);
+        return snapshot.Groups.Where(g => !(approved.TryGetValue(g.Name, out var at) && at == g.Delivered)).Sum(g => g.Pending);
+    }
+
     private static List<(string Group, string Position)> Abandoned(StateRecord state, string stream, StreamGroupInfo[] groups)
     {
         var approved = Approved(state, stream);
         return [.. groups.Where(g => approved.TryGetValue(g.Name ?? string.Empty, out var evidence) && evidence == g.LastDeliveredId).Select(g => (g.Name, g.LastDeliveredId ?? string.Empty))];
     }
 
-    private static (long Length, long Pending, string Last)? Discard(StateRecord state, string stream)
+    private static (long Length, long Pending, string Last)? Counts(string evidence)
     {
-        if (Approval.TryParse(ApprovalKinds.StreamDrainDiscard, state.Field(DiscardField(stream))) is not { } approval || approval.Identity != state.Identity)
-        {
-            return null;
-        }
-
-        var parts = approval.Evidence.Split(CountSeparator);
+        var parts = evidence.Split(CountSeparator);
         return parts.Length == 3
             && long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var length)
             && long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var pending)
                 ? (length, pending, parts[2])
                 : null;
+    }
+
+    // The approved discard, spent before the retire that may delete by it: a delete whose mark was not written leaves no approval behind for a stream made
+    // again with the same last entry and counts. Spent says that an approval was used, on this pass or before.
+    private async Task<((long Length, long Pending, string Last)? Discard, bool Spent)> TakeDiscardAsync(string group, StateRecord state, string stream)
+    {
+        var field = DiscardField(stream);
+        var text = state.Field(field);
+        if (Approval.TryParse(ApprovalKinds.StreamDrainDiscard, text) is not { } approval || approval.Identity != state.Identity)
+        {
+            return (null, false);
+        }
+
+        if (Counts(approval.Evidence) is not { } counts)
+        {
+            return (null, approval.Evidence == SpentEvidence);
+        }
+
+        var spent = approval with { Evidence = SpentEvidence };
+        var taken = await placement.WitnessScripts(RecordSide.Dst).DiscardTakeAsync(placement.State(group).Key, state.Id, field, text, spent.Encode()).ConfigureAwait(false);
+        return (taken ? counts : null, taken);
     }
 
     // A group is named for its node; one whose entry left or went stale can never read again, so it must not hold the retire. A name with no entry is the maintainer's to judge.
@@ -228,18 +258,23 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         return Abandoned(state, stream, await GroupsAsync(side, stream).ConfigureAwait(false));
     }
 
-    // The length, the last entry id (empty for none) and each group's name, pending count and last-delivered id, read in one script.
+    // The length, the last entry id (empty for none) and each group's name, pending count and last-delivered id, read in one script. A reply of another
+    // shape is a failed read, never an empty stream.
     private async Task<StreamSnapshot> SnapshotAsync(RecordSide side, string stream)
     {
-        var reply = (RedisResult[])(await placement.Database(side).ScriptEvaluateAsync(MoveScripts.StreamSnapshotScript, [stream], flags: CommandFlags.DemandMaster).ConfigureAwait(false))!;
-        var flat = (RedisResult[])reply[2]!;
-        var groups = new List<SnapshotGroup>(flat.Length / 3);
-        for (var n = 0; n + 2 < flat.Length; n += 3)
+        var reply = await placement.Database(side).ScriptEvaluateAsync(MoveScripts.StreamSnapshotScript, [stream], flags: CommandFlags.DemandMaster).ConfigureAwait(false);
+        if ((RedisResult[]?)reply is not [var length, var last, var rest] || (RedisResult[]?)rest is not { } flat || flat.Length % 3 != 0)
         {
-            groups.Add(new SnapshotGroup((string)flat[n]!, (long)flat[n + 1], (string)flat[n + 2]!));
+            throw new RedisException(BadSnapshot);
         }
 
-        return new StreamSnapshot((long)reply[0], (string)reply[1]!, groups);
+        var groups = new List<SnapshotGroup>(flat.Length / 3);
+        for (var n = 0; n < flat.Length; n += 3)
+        {
+            groups.Add(new SnapshotGroup(flat[n].ToString(), (long)flat[n + 1], flat[n + 2].ToString()));
+        }
+
+        return new StreamSnapshot((long)length, last.ToString(), groups);
     }
 
     private async Task<StreamGroupInfo[]> GroupsAsync(RecordSide side, string stream)
@@ -300,7 +335,7 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
     {
         var scripts = placement.WitnessScripts(RecordSide.Dst);
         var moveId = retired.MoveId.ToString(CultureInfo.InvariantCulture);
-        var code = await scripts.DrainMarkAsync(placement.State(group).Key, state.Id, moveId, state.Direction, stream, retired.Side, retired.Skipped, cleanup: false).ConfigureAwait(false);
+        var code = await scripts.DrainMarkAsync(placement.State(group).Key, state.Id, moveId, state.Direction, stream, retired.Side, retired.Skipped, cleanup: false, DiscardField(stream)).ConfigureAwait(false);
         if (code == MoveScripts.DrainBadArgument)
         {
             throw new InvalidOperationException(BadMark);

@@ -18,10 +18,11 @@ internal static partial class StepPlanner
             }
 
             // The stamp of the way back at copied is part of the rollback, which runs on its own gates while the journal is unavailable: without it the
-            // retire never starts and X10 never comes. An explicit contract hold returns before any stamp is planned.
-            if (plan.FieldList.Where(f => f.Field == StateFields.WayBackSourceOnly).ToArray() is [var stamp])
+            // retire never starts and X10 never comes. The retire also needs the acknowledgement of every node stored, on this pass or, with the stamp
+            // already in, on a later one. An explicit contract hold returns before either is planned.
+            if (i.State is { State: KeyMoveStates.Copied, Direction: "rev" })
             {
-                return held with { Fields = [stamp] };
+                return held with { Fields = [.. plan.FieldList.Where(f => f.Field == StateFields.WayBackSourceOnly)], AllAck = plan.AllAck };
             }
         }
         catch (Exception ex) when (i.State.ContractJournalUnavailable && ContractJournal.Unavailable(ex))

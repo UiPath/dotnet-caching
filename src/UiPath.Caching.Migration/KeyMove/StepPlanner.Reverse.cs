@@ -82,8 +82,9 @@ internal static partial class StepPlanner
 
         // A step that waits names the nodes that hold the stamp back, or, once it is written, the nodes of an earlier build that still publish on the
         // destination, whose writes a stream retire may then wait on.
-        var detail = stamped ? EarlierBuilds(i) is { Length: > 0 } earlier ? $"publishing={earlier}" : null : holdouts is { Length: > 0 } ? holdouts : null;
-        return plan.Kind == StepKind.None && detail is not null
+        var nodes = stamped ? EarlierBuilds(i) : holdouts;
+        var detail = stamped ? $"publishing={nodes}" : nodes;
+        return plan.Kind == StepKind.None && nodes.Length > 0
             ? plan with { Alerts = [.. plan.AlertList, new StageAlert(StagePending, $"{KeyMoveGateIds.WayBackSourceOnly}:{detail}")] }
             : plan;
     }

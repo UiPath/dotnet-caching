@@ -226,18 +226,18 @@ public class StepPlannerSetsTests
     public async Task The_stamp_is_written_while_the_contract_journal_is_unavailable_but_not_under_a_contract_hold()
     {
         var (state, _, _, _, input) = Case("X10");
-        var streams = () => Task.FromResult<string?>(null);
+        static Task<string?> Streams() => Task.FromResult<string?>(null);
         var outage = state with { ContractJournalUnavailable = true };
 
-        var held = await DecideAsync(input(outage, null) with { Facts = new FakeGroupFacts { OnInstances = true }, StreamsLeft = streams });
+        var held = await DecideAsync(input(outage, null) with { Facts = new FakeGroupFacts { OnInstances = true }, StreamsLeft = Streams });
         held.Kind.Should().Be(StepKind.None);
         held.FieldList.Should().Equal((StateFields.WayBackSourceOnly, state.Id));
 
         var hold = outage with { HoldAuto = StateFields.ContractHoldPrefix + "x" };
-        (await DecideAsync(input(hold, null) with { Facts = new FakeGroupFacts { OnInstances = true }, StreamsLeft = streams })).FieldList.Should().BeEmpty();
+        (await DecideAsync(input(hold, null) with { Facts = new FakeGroupFacts { OnInstances = true }, StreamsLeft = Streams })).FieldList.Should().BeEmpty();
 
         var stamped = outage.With((StateFields.WayBackSourceOnly, state.Id));
-        (await DecideAsync(input(stamped, null) with { Facts = new FakeGroupFacts { OnInstances = true }, StreamsLeft = streams })).Spec!.Code.Should().Be("X10", "X10 runs through a journal outage once the stamp is in");
+        (await DecideAsync(input(stamped, null) with { Facts = new FakeGroupFacts { OnInstances = true }, StreamsLeft = Streams })).Spec!.Code.Should().Be("X10", "X10 runs through a journal outage once the stamp is in");
     }
 
     // The destination's streams are retired only once the stamp is written: before it, every node still publishes there.
@@ -246,20 +246,20 @@ public class StepPlannerSetsTests
     {
         var (state, _, code, _, input) = Case("X10");
         var asked = 0;
-        var streams = () =>
+        var onInstances = new FakeGroupFacts { OnInstances = true };
+        Task<string?> Streams()
         {
             asked++;
             return Task.FromResult<string?>(null);
-        };
-        var onInstances = new FakeGroupFacts { OnInstances = true };
+        }
 
-        var unstamped = await DecideAsync(input(state, null) with { Facts = onInstances, StreamsLeft = streams });
+        var unstamped = await DecideAsync(input(state, null) with { Facts = onInstances, StreamsLeft = Streams });
         unstamped.Kind.Should().Be(StepKind.None);
         unstamped.AlertList.Should().Contain(new StageAlert(code, $"{KeyMoveGateIds.WayBackStreamsDrained}:{KeyMoveGateIds.WayBackSourceOnly}"));
         unstamped.FieldList.Should().Contain((StateFields.WayBackSourceOnly, state.Id), "the stamp goes out on this step and the retire follows on a later one");
         asked.Should().Be(0);
 
-        (await DecideAsync(input(state.With((StateFields.WayBackSourceOnly, state.Id)), null) with { Facts = onInstances, StreamsLeft = streams })).Spec!.Code.Should().Be("X10");
+        (await DecideAsync(input(state.With((StateFields.WayBackSourceOnly, state.Id)), null) with { Facts = onInstances, StreamsLeft = Streams })).Spec!.Code.Should().Be("X10");
         asked.Should().Be(1);
     }
 
