@@ -93,12 +93,14 @@ public class RedisStreamsTopicProvider : RedisTopicProviderBase
     }
 
     /// <summary>The stream of each topic this provider has made and that is still on Streams, for the node node list.</summary>
-    internal IReadOnlyList<RedisKey> StreamKeys()
+    internal IReadOnlyList<RedisKey> StreamKeys() => StreamKeys(static _ => true);
+
+    internal IReadOnlyList<RedisKey> StreamKeys(Func<TopicKey, bool> include)
     {
         List<RedisKey> streams = [];
         foreach (var topic in CreatedTopics())
         {
-            if (topic is not StreamsFallbackTopic { OnStreams: false } && _streamKeys.TryGetValue(topic.TopicKey, out var stream))
+            if (include(topic.TopicKey) && topic is not StreamsFallbackTopic { OnStreams: false } && _streamKeys.TryGetValue(topic.TopicKey, out var stream))
             {
                 streams.Add(stream);
             }
@@ -107,10 +109,13 @@ public class RedisStreamsTopicProvider : RedisTopicProviderBase
         return streams;
     }
 
+    /// <summary>The stream a topic of this name uses, whether or not it has been made.</summary>
+    internal RedisKey StreamKeyOf(TopicKey topicKey) => StreamKeyOf(topicKey, ResolveOptions(topicKey) ?? _redisStreamsTopicOptions);
+
     protected override ITopic<ICacheEvent> CreateInternalTopic(TopicKey topicKey)
     {
         var resolved = ResolveOptions(topicKey) ?? _redisStreamsTopicOptions;
-        _streamKeys[topicKey] = (resolved.RedisStreamKeyStrategy ?? new PrefixStrategy(RedisKeyspaces.Streams, _cacheOptions)).GetRedisKey(topicKey);
+        _streamKeys[topicKey] = StreamKeyOf(topicKey, resolved);
         var action = _redisStreamsTopicOptions.StreamsUnsupported;
         if (action != StreamsUnsupportedAction.Disable && (action != StreamsUnsupportedAction.PubSub || PubSubFallback is null))
         {
@@ -148,6 +153,9 @@ public class RedisStreamsTopicProvider : RedisTopicProviderBase
 
         base.Dispose(disposing);
     }
+
+    private RedisKey StreamKeyOf(TopicKey topicKey, RedisStreamsTopicOptions resolved) =>
+        (resolved.RedisStreamKeyStrategy ?? new PrefixStrategy(RedisKeyspaces.Streams, _cacheOptions)).GetRedisKey(topicKey);
 
     private RedisStreamsTopic<ICacheEvent> CreateStreamsTopic(TopicKey topicKey, RedisStreamsTopicOptions resolved, Action? onRead = null) => new(
         topicKey,

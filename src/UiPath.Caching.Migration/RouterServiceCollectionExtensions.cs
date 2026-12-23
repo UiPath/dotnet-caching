@@ -857,7 +857,7 @@ public static partial class RouterServiceCollectionExtensions
             .Expose<ISerializerProxy<byte[]>>()
             .Expose(StackTopics.For)
             .Expose(stack => MaintainerFacts(stack, builder, streams))
-            .Expose(stack => new StackServices([.. stack.GetServices<IHostedService>(), .. DestinationMaintainer(stack, builder, streams)])
+            .Expose(stack => new StackServices([.. stack.GetServices<IHostedService>(), .. DestinationMaintainer(stack, builder, streams), StreamExpiry(stack, builder, SelectionOf(stack, builder).Get)])
             {
                 MaintainerSearchPattern = stack.GetService<IOptions<RedisStreamsTopicOptions>>()?.Value.MaintainerSearchPattern,
                 StreamMaxLength = stack.GetService<IOptions<RedisStreamsTopicOptions>>()?.Value.MaxLength,
@@ -882,7 +882,7 @@ public static partial class RouterServiceCollectionExtensions
                     })
                 .Expose<IOptions<CacheOptions>>()
                 .Expose(StackTopics.For)
-                .Expose(stack => new StackServices([.. stack.GetServices<IHostedService>()])
+                .Expose(stack => new StackServices([.. stack.GetServices<IHostedService>(), StreamExpiry(stack, builder, () => StackTopics.For(stack).Provider is RedisStreamsTopicProvider)])
                 {
                     StreamMaxLength = stack.GetService<IOptions<RedisStreamsTopicOptions>>()?.Value.MaxLength,
                 });
@@ -904,6 +904,28 @@ public static partial class RouterServiceCollectionExtensions
         stack.GetService<NamedDestinationMarker>() is { } marker && streams is not null && MaintainerRegistered(stack)
             ? cancellationToken => SelectionOf(stack, builder).Get() ? RequireOwnStreamPatternAsync(stack, streams, marker.Destination, stack.GetRequiredService<ILogger<RedisStreamHealthMaintainer>>(), cancellationToken) : Task.CompletedTask
             : null;
+    private static RouterStreamExpiry StreamExpiry(IServiceProvider stack, RouterBuilder builder, Func<bool> writesStreams) =>
+        new(
+            stack.GetRequiredService<IRedisConnector>(),
+            () => ExpiringStreams(stack, builder),
+            writesStreams,
+            stack.GetRequiredService<TimeProvider>(),
+            stack.GetRequiredService<ILogger<RouterStreamExpiry>>());
+
+    // The registered topics, and the router topics the provider has made: a publish to a version no node registers makes one. Direct topics share the provider and keep no expiry.
+    private static IEnumerable<RedisKey> ExpiringStreams(IServiceProvider stack, RouterBuilder builder)
+    {
+        if (stack.GetService<ITopicFactory>() is null || StackTopics.For(stack).Provider is not RedisStreamsTopicProvider provider)
+        {
+            return [];
+        }
+
+        var registered = UnversionedStreamCaches(builder)
+            .Concat(StreamCacheVersions(builder).Select(pair => RouterTopics.EventName(pair.Name, pair.Version)))
+            .Select(eventName => provider.StreamKeyOf(RouterTopics.Of(eventName)));
+        return registered.Concat(provider.StreamKeys(RouterTopics.Owns)).Distinct();
+    }
+
     // A named destination is a connection the application's maintainer does not look after, so the stack runs one for its own streams, holding what the move holds.
     private static IEnumerable<IHostedService> DestinationMaintainer(IServiceProvider stack, RouterBuilder builder, InstanceStreams? streams)
     {
