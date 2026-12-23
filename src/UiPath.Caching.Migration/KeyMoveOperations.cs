@@ -63,9 +63,29 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
 
     public async Task<KeyMoveApproval> ApproveAsync(string group, string kind, string confirm, string operatorId, CancellationToken cancellationToken = default)
     {
+        var method = kind switch
+        {
+            KeyMoveApprovalKinds.StreamGroupAbandon => nameof(ApproveStreamGroupAbandonAsync),
+            KeyMoveApprovalKinds.StreamDrainDiscard => nameof(ApproveStreamDiscardAsync),
+            _ => null,
+        };
+        if (method is not null)
+        {
+            throw new ArgumentException($"The {kind} approval is for one stream: call {method}.", nameof(kind));
+        }
+
         var result = await Runtime().Commands.ApproveAsync(Registered(group), kind, confirm, operatorId, cancellationToken).ConfigureAwait(false);
         return (KeyMoveApproval)(int)result;
     }
+
+    public Task<KeyMoveApproval> ApproveStreamGroupAbandonAsync(string group, string stream, string consumerGroup, string confirm, string operatorId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(consumerGroup);
+        return ApproveStreamAsync(group, stream, ApprovalKinds.StreamGroupAbandon, confirm, operatorId, (drain, state) => drain.ApproveAbandonAsync(group, state, stream, consumerGroup, confirm, operatorId), cancellationToken);
+    }
+
+    public Task<KeyMoveApproval> ApproveStreamDiscardAsync(string group, string stream, string confirm, string operatorId, CancellationToken cancellationToken = default) =>
+        ApproveStreamAsync(group, stream, ApprovalKinds.StreamDrainDiscard, confirm, operatorId, (drain, state) => drain.ApproveDiscardAsync(group, state, stream, confirm, operatorId), cancellationToken);
 
     public async Task<KeyMoveDryRun> RunDryRunAsync(string group, bool reverse = false, CancellationToken cancellationToken = default)
     {
@@ -144,6 +164,22 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
     // A first enable whose leader stopped before the durable write: a resend on the leader finishes it.
     private static bool PendingFirstEnable(StateRecord state) =>
         !state.Durable && state.Field(StateFields.BootstrapEnrollment) == state.Id;
+
+    private async Task<KeyMoveApproval> ApproveStreamAsync(string group, string stream, string kind, string confirm, string operatorId, Func<InstanceStreamDrain, StateRecord, Task<ApproveResult>> approve, CancellationToken cancellationToken)
+    {
+        var name = Registered(group);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stream);
+        StreamDrainGate.RequireConsent(kind, ApprovalKinds.ConfirmTexts[kind], confirm, operatorId);
+        var runtime = Runtime();
+        if (router.KeyMove!.StreamDrain is not { } drain || !drain.Drains(name, stream))
+        {
+            return KeyMoveApproval.NotApplicable;
+        }
+
+        return await runtime.Store.ReadAsync(name, cancellationToken).ConfigureAwait(false) is { } state
+            ? (KeyMoveApproval)(int)await approve(drain, state).ConfigureAwait(false)
+            : KeyMoveApproval.NoState;
+    }
 
     private KeyMoveRuntime Runtime() =>
         router.KeyMove?.Runtime ?? throw new InvalidOperationException("The library is not started, or it stopped: the key move operations need its Redis connection.");

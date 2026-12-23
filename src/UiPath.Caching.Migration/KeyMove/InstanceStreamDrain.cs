@@ -9,6 +9,15 @@ internal sealed class InstanceStreamDrain(StreamDrainGate gate, Func<string, IRe
     public Func<Task<string?>>? For(string group, StateRecord state, CancellationToken cancellationToken) =>
         streamsOf(group).Count == 0 ? null : () => LeftAsync(group, state, cancellationToken);
 
+    /// <summary>Whether the stream is one of the group's.</summary>
+    public bool Drains(string group, string stream) => streamsOf(group).Contains(stream, StringComparer.Ordinal);
+
+    public Task<ApproveResult> ApproveAbandonAsync(string group, StateRecord state, string stream, string consumerGroup, string confirm, string operatorId) =>
+        gate.ApproveAbandonAsync(group, state, stream, consumerGroup, confirm, operatorId);
+
+    public Task<ApproveResult> ApproveDiscardAsync(string group, StateRecord state, string stream, string confirm, string operatorId) =>
+        gate.ApproveDiscardAsync(group, state, stream, confirm, operatorId);
+
     /// <summary>Null once every stream of the group is marked for this move, and on the way back holds no entry again; else the first stream left and why.</summary>
     public async Task<string?> LeftAsync(string group, StateRecord state, CancellationToken cancellationToken)
     {

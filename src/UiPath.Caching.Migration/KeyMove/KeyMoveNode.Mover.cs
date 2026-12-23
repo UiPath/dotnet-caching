@@ -13,6 +13,9 @@ internal sealed partial class KeyMoveNode
     /// <summary>The drain the driver reads for an instance group, from its mover's certificate; null when the node runs no mover.</summary>
     internal IMoverStatus? MoverDrain => _instanceRun?.Status;
 
+    /// <summary>The drain of the instance groups' streams; null without one.</summary>
+    internal InstanceStreamDrain? StreamDrain => _instanceRun?.Streams;
+
     /// <summary>The close canary of an instance group, for the close gate's input; null when the node runs no mover.</summary>
     internal Func<string, StateRecord, CancellationToken, Task<InstanceCanaryEvidence?>>? ReadCanary => _instanceRun?.Canary is { } canary ? canary.ReadAsync : null;
 

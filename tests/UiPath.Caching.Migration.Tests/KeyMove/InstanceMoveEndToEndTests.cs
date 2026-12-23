@@ -533,6 +533,42 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task An_operator_abandons_one_consumer_group_and_the_next_retire_skips_it()
+    {
+        const string Orphan = "urn:orphan";
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        await fleet.AdvanceAsync(KeyMoveStates.Preparing);
+        await WriteAsync(fleet, "preparing");
+        await fleet.AdvanceAsync(KeyMoveStates.Copying);
+        await fleet.SetFlagAsync(Copied);
+        await fleet.AdvanceAsync(KeyMoveStates.Copied);
+
+        for (var step = 0; step < 10 && await fleet.StateAsync() is var copied && copied.AllAck != copied.Id; step++)
+        {
+            fleet.Clock.Advance(TimeSpan.FromSeconds(10));
+            await fleet.StepAsync();
+        }
+
+        // A group with no consumer and undelivered entries, which the drain would judge only after the whole window.
+        var (stream, live) = await fleet.AddUnreadGroupAsync(Orphan);
+        var confirm = KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.StreamGroupAbandon)!;
+        Task<KeyMoveApproval> Abandon(string name, string group, string text) => fleet.Operations.ApproveStreamGroupAbandonAsync(InstanceMoveFleet.Group, name, group, text, "op", Ct);
+
+        await FluentActions.Awaiting(() => Abandon(stream, Orphan, "wrong")).Should().ThrowAsync<ArgumentException>();
+        (await Abandon(stream + "x", Orphan, confirm)).Should().Be(KeyMoveApproval.NotApplicable, "not a stream of the move");
+        (await Abandon(stream, live, confirm)).Should().Be(KeyMoveApproval.NotApplicable, "its consumer is active");
+        (await fleet.StateAsync()).Values!.Keys.Should().NotContain(field => field.Contains(KeyMoveApprovalKinds.StreamGroupAbandon, StringComparison.Ordinal), "a refusal writes nothing");
+        (await Abandon(stream, Orphan, confirm)).Should().Be(KeyMoveApproval.Stored);
+
+        await fleet.SetFlagAsync(Done);
+        var done = await fleet.AdvanceAsync(KeyMoveStates.Done);
+
+        done.Values![$"sd:{stream}:{DrainSides.Old}"].Should().EndWith(":1", "the retire skipped the abandoned group");
+    }
+
     private static async Task WriteAsync(InstanceMoveFleet fleet, string round)
     {
         for (var i = 0; i < 3; i++)

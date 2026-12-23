@@ -570,6 +570,17 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         _nodes.Insert(node, await StartNodeAsync("r" + node));
     }
 
+    /// <summary>Makes a consumer group of no node on a source stream of the group, and names the stream as the drain does and the leader's own group on it.</summary>
+    public async Task<(string Stream, string Live)> AddUnreadGroupAsync(string consumerGroup)
+    {
+        var stream = Leader.InstanceStreams!.KeysOf(Group)[0];
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        var database = mux.GetDatabase();
+        await database.StreamCreateConsumerGroupAsync(SourcePrefix + stream, consumerGroup, "0-0", createStream: false);
+        var groups = await database.StreamGroupInfoAsync(SourcePrefix + stream);
+        return (stream, groups.First(found => found.Name.Contains($"ime{_id}n0", StringComparison.Ordinal)).Name);
+    }
+
     public async ValueTask DisposeAsync()
     {
         foreach (var provider in Enumerable.Reverse(_providers))

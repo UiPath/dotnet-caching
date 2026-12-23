@@ -332,7 +332,11 @@ A node that was replaced leaves its consumer group behind. The leader destroys t
 
 A node that is alive keeps its group while it has an entry. One that lost its entry and stopped reading, and reads again later, finds its group gone: it expires what it cached for the topic and makes the group again.
 
-Before Redis 7.2 a group that has only pending entries is not judged, since an idle time there does not count a read that returns nothing. It keeps the drain waiting. A stream that holds entries and has no consumer group left also keeps it waiting, as when the only group on it was a replaced node's.
+Before Redis 7.2 a group that has only pending entries is not judged, since an idle time there does not count a read that returns nothing. It keeps the drain waiting until an operator abandons it. `ApproveStreamGroupAbandonAsync(group, stream, consumerGroup, confirm, operatorId)` makes the next retire skip one consumer group, with the text `KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.StreamGroupAbandon)` returns. A group with a consumer active in the last 5 minutes cannot be abandoned.
+
+A stream that holds entries and has no consumer group left is not deleted, as when the only group on it was a replaced node's. `ApproveStreamDiscardAsync(group, stream, confirm, operatorId)` deletes it with its entries, with the text of `KeyMoveApprovalKinds.StreamDrainDiscard`. It covers the stream as it is at the approval, so a later write voids it.
+
+In both calls `stream` is the name the alert prints before `held by`. They work on any node, answer `NotApplicable` for a stream that is not one of the group's, and `ApproveAsync` refuses the two kinds.
 
 ## Rolling back
 

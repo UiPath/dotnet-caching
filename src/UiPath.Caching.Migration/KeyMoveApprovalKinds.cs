@@ -14,6 +14,12 @@ public static class KeyMoveApprovalKinds
     /// <summary>Deletes the sets left on the side a step leaves behind, which a membership-only set cache never empties; the approval covers the sets and member counts of that moment.</summary>
     public const string DrainDiscard = ApprovalKinds.DrainDiscard;
 
+    /// <summary>Skips one consumer group of a drained stream, which <see cref="IKeyMoveOperations.ApproveStreamGroupAbandonAsync"/> stores.</summary>
+    public const string StreamGroupAbandon = ApprovalKinds.StreamGroupAbandon;
+
+    /// <summary>Deletes a drained stream with the entries it still holds, which <see cref="IKeyMoveOperations.ApproveStreamDiscardAsync"/> stores.</summary>
+    public const string StreamDrainDiscard = ApprovalKinds.StreamDrainDiscard;
+
     /// <summary>The first enable of an instance move group, which <see cref="IKeyMoveOperations.EnableInstanceMoveAsync"/> sends; not an approval to store.</summary>
     public const string EnableInstanceMove = ApprovalKinds.EnableInstanceMove;
 
