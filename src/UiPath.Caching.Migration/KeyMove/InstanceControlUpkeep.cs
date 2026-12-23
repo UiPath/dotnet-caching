@@ -174,6 +174,7 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
     {
         var ahead = false;
         var contradicted = false;
+        var destination = new List<(long Ep, IReadOnlyDictionary<string, string> Fields)>();
         (long Ep, string Id)? done = null;
         foreach (var (side, _, fields) in all)
         {
@@ -184,6 +185,7 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
 
             if (side == RecordSide.Dst)
             {
+                destination.Add((ep, fields));
                 contradicted |= ep > state.Ep || (ep == state.Ep && fields.GetValueOrDefault(StateFields.Id) != state.Id);
             }
             else if (ep > state.Ep)
@@ -198,9 +200,26 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
             return (UpkeepVerdict.NotApplicable, null);
         }
 
-        return (UpkeepVerdict.IdentityConflict, contradicted ? null : done);
+        return (UpkeepVerdict.IdentityConflict, contradicted || DestinationSlotsDisagree(destination) ? null : done);
     }
 
+    // The rule of the sampler the nodes use: the destination's records at its highest epoch have to agree on identity, state and direction, and slots that differ in any of them are a conflict of the destination.
+    private static bool DestinationSlotsDisagree(List<(long Ep, IReadOnlyDictionary<string, string> Fields)> destination)
+    {
+        if (destination.Count == 0)
+        {
+            return false;
+        }
+
+        var top = destination.Max(record => record.Ep);
+        var atTop = destination.Where(record => record.Ep == top).Select(record => record.Fields).ToArray();
+        return atTop.Any(fields => !SameSlot(fields, atTop[0]));
+    }
+
+    private static bool SameSlot(IReadOnlyDictionary<string, string> fields, IReadOnlyDictionary<string, string> first) =>
+        fields.GetValueOrDefault(StateFields.Id) == first.GetValueOrDefault(StateFields.Id)
+        && fields.GetValueOrDefault(StateFields.State) == first.GetValueOrDefault(StateFields.State)
+        && fields.GetValueOrDefault(StateFields.Direction) == first.GetValueOrDefault(StateFields.Direction);
     private static bool IsDoneRecord(IReadOnlyDictionary<string, string> fields) =>
         fields.GetValueOrDefault(StateFields.Durable) == "1" && fields.GetValueOrDefault(StateFields.State) == KeyMoveStates.Done;
 

@@ -553,6 +553,75 @@ public sealed class InstanceGroupRulesTests
         after.Should().HaveCount(2, "once the key move was read the plain conflict stands");
         monitor.WithoutPendingConflict("unknown group", wait).Should().HaveCount(2);
     }
+    [Theory]
+    [InlineData("replacement")]
+    [InlineData("outage")]
+    public async Task A_conflict_that_comes_back_waits_for_a_diagnosis_of_its_own_before_it_is_told(string comesBackAfter)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Unfinished;
+        await monitor.StepAsync(Group, ct);
+        _plain.Should().ContainSingle().Which.Code.Should().Be("identity_conflict");
+
+        // The conflict goes away, with no enrollment to conflict or with a source that cannot be read, and then comes back.
+        _reader.StoredState = comesBackAfter == "replacement" ? null : _reader.StoredState;
+        _reader.SrcDown = comesBackAfter == "outage";
+        await monitor.StepAsync(Group, ct);
+        _reader.SrcDown = false;
+        var returned = comesBackAfter == "replacement" ? InitialOff(6, "replacement") : InitialOff(5);
+        _reader.StoredState = returned;
+        _reader.FormatResult = FormatMoveCheck.Finished;
+        await monitor.CatchUpAsync(Group, TimeSpan.Zero, ct);
+
+        _plain.Count(alert => alert.Code == "identity_conflict").Should().Be(1, "the returning conflict has not been diagnosed yet, so it is not told");
+        await monitor.StepAsync(Group, ct);
+
+        _plain.Count(alert => alert.Code == "identity_conflict").Should().Be(1);
+        _detailed.Should().ContainSingle().Which.Detail.Should().Contain($"id {returned.Id}");
+    }
+    [Fact]
+    public async Task The_leaders_alerts_hold_back_a_plain_conflict_that_is_pending_or_was_upgraded_since_the_step_was_planned()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        var told = new List<KeyMoveAlert>();
+        var driver = new StageDriver(new StageDriverServices(null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, _ => true, monitor, Alert: told.Add), new StageDriverOptions(), new KeyMoveStateOptions(), null!, new ViewStability(_time), _time);
+        IReadOnlyList<StageAlert> planned = [new StageAlert("identity_conflict", Group)];
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        var stall = new TaskCompletionSource<FormatMoveCheck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _reader.FormatHang = stall;
+        var step = monitor.StepAsync(Group, ct);
+        await _reader.FormatCheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+        driver.RaiseStepAlerts(Group, planned);
+        stall.SetResult(FormatMoveCheck.Finished);
+        await step.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        driver.RaiseStepAlerts(Group, planned);
+
+        told.Should().BeEmpty("the plain conflict was pending while the key move was read, and is the specific one since");
+        monitor.WithoutPendingConflict(Group, planned).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task The_leaders_plain_conflict_is_told_once_the_key_move_was_read_and_is_not_finished()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var monitor = Monitor(instance: true);
+        var told = new List<KeyMoveAlert>();
+        var driver = new StageDriver(new StageDriverServices(null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, _ => true, monitor, Alert: told.Add), new StageDriverOptions(), new KeyMoveStateOptions(), null!, new ViewStability(_time), _time);
+        _reader.StoredState = InitialOff(5);
+        _reader.SampledRecord = Sample(9, "km", KeyMoveStates.Done, durable: true, np: 0);
+        _reader.FormatResult = FormatMoveCheck.Unfinished;
+
+        await monitor.StepAsync(Group, ct);
+        driver.RaiseStepAlerts(Group, [new StageAlert("identity_conflict", Group)]);
+
+        told.Should().ContainSingle().Which.Code.Should().Be("identity_conflict");
+    }
     [Fact]
     public async Task A_destination_that_holds_the_same_done_identity_leaves_the_plain_conflict()
     {

@@ -104,9 +104,11 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         return ConflictDetailOf(group, tracker.View());
     }
 
-    /// <summary>The alerts of a step, without the plain conflict while the diagnosis of its cause is pending: the step stays closed on the conflict, but does not tell it on yet, so that the specific reason replaces it instead of following it, or the plain one follows once the read is over.</summary>
+    /// <summary>The alerts of a step, without its plain conflict while the diagnosis of the cause is pending, or once the group's view no longer holds that plain conflict: the step was planned on an earlier view, and a diagnosis that finished since has upgraded the reason. The step stays closed on the conflict either way, but does not tell the plain one on, so that the specific reason replaces it instead of following it, or the plain one follows once the read is over.</summary>
     public IReadOnlyList<StageAlert> WithoutPendingConflict(string group, IReadOnlyList<StageAlert> alerts) =>
-        _groups.TryGetValue(group, out var tracker) && tracker.IsDiagnosisPending() ? [.. alerts.Where(alert => alert.Code != KeyMoveGateIds.IdentityConflict)] : alerts;
+        _groups.TryGetValue(group, out var tracker) && (tracker.IsDiagnosisPending() || tracker.View().Conflict != KeyMoveGateIds.IdentityConflict)
+            ? [.. alerts.Where(alert => alert.Code != KeyMoveGateIds.IdentityConflict)]
+            : alerts;
     /// <summary>How many state reads of the group the node made; 0 for a group it does not follow.</summary>
     public long StateReads(string group) => _groups.TryGetValue(group, out var tracker) ? tracker.Reads : 0;
 

@@ -35,7 +35,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private ActedState? _standingOf;
     private (long Ep, string Id, bool Finished)? _formatCheck;
     private (long Ep, string Id, bool Finished)? _priorKeyMove;
-    private (long Ep, string Id)? _priorAttempt;
+    private (long Ep, string Id, string State)? _priorAttempt;
 
     public GroupRegistration Registration { get; } = registration;
 
@@ -152,6 +152,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
 
             _dstReadFailed = false;
             _dstSampleFailed = false;
+            ForgetAttemptOutsideConflict();
             _regressed = false;
             _everPresent |= record is not null;
             TrackPendingIdentity(record, now);
@@ -189,6 +190,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
             _sampleFresh = srcReadAlert is null;
             _srcReadAlert = srcReadAlert;
             _recordFound |= sample is not null;
+            ForgetAttemptOutsideConflict();
             if (sample is null || sample.Durable)
             {
                 _sampleDurZeroIdentity = null;
@@ -241,7 +243,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
                 return null;
             }
 
-            return new PriorStateDiagnosis(sample, record, _priorAttempt is { } attempt && attempt.Ep == sample.Ep && attempt.Id == sample.Id);
+            return new PriorStateDiagnosis(sample, record, _priorAttempt == (sample.Ep, sample.Id, record.Identity));
         }
     }
 
@@ -258,7 +260,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
                 return false;
             }
 
-            _priorAttempt = (sample.Ep, sample.Id);
+            _priorAttempt = (sample.Ep, sample.Id, record.Identity);
             if (check is FormatMoveCheck.Finished or FormatMoveCheck.Other)
             {
                 _priorKeyMove = (sample.Ep, sample.Id, check == FormatMoveCheck.Finished);
@@ -285,6 +287,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         lock (_gate)
         {
             _srcReadAlert = alert;
+            ForgetAttemptOutsideConflict();
         }
     }
 
@@ -295,6 +298,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         {
             _dstReadFailed = true;
             _dstSampleFailed = sampling;
+            ForgetAttemptOutsideConflict();
         }
     }
 
@@ -369,6 +373,15 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
 
     // The source keeps a finished format move's control records until the instance move's first transition clears them.
     private bool IsFinishedFormatMove(ControlSample sample) => _formatCheck is { Finished: true } check && check.Ep == sample.Ep && check.Id == sample.Id;
+
+    // A diagnosis attempt belongs to one conflict: once the view stops holding it, whether the enrollment was replaced, the source cannot be read or the destination cannot be, the next time it holds is a new conflict with a diagnosis of its own. Called under the lock.
+    private void ForgetAttemptOutsideConflict()
+    {
+        if (_priorAttempt is not null && !(_state is { } record && _sample is { } sample && _srcReadAlert is null && !_dstReadFailed && IsPriorToKeyMove(record, sample)))
+        {
+            _priorAttempt = null;
+        }
+    }
 
     private void TrackPendingIdentity(StateRecord? record, long now)
     {

@@ -77,6 +77,10 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
     /// <summary>The look at the views a close takes just before it commits, for tests.</summary>
     internal Task<TransitionResult?> RecheckClose(string group, IReadOnlyList<string> caches, CancellationToken cancellationToken) => RecheckCloseAsync(group, caches, cancellationToken);
 
+    /// <summary>Tells the alerts a step planned, but not its plain conflict while the monitor holds it back: see <see cref="GroupStateMonitor.WithoutPendingConflict"/>.</summary>
+    internal void RaiseStepAlerts(string group, IReadOnlyList<StageAlert> alerts) =>
+        RaiseAlerts(group, _memory.GetOrAdd(group, _ => new GroupMemory()), services.Monitor?.WithoutPendingConflict(group, alerts) ?? alerts);
+
     private async Task<StepOutcome?> StepLeaderAsync(string group, CancellationToken cancellationToken)
     {
         _waitedOnInventory.TryRemove(group, out _);
@@ -141,7 +145,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             await CompleteSweepAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
         }
 
-        RaiseAlerts(group, memory, services.Monitor?.WithoutPendingConflict(group, plan.AlertList) ?? plan.AlertList);
+        RaiseStepAlerts(group, plan.AlertList);
         var attemptingTransition = plan.Kind is StepKind.Transit or StepKind.Resume;
         // The destination sweep records its own wait, so the step does not clear it first.
         if (!attemptingTransition && plan.Kind != StepKind.SweepDestination)
