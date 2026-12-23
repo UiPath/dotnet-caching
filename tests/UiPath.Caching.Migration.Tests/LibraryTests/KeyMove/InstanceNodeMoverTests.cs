@@ -218,6 +218,45 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         }
     }
 
+    // A node started long after the sweep was stored confirms it on its first pass and raises no sweep_pending, with or without a prefix on the destination connection.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_node_started_after_the_sweep_was_stored_confirms_it_and_raises_no_sweep_pending(bool dstPrefixed)
+    {
+        await using var kit = await CopyingAsync(new TwoServerKit.KitOptions(DstPrefixed: dstPrefixed));
+        await SetAllAsync(kit, StateFields.State, KeyMoveStates.Done);
+        var doneAt = kit.Time.GetUtcNow() - new KeyMoveStateOptions().SweepPendingAlert - TimeSpan.FromMinutes(1);
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.DoneAt, doneAt.ToUnixTimeMilliseconds());
+        var state = await AcknowledgeAsync(kit);
+        await kit.RawDst.HashSetAsync(kit.StateKey, StateFields.Swept, state.Id);
+        var alerts = new System.Collections.Concurrent.ConcurrentQueue<KeyMoveAlert>();
+        using var stepped = new SemaphoreSlim(0);
+        var node = Node(kit, stepped: stepped, movers: false, alert: alerts.Enqueue);
+        using var connector = Connector(kit);
+        await node.StartAsync(connector, string.Empty, AdvertsOf(kit, state, 0), "s1", Ct);
+        await stepped.WaitAsync(Ct);
+        try
+        {
+            (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+
+            // The driver raises a direct alert at most once a minute, so each pass comes a minute after the last.
+            for (var pass = 0; pass < 3; pass++)
+            {
+                kit.Time.Advance(TimeSpan.FromSeconds(61));
+                (await node.HoldLeaseAsync(kit.Group)).Should().BeTrue();
+                await node.StepDriverAsync(kit.Group, Ct);
+            }
+
+            alerts.Where(alert => alert.Code is "sweep_pending" or "sweep_failed").Should().BeEmpty("the stored sweep is confirmed on the first pass");
+            (await kit.ReadStateAsync())!.Swept.Should().Be(state.Id);
+        }
+        finally
+        {
+            await node.StopAsync();
+        }
+    }
+
     [Fact]
     public async Task A_node_that_loses_the_lease_drops_the_pass_and_a_later_lease_starts_a_full_one()
     {
@@ -1041,7 +1080,7 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
     }
 
     private static MultiplexerTopology Topology(TwoServerKit kit, RecordSide side) =>
-        new(kit.Conns.Barrier(side).Multiplexer, side == RecordSide.Src ? kit.Views.SourcePrefix : string.Empty, true, kit.SrcCapabilities.Version, 0, barrierWait: kit.Options.BarrierWait, time: kit.Time);
+        new(kit.Conns.Barrier(side).Multiplexer, kit.Views.Prefix(side), true, kit.SrcCapabilities.Version, 0, barrierWait: kit.Options.BarrierWait, time: kit.Time);
 
     private static (InstanceWitness Witness, InstanceMoverSides Sides) MoverParts(TwoServerKit kit, InstanceRollWatch? watch = null, Func<RecordSide, IReadOnlyList<IServer>>? primaries = null, IDatabase? src = null, ConnectionChanges? changes = null)
     {
@@ -1127,9 +1166,9 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         };
     }
 
-    private async Task<TwoServerKit> CopyingAsync()
+    private async Task<TwoServerKit> CopyingAsync(TwoServerKit.KitOptions? options = null)
     {
-        var kit = await TwoServerKit.CreateAsync(fixture);
+        var kit = await TwoServerKit.CreateAsync(fixture, options);
         try
         {
             var state = await kit.SeedAsync();

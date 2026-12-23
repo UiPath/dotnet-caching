@@ -427,14 +427,14 @@ internal sealed partial class KeyMoveNode
         var connector = _connector!;
         var instance = InstanceParts;
 
-        // The connector's view may already apply the prefix, so every view starts from the raw database: the scanners and the inventory add the prefix to each key, and the control view applies it once.
+        // The connector's view may already apply the prefix, so every view starts from the raw database: the scanners and the inventory add the prefix to each key, and the control view applies it once. Every record of the move, the state included, goes through the control view.
         var prefix = instance?.Views.DestinationPrefix ?? _connectorPrefix;
         database = SideConnections.Raw(database);
         var control = SideConnections.Prefixed(database, prefix);
         var cluster = database.Multiplexer.GetServers().Any(s => s.ServerType == ServerType.Cluster);
         var state = Setup.State;
         var names = instance?.Placement.Names(RecordSide.Dst) ?? new MoveKeyNames(prefix, Setup.LibraryPrefix, cluster);
-        var stateScripts = new MoveScripts(database, true, version);
+        var stateScripts = new MoveScripts(control, true, version);
         var controlScripts = new MoveScripts(control, true, version);
         MultiplexerTopology TopologyFor(IConnectionMultiplexer mux) => new(
             mux,
@@ -449,8 +449,8 @@ internal sealed partial class KeyMoveNode
         var sampler = new ControlSampler(control, names, topology);
         void Report(string kind, string detail) => Setup.Alert?.Invoke(new KeyMoveAlert(string.Empty, kind, detail));
         var records = new ControlRecordReader(control, names);
-        var claim = instance is null ? WireClaim(database, names, stateScripts, version, claimConnection, prefix) : null;
-        var mode = instance is null ? InPlace(database, names, stateScripts, sampler, topology, records, claim, Report) : WireInstance(instance, sampler, Report);
+        var claim = instance is null ? WireClaim(control, names, stateScripts, version, claimConnection, prefix) : null;
+        var mode = instance is null ? InPlace(control, names, stateScripts, sampler, topology, records, claim, Report) : WireInstance(instance, sampler, Report);
         var store = mode.Store;
         stateScripts = mode.StateScripts;
         var units = new MultiplexerScanUnits(() => database.Multiplexer);
@@ -473,7 +473,7 @@ internal sealed partial class KeyMoveNode
             mode.Upkeep,
             new GroupDataOps(scanner, Setup.KeySpace, store, stateScripts, controlScripts, names, alert: _ambiguity.Raise, database: database, connectorPrefix: prefix, ledger: new PurgeLedger(topology, names, state, _time)),
             new KeyInventory(inventoryScanner, Setup.KeySpace, store, database, prefix, _time, _ambiguity.Raise, Setup.Values),
-            new StuckGateReopener(records, controlScripts, database, names, state, _time),
+            new StuckGateReopener(records, controlScripts, control, names, state, _time),
             new MarkerSweeper(control, controlScripts, names, state, _time),
             new RetireGate(control, names, state, _time),
             mode.Recovery,
@@ -483,7 +483,7 @@ internal sealed partial class KeyMoveNode
             control,
             units,
             new MoverPasses(units, control, names, Setup.KeySpace, store.ReadStoredAsync),
-            instance?.Views.Destination ?? database,
+            instance?.Views.Destination ?? control,
             scanner,
             mode.Claim ?? Setup.Claim,
             claimConnection,

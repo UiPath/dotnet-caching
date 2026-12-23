@@ -139,11 +139,15 @@ internal sealed class HookedTopology(IStateTopology inner) : IStateTopology
 
         public IDatabase StateDatabase => Hooked(channel.StateDatabase);
 
+        public IDatabase ProbeDatabase => Hooked(channel.ProbeDatabase);
+
         public async Task<EndPoint?> ControlOwnerAsync(RedisKey key) =>
             owner.ControlOwner?.Invoke(Endpoint, key, Interlocked.Increment(ref owner._controlCalls)) ?? await channel.ControlOwnerAsync(key);
 
         public async Task<EndPoint?> StateOwnerAsync(RedisKey key) =>
             owner.StateOwner?.Invoke(Endpoint, key, Interlocked.Increment(ref owner._stateCalls)) ?? await channel.StateOwnerAsync(key);
+
+        public Task<EndPoint?> ProbeOwnerAsync(RedisKey key) => channel.ProbeOwnerAsync(key);
 
         public ValueTask DisposeAsync() => channel.DisposeAsync();
 

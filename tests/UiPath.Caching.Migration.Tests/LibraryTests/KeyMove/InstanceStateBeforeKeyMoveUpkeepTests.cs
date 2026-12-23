@@ -48,7 +48,7 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
         var state = await InitialEnrollmentAsync(rk);
         await WriteKeyMoveAsync(rk, state.Ep + 10, finished: true);
         var kit = rk.Kit;
-        var unreadable = new FinishedFormatMoveReader(MoveViews.Create(Failing(kit.RawSrc, kit.SrcMux), kit.RawDst, kit.SrcPrefix, kit.DstPrefix), kit.Conns, kit.Placement);
+        var unreadable = new FinishedFormatMoveReader(MoveViews.Create(Failing(kit.RawSrc), kit.RawDst, kit.SrcPrefix, kit.DstPrefix), kit.Conns, kit.Placement);
         var upkeep = new InstanceControlUpkeep(rk.Records, kit.Sequence, rk.Store, rk.Recovery, kit.Options, rk.Time, (kind, detail) => rk.Reports.Add((kind, detail)), unreadable);
 
         await upkeep.CheckOnceAsync(kit.Group, TestContext.Current.CancellationToken);
@@ -222,7 +222,7 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
         if (finished || stateRecord)
         {
             var key = new MoveKeyNames(string.Empty, kit.LibraryPrefix, cluster: false).State(kit.Group);
-            await kit.SrcMux.GetDatabase().HashSetAsync(key,
+            await kit.RawSrc.HashSetAsync(key,
             [
                 new(StateFields.Ep, ep), new(StateFields.Id, KeyMoveId), new(StateFields.State, KeyMoveStates.Done), new(StateFields.Direction, "fwd"), new(StateFields.Durable, "1"),
                 new(StateFields.Swept, finished ? KeyMoveId : string.Empty),
@@ -231,12 +231,10 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
     }
 
     // A source whose state hash cannot be read, as under a timeout or an ACL refusal.
-    private static IDatabase Failing(IDatabase prefixed, ConnectionMultiplexer mux)
+    private static IDatabase Failing(IDatabase prefixed)
     {
-        var raw = InterceptingProxy.Wrap(mux.GetDatabase(), (method, _) =>
+        return InterceptingProxy.Wrap(prefixed, (method, _) =>
             method.Name == nameof(IDatabase.HashGetAllAsync) ? Task.FromException<HashEntry[]>(new TimeoutException("the source is down")) : InterceptingProxy.Proceed);
-        var failing = InterceptingProxy.Wrap<IConnectionMultiplexer>(mux, (method, _) => method.Name == nameof(IConnectionMultiplexer.GetDatabase) ? raw : InterceptingProxy.Proceed);
-        return InterceptingProxy.Wrap(prefixed, (method, _) => method.Name == "get_Multiplexer" ? failing : InterceptingProxy.Proceed);
     }
 
     // The control records as they are, told about each read of all of them before it is made.

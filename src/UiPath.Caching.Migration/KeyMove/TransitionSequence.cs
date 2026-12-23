@@ -175,8 +175,8 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
         return (unverified, pending);
     }
 
-    private static bool StateWriteSettled(BarrierResult result, ClusterLayout layout, RedisKey key) =>
-        result != BarrierResult.Misrouted && !(result == BarrierResult.Confirmed && layout.Unsettled.Contains(HashSlot.Of(key.ToString())));
+    private static bool StateWriteSettled(BarrierResult result, ClusterLayout layout, int slot) =>
+        result != BarrierResult.Misrouted && !(result == BarrierResult.Confirmed && layout.Unsettled.Contains(slot));
 
     private static BarrierResult UnwaitedResult(IssueResult result, BarrierResult success) => result switch
     {
@@ -823,7 +823,7 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
     private async Task<(BarrierResult Result, long Code, ConnectionProof? Proof)> StateStepAsync(Episode episode, RedisKey key, Func<IMasterChannel, MoveScripts.Write> write, Func<long, bool> accepts, bool captureProof, CancellationToken cancellationToken)
     {
         var layout = await topology.ReadLayoutAsync(cancellationToken).ConfigureAwait(false);
-        var owner = layout.OwnerOf(HashSlot.Of(key.ToString()));
+        var owner = layout.OwnerOf(names.SlotOf(key.ToString()));
         var observed = new StateWriteObservation();
         for (var hop = 0; hop < options.BarrierRetries; hop++)
         {
@@ -835,12 +835,12 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
                 ? await ConfirmWithReplicasAsync(episode, owner, BindAsync, episode.Sequence, observed, replicas == 0, cancellationToken).ConfigureAwait(false)
                 : await ConfirmAsync(episode, owner, replicas, channel => IssueStateWriteAsync(channel, key, write, accepts, observed), BindAsync, cancellationToken).ConfigureAwait(false);
             layout = await topology.ReadLayoutAsync(cancellationToken).ConfigureAwait(false);
-            if (StateWriteSettled(result, layout, key))
+            if (StateWriteSettled(result, layout, names.SlotOf(key.ToString())))
             {
                 return (result, observed.Code, observed.Proof);
             }
 
-            owner = observed.Actual ?? layout.OwnerOf(HashSlot.Of(key.ToString()));
+            owner = observed.Actual ?? layout.OwnerOf(names.SlotOf(key.ToString()));
         }
 
         return (BarrierResult.Failed, observed.Code, null);
@@ -868,7 +868,7 @@ internal sealed class TransitionSequence(IStateTopology topology, MoveKeyNames n
     private async Task<EndPoint> StateMasterAsync(RedisKey key, CancellationToken cancellationToken)
     {
         var layout = await topology.ReadLayoutAsync(cancellationToken).ConfigureAwait(false);
-        return layout.OwnerOf(HashSlot.Of(key.ToString()));
+        return layout.OwnerOf(names.SlotOf(key.ToString()));
     }
 
     private async Task<StateRecord?> ReadStateAsync(string group, Episode episode, CancellationToken cancellationToken)

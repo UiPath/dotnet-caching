@@ -46,7 +46,7 @@ internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IData
         var layout = state.Swept == state.Id
             ? await topology.ReadLayoutAsync(cancellationToken).ConfigureAwait(false)
             : await ConfirmDeletesAsync(group, state, cancellationToken).ConfigureAwait(false);
-        var slot = HashSlot.Of(key.ToString());
+        var slot = names.SlotOf(key.ToString());
         if (layout is null || layout.Unsettled.Contains(slot))
         {
             return false;
@@ -71,7 +71,8 @@ internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IData
             _ = transaction.HashSetAsync(key, StateFields.Swept, state.Id, When.Always, CommandFlags.DemandMaster);
         }
 
-        return await ConfirmWriteAsync(master, key, control: false, Write, generation: null, cancellationToken).ConfigureAwait(false);
+        // The state and the fence are stored under the connection prefix, so they are written on the prefixed control view.
+        return await ConfirmWriteAsync(master, key, control: true, Write, generation: null, cancellationToken).ConfigureAwait(false);
     }
 
     // Over the application connection too, which has no admin mode: see ServerInfo.

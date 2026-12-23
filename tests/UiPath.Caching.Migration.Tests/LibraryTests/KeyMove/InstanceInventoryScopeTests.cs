@@ -185,24 +185,20 @@ public sealed class InstanceInventoryScopeTests
     }
 
     [Fact]
-    public async Task The_source_also_reads_the_move_state_records_that_lie_outside_its_prefix_and_reads_a_key_two_scans_match_once()
+    public async Task The_source_reads_the_move_state_records_under_its_prefix_only()
     {
         var primary = new ScriptedPrimary(First);
         primary.Databases[0] = new()
         {
-            [Library + "mg:{g}:state"] = "hash",
+            [AppPrefix + Library + "mg:{g}:state"] = "hash",
             [Library + "mg:{h}:state"] = "hash",
         };
 
-        // The prefix is the library's own, so the state records lie under it as well: each is counted once.
-        var inside = await ReadAsync(primary, RecordSide.Src, connectorPrefix: Library);
-        var outside = await ReadAsync(OutsideState(), RecordSide.Src);
+        var inventory = await ReadAsync(primary, RecordSide.Src);
 
-        inside.StateGroups.Should().Equal("g", "h");
-        inside.Classes.GetValueOrDefault(InstanceKeyClass.Control).Should().Be(2);
-        outside.StateGroups.Should().Equal("g");
-        outside.Classes.GetValueOrDefault(InstanceKeyClass.Control).Should().Be(1);
-        outside.ForeignSourceKeys.Should().BeEmpty();
+        inventory.StateGroups.Should().Equal("g");
+        inventory.Classes.GetValueOrDefault(InstanceKeyClass.Control).Should().Be(1);
+        inventory.ForeignSourceKeys.Should().BeEmpty("a record outside the prefix is another application's");
     }
 
     [Fact]
@@ -289,22 +285,22 @@ public sealed class InstanceInventoryScopeTests
     }
 
     [Fact]
-    public async Task The_source_reads_from_outside_its_prefix_only_the_move_records_of_this_library()
+    public async Task The_source_validates_the_move_records_under_its_prefix()
     {
         var primary = new ScriptedPrimary(First);
         primary.Databases[0] = new()
         {
-            ["lib:mg:{other}:data"] = "string",
-            ["lib:mg:{bad group}:state"] = "hash",
-            ["lib:mg:{ok}:state"] = "hash",
-            ["lib:mg:{ok}:dry"] = "hash",
-            ["lib:mg:{ok}:allowed"] = "hash",
+            [AppPrefix + "lib:mg:{bad group}:state"] = "hash",
+            [AppPrefix + "lib:mg:{ok}:state"] = "hash",
+            [AppPrefix + "lib:mg:{ok}:dry"] = "hash",
+            [AppPrefix + "lib:mg:{ok}:allowed"] = "hash",
+            [AppPrefix + "lib:mg:{odd}:state"] = "string",
         };
 
         var inventory = await ReadAsync(primary, RecordSide.Src);
 
-        inventory.ForeignSourceKeys.Should().BeEmpty("the allowed-keys record of the move is one of its control records");
-        inventory.Invalid.Should().Be(1, "a malformed record of this move is still validated");
+        inventory.ForeignSourceKeys.Should().BeEmpty("the records of the move are its control records");
+        inventory.Invalid.Should().Be(2, "a malformed group name and a state of the wrong type conflict with the move");
         inventory.StateGroups.Should().Equal("ok");
     }
 
@@ -502,18 +498,6 @@ public sealed class InstanceInventoryScopeTests
     }
 
     [Fact]
-    public async Task A_wrong_typed_state_record_name_is_invalid_and_never_allowed_when_the_prefix_is_the_librarys()
-    {
-        var primary = new ScriptedPrimary(First);
-        primary.Databases[0] = new() { ["lib:mg:{peer}:state"] = "string" };
-
-        var inventory = await ReadAsync(primary, RecordSide.Src, connectorPrefix: Library, allowed: ["mg:{peer}:state"]);
-
-        inventory.Invalid.Should().Be(1);
-        inventory.ForeignSourceKeys.Should().BeEmpty();
-    }
-
-    [Fact]
     public async Task An_enrollment_record_name_outside_the_prefix_is_not_read_on_the_source()
     {
         var primary = new ScriptedPrimary(First);
@@ -592,24 +576,6 @@ public sealed class InstanceInventoryScopeTests
         inventory.Invalid.Should().Be(invalid);
         inventory.ForeignSourceKeys.Should().BeEmpty();
     }
-    [Theory]
-    [InlineData("mg:{peer}:state")]
-    [InlineData("mg:{peer}:dry")]
-    [InlineData("mg:{peer}:dry:rev")]
-    [InlineData("mg:{peer}:vers:c1")]
-    [InlineData("mg:{peer}:vers-anchor:c1")]
-    [InlineData("mg:{peer}:vers-seed:c1")]
-    public async Task When_the_connector_prefix_is_the_librarys_the_start_refuses_a_raw_source_record_name_and_the_inventory_still_counts_it(string key)
-    {
-        var primary = new ScriptedPrimary(First);
-        primary.Databases[0] = new() { [Library + key] = "string" };
-
-        SideOfRefusal(key).Should().Be("library_name");
-        var inventory = await ReadAsync(primary, RecordSide.Src, connectorPrefix: Library, allowed: [key]);
-
-        inventory.Classes.Values.Sum().Should().Be(1, "a string at a record name of the move is counted, whatever its class, and is no key an operator may leave out");
-        SideOfRefusal("mg:{peer}:dry", RecordSide.Dst).Should().BeNull("the destination keeps no raw records");
-    }
 
     [Theory]
     [InlineData(true)]
@@ -678,17 +644,6 @@ public sealed class InstanceInventoryScopeTests
         registration.AllowedPrefixRefusal(SideOf(RecordSide.Src, AppPrefix), prefix).Should().Be(refusal);
     }
 
-    [Fact]
-    public void The_start_refuses_a_prefix_whose_physical_text_meets_the_raw_records_of_the_move_on_the_source_only()
-    {
-        var registration = new InstanceKeyRegistration((_, _) => null);
-
-        registration.AllowedPrefixRefusal(SideOf(RecordSide.Src, "lib:"), "m").Should().Be("library_name");
-        registration.AllowedPrefixRefusal(SideOf(RecordSide.Src, "li"), "b:units:").Should().BeNull("lib:units: neither starts nor is started by the raw record start lib:mg:");
-        registration.AllowedPrefixRefusal(SideOf(RecordSide.Src, "li"), "b").Should().Be("library_name", "lib starts the raw record names under lib:mg:");
-        registration.AllowedPrefixRefusal(SideOf(RecordSide.Dst, "li"), "b").Should().BeNull("the destination keeps no raw records");
-    }
-
     internal static InstanceSide SideOf(RecordSide role, string connectorPrefix, IDatabase? raw = null, KeyComposer? composer = null, IReadOnlyList<string>? affixes = null, MaintainerKeys? applicationMaintainer = null, Func<string, RedisType, bool>? claimed = null)
     {
         var source = Substitute.For<IDatabase>();
@@ -714,9 +669,6 @@ public sealed class InstanceInventoryScopeTests
             composer: composer,
             applicationMaintainer: applicationMaintainer);
     }
-
-    private static string? SideOfRefusal(string key, RecordSide role = RecordSide.Src) =>
-        Registration(destination: role == RecordSide.Dst).AllowedKeyRefusal(SideOf(role, Library), key);
 
     private static string Quarantine(string stream) => "lib:h:caching:meta:stream$" + stream + "$";
 

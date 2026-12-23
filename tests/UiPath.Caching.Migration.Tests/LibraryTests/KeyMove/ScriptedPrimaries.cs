@@ -291,9 +291,13 @@ internal sealed class ScriptedTopology(params ScriptedPrimary[] primaries) : ISt
 
         public IDatabase StateDatabase { get; }
 
+        public IDatabase ProbeDatabase => StateDatabase;
+
         public Task<EndPoint?> ControlOwnerAsync(RedisKey key) => throw new NotSupportedException();
 
         public Task<EndPoint?> StateOwnerAsync(RedisKey key) => throw new NotSupportedException();
+
+        public Task<EndPoint?> ProbeOwnerAsync(RedisKey key) => throw new NotSupportedException();
 
         public ValueTask DisposeAsync()
         {

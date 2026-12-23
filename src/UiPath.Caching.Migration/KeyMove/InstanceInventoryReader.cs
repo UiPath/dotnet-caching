@@ -83,20 +83,6 @@ internal sealed class InstanceInventoryReader(
     public Task<InstanceDependencyInventory> ReadDependenciesAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
         scanner.RunWithLayoutAsync((primaries, layout) => ReadServerAsync(primaries, layout, foreignSourceKeyListingMaxBytes, cancellationToken), cancellationToken, checkReplicaNodeList: true);
 
-    public async Task<StateRecord?> ReadRawStateAsync(string group, CancellationToken cancellationToken)
-    {
-        var names = new MoveKeyNames(string.Empty, side.LibraryPrefix, cluster: false);
-        var entries = await raw.HashGetAllAsync(names.State(group), CommandFlags.DemandMaster).WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            return StateRecord.Parse(entries);
-        }
-        catch (FormatException)
-        {
-            throw new InstanceEvidenceException("raw_peer_state_unreadable");
-        }
-    }
-
     /// <summary>The inventory of the database with the distinct owned data keys counted, as a gate with a percent cap reads it; for tests.</summary>
     internal Task<InstanceInventory> ReadDistinctAsync(long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken) =>
         scanner.RunOnPrimariesAsync(primaries => ReadDatabaseAsync(primaries, foreignSourceKeyListingMaxBytes, cancellationToken, distinctMovable: true), cancellationToken);
@@ -575,22 +561,6 @@ internal sealed class InstanceInventoryReader(
             return new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);
         }
 
-        if (type == RedisType.Hash && side.RawStateGroup(key) is { } rawGroup)
-        {
-            return new InventoryEntry(key, type, InstanceKeyClass.Control, null, rawGroup);
-        }
-
-        if ((type == RedisType.Hash && (side.RawDryRunGroup(key) is not null || side.RawAllowedKeysGroup(key) is not null)) || side.RawVersionRecordGroup(key, type) is not null)
-        {
-            return new InventoryEntry(key, type, InstanceKeyClass.Control, null, null);
-        }
-
-        if (type != RedisType.Hash && side.IsRawStateName(key))
-        {
-            // Under the library's own connector prefix too: a state record of the wrong type is a conflict with the move, not a key to allow.
-            return new InventoryEntry(key, type, InstanceKeyClass.Invalid, null, null);
-        }
-
         return side.TryGetLogicalKey(key, out logical) ? null : new InventoryEntry(key, type, InstanceKeyClass.ForeignSource, null, null);
     }
 
@@ -600,6 +570,13 @@ internal sealed class InstanceInventoryReader(
         if (destinationClaimKey is not null && category == InstanceKeyClass.Claim && !IsDestinationClaimControl(logical, type))
         {
             category = InstanceKeyClass.Invalid;
+        }
+
+        if (category == InstanceKeyClass.Control)
+        {
+            // Throws on a malformed group name in the record families no group is read from, so the record counts as invalid.
+            _ = InstanceKeyRegistration.VersionRecordGroup(side.LibraryPrefix, logical, type);
+            _ = type == RedisType.Hash ? InstanceKeyRegistration.ReverseDryRunGroup(side.LibraryPrefix, logical) : null;
         }
 
         var (group, admissionGroup) = RecordGroups(category, type, logical);

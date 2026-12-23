@@ -55,7 +55,7 @@ internal sealed class PurgeLedger(IStateTopology topology, MoveKeyNames names, K
 
     private async Task<bool> RunAsync(RedisKey key, Func<MasterLayout, Task<bool>> write, CancellationToken cancellationToken)
     {
-        var slot = HashSlot.Of(key.ToString());
+        var slot = names.SlotOf(key.ToString());
         try
         {
             var layout = await topology.ReadLayoutAsync(cancellationToken).ConfigureAwait(false);

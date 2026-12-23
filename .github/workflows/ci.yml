@@ -132,7 +132,8 @@ jobs:
           library=""
           for c in MoveScriptsClusterTests KeyedPartialClusterTests GenerationClusterTests GroupDataOpsClusterTests \
                    StateClusterTests StateBarrierProofTests ClaimStoreTests ClearSweepTests KeyMoveSweepTests \
-                   MovePlacementTests PreflightTests RegisteredKeySpaceDataTests StageCommandsTests StateReviewFixesTests; do
+                   MovePlacementTests PreflightTests RegisteredKeySpaceDataTests StageCommandsTests StateReviewFixesTests \
+                   InstanceDurabilityProbeTests; do
             library="$library -class UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.$c"
           done
           ./tests/UiPath.Caching.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Tests -class UiPath.Caching.Tests.Redis.RedisConnectorSelectProbeTests

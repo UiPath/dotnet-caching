@@ -85,7 +85,7 @@ internal sealed class DriverKit : IAsyncDisposable
     public async Task SetLeaseFenceAsync()
     {
         var fence = new LeaseFence(Kit.Names.Lead(Group), MoveScripts.NewNonce());
-        await Kit.Db.StringSetAsync(fence.Key, fence.Token);
+        await Kit.ControlDb.StringSetAsync(fence.Key, fence.Token);
         Fence = fence;
     }
 

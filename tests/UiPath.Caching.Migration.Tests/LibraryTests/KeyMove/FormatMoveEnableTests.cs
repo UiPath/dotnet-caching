@@ -41,6 +41,64 @@ public sealed class FormatMoveEnableTests(TwoServerFixture fixture)
         kit.Reports.Should().NotContain(report => report.Kind == InstanceTransitionSequence.EnableRefusedAlert);
     }
 
+    // The documented handoff from a preview that stored the state outside the connection prefix.
+    [Fact]
+    public async Task A_format_move_state_left_outside_the_prefix_is_enabled_after_it_is_copied_under_it()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        await using var run = await FormatMoveRun.StartAsync(kit, sweeps: true);
+        await run.ToSweptAsync();
+        var source = kit.SrcMux.GetDatabase();
+        var unprefixed = run.State.StateKey;
+        var prefixed = (RedisKey)(kit.SrcPrefix + (string?)unprefixed);
+        (await source.KeyRenameAsync(prefixed, unprefixed)).Should().BeTrue();
+
+        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateNotInitial);
+        kit.Reports.Should().Contain((InstanceTransitionSequence.EnableRefusedAlert, $"{kit.Group}: record_survives"));
+
+        (await source.KeyCopyAsync(unprefixed, prefixed)).Should().BeTrue();
+        (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateCreated);
+        await source.KeyDeleteAsync(unprefixed);
+    }
+
+    // The same handoff for a move that was aborted on the preview: a node with no earlier view of the group reads it closed until the state is copied.
+    [Fact]
+    public async Task An_aborted_format_move_left_outside_the_prefix_is_written_again_after_its_state_is_copied_under_it()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = recovery.Kit;
+        await using var run = await FormatMoveRun.StartAsync(kit, sweeps: true);
+        await run.ToStageAsync(KeyMoveStates.Copying);
+        var off = await run.ToOffAsync();
+        var source = kit.SrcMux.GetDatabase();
+        var unprefixed = run.State.StateKey;
+        var prefixed = (RedisKey)(kit.SrcPrefix + (string?)unprefixed);
+        (await source.KeyRenameAsync(prefixed, unprefixed)).Should().BeTrue();
+
+        var missing = await RulesOfAFreshNodeAsync(kit.Group);
+        missing.Writes.Should().Be(WriteRule.FailClosed);
+        missing.Alerts.Should().Contain("state_missing");
+        var neverMoved = await RulesOfAFreshNodeAsync(kit.Group + "-never-moved");
+        neverMoved.Writes.Should().Be(WriteRule.Follow);
+        neverMoved.Alerts.Should().BeEmpty();
+
+        (await source.KeyCopyAsync(unprefixed, prefixed)).Should().BeTrue();
+        var copied = await RulesOfAFreshNodeAsync(kit.Group);
+        copied.Writes.Should().Be(WriteRule.Follow);
+        copied.Alerts.Should().BeEmpty();
+        (await run.State.Store.ReadAsync(kit.Group, Ct))!.Id.Should().Be(off.Id);
+        await source.KeyDeleteAsync(unprefixed);
+
+        async Task<GroupRules> RulesOfAFreshNodeAsync(string group)
+        {
+            var monitor = new GroupStateMonitor(run.State.Store, run.State.Options, run.State.Time);
+            monitor.Register([new GroupRegistration(group, Flagged: true, Listed: false)]);
+            await monitor.StepAsync(group, Ct);
+            return monitor.RulesFor(group);
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -91,7 +149,7 @@ public sealed class FormatMoveEnableTests(TwoServerFixture fixture)
         }
         else if (scenario == "not_swept")
         {
-            await run.State.Db.HashDeleteAsync(run.State.StateKey, StateFields.Swept);
+            await run.State.ControlDb.HashDeleteAsync(run.State.StateKey, StateFields.Swept);
         }
         else if (scenario == "claim_open")
         {
@@ -381,7 +439,7 @@ public sealed class FormatMoveEnableTests(TwoServerFixture fixture)
         await using var run = await FormatMoveRun.StartAsync(kit, sweeps: true, leaderDryRun: true);
         await run.ToSweptAsync();
         run.Kit.DryRuns.Should().Be(1);
-        (await run.State.Db.KeyTypeAsync(run.State.Names.DryRun(kit.Group))).Should().Be(RedisType.Hash);
+        (await run.State.ControlDb.KeyTypeAsync(run.State.Names.DryRun(kit.Group))).Should().Be(RedisType.Hash);
         await run.StopLeaderAsync();
         (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateCreated);
 
@@ -407,11 +465,11 @@ public sealed class FormatMoveEnableTests(TwoServerFixture fixture)
         };
 
         // An in-place node stamps the versions of its versioned caches on the raw database it moves (KeyMoveNode.cs:492, :807).
-        await new VersionRegistry([cache], kit.Time).StampAsync(run.State.Db, run.State.Names, kit.Group, Ct);
+        await new VersionRegistry([cache], kit.Time).StampAsync(run.State.ControlDb, run.State.Names, kit.Group, Ct);
         await run.ToSweptAsync();
-        (await run.State.Db.KeyTypeAsync(run.State.Names.Versions(kit.Group, VersionedCache))).Should().Be(RedisType.SortedSet);
-        (await run.State.Db.KeyTypeAsync(run.State.Names.VersionAnchors(kit.Group, VersionedCache))).Should().Be(RedisType.Hash);
-        (await run.State.Db.KeyTypeAsync(run.State.Names.VersionSeed(kit.Group, VersionedCache))).Should().Be(RedisType.String);
+        (await run.State.ControlDb.KeyTypeAsync(run.State.Names.Versions(kit.Group, VersionedCache))).Should().Be(RedisType.SortedSet);
+        (await run.State.ControlDb.KeyTypeAsync(run.State.Names.VersionAnchors(kit.Group, VersionedCache))).Should().Be(RedisType.Hash);
+        (await run.State.ControlDb.KeyTypeAsync(run.State.Names.VersionSeed(kit.Group, VersionedCache))).Should().Be(RedisType.String);
         await run.StopLeaderAsync();
         (await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct)).Code.Should().Be(MoveScripts.StateCreated);
 

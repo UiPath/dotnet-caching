@@ -50,6 +50,47 @@ public sealed class CutoverGateTests
     }
 
     [Fact]
+    public async Task A_closed_gate_logs_its_reason_at_debug_once_per_change_for_each_group()
+    {
+        var logger = new RecordingLogger();
+        var cutovers = Coordinator("a", _ => true, logger: logger);
+        cutovers.EvaluateCutovers();
+        _store.Nodes.AddRange([Node("a", "cut=g", "ap=app")]);
+        IEnumerable<string> Holds() => logger.Entries.Where(entry => entry.Level == LogLevel.Debug).Select(entry => entry.Message);
+
+        await cutovers.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
+
+        Holds().Should().Equal("The format gate is closed for group g: format_not_wanted.");
+
+        _store.WritesDown = true;
+        cutovers.Hold();
+        await cutovers.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
+
+        Holds().Should().Equal("The format gate is closed for group g: format_not_wanted.", "The format gate is closed for group g: state_not_written.");
+    }
+
+    [Fact]
+    public async Task A_reason_held_back_while_debug_is_off_is_logged_once_it_is_on()
+    {
+        var logger = new RecordingLogger { MinimumLevel = LogLevel.Information };
+        var cutovers = Coordinator("a", _ => true, logger: logger);
+        cutovers.EvaluateCutovers();
+        _store.Nodes.AddRange([Node("a", "cut=g", "ap=app")]);
+        IEnumerable<string> Holds() => logger.Entries.Where(entry => entry.Level == LogLevel.Debug).Select(entry => entry.Message);
+
+        await cutovers.RefreshAsync(Ct);
+        Holds().Should().BeEmpty();
+
+        logger.MinimumLevel = LogLevel.Debug;
+        await cutovers.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
+
+        Holds().Should().Equal("The format gate is closed for group g: format_not_wanted.");
+    }
+
+    [Fact]
     public async Task A_switch_that_cannot_be_recorded_keeps_the_gate_closed()
     {
         var cutovers = Coordinator("a", _ => true);
@@ -164,7 +205,9 @@ public sealed class CutoverGateTests
     [Fact]
     public async Task An_unreadable_node_list_keeps_the_last_decision_until_it_is_too_old_and_then_closes_the_gate()
     {
-        var cutovers = Coordinator("a", _ => true);
+        var logger = new RecordingLogger();
+        var cutovers = Coordinator("a", _ => true, logger: logger);
+        IEnumerable<string> Holds() => logger.Entries.Where(entry => entry.Level == LogLevel.Debug).Select(entry => entry.Message);
         cutovers.EvaluateCutovers();
         _store.Nodes.AddRange([Node("a", "cut=g", "ap=app")]);
         cutovers.Hold();
@@ -175,9 +218,14 @@ public sealed class CutoverGateTests
         (await cutovers.RefreshAsync(Ct)).Should().BeFalse();
         _clock.Advance(MaxViewAge - TimeSpan.FromSeconds(1));
         cutovers.Hold().Should().BeNull("Redis is down, and the last view is still young");
+        await cutovers.RefreshAsync(Ct);
+        Holds().Should().BeEmpty("the gate is still open");
         _clock.Advance(TimeSpan.FromSeconds(2));
 
         cutovers.Hold().Should().Be("view_stale");
+        await cutovers.RefreshAsync(Ct);
+        await cutovers.RefreshAsync(Ct);
+        Holds().Should().Equal("The format gate is closed for group g: view_stale.");
         _store.Down = false;
         await cutovers.RefreshAsync(Ct);
         cutovers.Hold().Should().BeNull();

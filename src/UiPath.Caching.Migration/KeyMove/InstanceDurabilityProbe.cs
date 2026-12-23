@@ -173,13 +173,13 @@ internal sealed class InstanceDurabilityProbe(
         }
 
         var key = names.DurabilityProbe(group, names.Cluster ? master.Slots[0].From : 0);
-        if (await channel.StateOwnerAsync(key).ConfigureAwait(false) is not { } owner || !EndPointMatch.Same(owner, endpoint))
+        if (await channel.ProbeOwnerAsync(key).ConfigureAwait(false) is not { } owner || !EndPointMatch.Same(owner, endpoint))
         {
             return new PrimaryResult(false, true, $"{TopologyChanged}:{endpoint}");
         }
 
         var life = options.KeyLife;
-        var barrier = new ServerBarrier(channel.StateDatabase, key, time, replicaFree: false) { Retries = 0, Timeout = options.Wait };
+        var barrier = new ServerBarrier(channel.ProbeDatabase, key, time, replicaFree: false) { Retries = 0, Timeout = options.Wait };
         var outcome = await barrier.WriteAndWaitAsync(transaction => _ = transaction.StringSetAsync(key, ProbeKeyValue, life), wayBack: false).ConfigureAwait(false);
         var confirmed = outcome == BarrierOutcome.Confirmed && barrier.LastProof is { } proof && generations.MatchesProof(side, generation, proof);
         return confirmed ? new PrimaryResult(true, true, null) : new PrimaryResult(false, true, $"{WaitUnconfirmed}:{endpoint}");
