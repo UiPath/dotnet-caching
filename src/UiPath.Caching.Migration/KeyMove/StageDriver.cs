@@ -406,7 +406,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
     private async Task<StepInput> InputAsync(string group, StateRecord state, GroupMemory memory, CancellationToken cancellationToken)
     {
-        await ObserveSourceViewAsync(group, state, cancellationToken).ConfigureAwait(false);
+        var source = await ObserveSourceViewAsync(group, state, cancellationToken).ConfigureAwait(false);
         var advertised = await ReadAdvertsAsync(group, cancellationToken).ConfigureAwait(false);
         var fresh = Fresh(advertised);
         var stage = StepPlanner.StageFlagOf(state);
@@ -439,7 +439,8 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             () => services.Retire is { } gate ? gate.CheckAsync(group, state, cancellationToken) : Task.FromResult(new RetireVerdict(false, 0, Complete: false)),
             services.Sets is { } sets && sets.Holds(group) ? side => sets.LatestResidueAsync(group, state.Id, side, cancellationToken, side == DrainSides.New && holdSets) : null)
         {
-            StreamsLeft = services.Streams is { } streams ? () => streams.LeftAsync(group, state, cancellationToken) : null,
+            StreamsLeft = services.Streams?.For(group, state, cancellationToken),
+            SourceAdvertised = source,
             ConflictDetail = conflict == KeyMoveGateIds.InstanceStateBeforeKeyMove ? services.Monitor?.ConflictDetail(group) : null,
         };
     }
@@ -460,18 +461,19 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
 
     // An instance move's gates judge each side's view by how long this leader has seen it unchanged, so every pass feeds them, not only a pass that reaches a gate.
     // A group whose move is done and durable reads nothing more of the sides. A done record that is not durable is an interrupted close, which runs the close gate again.
-    // The source is read before the destination, so its read does not age the destination sample the step plans from.
-    private Task ObserveSourceViewAsync(string group, StateRecord state, CancellationToken cancellationToken)
+    // The source is read before the destination, so its read does not age the destination sample the step plans from. The adverts it read go to the
+    // planner; null for a group that reads no source view or a read that failed.
+    private Task<IReadOnlyList<NodeAdvert>?> ObserveSourceViewAsync(string group, StateRecord state, CancellationToken cancellationToken)
     {
         if (!IsInstanceGroup(group) || services.Gates is not { } gates)
         {
-            return Task.CompletedTask;
+            return Task.FromResult<IReadOnlyList<NodeAdvert>?>(null);
         }
 
         if (ReadsNoSideViews(state))
         {
             ForgetViews(group);
-            return Task.CompletedTask;
+            return Task.FromResult<IReadOnlyList<NodeAdvert>?>(null);
         }
 
         return gates.ObserveSourceAsync(group, cancellationToken);

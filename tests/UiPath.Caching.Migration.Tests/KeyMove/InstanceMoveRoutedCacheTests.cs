@@ -113,14 +113,24 @@ public sealed class InstanceMoveRoutedCacheTests(TwoServerFixture fixture) : Rou
         (await rig.Raw(other).KeyExistsAsync(rig.Data(other, "k"))).Should().BeFalse();
     }
 
+    // The way back at copied announces on the source alone once its leader stamped it, so the destination stream its retire drains stops growing under a
+    // steady write load; before the stamp it announces on both, for a node of an older build left behind at forward copied.
     [Theory]
-    [InlineData(KeyMoveStates.Copying, 2, 2)]
-    [InlineData(InstanceMoveRig.DoneSwept, 0, 2)]
-    [InlineData(KeyMoveStates.Off, 2, 0)]
-    public async Task A_set_and_a_remove_are_announced_on_the_instances_the_state_publishes_on(string stage, int onSource, int onDestination)
+    [InlineData(KeyMoveStates.Copying, false, false, 2, 2)]
+    [InlineData(InstanceMoveRig.DoneSwept, false, false, 0, 2)]
+    [InlineData(KeyMoveStates.Off, false, false, 2, 0)]
+    [InlineData(KeyMoveStates.Copying, true, false, 2, 2)]
+    [InlineData(KeyMoveStates.Copied, true, false, 2, 2)]
+    [InlineData(KeyMoveStates.Copied, true, true, 2, 0)]
+    public async Task A_set_and_a_remove_are_announced_on_the_instances_the_state_publishes_on(string stage, bool reverse, bool sourceOnly, int onSource, int onDestination)
     {
-        await using var rig = await InstanceMoveRig.OpenAsync(fixture);
-        await rig.UseAsync(stage);
+        await using var rig = await InstanceMoveRig.OpenAsync(fixture, reverse);
+        var state = await rig.UseAsync(stage, reverse);
+        if (sourceOnly)
+        {
+            rig.Runtime.Current = state.With((StateFields.WayBackSourceOnly, state.Id));
+        }
+
         var destination = new FakeBus();
         var routed = Routed(rig, destination: destination);
 

@@ -4,6 +4,9 @@ internal static partial class StepPlanner
 {
     private const string StagePending = "stage_pending";
 
+    // The holdout reported while the source node list could not be read on this pass.
+    private const string SourceUnread = "src_unread";
+
     // The abort: preparing or switching back to off; nothing was moved, so the new side holds no set. A group releases any held claim on the way.
     private static async Task<StepPlan> Reverse6Async(StepInput i) =>
         await SetsLeftAsync(i, DrainSides.New, ReceivingNotEmpty, KeyMoveGateIds.WayBackSetsDrained).ConfigureAwait(false)
@@ -60,8 +63,55 @@ internal static partial class StepPlanner
         return new StepPlan(StepKind.Transit, new TransitionSpec("X9", KeyMoveStates.Copied, "rev", 1, WayBack: true, PostFields: post, PostDelete: delete));
     }
 
-    // Sweep only after a complete inventory under this identity and a current pass confirming the counts.
+    // The stamp that lets the nodes of an instance move stop publishing on the destination, which the retire drains, written with whatever the step does.
     private static async Task<StepPlan> FromCopiedBackAsync(StepInput i, StepSide side)
+    {
+        // A group with no stream to retire, such as one on Pub/Sub or with broadcast off, keeps publishing on both instances and needs no stamp.
+        var plan = await CopiedBackStepAsync(i, side).ConfigureAwait(false);
+        if (!StartGates.SidesOnInstances(i) || i.StreamsLeft is null)
+        {
+            return plan;
+        }
+
+        var stamped = i.State.Field(StateFields.WayBackSourceOnly) == i.State.Id;
+        var holdouts = SourceOnlyHoldouts(i);
+        if (!stamped && AllAcknowledge(i) && holdouts == string.Empty)
+        {
+            return plan with { Fields = [.. plan.FieldList, (StateFields.WayBackSourceOnly, i.State.Id)] };
+        }
+
+        // A step that waits names the nodes that hold the stamp back, or, once it is written, the nodes of an earlier build that still publish on the
+        // destination, whose writes a stream retire may then wait on.
+        var nodes = stamped ? EarlierBuilds(i) : holdouts;
+        var detail = stamped ? $"publishing={nodes}" : nodes;
+        return plan.Kind == StepKind.None && nodes.Length > 0
+            ? plan with { Alerts = [.. plan.AlertList, new StageAlert(StagePending, $"{KeyMoveGateIds.WayBackSourceOnly}:{detail}")] }
+            : plan;
+    }
+
+    // The nodes that keep the way back at copied publishing on the destination: those of either node list, stale ones included, of a build that takes the
+    // destination alone in forward copying or copied while no advert of theirs acknowledged it. Such a node, left behind by the turn back, hears only what is
+    // published there. The router refreshes its two adverts apart, so a node may be listed on one instance only, or, restarted on an earlier build under the
+    // same identity, by an advert of each build: a node takes both sides only when every advert it has says so. Empty for none; a node list that could not
+    // be read holds the stamp back as well.
+    private static string SourceOnlyHoldouts(StepInput i)
+    {
+        if (i.SourceAdvertised is not { } source)
+        {
+            return SourceUnread;
+        }
+
+        return string.Join(',', i.Advertised.Concat(source).GroupBy(a => a.Node, StringComparer.Ordinal)
+            .Where(node => !node.All(a => a.ListensOnBoth) && !node.Any(a => a.Acknowledges(i.Group, i.State)))
+            .Select(node => node.Key));
+    }
+
+    // The nodes of either node list whose build publishes on the destination at the way back at copied whatever the stamp says.
+    private static string EarlierBuilds(StepInput i) =>
+        string.Join(',', i.Advertised.Concat(i.SourceAdvertised ?? []).GroupBy(a => a.Node, StringComparer.Ordinal).Where(node => !node.All(a => a.ListensOnBoth)).Select(node => node.Key));
+
+    // Sweep only after a complete inventory under this identity and a current pass confirming the counts.
+    private static async Task<StepPlan> CopiedBackStepAsync(StepInput i, StepSide side)
     {
         if (!AllAcknowledge(i))
         {
@@ -97,6 +147,12 @@ internal static partial class StepPlanner
         if (await SetsLeftAsync(i, DrainSides.New, ReceivingNotEmpty, KeyMoveGateIds.WayBackSetsDrained).ConfigureAwait(false) is { } sets)
         {
             return sets;
+        }
+
+        // Over two instances the destination is retired only once the stamp is written, so the nodes that read it stop adding to what the retire drains.
+        if (StartGates.SidesOnInstances(i) && i.StreamsLeft is not null && i.State.Field(StateFields.WayBackSourceOnly) != i.State.Id)
+        {
+            return StepPlan.Wait(ReceivingNotEmpty, $"{KeyMoveGateIds.WayBackStreamsDrained}:{KeyMoveGateIds.WayBackSourceOnly}");
         }
 
         if (await StreamsLeftAsync(i, ReceivingNotEmpty, KeyMoveGateIds.WayBackStreamsDrained).ConfigureAwait(false) is { } streams)

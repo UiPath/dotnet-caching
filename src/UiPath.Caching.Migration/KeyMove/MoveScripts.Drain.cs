@@ -90,14 +90,15 @@ internal sealed partial class MoveScripts
         """;
 
     // STREAMRETIRE, the other side. KEYS 1 stream, 2 ctl. ARGV 1 id, 2 side, 3 approved entry count ('-' none), 4 approved pending total ('-' none),
-    // 5.. pairs of an abandoned group name and the last-delivered id it was approved at. Checks in order: identity, durable, side, approval arguments,
-    // absence, discard counts, drain test, delete. A group that moved off its approved id is live again. Entries with no live group (none, or every
+    // 5 approved last entry id (empty for none), 6.. pairs of an abandoned group name and the last-delivered id it was approved at. Checks in order:
+    // identity, durable, side, approval arguments, absence, discard counts and last entry, drain test, delete. The last entry binds a discard to the
+    // stream it inspected: a stream deleted and written again has other ids, so it needs consent of its own. A group that moved off its approved id is live again. Entries with no live group (none, or every
     // one abandoned) are not drained: only a discard with both counts deletes them.
     internal const string StreamRetireScript = DrainPrefix + $$"""
         if ARGV[2] == target(c) then return -2 end
         local disc = (ARGV[3] ~= '{{NoApproval}}')
         local alen, apend = whole(ARGV[3]), whole(ARGV[4])
-        if disc and ((not alen) or alen < 0 or (not apend) or apend < 0) then return -8 end
+        if disc and ((not alen) or alen < 0 or (not apend) or apend < 0 or ARGV[5] == nil) then return -8 end
         if redis.call('EXISTS', KEYS[1]) == 0 then return 2 end
         local function flat(a) local m = {} for i = 1, #a, 2 do m[a[i]] = a[i + 1] end return m end
         local function idge(a, b)
@@ -112,7 +113,7 @@ internal sealed partial class MoveScripts
         local last = nil
         if len > 0 then last = redis.call('XREVRANGE', KEYS[1], '+', '-', 'COUNT', 1)[1][1] end
         local approved = {}
-        for i = 5, #ARGV - 1, 2 do approved[ARGV[i]] = ARGV[i + 1] end
+        for i = 6, #ARGV - 1, 2 do approved[ARGV[i]] = ARGV[i + 1] end
         local pend, ok, live = 0, true, 0
         for _, gr in ipairs(groups) do
           local g = flat(gr)
@@ -125,12 +126,30 @@ internal sealed partial class MoveScripts
         end
         if len > 0 and live == 0 then ok = false end
         if disc then
-          if len ~= alen or pend ~= apend then return -4 end
+          if len ~= alen or pend ~= apend or (last or '') ~= ARGV[5] then return -4 end
         elseif not ok then
           return 0
         end
         redis.call('UNLINK', KEYS[1])
         return 1
+        """;
+
+    // STREAMSNAP, read only. KEYS 1 stream. Returns the length, the last entry id ('' for none) and, per group, its name, pending count and
+    // last-delivered id, all from one moment, for the approval of a discard.
+    internal const string StreamSnapshotScript = """
+        if redis.call('EXISTS', KEYS[1]) == 0 then return {0, '', {}} end
+        local len = redis.call('XLEN', KEYS[1])
+        local last = ''
+        if len > 0 then last = redis.call('XREVRANGE', KEYS[1], '+', '-', 'COUNT', 1)[1][1] end
+        local out = {}
+        for _, gr in ipairs(redis.call('XINFO', 'GROUPS', KEYS[1])) do
+          local g = {}
+          for i = 1, #gr, 2 do g[gr[i]] = gr[i + 1] end
+          out[#out + 1] = g['name']
+          out[#out + 1] = g['pending']
+          out[#out + 1] = g['last-delivered-id']
+        end
+        return {len, last, out}
         """;
 
     // STREAMGRPDEL, the other side. KEYS 1 stream, 2 ctl. ARGV 1 id, 2 side, 3.. group names. Destroys the named groups and returns how many existed.
@@ -142,7 +161,8 @@ internal sealed partial class MoveScripts
         return n
         """;
 
-    // SDRAINSET, the per-stream, per-side mark on the state hash. KEYS 1 state. ARGV 1 id, 2 moveId, 3 dir, 4 field, 5 side, 6 count, 7 cleanup.
+    // SDRAINSET, the per-stream, per-side mark on the state hash. KEYS 1 state. ARGV 1 id, 2 moveId, 3 dir, 4 field, 5 side, 6 count, 7 cleanup,
+    // 8 the field of the stream's discard approval, deleted with the mark so it never covers a stream made after the retire (optional).
     internal const string DrainMarkScript = $$"""
         if string.sub(ARGV[4], 1, 3) ~= '{{DrainMarkPrefix}}' or (ARGV[5] ~= '{{DrainSides.Old}}' and ARGV[5] ~= '{{DrainSides.New}}') or #ARGV[4] > {{MaxDrainMarkBytes}} then return -8 end
         if string.sub(ARGV[4], -(#ARGV[5] + 1)) ~= ':' .. ARGV[5] then return -8 end
@@ -150,11 +170,22 @@ internal sealed partial class MoveScripts
         if s[1] ~= ARGV[1] or s[4] ~= '1' then return -1 end
         if s[2] ~= ARGV[2] or s[3] ~= ARGV[3] then return -2 end
         if s[5] ~= '1' and ARGV[7] ~= '1' then return -8 end
+        if ARGV[8] then redis.call('HDEL', KEYS[1], ARGV[8]) end
         local v = ARGV[2] .. ':' .. ARGV[3] .. ':' .. ARGV[5] .. ':' .. ARGV[6]
         local old = redis.call('HGET', KEYS[1], ARGV[4])
         local own = ARGV[2] .. ':' .. ARGV[3] .. ':'
         if old and string.sub(old, 1, #own) == own then return 2 end
         redis.call('HSET', KEYS[1], ARGV[4], v)
+        return 1
+        """;
+
+    // SDISCTAKE, spends a discard approval before the delete it allows. The stream and the state may be on two servers, so the two cannot be one step:
+    // an approval spent first can only be asked for again, while one spent after could cover a stream made between the delete and the mark.
+    // KEYS 1 state. ARGV 1 id, 2 field, 3 the approval as it was read, 4 its spent form.
+    internal const string DiscardTakeScript = $$"""
+        if redis.call('HGET', KEYS[1], '{{StateFields.Id}}') ~= ARGV[1] then return -1 end
+        if redis.call('HGET', KEYS[1], ARGV[2]) ~= ARGV[3] then return 0 end
+        redis.call('HSET', KEYS[1], ARGV[2], ARGV[4])
         return 1
         """;
 
@@ -257,12 +288,12 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>STREAMRETIRE: deletes the other side's stream once drained, or once an approved discard still matches.</summary>
-    public Task<long> StreamRetireAsync(RedisKey stream, RedisKey control, string id, string side, (long Length, long Pending)? discard, IReadOnlyList<(string Group, string Position)> abandoned)
+    public Task<long> StreamRetireAsync(RedisKey stream, RedisKey control, string id, string side, (long Length, long Pending, string Last)? discard, IReadOnlyList<(string Group, string Position)> abandoned)
     {
         ArgumentNullException.ThrowIfNull(abandoned);
         RedisValue[] arguments =
         [
-            id, side, discard is { } d ? (RedisValue)d.Length : NoApproval, discard is { } p ? (RedisValue)p.Pending : NoApproval, .. abandoned.SelectMany(a => new RedisValue[] { a.Group, a.Position }),
+            id, side, discard is { } d ? (RedisValue)d.Length : NoApproval, discard is { } p ? (RedisValue)p.Pending : NoApproval, discard is { } l ? l.Last : NoApproval, .. abandoned.SelectMany(a => new RedisValue[] { a.Group, a.Position }),
         ];
         return DrainLongAsync(StreamRetireScript, stream, control, arguments);
     }
@@ -277,11 +308,16 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>SDRAINSET: marks one side of one stream drained, under the state's identity, move and direction.</summary>
-    public async Task<long> DrainMarkAsync(RedisKey state, string id, string moveId, string direction, string stream, string side, long count, bool cleanup)
+    public async Task<long> DrainMarkAsync(RedisKey state, string id, string moveId, string direction, string stream, string side, long count, bool cleanup, string? discardField = null)
     {
         var field = CheckDrainMarkField(stream, side);
-        return (long)await DrainEvaluateAsync(DrainMarkScript, [state], [id, moveId, direction, field, side, count, cleanup ? "1" : "0"]).ConfigureAwait(false);
+        RedisValue[] arguments = [id, moveId, direction, field, side, count, cleanup ? "1" : "0"];
+        return (long)await DrainEvaluateAsync(DrainMarkScript, [state], discardField is null ? arguments : [.. arguments, discardField]).ConfigureAwait(false);
     }
+
+    /// <summary>SDISCTAKE: replaces the discard approval in <paramref name="field"/> with its spent form, once, while the field still holds <paramref name="approval"/>.</summary>
+    public async Task<bool> DiscardTakeAsync(RedisKey state, string id, string field, string approval, string spent) =>
+        (long)await DrainEvaluateAsync(DiscardTakeScript, [state], [id, field, approval, spent]).ConfigureAwait(false) == Written;
 
     /// <summary>Throws when the mark field of the stream is too long to write, so a retire can check it before it deletes anything.</summary>
     internal static string CheckDrainMarkField(string stream, string side)
