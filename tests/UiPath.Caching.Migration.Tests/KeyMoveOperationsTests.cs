@@ -65,6 +65,21 @@ public class KeyMoveOperationsTests
     }
 
     [Fact]
+    public void The_status_leaves_out_an_abandonment_of_a_stream_that_is_marked_drained()
+    {
+        var bare = State(KeyMoveStates.Copied, "fwd");
+        var values = new Dictionary<string, string>
+        {
+            [$"{StateFields.ApprovalPrefix}{ApprovalKinds.StreamGroupAbandon}:6:orders/urn:a"] = new Approval(ApprovalKinds.StreamGroupAbandon, bare.Identity, "1-0", "op", "ok").Encode(),
+            [MoveScripts.DrainMarkField("orders", DrainSides.Old)] = $"7:fwd:{DrainSides.Old}:0",
+        };
+
+        var status = KeyMoveOperations.StatusOf("g", bare with { MoveId = 7, Values = values, FieldNames = [.. values.Keys] });
+
+        status.Approvals.Should().BeEmpty();
+    }
+
+    [Fact]
     public void A_state_with_no_wait_holds_or_approvals_shows_none()
     {
         var values = new Dictionary<string, string> { [StateFields.BlockedAt] = "123" };

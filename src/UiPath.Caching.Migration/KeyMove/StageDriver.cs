@@ -6,9 +6,9 @@ namespace UiPath.Caching.Migration.KeyMove;
 /// <summary>The leader's loop for each group: reads the state and the fresh adverts, asks the step logic for the next step, and runs it, checking the lease before every write.</summary>
 internal sealed partial class StageDriver(StageDriverServices services, StageDriverOptions options, KeyMoveStateOptions stateOptions, FlagViews flags, ViewStability stability, TimeProvider time)
 {
-    private const string AlreadyRunning = "The driver is already running; stop it before it is started again.";
+    internal static readonly TimeSpan DirectAlertEvery = TimeSpan.FromMinutes(1);
 
-    private static readonly TimeSpan DirectAlertEvery = TimeSpan.FromMinutes(1);
+    private const string AlreadyRunning = "The driver is already running; stop it before it is started again.";
 
     private readonly ConcurrentDictionary<string, GroupMemory> _memory = new(StringComparer.Ordinal);
     private readonly StandardInventoryFlights _standard = new(services.Data, time);

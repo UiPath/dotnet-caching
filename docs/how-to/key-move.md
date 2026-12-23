@@ -323,7 +323,7 @@ Support releases the exact quarantined identity under the destination lease. If 
 
 ## Stream drain of an instance move
 
-The close and the way back retire each topic stream on the side they leave: the stream is deleted once every consumer group on it has read and acknowledged every entry. Until then the group stays at `Copied`. A `drain_pending` alert, raised after 5 minutes, names the stream and at most 5 consumer groups that hold it, each with its pending count and, on Redis 7.0 or later, its lag: `{stream} held by {group} (pending 1, lag 2)`. A consumer group is named for its node. When no group is left to read the entries of a stream, the alert says `{stream} held by no consumer group: only a discard removes its entries`.
+The close and the way back retire each topic stream on the side they leave: the stream is deleted once every consumer group on it has read and acknowledged every entry. Until then the group stays at `Copied`. A `drain_pending` alert, raised after 5 minutes, names the stream and at most 5 consumer groups that hold it, each with its pending count and, on Redis 7.0 or later, its lag: `{stream} held by {group} (pending 1, lag 2)`. A consumer group is named for its node. When no group is left to read the entries of a stream, the alert says `{stream} held by no consumer group: only a discard removes its entries`. The alert is raised again, at most once a minute, when other groups hold the stream.
 
 A node that was replaced leaves its consumer group behind. The leader destroys the group of a node that left or went stale in the node list. Once the node's entry is gone, and while some node in the list is fresh, it also destroys a group when:
 

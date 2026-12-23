@@ -143,6 +143,7 @@ internal sealed class NodeListStore(IRedisConnector redis, RedisKey key)
         return (now, entries);
     }
 
+    /// <summary>Removes the advertisements that still hold the stamp they were read with.</summary>
     public async Task PruneAsync(IReadOnlyCollection<StoredAdvertisement> stale, CancellationToken cancellationToken)
     {
         if (stale.Count == 0)

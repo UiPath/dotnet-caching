@@ -613,8 +613,6 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await DeleteAsync(TwoServerFixture.Dst!);
     }
 
-    // Every router writes the same node list, and the two-server tests run one at a time, so an entry left by an earlier test would hold the start's node list and flag checks.
-    // A rewire starts a new driver loop, which StartNodeAsync had stopped, and the loop steps at once. The gate is held until the loop is stopped again, so only the fleet's own steps move the group.
     private static KeyMoveCacheRegistration MoveCache(string name, string libraryPrefix) => new()
     {
         Name = name,
@@ -624,6 +622,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, libraryPrefix + "n", name),
     };
 
+    // Every router writes the same node list, and the two-server tests run one at a time, so an entry left by an earlier test would hold the start's node list and flag checks.
+    // A rewire starts a new driver loop, which StartNodeAsync had stopped, and the loop steps at once. The gate is held until the loop is stopped again, so only the fleet's own steps move the group.
     private static async Task RewireAsync(KeyMoveNode node)
     {
         node.Groups.TryEnter(Group).Should().BeTrue("no step runs while the fleet rewires");

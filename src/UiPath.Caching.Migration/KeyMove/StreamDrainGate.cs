@@ -58,7 +58,12 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         var name = field[StateFields.ApprovalPrefix.Length..];
         var colon = name.IndexOf(CountSeparator, StringComparison.Ordinal);
         var kind = colon < 0 ? string.Empty : name[..colon];
-        return kind is ApprovalKinds.StreamGroupAbandon or ApprovalKinds.StreamDrainDiscard
+        if (kind == ApprovalKinds.StreamGroupAbandon)
+        {
+            return IsUsableAbandonment(state, field, name[(colon + 1)..]) ? kind : null;
+        }
+
+        return kind == ApprovalKinds.StreamDrainDiscard
             && Approval.TryParse(kind, state.Field(field)) is { } approval && approval.Identity == state.Identity && approval.Evidence != SpentEvidence
                 ? kind
                 : null;
@@ -180,6 +185,19 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
 
         var evidence = string.Create(CultureInfo.InvariantCulture, $"{snapshot.Length}{CountSeparator}{pending}{CountSeparator}{snapshot.Last}");
         return await StoreAsync(group, state, DiscardField(stream), ApprovalKinds.StreamDrainDiscard, evidence, confirm, operatorId, cancellationToken).ConfigureAwait(false);
+    }
+
+    // The rest of the field is the length of the stream name, the name and the group. Where the group stands now is not in the state.
+    private static bool IsUsableAbandonment(StateRecord state, string field, string rest)
+    {
+        var colon = rest.IndexOf(CountSeparator, StringComparison.Ordinal);
+        if (colon < 0 || !int.TryParse(rest.AsSpan(0, colon), NumberStyles.None, CultureInfo.InvariantCulture, out var length) || length > rest.Length - colon - 2)
+        {
+            return false;
+        }
+
+        var stream = rest.Substring(colon + 1, length);
+        return Approved(state, stream).ContainsKey(field[AbandonField(stream).Length..]);
     }
 
     private static bool IsNoGroup(RedisServerException ex) => ex.Message.StartsWith(NoGroup, StringComparison.OrdinalIgnoreCase);
@@ -323,31 +341,32 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         }
     }
 
-    // The stream, then the groups that hold it by the rule of the retire script; the lag is shown only where the server reports one.
-    private async Task<string> WaitingDetailAsync(StateRecord state, string stream)
+    // The alert text, and the names of all groups that hold the stream, which is null when they could not be read.
+    private async Task<(string Detail, string? Holding)> WaitingDetailAsync(StateRecord state, string stream)
     {
         try
         {
             var (side, _) = DrainedSide(state);
             var snapshot = await SnapshotAsync(side, stream).ConfigureAwait(false);
-            var holding = Live(state, stream, snapshot)
+            var live = Live(state, stream, snapshot).ToList();
+            var holding = live
                 .Where(g => g.Pending > 0 || AbsentStreamGroups.Before(g.Delivered, snapshot.Last))
                 .OrderBy(g => g.Name, StringComparer.Ordinal)
-                .Take(NamedInAlert)
                 .ToList();
+            var names = string.Join(GroupSeparator, holding.Select(g => g.Name));
             if (holding.Count == 0)
             {
-                return snapshot.Length > 0 ? $"{stream} held by no consumer group: only a discard removes its entries" : stream;
+                return (live.Count == 0 && snapshot.Length > 0 ? $"{stream} held by no consumer group: only a discard removes its entries" : stream, names);
             }
 
             var lags = (await GroupsAsync(side, stream).ConfigureAwait(false)).ToDictionary(g => g.Name, g => g.Lag, StringComparer.Ordinal);
-            return $"{stream} held by {string.Join(", ", holding.Select(g => lags.GetValueOrDefault(g.Name) is { } lag
+            return ($"{stream} held by {string.Join(", ", holding.Take(NamedInAlert).Select(g => lags.GetValueOrDefault(g.Name) is { } lag
                 ? string.Create(CultureInfo.InvariantCulture, $"{g.Name} (pending {g.Pending}, lag {lag})")
-                : string.Create(CultureInfo.InvariantCulture, $"{g.Name} (pending {g.Pending})")))}";
+                : string.Create(CultureInfo.InvariantCulture, $"{g.Name} (pending {g.Pending})")))}", names);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
-            return stream;
+            return (stream, null);
         }
     }
 
@@ -412,9 +431,13 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
 
                 return await MarkAsync(group, state, stream, retired).ConfigureAwait(false);
             case MoveScripts.StreamNotDrained:
-                if (NoteWaiting(group, stream, state.Id))
+                if (NoteWaiting(group, stream, state.Id) is { } waiting)
                 {
-                    report?.Invoke(DrainPendingAlert, await WaitingDetailAsync(state, stream).ConfigureAwait(false));
+                    var (detail, holding) = await WaitingDetailAsync(state, stream).ConfigureAwait(false);
+                    if (waiting.Tells(holding))
+                    {
+                        report?.Invoke(DrainPendingAlert, detail);
+                    }
                 }
 
                 return StreamRetireOutcome.NotDrained;
@@ -476,11 +499,17 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         }
     }
 
-    // True once, when the wait has lasted long enough to alert.
-    private bool NoteWaiting(string group, string stream, string stateId)
+    // The wait, once it has lasted long enough to alert and the groups were not read for an alert within the interval of the driver's alerts.
+    private Waiting? NoteWaiting(string group, string stream, string stateId)
     {
         var waiting = _waiting.GetOrAdd((group, stream, stateId), _ => new Waiting(time.GetTimestamp()));
-        return time.GetElapsedTime(waiting.Since) >= _pendingAlert && waiting.TryAlert();
+        if (time.GetElapsedTime(waiting.Since) < _pendingAlert || (waiting.Read is { } read && time.GetElapsedTime(read) < StageDriver.DirectAlertEvery))
+        {
+            return null;
+        }
+
+        waiting.Read = time.GetTimestamp();
+        return waiting;
     }
 
     private readonly record struct SnapshotGroup(string Name, long Pending, string Delivered);
@@ -491,10 +520,23 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
 
     private sealed class Waiting(long since)
     {
-        private int _alerted;
+        private bool _told;
+        private string? _holding;
 
         public long Since { get; } = since;
 
-        public bool TryAlert() => Interlocked.Exchange(ref _alerted, 1) == 0;
+        public long? Read { get; set; }
+
+        /// <summary>Whether to alert: the first time, and then when other groups hold the stream.</summary>
+        public bool Tells(string? holding)
+        {
+            if (_told && (holding is null || holding == _holding))
+            {
+                return false;
+            }
+
+            (_told, _holding) = (true, holding);
+            return true;
+        }
     }
 }

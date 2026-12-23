@@ -292,7 +292,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         kit.Time.Advance(TimeSpan.FromMinutes(6));
         await Retire(gate, kit, state);
 
-        var detail = kit.Reports.Should().ContainSingle().Which.Item2;
+        var detail = kit.Reports.Should().ContainSingle().Which.Detail;
         detail.Should().StartWith($"{Stream} held by g1 (pending 1").And.Contain("g5 (pending 0").And.NotContain("g6");
     }
 
@@ -636,6 +636,58 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         await FluentActions.Awaiting(() => drain.LookAsync(kit.Group, state, () => Task.FromResult<DrainNodeList?>(null), stopped.Token)).Should().ThrowAsync<OperationCanceledException>();
 
         reads.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task The_alert_prints_only_the_stream_when_the_groups_caught_up_before_it_was_read()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(WitnessHooks: true));
+        var (gate, state) = await ReadyAsync(kit);
+        var db = kit.RawSrc;
+        await db.StreamAddAsync(Stream, "f", "1");
+        await db.StreamCreateConsumerGroupAsync(Stream, "slow", "0-0");
+        kit.BeforeScript = (_, script) =>
+        {
+            if (script == MoveScripts.StreamSnapshotScript)
+            {
+                db.StreamReadGroup(Stream, "slow", "c", ">", noAck: true);
+            }
+        };
+
+        (await AlertAsync(gate, kit, state)).Should().Be(Stream);
+    }
+
+    [Fact]
+    public async Task The_alert_is_raised_again_when_other_groups_hold_the_stream()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (gate, state) = await ReadyAsync(kit, abandonIdle: TimeSpan.Zero);
+        var db = kit.RawSrc;
+        await db.StreamAddAsync(Stream, "f", "1");
+        string[] named = ["g1", "g2", "g3", "g4", "g5"];
+        foreach (var name in named.Append("g6"))
+        {
+            await db.StreamCreateConsumerGroupAsync(Stream, name, "0-0");
+        }
+
+        await AlertAsync(gate, kit, state);
+        kit.Time.Advance(TimeSpan.FromMinutes(2));
+        await Retire(gate, kit, state);
+        kit.Reports.Should().ContainSingle("the same groups hold the stream");
+
+        foreach (var name in named)
+        {
+            (await gate.ApproveAbandonAsync(kit.Group, state, Stream, name, StreamDrainGate.AbandonConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
+        }
+
+        state = (await kit.ReadStateAsync())!;
+        await Retire(gate, kit, state);
+        kit.Reports.Should().ContainSingle("the alert waits for its interval");
+        kit.Time.Advance(TimeSpan.FromMinutes(1));
+        await Retire(gate, kit, state);
+
+        kit.Reports.Should().HaveCount(2);
+        kit.Reports[1].Detail.Should().StartWith($"{Stream} held by g6 (pending 0");
     }
 
     [Fact]
@@ -1124,7 +1176,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         await Retire(gate, kit, state);
         kit.Time.Advance(TimeSpan.FromMinutes(6));
         await Retire(gate, kit, state);
-        return kit.Reports.Should().ContainSingle().Which.Item2;
+        return kit.Reports.Should().ContainSingle().Which.Detail;
     }
 
     private static Task<StreamRetireOutcome> Retire(StreamDrainGate gate, TwoServerKit kit, StateRecord state) =>
