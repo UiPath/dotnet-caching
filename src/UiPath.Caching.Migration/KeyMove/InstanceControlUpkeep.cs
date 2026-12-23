@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace UiPath.Caching.Migration.KeyMove;
 
 internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTransitionSequence sequence, StateStore store, InstanceClaimRecovery claims, KeyMoveStateOptions options, TimeProvider time, Action<string, string>? report = null, IFinishedFormatMoves? finishedFormat = null, Action<string, string, string>? alert = null, Func<string, CancellationToken, Task<StateRecord?>>? reread = null) : IControlUpkeep
@@ -71,10 +73,10 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
             switch (verdict)
             {
                 case UpkeepVerdict.IdentityConflict:
-                    report?.Invoke(KeyMoveGateIds.IdentityConflict, group);
+                    Report(KeyMoveGateIds.IdentityConflict, group, cancellationToken);
                     return;
                 case UpkeepVerdict.Rebuild:
-                    report?.Invoke(srcMissing ? "src_records_missing" : "rebuild", group);
+                    Report(srcMissing ? "src_records_missing" : "rebuild", group, cancellationToken);
                     var result = await RebuildAsync(group, state, sequenceOptions, cancellationToken).ConfigureAwait(false);
                     if (result.Outcome != TransitionOutcome.Completed)
                     {
@@ -88,7 +90,7 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
-            report?.Invoke("upkeep_failed", ex.Message);
+            Report("upkeep_failed", ex.Message, cancellationToken);
         }
     }
     // The conflict of an enable made before a finished key move, with the text for it; null for any other conflict. The source read is only a diagnosis, bounded on its own: a failure or a stall of it leaves the plain conflict.
@@ -170,7 +172,7 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
         // Delivered outside the catch: a failure of the callback is not a failed look, and adds no second alert.
         if (found is { } raised)
         {
-            Raise(group, raised.Code, raised.Detail);
+            Raise(group, raised.Code, raised.Detail, cancellationToken);
         }
     }
     private static (UpkeepVerdict Verdict, (long Ep, string Id)? SrcAhead) Classify(IReadOnlyList<(RecordSide Side, int Slot, IReadOnlyDictionary<string, string> Fields)> all, StateRecord state)
@@ -230,6 +232,19 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
     private static bool HoldsUnownedFence(IReadOnlyDictionary<string, string> fields, long ep) =>
         fields.TryGetValue(MoveScripts.ExitFenceEpochField, out var fence) && long.TryParse(fence, out var fenced) && fenced > ep;
 
+    // The callback belongs to the caller: its failure is no failure of the upkeep, and only the upkeep's own cancellation passes through.
+    private static void Deliver(string code, Action send, CancellationToken cancellationToken)
+    {
+        try
+        {
+            send();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
+        {
+            Trace.TraceError($"A key move alert handler threw on '{code}': {ex.Message}");
+        }
+    }
+
     // The claim comes after the records: its OPEN restore recreates im: from ct, and the mirror follows.
     private async Task RecoverClaimsAsync(string group, SequenceOptions? sequenceOptions, CancellationToken cancellationToken) =>
         await claims.RefreshAsync(
@@ -239,14 +254,17 @@ internal sealed class InstanceControlUpkeep(IRecordReader records, InstanceTrans
             (expected, ct) => sequence.RepairPublishedOffAsync(group, expected, sequenceOptions, ct)).ConfigureAwait(false);
 
     // A report that names its group goes through the group-aware callback when there is one.
-    private void Raise(string group, string code, string detail)
+    private void Raise(string group, string code, string detail, CancellationToken cancellationToken)
     {
         if (alert is { } named)
         {
-            named(group, code, detail);
+            Deliver(code, () => named(group, code, detail), cancellationToken);
             return;
         }
 
-        report?.Invoke(code, detail);
+        Report(code, detail, cancellationToken);
     }
+
+    private void Report(string code, string detail, CancellationToken cancellationToken) =>
+        Deliver(code, () => report?.Invoke(code, detail), cancellationToken);
 }

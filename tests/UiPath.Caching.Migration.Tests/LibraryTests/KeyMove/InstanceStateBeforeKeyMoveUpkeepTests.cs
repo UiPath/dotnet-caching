@@ -201,6 +201,39 @@ public sealed class InstanceStateBeforeKeyMoveUpkeepTests(TwoServerFixture fixtu
         rk.Reports.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("timeout", true)]
+    [InlineData("redis", true)]
+    [InlineData("cancelled", true)]
+    [InlineData("timeout", false)]
+    [InlineData("redis", false)]
+    [InlineData("cancelled", false)]
+    public async Task A_failing_alert_callback_never_fails_the_upkeep_check_or_is_told_again(string failure, bool initial)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rk = await InstanceRecoveryKit.CreateAsync(fixture);
+        var kit = rk.Kit;
+        var state = initial ? await InitialEnrollmentAsync(rk) : await rk.MoveToS1Async();
+        await WriteKeyMoveAsync(rk, state.Ep + 10, finished: true);
+        var told = new List<string>();
+        void Sink(string code)
+        {
+            told.Add(code);
+            throw failure switch
+            {
+                "timeout" => new TimeoutException("the alert sink timed out"),
+                "redis" => new RedisTimeoutException(CommandFlags.None, "the alert sink timed out", CommandStatus.Sent),
+                _ => new OperationCanceledException("the alert sink gave up"),
+            };
+        }
+
+        var upkeep = new InstanceControlUpkeep(rk.Records, kit.Sequence, rk.Store, rk.Recovery, kit.Options, rk.Time, (kind, _) => Sink(kind), rk.FinishedFormat, initial ? (_, code, _) => Sink(code) : null);
+
+        await upkeep.CheckOnceAsync(kit.Group, ct);
+
+        told.Should().Equal(initial ? "instance_state_before_key_move" : "identity_conflict");
+    }
+
     // The durable Off the bootstrap writes, with the identity that created it.
     private static async Task<StateRecord> InitialEnrollmentAsync(InstanceRecoveryKit rk)
     {
