@@ -9,6 +9,8 @@ internal static class RouterTopics
 
     public static TopicKey Of(string eventName) => new(Prefix + eventName);
 
+    public static bool Owns(TopicKey topic) => topic.Name.StartsWith(Prefix, StringComparison.Ordinal);
+
     /// <summary>The start every versioned topic of the cache shares, and no other cache's topic.</summary>
     public static TopicKey VersionsOf(string name) => new($"{Prefix}{name}@");
 }
