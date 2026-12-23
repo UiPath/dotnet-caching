@@ -32,10 +32,8 @@ public class InstanceLeftoverFleetTests
     [Theory]
     [InlineData(null, "ik0/ip0/uk0/up0/rx1/fk*")]
     [InlineData(7L, "ik0/ip0/uk0/up0/rx1/fk7")]
-    public void Accepting_foreign_keys_adds_the_limit_to_the_advertised_caps(long? limit, string expected)
-    {
+    public void Accepting_foreign_keys_adds_the_limit_to_the_advertised_caps(long? limit, string expected) =>
         new InstanceMoveGateSettings { AcceptForeignKeys = true, MaxForeignKeys = limit }.AdvertisedLeftoverCaps.Should().Be(expected);
-    }
 
     [Fact]
     public void Nodes_that_differ_in_accepting_foreign_keys_or_in_their_limit_refuse_the_start()

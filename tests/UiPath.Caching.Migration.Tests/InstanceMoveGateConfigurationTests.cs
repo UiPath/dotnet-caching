@@ -384,10 +384,8 @@ public sealed class InstanceMoveGateConfigurationTests
     }
 
     [Fact]
-    public void An_absent_foreign_key_limit_is_no_limit()
-    {
+    public void An_absent_foreign_key_limit_is_no_limit() =>
         InstanceMoveGateConfiguration.Read(Foreign("true", null).GetSection("Router")).MaxForeignKeys.Should().BeNull();
-    }
 
     [Theory]
     [InlineData("[5]")]
@@ -403,10 +401,8 @@ public sealed class InstanceMoveGateConfigurationTests
     [Theory]
     [InlineData("")]
     [InlineData(", \"MaxForeignKeys\": null")]
-    public void A_null_or_absent_foreign_key_limit_in_json_is_no_limit(string limit)
-    {
+    public void A_null_or_absent_foreign_key_limit_in_json_is_no_limit(string limit) =>
         InstanceMoveGateConfiguration.Read(ForeignJson(limit)).MaxForeignKeys.Should().BeNull();
-    }
 
     private static IConfigurationSection ForeignJson(string limit)
     {

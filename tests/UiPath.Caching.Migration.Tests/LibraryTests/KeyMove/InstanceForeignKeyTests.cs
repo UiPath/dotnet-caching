@@ -114,10 +114,8 @@ public sealed class InstanceForeignKeyTests
     [InlineData("svc", "mg:{svc:a=b}:ack", false)]
     [InlineData("svc", "mg:{svc:a@b}:ack", false)]
     [InlineData("svc", "mg:{svc:a%7Bb}:ack", false)]
-    public void Only_the_exact_encoded_form_of_the_own_scope_is_an_acknowledgement_name(string? scope, string name, bool expected)
-    {
+    public void Only_the_exact_encoded_form_of_the_own_scope_is_an_acknowledgement_name(string? scope, string name, bool expected) =>
         RedisCutoverStore.IsAckRecordName(scope, name).Should().Be(expected);
-    }
 
     [Fact]
     public async Task An_accepted_key_the_operator_allowed_is_left_out_and_never_counts()
