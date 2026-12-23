@@ -104,6 +104,11 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         return ConflictDetailOf(group, tracker.View());
     }
 
+    /// <summary>The alerts of a step, without its plain conflict while the diagnosis of the cause is pending, or once the group's view no longer holds that plain conflict: the step was planned on an earlier view, and a diagnosis that finished since has upgraded the reason. The step stays closed on the conflict either way, but does not tell the plain one on, so that the specific reason replaces it instead of following it, or the plain one follows once the read is over.</summary>
+    public IReadOnlyList<StageAlert> WithoutPendingConflict(string group, IReadOnlyList<StageAlert> alerts) =>
+        _groups.TryGetValue(group, out var tracker) && (tracker.IsDiagnosisPending() || tracker.View().Conflict != KeyMoveGateIds.IdentityConflict)
+            ? [.. alerts.Where(alert => alert.Code != KeyMoveGateIds.IdentityConflict)]
+            : alerts;
     /// <summary>How many state reads of the group the node made; 0 for a group it does not follow.</summary>
     public long StateReads(string group) => _groups.TryGetValue(group, out var tracker) ? tracker.Reads : 0;
 
@@ -276,7 +281,7 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         bool read;
         bool changed;
         IReadOnlyList<(string Code, string? Detail)> raised;
-        ControlSample? target;
+        PriorStateDiagnosis? target;
         await tracker.Reading.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -287,7 +292,7 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
 
             // The snapshot fails closed under the plain conflict at once, but its alert waits for the key move to be read, so that the specialized reason replaces it instead of following it.
             target = read ? tracker.PriorStateTarget() : null;
-            raised = await TakeAlertsAsync(group, tracker, after, deferPlainConflict: target is not null).ConfigureAwait(false);
+            raised = await TakeAlertsAsync(group, tracker, after, deferPlainConflict: target is { Attempted: false }).ConfigureAwait(false);
         }
         finally
         {
@@ -297,24 +302,27 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         // Outside the hold, so a handler that refreshes the group does not wait on this read.
         Publish(group, tracker, changed, raised);
 
-        // Only an unused initial enrollment in conflict with a newer done record is read against the source's key move, once per identity, outside the hold, and its answer upgrades the reason alone. A read that is not made here is made by the next step, which then raises the alert.
-        if (diagnose && target is not null)
+        // Only an unused initial enrollment in conflict with a newer done record is read against the source's key move, once per identity, and its answer upgrades the reason alone. The source is read outside the hold; the answer is applied, and the alerts taken, under it, and only if the group still has the view the read was made for: an answer for a view that has been replaced meanwhile is thrown away, and the reader that replaced it makes its own. A read that is not made here is made by the next step, which then raises the alert.
+        if (diagnose && target is { } diagnosis)
         {
-            var plain = tracker.View().Conflict;
-            await DiagnosePriorStateAsync(tracker, target, cancellationToken).ConfigureAwait(false);
+            var check = await DiagnosePriorStateAsync(tracker, diagnosis.Sample, cancellationToken).ConfigureAwait(false);
             await tracker.Reading.WaitAsync(cancellationToken).ConfigureAwait(false);
-            GroupView upgraded;
+            bool applied;
+            bool upgraded;
             try
             {
-                upgraded = tracker.View();
-                raised = await TakeAlertsAsync(group, tracker, upgraded).ConfigureAwait(false);
+                var plain = tracker.View().Conflict;
+                applied = tracker.PriorStateChecked(diagnosis, check);
+                var view = tracker.View();
+                upgraded = plain != view.Conflict;
+                raised = applied ? await TakeAlertsAsync(group, tracker, view).ConfigureAwait(false) : [];
             }
             finally
             {
                 tracker.Reading.Release();
             }
 
-            Publish(group, tracker, plain != upgraded.Conflict, raised);
+            Publish(group, tracker, upgraded, raised);
         }
 
         return read;
@@ -483,18 +491,19 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
         }
     }
 
-    // Reads, off the critical path, whether the source's record is a finished key move. The read is bounded, so a source that stalls holds the loop for one retry interval at most; a failed, timed out or unfinished read leaves the plain conflict.
-    private async Task DiagnosePriorStateAsync(GroupTracker tracker, ControlSample sample, CancellationToken cancellationToken)
+    // Reads, off the critical path, whether the source's record is a finished key move, and answers what it found, or null when the read failed or ran out of time. The read is bounded, so a source that stalls holds the loop for one retry interval at most; a failed, timed out or unfinished read leaves the plain conflict. The answer is the caller's to apply.
+    private async Task<FormatMoveCheck?> DiagnosePriorStateAsync(GroupTracker tracker, ControlSample sample, CancellationToken cancellationToken)
     {
         using var bound = new CancellationTokenSource(options.RetryInterval, time);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, bound.Token);
         try
         {
-            tracker.PriorStateChecked(sample, await InstanceReader.CheckFormatMoveAsync(tracker.Registration.Name, sample.Id, linked.Token).ConfigureAwait(false));
+            return await InstanceReader.CheckFormatMoveAsync(tracker.Registration.Name, sample.Id, linked.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             // Left to the next poll.
+            return null;
         }
     }
     private async Task TryProbeAsync(GroupTracker tracker, CancellationToken cancellationToken)

@@ -152,6 +152,33 @@ public sealed class InstanceControlUpkeepDiagnosisTests
         srcAhead.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData("state")]
+    [InlineData("direction")]
+    public async Task Destination_slots_that_differ_in_state_or_direction_leave_the_conflict_plain(string field)
+    {
+        _records.Add(RecordSide.Src, 9, "km", done: true);
+        _records.Add(RecordSide.Dst, 5, "id", state: "S0", direction: "none");
+        _records.Add(RecordSide.Dst, 5, "id", state: field == "state" ? "S1" : "S0", direction: field == "direction" ? "fwd" : "none");
+
+        var (verdict, srcAhead) = await Upkeep().SourceAheadOfInitialAsync(Group, InitialOff(5), TestContext.Current.CancellationToken);
+
+        verdict.Should().Be(UpkeepVerdict.IdentityConflict);
+        srcAhead.Should().BeNull("the destination's own slots disagree, as the nodes' sampler sees them");
+    }
+
+    [Fact]
+    public async Task Destination_slots_that_agree_leave_the_source_identity_for_the_diagnosis()
+    {
+        _records.Add(RecordSide.Src, 9, "km", done: true);
+        _records.Add(RecordSide.Dst, 5, "id", state: "S0", direction: "none");
+        _records.Add(RecordSide.Dst, 5, "id", state: "S0", direction: "none");
+
+        var (_, srcAhead) = await Upkeep().SourceAheadOfInitialAsync(Group, InitialOff(5), TestContext.Current.CancellationToken);
+
+        srcAhead.Should().Be((9L, "km"));
+    }
+
     [Fact]
     public async Task A_read_of_the_records_that_never_answers_is_given_up_after_the_retry_interval()
     {
@@ -285,6 +312,29 @@ public sealed class InstanceControlUpkeepDiagnosisTests
         _format.Checked.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("redis")]
+    public async Task A_final_reread_that_fails_leaves_the_plain_conflict_instead_of_dropping_it(string failure)
+    {
+        SourceAhead();
+        Exception error = failure == "timeout" ? new TimeoutException("the destination timed out") : new RedisTimeoutException(CommandFlags.None, "the destination timed out", CommandStatus.Sent);
+
+        await Diagnosing(_ => Task.FromException<StateRecord?>(error)).DiagnoseInitialAsync(Group, InitialOff(5), TestContext.Current.CancellationToken);
+
+        _alerts.Should().ContainSingle().Which.Code.Should().Be("identity_conflict");
+    }
+
+    [Fact]
+    public async Task A_failed_source_read_before_any_conflict_is_known_raises_nothing()
+    {
+        _records.Failure = new RedisTimeoutException(CommandFlags.None, "the source timed out", CommandStatus.Sent);
+
+        await Diagnosing(_ => Task.FromResult<StateRecord?>(InitialOff(5))).DiagnoseInitialAsync(Group, InitialOff(5), TestContext.Current.CancellationToken);
+
+        _alerts.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task A_final_reread_that_never_answers_is_given_up_after_the_retry_interval_and_leaves_the_plain_conflict()
     {
@@ -369,9 +419,19 @@ public sealed class InstanceControlUpkeepDiagnosisTests
 
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public void Add(RecordSide side, long? ep, string id, bool complete = false, bool done = false, bool durable = true)
+        public void Add(RecordSide side, long? ep, string id, bool complete = false, bool done = false, bool durable = true, string? state = null, string? direction = null)
         {
             var fields = new Dictionary<string, string> { [StateFields.Id] = id };
+            if (state is not null)
+            {
+                fields[StateFields.State] = state;
+            }
+
+            if (direction is not null)
+            {
+                fields[StateFields.Direction] = direction;
+            }
+
             if (ep is { } value)
             {
                 fields[StateFields.Ep] = value.ToString(System.Globalization.CultureInfo.InvariantCulture);

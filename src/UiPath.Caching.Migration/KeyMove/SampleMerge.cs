@@ -12,7 +12,7 @@ internal static class SampleMerge
         if (src.Ep > dst.Ep)
         {
             // The lower destination record is dropped from the merge, but what it holds is kept as evidence.
-            return src with { Destination = (dst.Ep, dst.Id) };
+            return src with { Destination = (dst.Ep, dst.Id), DestinationConflicting = dst.Conflicting };
         }
 
         if (dst.Ep > src.Ep)
@@ -29,6 +29,7 @@ internal static class SampleMerge
             SrcHome = true,
             SrcDurable = src.Durable,
             Destination = (dst.Ep, dst.Id),
+            DestinationConflicting = dst.Conflicting,
             HasWitnessRepairIdentity = src.HasWitnessRepairIdentity || dst.HasWitnessRepairIdentity,
         };
     }

@@ -35,6 +35,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
     private ActedState? _standingOf;
     private (long Ep, string Id, bool Finished)? _formatCheck;
     private (long Ep, string Id, bool Finished)? _priorKeyMove;
+    private (long Ep, string Id, string State)? _priorAttempt;
 
     public GroupRegistration Registration { get; } = registration;
 
@@ -151,6 +152,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
 
             _dstReadFailed = false;
             _dstSampleFailed = false;
+            ForgetAttemptOutsideConflict();
             _regressed = false;
             _everPresent |= record is not null;
             TrackPendingIdentity(record, now);
@@ -188,6 +190,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
             _sampleFresh = srcReadAlert is null;
             _srcReadAlert = srcReadAlert;
             _recordFound |= sample is not null;
+            ForgetAttemptOutsideConflict();
             if (sample is null || sample.Durable)
             {
                 _sampleDurZeroIdentity = null;
@@ -230,28 +233,42 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         }
     }
 
-    /// <summary>The newer source record that an unused initial enrollment is in conflict with, while that record's identity has not been checked as a finished key move yet: the one case where the source's key move is read for a state that exists. Null otherwise.</summary>
-    public ControlSample? PriorStateTarget()
+    /// <summary>The newer source record that an unused initial enrollment is in conflict with, while that record's identity has not been checked as a finished key move yet: the one case where the source's key move is read for a state that exists. Null otherwise. <see cref="PriorStateDiagnosis.Attempted"/> tells whether a read of it has already been made for that identity, whatever it found.</summary>
+    public PriorStateDiagnosis? PriorStateTarget()
     {
         lock (_gate)
         {
-            return _state is { } record && _sample is { } sample && _srcReadAlert is null && IsPriorToKeyMove(record, sample) && (_priorKeyMove is not { } check || check.Ep != sample.Ep || check.Id != sample.Id) ? sample : null;
+            if (_state is not { } record || _sample is not { } sample || _srcReadAlert is not null || !IsPriorToKeyMove(record, sample) || (_priorKeyMove is { } check && check.Ep == sample.Ep && check.Id == sample.Id))
+            {
+                return null;
+            }
+
+            return new PriorStateDiagnosis(sample, record, _priorAttempt == (sample.Ep, sample.Id, record.Identity));
         }
     }
-    /// <summary>The answer of the diagnosis alone. It is kept apart from <see cref="FormatChecked"/>, which is the evidence that lets an absent state follow Off: a diagnosis of a conflict never authorizes a write.</summary>
-    public void PriorStateChecked(ControlSample sample, FormatMoveCheck check)
-    {
-        if (check == FormatMoveCheck.Unfinished)
-        {
-            return;
-        }
 
+    /// <summary>True while the plain conflict of this view still waits for its diagnosis: a node tells the plain conflict only once the key move has been read for the identity, so the specific alert replaces it instead of following it.</summary>
+    public bool IsDiagnosisPending() => PriorStateTarget() is { Attempted: false };
+
+    /// <summary>Applies the answer of a diagnosis, null for a read that failed or ran out of time, to the view it was read for. A view that has been replaced since, in its sample or in its state identity, takes nothing and the answer is false. The answer is kept apart from <see cref="FormatChecked"/>, which is the evidence that lets an absent state follow Off: a diagnosis of a conflict never authorizes a write.</summary>
+    public bool PriorStateChecked(PriorStateDiagnosis target, FormatMoveCheck? check)
+    {
         lock (_gate)
         {
-            _priorKeyMove = (sample.Ep, sample.Id, check == FormatMoveCheck.Finished);
+            if (_sample is not { } sample || sample.Ep != target.Sample.Ep || sample.Id != target.Sample.Id || _state is not { } record || record.Ep != target.State.Ep || record.Id != target.State.Id)
+            {
+                return false;
+            }
+
+            _priorAttempt = (sample.Ep, sample.Id, record.Identity);
+            if (check is FormatMoveCheck.Finished or FormatMoveCheck.Other)
+            {
+                _priorKeyMove = (sample.Ep, sample.Id, check == FormatMoveCheck.Finished);
+            }
+
+            return true;
         }
     }
-
     public void FormatChecked(ControlSample sample, FormatMoveCheck check)
     {
         if (check == FormatMoveCheck.Unfinished)
@@ -270,6 +287,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         lock (_gate)
         {
             _srcReadAlert = alert;
+            ForgetAttemptOutsideConflict();
         }
     }
 
@@ -280,6 +298,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         {
             _dstReadFailed = true;
             _dstSampleFailed = sampling;
+            ForgetAttemptOutsideConflict();
         }
     }
 
@@ -354,6 +373,15 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
 
     // The source keeps a finished format move's control records until the instance move's first transition clears them.
     private bool IsFinishedFormatMove(ControlSample sample) => _formatCheck is { Finished: true } check && check.Ep == sample.Ep && check.Id == sample.Id;
+
+    // A diagnosis attempt belongs to one conflict: once the view stops holding it, whether the enrollment was replaced, the source cannot be read or the destination cannot be, the next time it holds is a new conflict with a diagnosis of its own. Called under the lock.
+    private void ForgetAttemptOutsideConflict()
+    {
+        if (_priorAttempt is not null && !(_state is { } record && _sample is { } sample && _srcReadAlert is null && !_dstReadFailed && IsPriorToKeyMove(record, sample)))
+        {
+            _priorAttempt = null;
+        }
+    }
 
     private void TrackPendingIdentity(StateRecord? record, long now)
     {
