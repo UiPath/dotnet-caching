@@ -100,6 +100,8 @@ public sealed class InstanceInventoryTests(RedisContainerFixture fixture)
     [InlineData(":vers-seed:c", "string", "{app}:")]
     [InlineData(":dry", "hash", "{app}:")]
     [InlineData(":dry:rev", "hash", "")]
+    [InlineData(":vers:tokens", "zset", "")]
+    [InlineData(":vers:contract", "zset", "{app}:")]
     public async Task A_move_record_with_an_invalid_group_on_the_source_is_invalid(string suffix, string type, string connection)
     {
         await using var environment = await MoveTestEnvironment.CreateAsync(fixture, true, openControl: false, allowAdmin: true);

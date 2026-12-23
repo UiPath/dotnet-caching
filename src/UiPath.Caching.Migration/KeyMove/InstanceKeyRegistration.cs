@@ -301,7 +301,7 @@ internal sealed record InstanceKeyRegistration(
         return ClaimGrammar.ValidGroup(group) ? group : throw new FormatException("Invalid group name in a move state key.");
     }
 
-    private static bool IsTransferRecord(InstanceSide side, string key)
+    private static bool IsTransferRecord(InstanceSide side, string key, RedisType type)
     {
         const string move = MoveKeyNames.Keyspace + ":";
         if (key.StartsWith(move, StringComparison.Ordinal) && side.IsOwnedLogicalKey(key[move.Length..]))
@@ -315,6 +315,16 @@ internal sealed record InstanceKeyRegistration(
         }
 
         var suffix = MoveRecordSuffix(side.LibraryPrefix, key);
+
+        // A cache may be named tokens or contract: its version records are move records, whose group is validated with them.
+        foreach (var (name, recordType) in VersionRecords)
+        {
+            if (type == recordType && suffix.StartsWith(name, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
         return suffix.StartsWith("g:", StringComparison.Ordinal) || suffix.StartsWith("l:", StringComparison.Ordinal) ||
             suffix.StartsWith("s:", StringComparison.Ordinal) || suffix.StartsWith("key:", StringComparison.Ordinal) ||
             suffix.EndsWith(":tokens", StringComparison.Ordinal) || suffix.EndsWith(":contract", StringComparison.Ordinal);
@@ -523,7 +533,7 @@ internal sealed record InstanceKeyRegistration(
 
     private InstanceKeyClass? ClassifyReserved(InstanceSide side, string key, RedisType type)
     {
-        if (IsTransferRecord(side, key))
+        if (IsTransferRecord(side, key, type))
         {
             return InstanceKeyClass.TransferRecord;
         }
