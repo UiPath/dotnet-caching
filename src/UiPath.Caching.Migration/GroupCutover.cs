@@ -59,6 +59,9 @@ internal sealed class GroupCutover(string group)
         set => Volatile.Write(ref field, value);
     }
 
+    /// <summary>The closed gate reason last logged for the group; null while the gate is open for it. Only a refresh pass touches it.</summary>
+    public string? LoggedHold { get; set; }
+
     internal int SourceCalls => Volatile.Read(ref _sourceCalls);
 
     /// <summary>True when the call was counted: the cutover was not applied before it, so it may still reach the source.</summary>
