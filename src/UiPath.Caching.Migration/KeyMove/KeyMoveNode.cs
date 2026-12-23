@@ -487,7 +487,7 @@ internal sealed partial class KeyMoveNode
             scanner,
             mode.Claim ?? Setup.Claim,
             claimConnection,
-            new DoneSweep(sweepUnits, sweepTopology, control, names, Setup.KeySpace, state, _time),
+            new DoneSweep(sweepUnits, sweepTopology, control, names, Setup.KeySpace, state, _time, stateUnderPrefix: instance is not null),
             mode.Sets ?? new SetDrainGate(scanner, control, controlScripts, names, Setup.Caches, _time),
             mode.Monitored,
             mode.Pause,
