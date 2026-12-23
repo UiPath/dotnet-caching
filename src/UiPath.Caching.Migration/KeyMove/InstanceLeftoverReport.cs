@@ -95,42 +95,13 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
         {
             var caches = string.Join(';', PerCache.OrderBy(cache => cache.Key, StringComparer.Ordinal).Select(cache => string.Create(CultureInfo.InvariantCulture, $"{cache.Key}={cache.Value}")));
             var unlisted = Unlisted > 0 ? string.Create(CultureInfo.InvariantCulture, $",in_place_unlisted={Unlisted}") : string.Empty;
-            return $"{Counts},caches={caches},in_place_listing={Digest}{unlisted}{UnclaimedDetail}{ForeignDetail}";
+            return $"{Counts},caches={caches},in_place_listing={Digest}{unlisted}{ListingDetail("unclaimed", Unclaimed, UnclaimedDigest, UnclaimedUnlisted)}{ListingDetail("foreign", Foreign, ForeignDigest, ForeignUnlisted)}";
         }
     }
 
     private string ForeignCounts => ForeignAccepted
         ? string.Create(CultureInfo.InvariantCulture, $",foreign={Foreign}/{ForeignCap?.ToString(CultureInfo.InvariantCulture) ?? "*"},foreign_no_ttl={ForeignNoTtl}")
         : string.Empty;
-
-    private string ForeignDetail
-    {
-        get
-        {
-            if (Foreign == 0)
-            {
-                return string.Empty;
-            }
-
-            var listing = string.Create(CultureInfo.InvariantCulture, $",foreign_listing={ForeignDigest}");
-            return ForeignUnlisted > 0 ? listing + string.Create(CultureInfo.InvariantCulture, $",foreign_unlisted={ForeignUnlisted}") : listing;
-        }
-    }
-
-    // The unclaimed listing is told only when there is one, so a report of in-place leftovers alone reads as it did.
-    private string UnclaimedDetail
-    {
-        get
-        {
-            if (Unclaimed == 0)
-            {
-                return string.Empty;
-            }
-
-            var listing = string.Create(CultureInfo.InvariantCulture, $",unclaimed_listing={UnclaimedDigest}");
-            return UnclaimedUnlisted > 0 ? listing + string.Create(CultureInfo.InvariantCulture, $",unclaimed_unlisted={UnclaimedUnlisted}") : listing;
-        }
-    }
 
     public static InstanceLeftoverReport Of(InstanceInventory inventory, long cap, bool atClose, int namesToLog = 0, long unclaimedCap = 0, bool foreignAccepted = false, long? foreignCap = null)
     {
@@ -171,6 +142,18 @@ internal sealed record InstanceLeftoverReport(long InPlace, long Cap, long Movab
 
         var tolerated = (InPlace is > 0 && InPlace <= Cap) || (Unclaimed is > 0 && Unclaimed <= UnclaimedCap) || (Foreign > 0 && !(Foreign > ForeignCap));
         return tolerated && gatePassed && bound ? new StageAlert(ToleratedAlert, WithNames(Detail)) : null;
+    }
+
+    // A listing is told only when its kind has keys, so a report of in-place leftovers alone reads as it did.
+    private static string ListingDetail(string kind, long count, string digest, long unlisted)
+    {
+        if (count == 0)
+        {
+            return string.Empty;
+        }
+
+        var listing = $",{kind}_listing={digest}";
+        return unlisted > 0 ? listing + string.Create(CultureInfo.InvariantCulture, $",{kind}_unlisted={unlisted}") : listing;
     }
 
     private static string[]? NamesOf(InstanceLeftovers leftovers, int namesToLog) =>

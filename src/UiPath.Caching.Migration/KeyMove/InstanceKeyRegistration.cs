@@ -486,7 +486,7 @@ internal sealed record InstanceKeyRegistration(
     }
 
     // A cutover record of the router counts only with its Redis type. The record of a group outside the move is written only on the destination,
-    // so the source's inventory still takes a key of that name for a foreign one.
+    // so this takes none on the source; Classify recognises an acknowledgement hash of the router's scope there.
     private InstanceKeyClass? ClassifyRouterRecord(InstanceSide side, string key, RedisType type)
     {
         if ((RouterRecords is not null && RouterRecords.TryGetValue(key, out var expected)) ||

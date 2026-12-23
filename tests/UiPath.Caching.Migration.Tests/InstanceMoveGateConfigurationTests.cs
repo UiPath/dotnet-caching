@@ -362,18 +362,31 @@ public sealed class InstanceMoveGateConfigurationTests
     }
 
     [Theory]
-    [InlineData(null, "3", null)]
-    [InlineData("false", "3", null)]
-    [InlineData("true", "0", null)]
-    [InlineData("true", "-1", null)]
-    [InlineData("true", null, "1")]
-    public void A_refused_foreign_key_setting_stops_the_startup_and_names_both_settings(string? accept, string? limit, string? approved)
+    [InlineData(null, "3", null, "MaxForeignKeys needs AcceptForeignKeys")]
+    [InlineData("false", "3", null, "MaxForeignKeys needs AcceptForeignKeys")]
+    [InlineData("true", "0", null, "MaxForeignKeys must be above zero")]
+    [InlineData("true", "-1", null, "MaxForeignKeys must be above zero")]
+    [InlineData("true", "", null, "MaxForeignKeys is empty")]
+    [InlineData("true", " ", null, "MaxForeignKeys is empty")]
+    [InlineData("true", null, "1", "AcceptForeignKeys cannot be combined with a positive AllowedForeignSourceKeyCount")]
+    public void A_refused_foreign_key_setting_stops_the_startup_and_names_its_own_settings(string? accept, string? limit, string? approved, string expected)
     {
         var configuration = Foreign(accept, limit, approved);
 
         var read = () => InstanceMoveGateConfiguration.Read(configuration.GetSection("Router"));
 
-        read.Should().Throw<InvalidOperationException>().Which.Message.Should().Contain(approved is null ? "MaxForeignKeys" : "AllowedForeignSourceKeyCount").And.Contain("AcceptForeignKeys");
+        var message = read.Should().Throw<InvalidOperationException>().Which.Message;
+        message.Should().StartWith("Router:InstanceMove:Leftovers").And.Contain(expected);
+        foreach (var setting in new[] { "MaxForeignKeys", "AcceptForeignKeys", "AllowedForeignSourceKeyCount" })
+        {
+            message.Contains(setting, StringComparison.Ordinal).Should().Be(expected.Contains(setting, StringComparison.Ordinal), setting);
+        }
+    }
+
+    [Fact]
+    public void An_absent_foreign_key_limit_is_no_limit()
+    {
+        InstanceMoveGateConfiguration.Read(Foreign("true", null).GetSection("Router")).MaxForeignKeys.Should().BeNull();
     }
 
     private static IConfiguration Foreign(string? accept, string? limit, string? approved = null) =>

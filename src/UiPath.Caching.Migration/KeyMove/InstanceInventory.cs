@@ -83,13 +83,7 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
             return this;
         }
 
-        var foreign = ForeignSourceKeys;
-        if (ForeignSourceKeysCollected)
-        {
-            foreign = [.. foreign.Concat(InPlaceLeftovers.ForeignKeys).Order(StringComparer.Ordinal)];
-        }
-
-        return this with { Invalid = Invalid + InPlaceLeftovers.InvalidKeys.Count + InPlaceLeftovers.Unlisted, ForeignSourceKeys = foreign };
+        return this with { Invalid = Invalid + InPlaceLeftovers.InvalidKeys.Count + InPlaceLeftovers.Unlisted, ForeignSourceKeys = ForeignSourceKeysWith(InPlaceLeftovers.ForeignKeys) };
     }
 
     /// <summary>This inventory with the accepted foreign keys listed as the foreign keys they were before the class existed.</summary>
@@ -100,17 +94,15 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
             return this;
         }
 
-        var foreign = ForeignSourceKeys;
-        if (ForeignSourceKeysCollected)
-        {
-            foreign = [.. foreign.Concat(ForeignLeftovers.Keys).Order(StringComparer.Ordinal)];
-        }
-
         // A key past the listing budget has no name to list, so it counts as invalid and no approval passes over it.
-        return this with { Invalid = Invalid + ForeignLeftovers.Unlisted, ForeignSourceKeys = foreign };
+        return this with { Invalid = Invalid + ForeignLeftovers.Unlisted, ForeignSourceKeys = ForeignSourceKeysWith(ForeignLeftovers.Keys) };
     }
 
     /// <summary>This inventory with the unclaimed leftovers counted as the invalid keys they were before the class existed; the in-place ones stay as they are.</summary>
     public InstanceInventory WithUnclaimedLeftoversAsBefore() =>
         UnclaimedLeftovers.Count == 0 ? this : this with { Invalid = Invalid + UnclaimedLeftovers.Count };
+
+    // A listing that was never read stays empty, so no key appears in it.
+    private IReadOnlyList<string> ForeignSourceKeysWith(IEnumerable<string> keys) =>
+        ForeignSourceKeysCollected ? [.. ForeignSourceKeys.Concat(keys).Order(StringComparer.Ordinal)] : ForeignSourceKeys;
 }
