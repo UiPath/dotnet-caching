@@ -134,6 +134,24 @@ internal sealed partial class MoveScripts
         return 1
         """;
 
+    // STREAMSNAP, read only. KEYS 1 stream. Returns the length, the last entry id ('' for none) and, per group, its name, pending count and
+    // last-delivered id, all from one moment, for the approval of a discard.
+    internal const string StreamSnapshotScript = """
+        if redis.call('EXISTS', KEYS[1]) == 0 then return {0, '', {}} end
+        local len = redis.call('XLEN', KEYS[1])
+        local last = ''
+        if len > 0 then last = redis.call('XREVRANGE', KEYS[1], '+', '-', 'COUNT', 1)[1][1] end
+        local out = {}
+        for _, gr in ipairs(redis.call('XINFO', 'GROUPS', KEYS[1])) do
+          local g = {}
+          for i = 1, #gr, 2 do g[gr[i]] = gr[i + 1] end
+          out[#out + 1] = g['name']
+          out[#out + 1] = g['pending']
+          out[#out + 1] = g['last-delivered-id']
+        end
+        return {len, last, out}
+        """;
+
     // STREAMGRPDEL, the other side. KEYS 1 stream, 2 ctl. ARGV 1 id, 2 side, 3.. group names. Destroys the named groups and returns how many existed.
     internal const string StreamGroupsDestroyScript = DrainPrefix + """
         if ARGV[2] == target(c) then return -2 end

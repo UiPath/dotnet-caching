@@ -53,7 +53,9 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         MoveScripts.CheckDrainMarkField(stream, drained);
         PruneWaiting(group, stream, state.Id);
         await DestroyDepartedAsync(group, state, stream, cancellationToken).ConfigureAwait(false);
-        var abandoned = await AbandonedAsync(state, stream).ConfigureAwait(false);
+        // A stream marked for this move was retired once and written again since: an abandonment approved before that names a group of the earlier
+        // stream, which a subscriber may have made again at the same position, so it skips nothing here. A discard names the last entry it saw.
+        var abandoned = IsDrained(state, stream) ? [] : await AbandonedAsync(state, stream).ConfigureAwait(false);
         var discard = Discard(state, stream);
         var control = placement.Names(side).ControlFor(group, stream);
         var scripts = placement.WitnessScripts(side);
@@ -87,7 +89,7 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(consumerGroup);
         RequireConsent(ApprovalKinds.StreamGroupAbandon, AbandonConfirmation, confirm, operatorId);
-        if (!IsRetirable(state))
+        if (!IsRetirable(state) || IsDrained(state, stream))
         {
             return ApproveResult.NotApplicable;
         }
@@ -118,15 +120,17 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
             return ApproveResult.NotApplicable;
         }
 
-        var counts = await InspectAsync(state, stream).ConfigureAwait(false);
-        if (counts is { Length: 0, Pending: 0 })
+        // The counts, the group positions and the last entry come from one read, so the approval describes one stream and not parts of two.
+        var (side, _) = DrainedSide(state);
+        var snapshot = await SnapshotAsync(side, stream).ConfigureAwait(false);
+        Dictionary<string, string> approved = IsDrained(state, stream) ? [] : Approved(state, stream);
+        var pending = snapshot.Groups.Where(g => !(approved.TryGetValue(g.Name, out var at) && at == g.Delivered)).Sum(g => g.Pending);
+        if (snapshot.Length == 0 && pending == 0)
         {
             return ApproveResult.NotApplicable;
         }
 
-        var (side, _) = DrainedSide(state);
-        var last = await LastEntryAsync(side, stream).ConfigureAwait(false);
-        var evidence = string.Create(CultureInfo.InvariantCulture, $"{counts.Length}{CountSeparator}{counts.Pending}{CountSeparator}{last}");
+        var evidence = string.Create(CultureInfo.InvariantCulture, $"{snapshot.Length}{CountSeparator}{pending}{CountSeparator}{snapshot.Last}");
         return await StoreAsync(group, state, DiscardField(stream), ApprovalKinds.StreamDrainDiscard, evidence, confirm, operatorId).ConfigureAwait(false);
     }
 
@@ -224,11 +228,18 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         return Abandoned(state, stream, await GroupsAsync(side, stream).ConfigureAwait(false));
     }
 
-    // The id of the stream's last entry; empty for a stream with none.
-    private async Task<string> LastEntryAsync(RecordSide side, string stream)
+    // The length, the last entry id (empty for none) and each group's name, pending count and last-delivered id, read in one script.
+    private async Task<StreamSnapshot> SnapshotAsync(RecordSide side, string stream)
     {
-        var last = await placement.Database(side).StreamRangeAsync(stream, "-", "+", 1, Order.Descending, CommandFlags.DemandMaster).ConfigureAwait(false);
-        return last.Length == 0 ? string.Empty : last[0].Id.ToString();
+        var reply = (RedisResult[])(await placement.Database(side).ScriptEvaluateAsync(MoveScripts.StreamSnapshotScript, [stream], flags: CommandFlags.DemandMaster).ConfigureAwait(false))!;
+        var flat = (RedisResult[])reply[2]!;
+        var groups = new List<SnapshotGroup>(flat.Length / 3);
+        for (var n = 0; n + 2 < flat.Length; n += 3)
+        {
+            groups.Add(new SnapshotGroup((string)flat[n]!, (long)flat[n + 1], (string)flat[n + 2]!));
+        }
+
+        return new StreamSnapshot((long)reply[0], (string)reply[1]!, groups);
     }
 
     private async Task<StreamGroupInfo[]> GroupsAsync(RecordSide side, string stream)
@@ -339,6 +350,10 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
             report?.Invoke(DrainPendingAlert, stream);
         }
     }
+
+    private readonly record struct SnapshotGroup(string Name, long Pending, string Delivered);
+
+    private readonly record struct StreamSnapshot(long Length, string Last, List<SnapshotGroup> Groups);
 
     private sealed record Retired(string Side, int Skipped, bool Discarded, long MoveId);
 

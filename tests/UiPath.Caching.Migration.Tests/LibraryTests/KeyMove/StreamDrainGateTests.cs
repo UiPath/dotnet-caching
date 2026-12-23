@@ -537,6 +537,82 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         }
     }
 
+    // An abandonment names a group by its position, and a subscriber can make a group of the same name again at 0-0 on a stream written again after
+    // its retire: that group is live, so an approval of the earlier stream does not skip it, and none is taken for a stream already marked.
+    [Fact]
+    public async Task An_abandonment_approved_before_a_retire_does_not_skip_a_group_made_again_on_the_stream_written_after_it()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var stream = $"back{Guid.NewGuid():N}";
+        var (gate, state) = await ReadyAsync(kit, MoverPasses.Reverse);
+        var drain = new InstanceStreamDrain(gate, _ => [stream]);
+        var db = kit.RawDst;
+        await AddReadByAsync(db, stream, "live");
+        await db.StreamCreateConsumerGroupAsync(stream, "dead", "0-0");
+
+        try
+        {
+            (await gate.ApproveAbandonAsync(kit.Group, state, stream, "dead", StreamDrainGate.AbandonConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+            (await drain.LeftAsync(kit.Group, (await kit.ReadStateAsync())!, TestContext.Current.CancellationToken)).Should().BeNull();
+            (await db.KeyExistsAsync(stream)).Should().BeFalse();
+
+            await db.StreamCreateConsumerGroupAsync(stream, "dead", "0-0", createStream: true);
+            await AddReadByAsync(db, stream, "live");
+            var marked = (await kit.ReadStateAsync())!;
+
+            (await drain.LeftAsync(kit.Group, marked, TestContext.Current.CancellationToken)).Should().Be($"{stream}={StreamRetireOutcome.NotDrained}");
+            (await db.StreamLengthAsync(stream)).Should().Be(1, "the group made again has not read the entry");
+            (await gate.ApproveAbandonAsync(kit.Group, marked, stream, "dead", StreamDrainGate.AbandonConfirmation, Operator)).Should().Be(ApproveResult.NotApplicable);
+        }
+        finally
+        {
+            await db.KeyDeleteAsync(stream);
+        }
+    }
+
+    // A discard approval reads the counts and the last entry in one script: a stream deleted and written again in between cannot give it the
+    // counts of one and the last entry of the other.
+    [Fact]
+    public async Task A_discard_approval_describes_one_stream_while_it_is_deleted_and_written_again()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var stream = $"snap{Guid.NewGuid():N}";
+        var (gate, state) = await ReadyAsync(kit);
+        var field = $"{StateFields.ApprovalPrefix}{ApprovalKinds.StreamDrainDiscard}:{stream}";
+        const string Recreate = """
+            redis.call('DEL', KEYS[1])
+            for i = 1, tonumber(ARGV[1]) do redis.call('XADD', KEYS[1], ARGV[1] .. '-' .. i, 'f', 'v') end
+            return 1
+            """;
+        await kit.RawSrc.ScriptEvaluateAsync(Recreate, [stream], [1]);
+        using var stop = new CancellationTokenSource();
+        async Task ChurnAsync()
+        {
+            for (var k = 0; !stop.IsCancellationRequested; k++)
+            {
+                await kit.RawSrc.ScriptEvaluateAsync(Recreate, [stream], [(k % 5) + 1]);
+            }
+        }
+
+        var churn = Task.Run(ChurnAsync, TestContext.Current.CancellationToken);
+
+        try
+        {
+            for (var n = 0; n < 300; n++)
+            {
+                (await gate.ApproveDiscardAsync(kit.Group, state, stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+                var parts = Approval.TryParse(ApprovalKinds.StreamDrainDiscard, (await kit.RawDst.HashGetAsync(kit.StateKey, field)).ToString())!.Evidence.Split(':');
+                parts[2].Should().Be($"{parts[0]}-{parts[0]}", "the length and the last entry come from the same stream");
+            }
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await churn;
+            await kit.RawSrc.KeyDeleteAsync(stream);
+        }
+    }
+
     // On Pub/Sub or with broadcast off a group has no stream key, and the leader gets no stream check, so the way back waits on nothing it cannot drain.
     [Fact]
     public async Task A_group_with_no_stream_key_gets_no_stream_check()
@@ -618,6 +694,21 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
             await kit.RawSrc.KeyDeleteAsync(stream);
         }
     }
+    // An entry the consumer group reads and acknowledges, made with the group when it does not exist yet.
+    private static async Task AddReadByAsync(IDatabase db, string stream, string consumerGroup)
+    {
+        await db.StreamAddAsync(stream, "f", "1");
+        if (!(await db.StreamGroupInfoAsync(stream)).Any(g => g.Name == consumerGroup))
+        {
+            await db.StreamCreateConsumerGroupAsync(stream, consumerGroup, "0-0");
+        }
+
+        foreach (var entry in await db.StreamReadGroupAsync(stream, consumerGroup, "c", ">"))
+        {
+            await db.StreamAcknowledgeAsync(stream, consumerGroup, entry.Id);
+        }
+    }
+
     private static Task<StreamRetireOutcome> Retire(StreamDrainGate gate, TwoServerKit kit, StateRecord state) =>
         gate.RetireAsync(kit.Group, state, Stream, TestContext.Current.CancellationToken);
 
