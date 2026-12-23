@@ -308,11 +308,66 @@ public partial class MoveScriptsIntegrationTests
         await env.Db.StreamCreateConsumerGroupAsync(stream, "keep", "0-0");
         await env.Db.StreamCreateConsumerGroupAsync(stream, "gone", "0-0");
 
-        (await env.Scripts.StreamGroupsDestroyAsync(stream, env.Ctl, "another-id", Old, ["gone"])).Should().Be(MoveScripts.IdentityMismatch);
-        (await env.Scripts.StreamGroupsDestroyAsync(stream, env.Ctl, MoveTestEnvironment.Id, New, ["gone"])).Should().Be(MoveScripts.DrainSideMismatch);
-        (await env.Scripts.StreamGroupsDestroyAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, ["gone", "never"])).Should().Be(1);
+        async Task<long> DestroyAsync(RedisKey key, string id, string side, params string[] names) =>
+            (await env.Scripts.StreamGroupsDestroyAsync(key, env.Ctl, id, side, [.. names.Select(name => new StreamGroupEvidence(name))])).Code;
+
+        (await DestroyAsync(stream, "another-id", Old, "gone")).Should().Be(MoveScripts.IdentityMismatch);
+        (await DestroyAsync(stream, MoveTestEnvironment.Id, New, "gone")).Should().Be(MoveScripts.DrainSideMismatch);
+        (await DestroyAsync(stream, MoveTestEnvironment.Id, Old, "gone", "never")).Should().Be(1);
         (await env.Db.StreamGroupInfoAsync(stream)).Select(g => g.Name).Should().Equal("keep");
-        (await env.Scripts.StreamGroupsDestroyAsync(env.Make("absent"), env.Ctl, MoveTestEnvironment.Id, Old, ["gone"])).Should().Be(0);
+        (await DestroyAsync(env.Make("absent"), MoveTestEnvironment.Id, Old, "gone")).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Streamgroupsdestroy_leaves_a_group_that_holds_nothing()
+    {
+        await using var env = await DrainEnvironmentAsync();
+        var stream = env.Make("stream");
+        await env.Db.StreamAddAsync(stream, "f", "1");
+        await env.Db.StreamCreateConsumerGroupAsync(stream, "done", "0-0");
+        var read = await env.Db.StreamReadGroupAsync(stream, "done", "c", ">");
+        await env.Db.StreamAcknowledgeAsync(stream, "done", read[0].Id);
+        var at = (await env.Db.StreamGroupInfoAsync(stream))[0].LastDeliveredId!;
+
+        foreach (var evidence in new[] { new StreamGroupEvidence("done"), new StreamGroupEvidence("done", at) })
+        {
+            (await env.Scripts.StreamGroupsDestroyAsync(stream, env.Ctl, MoveTestEnvironment.Id, Old, [evidence])).Code.Should().Be(0);
+        }
+
+        (await env.Db.StreamGroupInfoAsync(stream)).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Streamgroupsdestroy_leaves_a_group_that_no_longer_matches_what_it_was_judged_on()
+    {
+        await using var env = await DrainEnvironmentAsync();
+        var stream = env.Make("stream");
+        await env.Db.StreamAddAsync(stream, "f", "1");
+        foreach (var name in new[] { "moved", "read", "silent", "idle" })
+        {
+            await env.Db.StreamCreateConsumerGroupAsync(stream, name, "0-0");
+        }
+
+        await env.Db.StreamReadGroupAsync(stream, "moved", "c", ">");
+        await env.Db.StreamReadGroupAsync(stream, "read", "c", ">");
+        await env.Db.StreamReadGroupAsync(stream, "idle", "c", ">");
+        var positions = (await env.Db.StreamGroupInfoAsync(stream)).ToDictionary(g => g.Name, g => g.LastDeliveredId!);
+
+        var (destroyed, kept) = await env.Scripts.StreamGroupsDestroyAsync(
+            stream,
+            env.Ctl,
+            MoveTestEnvironment.Id,
+            Old,
+        [
+            new StreamGroupEvidence("moved", "0-0"),
+            new StreamGroupEvidence("read", positions["read"], TimeSpan.FromHours(1)),
+            new StreamGroupEvidence("silent", "0-0", TimeSpan.FromMilliseconds(-1)),
+            new StreamGroupEvidence("idle", positions["idle"], TimeSpan.FromMilliseconds(-1)),
+        ]);
+
+        destroyed.Should().Be(1);
+        kept.Should().Equal("moved", "read", "silent");
+        (await env.Db.StreamGroupInfoAsync(stream)).Select(g => g.Name).Order().Should().Equal("moved", "read", "silent");
     }
 
     [Fact]

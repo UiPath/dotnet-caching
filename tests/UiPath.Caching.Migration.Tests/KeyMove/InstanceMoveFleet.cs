@@ -7,6 +7,7 @@ using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Config;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
+using UiPath.Caching.Negotiation;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -90,6 +91,10 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     private KeyMoveNode LeaderNode => Leader.KeyMove!;
 
     private string User => "ime" + _id;
+
+    public static FleetCache StringCache(string name) => new(
+        new RouterCacheRegistration<Item> { Name = name, Group = Group, WithoutSource = true, RedisKey = key => key },
+        libraryPrefix => MoveCache(name, libraryPrefix));
 
     public static async Task<InstanceMoveFleet> StartAsync(TwoServerFixture fixture, FleetOptions? options = null)
     {
@@ -540,6 +545,58 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         return _alerts.Any(alert => alert.Detail.Contains(ForeignSourceKeys, StringComparison.Ordinal)) ? $"{alerts} foreign: {ForeignKeys()}" : alerts;
     }
 
+    /// <summary>Stops a node as a killed process leaves it, with its consumer groups and no node entry as after a prune, and starts another one in its place.</summary>
+    public async Task<string> ReplaceNodeAsync(int node)
+    {
+        var identity = $"ime{_id}n{node}";
+        var left = await NodeGroupsAsync(identity);
+        left.Should().NotBeEmpty("the node created its consumer groups");
+
+        // A host that stops removes its groups; a killed one does not, so they are put back where they stood.
+        await _providers[node].DisposeAsync();
+        _providers.RemoveAt(node);
+        _nodes.RemoveAt(node);
+        foreach (var endpoint in new[] { TwoServerFixture.Src!, TwoServerFixture.Dst! })
+        {
+            await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint);
+            var database = mux.GetDatabase();
+            var entries = (await database.HashKeysAsync(NodeList)).Where(field => field.ToString().Contains(identity, StringComparison.Ordinal)).ToArray();
+            await database.HashDeleteAsync(NodeList, entries);
+            foreach (var group in left.Where(group => group.Endpoint == endpoint))
+            {
+                if ((await database.StreamGroupInfoAsync(group.Stream)).All(found => found.Name != group.Name))
+                {
+                    await database.StreamCreateConsumerGroupAsync(group.Stream, group.Name, group.Delivered, createStream: false);
+                }
+            }
+        }
+
+        _nodes.Insert(node, await StartNodeAsync("r" + node));
+        return left[0].Name;
+    }
+
+    public async Task<string> AddLeftNodeAsync()
+    {
+        var name = $"urn:left-{_id}";
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        var database = mux.GetDatabase();
+        var time = (RedisResult[])(await database.ExecuteAsync("TIME"))!;
+        var advert = new NodeAdvertisement("test", name, [NodeAdvertisement.Json], new Dictionary<string, IReadOnlyList<string>>(), Left: true).Encode();
+        await database.HashSetAsync(NodeList, name, $"{((long)time[0] * 1000) + ((long)time[1] / 1000)}|{advert}");
+        return name;
+    }
+
+    /// <summary>Makes a consumer group of no node on a source stream of the group, and names the stream as the drain does and the leader's own group on it.</summary>
+    public async Task<(string Stream, string Live)> AddUnreadGroupAsync(string consumerGroup)
+    {
+        var stream = Leader.InstanceStreams!.KeysOf(Group)[0];
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
+        var database = mux.GetDatabase();
+        await database.StreamCreateConsumerGroupAsync(SourcePrefix + stream, consumerGroup, "0-0", createStream: false);
+        var groups = await database.StreamGroupInfoAsync(SourcePrefix + stream);
+        return (stream, groups.First(found => found.Name.Contains($"ime{_id}n0", StringComparison.Ordinal)).Name);
+    }
+
     public async ValueTask DisposeAsync()
     {
         foreach (var provider in Enumerable.Reverse(_providers))
@@ -555,6 +612,15 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await DeleteAsync(TwoServerFixture.Src!);
         await DeleteAsync(TwoServerFixture.Dst!);
     }
+
+    private static KeyMoveCacheRegistration MoveCache(string name, string libraryPrefix) => new()
+    {
+        Name = name,
+        Group = Group,
+        InPlacePattern = name + ":*",
+        ParseInPlaceKey = key => key,
+        StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, libraryPrefix + "n", name),
+    };
 
     // Every router writes the same node list, and the two-server tests run one at a time, so an entry left by an earlier test would hold the start's node list and flag checks.
     // A rewire starts a new driver loop, which StartNodeAsync had stopped, and the loop steps at once. The gate is held until the loop is stopped again, so only the fleet's own steps move the group.
@@ -580,6 +646,30 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     private static bool At(StateRecord state, string target, string direction) =>
         state.Durable && state.State == target && (target == KeyMoveStates.Off || state.Direction == direction);
+
+    private async Task<List<(string Endpoint, string Stream, string Name, string Delivered)>> NodeGroupsAsync(string identity)
+    {
+        var found = new List<(string, string, string, string)>();
+        foreach (var endpoint in new[] { TwoServerFixture.Src!, TwoServerFixture.Dst! })
+        {
+            await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint);
+            var database = mux.GetDatabase();
+            foreach (var key in mux.GetServers()[0].Keys(pattern: $"*ime{_id}*router:*", pageSize: 100))
+            {
+                if (await database.KeyTypeAsync(key) != RedisType.Stream)
+                {
+                    continue;
+                }
+
+                foreach (var group in (await database.StreamGroupInfoAsync(key)).Where(group => group.Name.Contains(identity, StringComparison.Ordinal)))
+                {
+                    found.Add((endpoint, key.ToString(), group.Name, group.LastDeliveredId ?? "0-0"));
+                }
+            }
+        }
+
+        return found;
+    }
 
     // The source keys outside this fleet, which the source inventory counts as foreign.
     private string ForeignKeys()
@@ -744,14 +834,14 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             moves.AddCache(cache.Move(LibraryPrefix));
         }
 
-        return _options.Caches is null ? moves.AddCache(MoveCache(CacheName)) : moves;
+        return _options.Caches is null ? moves.AddCache(MoveCache(CacheName, LibraryPrefix)) : moves;
     }
 
     // The hash cache sets no MaxHashFields, so every part of the move reads the default cap.
     private RouterBuilder WithHashCache(RouterBuilder router) =>
         _options.HashCache ? router.AddHash(new RouterHashCacheRegistration<Item> { Name = HashCacheName, Group = Group, WithoutSource = true, RedisKey = key => key }) : router;
 
-    private KeyMoveBuilder WithHashMove(KeyMoveBuilder moves) => _options.HashCache ? moves.AddCache(MoveCache(HashCacheName)) : moves;
+    private KeyMoveBuilder WithHashMove(KeyMoveBuilder moves) => _options.HashCache ? moves.AddCache(MoveCache(HashCacheName, LibraryPrefix)) : moves;
 
     private void WithFactoryCache(KeyMoveBuilder moves)
     {
@@ -760,15 +850,6 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             moves.AddFactoryCache(FactoryCacheDefinition);
         }
     }
-
-    private KeyMoveCacheRegistration MoveCache(string name) => new()
-    {
-        Name = name,
-        Group = Group,
-        InPlacePattern = name + ":*",
-        ParseInPlaceKey = key => key,
-        StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, LibraryPrefix + "n", name),
-    };
 
     // The app's own source connection, under its hash-tagged key prefix.
     private async Task<IRedisConnector> SourceConnectorAsync()

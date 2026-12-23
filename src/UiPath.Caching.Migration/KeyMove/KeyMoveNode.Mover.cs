@@ -13,6 +13,9 @@ internal sealed partial class KeyMoveNode
     /// <summary>The drain the driver reads for an instance group, from its mover's certificate; null when the node runs no mover.</summary>
     internal IMoverStatus? MoverDrain => _instanceRun?.Status;
 
+    /// <summary>The drain of the instance groups' streams; null without one.</summary>
+    internal InstanceStreamDrain? StreamDrain => _instanceRun?.Streams;
+
     /// <summary>The close canary of an instance group, for the close gate's input; null when the node runs no mover.</summary>
     internal Func<string, StateRecord, CancellationToken, Task<InstanceCanaryEvidence?>>? ReadCanary => _instanceRun?.Canary is { } canary ? canary.ReadAsync : null;
 
@@ -60,9 +63,14 @@ internal sealed partial class KeyMoveNode
             }
         }
 
-        var streams = parts.Streams is { } held
-            ? new InstanceStreamDrain(new StreamDrainGate(parts.Placement, _time, (kind, detail) => Alert(string.Empty, kind, detail), departedNodes: held.DepartedNodes, hold: held.Hold), held.StreamsOf)
-            : null;
+        InstanceStreamDrain? streams = null;
+        if (parts.Streams is { } held)
+        {
+            var gate = new StreamDrainGate(parts.Placement, _time, (kind, detail) => Alert(string.Empty, kind, detail), nodeList: held.NodeList, hold: held.Hold, leaderTerm: group => _leases[group] is { HoldsLease: true } lease ? lease.Term : null);
+            held.OnLeftCopied?.Invoke(gate.Forget);
+            streams = new InstanceStreamDrain(gate, held.StreamsOf);
+        }
+
         var status = parts.Movers is null ? null : new InstanceMoverStatus(movers.GetValueOrDefault, parts.Generations);
         var canary = parts.Movers is null ? null : new InstanceCanary(parts.Movers.Sides, ScansOf, _time, Setup.Driver.AdvertFresh / 2, ownership: OwnershipOf, records: new InstanceAllowedKeyRecords(parts.Placement));
         var dryRun = parts.Movers is null ? null : new InstanceDryRun(parts.Movers.Sides, ScansOf, OwnershipOf, HoldsLease, _time, Setup.Driver.DryRunMaxAge, DryRunPace, maxHashFields: HashCap(), cacheOf: CacheOf, allowedKeys: AllowedKeysBeforeStart);

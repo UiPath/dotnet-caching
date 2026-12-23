@@ -6,9 +6,9 @@ namespace UiPath.Caching.Migration.KeyMove;
 /// <summary>The leader's loop for each group: reads the state and the fresh adverts, asks the step logic for the next step, and runs it, checking the lease before every write.</summary>
 internal sealed partial class StageDriver(StageDriverServices services, StageDriverOptions options, KeyMoveStateOptions stateOptions, FlagViews flags, ViewStability stability, TimeProvider time)
 {
-    private const string AlreadyRunning = "The driver is already running; stop it before it is started again.";
+    internal static readonly TimeSpan DirectAlertEvery = TimeSpan.FromMinutes(1);
 
-    private static readonly TimeSpan DirectAlertEvery = TimeSpan.FromMinutes(1);
+    private const string AlreadyRunning = "The driver is already running; stop it before it is started again.";
 
     private readonly ConcurrentDictionary<string, GroupMemory> _memory = new(StringComparer.Ordinal);
     private readonly StandardInventoryFlights _standard = new(services.Data, time);
@@ -419,6 +419,14 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         var drain = Memoize(ct => mover.DrainAsync(group, state, ct), cancellationToken);
         var inventory = Memoize(ct => mover.ResidueInventoryAsync(group, state, ct), cancellationToken);
         var (holdStandard, holdSets) = state.State == KeyMoveStates.Off ? StartHolds(group, state.Id) : default;
+        var nodes = Memoize(ct => services.Streams!.ReadNodeListAsync(ct), cancellationToken);
+
+        // Before the step decides, so the wait for an absent node runs while the gates are closed. The drain is wanted by the close and on the way back.
+        if (services.Streams is { } streams && state.State == KeyMoveStates.Copied && (state.Direction == MoverPasses.Reverse || fresh.Any(a => a.FlagOf(group) >= 5)))
+        {
+            await streams.LookAsync(group, state, nodes, cancellationToken).ConfigureAwait(false);
+        }
+
         return new StepInput(
             group,
             state,
@@ -439,7 +447,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             () => services.Retire is { } gate ? gate.CheckAsync(group, state, cancellationToken) : Task.FromResult(new RetireVerdict(false, 0, Complete: false)),
             services.Sets is { } sets && sets.Holds(group) ? side => sets.LatestResidueAsync(group, state.Id, side, cancellationToken, side == DrainSides.New && holdSets) : null)
         {
-            StreamsLeft = services.Streams?.For(group, state, cancellationToken),
+            StreamsLeft = services.Streams?.For(group, state, cancellationToken, nodes),
             SourceAdvertised = source,
             ConflictDetail = conflict == KeyMoveGateIds.InstanceStateBeforeKeyMove ? services.Monitor?.ConflictDetail(group) : null,
         };

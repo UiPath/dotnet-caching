@@ -140,6 +140,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
     /// <summary>Called with the side and the text of each script evaluation; the witness scripts reach it only with <see cref="KitOptions.WitnessHooks"/>.</summary>
     public Action<RecordSide, string>? BeforeScript { get; set; }
 
+    /// <summary>What every consumer read fails with; needs <see cref="KitOptions.WitnessHooks"/>.</summary>
+    public Exception? ConsumerReadFault { get; set; }
+
     /// <summary>Pauses an already queued transaction before it is sent.</summary>
     public Func<string, Task>? BeforeExecAsync { get; set; }
 
@@ -437,6 +440,11 @@ internal sealed class TwoServerKit : IAsyncDisposable
                 deadlineKey.ToString().StartsWith(StateKey.ToString() + ":write-deadline:", StringComparison.Ordinal))
             {
                 WriteDeadlineKey = deadlineKey;
+            }
+
+            if (method.Name == nameof(IDatabase.StreamConsumerInfoAsync) && ConsumerReadFault is { } fault)
+            {
+                return Task.FromException<StreamConsumerInfo[]>(fault);
             }
 
             if (method.Name == nameof(IDatabase.ScriptEvaluateAsync))

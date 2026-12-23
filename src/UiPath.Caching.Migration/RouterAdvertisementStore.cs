@@ -13,6 +13,14 @@ internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask
 
     public RedisKey Key { get; } = key;
 
+    /// <summary>Every field of the hash with its age; one with no readable stamp is kept with no text and the greatest age, as it still names a node.</summary>
+    public static IReadOnlyList<NodeEntry> EveryField(long now, HashEntry[] entries) =>
+    [
+        .. entries.Select(entry => TryStamped(entry, out var stamp, out var body)
+            ? new NodeEntry(((string?)entry.Name)!, body, TimeSpan.FromMilliseconds(Math.Max(0, now - stamp)))
+            : new NodeEntry(((string?)entry.Name)!, string.Empty, TimeSpan.MaxValue)),
+    ];
+
     public async Task WriteAsync(string field, RouterAdvertisement advertisement, CancellationToken cancellationToken)
     {
         var db = await AcquireAsync(cancellationToken).ConfigureAwait(false);

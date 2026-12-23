@@ -321,6 +321,25 @@ Resume a repair whose state hash survives. If the hash is absent and the control
 
 Support releases the exact quarantined identity under the destination lease. If the witness evidence shows one side rolled back, support needs a complete inventory of move-owned keys in the affected slots. Release repairs the affected data and verifies a fresh checkpoint before publishing the recovered stage. Missing or conflicting evidence keeps the group pending, and its operator hold stays in place until publication.
 
+## Stream drain of an instance move
+
+The close and the way back retire each topic stream on the side they leave: the stream is deleted once every consumer group on it has read and acknowledged every entry. Until then the group stays at `Copied`. A `drain_pending` alert, raised after 5 minutes, names the stream and at most 5 consumer groups that hold it, each with its pending count and, on Redis 7.0 or later, its lag: `{stream} held by {group} (pending 1, lag 2)`. A consumer group is named for its node. When no group is left to read the entries of a stream, the alert says `{stream} held by no consumer group: only a discard removes its entries`. The alert is raised again, at most once a minute, when other groups hold the stream.
+
+A node that was replaced leaves its consumer group behind. The leader destroys the group of a node that left or went stale in the node list. It only ever destroys a group that holds the stream, with a pending entry or one not yet delivered to it: the retire deletes the stream, and so any other group on it. Once the node's entry is gone, and while some node in the list is fresh, it also destroys a group when:
+
+- the group has undelivered entries and its position has not moved for the whole gone window (the longer of 10 advertise intervals and twice the freshness window, 5 minutes by default), seen by one leader without a break; or
+- on Redis 7.2 or later, the group has consumers and each has been idle for longer than that window.
+
+The delete checks again, on the server, that such a group has not moved and, where idle time judged it, that its consumers are still idle; a group that reads again in between is kept. It also reads the node list again, so a node that is listed again keeps its group, and it removes such a group only while it still holds the leader lease it judged it under. While a discard of the stream is approved and unused, no group is removed, since the removal would void it. The judgement covers only the stream and side it was made on: the drain leaves the node's other groups alone. The stream maintainer can still delete one by its own rule while the move lasts, once every consumer of the group was idle for over an hour and the quarantine has passed.
+
+A node that is alive keeps its group while it has an entry. One that lost its entry and stopped reading, and reads again later, finds its group gone: it expires what it cached for the topic and makes the group again.
+
+Before Redis 7.2 a group that has only pending entries is not judged, since an idle time there does not count a read that returns nothing. It keeps the drain waiting until an operator abandons it. `ApproveStreamGroupAbandonAsync(group, stream, consumerGroup, confirm, operatorId)` makes the next retire skip one consumer group, with the text `KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.StreamGroupAbandon)` returns. A group with a consumer active in the last 5 minutes cannot be abandoned. Before Redis 7.2 this check is weaker: a live reader of a quiet stream can have no consumer or look idle, so check that the node is gone before you abandon its group. A live node that loses its group gets missed cache entries, never stale ones.
+
+A stream that holds entries and has no consumer group left is not deleted, as when the only group on it was a replaced node's. `ApproveStreamDiscardAsync(group, stream, confirm, operatorId)` deletes it with its entries, with the text of `KeyMoveApprovalKinds.StreamDrainDiscard`. It covers the stream as it is at the approval, so a later write voids it.
+
+In both calls `stream` is the name the alert prints before `held by`. They work on any node, answer `NotApplicable` for a stream that is not one of the group's, and `ApproveAsync` refuses the two kinds.
+
 ## Rolling back
 
 | From | How | What happens |

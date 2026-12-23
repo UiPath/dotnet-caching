@@ -707,6 +707,12 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
         (await operations.HoldAsync(Group, "maintenance", Ct)).Should().BeTrue();
         (await operations.ApproveAsync(Group, KeyMoveApprovalKinds.ForceReverse, KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.ForceReverse)!, "op", Ct)).Should().Be(KeyMoveApproval.NotApplicable);
         (await operations.ApproveAsync(Group, "invented", "x", "op", Ct)).Should().Be(KeyMoveApproval.UnknownKind);
+        var abandon = KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.StreamGroupAbandon)!;
+        var discard = KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.StreamDrainDiscard)!;
+        (await operations.ApproveStreamGroupAbandonAsync(Group, "s", "g", abandon, "op", Ct)).Should().Be(KeyMoveApproval.NotApplicable, "the group moves in place");
+        (await operations.ApproveStreamDiscardAsync(Group, "s", discard, "op", Ct)).Should().Be(KeyMoveApproval.NotApplicable);
+        await FluentActions.Awaiting(() => operations.ApproveAsync(Group, KeyMoveApprovalKinds.StreamGroupAbandon, abandon, "op", Ct)).Should().ThrowAsync<ArgumentException>().WithMessage("*ApproveStreamGroupAbandonAsync*");
+        await FluentActions.Awaiting(() => operations.ApproveAsync(Group, KeyMoveApprovalKinds.StreamDrainDiscard, discard, "op", Ct)).Should().ThrowAsync<ArgumentException>().WithMessage("*ApproveStreamDiscardAsync*");
         var held = await operations.GetStatusAsync(Group, Ct);
         held.Should().Match<KeyMoveStatus>(s => s.Group == Group && s.Stage == KeyMoveStage.Off && !s.Reverse && s.OperatorHold == "maintenance");
         held.Approvals.Should().BeEmpty();

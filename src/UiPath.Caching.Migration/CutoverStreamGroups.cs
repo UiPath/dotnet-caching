@@ -12,8 +12,10 @@ internal sealed class CutoverStreamGroups(Func<CancellationToken, ValueTask<IDat
 
     private StreamRead? _read;
 
+    public Func<IDatabase, bool> CountsAttempts { get; init; } = PrimariesCountAttempts;
+
     /// <summary>True when every primary is known to count read attempts; one whose version cannot be read may be older.</summary>
-    public Func<IDatabase, bool> CountsAttempts { get; init; } = static db =>
+    public static bool PrimariesCountAttempts(IDatabase db)
     {
         var primaries = 0;
         foreach (var server in db.Multiplexer.GetServers())
@@ -32,7 +34,7 @@ internal sealed class CutoverStreamGroups(Func<CancellationToken, ValueTask<IDat
         }
 
         return primaries > 0;
-    };
+    }
 
     public async Task<IReadOnlyList<string>> GroupsAsync(RedisKey stream, CancellationToken cancellationToken)
     {

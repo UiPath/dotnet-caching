@@ -22,6 +22,9 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
     /// <summary>Whether a registered cache claims the key as its data, as a string or a hash; set at every library start, and unset it claims none.</summary>
     public Func<string, bool>? Claims { get; set; }
 
+    /// <summary>Told each time the node acknowledges a state of a group that is not Copied.</summary>
+    public Action<string>? LeftCopied { get; set; }
+
     /// <summary>The start of every stream key of the stack, before any connection prefix.</summary>
     public string Prefix => prefix;
 
@@ -69,6 +72,11 @@ internal sealed class InstanceStreams(Dictionary<string, InstanceStreams.Streams
         if (!streams.TryGetValue(group, out var held))
         {
             return true;
+        }
+
+        if (acting.State != KeyMoveStates.Copied)
+        {
+            LeftCopied?.Invoke(group);
         }
 
         var lasts = StreamMoveHold.LastsAt(acting.State);
