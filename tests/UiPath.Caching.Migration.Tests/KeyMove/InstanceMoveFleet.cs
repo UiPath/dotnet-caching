@@ -91,6 +91,10 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     private string User => "ime" + _id;
 
+    public static FleetCache StringCache(string name) => new(
+        new RouterCacheRegistration<Item> { Name = name, Group = Group, WithoutSource = true, RedisKey = key => key },
+        libraryPrefix => MoveCache(name, libraryPrefix));
+
     public static async Task<InstanceMoveFleet> StartAsync(TwoServerFixture fixture, FleetOptions? options = null)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
@@ -541,9 +545,8 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     }
 
     /// <summary>Stops a node as a killed process leaves it, with its consumer groups and no node entry as after a prune, and starts another one in its place.</summary>
-    public async Task ReplaceNodeAsync(int node)
+    public async Task<string> ReplaceNodeAsync(int node)
     {
-        var name = $"urn:ime-{_id}-n{node}";
         var identity = $"ime{_id}n{node}";
         var left = await NodeGroupsAsync(identity);
         left.Should().NotBeEmpty("the node created its consumer groups");
@@ -568,6 +571,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         }
 
         _nodes.Insert(node, await StartNodeAsync("r" + node));
+        return left[0].Name;
     }
 
     /// <summary>Makes a consumer group of no node on a source stream of the group, and names the stream as the drain does and the leader's own group on it.</summary>
@@ -599,6 +603,15 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     // Every router writes the same node list, and the two-server tests run one at a time, so an entry left by an earlier test would hold the start's node list and flag checks.
     // A rewire starts a new driver loop, which StartNodeAsync had stopped, and the loop steps at once. The gate is held until the loop is stopped again, so only the fleet's own steps move the group.
+    private static KeyMoveCacheRegistration MoveCache(string name, string libraryPrefix) => new()
+    {
+        Name = name,
+        Group = Group,
+        InPlacePattern = name + ":*",
+        ParseInPlaceKey = key => key,
+        StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, libraryPrefix + "n", name),
+    };
+
     private static async Task RewireAsync(KeyMoveNode node)
     {
         node.Groups.TryEnter(Group).Should().BeTrue("no step runs while the fleet rewires");
@@ -809,14 +822,14 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             moves.AddCache(cache.Move(LibraryPrefix));
         }
 
-        return _options.Caches is null ? moves.AddCache(MoveCache(CacheName)) : moves;
+        return _options.Caches is null ? moves.AddCache(MoveCache(CacheName, LibraryPrefix)) : moves;
     }
 
     // The hash cache sets no MaxHashFields, so every part of the move reads the default cap.
     private RouterBuilder WithHashCache(RouterBuilder router) =>
         _options.HashCache ? router.AddHash(new RouterHashCacheRegistration<Item> { Name = HashCacheName, Group = Group, WithoutSource = true, RedisKey = key => key }) : router;
 
-    private KeyMoveBuilder WithHashMove(KeyMoveBuilder moves) => _options.HashCache ? moves.AddCache(MoveCache(HashCacheName)) : moves;
+    private KeyMoveBuilder WithHashMove(KeyMoveBuilder moves) => _options.HashCache ? moves.AddCache(MoveCache(HashCacheName, LibraryPrefix)) : moves;
 
     private void WithFactoryCache(KeyMoveBuilder moves)
     {
@@ -825,15 +838,6 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             moves.AddFactoryCache(FactoryCacheDefinition);
         }
     }
-
-    private KeyMoveCacheRegistration MoveCache(string name) => new()
-    {
-        Name = name,
-        Group = Group,
-        InPlacePattern = name + ":*",
-        ParseInPlaceKey = key => key,
-        StandardKeyFormat = new RedisStandardKeyFormat(RedisKeyFormat.Colon, LibraryPrefix + "n", name),
-    };
 
     // The app's own source connection, under its hash-tagged key prefix.
     private async Task<IRedisConnector> SourceConnectorAsync()

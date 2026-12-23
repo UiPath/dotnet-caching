@@ -17,6 +17,7 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
     private const string GateRefused = "instance_gate_refused";
     private const string SourceScriptsRequired = "src: drain_requires_scripts";
     private const string NoState = "no state";
+    private const string OtherCacheName = "other";
 
     private static readonly (string Stage, int Flag)[] Forward =
     [
@@ -569,6 +570,86 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         done.Values![$"sd:{stream}:{DrainSides.Old}"].Should().EndWith(":1", "the retire skipped the abandoned group");
     }
 
+    [Fact]
+    public async Task The_streams_of_every_cache_wait_for_a_replaced_node_at_the_same_time_also_while_the_close_is_held()
+    {
+        await using var fleet = await StartTwoStreamsAsync();
+        await fleet.Operations.HoldAsync(InstanceMoveFleet.Group, "test", Ct);
+        await fleet.SetFlagAsync(Done);
+        await StepsAsync(fleet, 40);
+        (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Copied, "the group is held");
+
+        await fleet.Operations.ResumeAsync(InstanceMoveFleet.Group, Ct);
+
+        await fleet.AdvanceAsync(KeyMoveStates.Done, steps: 12);
+    }
+
+    [Fact]
+    public async Task The_way_back_waits_once_for_the_streams_of_every_cache()
+    {
+        await using var fleet = await StartTwoStreamsAsync();
+        await fleet.SetFlagAsync(InstanceMoveFleet.Off);
+        await fleet.AdvanceAsync(KeyMoveStates.Copied, MoverPasses.Reverse, steps: 60);
+
+        await fleet.AdvanceAsync(KeyMoveStates.Off, MoverPasses.Reverse, steps: 45);
+    }
+
+    [Fact]
+    public async Task A_leader_that_takes_the_lease_again_waits_again()
+    {
+        await using var fleet = await StartTwoStreamsAsync();
+        await fleet.Operations.HoldAsync(InstanceMoveFleet.Group, "test", Ct);
+        await fleet.SetFlagAsync(Done);
+        await StepsAsync(fleet, 20);
+        await fleet.Leader.KeyMove!.ReleaseLeaseAsync(InstanceMoveFleet.Group);
+        await StepsAsync(fleet, 20);
+        await fleet.Operations.ResumeAsync(InstanceMoveFleet.Group, Ct);
+
+        await StepsAsync(fleet, 3);
+
+        (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Copied, "neither lease saw the groups for the whole window");
+        await fleet.AdvanceAsync(KeyMoveStates.Done, steps: 20);
+    }
+
+    [Fact]
+    public async Task A_node_judged_departed_is_held_again_once_the_group_leaves_copied()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        await fleet.AdvanceAsync(KeyMoveStates.Preparing);
+        var replaced = await fleet.ReplaceNodeAsync(1);
+        await WriteAsync(fleet, "preparing");
+        await fleet.AdvanceAsync(KeyMoveStates.Copying);
+        await fleet.SetFlagAsync(Copied);
+        await fleet.AdvanceAsync(KeyMoveStates.Copied);
+        await WriteAsync(fleet, "copied");
+        await fleet.SetFlagAsync(InstanceMoveFleet.Off);
+        await fleet.AdvanceAsync(KeyMoveStates.Off, MoverPasses.Reverse, steps: 90);
+
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        await fleet.AdvanceAsync(KeyMoveStates.Preparing);
+
+        var streams = fleet.Leader.InstanceStreams!;
+        streams.Hold.Holds(streams.KeysOf(InstanceMoveFleet.Group)[0], replaced).Should().BeTrue("the judgement ended with its move");
+    }
+
+    private static async Task WriteBothAsync(InstanceMoveFleet fleet, string round)
+    {
+        await WriteAsync(fleet, round);
+        await fleet.Cache(0, OtherCacheName).SetAsync($"{OtherCacheName}:{round}", new Item(round), token: Ct);
+    }
+
+    private static async Task StepsAsync(InstanceMoveFleet fleet, int steps)
+    {
+        for (var step = 0; step < steps; step++)
+        {
+            fleet.Clock.Advance(TimeSpan.FromSeconds(10));
+            await fleet.StepAsync();
+        }
+    }
+
     private static async Task WriteAsync(InstanceMoveFleet fleet, string round)
     {
         for (var i = 0; i < 3; i++)
@@ -605,6 +686,28 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
 
     private static async Task<bool> PendingSweepAsync(InstanceMoveFleet fleet) =>
         (await fleet.StateAsync()) is var state && state.Field(StateFields.DestinationSweepPending) == state.Id;
+
+    private async Task<InstanceMoveFleet> StartTwoStreamsAsync()
+    {
+        var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions
+        {
+            Caches = [InstanceMoveFleet.StringCache(InstanceMoveFleet.CacheName), InstanceMoveFleet.StringCache(OtherCacheName)],
+        });
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        await fleet.AdvanceAsync(KeyMoveStates.Preparing);
+
+        // A node makes its group on a cache's stream at its first use of the cache.
+        await fleet.Cache(1, OtherCacheName).GetAsync($"{OtherCacheName}:first", token: Ct);
+        await WriteBothAsync(fleet, "first");
+        await fleet.ReplaceNodeAsync(1);
+        await WriteBothAsync(fleet, "preparing");
+        await fleet.AdvanceAsync(KeyMoveStates.Copying);
+        await fleet.SetFlagAsync(Copied);
+        await fleet.AdvanceAsync(KeyMoveStates.Copied);
+        await WriteBothAsync(fleet, "copied");
+        return fleet;
+    }
 
     // Each stage writes keys of its own once through one node and removes one key of the stage before, then both nodes read every key written so far.
     private sealed class Load(InstanceMoveFleet fleet, InstanceMoveHistory history)

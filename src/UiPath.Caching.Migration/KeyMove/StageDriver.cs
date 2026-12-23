@@ -419,6 +419,14 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         var drain = Memoize(ct => mover.DrainAsync(group, state, ct), cancellationToken);
         var inventory = Memoize(ct => mover.ResidueInventoryAsync(group, state, ct), cancellationToken);
         var (holdStandard, holdSets) = state.State == KeyMoveStates.Off ? StartHolds(group, state.Id) : default;
+        var nodes = Memoize(ct => services.Streams!.ReadNodeListAsync(ct), cancellationToken);
+
+        // Before the step decides, so the wait for an absent node runs while the gates are closed. The drain is wanted by the close and on the way back.
+        if (services.Streams is { } streams && state.State == KeyMoveStates.Copied && (state.Direction == MoverPasses.Reverse || fresh.Any(a => a.FlagOf(group) >= 5)))
+        {
+            await streams.LookAsync(group, state, nodes).ConfigureAwait(false);
+        }
+
         return new StepInput(
             group,
             state,
@@ -439,7 +447,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             () => services.Retire is { } gate ? gate.CheckAsync(group, state, cancellationToken) : Task.FromResult(new RetireVerdict(false, 0, Complete: false)),
             services.Sets is { } sets && sets.Holds(group) ? side => sets.LatestResidueAsync(group, state.Id, side, cancellationToken, side == DrainSides.New && holdSets) : null)
         {
-            StreamsLeft = services.Streams?.For(group, state, cancellationToken),
+            StreamsLeft = services.Streams?.For(group, state, cancellationToken, nodes),
             SourceAdvertised = source,
             ConflictDetail = conflict == KeyMoveGateIds.InstanceStateBeforeKeyMove ? services.Monitor?.ConflictDetail(group) : null,
         };

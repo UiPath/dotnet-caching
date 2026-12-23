@@ -60,6 +60,24 @@ internal sealed class NodeListStore(IRedisConnector redis, RedisKey key)
                 || server.Message.Contains("unknown command", StringComparison.OrdinalIgnoreCase)
                 || server.Message.Contains("disabled", StringComparison.OrdinalIgnoreCase)));
 
+    public static IReadOnlyList<StoredAdvertisement> Advertisements(long now, HashEntry[] entries)
+    {
+        var ads = new List<StoredAdvertisement>(entries.Length);
+        foreach (var entry in entries)
+        {
+            var text = (string?)entry.Value;
+            var separator = text?.IndexOf(StampSeparator, StringComparison.Ordinal) ?? -1;
+            if (separator > 0
+                && long.TryParse(text![..separator], NumberStyles.None, CultureInfo.InvariantCulture, out var stamp)
+                && NodeAdvertisement.TryParse(text[(separator + 1)..], out var ad))
+            {
+                ads.Add(new(((string?)entry.Name)!, ad, TimeSpan.FromMilliseconds(Math.Max(0, now - stamp)), stamp));
+            }
+        }
+
+        return ads;
+    }
+
     public async Task WriteAsync(string nodeId, NodeAdvertisement advertisement, CancellationToken cancellationToken)
     {
         var text = advertisement.Encode();
@@ -85,6 +103,13 @@ internal sealed class NodeListStore(IRedisConnector redis, RedisKey key)
 
     /// <summary>Entries that do not parse are left out: another version's field is not this node's to judge.</summary>
     public async Task<IReadOnlyList<StoredAdvertisement>> ReadAsync(CancellationToken cancellationToken)
+    {
+        var (now, entries) = await ReadEntriesAsync(cancellationToken).ConfigureAwait(false);
+        return Advertisements(now, entries);
+    }
+
+    /// <summary>Every field of the node list as stored, and the server time it was read at.</summary>
+    public async Task<(long Now, HashEntry[] Entries)> ReadEntriesAsync(CancellationToken cancellationToken)
     {
         await ConnectAsync(cancellationToken).ConfigureAwait(false);
         long now;
@@ -115,23 +140,9 @@ internal sealed class NodeListStore(IRedisConnector redis, RedisKey key)
             }
         }
 
-        var ads = new List<StoredAdvertisement>(entries.Length);
-        foreach (var entry in entries)
-        {
-            var text = (string?)entry.Value;
-            var separator = text?.IndexOf(StampSeparator, StringComparison.Ordinal) ?? -1;
-            if (separator > 0
-                && long.TryParse(text![..separator], NumberStyles.None, CultureInfo.InvariantCulture, out var stamp)
-                && NodeAdvertisement.TryParse(text[(separator + 1)..], out var ad))
-            {
-                ads.Add(new(((string?)entry.Name)!, ad, TimeSpan.FromMilliseconds(Math.Max(0, now - stamp)), stamp));
-            }
-        }
-
-        return ads;
+        return (now, entries);
     }
 
-    /// <summary>Removes the advertisements that still hold the stamp they were read with.</summary>
     public async Task PruneAsync(IReadOnlyCollection<StoredAdvertisement> stale, CancellationToken cancellationToken)
     {
         if (stale.Count == 0)

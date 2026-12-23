@@ -313,18 +313,17 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         hold.Holds(Stream, GoneNode).Should().BeTrue("an unjudged list holds every group");
     }
 
-    [Theory]
-    [InlineData(KeyMoveStates.Off)]
-    [InlineData(KeyMoveStates.Done)]
-    public async Task A_move_that_ended_resets_the_node_list_of_the_hold(string ended)
+    [Fact]
+    public async Task A_move_that_ended_resets_the_node_list_of_the_hold()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var hold = new StreamMoveHold();
         var (gate, state) = await ReadyAsync(kit, departed: [GoneNode], hold: hold);
         hold.Update(kit.Group, state, [Stream]);
-        hold.UpdateDeparted([GoneNode]);
+        await Retire(gate, kit, state);
+        hold.Holds(Stream, GoneNode).Should().BeFalse();
 
-        (await Retire(gate, kit, state with { State = ended })).Should().Be(StreamRetireOutcome.NotReady);
+        gate.Forget(kit.Group);
 
         hold.Holds(Stream, GoneNode).Should().BeTrue();
     }
@@ -561,7 +560,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
 
         await Retire(gate, kit, state);
         kit.Time.Advance(TimeSpan.FromMinutes(4));
-        await Retire(gate, kit, state with { State = KeyMoveStates.Done });
+        gate.Forget(kit.Group);
         kit.Time.Advance(TimeSpan.FromMinutes(2));
         await Retire(gate, kit, state);
 
@@ -1014,6 +1013,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         }
     }
 
+    // The detail of the alert that a stream left undrained raises after the wait.
     private static Task<StreamRetireOutcome> Retire(StreamDrainGate gate, TwoServerKit kit, StateRecord state) =>
         gate.RetireAsync(kit.Group, state, Stream, TestContext.Current.CancellationToken);
 

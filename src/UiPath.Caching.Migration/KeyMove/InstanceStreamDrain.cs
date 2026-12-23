@@ -6,8 +6,26 @@ internal sealed class InstanceStreamDrain(StreamDrainGate gate, Func<string, IRe
     internal const string Unavailable = "unavailable";
 
     /// <summary>The check of the group's streams for a step of <paramref name="state"/>; null for a group with no stream, such as one on Pub/Sub or with broadcast off.</summary>
-    public Func<Task<string?>>? For(string group, StateRecord state, CancellationToken cancellationToken) =>
-        streamsOf(group).Count == 0 ? null : () => LeftAsync(group, state, cancellationToken);
+    public Func<Task<string?>>? For(string group, StateRecord state, CancellationToken cancellationToken, Func<Task<DrainNodeList?>>? nodes = null) =>
+        streamsOf(group).Count == 0 ? null : () => LeftAsync(group, state, cancellationToken, nodes);
+
+    public Task<DrainNodeList?> ReadNodeListAsync(CancellationToken cancellationToken) => gate.ReadNodeListAsync(cancellationToken);
+
+    /// <summary>Looks at every stream of the group not retired yet, so their waits run at the same time and also while a gate holds the retire.</summary>
+    public async Task LookAsync(string group, StateRecord state, Func<Task<DrainNodeList?>> nodes)
+    {
+        foreach (var stream in streamsOf(group).Where(stream => !StreamDrainGate.IsDrained(state, stream)))
+        {
+            try
+            {
+                await gate.LookAsync(group, state, stream, nodes).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is RedisException or TimeoutException)
+            {
+                // Not seen on this pass; the retire reads the stream again.
+            }
+        }
+    }
 
     /// <summary>Whether the stream is one of the group's.</summary>
     public bool Drains(string group, string stream) => streamsOf(group).Contains(stream, StringComparer.Ordinal);
@@ -19,7 +37,7 @@ internal sealed class InstanceStreamDrain(StreamDrainGate gate, Func<string, IRe
         gate.ApproveDiscardAsync(group, state, stream, confirm, operatorId);
 
     /// <summary>Null once every stream of the group is marked for this move, and on the way back holds no entry again; else the first stream left and why.</summary>
-    public async Task<string?> LeftAsync(string group, StateRecord state, CancellationToken cancellationToken)
+    public async Task<string?> LeftAsync(string group, StateRecord state, CancellationToken cancellationToken, Func<Task<DrainNodeList?>>? nodes = null)
     {
         foreach (var stream in streamsOf(group))
         {
@@ -33,7 +51,7 @@ internal sealed class InstanceStreamDrain(StreamDrainGate gate, Func<string, IRe
                 return $"{stream}={Unavailable}";
             }
 
-            if (await RetireAsync(group, state, stream, cancellationToken).ConfigureAwait(false) is { } left)
+            if (await RetireAsync(group, state, stream, nodes, cancellationToken).ConfigureAwait(false) is { } left)
             {
                 return $"{stream}={left}";
             }
@@ -62,11 +80,11 @@ internal sealed class InstanceStreamDrain(StreamDrainGate gate, Func<string, IRe
         }
     }
 
-    private async Task<string?> RetireAsync(string group, StateRecord state, string stream, CancellationToken cancellationToken)
+    private async Task<string?> RetireAsync(string group, StateRecord state, string stream, Func<Task<DrainNodeList?>>? nodes, CancellationToken cancellationToken)
     {
         try
         {
-            var outcome = await gate.RetireAsync(group, state, stream, cancellationToken).ConfigureAwait(false);
+            var outcome = await gate.RetireAsync(group, state, stream, cancellationToken, nodes).ConfigureAwait(false);
             return outcome == StreamRetireOutcome.Retired ? null : outcome.ToString();
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)

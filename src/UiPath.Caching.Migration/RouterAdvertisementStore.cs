@@ -13,6 +13,21 @@ internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask
 
     public RedisKey Key { get; } = key;
 
+    /// <summary>Every field of the hash with its server-stamped age; a field with no readable stamp is left out.</summary>
+    public static IReadOnlyList<NodeEntry> EveryField(long now, HashEntry[] entries)
+    {
+        var result = new List<NodeEntry>(entries.Length);
+        foreach (var entry in entries)
+        {
+            if (TryStamped(entry, out var stamp, out var body))
+            {
+                result.Add(new NodeEntry(((string?)entry.Name)!, body, TimeSpan.FromMilliseconds(Math.Max(0, now - stamp))));
+            }
+        }
+
+        return result;
+    }
+
     public async Task WriteAsync(string field, RouterAdvertisement advertisement, CancellationToken cancellationToken)
     {
         var db = await AcquireAsync(cancellationToken).ConfigureAwait(false);
@@ -55,16 +70,7 @@ internal sealed class RouterAdvertisementStore(Func<CancellationToken, ValueTask
     public async Task<IReadOnlyList<NodeEntry>> ReadAllAsync(CancellationToken cancellationToken)
     {
         var (entries, now) = await ReadEntriesAsync(cancellationToken).ConfigureAwait(false);
-        var result = new List<NodeEntry>(entries.Length);
-        foreach (var entry in entries)
-        {
-            if (TryStamped(entry, out var stamp, out var body))
-            {
-                result.Add(new NodeEntry(((string?)entry.Name)!, body, TimeSpan.FromMilliseconds(Math.Max(0, now - stamp))));
-            }
-        }
-
-        return result;
+        return EveryField(now, entries);
     }
 
     /// <summary>Acquires the database under the caller's token, as the entry reads and writes do.</summary>

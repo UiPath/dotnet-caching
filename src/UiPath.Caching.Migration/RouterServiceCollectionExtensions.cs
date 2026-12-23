@@ -1535,35 +1535,23 @@ public static partial class RouterServiceCollectionExtensions
 
         var nodes = new NodeListStore(RouterConnector(root, builder), NodeListStore.KeyFor(cache, redis));
         var quarantine = new RedisStreamsTopicOptions().MaintainerQuarantineInterval;
-        var fields = new RouterAdvertisementStore(
-            async token =>
-            {
-                var connector = RouterConnector(root, builder);
-                await connector.ConnectAsync(token).ConfigureAwait(false);
-                return connector.Database;
-            },
-            nodes.Key);
-
         // The router entries follow the section's timings whether or not the stack does, so the windows are the longer of the two.
         var advertised = new FormatNegotiationOptions();
         section.GetSection(FormatNegotiationSection).Bind(advertised);
         var (library, router) = (DepartedOwners.Windows(redis.FormatNegotiation), DepartedOwners.Windows(advertised));
         var fresh = library.Fresh > router.Fresh ? library.Fresh : router.Fresh;
         var gone = library.Gone > router.Gone ? library.Gone : router.Gone;
-        return new InstanceStreamParts(streams.KeysOf, ReadNodeListAsync, streams.Hold);
+        return new InstanceStreamParts(streams.KeysOf, ReadNodeListAsync, streams.Hold, forget => streams.LeftCopied = forget);
 
         async Task<DrainNodeList?> ReadNodeListAsync(CancellationToken cancellationToken)
         {
-            if (await DepartedOwners.ReadAsync(nodes, redis.FormatNegotiation, quarantine, cancellationToken).ConfigureAwait(false) is not { } owners)
-            {
-                return null;
-            }
-
             try
             {
-                return DrainNodeList.Of(owners.DepartedNodes(), await fields.ReadAllAsync(cancellationToken).ConfigureAwait(false), fresh, gone);
+                var (now, entries) = await nodes.ReadEntriesAsync(cancellationToken).ConfigureAwait(false);
+                var owners = new DepartedOwners(NodeListStore.Advertisements(now, entries), redis.FormatNegotiation, quarantine, sameClock: !nodes.ScriptsRefused);
+                return DrainNodeList.Of(owners.DepartedNodes(), RouterAdvertisementStore.EveryField(now, entries), fresh, gone);
             }
-            catch (Exception ex) when (ex is RedisException or TimeoutException)
+            catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
             {
                 return null;
             }

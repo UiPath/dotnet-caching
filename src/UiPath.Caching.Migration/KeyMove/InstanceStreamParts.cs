@@ -4,4 +4,5 @@ namespace UiPath.Caching.Migration.KeyMove;
 internal sealed record InstanceStreamParts(
     Func<string, IReadOnlyList<string>> StreamsOf,
     Func<CancellationToken, Task<DrainNodeList?>>? NodeList = null,
-    StreamMoveHold? Hold = null);
+    StreamMoveHold? Hold = null,
+    Action<Action<string>>? OnLeftCopied = null);
