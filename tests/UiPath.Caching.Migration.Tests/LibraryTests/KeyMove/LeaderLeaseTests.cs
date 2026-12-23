@@ -48,6 +48,21 @@ public class LeaderLeaseTests(RedisContainerFixture fixture)
     }
 
     [Fact]
+    public async Task A_lease_that_Redis_no_longer_holds_is_taken_as_a_new_term()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true);
+        var key = kit.Names.Lead(kit.Group);
+        var lease = new LeaderLease(kit.Scripts, key, kit.Options, kit.Time);
+        await lease.TryHoldAsync();
+        await kit.Mux.GetDatabase().KeyDeleteAsync(key);
+
+        await lease.TryHoldAsync();
+
+        lease.Term.Should().Be(2);
+        await lease.ReleaseAsync();
+    }
+
+    [Fact]
     public async Task A_node_whose_lease_loop_is_stopped_gives_up_its_lease_and_takes_none_while_the_clock_runs()
     {
         await using var kit = await StateKit.StandaloneAsync(fixture, true);

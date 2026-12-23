@@ -33,7 +33,8 @@ internal sealed class LeaderLease(MoveScripts initialScripts, RedisKey key, KeyM
             return false;
         }
 
-        if (!held)
+        // Acquired also when this node thought it held the lease: Redis had lost the key, in a failover or because it ran out on the way.
+        if (!held || code == MoveScripts.LeaseAcquired)
         {
             Interlocked.Increment(ref _term);
         }
