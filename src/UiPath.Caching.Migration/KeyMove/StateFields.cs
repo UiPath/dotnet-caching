@@ -88,6 +88,9 @@ internal static class StateFields
     public const string ResidueId = "resId";
     public const string T3At = "s3AckAt";
 
+    /// <summary>The identity of a way back at copied whose leader found every advertised node able to hear the source alone; only under it do the nodes stop publishing on the destination.</summary>
+    public const string WayBackSourceOnly = "wbSrcOnly";
+
     /// <summary>Why the leader's last step took no step: its wait and hold reasons, one per line, each as <c>code:detail</c>; absent once a step is taken.</summary>
     public const string Blocked = "blocked";
 

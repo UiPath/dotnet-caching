@@ -143,6 +143,32 @@ public class StepPlannerSetsTests
         runs.Spec!.Code.Should().Be(step);
     }
 
+    // The way back at copied stops publishing on the destination only once no node of an older build, which takes the destination alone in forward copying
+    // or copied, is left behind by the turn back: such a node would miss what is published on the source alone.
+    [Fact]
+    public async Task The_way_back_at_copied_stamps_source_only_publishing_once_every_fresh_node_acknowledged_and_no_older_node_is_left_behind()
+    {
+        var (state, _, _, _, input) = Case("X10");
+        var onInstances = new FakeGroupFacts { OnInstances = true };
+        var waiting = input(state, null) with { Facts = onInstances, StreamsLeft = () => Task.FromResult<string?>("s1=NotDrained") };
+
+        (await DecideAsync(waiting)).FieldList.Should().Contain((StateFields.WayBackSourceOnly, state.Id));
+
+        var older = Advert("old", listensBoth: false, acks: Copied) with { Age = TimeSpan.FromMinutes(1) };
+        var behind = await DecideAsync(waiting with { Advertised = [.. waiting.Advertised, older] });
+        behind.FieldList.Should().NotContain(f => f.Field == StateFields.WayBackSourceOnly, "a node of an older build left at forward copied hears the destination alone");
+        behind.AlertList.Should().Contain(new StageAlert("stage_pending", $"{KeyMoveGateIds.WayBackSourceOnly}:old"));
+
+        var upgraded = Advert("old", acks: Copied) with { Age = TimeSpan.FromMinutes(1) };
+        (await DecideAsync(waiting with { Advertised = [.. waiting.Advertised, upgraded] })).FieldList.Should().Contain((StateFields.WayBackSourceOnly, state.Id), "a node that takes both sides in forward copied misses nothing");
+
+        var acknowledged = Advert("old", listensBoth: false, acks: state);
+        (await DecideAsync(waiting with { Fresh = [.. waiting.Fresh, acknowledged], Advertised = [.. waiting.Advertised, acknowledged] })).FieldList.Should().Contain((StateFields.WayBackSourceOnly, state.Id), "an older node that acknowledged the way back listens on the source");
+
+        (await DecideAsync(input(state.With((StateFields.WayBackSourceOnly, state.Id)), null) with { Facts = onInstances })).FieldList.Should().BeEmpty("a stamp is written once");
+        (await DecideAsync(waiting with { Facts = new FakeGroupFacts() })).FieldList.Should().BeEmpty("a move in one instance publishes once");
+    }
+
     [Fact]
     public async Task A_group_with_no_set_cache_reads_no_side()
     {

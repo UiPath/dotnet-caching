@@ -60,8 +60,35 @@ internal static partial class StepPlanner
         return new StepPlan(StepKind.Transit, new TransitionSpec("X9", KeyMoveStates.Copied, "rev", 1, WayBack: true, PostFields: post, PostDelete: delete));
     }
 
-    // Sweep only after a complete inventory under this identity and a current pass confirming the counts.
+    // The stamp that lets the nodes of an instance move stop publishing on the destination, which the retire drains, written with whatever the step does.
     private static async Task<StepPlan> FromCopiedBackAsync(StepInput i, StepSide side)
+    {
+        var plan = await CopiedBackStepAsync(i, side).ConfigureAwait(false);
+        if (SourceOnlyStamp(i) is { } stamp)
+        {
+            return plan with { Fields = [.. plan.FieldList, stamp] };
+        }
+
+        // A step that waits names the nodes that keep the destination published, which a stream retire may then wait on.
+        return plan.Kind == StepKind.None && StartGates.SidesOnInstances(i) && i.State.Field(StateFields.WayBackSourceOnly) != i.State.Id && SourceOnlyHoldouts(i) is { Length: > 0 } holdouts
+            ? plan with { Alerts = [.. plan.AlertList, new StageAlert(StagePending, $"{KeyMoveGateIds.WayBackSourceOnly}:{holdouts}")] }
+            : plan;
+    }
+
+    // Every fresh node acknowledged the way back at copied, and no advertised node, stale ones included, is of a build that takes the destination alone in
+    // forward copying or copied while it has not acknowledged it: such a node, left behind by the turn back, hears only what is published there. With one,
+    // the nodes keep publishing on both and the retire drains as before; the stamp is written on a later step, once it acknowledges or leaves the list.
+    private static (string Field, string Value)? SourceOnlyStamp(StepInput i) =>
+        StartGates.SidesOnInstances(i) && i.State.Field(StateFields.WayBackSourceOnly) != i.State.Id && AllAcknowledge(i) && SourceOnlyHoldouts(i).Length == 0
+            ? (StateFields.WayBackSourceOnly, i.State.Id)
+            : null;
+
+    // The advertised nodes that keep the way back at copied publishing on the destination; empty for none.
+    private static string SourceOnlyHoldouts(StepInput i) =>
+        string.Join(',', i.Advertised.Where(a => !a.ListensOnBoth && !a.Acknowledges(i.Group, i.State)).Select(a => a.Node));
+
+    // Sweep only after a complete inventory under this identity and a current pass confirming the counts.
+    private static async Task<StepPlan> CopiedBackStepAsync(StepInput i, StepSide side)
     {
         if (!AllAcknowledge(i))
         {

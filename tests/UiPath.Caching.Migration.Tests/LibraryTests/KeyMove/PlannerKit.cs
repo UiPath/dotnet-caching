@@ -57,7 +57,7 @@ internal static class PlannerKit
         return new StateRecord(state, direction, ep, "id" + ep, durable, nPop, prev, null, caches, StateRecord.HashOfCaches(caches), string.Empty, swept, claim, string.Empty, string.Empty, holdOp, holdAuto, residue, [.. values.Keys], values);
     }
 
-    public static NodeAdvert Advert(string node, int? fl = 3, bool km = true, bool cutover = true, bool kmg = true, string? ca = "a", StateRecord? acks = null, string? scope = null, int? snap = 0, int? pi = 0, long? rc = null, bool byp = false, string? group = null, bool binding = true, bool floor = true, bool readers = true, bool formatSettled = true, bool instanceClaim = true)
+    public static NodeAdvert Advert(string node, int? fl = 3, bool km = true, bool cutover = true, bool kmg = true, string? ca = "a", StateRecord? acks = null, string? scope = null, int? snap = 0, int? pi = 0, long? rc = null, bool byp = false, string? group = null, bool binding = true, bool floor = true, bool readers = true, bool formatSettled = true, bool instanceClaim = true, bool listensBoth = true)
     {
         group ??= Group;
         var tokens = new List<string>();
@@ -79,6 +79,11 @@ internal static class PlannerKit
         if (instanceClaim)
         {
             tokens.Add(NodeAdvert.InstanceClaim);
+        }
+
+        if (listensBoth)
+        {
+            tokens.Add(NodeAdvert.InstanceListensBoth);
         }
 
         if (readers)

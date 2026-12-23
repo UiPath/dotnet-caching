@@ -15,7 +15,7 @@ public sealed class InstanceBroadcastPlanTests
         { KeyMoveStates.Done, MoverPasses.Forward, false, true, false, true },
         { KeyMoveStates.Preparing, MoverPasses.Reverse, true, true, true, false },
         { KeyMoveStates.Copying, MoverPasses.Reverse, true, true, true, false },
-        { KeyMoveStates.Copied, MoverPasses.Reverse, true, false, true, false },
+        { KeyMoveStates.Copied, MoverPasses.Reverse, true, true, true, false },
     };
 
     // A turn back leaves out of its acknowledgements a node whose advert went stale: it may stay in any forward state a turn back starts from, or
@@ -30,12 +30,26 @@ public sealed class InstanceBroadcastPlanTests
 
     // The way back retires the destination's streams at copied; a node that still published there would keep them growing under a steady write load.
     [Fact]
-    public void The_way_back_at_copied_publishes_nothing_on_the_destination_it_retires()
+    public void The_way_back_at_copied_publishes_nothing_on_the_destination_it_retires_once_its_leader_stamped_it()
     {
-        var copiedBack = FakeStateReader.Record(KeyMoveStates.Copied, 3, direction: MoverPasses.Reverse);
+        var copiedBack = Stamped(FakeStateReader.Record(KeyMoveStates.Copied, 3, direction: MoverPasses.Reverse));
 
         InstanceBroadcastPlan.Publishes(copiedBack, RecordSide.Dst).Should().BeFalse();
         InstanceBroadcastPlan.Publishes(copiedBack, RecordSide.Src).Should().BeTrue();
+    }
+
+    // Until its leader found no node of an older build left behind, or under a stamp of another identity, the way back at copied publishes on both
+    // instances: such a node takes the destination alone in forward copying and copied.
+    [Fact]
+    public void The_way_back_at_copied_keeps_the_destination_until_its_own_identity_is_stamped()
+    {
+        var copiedBack = FakeStateReader.Record(KeyMoveStates.Copied, 3, direction: MoverPasses.Reverse);
+        var olderBuild = ListenSides.Dst;
+
+        InstanceBroadcastPlan.Publishes(copiedBack, RecordSide.Dst).Should().BeTrue();
+        InstanceBroadcastPlan.Reaches(copiedBack, olderBuild).Should().BeTrue();
+        InstanceBroadcastPlan.Publishes(copiedBack.With((StateFields.WayBackSourceOnly, "another")), RecordSide.Dst).Should().BeTrue();
+        InstanceBroadcastPlan.Reaches(Stamped(copiedBack), olderBuild).Should().BeFalse();
     }
 
     // From copying-back on, the nodes acknowledged returning, so each listens on the source alone, and so does any state that follows.
@@ -59,7 +73,7 @@ public sealed class InstanceBroadcastPlanTests
 
         foreach (var (wayBack, wayBackDirection) in new[] { (KeyMoveStates.Preparing, MoverPasses.Reverse), (KeyMoveStates.Copying, MoverPasses.Reverse), (KeyMoveStates.Copied, MoverPasses.Reverse), (KeyMoveStates.Off, "none") })
         {
-            InstanceBroadcastPlan.Reaches(FakeStateReader.Record(wayBack, 4, direction: wayBackDirection), behind).Should().BeTrue($"a node in {state} must hear {wayBack} {wayBackDirection}");
+            InstanceBroadcastPlan.Reaches(Stamped(FakeStateReader.Record(wayBack, 4, direction: wayBackDirection)), behind).Should().BeTrue($"a node in {state} must hear {wayBack} {wayBackDirection}");
         }
     }
 
@@ -113,4 +127,6 @@ public sealed class InstanceBroadcastPlanTests
         InstanceBroadcastPlan.Reaches(before, InstanceBroadcastPlan.Listens(after)).Should().BeTrue();
         InstanceBroadcastPlan.Reaches(after, InstanceBroadcastPlan.Listens(before)).Should().BeTrue();
     }
+
+    private static StateRecord Stamped(StateRecord state) => state.With((StateFields.WayBackSourceOnly, state.Id));
 }
