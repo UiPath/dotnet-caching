@@ -212,20 +212,27 @@ internal sealed partial class InstanceTransitionSequence
         var srcPending = MoveScripts.SourceBootstrapOp(source.Key, source.Value, state.Id);
         var dstSpend = MoveScripts.EnrollmentOp(dst.Key, dst.Value, used, fence);
         var srcSpend = MoveScripts.EnrollmentOp(source.Key, source.Value, used, null, sourceBootstrap: state.Id);
-        var dstNodeList = new PromotionNodeList(registration.DstPromotionTargets);
-        var srcNodeList = new PromotionNodeList(registration.SrcPromotionTargets);
-        return await ConfirmAsync(dstState, dstPending, dstNodeList, "Dst pending bootstrap").ConfigureAwait(false) ??
-            await ConfirmAsync(src, srcPending, srcNodeList, "Src pending bootstrap").ConfigureAwait(false) ??
-            await ConfirmAsync(dstState, dstSpend, dstNodeList, "Dst enrollment spend").ConfigureAwait(false) ??
-            await ConfirmAsync(src, srcSpend, srcNodeList, "Src enrollment spend").ConfigureAwait(false);
+        var dstNodeList = PromotionNodeList.Registered(registration.DstPromotionTargets);
+        var srcNodeList = PromotionNodeList.Registered(registration.SrcPromotionTargets);
+        return await ConfirmAsync(RecordSide.Dst, dstPending, dstNodeList, "Dst pending bootstrap").ConfigureAwait(false) ??
+            await ConfirmAsync(RecordSide.Src, srcPending, srcNodeList, "Src pending bootstrap").ConfigureAwait(false) ??
+            await ConfirmAsync(RecordSide.Dst, dstSpend, dstNodeList, "Dst enrollment spend").ConfigureAwait(false) ??
+            await ConfirmAsync(RecordSide.Src, srcSpend, srcNodeList, "Src enrollment spend").ConfigureAwait(false);
 
-        async Task<TransitionResult?> ConfirmAsync(ServerRecordWriter writer, RecordOp op, PromotionNodeList nodeList, string step)
+        async Task<TransitionResult?> ConfirmAsync(RecordSide side, RecordOp op, PromotionNodeList? registered, string step)
         {
             if (await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is { } lost)
             {
                 return lost;
             }
 
+            var nodeList = registered ?? await ListedReplicasAsync(side, op.Key).ConfigureAwait(false);
+            if (registered is null && nodeList?.Targets?.Count < options.ExpectedReplicasPerMaster)
+            {
+                return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: $"the {step} needs every configured replica, and ROLE lists fewer");
+            }
+
+            var writer = side == RecordSide.Dst ? dstState : src;
             var write = await writer.RunAsync(op, wayBack: false, nodeList: nodeList).ConfigureAwait(false);
             return write switch
             {
@@ -233,6 +240,28 @@ internal sealed partial class InstanceTransitionSequence
                 { Outcome: BarrierOutcome.ReplicaNodeListMismatch } => new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: $"the {step} promotion node list does not match ROLE"),
                 _ => new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: $"the {step} is unconfirmed"),
             };
+        }
+    }
+
+    // A promoted replica that still holds the unspent ticket and no state would let an ordinary init start the group over, so every replica ROLE lists must hold the write.
+    // Null when ROLE lists none or is denied: the barrier then decides as for the other records.
+    private async Task<PromotionNodeList?> ListedReplicasAsync(RecordSide side, RedisKey key)
+    {
+        var database = conns.Barrier(side);
+        if (await database.IdentifyEndpointAsync(key, Master).ConfigureAwait(false) is not { } primary)
+        {
+            return null;
+        }
+
+        try
+        {
+            return await database.Multiplexer.GetServer(primary).RoleAsync(Master).ConfigureAwait(false) is Role.Master { Replicas.Count: > 0 } role
+                ? new PromotionNodeList([.. role.Replicas.Select(replica => new System.Net.DnsEndPoint(replica.Ip, replica.Port))])
+                : null;
+        }
+        catch (RedisServerException ex) when (ServerBarrier.Denies(ex))
+        {
+            return null;
         }
     }
 

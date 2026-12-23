@@ -636,7 +636,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisStreams;
         settings[$"{Section}:Broadcast:RedisStreams:Enabled"] = "true";
         settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "false";
-        settings[KeyMove + "ExpectedReplicasPerMaster"] = "0";
+        settings[KeyMove + "ExpectedReplicasPerMaster"] = TwoServerFixture.Replicas;
         settings[KeyMove + "Mover:StartKeysPerSecond"] = "1000000000";
         settings[KeyMove + "Mover:MaxKeysPerSecond"] = "1000000000";
         settings[KeyMove + "Mover:StartBytesPerSecond"] = "1000000000000";
@@ -813,6 +813,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     // A server without scripts: this fleet's user on it may run neither scripts nor WAIT.
     private async Task<string> WithoutScriptsAsync(string endpoint)
     {
+        Assert.SkipUnless(TwoServerFixture.Replicas == "0", "A server that refuses WAIT cannot confirm a write on its replicas.");
         await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint + ",allowAdmin=true");
         await mux.GetServers()[0].ExecuteAsync(Acl, "SETUSER", User, "on", ">" + UserPassword, "~*", "&*", "+@all", "-@scripting", "-wait");
         return $"{endpoint},user={User},password={UserPassword}";

@@ -4,6 +4,7 @@
 #   eng/keymove-kit.sh up cluster [--base 17100]   three masters and three replicas on base to base+5
 #   eng/keymove-kit.sh up replica [--base 17110]   a primary on base and its replica on base+1
 #   eng/keymove-kit.sh up pair [--base 17120]      two primaries for an instance move: the source on base, the destination on base+1
+#   eng/keymove-kit.sh up replicated-pair [--base 17130]   the same pair, with a replica of each on base+2 and base+3
 #   eng/keymove-kit.sh down [--base N]             removes the containers of that base
 #
 # Every container runs on the host network with restart=always, so SHUTDOWN NOSAVE starts a new Redis process.
@@ -29,6 +30,8 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+replicas=0
 
 prefix() { echo "keymove-kit-$1"; }
 
@@ -116,22 +119,25 @@ up_cluster() {
   echo "export REDIS_CLUSTER_REPLICAS=1"
 }
 
+wait_link() {
+  local port=$1 tries=0
+  until docker exec "$(prefix "$base")-$port" "$cli" -p "$port" info replication | grep -q master_link_status:up; do
+    tries=$((tries + 1))
+    if [[ "$tries" -gt 60 ]]; then
+      echo "the replica on $port did not link" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+}
+
 up_replica() {
   base=${base:-17110}
   start "$base"
   start $((base + 1)) --replicaof 127.0.0.1 "$base"
   wait_ping "$base"
   wait_ping $((base + 1))
-
-  local tries=0
-  until docker exec "$(prefix "$base")-$((base + 1))" "$cli" -p $((base + 1)) info replication | grep -q master_link_status:up; do
-    tries=$((tries + 1))
-    if [[ "$tries" -gt 60 ]]; then
-      echo "the replica on $((base + 1)) did not link" >&2
-      exit 1
-    fi
-    sleep 1
-  done
+  wait_link $((base + 1))
 
   echo "export REDIS_CONNECTION_STRING='127.0.0.1:$base'"
   echo "export REDIS_REPLICA_CONNECTION_STRING='127.0.0.1:$((base + 1))'"
@@ -147,6 +153,19 @@ up_pair() {
 
   echo "export TWO_SERVER_SRC='127.0.0.1:$base'"
   echo "export TWO_SERVER_DST='127.0.0.1:$((base + 1))'"
+  echo "export TWO_SERVER_REPLICAS=$replicas"
+}
+
+up_replicated_pair() {
+  base=${base:-17130}
+  replicas=1
+  up_pair
+  start $((base + 2)) --replicaof 127.0.0.1 "$base"
+  start $((base + 3)) --replicaof 127.0.0.1 $((base + 1))
+  wait_ping $((base + 2))
+  wait_ping $((base + 3))
+  wait_link $((base + 2))
+  wait_link $((base + 3))
 }
 
 down() {
@@ -170,14 +189,15 @@ case "$command" in
       cluster) up_cluster ;;
       replica) up_replica ;;
       pair) up_pair ;;
-      *) echo "usage: $0 up cluster|replica|pair [--base N]" >&2; exit 2 ;;
+      replicated-pair) up_replicated_pair ;;
+      *) echo "usage: $0 up cluster|replica|pair|replicated-pair [--base N]" >&2; exit 2 ;;
     esac
     ;;
   down)
     down
     ;;
   *)
-    echo "usage: $0 up cluster|replica|pair [--base N] | down [--base N]" >&2
+    echo "usage: $0 up cluster|replica|pair|replicated-pair [--base N] | down [--base N]" >&2
     exit 2
     ;;
 esac

@@ -341,6 +341,76 @@ public sealed partial class InstanceWitnessTests
         Role SourceRole() => lagging ? FakeRoles.Master(100, (6380, 100), (6381, 99)) : FakeRoles.Master(100, (6380, 100), (6382, 100));
     }
 
+    [Theory]
+    [InlineData(true, 1, 1, 2, true)]
+    [InlineData(false, 1, 1, 2, true)]
+    [InlineData(true, 2, 2, 2, true)]
+    [InlineData(true, 2, 1, 2, false)]
+    [InlineData(true, 2, 1, 4, false)]
+    [InlineData(true, 1, 0, 4, false)]
+    [InlineData(false, 1, 0, 4, false)]
+    public async Task Enrollment_without_registered_promotion_nodes_needs_every_listed_replica_to_acknowledge_it(bool scripts, int replicas, int acknowledged, int answeredFirst, bool enabled)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcScripts: scripts, DstScripts: scripts, SrcReplicaFree: false, DstReplicaFree: false));
+        var kit = recovery.Kit;
+        var waits = 0;
+
+        // The two tickets are issued first, then the state and the source are bound, and the spend of the tickets comes last.
+        kit.WaitAcknowledgments = (_, requested) => Interlocked.Increment(ref waits) <= answeredFirst ? requested : acknowledged;
+        kit.ReplicaRole = _ => FakeRoles.Master(replicas);
+
+        var result = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+
+        result.Code.Should().Be(enabled ? MoveScripts.StateCreated : MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync())!.Durable.Should().Be(enabled);
+        (await ReadEnrollmentAsync(kit, RecordSide.Src)).ToString().Should().StartWith(enabled ? "used:" : "fresh:");
+    }
+
+    [Fact]
+    public async Task Enrollment_without_registered_promotion_nodes_is_refused_while_a_listed_replica_lags()
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcReplicaFree: false, DstReplicaFree: false));
+        var kit = recovery.Kit;
+        kit.WaitAcknowledgments = (_, requested) => requested;
+        kit.ReplicaRole = _ => FakeRoles.Master(100, (6380, 100), (6381, 99));
+
+        var result = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+
+        result.Code.Should().Be(MoveScripts.StateNotInitial);
+        (await kit.ReadStateAsync())!.Durable.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    public async Task Enrollment_without_registered_promotion_nodes_waits_for_a_configured_replica_that_is_away(int listed, bool enabled)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcReplicaFree: false, DstReplicaFree: false, ExpectedReplicas: 2, NodeListRegistered: false));
+        var kit = recovery.Kit;
+        kit.WaitAcknowledgments = (_, requested) => requested;
+        kit.ReplicaRole = side => FakeRoles.Master(side == RecordSide.Src ? listed : 2);
+
+        var result = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+
+        result.Code.Should().Be(enabled ? MoveScripts.StateCreated : MoveScripts.StateNotInitial);
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    public async Task Enrollment_on_a_server_that_denies_ROLE_needs_one_replica_to_acknowledge_it(int acknowledged, bool enabled)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(SrcReplicaFree: false, DstReplicaFree: false));
+        var kit = recovery.Kit;
+        var waits = 0;
+        kit.WaitAcknowledgments = (_, requested) => Interlocked.Increment(ref waits) <= 2 ? requested : acknowledged;
+        kit.ReplicaRole = _ => throw new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'role' command");
+
+        var result = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+
+        result.Code.Should().Be(enabled ? MoveScripts.StateCreated : MoveScripts.StateNotInitial);
+    }
+
     [Fact]
     public async Task Enrollment_can_confirm_different_promotion_node_lists_on_each_instance_without_a_global_count()
     {

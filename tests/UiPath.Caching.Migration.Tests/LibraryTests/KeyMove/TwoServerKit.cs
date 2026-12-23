@@ -327,13 +327,13 @@ internal sealed class TwoServerKit : IAsyncDisposable
         true,
         ["c1"],
         InstanceMove: true,
-        SrcPromotionTargets: TestNodeList(kit.SrcEnrollmentReplicas ?? kit.ExpectedReplicas),
+        SrcPromotionTargets: kit.NodeListRegistered ? TestNodeList(kit.SrcEnrollmentReplicas ?? kit.ExpectedReplicas) : null,
         DstPromotionTargets: DstTargets(kit, dst));
 
     // A primary promoted from the registered nodes is still listed among them.
     private static System.Net.DnsEndPoint[]? DstTargets(KitOptions kit, ConnectionMultiplexer dst)
     {
-        var targets = TestNodeList(kit.DstEnrollmentReplicas ?? kit.ExpectedReplicas);
+        var targets = kit.NodeListRegistered ? TestNodeList(kit.DstEnrollmentReplicas ?? kit.ExpectedReplicas) : null;
         if (!kit.DstPrimaryRegistered)
         {
             return targets;
@@ -769,7 +769,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
         bool DstPrimaryRegistered = false,
         bool DstPrefixed = false,
         bool NodeLease = false,
-        bool WitnessHooks = false);
+        bool WitnessHooks = false,
+        bool NodeListRegistered = true);
 
 
     private sealed record DeferredControlScript(string Script, RedisKey[] Keys, RedisValue[] Values, CommandFlags Flags, bool Bootstrap, int ProofIndex = -1)

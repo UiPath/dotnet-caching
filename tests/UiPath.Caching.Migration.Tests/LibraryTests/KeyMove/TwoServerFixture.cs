@@ -7,6 +7,9 @@ public sealed class TwoServerFixture
 
     public static string? Dst => Environment.GetEnvironmentVariable("TWO_SERVER_DST");
 
+    /// <summary>The replicas each of the two servers has, from TWO_SERVER_REPLICAS; 0 when not set.</summary>
+    public static string Replicas => Environment.GetEnvironmentVariable("TWO_SERVER_REPLICAS") ?? "0";
+
     /// <summary>A master with a replica, from MOVE_SIDES_MASTER; null when not set.</summary>
     public static string? SrcWithReplica => Environment.GetEnvironmentVariable("MOVE_SIDES_MASTER");
     public bool Enabled { get; } =
