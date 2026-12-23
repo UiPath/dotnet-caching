@@ -635,6 +635,31 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         streams.Hold.Holds(streams.KeysOf(InstanceMoveFleet.Group)[0], replaced).Should().BeTrue("the judgement ended with its move");
     }
 
+    [Fact]
+    public async Task A_discard_approved_through_the_operations_shows_in_the_status_and_is_used_by_the_next_retire()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        await fleet.AdvanceAsync(KeyMoveStates.Preparing);
+        await WriteAsync(fleet, "preparing");
+        await fleet.AdvanceAsync(KeyMoveStates.Copying);
+        await fleet.SetFlagAsync(Copied);
+        await fleet.AdvanceAsync(KeyMoveStates.Copied);
+        for (var step = 0; step < 10 && await fleet.StateAsync() is var copied && copied.AllAck != copied.Id; step++)
+        {
+            await StepsAsync(fleet, 1);
+        }
+
+        var (stream, _) = await fleet.AddUnreadGroupAsync("urn:orphan");
+        var confirm = KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.StreamDrainDiscard)!;
+        (await fleet.Operations.ApproveStreamDiscardAsync(InstanceMoveFleet.Group, stream, confirm, "op", Ct)).Should().Be(KeyMoveApproval.Stored);
+        (await fleet.Operations.GetStatusAsync(InstanceMoveFleet.Group, Ct))!.Approvals.Should().Contain(KeyMoveApprovalKinds.StreamDrainDiscard);
+
+        await fleet.SetFlagAsync(Done);
+        await fleet.AdvanceAsync(KeyMoveStates.Done, steps: 12);
+    }
+
     private static async Task WriteBothAsync(InstanceMoveFleet fleet, string round)
     {
         await WriteAsync(fleet, round);

@@ -81,11 +81,11 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
     public Task<KeyMoveApproval> ApproveStreamGroupAbandonAsync(string group, string stream, string consumerGroup, string confirm, string operatorId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(consumerGroup);
-        return ApproveStreamAsync(group, stream, ApprovalKinds.StreamGroupAbandon, confirm, operatorId, (drain, state) => drain.ApproveAbandonAsync(group, state, stream, consumerGroup, confirm, operatorId), cancellationToken);
+        return ApproveStreamAsync(group, stream, ApprovalKinds.StreamGroupAbandon, confirm, operatorId, (drain, state) => drain.ApproveAbandonAsync(group, state, stream, consumerGroup, confirm, operatorId, cancellationToken), cancellationToken);
     }
 
     public Task<KeyMoveApproval> ApproveStreamDiscardAsync(string group, string stream, string confirm, string operatorId, CancellationToken cancellationToken = default) =>
-        ApproveStreamAsync(group, stream, ApprovalKinds.StreamDrainDiscard, confirm, operatorId, (drain, state) => drain.ApproveDiscardAsync(group, state, stream, confirm, operatorId), cancellationToken);
+        ApproveStreamAsync(group, stream, ApprovalKinds.StreamDrainDiscard, confirm, operatorId, (drain, state) => drain.ApproveDiscardAsync(group, state, stream, confirm, operatorId, cancellationToken), cancellationToken);
 
     public async Task<KeyMoveDryRun> RunDryRunAsync(string group, bool reverse = false, CancellationToken cancellationToken = default)
     {
@@ -128,8 +128,10 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
     {
         var approvals = (state.FieldNames ?? [])
             .Where(f => f.StartsWith(StateFields.ApprovalPrefix, StringComparison.Ordinal))
-            .Select(f => f[StateFields.ApprovalPrefix.Length..])
-            .Where(kind => Approval.ValidFor(state, kind) is not null)
+            .Select(f => StreamDrainGate.StandingStreamApproval(state, f)
+                ?? (Approval.ValidFor(state, f[StateFields.ApprovalPrefix.Length..]) is { } approval ? approval.Kind : null))
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToArray();
         var blocked = state.Field(StateFields.Blocked);

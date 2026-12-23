@@ -9,6 +9,7 @@ using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
+using UiPath.Caching.Negotiation;
 using UiPath.Caching.Policies;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Redis;
@@ -2154,6 +2155,31 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         await departed.Should().NotThrowAsync();
         var dryRun = () => router.DryRunAsync(Group, cancellationToken: Ct);
         await dryRun.Should().ThrowAsync<InvalidOperationException>().WithMessage("*instance move*leader runs the dry run over the source*");
+    }
+
+    [Fact]
+    public async Task A_node_field_with_no_readable_stamp_is_still_an_entry_of_its_node()
+    {
+        var router = (Router)Router(new PrefixingConnector(_src!, $"{{s{_id}}}:")).GetRequiredService<IRouter>();
+        await RouterTestBase.WaitForLibraryAsync(router, Ct);
+        var database = _dst!.GetDatabase();
+        var (field, fresh) = ("urn:unstamped-" + _id, "urn:fresh-" + _id);
+        await database.HashSetAsync("caching:nodes", field, "a later layout");
+
+        // The list is judged only while some node is fresh; the router may not have written its own entry yet.
+        var time = (RedisResult[])(await database.ExecuteAsync("TIME"))!;
+        var advert = new NodeAdvertisement("test", fresh, [NodeAdvertisement.Json], new Dictionary<string, IReadOnlyList<string>>()).Encode();
+        await database.HashSetAsync("caching:nodes", fresh, $"{((long)time[0] * 1000) + ((long)time[1] / 1000)}|{advert}");
+        try
+        {
+            var list = await router.KeyMove!.InstanceParts!.Streams!.NodeList!(Ct);
+
+            list!.Listed.Should().Contain(field);
+        }
+        finally
+        {
+            await database.HashDeleteAsync("caching:nodes", [field, fresh]);
+        }
     }
 
     [Fact(Timeout = 60000)]

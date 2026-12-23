@@ -48,6 +48,23 @@ public class KeyMoveOperationsTests
     }
 
     [Fact]
+    public void The_status_lists_a_stored_approval_of_a_stream_by_its_kind()
+    {
+        var bare = State(KeyMoveStates.Copied, "fwd");
+        var values = new Dictionary<string, string>
+        {
+            [$"{StateFields.ApprovalPrefix}{ApprovalKinds.StreamGroupAbandon}:6:orders/urn:a"] = new Approval(ApprovalKinds.StreamGroupAbandon, bare.Identity, "1-0", "op", "ok").Encode(),
+            [$"{StateFields.ApprovalPrefix}{ApprovalKinds.StreamGroupAbandon}:6:orders/urn:b"] = new Approval(ApprovalKinds.StreamGroupAbandon, bare.Identity, "1-0", "op", "ok").Encode(),
+            [$"{StateFields.ApprovalPrefix}{ApprovalKinds.StreamDrainDiscard}:orders"] = new Approval(ApprovalKinds.StreamDrainDiscard, bare.Identity, "1:1:1-0", "op", "ok").Encode(),
+            [$"{StateFields.ApprovalPrefix}{ApprovalKinds.StreamDrainDiscard}:other"] = new Approval(ApprovalKinds.StreamDrainDiscard, "9:other", "1:1:1-0", "op", "ok").Encode(),
+        };
+
+        var status = KeyMoveOperations.StatusOf("g", bare with { Values = values, FieldNames = [.. values.Keys] });
+
+        status.Approvals.Should().Equal(ApprovalKinds.StreamDrainDiscard, ApprovalKinds.StreamGroupAbandon);
+    }
+
+    [Fact]
     public void A_state_with_no_wait_holds_or_approvals_shows_none()
     {
         var values = new Dictionary<string, string> { [StateFields.BlockedAt] = "123" };

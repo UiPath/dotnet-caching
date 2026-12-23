@@ -323,7 +323,7 @@ Support releases the exact quarantined identity under the destination lease. If 
 
 ## Stream drain of an instance move
 
-The close and the way back retire each topic stream on the side they leave: the stream is deleted once every consumer group on it has read and acknowledged every entry. Until then the group stays at `Copied`. A `drain_pending` alert, raised after 5 minutes, names the stream and at most 5 consumer groups that hold it, each with its pending count and, on Redis 7.0 or later, its lag: `{stream} held by {group} (pending 1, lag 2)`. A consumer group is named for its node.
+The close and the way back retire each topic stream on the side they leave: the stream is deleted once every consumer group on it has read and acknowledged every entry. Until then the group stays at `Copied`. A `drain_pending` alert, raised after 5 minutes, names the stream and at most 5 consumer groups that hold it, each with its pending count and, on Redis 7.0 or later, its lag: `{stream} held by {group} (pending 1, lag 2)`. A consumer group is named for its node. When no group is left to read the entries of a stream, the alert says `{stream} held by no consumer group: only a discard removes its entries`.
 
 A node that was replaced leaves its consumer group behind. The leader destroys the group of a node that left or went stale in the node list. Once the node's entry is gone, and while some node in the list is fresh, it also destroys a group when:
 
@@ -332,7 +332,7 @@ A node that was replaced leaves its consumer group behind. The leader destroys t
 
 A node that is alive keeps its group while it has an entry. One that lost its entry and stopped reading, and reads again later, finds its group gone: it expires what it cached for the topic and makes the group again.
 
-Before Redis 7.2 a group that has only pending entries is not judged, since an idle time there does not count a read that returns nothing. It keeps the drain waiting until an operator abandons it. `ApproveStreamGroupAbandonAsync(group, stream, consumerGroup, confirm, operatorId)` makes the next retire skip one consumer group, with the text `KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.StreamGroupAbandon)` returns. A group with a consumer active in the last 5 minutes cannot be abandoned.
+Before Redis 7.2 a group that has only pending entries is not judged, since an idle time there does not count a read that returns nothing. It keeps the drain waiting until an operator abandons it. `ApproveStreamGroupAbandonAsync(group, stream, consumerGroup, confirm, operatorId)` makes the next retire skip one consumer group, with the text `KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.StreamGroupAbandon)` returns. A group with a consumer active in the last 5 minutes cannot be abandoned. Before Redis 7.2 this check is weaker: a live reader of a quiet stream can have no consumer or look idle, so check that the node is gone before you abandon its group. A live node that loses its group gets missed cache entries, never stale ones.
 
 A stream that holds entries and has no consumer group left is not deleted, as when the only group on it was a replaced node's. `ApproveStreamDiscardAsync(group, stream, confirm, operatorId)` deletes it with its entries, with the text of `KeyMoveApprovalKinds.StreamDrainDiscard`. It covers the stream as it is at the approval, so a later write voids it.
 

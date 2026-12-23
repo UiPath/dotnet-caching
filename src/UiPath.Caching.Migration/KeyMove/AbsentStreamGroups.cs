@@ -8,6 +8,9 @@ internal sealed class AbsentStreamGroups(TimeProvider time, Func<string, long>? 
 {
     private readonly ConcurrentDictionary<(string Group, string Stream, string ConsumerGroup), Standing> _standing = new();
 
+    /// <summary>Whether a group at <paramref name="delivered"/> has not been given the entry <paramref name="last"/>; false with no entry.</summary>
+    public static bool Before(string delivered, string last) => last.Length > 0 && Parse(delivered).CompareTo(Parse(last)) < 0;
+
     /// <summary>The groups judged departed now; <paramref name="idleTimes"/> gives null or nothing for a group with no consumer, and is null where an idle time does not count empty reads.</summary>
     public async Task<List<string>> JudgeAsync(string group, string stream, string move, DrainNodeList? nodes, string last, IReadOnlyList<(string Name, string Delivered)> groups, Func<string, Task<IReadOnlyList<TimeSpan>?>>? idleTimes)
     {
@@ -58,8 +61,6 @@ internal sealed class AbsentStreamGroups(TimeProvider time, Func<string, long>? 
             _standing.TryRemove(key, out _);
         }
     }
-
-    private static bool Before(string delivered, string last) => last.Length > 0 && Parse(delivered).CompareTo(Parse(last)) < 0;
 
     private static (ulong Ms, ulong Sequence) Parse(string id)
     {

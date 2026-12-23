@@ -80,7 +80,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         await db.StreamAddAsync(Stream, "f", "1");
         await db.StreamCreateConsumerGroupAsync(Stream, "a", "0-0");
         await db.StreamReadGroupAsync(Stream, "a", "c", ">");
-        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
         state = (await kit.ReadStateAsync())!;
 
         (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.Retired);
@@ -103,8 +103,8 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         await db.StreamAcknowledgeAsync(Stream, "live", live[0].Id);
 
         (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained);
-        await FluentActions.Awaiting(() => gate.ApproveAbandonAsync(kit.Group, state, Stream, "dead", "wrong", Operator)).Should().ThrowAsync<ArgumentException>();
-        (await gate.ApproveAbandonAsync(kit.Group, state, Stream, "dead", StreamDrainGate.AbandonConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+        await FluentActions.Awaiting(() => gate.ApproveAbandonAsync(kit.Group, state, Stream, "dead", "wrong", Operator, TestContext.Current.CancellationToken)).Should().ThrowAsync<ArgumentException>();
+        (await gate.ApproveAbandonAsync(kit.Group, state, Stream, "dead", StreamDrainGate.AbandonConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
         state = (await kit.ReadStateAsync())!;
 
         (await gate.InspectAsync(state, Stream)).Should().Be(new StreamDrainCounts(1, 0), "an abandoned group is not counted");
@@ -122,9 +122,9 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         await db.StreamCreateConsumerGroupAsync(Stream, "busy", "0-0");
         await db.StreamReadGroupAsync(Stream, "busy", "c", ">");
 
-        (await gate.ApproveAbandonAsync(kit.Group, state, Stream, "busy", StreamDrainGate.AbandonConfirmation, Operator)).Should().Be(ApproveResult.NotApplicable, "its consumer read just now");
-        (await gate.ApproveAbandonAsync(kit.Group, state, Stream, "nobody", StreamDrainGate.AbandonConfirmation, Operator)).Should().Be(ApproveResult.NotApplicable, "no such group");
-        (await gate.ApproveAbandonAsync(kit.Group, state with { AllAck = string.Empty }, Stream, "busy", StreamDrainGate.AbandonConfirmation, Operator)).Should().Be(ApproveResult.NotApplicable);
+        (await gate.ApproveAbandonAsync(kit.Group, state, Stream, "busy", StreamDrainGate.AbandonConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.NotApplicable, "its consumer read just now");
+        (await gate.ApproveAbandonAsync(kit.Group, state, Stream, "nobody", StreamDrainGate.AbandonConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.NotApplicable, "no such group");
+        (await gate.ApproveAbandonAsync(kit.Group, state with { AllAck = string.Empty }, Stream, "busy", StreamDrainGate.AbandonConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.NotApplicable);
     }
 
     [Fact]
@@ -133,8 +133,8 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var (gate, state) = await ReadyAsync(kit);
 
-        await FluentActions.Awaiting(() => gate.ApproveAbandonAsync(kit.Group, state, Stream, "nobody", "wrong", Operator)).Should().ThrowAsync<ArgumentException>("the text is checked before the group is looked up");
-        await FluentActions.Awaiting(() => gate.ApproveDiscardAsync(kit.Group, state with { AllAck = string.Empty }, Stream, "wrong", Operator)).Should().ThrowAsync<ArgumentException>();
+        await FluentActions.Awaiting(() => gate.ApproveAbandonAsync(kit.Group, state, Stream, "nobody", "wrong", Operator, TestContext.Current.CancellationToken)).Should().ThrowAsync<ArgumentException>("the text is checked before the group is looked up");
+        await FluentActions.Awaiting(() => gate.ApproveDiscardAsync(kit.Group, state with { AllAck = string.Empty }, Stream, "wrong", Operator, TestContext.Current.CancellationToken)).Should().ThrowAsync<ArgumentException>();
     }
 
     [Fact]
@@ -149,7 +149,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         await db.StreamCreateConsumerGroupAsync(Stream, "live", "0-0");
         var live = await db.StreamReadGroupAsync(Stream, "live", "c", ">");
         await db.StreamAcknowledgeAsync(Stream, "live", [.. live.Select(e => e.Id)]);
-        (await gate.ApproveAbandonAsync(kit.Group, state, Stream, "slow", StreamDrainGate.AbandonConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+        (await gate.ApproveAbandonAsync(kit.Group, state, Stream, "slow", StreamDrainGate.AbandonConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
         state = (await kit.ReadStateAsync())!;
         (await gate.InspectAsync(state, Stream)).Should().Be(new StreamDrainCounts(2, 0), "the group is skipped while it stays where it was");
 
@@ -270,7 +270,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
 
         (await db.StreamGroupInfoAsync(Stream)).Should().BeEmpty("the group was destroyed");
         (await db.StreamLengthAsync(Stream)).Should().Be(1, "entries that no group read are not deleted on the drain's own word");
-        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
         (await Retire(gate, kit, (await kit.ReadStateAsync())!)).Should().Be(StreamRetireOutcome.Retired);
     }
 
@@ -293,6 +293,53 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
 
         var detail = kit.Reports.Should().ContainSingle().Which.Item2;
         detail.Should().StartWith($"{Stream} held by g1 (pending 1").And.Contain("g5 (pending 0").And.NotContain("g6");
+    }
+
+    [Fact]
+    public async Task The_alert_leaves_out_the_groups_that_have_caught_up()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (gate, state) = await ReadyAsync(kit);
+        var db = kit.RawSrc;
+        foreach (var name in new[] { "g1", "g2", "g3", "g4", "g5" })
+        {
+            await AddReadByAsync(db, Stream, name);
+        }
+
+        await db.StreamCreateConsumerGroupAsync(Stream, "stuck", "0-0");
+        foreach (var name in new[] { "g1", "g2", "g3", "g4" })
+        {
+            await AddReadByAsync(db, Stream, name);
+        }
+
+        await AddReadByAsync(db, Stream, "g5");
+        foreach (var name in new[] { "g1", "g2", "g3", "g4" })
+        {
+            await AddReadByAsync(db, Stream, name);
+            await AddReadByAsync(db, Stream, "g5");
+        }
+
+        foreach (var name in new[] { "g1", "g2", "g3", "g4", "g5" })
+        {
+            foreach (var entry in await db.StreamReadGroupAsync(Stream, name, "c", ">"))
+            {
+                await db.StreamAcknowledgeAsync(Stream, name, entry.Id);
+            }
+        }
+
+        var detail = await AlertAsync(gate, kit, state);
+
+        detail.Should().StartWith($"{Stream} held by stuck (pending 0").And.NotContain("g1");
+    }
+
+    [Fact]
+    public async Task The_alert_says_when_no_group_is_left_to_read_the_entries()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var (gate, state) = await ReadyAsync(kit);
+        await kit.RawSrc.StreamAddAsync(Stream, "f", "1");
+
+        (await AlertAsync(gate, kit, state)).Should().Be($"{Stream} held by no consumer group: only a discard removes its entries");
     }
 
     [Fact]
@@ -340,7 +387,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         await db.StreamCreateConsumerGroupAsync(Stream, "live", "0-0");
         var live = await db.StreamReadGroupAsync(Stream, "live", "c", ">");
         await db.StreamAcknowledgeAsync(Stream, "live", live[0].Id);
-        (await gate.ApproveAbandonAsync(kit.Group, state, Stream, "dead", StreamDrainGate.AbandonConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+        (await gate.ApproveAbandonAsync(kit.Group, state, Stream, "dead", StreamDrainGate.AbandonConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
         state = (await kit.ReadStateAsync())!;
 
         (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.Retired);
@@ -358,7 +405,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         await db.StreamAddAsync(Stream, "f", "1");
         await db.StreamCreateConsumerGroupAsync(Stream, "a", "0-0");
         await db.StreamReadGroupAsync(Stream, "a", "c", ">");
-        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
         state = (await kit.ReadStateAsync())!;
         await db.KeyDeleteAsync(Stream);
 
@@ -393,7 +440,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         await db.StreamCreateConsumerGroupAsync("orders/b", "g", "0-0");
         await db.StreamAddAsync(Stream, "f", "1");
         await db.StreamCreateConsumerGroupAsync(Stream, "b/g", "0-0");
-        (await gate.ApproveAbandonAsync(kit.Group, state, "orders/b", "g", StreamDrainGate.AbandonConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+        (await gate.ApproveAbandonAsync(kit.Group, state, "orders/b", "g", StreamDrainGate.AbandonConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
         state = (await kit.ReadStateAsync())!;
 
         (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained, "the group b/g of orders is unread and was never approved");
@@ -410,13 +457,13 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         await db.StreamCreateConsumerGroupAsync(Stream, "a", "0-0");
         await db.StreamReadGroupAsync(Stream, "a", "c", ">");
 
-        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
         state = (await kit.ReadStateAsync())!;
         await db.StreamAddAsync(Stream, "f", "2");
         (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.DiscardVoid);
         (await db.KeyExistsAsync(Stream)).Should().BeTrue();
 
-        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
         state = (await kit.ReadStateAsync())!;
         (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.Retired);
         (await db.KeyExistsAsync(Stream)).Should().BeFalse();
@@ -436,7 +483,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
 
         await db.StreamCreateConsumerGroupAsync(Stream, "a", "0-0");
         var read = await db.StreamReadGroupAsync(Stream, "a", "c", ">", count: 2);
-        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
         state = (await kit.ReadStateAsync())!;
         (await gate.InspectAsync(state, Stream)).Should().Be(new StreamDrainCounts(5, 2));
 
@@ -479,7 +526,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var (gate, state) = await ReadyAsync(kit);
 
-        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.NotApplicable);
+        (await gate.ApproveDiscardAsync(kit.Group, state, Stream, StreamDrainGate.DiscardConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.NotApplicable);
         (await Retire(gate, kit, state with { State = KeyMoveStates.Copying })).Should().Be(StreamRetireOutcome.NotReady);
         (await Retire(gate, kit, state with { AllAck = string.Empty })).Should().Be(StreamRetireOutcome.NotReady, "a node may still listen on the stream");
         (await Retire(gate, kit, state with { NPop = 0 })).Should().Be(StreamRetireOutcome.NotReady);
@@ -548,7 +595,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         await Retire(gate, kit, state);
         await Retire(gate, kit, state);
 
-        kit.Reports.Should().ContainSingle().Which.Should().Be((StreamDrainGate.DrainPendingAlert, Stream));
+        kit.Reports.Should().ContainSingle().Which.Should().Be((StreamDrainGate.DrainPendingAlert, $"{Stream} held by no consumer group: only a discard removes its entries"));
     }
 
     [Fact]
@@ -657,7 +704,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
 
         try
         {
-            (await gate.ApproveAbandonAsync(kit.Group, state, stream, "dead", StreamDrainGate.AbandonConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+            (await gate.ApproveAbandonAsync(kit.Group, state, stream, "dead", StreamDrainGate.AbandonConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
             (await drain.LeftAsync(kit.Group, (await kit.ReadStateAsync())!, TestContext.Current.CancellationToken)).Should().BeNull();
             (await db.KeyExistsAsync(stream)).Should().BeFalse();
 
@@ -667,7 +714,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
 
             (await drain.LeftAsync(kit.Group, marked, TestContext.Current.CancellationToken)).Should().Be($"{stream}={StreamRetireOutcome.NotDrained}");
             (await db.StreamLengthAsync(stream)).Should().Be(1, "the group made again has not read the entry");
-            (await gate.ApproveAbandonAsync(kit.Group, marked, stream, "dead", StreamDrainGate.AbandonConfirmation, Operator)).Should().Be(ApproveResult.NotApplicable);
+            (await gate.ApproveAbandonAsync(kit.Group, marked, stream, "dead", StreamDrainGate.AbandonConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.NotApplicable);
         }
         finally
         {
@@ -705,7 +752,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         {
             for (var n = 0; n < 300; n++)
             {
-                (await gate.ApproveDiscardAsync(kit.Group, state, stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+                (await gate.ApproveDiscardAsync(kit.Group, state, stream, StreamDrainGate.DiscardConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
                 var parts = Approval.TryParse(ApprovalKinds.StreamDrainDiscard, (await kit.RawDst.HashGetAsync(kit.StateKey, field)).ToString())!.Evidence.Split(':');
                 parts[2].Should().Be($"{parts[0]}-{parts[0]}", "the length and the last entry come from the same stream");
             }
@@ -766,7 +813,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
 
         try
         {
-            (await gate.ApproveDiscardAsync(kit.Group, state, stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+            (await gate.ApproveDiscardAsync(kit.Group, state, stream, StreamDrainGate.DiscardConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
             var approved = (await kit.ReadStateAsync())!;
             (await drain.LeftAsync(kit.Group, approved, TestContext.Current.CancellationToken)).Should().BeNull();
             (await kit.RawDst.KeyExistsAsync(stream)).Should().BeFalse();
@@ -922,7 +969,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
 
         try
         {
-            (await gate.ApproveDiscardAsync(kit.Group, state, stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+            (await gate.ApproveDiscardAsync(kit.Group, state, stream, StreamDrainGate.DiscardConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
 
             // A pass that read the state before the approval was stored retires a drained stream without it.
             var read = drained ? state : (await kit.ReadStateAsync())!;
@@ -947,7 +994,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
             (await drain.LeftAsync(kit.Group, again, TestContext.Current.CancellationToken)).Should().Be($"{stream}={(markLost ? StreamRetireOutcome.DiscardVoid : StreamRetireOutcome.NotDrained)}");
             (await kit.RawDst.StreamLengthAsync(stream)).Should().Be(1, "the new entry is not read and has no consent");
 
-            (await gate.ApproveDiscardAsync(kit.Group, again, stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+            (await gate.ApproveDiscardAsync(kit.Group, again, stream, StreamDrainGate.DiscardConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
             (await drain.LeftAsync(kit.Group, (await kit.ReadStateAsync())!, TestContext.Current.CancellationToken)).Should().BeNull("a new consent covers the new stream");
         }
         finally
@@ -978,7 +1025,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
 
         try
         {
-            (await gate.ApproveAbandonAsync(kit.Group, state, stream, "dead", StreamDrainGate.AbandonConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+            (await gate.ApproveAbandonAsync(kit.Group, state, stream, "dead", StreamDrainGate.AbandonConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
             var approved = (await kit.ReadStateAsync())!;
             await db.StreamAcknowledgeAsync(stream, "live", "5-1");
             (await drain.LeftAsync(kit.Group, approved, TestContext.Current.CancellationToken)).Should().BeNull();
@@ -988,7 +1035,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
             var shown = await gate.InspectAsync(marked, stream);
             shown.Should().Be(new StreamDrainCounts(1, 1));
 
-            (await gate.ApproveDiscardAsync(kit.Group, marked, stream, StreamDrainGate.DiscardConfirmation, Operator)).Should().Be(ApproveResult.Stored);
+            (await gate.ApproveDiscardAsync(kit.Group, marked, stream, StreamDrainGate.DiscardConfirmation, Operator, TestContext.Current.CancellationToken)).Should().Be(ApproveResult.Stored);
             var field = $"{StateFields.ApprovalPrefix}{ApprovalKinds.StreamDrainDiscard}:{stream}";
             Approval.TryParse(ApprovalKinds.StreamDrainDiscard, (await db.HashGetAsync(kit.StateKey, field)).ToString())!.Evidence.Should().Be($"{shown.Length}:{shown.Pending}:5-1");
         }
@@ -1014,6 +1061,14 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
     }
 
     // The detail of the alert that a stream left undrained raises after the wait.
+    private static async Task<string> AlertAsync(StreamDrainGate gate, TwoServerKit kit, StateRecord state)
+    {
+        await Retire(gate, kit, state);
+        kit.Time.Advance(TimeSpan.FromMinutes(6));
+        await Retire(gate, kit, state);
+        return kit.Reports.Should().ContainSingle().Which.Item2;
+    }
+
     private static Task<StreamRetireOutcome> Retire(StreamDrainGate gate, TwoServerKit kit, StateRecord state) =>
         gate.RetireAsync(kit.Group, state, Stream, TestContext.Current.CancellationToken);
 
