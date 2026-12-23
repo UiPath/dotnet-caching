@@ -28,6 +28,9 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
     // The term of a node that does not hold the lease.
     private const long NoTerm = -1;
 
+    // Told apart from "no group holds the stream", whose list of names is empty.
+    private const string NoGroupLeft = "\0";
+
     private static readonly TimeSpan DefaultPendingAlert = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan DefaultAbandonIdle = TimeSpan.FromMinutes(5);
 
@@ -408,7 +411,9 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
             var names = string.Join(GroupSeparator, holding.Select(g => g.Name));
             if (holding.Count == 0)
             {
-                return (live.Count == 0 && snapshot.Length > 0 ? $"{stream} held by no consumer group: only a discard removes its entries" : stream, names);
+                return live.Count == 0 && snapshot.Length > 0
+                    ? ($"{stream} held by no consumer group: only a discard removes its entries", NoGroupLeft)
+                    : (stream, names);
             }
 
             var lags = (await GroupsAsync(side, stream).ConfigureAwait(false)).ToDictionary(g => g.Name, g => g.Lag, StringComparer.Ordinal);

@@ -575,7 +575,6 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         return left[0].Name;
     }
 
-    /// <summary>Makes a consumer group of no node on a source stream of the group, and names the stream as the drain does and the leader's own group on it.</summary>
     public async Task<string> AddLeftNodeAsync()
     {
         var name = $"urn:left-{_id}";
@@ -587,6 +586,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         return name;
     }
 
+    /// <summary>Makes a consumer group of no node on a source stream of the group, and names the stream as the drain does and the leader's own group on it.</summary>
     public async Task<(string Stream, string Live)> AddUnreadGroupAsync(string consumerGroup)
     {
         var stream = Leader.InstanceStreams!.KeysOf(Group)[0];

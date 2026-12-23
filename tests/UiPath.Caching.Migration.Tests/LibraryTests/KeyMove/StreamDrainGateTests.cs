@@ -839,6 +839,31 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task The_alert_is_raised_again_when_the_last_group_is_gone()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(WitnessHooks: true));
+        var (gate, state) = await ReadyAsync(kit);
+        var db = kit.RawSrc;
+        await HeldByAsync(db, "slow");
+        kit.BeforeScript = (_, script) =>
+        {
+            if (script == MoveScripts.StreamSnapshotScript)
+            {
+                db.StreamReadGroup(Stream, "slow", "c", ">", noAck: true);
+            }
+        };
+        (await AlertAsync(gate, kit, state)).Should().Be(Stream);
+        kit.BeforeScript = null;
+        await db.StreamDeleteConsumerGroupAsync(Stream, "slow");
+        kit.Time.Advance(TimeSpan.FromMinutes(1));
+
+        await Retire(gate, kit, state);
+
+        kit.Reports.Should().HaveCount(2);
+        kit.Reports[1].Detail.Should().Contain("only a discard");
+    }
+
+    [Fact]
     public async Task A_stream_left_undrained_alerts_once_after_the_wait()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);

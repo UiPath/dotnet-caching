@@ -22,7 +22,7 @@ internal sealed class InstanceStreamDrain(StreamDrainGate gate, Func<string, IRe
             }
             catch (Exception ex) when (ex is RedisException or TimeoutException)
             {
-                // The other streams are on the same server, and each would wait for a timeout of its own.
+                // The look ends here, so that a pass does not wait one timeout for each stream; the next pass looks at all of them again.
                 return;
             }
         }

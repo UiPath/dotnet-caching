@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
@@ -58,6 +59,35 @@ public class LeaderLeaseTests(RedisContainerFixture fixture)
 
         await lease.TryHoldAsync();
 
+        lease.Term.Should().Be(2);
+        await lease.ReleaseAsync();
+    }
+
+    [Fact]
+    public async Task A_lease_that_runs_out_while_the_request_is_on_its_way_is_taken_as_a_new_term()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, true);
+        var key = kit.Names.Lead(kit.Group);
+        var real = kit.Mux.GetDatabase();
+        var expire = false;
+        var database = InterceptingProxy.Wrap(real, (method, _) =>
+        {
+            if (expire && method.Name == nameof(IDatabase.ScriptEvaluateAsync))
+            {
+                expire = false;
+                kit.Time.Advance(kit.Options.LeaseTtl);
+                real.KeyDelete(key);
+            }
+
+            return InterceptingProxy.Proceed;
+        });
+        var lease = new LeaderLease(new MoveScripts(database, true, fixture.ServerVersion), key, kit.Options, kit.Time);
+        await lease.TryHoldAsync();
+        expire = true;
+
+        await lease.TryHoldAsync();
+
+        expire.Should().BeFalse("the lease ran out after the request was sent");
         lease.Term.Should().Be(2);
         await lease.ReleaseAsync();
     }
