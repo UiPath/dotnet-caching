@@ -333,12 +333,13 @@ public sealed class InstanceControlUpkeepDiagnosisTests
     {
         SourceAhead();
         var codes = new List<string>();
-        Action<string, string, string> sink = (_, code, _) =>
+        void Sink(string _, string code, string _1)
         {
             codes.Add(code);
             throw SinkFailure(failure);
-        };
-        var upkeep = new InstanceControlUpkeep(_records, null!, null!, null!, _options, _time, null, _format, sink, (_, _) => Task.FromResult<StateRecord?>(InitialOff(5)));
+        }
+
+        var upkeep = new InstanceControlUpkeep(_records, null!, null!, null!, _options, _time, null, _format, Sink, (_, _) => Task.FromResult<StateRecord?>(InitialOff(5)));
 
         await upkeep.DiagnoseInitialAsync(Group, InitialOff(5), TestContext.Current.CancellationToken);
 
@@ -350,12 +351,13 @@ public sealed class InstanceControlUpkeepDiagnosisTests
     {
         SourceAhead();
         using var stopped = new CancellationTokenSource();
-        Action<string, string, string> sink = (_, _, _) =>
+        void Sink(string _, string _1, string _2)
         {
             stopped.Cancel();
             stopped.Token.ThrowIfCancellationRequested();
-        };
-        var upkeep = new InstanceControlUpkeep(_records, null!, null!, null!, _options, _time, null, _format, sink, (_, _) => Task.FromResult<StateRecord?>(InitialOff(5)));
+        }
+
+        var upkeep = new InstanceControlUpkeep(_records, null!, null!, null!, _options, _time, null, _format, Sink, (_, _) => Task.FromResult<StateRecord?>(InitialOff(5)));
 
         var act = () => upkeep.DiagnoseInitialAsync(Group, InitialOff(5), stopped.Token);
 
