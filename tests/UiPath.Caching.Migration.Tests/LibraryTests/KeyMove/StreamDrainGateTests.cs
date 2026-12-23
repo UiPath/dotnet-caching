@@ -751,15 +751,16 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var (_, state) = await ReadyAsync(kit);
-        (int Reads, long? Term) lease = (0, 1);
+        var reads = 0;
+        long? term = 1;
         var gate = GateOf(
             kit,
             () =>
             {
-                lease.Term = ++lease.Reads == 1 ? 1 : after;
+                term = ++reads == 1 ? 1 : after;
                 return Absent();
             },
-            _ => lease.Term);
+            _ => term);
         await HeldByAsync(kit.RawSrc, GoneNode);
 
         (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained);
