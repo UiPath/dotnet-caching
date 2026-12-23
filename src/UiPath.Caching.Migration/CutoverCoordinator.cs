@@ -513,7 +513,9 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
         await AccountForReadersAsync(nodes).ConfigureAwait(false);
         if (reason == NodeListUnreadable && _snapshot is not null)
         {
-            // As the format negotiation does: the last view stands until it is too old.
+            // As the format negotiation does: the last view stands until it is too old. A view that is too old holds every group, asking or not.
+            var held = ViewHold(_snapshot);
+            LogGroupHolds(groups, held == ViewStale ? [] : wanted, held);
             return false;
         }
 
@@ -536,6 +538,13 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
         foreach (var group in groups)
         {
             var hold = wanted.Length > 0 && Array.IndexOf(wanted, group) < 0 ? NotWanted : reason;
+
+            // A reason that could not be logged is not recorded, so it is logged once Debug is turned on.
+            if (!logger.IsEnabled(LogLevel.Debug))
+            {
+                hold = null;
+            }
+
             if (hold == group.LoggedHold)
             {
                 continue;
