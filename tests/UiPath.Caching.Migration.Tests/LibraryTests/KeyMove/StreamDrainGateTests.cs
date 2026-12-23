@@ -198,7 +198,7 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         await using var kit = await TwoServerKit.CreateAsync(fixture);
         var hold = new StreamMoveHold();
         var (gate, state) = await ReadyAsync(kit, entries: [LiveNode], hold: hold);
-        hold.Update(kit.Group, state, [Stream]);
+        hold.Update(kit.Group, state, [Stream, "other"]);
         var db = kit.RawSrc;
         await AddReadByAsync(db, Stream, LiveNode);
         await db.StreamCreateConsumerGroupAsync(Stream, GoneNode, "0-0");
@@ -211,7 +211,8 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         }
 
         (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.Retired);
-        hold.Holds(Stream, GoneNode).Should().BeFalse("a group judged departed holds no stream");
+        hold.Holds(Stream, GoneNode).Should().BeTrue("only the drain acts on a judgement");
+        hold.Holds("other", GoneNode).Should().BeTrue("the node may still read the streams it was not judged on");
     }
 
     [Fact]
@@ -578,6 +579,27 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
         await cancelled.CancelAsync();
 
         await FluentActions.Awaiting(() => gate.RetireAsync(kit.Group, state, Stream, cancelled.Token)).Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task A_group_that_moved_after_the_look_is_not_destroyed()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(WitnessHooks: true));
+        var (gate, state) = await ReadyAsync(kit, entries: [LiveNode], gone: TimeSpan.Zero, countsAttempts: false);
+        var db = kit.RawSrc;
+        await AddReadByAsync(db, Stream, LiveNode);
+        await db.StreamCreateConsumerGroupAsync(Stream, GoneNode, "0-0");
+        kit.BeforeScript = (_, script) =>
+        {
+            if (script == MoveScripts.StreamGroupsDestroyScript)
+            {
+                db.StreamReadGroup(Stream, GoneNode, "c", ">");
+            }
+        };
+
+        (await Retire(gate, kit, state)).Should().Be(StreamRetireOutcome.NotDrained);
+
+        (await db.StreamGroupInfoAsync(Stream)).Select(g => g.Name).Should().Contain(GoneNode);
     }
 
     [Fact]

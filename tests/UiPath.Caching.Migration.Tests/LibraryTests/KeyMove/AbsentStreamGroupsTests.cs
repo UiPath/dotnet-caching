@@ -54,6 +54,33 @@ public sealed class AbsentStreamGroupsTests
         (await OverAsync(Window - Step, () => JudgeAsync(judge, Listed(), Last, null))).Should().BeEmpty("the wait began at the look after the break");
     }
 
+    [Fact]
+    public async Task A_judged_group_carries_what_it_was_judged_on()
+    {
+        var judge = Judge();
+        var idle = await judge.JudgeAsync("g", "s", "7:fwd", Listed(), Last, [(Gone, Behind)], _ => Task.FromResult<IReadOnlyList<TimeSpan>?>([Past]));
+        var standing = new List<StreamGroupEvidence>();
+        for (var passed = TimeSpan.Zero; passed <= Window; passed += Step, _time.Advance(Step))
+        {
+            standing.AddRange(await judge.JudgeAsync("g", "t", "7:fwd", Listed(), Last, [(Gone, Behind)], null));
+        }
+
+        idle.Should().Equal(new StreamGroupEvidence(Gone, Behind, Window));
+        standing.Should().Equal(new StreamGroupEvidence(Gone, Behind));
+    }
+
+    [Fact]
+    public async Task A_restarted_group_waits_the_whole_window_again()
+    {
+        var judge = Judge();
+        await OverAsync(Window - Step, () => JudgeAsync(judge, Listed(), Last, null));
+        _time.Advance(Step);
+
+        judge.Restart("g", "s", Gone);
+
+        (await JudgeAsync(judge, Listed(), Last, null)).Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData("position")]
     [InlineData("entry")]
@@ -152,8 +179,8 @@ public sealed class AbsentStreamGroupsTests
 
     private static DrainNodeList Listed(params string[] names) => new(null, names.ToHashSet(StringComparer.Ordinal), Fresh, Window);
 
-    private static Task<List<string>> JudgeAsync(AbsentStreamGroups judge, DrainNodeList? nodes, string last, TimeSpan[]? idle, string delivered = Behind, string move = "7:fwd", string stream = "s") =>
-        judge.JudgeAsync("g", stream, move, nodes, last, [(Gone, delivered)], idle is null ? null : _ => Task.FromResult<IReadOnlyList<TimeSpan>?>(idle));
+    private static async Task<List<string>> JudgeAsync(AbsentStreamGroups judge, DrainNodeList? nodes, string last, TimeSpan[]? idle, string delivered = Behind, string move = "7:fwd", string stream = "s") =>
+        [.. (await judge.JudgeAsync("g", stream, move, nodes, last, [(Gone, delivered)], idle is null ? null : _ => Task.FromResult<IReadOnlyList<TimeSpan>?>(idle))).Select(group => group.Name)];
 
     private AbsentStreamGroups Judge() => new(_time, _ => _term);
 

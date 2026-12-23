@@ -12,9 +12,9 @@ internal sealed class AbsentStreamGroups(TimeProvider time, Func<string, long>? 
     public static bool Before(string delivered, string last) => last.Length > 0 && Parse(delivered).CompareTo(Parse(last)) < 0;
 
     /// <summary>The groups judged departed now; <paramref name="idleTimes"/> gives null or nothing for a group with no consumer, and is null where an idle time does not count empty reads.</summary>
-    public async Task<List<string>> JudgeAsync(string group, string stream, string move, DrainNodeList? nodes, string last, IReadOnlyList<(string Name, string Delivered)> groups, Func<string, Task<IReadOnlyList<TimeSpan>?>>? idleTimes)
+    public async Task<List<StreamGroupEvidence>> JudgeAsync(string group, string stream, string move, DrainNodeList? nodes, string last, IReadOnlyList<(string Name, string Delivered)> groups, Func<string, Task<IReadOnlyList<TimeSpan>?>>? idleTimes)
     {
-        var judged = new List<string>();
+        var judged = new List<StreamGroupEvidence>();
         if (nodes?.Listed is not { } listed)
         {
             _standing.Clear();
@@ -38,11 +38,11 @@ internal sealed class AbsentStreamGroups(TimeProvider time, Func<string, long>? 
 
             if (idleTimes is not null && await idleTimes(name).ConfigureAwait(false) is { Count: > 0 } idle && idle.All(time => time > nodes.Gone))
             {
-                judged.Add(name);
+                judged.Add(new StreamGroupEvidence(name, delivered, nodes.Gone));
             }
             else if (undelivered && StoodStill((group, stream, name), move, term, delivered, nodes))
             {
-                judged.Add(name);
+                judged.Add(new StreamGroupEvidence(name, delivered));
             }
         }
 
@@ -53,6 +53,9 @@ internal sealed class AbsentStreamGroups(TimeProvider time, Func<string, long>? 
 
         return judged;
     }
+
+    /// <summary>Starts the wait of one group again, after it did not match its evidence.</summary>
+    public void Restart(string group, string stream, string consumerGroup) => _standing.TryRemove((group, stream, consumerGroup), out _);
 
     public void Forget(string group)
     {

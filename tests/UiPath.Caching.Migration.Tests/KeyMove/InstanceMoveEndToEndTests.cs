@@ -612,17 +612,17 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
     }
 
     [Fact]
-    public async Task A_node_judged_departed_is_held_again_once_the_group_leaves_copied()
+    public async Task A_node_that_left_is_held_again_once_the_group_leaves_copied()
     {
         await using var fleet = await InstanceMoveFleet.StartAsync(fixture);
         await fleet.SetFlagAsync(Copying);
         await fleet.StampDryRunAsync();
         await fleet.AdvanceAsync(KeyMoveStates.Preparing);
-        var replaced = await fleet.ReplaceNodeAsync(1);
         await WriteAsync(fleet, "preparing");
         await fleet.AdvanceAsync(KeyMoveStates.Copying);
         await fleet.SetFlagAsync(Copied);
         await fleet.AdvanceAsync(KeyMoveStates.Copied);
+        var left = await fleet.AddLeftNodeAsync();
         await WriteAsync(fleet, "copied");
         await fleet.SetFlagAsync(InstanceMoveFleet.Off);
         await fleet.AdvanceAsync(KeyMoveStates.Off, MoverPasses.Reverse, steps: 90);
@@ -632,7 +632,7 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         await fleet.AdvanceAsync(KeyMoveStates.Preparing);
 
         var streams = fleet.Leader.InstanceStreams!;
-        streams.Hold.Holds(streams.KeysOf(InstanceMoveFleet.Group)[0], replaced).Should().BeTrue("the judgement ended with its move");
+        streams.Hold.Holds(streams.KeysOf(InstanceMoveFleet.Group)[0], left).Should().BeTrue("what the drain read ended with its move");
     }
 
     [Fact]

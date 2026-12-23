@@ -7,6 +7,7 @@ using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Config;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
+using UiPath.Caching.Negotiation;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -575,6 +576,17 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     }
 
     /// <summary>Makes a consumer group of no node on a source stream of the group, and names the stream as the drain does and the leader's own group on it.</summary>
+    public async Task<string> AddLeftNodeAsync()
+    {
+        var name = $"urn:left-{_id}";
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        var database = mux.GetDatabase();
+        var time = (RedisResult[])(await database.ExecuteAsync("TIME"))!;
+        var advert = new NodeAdvertisement("test", name, [NodeAdvertisement.Json], new Dictionary<string, IReadOnlyList<string>>(), Left: true).Encode();
+        await database.HashSetAsync(NodeList, name, $"{((long)time[0] * 1000) + ((long)time[1] / 1000)}|{advert}");
+        return name;
+    }
+
     public async Task<(string Stream, string Live)> AddUnreadGroupAsync(string consumerGroup)
     {
         var stream = Leader.InstanceStreams!.KeysOf(Group)[0];

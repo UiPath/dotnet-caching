@@ -28,10 +28,11 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
     private static readonly TimeSpan DefaultAbandonIdle = TimeSpan.FromMinutes(5);
 
     private readonly ConcurrentDictionary<(string Group, string Stream, string StateId), Waiting> _waiting = new();
+    // The groups whose retire told the hold which nodes are departed.
+    private readonly ConcurrentDictionary<string, bool> _departedHeld = new(StringComparer.Ordinal);
     private readonly TimeSpan _pendingAlert = pendingAlert ?? DefaultPendingAlert;
     private readonly TimeSpan _abandonIdle = abandonIdle ?? DefaultAbandonIdle;
     private readonly AbsentStreamGroups _absent = new(time, leaderTerm);
-    private readonly ConcurrentDictionary<(string Group, string Stream), List<string>> _judgedAbsent = new();
     private readonly Func<IDatabase, bool> _countsAttempts = countsAttempts ?? CutoverStreamGroups.PrimariesCountAttempts;
 
     /// <summary>Whether the drained side of the stream is marked for this move and direction; a mark of an earlier move does not count.</summary>
@@ -114,15 +115,9 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
     {
         ForgetWaiting(group);
         _absent.Forget(group);
-        var judged = false;
-        foreach (var key in _judgedAbsent.Keys.Where(k => k.Group == group))
+        if (_departedHeld.TryRemove(group, out _))
         {
-            judged |= _judgedAbsent.TryRemove(key, out _);
-        }
-
-        if (judged)
-        {
-            HoldExcept(null);
+            hold?.UpdateDeparted(null);
         }
     }
 
@@ -278,25 +273,29 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         var nodes = await (pass?.Invoke() ?? nodeList(cancellationToken)).ConfigureAwait(false);
         var (snapshot, absent) = await JudgeAsync(group, state, stream, nodes).ConfigureAwait(false);
 
-        // A name judged earlier that has an entry again is held again; with no list to judge by, every name is.
-        var listed = nodes?.Listed;
-        foreach (var (key, names) in _judgedAbsent)
+        // Only the drain acts on a judgement of an absent node: the hold lets go of the nodes that left or went stale, and of no other.
+        hold?.UpdateDeparted(nodes?.Departed);
+        _departedHeld[group] = true;
+        var doomed = snapshot.Groups
+            .Where(g => nodes?.Departed?.Contains(g.Name) ?? false)
+            .Select(g => new StreamGroupEvidence(g.Name))
+            .Concat(absent)
+            .ToList();
+        if (doomed.Count == 0)
         {
-            _judgedAbsent[key] = listed is null ? [] : [.. names.Where(name => !listed.Contains(name))];
+            return;
         }
 
-        _judgedAbsent[(group, stream)] = absent;
-        HoldExcept(nodes?.Departed);
-        var gone = snapshot.Groups.Select(g => g.Name).Where(name => (nodes?.Departed?.Contains(name) ?? false) || absent.Contains(name)).ToList();
-        if (gone.Count > 0)
+        var (side, drained) = DrainedSide(state);
+        var control = placement.Names(side).ControlFor(group, stream);
+        var (_, kept) = await placement.WitnessScripts(side).StreamGroupsDestroyAsync(stream, control, state.Id, drained, doomed).WaitAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var name in kept)
         {
-            var (side, drained) = DrainedSide(state);
-            var control = placement.Names(side).ControlFor(group, stream);
-            await placement.WitnessScripts(side).StreamGroupsDestroyAsync(stream, control, state.Id, drained, gone).WaitAsync(cancellationToken).ConfigureAwait(false);
+            _absent.Restart(group, stream, name);
         }
     }
 
-    private async Task<(StreamSnapshot Snapshot, List<string> Absent)> JudgeAsync(string group, StateRecord state, string stream, DrainNodeList? nodes)
+    private async Task<(StreamSnapshot Snapshot, List<StreamGroupEvidence> Absent)> JudgeAsync(string group, StateRecord state, string stream, DrainNodeList? nodes)
     {
         var (side, _) = DrainedSide(state);
         var snapshot = nodes is { Departed: not null } or { Listed: not null }
@@ -307,12 +306,6 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
             : (Func<string, Task<IReadOnlyList<TimeSpan>?>>?)null;
         var move = string.Create(CultureInfo.InvariantCulture, $"{state.MoveId}:{state.Direction}");
         return (snapshot, await _absent.JudgeAsync(group, stream, move, nodes, snapshot.Last, [.. snapshot.Groups.Select(g => (g.Name, g.Delivered))], idleTimes).ConfigureAwait(false));
-    }
-
-    private void HoldExcept(IReadOnlyCollection<string>? departed)
-    {
-        var absent = _judgedAbsent.Values.SelectMany(names => names).ToList();
-        hold?.UpdateDeparted(departed is null && absent.Count == 0 ? null : (departed ?? []).Concat(absent));
     }
 
     // Null for a group that is gone.

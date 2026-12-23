@@ -152,13 +152,35 @@ internal sealed partial class MoveScripts
         return {len, last, out}
         """;
 
-    // STREAMGRPDEL, the other side. KEYS 1 stream, 2 ctl. ARGV 1 id, 2 side, 3.. group names. Destroys the named groups and returns how many existed.
+    // STREAMGRPDEL, the other side. KEYS 1 stream, 2 ctl. ARGV 1 id, 2 side, then per group its name, the last-delivered id it must still have ('' for
+    // any) and the time every consumer it has must still be idle for, in ms ('' for no such test). Destroys each named group that matches, and returns how
+    // many there were, then the names of those left alone.
     internal const string StreamGroupsDestroyScript = DrainPrefix + """
         if ARGV[2] == target(c) then return -2 end
-        if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
-        local n = 0
-        for i = 3, #ARGV do n = n + redis.call('XGROUP', 'DESTROY', KEYS[1], ARGV[i]) end
-        return n
+        local out = {0}
+        if redis.call('EXISTS', KEYS[1]) == 0 then return out end
+        local function flat(a) local m = {} for i = 1, #a, 2 do m[a[i]] = a[i + 1] end return m end
+        local at = {}
+        for _, gr in ipairs(redis.call('XINFO', 'GROUPS', KEYS[1])) do
+          local g = flat(gr)
+          at[g['name']] = g['last-delivered-id']
+        end
+        for i = 3, #ARGV, 3 do
+          local name, position, idle = ARGV[i], ARGV[i + 1], tonumber(ARGV[i + 2])
+          if at[name] then
+            local same = position == '' or at[name] == position
+            if same and idle then
+              local consumers = redis.call('XINFO', 'CONSUMERS', KEYS[1], name)
+              same = #consumers > 0
+              for _, co in ipairs(consumers) do
+                if flat(co)['idle'] <= idle then same = false end
+              end
+            end
+            if same then out[1] = out[1] + redis.call('XGROUP', 'DESTROY', KEYS[1], name)
+            else out[#out + 1] = name end
+          end
+        end
+        return out
         """;
 
     // SDRAINSET, the per-stream, per-side mark on the state hash. KEYS 1 state. ARGV 1 id, 2 moveId, 3 dir, 4 field, 5 side, 6 count, 7 cleanup,
@@ -298,13 +320,20 @@ internal sealed partial class MoveScripts
         return DrainLongAsync(StreamRetireScript, stream, control, arguments);
     }
 
-    /// <summary>STREAMGRPDEL: destroys groups of the other side's stream, under the control record's identity.</summary>
-    public Task<long> StreamGroupsDestroyAsync(RedisKey stream, RedisKey control, string id, string side, IReadOnlyList<string> groups)
+    /// <summary>STREAMGRPDEL: destroys the groups of the other side's stream that still match their evidence, under the control record's identity; gives how many, or the refusal, and the names left alone.</summary>
+    public async Task<(long Code, IReadOnlyList<string> Kept)> StreamGroupsDestroyAsync(RedisKey stream, RedisKey control, string id, string side, IReadOnlyList<StreamGroupEvidence> groups)
     {
         ArgumentNullException.ThrowIfNull(groups);
         ArgumentOutOfRangeException.ThrowIfZero(groups.Count);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(groups.Count, MaxDrainMembers);
-        return DrainLongAsync(StreamGroupsDestroyScript, stream, control, [id, side, .. groups.Select(g => (RedisValue)g)]);
+        RedisValue[] arguments =
+        [
+            id,
+            side,
+            .. groups.SelectMany(g => new RedisValue[] { g.Name, g.Delivered ?? string.Empty, g.IdleOver is { } idle ? (long)idle.TotalMilliseconds : RedisValue.EmptyString }),
+        ];
+        var reply = await DrainEvaluateAsync(StreamGroupsDestroyScript, [stream, control], arguments).ConfigureAwait(false);
+        return reply.Resp2Type == ResultType.Integer ? ((long)reply, []) : ((long)reply[0], [.. ((RedisResult[])reply!).Skip(1).Select(name => name.ToString())]);
     }
 
     /// <summary>SDRAINSET: marks one side of one stream drained, under the state's identity, move and direction.</summary>

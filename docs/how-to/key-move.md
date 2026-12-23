@@ -330,6 +330,8 @@ A node that was replaced leaves its consumer group behind. The leader destroys t
 - the group has undelivered entries and its position has not moved for the whole gone window (the longer of 10 advertise intervals and twice the freshness window, 5 minutes by default), seen by one leader without a break; or
 - on Redis 7.2 or later, the group has consumers and each has been idle for longer than that window.
 
+The delete checks again, on the server, that such a group has not moved and, where idle time judged it, that its consumers are still idle; a group that reads again in between is kept. The judgement covers only the stream and side it was made on: the stream maintainer goes on holding the node's other groups until the move ends.
+
 A node that is alive keeps its group while it has an entry. One that lost its entry and stopped reading, and reads again later, finds its group gone: it expires what it cached for the topic and makes the group again.
 
 Before Redis 7.2 a group that has only pending entries is not judged, since an idle time there does not count a read that returns nothing. It keeps the drain waiting until an operator abandons it. `ApproveStreamGroupAbandonAsync(group, stream, consumerGroup, confirm, operatorId)` makes the next retire skip one consumer group, with the text `KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.StreamGroupAbandon)` returns. A group with a consumer active in the last 5 minutes cannot be abandoned. Before Redis 7.2 this check is weaker: a live reader of a quiet stream can have no consumer or look idle, so check that the node is gone before you abandon its group. A live node that loses its group gets missed cache entries, never stale ones.
