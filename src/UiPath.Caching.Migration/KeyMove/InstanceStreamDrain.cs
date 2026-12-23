@@ -12,17 +12,18 @@ internal sealed class InstanceStreamDrain(StreamDrainGate gate, Func<string, IRe
     public Task<DrainNodeList?> ReadNodeListAsync(CancellationToken cancellationToken) => gate.ReadNodeListAsync(cancellationToken);
 
     /// <summary>Looks at every stream of the group not retired yet, so their waits run at the same time and also while a gate holds the retire.</summary>
-    public async Task LookAsync(string group, StateRecord state, Func<Task<DrainNodeList?>> nodes)
+    public async Task LookAsync(string group, StateRecord state, Func<Task<DrainNodeList?>> nodes, CancellationToken cancellationToken)
     {
         foreach (var stream in streamsOf(group).Where(stream => !StreamDrainGate.IsDrained(state, stream)))
         {
             try
             {
-                await gate.LookAsync(group, state, stream, nodes).ConfigureAwait(false);
+                await gate.LookAsync(group, state, stream, nodes, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is RedisException or TimeoutException)
             {
-                // Not seen on this pass; the retire reads the stream again.
+                // The other streams are on the same server, and each would wait for a timeout of its own.
+                return;
             }
         }
     }

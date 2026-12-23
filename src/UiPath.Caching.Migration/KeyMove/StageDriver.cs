@@ -424,7 +424,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         // Before the step decides, so the wait for an absent node runs while the gates are closed. The drain is wanted by the close and on the way back.
         if (services.Streams is { } streams && state.State == KeyMoveStates.Copied && (state.Direction == MoverPasses.Reverse || fresh.Any(a => a.FlagOf(group) >= 5)))
         {
-            await streams.LookAsync(group, state, nodes).ConfigureAwait(false);
+            await streams.LookAsync(group, state, nodes, cancellationToken).ConfigureAwait(false);
         }
 
         return new StepInput(

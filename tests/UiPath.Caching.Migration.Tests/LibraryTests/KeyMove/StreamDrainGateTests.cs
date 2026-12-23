@@ -603,6 +603,42 @@ public sealed class StreamDrainGateTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task The_look_stops_at_the_first_stream_that_is_unavailable()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(WitnessHooks: true));
+        var (gate, state) = await ReadyAsync(kit, entries: [LiveNode]);
+        var drain = new InstanceStreamDrain(gate, _ => [Stream, "other"]);
+        var reads = 0;
+        kit.BeforeScript = (_, _) =>
+        {
+            reads++;
+            throw new TimeoutException();
+        };
+
+        var list = new DrainNodeList(null, new HashSet<string>(), Fresh, Window);
+
+        await drain.LookAsync(kit.Group, state, () => Task.FromResult<DrainNodeList?>(list), TestContext.Current.CancellationToken);
+
+        reads.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_look_of_a_stopping_host_sends_no_command()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(WitnessHooks: true));
+        var (gate, state) = await ReadyAsync(kit, entries: [LiveNode]);
+        var drain = new InstanceStreamDrain(gate, _ => [Stream]);
+        var reads = 0;
+        kit.BeforeScript = (_, _) => reads++;
+        using var stopped = new CancellationTokenSource();
+        await stopped.CancelAsync();
+
+        await FluentActions.Awaiting(() => drain.LookAsync(kit.Group, state, () => Task.FromResult<DrainNodeList?>(null), stopped.Token)).Should().ThrowAsync<OperationCanceledException>();
+
+        reads.Should().Be(0);
+    }
+
+    [Fact]
     public async Task A_stream_left_undrained_alerts_once_after_the_wait()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);

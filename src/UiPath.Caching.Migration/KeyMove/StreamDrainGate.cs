@@ -102,11 +102,12 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         nodeList is null ? Task.FromResult<DrainNodeList?>(null) : nodeList(cancellationToken);
 
     /// <summary>Counts how long the groups of absent nodes have stood still; it destroys nothing and releases nothing from the hold.</summary>
-    public async Task LookAsync(string group, StateRecord state, string stream, Func<Task<DrainNodeList?>> nodes)
+    public async Task LookAsync(string group, StateRecord state, string stream, Func<Task<DrainNodeList?>> nodes, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (nodeList is not null)
         {
-            await JudgeAsync(group, state, stream, await nodes().ConfigureAwait(false)).ConfigureAwait(false);
+            await JudgeAsync(group, state, stream, await nodes().WaitAsync(cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -271,7 +272,7 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         }
 
         var nodes = await (pass?.Invoke() ?? nodeList(cancellationToken)).ConfigureAwait(false);
-        var (snapshot, absent) = await JudgeAsync(group, state, stream, nodes).ConfigureAwait(false);
+        var (snapshot, absent) = await JudgeAsync(group, state, stream, nodes, cancellationToken).ConfigureAwait(false);
 
         // Only the drain acts on a judgement of an absent node: the hold lets go of the nodes that left or went stale, and of no other.
         hold?.UpdateDeparted(nodes?.Departed);
@@ -295,14 +296,14 @@ internal sealed class StreamDrainGate(MovePlacement placement, TimeProvider time
         }
     }
 
-    private async Task<(StreamSnapshot Snapshot, List<StreamGroupEvidence> Absent)> JudgeAsync(string group, StateRecord state, string stream, DrainNodeList? nodes)
+    private async Task<(StreamSnapshot Snapshot, List<StreamGroupEvidence> Absent)> JudgeAsync(string group, StateRecord state, string stream, DrainNodeList? nodes, CancellationToken cancellationToken)
     {
         var (side, _) = DrainedSide(state);
         var snapshot = nodes is { Departed: not null } or { Listed: not null }
-            ? await SnapshotAsync(side, stream).ConfigureAwait(false)
+            ? await SnapshotAsync(side, stream).WaitAsync(cancellationToken).ConfigureAwait(false)
             : new StreamSnapshot(0, string.Empty, []);
         var idleTimes = nodes?.Listed is not null && _countsAttempts(placement.Database(side))
-            ? name => IdleTimesAsync(side, stream, name)
+            ? name => IdleTimesAsync(side, stream, name).WaitAsync(cancellationToken)
             : (Func<string, Task<IReadOnlyList<TimeSpan>?>>?)null;
         var move = string.Create(CultureInfo.InvariantCulture, $"{state.MoveId}:{state.Direction}");
         return (snapshot, await _absent.JudgeAsync(group, stream, move, nodes, snapshot.Last, [.. snapshot.Groups.Select(g => (g.Name, g.Delivered))], idleTimes).ConfigureAwait(false));
