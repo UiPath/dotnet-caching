@@ -48,6 +48,14 @@ public class RedisCacheOptions : ICacheOptions
     /// <remarks>Each subset hash read includes the tags field. At a limit of 1, each command carries two fields, the requested field and the tag.</remarks>
     public int HashFieldBatchSize { get; set; } = 1000;
 
+    /// <summary>Off by default. On, a <see cref="HashCacheSetOption.HashReplace"/> write that carries an expiration goes to Redis as one <c>HSET</c> and one <c>PEXPIRE</c> in a pipeline, with no transaction around them: two commands in place of five.</summary>
+    /// <remarks>
+    /// The two commands are not atomic. When the connection fails between them, a hash the write created stays without an expiration until the next write gives it one, so turn this on only where a missing expiration is repaired or accepted.
+    /// The write leaves the <c>_tags_</c> field as it is, so keep this off for a hash cache that a router or a key move serves.
+    /// It applies to a write on the Redis hash cache that needs no answer from the server beyond success. A write with <see cref="HashCacheSetOption.KeyReplace"/>, a write with no expiration, a write of more than <see cref="HashFieldBatchSize"/> fields, a fill, a counted write of a layered cache with <c>PeerFieldUpdates</c> and a write the router traces keep the transaction.
+    /// </remarks>
+    public bool PipelinedHashMerges { get; set; }
+
     /// <summary>Delete a value whose format header no registered serializer owns, once it is counted as unreadable; on by default. Off, the read is still a counted miss and the key is left in place until a write replaces it, as a <c>GetOrAdd</c> does after its generator runs.</summary>
     /// <remarks>
     /// Off, <c>TryAddAsync</c> returns false and <c>ContainsAsync</c> returns true for such a key until it expires or a <c>Set</c> or <c>GetOrAdd</c> replaces it.

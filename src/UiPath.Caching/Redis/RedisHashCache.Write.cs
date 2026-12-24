@@ -394,6 +394,11 @@ internal sealed partial class RedisHashCache
             return new ValueTask<bool>(false);
         }
 
+        if (_pipelinedMerges && expires && write.IsPlainMerge)
+        {
+            return MergeInPipelineAsync(write.Key, write.Entries, left, token);
+        }
+
         var transaction = Database.CreateTransaction();
         AddHashWriteConditions(transaction, write.Key, write.Report, write.Held);
         (write.NoTag, write.Hash) = write.Report?.WatchWinner(transaction, write.Key) ?? default;
@@ -421,6 +426,28 @@ internal sealed partial class RedisHashCache
         }
 
         return write.Trace is null ? ExecuteUntracedAsync(transaction, token) : ExecuteTracedAsync(transaction, write.Trace, commands!, token);
+    }
+
+    /// <summary>The fields and the expiry as two commands of one pipeline (<c>PipelinedHashMerges</c>), with no transaction around them and the tag field left as it is. The batch keeps the two together on the wire. A refused field write fails the call; its expiry was sent with it, as the transaction sends it.</summary>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<bool> MergeInPipelineAsync(RedisKey redisKey, HashEntry[] hashEntries, TimeSpan left, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var batch = Database.CreateBatch();
+        var stored = batch.HashSetAsync(redisKey, hashEntries, CommandFlags.DemandMaster);
+        var expiring = batch.KeyExpireAsync(redisKey, left, CommandFlags.DemandMaster);
+        batch.Execute();
+        try
+        {
+            await stored.ConfigureAwait(false);
+        }
+        finally
+        {
+            // Awaited on every path, so a failed expiry is never left unobserved.
+            await expiring.ConfigureAwait(false);
+        }
+
+        return true;
     }
 
     private async ValueTask RecordCommitAsync(bool committed, WriteReport? report, Task<long>? counted)
@@ -495,6 +522,9 @@ internal sealed partial class RedisHashCache
         public SendTrace? Trace { get; private set; }
 
         public RedisType? Held { get; private set; }
+
+        /// <summary>A merge that asks the server for nothing but the write: no count, no trace, no type held and no metadata to drop.</summary>
+        public bool IsPlainMerge => SetOption == HashCacheSetOption.HashReplace && Report is null && Trace is null && Held is null && !DropMetadata;
 
         public ConditionResult? NoTag { get; set; }
 

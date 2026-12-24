@@ -467,7 +467,7 @@ redis	UiPath.Caching.Redis.PrefixRedisKeyStrategy	get_KeyPrefix
 UiPath.Caching.InnerTier	For
 redis	UiPath.Caching.Config.DistributedCacheCollectionExtensions+DistributedRedisKeyStrategyFactory	Create
 redis	UiPath.Caching.Redis.RedisCacheProvider	CreateCache
-redis	UiPath.Caching.Redis.RedisCacheOptions	get_HashFieldBatchSize
+redis	UiPath.Caching.Redis.RedisCacheOptions	get_HashFieldBatchSize	get_PipelinedHashMerges
 redis	UiPath.Caching.Redis.RedisHashCache	set_ValueSerializers
 redis	UiPath.Caching.Redis.RedisCacheProvider	BuildCache
 redis	UiPath.Caching.Redis.RedisHashCache	get_EffectiveFormat	set_EffectiveFormat
