@@ -173,7 +173,14 @@ internal sealed partial class MultilayerCache
     public ValueTask<T?> GetOrAddWithExpirationAsync<T>(CacheKey cacheKey, Func<CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy? policy, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(generator);
-        return GetOrAddGeneratedAsync(cacheKey, generator, policy ?? _defaultPolicy, _localMemorySetter.Writes, localMissed: false, token);
+        policy ??= _defaultPolicy;
+        var seen = _localMemorySetter.Writes;
+
+        // As the span overloads: a local hit is answered before the options, the deadline and the async frame of a miss are made.
+        var probe = ProbeGetOrAddLocal<T>(cacheKey, policy, token, out var value);
+        return probe == LocalProbe.Hit
+            ? new ValueTask<T?>(value)
+            : GetOrAddGeneratedAsync(cacheKey, generator, policy, seen, probe == LocalProbe.Miss, token);
     }
 
     public ValueTask<T?> GetOrAddWithExpirationAsync<T>(Span<char> cacheKey, Func<CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy? policy, CancellationToken token = default)
@@ -201,7 +208,12 @@ internal sealed partial class MultilayerCache
     public ValueTask<T?> GetOrAddWithExpirationAsync<T, TState>(CacheKey cacheKey, TState state, Func<TState, CancellationToken, Task<GeneratedValue<T>>> generator, CachePolicy? policy, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(generator);
-        return GetOrAddGeneratedAsync(cacheKey, state, generator, policy ?? _defaultPolicy, _localMemorySetter.Writes, localMissed: false, token);
+        policy ??= _defaultPolicy;
+        var seen = _localMemorySetter.Writes;
+        var probe = ProbeGetOrAddLocal<T>(cacheKey, policy, token, out var value);
+        return probe == LocalProbe.Hit
+            ? new ValueTask<T?>(value)
+            : GetOrAddGeneratedAsync(cacheKey, state, generator, policy, seen, probe == LocalProbe.Miss, token);
     }
 
     /// <summary>The write of today's path in the shape of an anchored one; the anchor stays default.</summary>

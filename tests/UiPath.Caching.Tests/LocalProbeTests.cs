@@ -80,6 +80,51 @@ public class LocalProbeTests
     }
 
     [Fact]
+    public async Task A_cancelled_generated_call_by_key_still_reports_the_cancellation_on_a_hit()
+    {
+        using var cache = InMemoryMultilayer.Cache();
+        var key = new CacheKey("k");
+        await cache.GetOrAddWithExpirationAsync<string>(key, GenerateValue, policy: null, Ct);
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        var call = async () => await cache.GetOrAddWithExpirationAsync<string>(key, GenerateValue, policy: null, cancelled.Token);
+
+        await call.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task A_verbatim_key_is_one_entry_per_exact_name()
+    {
+        using var cache = InMemoryMultilayer.Cache();
+        var generated = 0;
+        Task<string?> Count(CancellationToken _) => Task.FromResult<string?>("v" + Interlocked.Increment(ref generated));
+
+        (await cache.GetOrAddAsync<string>(CacheKey.Verbatim("Mixed"), Count, policy: null, Ct)).Should().Be("v1");
+        (await cache.GetOrAddAsync<string>(CacheKey.Verbatim("Mixed"), Count, policy: null, Ct)).Should().Be("v1");
+        (await cache.GetOrAddAsync<string>(CacheKey.Verbatim("mixed"), Count, policy: null, Ct)).Should().Be("v2");
+        (await cache.GetOrAddAsync<string>(CacheKey.Verbatim("Mixed "), Count, policy: null, Ct)).Should().Be("v3");
+        (await cache.GetAsync<string>(CacheKey.Verbatim("MIXED"), policy: null, Ct)).Should().BeNull();
+
+        generated.Should().Be(3);
+    }
+
+    [Fact]
+    public async Task A_verbatim_key_under_a_strategy_that_changes_the_key_is_still_found()
+    {
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { CacheKeyStrategy = new PrefixCacheKeyStrategy("tier") });
+        var generated = 0;
+        Task<string?> Count(CancellationToken _) => Task.FromResult<string?>("v" + Interlocked.Increment(ref generated));
+        var key = CacheKey.Verbatim("Mixed:Key");
+
+        (await cache.GetOrAddAsync<string>(key, Count, policy: null, Ct)).Should().Be("v1");
+        (await cache.GetOrAddAsync<string>(key, Count, policy: null, Ct)).Should().Be("v1");
+        (await cache.GetAsync<string>(key, policy: null, Ct)).Should().Be("v1");
+
+        generated.Should().Be(1);
+    }
+
+    [Fact]
     public async Task A_miss_that_the_front_could_not_judge_still_reads_the_local_tier_before_it_generates()
     {
         using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { CacheKeyStrategy = new PrefixCacheKeyStrategy("tier") });
@@ -173,6 +218,8 @@ public class LocalProbeTests
     }
 
     private static Task<string?> Generate(CancellationToken token) => Task.FromResult<string?>("generated");
+
+    private static Task<GeneratedValue<string>> GenerateValue(CancellationToken token) => Task.FromResult(new GeneratedValue<string>("generated"));
 
     private static ValueTask<string?> GetOrAddBySpan(MultilayerCache cache, string key, CachePolicy policy)
     {

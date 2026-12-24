@@ -10,7 +10,7 @@ internal sealed partial class MultilayerCache
         return probe == LocalProbe.Hit;
     }
 
-    /// <summary>A local hit by the key's text, for a key that <see cref="SpanKey.TryCompose{T}"/> would normalize as it was built: one with the default casing.</summary>
+    /// <summary>A local hit by the key's text: for any key under <see cref="DefaultCacheKeyStrategy"/>, which stores the name as it is, and under another strategy for a key that <see cref="SpanKey.TryCompose{T}"/> would normalize as it was built, one with the default casing.</summary>
     private bool TryGetLocal<T>(CacheKey cacheKey, CancellationToken token, [MaybeNullWhen(false)] out ICacheEntry<T> entry)
     {
         var probe = ProbeLocal<T>(cacheKey, token, out var found);
@@ -57,14 +57,17 @@ internal sealed partial class MultilayerCache
     private LocalProbe ProbeLocal<T>(CacheKey cacheKey, CancellationToken token, out ICacheEntry<T>? entry)
     {
         entry = default;
-        if (cacheKey.Casing != CacheKey.DefaultCasing)
-        {
-            return LocalProbe.Unavailable;
-        }
 
+        // The default strategy stores the key's name as it is, so a key of any casing, a verbatim one too, is read by its name.
         if (_entryBuilder.KeyStrategy is DefaultCacheKeyStrategy)
         {
             return ProbeLocalByName(cacheKey, out entry);
+        }
+
+        // Composing normalizes the text with the default casing, which is right only for a key built with it.
+        if (cacheKey.Casing != CacheKey.DefaultCasing)
+        {
+            return LocalProbe.Unavailable;
         }
 
         return ProbeLocal(cacheKey.Name.AsSpan(), token, out entry);
@@ -114,6 +117,31 @@ internal sealed partial class MultilayerCache
         var probe = ProbeGetOrAddLocalEntry<T>(cacheKey, policy, token, out var entry);
         value = entry is null ? default : entry.Value;
         return probe;
+    }
+
+    /// <summary>As the span overload, for a key: the hit a get-or-add of a generated value returns without building its options, its deadline or its state.</summary>
+    private LocalProbe ProbeGetOrAddLocal<T>(CacheKey cacheKey, CachePolicy policy, CancellationToken token, out T? value)
+    {
+        NotCacheableException.ThrowIfNotCacheable<T>();
+        value = default;
+        if (token.IsCancellationRequested)
+        {
+            return LocalProbe.Unavailable;
+        }
+
+        var probe = ProbeLocal<T>(cacheKey, token, out var entry);
+        if (probe != LocalProbe.Hit)
+        {
+            return probe;
+        }
+
+        if ((policy.RehydrateEnabled == true && policy.Rehydrate is not null) || !entry!.Found)
+        {
+            return LocalProbe.Unavailable;
+        }
+
+        value = entry.Value;
+        return LocalProbe.Hit;
     }
 
     /// <summary>As the overload that yields the value, but yields the entry, so a caller can report its expiration.</summary>
