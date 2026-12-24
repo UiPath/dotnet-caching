@@ -8,7 +8,7 @@ internal sealed partial class MultilayerCache
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         ArgumentException.ThrowIfNullOrEmpty(namePrefix);
-        var storedPrefix = StoredPrefix(namePrefix);
+        var storedPrefix = StoredPrefix<T>(namePrefix);
 
         // Refused here, before the first removal, so a clear is never left half done.
         if (_memoryCache is not MemoryCache local)
@@ -64,7 +64,7 @@ internal sealed partial class MultilayerCache
     ];
 
     // The provider's key strategy, when it has one, puts its text before the name the caller's strategy composed. The one the writes use, not the option as it reads now.
-    private string StoredPrefix(string namePrefix)
+    private string StoredPrefix<T>(string namePrefix)
     {
         var strategy = _entryBuilder.KeyStrategy;
         if (strategy is DefaultCacheKeyStrategy)
@@ -72,14 +72,9 @@ internal sealed partial class MultilayerCache
             return namePrefix;
         }
 
-        if (FactoryCacheKeyspace.TryPrefixOf(strategy, out var prefix, out var reason))
-        {
-            return prefix + namePrefix;
-        }
-
-        throw new NotSupportedException(strategy is PrefixCacheKeyStrategy
-            ? $"The CacheKeyStrategy option of the provider cannot be used to clear a cache. {reason}"
-            : $"The CacheKeyStrategy option of the provider is a {strategy.GetType().Name}, not a PrefixCacheKeyStrategy, so the keys of the cache have no fixed start.");
+        return FactoryCacheKeyspace.TryPrefixOf<T>(strategy, out var prefix, out var reason, out var failure)
+            ? prefix + namePrefix
+            : throw new NotSupportedException($"The CacheKeyStrategy option of the provider cannot be used to clear a cache. {reason}", failure);
     }
 
     private async ValueTask<bool> RemoveStoredAsync<T>(CacheKey[] names, CancellationToken token)

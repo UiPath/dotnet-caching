@@ -90,6 +90,27 @@ public sealed class FactoryCachePrefixesTests
         act.Should().Throw<ArgumentException>().WithParameterName("definition").WithMessage("*'units'*");
     }
 
+    [Fact]
+    public void A_definition_with_a_custom_strategy_that_declares_a_prefix_is_added()
+    {
+        using var provider = Build();
+        var definition = CacheDefinition.Create<Item>("units", KnownCacheProviderNames.Redis, new CustomKeys(opaque: false));
+
+        _ = new KeyMoveBuilder().AddFactoryCache(definition);
+
+        RouterServiceCollectionExtensions.FactoryCachePrefixes(provider, Setup(definition)).Should().Equal("app:s:lc:");
+    }
+
+    [Fact]
+    public void A_definition_with_an_opaque_strategy_is_refused_when_it_is_added()
+    {
+        var definition = CacheDefinition.Create<Item>("units", KnownCacheProviderNames.Redis, new CustomKeys(opaque: true));
+
+        var act = () => new KeyMoveBuilder().AddFactoryCache(definition);
+
+        act.Should().Throw<ArgumentException>().WithParameterName("definition").WithMessage("*'units'*opaque key layout*");
+    }
+
     private static CacheDefinition<Item> Definition(string name, string prefix, string provider) =>
         CacheDefinition.Create<Item>(name, provider, new PrefixCacheKeyStrategy(prefix));
 
@@ -110,6 +131,13 @@ public sealed class FactoryCachePrefixesTests
             },
             o => o.KeyNamespace = "app");
         return services.BuildServiceProvider();
+    }
+
+    private sealed class CustomKeys(bool opaque) : ICacheKeyStrategy
+    {
+        public KeyLayout Layout { get; } = opaque ? KeyLayout.Opaque : new KeyLayout(':', KeyPlacement.Prefix, "lc");
+
+        public CacheKey GetCacheKey<T>(CacheKey key) => key.WithName("lc:" + key.Name);
     }
 
     private sealed class CustomFactory : IRedisKeyStrategyFactory

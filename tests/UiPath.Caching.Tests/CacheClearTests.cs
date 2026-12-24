@@ -25,6 +25,92 @@ public sealed class CacheClearTests : IDisposable
     }
 
     [Fact]
+    public async Task A_clear_with_a_custom_strategy_that_declares_a_prefix_removes_only_its_keys()
+    {
+        var node = MemoryOnly();
+        var roles = new Cache<Item>(node.Cache, new Custom("roles", opaque: false));
+        var neighbour = new Cache<Item>(node.Cache, new Custom("rolesx", opaque: false));
+        await roles.SetAsync("a", new Item(1), Hour, Ct);
+        await neighbour.SetAsync("a", new Item(2), Hour, Ct);
+
+        await roles.ClearAsync(Ct);
+
+        (await roles.GetAsync("a", Ct)).Should().BeNull();
+        (await neighbour.GetAsync("a", Ct)).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_clear_with_an_opaque_key_strategy_is_refused_and_removes_nothing()
+    {
+        var node = MemoryOnly();
+        var cache = new Cache<Item>(node.Cache, new Custom("roles", opaque: true));
+        await cache.SetAsync("a", new Item(1), Hour, Ct);
+
+        var act = async () => await cache.ClearAsync(Ct);
+
+        await act.Should().ThrowAsync<NotSupportedException>().WithMessage("*opaque key layout*");
+        (await cache.GetAsync("a", Ct)).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_clear_with_a_strategy_whose_prefix_an_ordinary_key_loses_is_refused_and_removes_nothing()
+    {
+        var node = MemoryOnly();
+        var cache = new Cache<Item>(node.Cache, new Custom("Roles", opaque: false));
+        await cache.SetAsync("a", new Item(1), Hour, Ct);
+
+        var act = async () => await cache.ClearAsync(Ct);
+
+        await act.Should().ThrowAsync<NotSupportedException>().WithMessage("*unchanged name*");
+        (await cache.GetAsync("a", Ct)).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_clear_with_a_mixed_case_prefix_strategy_removes_the_keys_written_the_ordinary_way()
+    {
+        var node = MemoryOnly();
+        var roles = new Cache<Item>(node.Cache, Prefix("Roles"));
+        var neighbour = new Cache<Item>(node.Cache, Prefix("Rolesx"));
+        await roles.SetAsync("A1", new Item(1), Hour, Ct);
+        await roles.SetAsync("b2", new Item(2), Hour, Ct);
+        await neighbour.SetAsync("A1", new Item(3), Hour, Ct);
+
+        await roles.ClearAsync(Ct);
+
+        (await roles.GetAsync("A1", Ct)).Should().BeNull();
+        (await roles.GetAsync("b2", Ct)).Should().BeNull();
+        (await neighbour.GetAsync("A1", Ct)).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_clear_with_a_strategy_that_throws_on_a_probe_is_refused_with_what_it_threw()
+    {
+        var keys = new Throwing();
+
+        var clear = async () => await new Cache<Item>(MemoryOnly().Cache, keys).ClearAsync(Ct);
+        var register = () => FactoryCacheKeyspace.PrefixOf(CacheDefinition.Create<Item>("units", KnownCacheProviderNames.Redis, keys));
+
+        (await clear.Should().ThrowAsync<NotSupportedException>().WithMessage("*Throwing*")).WithInnerException<FormatException>();
+        register.Should().Throw<ArgumentException>().WithParameterName("definition").WithMessage("*'units'*Throwing*").WithInnerException<FormatException>();
+    }
+
+    [Fact]
+    public async Task A_clear_finds_keys_behind_a_custom_key_strategy_of_the_cache_tier()
+    {
+        var peers = Cluster();
+        var node = peers.Add("a", new InMemoryRedisCacheOptions { CacheKeyStrategy = new Custom("app", opaque: false) }, clock: _clock, localClock: _clock);
+        var cache = new Cache<Item>(node.Cache, Prefix("roles"));
+        await cache.SetAsync("a", new Item(1), Hour, Ct);
+        await node.Settled();
+        peers.Store.Values.Keys.Should().BeEquivalentTo("app:roles:a");
+
+        await cache.ClearAsync(Ct);
+
+        (await cache.GetAsync("a", Ct)).Should().BeNull();
+        peers.Store.Values.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task A_clear_of_a_cache_that_cannot_find_its_keys_by_prefix_is_refused()
     {
         var cache = new Cache<Item>(Substitute.For<ICache>(), Prefix("roles"));
@@ -431,4 +517,18 @@ public sealed class CacheClearTests : IDisposable
     }
 
     public sealed record Item(int Value);
+
+    private sealed class Throwing : ICacheKeyStrategy
+    {
+        public KeyLayout Layout { get; } = new(':', KeyPlacement.Prefix, "roles");
+
+        public CacheKey GetCacheKey<T>(CacheKey key) => throw new FormatException("no tenant");
+    }
+
+    private sealed class Custom(string part, bool opaque) : ICacheKeyStrategy
+    {
+        public KeyLayout Layout { get; } = opaque ? KeyLayout.Opaque : new KeyLayout(':', KeyPlacement.Prefix, part);
+
+        public CacheKey GetCacheKey<T>(CacheKey key) => key.WithName(part + ":" + key.Name);
+    }
 }

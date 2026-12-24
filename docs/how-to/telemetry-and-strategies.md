@@ -245,7 +245,7 @@ Both built-ins also implement `ISpanCacheKeyStrategy.TryGetCacheKey<T>`, the spa
 ```csharp
 public sealed class TenantKeyStrategy(string tenant) : ICacheKeyStrategy, ISpanCacheKeyStrategy
 {
-    private readonly string _prefix = tenant + CacheOptions.KeySeparator;
+    private readonly string _prefix = tenant.ToLowerInvariant() + CacheOptions.KeySeparator;
 
     // The text as the key holds it: a key name is lowercased by default.
     public KeyLayout Layout { get; } = new(CacheOptions.KeySeparator, KeyPlacement.Prefix, tenant.ToLowerInvariant());
