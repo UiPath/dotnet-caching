@@ -5,6 +5,9 @@
 ## Register
 
 ```csharp
+using UiPath.Caching.Config;
+using UiPath.Caching.Migration;
+
 services.AddCaching(configuration, b => b.AddRedisConnection());   // the application's own stack, with its connector
 
 services.AddCachingRouter(configuration, router => router
@@ -21,75 +24,347 @@ services.AddCachingRouter(configuration, router => router
     .UseEnvelope(new OldEnvelopeSerializer()));         // optional: ISerializerProxy<byte[]> of the old value format
 
 var folders = provider.GetRequiredService<IRouter>().Get<Folders>("folders");
-var value = await folders.GetOrAddAsync(key, token => LoadAsync(key, token), CacheExpiry.After(TimeSpan.FromMinutes(5)));
+var value = await folders.GetOrAddAsync(key, token => LoadAsync(key, token), TimeSpan.FromMinutes(5));
 ```
 
-The router builds a Redis-only named stack on the application's connector (`AddNamedCachingOnPrimaryConnection`) with a pass-through key strategy, your envelope as the only serializer and `RemoveUnreadable = false`. The stack marks the envelope header-free (`IHeaderFreeSerializerProxy`), so it must never start a value with a byte from 0x01 to 0x1F other than tab, line feed or carriage return; a write that would fails with `InvalidOperationException`. It compiles against the public `UiPath.Caching` API only.
+The router types live in two namespaces. `UiPath.Caching.Migration` holds the router, its builder, registrations, `IKeyMoveOperations` and `CacheExpiry`. `UiPath.Caching.Migration.KeyMove` holds the stage sources such as `StringFlagStageSource`, and a key move sample adds `using UiPath.Caching.Migration.KeyMove;`.
+
+An ASP.NET Core project with implicit usings also imports `Microsoft.AspNetCore.Routing`, which has its own `IRouter`. Add `using IRouter = UiPath.Caching.Migration.IRouter;` there, or the name is ambiguous (CS0104).
+
+The router builds a Redis-only named stack on the application's connector (`AddNamedCachingOnPrimaryConnection`). The stack has these properties:
+
+- A pass-through key strategy, your envelope as the only serializer and `RemoveUnreadable = false`.
+- The envelope is header-free (`IHeaderFreeSerializerProxy`), so a value must never start with a byte from 0x01 to 0x1F other than tab, line feed or carriage return. A write that would fails with `InvalidOperationException`.
+- It compiles against the public `UiPath.Caching` API only.
 
 ## Without a source
 
-Leave `Source` unset and set `WithoutSource` on a registration once the old client is gone, for a group that is Done and swept. The flag is the only way to register a cache with no source, so a forgotten source is refused when the cache is added. A key move cannot start on a group that has such a cache: `InitializeAsync` throws and the start gate `start.sourceless_cache` blocks, since a node that restarted during the move could not attach it. A cache the group's state does not manage cannot do without its source either, and the start says so. Keep the source until then: the source gives the layout of the in-place keys that the move reads and writes, and a reverse move needs it. The library route of a cache of a key move group attaches only when its group is Done and swept. Until then the library start fails, with a message that names the cache and the group, and the router stays in bypass. Once attached, the library path serves every call. A call that takes the source path (bypass, or a group predicate that says false) finds the cache unavailable: a read misses. A write in bypass returns `NotSent` and writes nothing. A write outside bypass, while the library is up, is resent on the library and commits there, as for a source that is down, and a later read on the source path still misses. A cache with a cutover that has been applied never takes the source path. The hash members that throw on the source path (see `GetHash`) still throw. `IRouter.ClearAsync` throws `NotSupportedException` for such a cache before it touches the local tier or peers, because the router clears keys only through its source. `RouterConformance` refuses it, since it compares the source with the library. Rolling back by bypass is not available without a source.
+Leave `Source` unset and set `WithoutSource` on a registration once the old client is gone, for a group that is Done and swept. The flag is the only way to register a cache with no source, so a forgotten source is refused when the cache is added. Keep the source until then: it gives the layout of the in-place keys that the move reads and writes, and a reverse move needs it.
+
+A key move cannot start on a group that has such a cache. `InitializeAsync` throws and the start gate `start.sourceless_cache` blocks, since a node that restarted during the move could not attach it. A cache that the group's state does not manage cannot do without its source either, and the start says so.
+
+The library route of a cache of a key move group attaches only when its group is Done and swept. Until then the library start fails with a message that names the cache and the group, and the router stays in bypass. Once attached, the library path serves every call.
+
+A call that takes the source path (bypass, or a group predicate that says false) finds the cache unavailable:
+
+| Call | Result |
+| --- | --- |
+| Read | A miss. |
+| Write in bypass | Returns false and writes nothing. |
+| Write outside bypass, library up | Resent on the library and committed there, as for a source that is down. A later read on the source path still misses. |
+| Hash members that throw on the source path (see `GetHash`) | Still throw. |
+| `IRouter.ClearAsync` | Throws `NotSupportedException` before it touches the local tier or peers, because the router clears keys only through its source. |
+
+A cache with a cutover that has been applied never takes the source path. `RouterConformance` refuses a cache with no source, since it compares the source with the library. Rolling back by bypass is not available without a source.
 
 ## Without an envelope
 
 Leave out `UseEnvelope` when both sides of the move are library formats: a key separator change (for example `:` to `$`), or a move to a new Redis instance with the connection prefix dropped. The in-place keys then already hold the library's own format.
 
-The router's library cache uses the library's own JSON format, and `"json"` as a write format means that JSON. The in-place side keeps the library's system fields. `UseChannelBridge` is refused without an envelope, since the bridge carries the older client's invalidations and there is no older client.
+- The router's library cache uses the library's own JSON format, and `"json"` as a write format means that JSON.
+- The in-place side keeps the library's system fields.
+- `UseChannelBridge` is refused without an envelope, since the bridge carries the older client's invalidations and there is no older client.
 
 ## Behaviour
 
-- **Path.** The predicate is read once per call and an exception means the source. A call stays on one path, including the write after a factory run.
-- **Local tier.** One memory cache per node, keyed by cache name and key as two fields, each entry capped per cache; it has no size limit and no bound on the number of keys within the cap. A fill is installed only if no eviction of that key and no clear of that cache happened after the read started. The local deadline is the read start plus the TTL the library reports, bounded by the cap; the source reports no TTL, so the cap alone bounds its fills. A value the library path read out of a frame with a stale window has no instant to report, and is kept in no local copy.
-- **Writes.** The Redis command completes, then the node evicts the key, then it publishes. A write of unknown outcome (`WriteOutcome.Unknown`) evicts and publishes at once, keeps the key off the local tier, then evicts and publishes again once the late commit can no longer land: after the longer of `PendingWindow` and the settle deadline the adapter returns with `WriteResult.UnknownWithin`. `PendingWindow` must cover the longest command lifetime of your source client; for the library path the router uses the cache timeout plus the longest command timeout of the connected multiplexer's effective configuration (async, sync and the maintenance relaxed timeout, whatever set them), read once without waiting for a connection and kept across disconnections (10 minutes until it has been read), and a configured timeout above one day fails the router at startup, and `UseLibrarySettleBound` replaces that with a value you give. A failed publish is kept once per key and retried by one worker with backoff, counted against the local cap; past 1024 waiting keys it keeps one topic invalidation for the cache instead.
-- **Events.** One topic per cache (`router:{cache}`). A peer's key event evicts the key; a topic invalidation or any missed-events signal clears that cache's local entries, except a topic invalidation that names its keys, which evicts them (see [Merged removals](#merged-removals)).
-- **Clear.** Publish, `ISourceCache.ClearAsync`, publish again. The scan stays with your source. A cache whose in-place source is moved by a key move clears its source only while the move is idle, and only after `KeyMoveBuilder.AttestSharedSourceFence()`: you attest that every writer of the source, older and unadvertised nodes included, takes its shared clear fence. Without it the Clear throws `NotSupportedException`.
-- **Outcomes.** On the library path an unavailable client runs the factory only when the source answers absent (the loaded value is then written to the source); when the source cannot answer either, a read is a counted miss (`uipath.caching.router.unavailable`), and `GetOrAddAsync` runs the factory once, returns its value and stores nothing. A cache read or write never throws for a store that cannot answer; see [what a call answers during a move](key-move.md#what-a-call-answers-during-a-move). An unreadable value is retried on the other client; unreadable on both is a counted miss and the key stays, but under `GetOrAddAsync` the factory result overwrites it. A write is retried on the other client only when the first reports `NotSent`. After `StopAsync` or dispose a cache call sends nothing: a read is a miss, `GetOrAddAsync` returns the factory's value and a write returns false. `ClearAsync`, `GetSet` and the bypass members throw `ObjectDisposedException`; stop waits a bounded time, then announces a cache-level invalidation; a pending key keeps its own timer and gets its final eviction and announcement at its real deadline, and the router's resources are released only after any admitted call has ended and the pending keys have settled; `StopAsync` returns after the bounded wait, `DisposeAsync` waits for the rest. Pending keys are waited for to their real deadlines, since an earlier final announcement would let a peer refill the old value and miss a commit that lands late; past `CleanupBound` one warning lists the keys still pending with their deadlines. A write of unknown outcome therefore makes shutdown slower, up to its settle window. A process killed during that wait (for example at a termination grace period) falls into the crash case: peers keep a local copy until their local cap. A write the client provably never sent is `NotSent`, so this wait follows only real unknown outcomes.
-- **Cold start.** Every loaded value publishes a `Set` event to the peers, which evict the key, so a cold node's loads cost one event each.
-- **Single flight.** Concurrent misses for one key on a node share one load, whichever path serves them. A caller that starts after a write, remove or clear of the key does not join an older load, and that load does not write its result if the key or cache changed while its factory ran.
+The router is a cache of its own on top of the two clients. This section lists what a caller observes on each path.
 
-The library cache must implement `IMigrationCache`; a stack whose cache does not counts as a library that failed to start (see below). On the library path reads use `IMigrationCache.ReadSnapshotAsync`: the value and its TTL come from one snapshot on the primary, a failed read is unavailable and never absent, and an unreadable value is left in place. `SnapshotOutcome.Unreadable` tells unreadable from absent. `IMigrationCache.WriteAsync` and `DeleteAsync` report a write refused before sending (disconnected, token already cancelled, key map or serializer threw) as `NotSent`, an acknowledged one as `Committed`, and any other outcome as `Unknown`, which the router never replays. When the library is unavailable and the source cannot answer, or answers only with an unreadable value, the call throws `CacheUnavailableException`.
+### Path of a call
+
+The path predicate is read once per call, and an exception means the source. A call stays on one path, including the write after a factory run. [Precedence](#precedence) says which setting decides.
+
+### Local tier
+
+One memory cache per node serves both paths, keyed by cache name and key as two fields.
+
+- Each entry is capped per cache (`LocalCap`). There is no size limit and no bound on the number of keys within the cap.
+- A fill is installed only if no eviction of that key and no clear of that cache happened after the read started.
+- The local deadline is the read start plus the TTL the library reports, bounded by the cap. The source reports no TTL, so the cap alone bounds its fills.
+- A value that the library path read out of a frame with a stale window is kept in no local copy.
+
+### Writes
+
+The Redis command completes, then the node evicts the key, then it publishes. The result a caller sees is the boolean the public write method returns. The adapter and library contract below uses the three `WriteOutcome` values.
+
+| Outcome of the command | What the router does |
+| --- | --- |
+| `Committed` | Evicts and publishes once. |
+| `NotSent` (refused before sending) | Nothing was written. The router retries the write on the other client. |
+| `Unknown` | Evicts and publishes at once, keeps the key off the local tier, then evicts and publishes again once the late commit can no longer land. The router never replays it. |
+
+A source adapter reports its result as a `WriteResult`. `WriteResult.UnknownWithin` carries the settle deadline of an unknown outcome. The late eviction waits for the longer of `PendingWindow` and that deadline.
+
+- `PendingWindow` must cover the longest command lifetime of your source client.
+- For the library path the router uses the cache timeout plus the longest command timeout of the connected multiplexer (async, sync and the maintenance relaxed timeout). It reads this once without waiting for a connection and keeps it across disconnections (10 minutes until it has been read). A configured timeout above one day fails the router at startup.
+- `UseLibrarySettleBound` replaces that value with one you give.
+- A failed publish is kept once per key and retried by one worker with backoff, counted against the local cap. Past 1024 waiting keys the worker keeps one topic invalidation for the cache instead.
+
+### Events
+
+There is one topic per cache (`router:{cache}`). A peer's key event evicts the key. A topic invalidation, or any missed-events signal, clears that cache's local entries. A topic invalidation that names its keys evicts only those keys (see [Merged removals](#merged-removals)). Every loaded value publishes a `Set` event, so a cold node's loads cost the peers one eviction each.
+
+### Clear
+
+`ClearAsync` publishes, calls `ISourceCache.ClearAsync`, then publishes again. The scan stays with your source.
+
+A cache whose in-place source is moved by a key move clears its source only while the move is idle, and only after `KeyMoveBuilder.AttestSharedSourceFence()`. The call attests that every writer of the source, older and unadvertised nodes included, takes its shared clear fence. Without it the clear throws `NotSupportedException`.
+
+### Reads and unavailable stores
+
+A routed cache call never throws because a store cannot answer. See [what a call answers during a move](key-move.md#what-a-call-answers-during-a-move) for the answers while keys move. Outside a move, on the library path:
+
+| Situation | Result |
+| --- | --- |
+| Library unavailable, source answers absent | The factory runs and the loaded value is written to the source. |
+| Library unavailable, source cannot answer | A read is a miss and counts `uipath.caching.router.unavailable`. `GetOrAddAsync` runs the factory once, returns its value and stores nothing. While a key move runs, a cache with an origin keeps the value in the local tier (see the key move page). |
+| Unreadable value | Retried on the other client. Unreadable on both is a counted miss and the key stays. `GetOrAddAsync` overwrites it with the factory result. |
+| Write refused before sending | Retried on the other client. A write of unknown outcome is never retried. |
+
+The cases where `CacheUnavailableException` still reaches the caller are:
+
+- A set cache used before the router's library has started.
+- `ClearAsync` that cannot be carried out: the library cannot answer after a cutover, a Clear while a group moves that cannot be made safe, an instance move's delete that is refused or not proven, or a versioned cache whose sweep of other live versions is unavailable (the own version is still cleared).
+
+### Stop and dispose
+
+After `StopAsync` or dispose, a cache call sends nothing: a read is a miss, `GetOrAddAsync` returns the factory's value and a write returns false. `ClearAsync`, `GetSet` and the bypass members throw `ObjectDisposedException`.
+
+- `StopAsync` waits a bounded time, announces a cache-level invalidation, and returns. `DisposeAsync` waits for the rest.
+- A key whose write had an unknown outcome stays pending until its real deadline, because an earlier final announcement would let a peer refill the old value and miss a late commit. Shutdown is therefore slower, up to the settle window of such a write.
+- Past `CleanupBound` one warning lists the keys still pending with their deadlines.
+- A process killed during that wait falls into the crash case: peers keep a local copy until their local cap.
+
+### Single flight
+
+Concurrent misses for one key on a node share one load, whichever path serves them. A caller that starts after a write, remove or clear of the key does not join an older load, and that load does not write its result if the key or cache changed while its factory ran.
+
+### Library cache contract
+
+The library cache must implement `IMigrationCache`. A stack whose cache does not counts as a library that failed to start (see [Library that fails to start](#library-that-fails-to-start)).
+
+- Reads use `IMigrationCache.ReadSnapshotAsync`: the value and its TTL come from one snapshot on the primary. A failed read is unavailable and never absent. `SnapshotOutcome.Unreadable` tells an unreadable value from an absent one, and an unreadable value is left in place.
+- `IMigrationCache.WriteAsync` and `DeleteAsync` report a write refused before sending (disconnected, token already cancelled, key map or serializer threw) as `NotSent`, an acknowledged one as `Committed`, and any other outcome as `Unknown`.
 
 ## Modes: bypass and draining
 
-`IRouter.Mode` is `Library` or `BypassLibrary`, `ModeReason` says why (`Flag`, `Requested`, `LibraryUnavailable`), and `ModeChanged` is raised once a transition has drained. In `BypassLibrary` every call takes the source path: no library client, no shared-tier hit or fill, no retry on the other client. A write still evicts on this node and, if the library is up, hands its announcement to a bounded background worker, so the call never waits on the library and peers on the library stay coherent (a registration with no local cap announces nothing). Every publish is bounded by the source timeout. A router is in bypass while any of three things holds: the live `UseBypassWhen` setting is true, `EnterBypassAsync` was called and not withdrawn, or the library has not started. The setting is a `Func<CancellationToken, ValueTask<bool>>` that the router polls in the background, every 2 seconds unless `UseBypassWhen(flag, pollInterval)` says otherwise, and every call reads the last value, so no call waits on it. A read that throws keeps the last value. A first read that has not landed when the router starts (it waits at most the start bound), or that failed, counts as true for each call, with reason `bypass_flag_error`, until a read succeeds.
+`IRouter.Mode` is `Library` or `BypassLibrary`. `ModeReason` says why (`Flag`, `Requested`, `LibraryUnavailable`), and `ModeChanged` is raised once a transition has drained.
 
-Entering: new calls take the source at once, the shared tier is cleared and every mark advanced (a fill that started before is rejected), then the transition waits for calls started in library mode, at most `UseSourceTimeout` (by default the source client's timeout, the larger of its sync and async timeouts and at most 30 seconds, when `UseSourceConnection` is set, else 30 seconds; give it your old client's timeout). `EnterBypassAsync` returns after that. A late completion from the previous mode never fills the tier.
+In `BypassLibrary` every call takes the source path: no library client, no local-tier hit or fill, no retry on the other client. A write still evicts on this node. If the library is up, it hands its announcement to a bounded background worker, so the call never waits on the library and peers on the library stay coherent (a registration with no local cap announces nothing). Every publish is bounded by the source timeout.
 
-Leaving: the router waits for every cache's `ITopicSubscriptionState.IsSubscribed` (a topic that does not report it counts as subscribed), then for pending writes to settle. Then new calls take the library, but no shared-tier hit or fill is served until calls started in bypass have ended (same bound) and the tier is cleared again. The source timeout bounds readiness and the drain of a leave, and settlement is bounded by the longer of the source timeout and the longest registration `PendingWindow` (30 seconds by default), since a write of unknown outcome stays pending that long. If readiness or settlement does not complete in it, the router stays in bypass, logs, counts `uipath.caching.router.leave_timed_out` and tries again after the same time; `LeaveBypassAsync` then throws `TimeoutException`. Once the router has switched to library mode the transition finishes whatever the caller does, so cancelling `LeaveBypassAsync` only keeps the request when it is still waiting. `LeaveBypassAsync` returns when the router is in library mode, or at once if the setting or a missing library still asks for bypass. `ModeChanged` handlers run after the transition's lock is released, in order, so a handler may call back into the router. The old client's own local tier is the application's: turn it on after `ModeChanged` reports bypass and off before calling `LeaveBypassAsync`.
+### What holds a router in bypass
+
+A router is in bypass while any of these holds:
+
+- The live `UseBypassWhen` setting is true.
+- `EnterBypassAsync` was called and not withdrawn.
+- The library has not started.
+
+The setting is a `Func<CancellationToken, ValueTask<bool>>`. The router polls it in the background, every 2 seconds unless `UseBypassWhen(flag, pollInterval)` says otherwise, and every call reads the last value, so no call waits on it. A read that throws keeps the last value. A first read that has not landed when the router starts (it waits at most the start bound), or that failed, counts as true with reason `bypass_flag_error` until a read succeeds.
+
+### Entering bypass
+
+New calls take the source at once, the local tier is cleared and every mark advanced, so a fill that started before is rejected. The transition then waits for calls started in library mode, at most `UseSourceTimeout`. By default that is the source client's timeout (the larger of its sync and async timeouts, at most 30 seconds) when `UseSourceConnection` is set, else 30 seconds. Give it your old client's timeout. `EnterBypassAsync` returns after that. A late completion from the previous mode never fills the tier.
+
+### Leaving bypass
+
+| Step | What the router waits for |
+| --- | --- |
+| 1 | Every cache's `ITopicSubscriptionState.IsSubscribed` (a topic that does not report it counts as subscribed). |
+| 2 | Pending writes to settle. |
+| 3 | New calls take the library, but no local-tier hit or fill is served until calls started in bypass have ended (same bound) and the tier is cleared again. |
+
+The source timeout bounds readiness and the drain of a leave. Settlement is bounded by the longer of the source timeout and the longest registration `PendingWindow` (30 seconds by default), since a write of unknown outcome stays pending that long. If readiness or settlement does not complete in it, the router stays in bypass, logs, counts `uipath.caching.router.leave_timed_out` and tries again after the same time. `LeaveBypassAsync` then throws `TimeoutException`.
+
+`LeaveBypassAsync` returns when the router is in library mode, or at once if the setting or a missing library still asks for bypass. Once the router has switched to library mode the transition finishes whatever the caller does, so cancelling `LeaveBypassAsync` only keeps the request when it is still waiting. `ModeChanged` handlers run after the transition's lock is released, in order, so a handler may call back into the router.
+
+The old client's own local tier is the application's: turn it on after `ModeChanged` reports bypass and off before calling `LeaveBypassAsync`.
 
 ## Library that fails to start
 
-The router owns the whole lifecycle of its library stack: the host does not build or start it (the stack's own hosted service is not registered), so a stack that cannot be built or started never fails the host. Router creation starts the stack in the background and waits at most five seconds, in real time, for it; if it fails or is late, the router starts in `BypassLibrary` with reason `LibraryUnavailable`, logs the exception at error and counts `uipath.caching.router.library_start_failed`. The attempt carries on, retrying after 1 s and doubling to at most 1 min, and when one succeeds the router leaves bypass in the order above. A result that arrives after the router stopped is released, never used, and a factory that hangs delays neither creation nor `DisposeAsync`. Caches are attached all or none: a failure part way gives back the subscriptions and hosted services already taken. With the bypass setting on at start the library is not started until the setting goes off, unless a group has cut over: then it starts at once, as with the setting off, and the router stays in bypass for every group that has not (see Cutover). A cutover that applies while the setting is on starts it at once, or 1 s after a start that just failed; one withdrawn again leaves the retry schedule at its first delay. A setting no start could satisfy (a connection timeout beyond the settle horizon) still fails the host at startup.
+The router owns the whole lifecycle of its library stack. The host does not build or start it (the stack's own hosted service is not registered), so a stack that cannot be built or started never fails the host.
+
+- Router creation starts the stack in the background and waits at most five seconds, in real time, for it.
+- If it fails or is late, the router starts in `BypassLibrary` with reason `LibraryUnavailable`, logs the exception at error and counts `uipath.caching.router.library_start_failed`.
+- The attempt carries on, retrying after 1 s and doubling to at most 1 min. When one succeeds, the router leaves bypass in the order above.
+- Caches are attached all or none: a failure part way gives back the subscriptions and hosted services already taken.
+- With the bypass setting on at start, the library is not started until the setting goes off, unless a group has cut over. Then it starts at once, as with the setting off, and the router stays in bypass for every group that has not (see [Cutover](#cutover)). A cutover that applies while the setting is on starts it at once, or 1 s after a start that just failed. One withdrawn again leaves the retry schedule at its first delay.
+- A setting no start could satisfy (a connection timeout beyond the settle horizon) still fails the host at startup.
 
 ## Node identity
 
-The router's source identity, which its events, subscriptions and advertisements carry, is the configured source with a process part added to the host part: `urn:host-p{processId}?stack=UiPath.Caching.Migration`. The default process id is the operating system process id and eight random hex digits, so two processes on one host (an overlapped recycle) are peers and hear each other's events, and so are two routers in one process; `UseNodeIdentity` names it instead. Only the router's named stack changes; the application's own stack and `CacheOptions.MachineUri` keep the host name alone. A Streams topic keeps one consumer group per identity and topic, so each process start adds a group per router topic. A router that stops gracefully (`StopAsync` or `DisposeAsync`) removes its own groups with `XGROUP DESTROY`, best effort and bounded, after its topics are removed. A process that crashes or is killed leaves its groups behind; the application's stream health maintainer removes them once the node counts as departed (see [Broadcast](broadcast.md)), on Redis 7.2 or later for a node whose entry was pruned.
+The router's source identity, which its events, subscriptions and advertisements carry, is the configured source with a process part added to the host part: `urn:host-p{processId}?stack=UiPath.Caching.Migration`.
 
-The router keeps its own entry in its stack's node hash (`caching:nodes` under the router stack's key strategy, and with `UseSourceConnection` under the application's `RedisCacheOptions.KeyPrefix` too, since a source database prepends nothing and the stack's library nodes write through the connector; the setting is not checked against the connector here, so it must name the prefix the connector prepends; with an instance move the source database is on the move's source instance, so the entry goes through the library's connection (the move's `Destination` connector when it names one), with no prefix of its own and not kept while that connection is down, and the move's source instance keeps its own entry), field `{source identity}#router`, text `kind=router;inst=...;build=...;mig=t1+t2`. The tokens are `byp` (in `BypassLibrary`), `ap=<app>` (the application, from the router section's `CacheOptions.KeyNamespace`, or the application's `CacheOptions` when the section has none, so applications that share one node hash do not count each other's nodes), `as=<id>` (the application's own source identity: its `CacheOptions.SourceUri`, from the application's container and else the router's section, lowercased and URL-escaped; it is the field of the application stack's library advertisement and the name of its stream group, which differ from the router's own identity), and, with a cutover setting, `cut=<group>` and `sw=<group>`; a reader skips tokens it does not know. The entry is written every `Redis:FormatNegotiation:AdvertiseInterval` of the router's configuration section (15 s by default) and at once on a mode change, stamped with the server's clock, and counts for that section's `LivenessWindow` (2 min by default) plus two intervals; a value that is not positive leaves the router without an entry, logged. A stopping router writes it with `left=1`. Routers prune router entries past the gone age with a compare-and-delete script; where scripts are refused nothing is pruned and readers age stale entries out. The entry's identity and key come from the router's configuration section, bound as the router's stack binds it, never from the library's container, so a library build that hangs or fails does not stop it. Pass `UseSourceConnection(() => sourceDatabase)` so the entry is written over the source client's connection and is kept while the library is down; the delegate must return at once and the database must not add a key prefix of its own. Without it the application's connection carries the entry, and a router that has a source client and a cutover setting logs a warning at creation. A write that fails is logged and retried with backoff (500 ms doubling, at most one interval), never thrown.
+- The default process id is the operating system process id and eight random hex digits. Two processes on one host (an overlapped recycle) are peers and hear each other's events, and so are two routers in one process. `UseNodeIdentity` names it instead.
+- Only the router's named stack changes. The application's own stack and `CacheOptions.MachineUri` keep the host name alone.
+- A Streams topic keeps one consumer group per identity and topic, so each process start adds a group per router topic.
+- A router that stops gracefully (`StopAsync` or `DisposeAsync`) removes its own groups with `XGROUP DESTROY`, best effort and bounded.
+- A process that crashes or is killed leaves its groups behind. The application's stream health maintainer removes them once the node counts as departed (see [Broadcast](broadcast.md)), on Redis 7.2 or later for a node whose entry was pruned.
 
-Registration checks. Building the router fails when its library stack would change what the application's own client sees. The stack's Redis options are set by the router alone, so their checks (key strategy factory, `CacheKeyStrategy`, `EntryFactory`, `RemoveUnreadable`, `ReadFrom` other than `Master`) catch a library default that changes; the stack inherits the `CacheOptions` of the router's configuration section, so a `DefaultCachePolicy` serializer policy set there is caught too. The startup log lists every library option of the stack. `Exclude(cacheName, reason)` keeps a cache on the application's client and out of the router: locks and other primitives the two stacks implement differently, and map caches the library cannot match. Run `RouterConformance.CheckAsync(services, cacheName, samples)` in CI against a test Redis, with samples for every cached shape including default and empty values: it writes each sample through the source and reads it through the library, then the reverse, and compares the bytes and the deadline of both writes.
+### Node list entry
 
-Entry frames. The router's library stack refuses `EntryMetadataEnabled`: it writes the source's format only, so the source never receives a frame. A group that goes behind the router must hold no windowed frame first, and no policy may write one to its keys while a router node serves them. The rules and their order are in [Values with a stale window](key-move.md#values-with-a-stale-window).
+The router keeps its own entry in its stack's node hash (`caching:nodes` under the router stack's key strategy), field `{source identity}#router`, text `kind=router;inst=...;build=...;mig=t1+t2`. A reader skips tokens it does not know.
 
-Conditional create, versions and nulls. `TryAddAsync` is one atomic create on the client of the group's path (`SET NX` on the library, the source's own conditional create on the source): `Added` evicts, marks and announces like a write, `Exists` changes and announces nothing, `NotSent` on the library is sent on the source, and `Unknown` keeps the key pending as a write of unknown outcome does. A deadline already passed creates nothing. For a cache whose older client puts a type version in its keys, set `Version`; the key map writes the version into the key as before, and the router's events and topic use `{name}@{version}`, so a peer on another version does not hear them, as with the older client. A versioned cache also sets `StandardKeyFormat`, a format with a `version` part, and `Parts`, which leave the version to `Version`, as on its key move registration, and, in its first versioned release, `PreviousVersion`. The Redis key of any version is the format's key with that version, after the prefix `RedisKey` puts before it; for the own version it must be the key `RedisKey` gives, checked at registration. A key move registration of the cache must declare the same parts with the same values, so the router and the key move share one version. A delete, an expired write, a batch delete, a hash delete and a hash field delete then remove the key of every other live version after the own one, all other versions at once, each through its own library client. A string cache also tells that version's peers on its topic, retried like its own topic's events, and a Clear tells them too; a hash cache has no local tier, so it publishes nothing. A batch delete reaches the own version first, then each other version by one batch command of its own, or by one pipeline of its keys when that version's client has no batch (during a key move), and keeps each key's outcome. A Clear removes the own version through the source, then, with the write fence released, the keys of every other live version, with or without key move: it scans every primary in pages for the format's pattern with the version part unset, after the `RedisKey` prefix, and unlinks in batches, one slot per command on a cluster, only the keys that the format reads back with the cache's own parts. Keys of a dead version and of another cache under the same prefix stay. If the library sweep is unavailable and other live versions exist, Clear clears the own version and throws `CacheUnavailableException` to report the partial clear. The connector's key prefix is read once when the library starts, and one that is not UTF-8 fails the start. The live versions are the previous version and, for a cache of a key move group, the group's durable version set. A starting node stamps its own version in the set, seeds the previous version once, and uses the library after a read confirms its version and anchor. Until then, the library path for that cache is unavailable. The router still serves from the source when that path is selected or fallback is allowed. While the stamp is pending, a source delete reaches other live versions’ in-place keys through the database supplied to `UseSourceConnection`, or through the application’s Redis connection if omitted. Peer notifications and retries still apply. The library sweep of other versions requires a confirmed stamp. If cutover rules prevent the source path, a pending stamp makes Clear fail before it changes the local tier or notifies peers. The previous version counts until a read shows it pruned. Each node advertises its version, the group's leader records advertised versions with durable anchors, and every node reads the set at the snapshot cadence. The leader drops a version once the cache's `MaxSourceTtl` has passed since it was last seen and no standard key and no router key of the version is left, checking at most once per quarter of that life; a cache with no `MaxSourceTtl` keeps every version. During a key move the mover, the inventory and the dry run treat the keys of every live version alike: a key of another live version moves through that version's own in-place and standard keys, under the same fences. Another version's key blocks the drain until a primary version-set read, fresh adverts and a repeat scan confirm the classification. A version absent from both sources is counted as `dead_version` and left to expire. A live version without an anchor blocks moves and inventory for its cache. The leader assigns a self-anchor to a legacy member already present in the durable set and removes the anchor when it prunes that member. If no advert source is configured, the node reads the durable sets and anchors and raises `version_adverts_unavailable`. A compat set lets versions whose values read alike share one standard key: on the key move registration of the newer version, set `CompatibleWith` to the versions it shares with, with the anchor candidate first. The node follows that version’s durable anchors to the root, so a new member of an existing compatible set uses the set’s shared standard key. A conflicting anchor prevents the stamp and raises `versions_failed`. In-place keys stay per version. Each node records its version and standard-key anchor in one transaction and reads the anchors after each read of the version set. Any leader can then move the shared key and skip a live member's obsolete name as `obsolete_standard_key`. In Done, a union delete sends a plain standard-key delete once per shared key and removes any remaining in-place copies. While keys move, each version keeps its source delete and fence bump so a mover cannot restore the deleted value. A version that a compat set shares the own standard keys with is pruned by its router keys alone. Before you list a version, run `RouterConformance.CheckCompatibleAsync(services, cacheName, ownSamples, memberSamples, same)` in CI: it requires samples from both versions and round-trips the current build's codec by encoding each sample as its own type and reading it back as the other version's type (a hash cache through its field codec), and reports by position each value that does not read or that `same` rejects. Versions share a standard key only through an explicitly configured compat set. A cache outside a key move group has no set: it logs a warning at start and reaches its own and its previous version only. A delete that did not reach every version or failed after the own delete returns `Unknown` and keeps the key pending, and a worker of that version sends it again until the cache's `DefaultExpiry` (at least its `PendingWindow`) has passed, with a warning at most every 30 s; a cancellation of the caller's token after the own delete throws and keeps the key pending, hands the versions it stopped to their workers the same way, and still tells the other versions' peers. A retried delete is unconditional: it can remove a value that a node of that version wrote after the failure, which costs that node a miss and never serves a stale value. A failed delete of hash fields is retried as a delete of the whole hash, and once more than 1024 keys of one version wait, that version's worker sweeps every key of the version instead, so its nodes miss together and read from the source. A bypassed call stays on the own version, unless cutover sends it to the library before it runs. A delete does not fence the other versions: a node of another version that loaded the value before the delete can still store it after. Set `CacheNulls` where the older client reads a stored null as a hit: the source reports it as `new SourceRead<T>(ReadOutcome.Found, null)`, the router serves it from either path and keeps it in the local tier, and a factory does not run for it. A null a factory returns is still not stored.
+With `UseSourceConnection` the node hash key is also under the application's `RedisCacheOptions.KeyPrefix`, since a source database prepends nothing and the stack's library nodes write through the connector. The setting is not checked against the connector here, so it must name the prefix the connector prepends. With an instance move the source database is on the move's source instance. The entry then goes through the library's connection (the move's `Destination` connector when it names one), with no prefix of its own, and it is not kept while that connection is down. The move's source instance keeps its own entry.
 
-The older client's channel. Where the older client has its own invalidation channel, pass an adapter with `UseChannelBridge(IChannelBridge)`, so nodes on the older client and nodes on the router hear each other. The router publishes a `BridgeMessage` for every key write, delete and create it commits (`Key`) and for every clear (`Clear`, before and after the scan), with `Origin` set to its identity; carry `Origin` in the old format if it can, so the router drops its own messages. On a received message the router evicts the key (`Key`), the cache's local copies (`Clear`) or every cache's local copies (`Tag`, since the router keeps no tags), and publishes nothing back. The bridge is subscribed when the router starts and works in `BypassLibrary`; `Subscribe` runs off the start path, and one that throws or blocks is counted and retried in the background (1 s doubling to 1 min), never stopping the router or the host; a subscription that arrives after the router stopped is disposed at once, and messages delivered after that are ignored. A publish runs off the caller's thread and is cancelled at the source timeout; at most 16 adapter calls are in flight (`UseChannelBridge(bridge, maxPendingPublishes)`), and a publish beyond that is dropped; `PublishAsync` must not block. Failures (`publish_failed`, `publish_dropped`, `subscribe_failed`, `detach_failed`) are counted under `uipath.caching.router.bridge` and logged once, never thrown, and the local cap bounds how long a peer keeps its copy. The callback the router gives `Subscribe` only evicts and returns at once.
+| Token | Meaning |
+| --- | --- |
+| `byp` | The router is in `BypassLibrary`. |
+| `ap=<app>` | The application, from the router section's `CacheOptions.KeyNamespace`, or the application's `CacheOptions` when the section has none, so applications that share one node hash do not count each other's nodes. |
+| `as=<id>` | The application's own source identity: its `CacheOptions.SourceUri`, from the application's container and else the router's section, lowercased and URL-escaped. It is the field of the application stack's library advertisement and the name of its stream group, which differ from the router's own identity. |
+| `cut=<group>`, `sw=<group>` | Present with a cutover setting: the group has cut over, and the group is switched. |
 
-Direct caches of the same value type. A router cache publishes on `router:{cache}` and listens there only, so in a rolling deploy that mixes router nodes with nodes that use a direct `ICache<T>` of the same value type, neither hears the other and a local copy stays stale until its local expiry. `UseDirectPeerTopics()` (off by default) makes every string cache also publish its key events and clears on the topic a direct cache of its value type uses, and listen to it. The topic comes from the default topic key strategy with the router stack's key separator; pass `UseDirectPeerTopics(topicKeys)` when the direct caches use another `ITopicKeyStrategy`. A direct topic is named by value type alone, so the router hears every direct cache of that type, as direct caches hear each other. The direct nodes must use the router section's `KeyNamespace`, key `Separator` and transport, or the topic names differ, and keys match by exact text, so a direct cache with its own `ICacheKeyStrategy`, or with the default `KeyCasing.Insensitive` and a mixed-case key, is not evicted. Since the topic is shared by value type, a router clear (and a stop that could not drain) invalidates every direct cache of that type, and a direct batch above `BatchTopicInvalidationThreshold` clears every router cache of that type. A node applies each event once: it drops its own, and on the direct topic it also drops other routers' events, which it hears on the router topic. A publish counts as done only when both topics took it, so the retrier sends a failed one again on both. With the option on, a router pays one more subscription (and Streams consumer group) per value type and one more publish per key event; the direct topic is released with the router topic when the router stops. Hash caches keep their own topics only.
+- The entry is written every `Redis:FormatNegotiation:AdvertiseInterval` of the router's configuration section (15 s by default) and at once on a mode change. It is stamped with the server's clock and counts for that section's `LivenessWindow` (2 min by default) plus two intervals. A value that is not positive leaves the router without an entry, logged.
+- A stopping router writes it with `left=1`.
+- Routers prune router entries past the gone age with a compare-and-delete script. Where scripts are refused nothing is pruned and readers age stale entries out.
+- The entry's identity and key come from the router's configuration section, never from the library's container, so a library build that hangs or fails does not stop it.
+- Pass `UseSourceConnection(() => sourceDatabase)` so the entry is written over the source client's connection and is kept while the library is down. The delegate must return at once and the database must not add a key prefix of its own. Without it the application's connection carries the entry, and a router that has a source client and a cutover setting logs a warning at creation.
+- A write that fails is logged and retried with backoff (500 ms doubling, at most one interval), never thrown.
+
+## Registration checks
+
+Building the router fails when its library stack would change what the application's own client sees.
+
+- The stack's Redis options are set by the router alone, so their checks (key strategy factory, `CacheKeyStrategy`, `EntryFactory`, `RemoveUnreadable`, `ReadFrom` other than `Master`) catch a library default that changes.
+- The stack inherits the `CacheOptions` of the router's configuration section, so a `DefaultCachePolicy` serializer policy set there is caught too.
+- The startup log lists every library option of the stack.
+- `Exclude(cacheName, reason)` keeps a cache on the application's client and out of the router. Use it for locks and other primitives the two stacks implement differently, and for map caches the library cannot match.
+- Run `RouterConformance.CheckAsync(services, cacheName, samples)` in CI against a test Redis, with samples for every cached shape including default and empty values. It writes each sample through the source and reads it through the library, then the reverse, and compares the bytes and the deadline of both writes.
+
+## Entry frames
+
+The router's library stack refuses `EntryMetadataEnabled`: it writes the source's format only, so the source never receives a frame. A group that goes behind the router must hold no windowed frame first, and no policy may write one to its keys while a router node serves them. The rules and their order are in [Values with a stale window](key-move.md#values-with-a-stale-window).
+
+## Conditional create
+
+`TryAddAsync` creates the key in one atomic step on the client of the group's path (`SET NX` on the library, the source's own conditional create on the source).
+
+| Result | Effect |
+| --- | --- |
+| `Added` | Evicts, marks and announces like a write. |
+| `Exists` | Changes and announces nothing. |
+| `NotSent` on the library | Sent on the source. |
+| `Unknown` | Keeps the key pending, as a write of unknown outcome does. |
+
+A deadline that has already passed creates nothing.
+
+## Versions
+
+Set `Version` on a cache whose older client puts a type version in its keys. The key map writes the version into the key as before, and the router's events and topic use `{name}@{version}`, so a peer on another version does not hear them.
+
+### Register a versioned cache
+
+- Set `StandardKeyFormat`, a format with a `version` part, and `Parts`, which leave the version to `Version`, as on the cache's key move registration. In its first versioned release also set `PreviousVersion`.
+- The Redis key of any version is the format's key with that version, after the prefix `RedisKey` puts before it. For the own version it must be the key `RedisKey` gives, which registration checks.
+- The key move registration of the cache must declare the same parts with the same values, so the router and the key move share one version.
+- The connector's key prefix is read once when the library starts. A prefix that is not UTF-8 fails the start.
+
+### Live versions
+
+The live versions are the previous version and, for a cache of a key move group, the group's durable version set.
+
+- A starting node stamps its own version in the set, seeds the previous version once, and uses the library after a read confirms its version and anchor. Until then the library path for that cache is unavailable, and the router serves from the source when that path is selected or fallback is allowed.
+- The previous version counts until a read shows it pruned.
+- Each node advertises its version. The group's leader records advertised versions with durable anchors, and every node reads the set at the snapshot cadence.
+- The leader drops a version once the cache's `MaxSourceTtl` has passed since it was last seen and no standard key and no router key of the version is left. It checks at most once per quarter of that life, and a cache with no `MaxSourceTtl` keeps every version.
+- A cache outside a key move group has no set. It logs a warning at start and reaches its own and its previous version only.
+- If no advert source is configured, the node reads the durable sets and anchors and raises `version_adverts_unavailable`.
+
+### What a write and a delete reach
+
+A delete, an expired write, a batch delete, a hash delete and a hash field delete remove the key of every other live version after the own one, each through its own library client.
+
+| Operation | Other versions |
+| --- | --- |
+| Delete on a string cache | Also tells that version's peers on its topic, retried like its own topic's events. |
+| Delete on a hash cache | Publishes nothing, because a hash cache has no local tier. |
+| Batch delete | The own version first, then each other version by one batch command, or by one pipeline of its keys when that version's client has no batch (during a key move). Each key's outcome is kept. |
+| Clear | Removes the own version through the source, then, with the write fence released, the keys of every other live version, with or without key move. It scans every primary in pages for the format's pattern with the version part unset, after the `RedisKey` prefix, and unlinks in batches (one slot per command on a cluster). Only keys that the format reads back with the cache's own parts go. Keys of a dead version and of another cache under the same prefix stay. A string cache also tells the other versions' peers. |
+
+- The library sweep of other versions requires a confirmed stamp. While the stamp is pending, a source delete reaches other live versions' in-place keys through the database given to `UseSourceConnection`, or through the application's Redis connection if it is omitted.
+- If cutover rules prevent the source path, a pending stamp makes Clear fail before it changes the local tier or notifies peers. If the sweep is unavailable and other live versions exist, Clear clears the own version and throws `CacheUnavailableException` to report the partial clear.
+- A delete does not fence the other versions: a node of another version that loaded the value before the delete can still store it after.
+- A bypassed call stays on the own version, unless cutover sends it to the library before it runs.
+
+### When a delete does not reach every version
+
+A delete that did not reach every version, or failed after the own delete, returns `Unknown` to the router and keeps the key pending.
+
+- A worker of that version sends it again until the cache's `DefaultExpiry` (at least its `PendingWindow`) has passed, with a warning at most every 30 s.
+- A cancellation of the caller's token after the own delete throws, keeps the key pending, hands the versions it stopped to their workers the same way, and still tells the other versions' peers.
+- A retried delete is unconditional. It can remove a value that a node of that version wrote after the failure, which costs that node a miss and never serves a stale value.
+- A failed delete of hash fields is retried as a delete of the whole hash.
+- Once more than 1024 keys of one version wait, that version's worker sweeps every key of the version instead, so its nodes miss together and read from the source.
+
+### Versions during a key move
+
+- The mover, the inventory and the dry run treat the keys of every live version alike. A key of another live version moves through that version's own in-place and standard keys, under the same fences.
+- Another version's key blocks the drain until a primary version-set read, fresh adverts and a repeat scan confirm the classification.
+- A version absent from both sources is counted as `dead_version` and left to expire.
+- A live version without an anchor blocks moves and inventory for its cache. The leader assigns a self-anchor to a legacy member already present in the durable set and removes the anchor when it prunes that member.
+
+### Versions that read alike
+
+A compat set lets versions whose values read alike share one standard key. On the key move registration of the newer version, set `CompatibleWith` to the versions it shares with, with the anchor candidate first. Versions share a standard key only through an explicitly configured compat set.
+
+- The node follows that version's durable anchors to the root, so a new member of an existing compatible set uses the set's shared standard key. A conflicting anchor prevents the stamp and raises `versions_failed`.
+- Each node records its version and standard-key anchor in one transaction and reads the anchors after each read of the version set. In-place keys stay per version.
+- Any leader can then move the shared key and skip a live member's obsolete name as `obsolete_standard_key`.
+- In Done, a union delete sends a plain standard-key delete once per shared key and removes any remaining in-place copies. While keys move, each version keeps its source delete and fence bump, so a mover cannot restore the deleted value.
+- When a version is pruned and the compat set still shares its standard keys, only its router keys are removed.
+- Before you list a version, run `RouterConformance.CheckCompatibleAsync(services, cacheName, ownSamples, memberSamples, same)` in CI. It needs samples from both versions and round-trips the current build's codec by encoding each sample as its own type and reading it back as the other version's type (a hash cache through its field codec). It reports by position each value that does not read or that `same` rejects.
+
+## Cached nulls
+
+Set `CacheNulls` where the older client reads a stored null as a hit. The source reports it as `new SourceRead<T>(ReadOutcome.Found, null)`. The router serves it from either path, keeps it in the local tier, and does not run a factory for it. A null that a factory returns is still not stored.
+
+## Invalidation channel of the older client
+
+Where the older client has its own invalidation channel, pass an adapter with `UseChannelBridge(IChannelBridge)`, so nodes on the older client and nodes on the router hear each other.
+
+The router publishes a `BridgeMessage` for every key write, delete and create it commits (`Key`) and for every clear (`Clear`, before and after the scan), with `Origin` set to its identity. Carry `Origin` in the old format if it can, so the router drops its own messages.
+
+| Received message | What the router does |
+| --- | --- |
+| `Key` | Evicts the key. |
+| `Clear` | Evicts the cache's local copies. |
+| `Tag` | Evicts every cache's local copies, since the router keeps no tags. |
+
+The router publishes nothing back for a received message.
+
+- The bridge is subscribed when the router starts and works in `BypassLibrary`. `Subscribe` runs off the start path. One that throws or blocks is counted and retried in the background (1 s doubling to 1 min), and never stops the router or the host.
+- A publish runs off the caller's thread and is cancelled at the source timeout. At most 16 adapter calls are in flight (`UseChannelBridge(bridge, maxPendingPublishes)`), and a publish beyond that is dropped. `PublishAsync` must not block.
+- Failures (`publish_failed`, `publish_dropped`, `subscribe_failed`, `detach_failed`) are counted under `uipath.caching.router.bridge` and logged once, never thrown. The local cap bounds how long a peer keeps its copy.
+- The callback the router gives `Subscribe` only evicts and returns at once.
+
+## Direct caches of the same value type
+
+A router cache publishes on `router:{cache}` and listens there only. In a rolling deploy that mixes router nodes with nodes that use a direct `ICache<T>` of the same value type, neither hears the other, and a local copy stays stale until its local expiry.
+
+`UseDirectPeerTopics()` (off by default) makes every string cache also publish its key events and clears on the topic a direct cache of its value type uses, and listen to it. Hash caches keep their own topics only.
+
+- The topic comes from the default topic key strategy with the router stack's key separator. Pass `UseDirectPeerTopics(topicKeys)` when the direct caches use another `ITopicKeyStrategy`.
+- The direct nodes must use the router section's `KeyNamespace`, key `Separator` and transport, or the topic names differ.
+- Keys match by exact text, so a direct cache with its own `ICacheKeyStrategy`, or with the default `KeyCasing.Insensitive` and a mixed-case key, is not evicted.
+- A direct topic is named by value type alone. A router clear (and a stop that could not drain) invalidates every direct cache of that type, and a direct batch above `BatchTopicInvalidationThreshold` clears every router cache of that type.
+- A node applies each event once. It drops its own, and on the direct topic it also drops other routers' events, which it hears on the router topic.
+- A publish counts as done only when both topics took it, so the retrier sends a failed one again on both.
+- The option costs one more subscription (and Streams consumer group) per value type and one more publish per key event. The direct topic is released with the router topic when the router stops.
 
 ## Precedence
 
 A call is decided by the first of these that applies, and the router logs this order with its settings at startup:
 
-1. Cutover (`UseCutoverWhen`, or a switched group): the library path, never the source. While the router is in bypass the group has no shared tier, so each of its reads goes to the library's Redis until bypass ends.
-2. Bypass (the setting, an explicit request, or a library that has not started): source path, no shared tier.
-3. The group predicate (`UseLibraryWhen`): library or source; a group that has never been read means source (`predicate_error`), except for a switched group; a read that fails keeps the last answer.
+1. Cutover (`UseCutoverWhen`, or a switched group): the library path, never the source. While the router is in bypass the group has no local tier, so each of its reads goes to the library's Redis until bypass ends.
+2. Bypass (the setting, an explicit request, or a library that has not started): source path, no local tier.
+3. The group predicate (`UseLibraryWhen`): library or source. A group that has never been read means source (`predicate_error`), except for a switched group. A read that fails keeps the last answer.
 
 ## Cutover
 
-`UseCutoverWhen((group, token) => ...)` is a live setting, polled in the background every 2 seconds by default, that moves a group to the library path. A group that has cut over ignores bypass and the group predicate and never falls back to the source, and that holds from the start: a node that starts with the bypass flag on still starts the library at once, and waits the usual start bound for it, when any group has cut over, and a cutover that applies later starts it at once, or 1 s after a start that just failed. The flag keeps the library off only while no group has cut over; every group that has not stays in bypass on the source. A read the library cannot answer is a counted miss, `GetOrAddAsync` then runs the factory and stores nothing, and a write the library did not send is `NotSent`.
+`UseCutoverWhen((group, token) => ...)` is a live setting, polled in the background every 2 seconds by default, that moves a group to the library path. A group that has cut over ignores bypass and the group predicate and never falls back to the source, and that holds from the start. A node that starts with the bypass flag on still starts the library at once, and waits the usual start bound for it, when any group has cut over. A cutover that applies later starts it at once, or 1 s after a start that just failed. The flag keeps the library off only while no group has cut over, and every group that has not cut over stays in bypass on the source. A read the library cannot answer is a counted miss, `GetOrAddAsync` runs the factory and stores nothing in Redis, and a write the library did not send returns false.
 
-One flag getter can wire every setting. `UseFlags` takes the same `(key, default, token)` getter as `StringFlagStageSource`, with an empty default, and calls `UseBypassWhen`, `UseLibraryWhen`, `UseCutoverWhen` and `UseWriteFormatWhen` for the keys that are set, each with its default interval:
+### One flag getter for every setting
+
+`UseFlags` takes the same `(key, default, token)` getter as `StringFlagStageSource`, with an empty default. It calls `UseBypassWhen`, `UseLibraryWhen`, `UseCutoverWhen` and `UseWriteFormatWhen` for the keys that are set, each with its default interval:
 
 ```csharp
 router.UseFlags(
@@ -101,43 +376,191 @@ router.UseFlags(
     });
 ```
 
-`RouterFlagKeys` holds the keys: `Bypass` is `Caching.Router.Bypass` and `Library` is `Caching.Router.Library.{group}` by default, and `Cutover` and `WriteFormat` are null. A null key leaves that setting unset. `{group}` is replaced with the group name, and a key of `Library`, `Cutover` or `WriteFormat` without it is refused with an `ArgumentException`: these settings are per group, and one flag for every group is not what they mean. The bypass, library and cutover flags read `true` or `false`, ignoring case and surrounding whitespace; any other answer, null and empty included, is a failed read and the last good value stands. The write format passes the answer through (`messagepack`, `json` or null). Call `UseBypassWhen`, `UseLibraryWhen`, `UseCutoverWhen` or `UseWriteFormatWhen` directly to read a setting some other way.
+`RouterFlagKeys` holds the keys: `Bypass` is `Caching.Router.Bypass` and `Library` is `Caching.Router.Library.{group}` by default, and `Cutover` and `WriteFormat` are null. A null key leaves that setting unset.
 
-Every setting of the router that takes a group name is read in the background and cached: `UseLibraryWhen` and `UseWriteFormatWhen` every 30 seconds, `UseCutoverWhen` every 2 seconds, `UseBypassWhen` every 2 seconds, each unless you pass a `pollInterval`. A call never waits on a setting. At start the router waits, within its start bound, for the first read of each. A read that fails keeps the last good value, and a warning is logged once per run of failures for the cutover and the write format. A setting never read has no value: the source path for the group predicate, the group as it was for the cutover, the envelope for the write format, bypass for the bypass flag. Keep the cutover interval short, since a node keeps acknowledging a cutover that was turned off until its next read, and a recorded switch is never undone.
+- `{group}` is replaced with the group name. A key of `Library`, `Cutover` or `WriteFormat` without it is refused with an `ArgumentException`, because these settings are per group.
+- The bypass, library and cutover flags read `true` or `false`, ignoring case and surrounding whitespace. Any other answer, null and empty included, is a failed read and the last good value stands.
+- The write format passes the answer through (`messagepack`, `json` or null).
+- Call `UseBypassWhen`, `UseLibraryWhen`, `UseCutoverWhen` or `UseWriteFormatWhen` directly to read a setting some other way.
 
-- **Acknowledgement.** A node advertises `cut=<group>` only after every call that started before the cutover applied (including a library call that fell back to the source) has ended. Withdrawing the setting withdraws the token at once; a node that had acknowledged keeps the source closed (calls are answered unavailable) until its withdrawal is recorded in Redis, in the same step that reads the switch state, and that read shows no switch, since a peer may have read the old acknowledgement. Each node keeps an acknowledgement record per group (`{prefix}mg:{app:group}:ack`, a hash by node field, expiring after a day and refreshed every pass), and a switch is recorded by a script that checks every live node's record is still the one the committing node read, so a withdrawal and a switch cannot both win. The cutover needs a Redis that runs scripts; without one it never switches and a withdrawn cutover keeps its group unavailable.
-- **Switch state.** Once something asks for a format write that needs it (the format negotiation asks the router's gate) and every group of the router has cut over and every live node of the application has cut over, the router records the group as switched in Redis, `{prefix}mg:{app:group}:sw` (no expiry; the prefix is `RedisCacheOptions.KeyPrefix` when `UseSourceConnection` is used without an instance move, and otherwise the library connection adds it), and only then opens the gate. A switched group has cut over whatever the setting says, so a restart, a library that fails to start, a throwing predicate or `BypassLibrary` leave it on the library or unavailable. A cutover alone records nothing, and a recorded switch is not undone.
-- **State read.** The state is read before the first call is admitted (at most the start bound) and then every `AdvertiseInterval`, and again after every mode change. A group that has not cut over may take the source only while a read succeeded within three intervals; otherwise, and when the value is not one this version knows, the group is answered unavailable. A call that has fallen from the library asks again before it takes the source, and so does a write that waited on a factory or a lock before it goes to the source, so a state that went stale, a cutover that applied or a switch that was recorded meanwhile stops it: the write goes to the library or is not sent.
-- **Lost key.** A node that saw the switch writes the key again. A node that restarts with the key missing treats the group as switched when a live router entry of its application reports `sw=<group>`; with no node left that remembers it, a missing key reads as not switched, so keep the cutover setting on for a switched group.
-- **Format gate.** MessagePack writes stay held, through the format negotiation's own hold, until every group that asks for MessagePack has cut over (with `UseWriteFormatWhen`; without it, every group of the router), every live router entry of the application has `cut=<group>`, every library advertisement has a router entry, this node's own entry is in the list and the switch is recorded against their acknowledgement records. A node that joins before cutting over, an incomplete node list, a failed state write or a node list that cannot be read closes it, and a gate that closes even briefly restarts the hold; an unreadable node list keeps the last decision for `FormatNegotiation.MaxViewAge`. The gate applies to the router's envelope too: while it is closed the envelope writes the old format. The gate reports `cutover_lost` if a covered group loses its acknowledgement or durable switch before the gate snapshot is refreshed.
-- **Applications on one hash.** The router stack's node list key has no application part, so applications on one Redis share `caching:nodes`. Entries are told apart by the `ap` token of the router entry (a library advertisement by the router entry of its node, or by a router entry that names its field in `as`), and the state key and gate count only the application's own. An entry that names no application (an older build, or a router with no `KeyNamespace` in its section or the application's `CacheOptions`) cannot be attributed: it holds the gate and never approves it. The router's library stack takes the same namespace, so its streams carry the application's prefix. A cutover setting with no `KeyNamespace` in either place fails router creation; two applications with the same `KeyNamespace` on one Redis are not told apart.
-- **Nodes that read the streams and advertise nothing.** A node of an older application build (UiPath.Caching 3.1.x) writes neither a router entry nor a library advertisement with `vr=`, but it owns a Redis Streams consumer group on the application's stream keys, named by its lowercased `CacheOptions.SourceUri`. When the application registers a Redis Streams transport, has it enabled (`RedisStreamsTopicOptions.Enabled`) and its broadcast is on, the gate lists those groups in a loop of its own, so a refresh pass never waits for Redis on their account: it reads the last listing. The loop scans the keys `RedisStreamsTopicOptions.MaintainerSearchPattern` names in the application's container, or, when it is not set, the stream maintainer's own default (the key the application's `RedisStreamKeyStrategy` gives, else the default under the application's `KeyNamespace`, or the router section's when the application's container names none) under the prefix the application's connector really prepends, both matched as they are written: a `*`, `?`, `[`, `]` or backslash before or after the stream name is escaped, and a key that is not UTF-8 text keeps its bytes in the pattern. The gate finds where the name lies by asking the key strategy for the keys of the names `*` and `?`, which differ only there. A strategy whose keys do not carry the name as it is written (one that hashes or encodes it) has no such pattern: its listing fails and the gate stays closed until `MaintainerSearchPattern` names the keys. The scan runs on the connection of the router's node entry (an instance move that names a `Destination` scans the application's connector instead, since the application's streams stay on it, and the prefix is that connector's), on every primary at once, 1000 keys a page; a primary that is not connected, or a cluster with no primary to ask, fails the listing, and a primary whose scan fails stops the scans of the others. The prefix is asked of the connector's database, by its type and else with an `ECHO` probe, and is never guessed: when the probe fails, or answers no prefix while `KeyPrefix` is set, the listing fails and the gate stays closed. The probe's answer is kept for the connector's connection, so a connector that returns a new database object on every access is probed once. A decorator that prefixes the key arguments of the typed methods but forwards `ExecuteAsync` as it is answers the probe with no prefix, so with `KeyPrefix` set its listing fails. For such a connector, set `MaintainerSearchPattern` to the pattern of the keys as they are stored, prefix included: a pattern that is given is scanned as written and needs no probe, as long as no topic has a key strategy of its own. Otherwise make the decorator prefix the key arguments of `ExecuteAsync` too, or attest with `Cutover:IgnoreStreamReaders`. The loop then reads the groups a consumer read within `LivenessWindow`. A group that a router entry accounts for (on a stream of the application's own, an entry of the application) is not looked up while that entry has not left and is more than three refresh intervals short of stale: it is listed as read at that moment, which can only hold the gate. A group with no consumer costs no lookup either. A topic that has a `RedisStreamKeyStrategy` of its own (`ConfigureRedisStreamsTopic`) has its stream listed too, under the same prefix, whatever the pattern is. The keys are read as they are stored, byte for byte and without the connector's prefix, so a stream that a `MaintainerSearchPattern` matches outside that prefix is read as well, and so is one whose key is not UTF-8 text. The groups are read once per refresh interval. The key list is kept for half of `UpgradeHold`, 5 minutes at most (1 minute at most when it found no stream), so a stream created after a listing is found before a hold that began then can end. A listing whose keys are as old as `UpgradeHold`, which only failed listings leave, counts as no listing. It is listed again before a switch is recorded: the pass that finds the gate ready asks for it and holds the gate as `stream_keys_pending`, and the pass that the listing wakes records the switch. One listing serves the groups that wait together; a group that cuts over while it runs waits for a listing that began after it did, and so does a group that withdraws its cutover, stops asking for MessagePack or is held by a key move, and comes back while it runs. A listing is given up after `MaxViewAge`, and one that fails is tried again after a backoff that runs from the end of the attempt. A group no consumer ever read, a group of the router's own stacks (`?stack=UiPath.Caching.Migration` and `?stack=UiPath.Caching.Migration.Source`), and a group that a fresh router entry accounts for are left out. An entry accounts for a group by `as=`, or because the group is the router's identity; a group of a named stack (`<source>?stack=<name>`) belongs to the node whose `as`, without its query string, is `<source>`, since a named stack drops the query from its source. Whose entry accounts for a group is decided stream by stream. The streams that the derived pattern names under the application's `KeyNamespace` are the application's own, and so is the stream of a topic that goes back to the default key strategy: only a router entry of the application (`ap`) accounts for a read on them. A `MaintainerSearchPattern` or a `RedisStreamKeyStrategy` of your own, application-wide or of one topic, may name the streams of other applications, so an entry of any application accounts for a read on the streams it names. A topic with a key strategy of its own changes nothing for the other streams, and a group that reads both kinds of stream is judged by its last read on each. A router that stops writes `left=1`, and that entry keeps accounting for its node's group until it ages out, so a stop or a scale-in does not close the gate. It accounts for the reads up to its writing and two refresh intervals more: a later read is another process's under the same identity, which may be an older build, and holds the gate. A read is placed from the time its lookup answered, so a listing that takes long does not make it look older. Any other group holds the gate as `stream_reader_without_router`, and the router logs the group names (again when they change, and every 10 minutes while they stay). The node list is judged first, so what it shows holds the gate whatever the streams show. Until the first listing, and once the last one is older than `MaxViewAge` (Redis cannot be read, or a listing takes longer than that), the gate is closed as `stream_readers_unreadable`; a gate that was open keeps its last listing until then. The gate's view is as old as the oldest read it rests on, and a switch is not recorded on a view older than `MaxViewAge` (`view_stale`); for a switch the view is as old as the start of the key listing. Both that age and the age of the stream keys against `UpgradeHold` are checked again after the acknowledgements are read, right before the switch is recorded, and so is the group's listing: a group that withdrew or stopped asking while they were read is not recorded, and asks for a listing of its own. Before Redis 7.2 the server resets a consumer's idle time only when it delivers an entry, so a node that reads a quiet stream looks as idle as one that is gone. On such a server (a primary below 7.2, or one whose version cannot be read) a group that is idle past `LivenessWindow` still counts while it has nothing left to read (the stream holds no entry past the group's last delivery; an entry that was trimmed is not one), and stops counting once an entry has waited for it that long. On a stream with no traffic the group of a node that is gone therefore holds the gate until the next entry, until the stream maintainer removes it, or until you list it in `Cutover:IgnoredStreamReaders`. An application with no Redis Streams transport, with the transport off (`RedisStreamsTopicOptions.Enabled`) or broadcast off (`CacheOptions.BroadcastEnabled`), or with no `MaintainerSearchPattern`, no `RedisStreamKeyStrategy`, no `KeyNamespace` in its container or the router's section, and no topic with a key strategy of its own, skips the check, logged once at startup. The check tells nodes apart by group name only: an older process that shares its `SourceUri` with a newer one on the same host (an overlapped recycle with a host-only `SourceUri`) shares its group, and the newer router's `as` accounts for both. To release the gate while such a node is still up, you attest that it reads the new format. Set `Cutover:IgnoreStreamReaders` to `true` in the router's configuration section to turn the check off (a value that is not `true` or `false` is logged and keeps the check on), or list the groups to skip in `Cutover:IgnoredStreamReaders` (an array of group names, compared without case). Without either, the check is on. The settings are read once at startup. The key move start gate does not make this check.
-- Group names hold none of `+ @ = { }`; `Add`, `AddHash` and `AddSet` refuse such a name, with or without a cutover setting. `Clear` still clears through the source client, so a switched group's `Clear` still needs a working source client.
+### How settings are polled
+
+Every setting that takes a group name is read in the background and cached, so a call never waits on a setting. At start the router waits, within its start bound, for the first read of each.
+
+| Setting | Default interval | Value before the first read |
+| --- | --- | --- |
+| `UseBypassWhen` | 2 seconds | Bypass. |
+| `UseLibraryWhen` | 30 seconds | The source path. |
+| `UseCutoverWhen` | 2 seconds | The group as it was. |
+| `UseWriteFormatWhen` | 30 seconds | The envelope. |
+
+Each takes a `pollInterval` to change the interval. A read that fails keeps the last good value, and a warning is logged once per run of failures for the cutover and the write format. Keep the cutover interval short: a node keeps acknowledging a cutover that was turned off until its next read, and a recorded switch is never undone.
+
+### Acknowledgement
+
+A node advertises `cut=<group>` only after every call that started before the cutover applied (including a library call that fell back to the source) has ended.
+
+- Withdrawing the setting withdraws the token at once. A node that had acknowledged keeps the source closed (calls are answered unavailable) until its withdrawal is recorded in Redis and that read shows no switch.
+- Each node keeps an acknowledgement record per group (`{prefix}mg:{app:group}:ack`, a hash by node field, expiring after a day and refreshed every pass).
+- A switch is recorded by a script that checks every live node's record is still the one the committing node read, so a withdrawal and a switch cannot both win.
+- The cutover needs a Redis that runs scripts. Without one it never switches, and a withdrawn cutover keeps its group unavailable.
+
+### Switch state
+
+The router records a group as switched in Redis, `{prefix}mg:{app:group}:sw` (no expiry), when all of these hold: something asks for a format write that needs it (the format negotiation asks the router's gate), every group of the router has cut over, and every live node of the application has cut over. Only then does it open the gate. The prefix is `RedisCacheOptions.KeyPrefix` when `UseSourceConnection` is used without an instance move, and otherwise the library connection adds it.
+
+- A switched group has cut over whatever the setting says. A restart, a library that fails to start, a throwing predicate or `BypassLibrary` leave it on the library or unavailable.
+- A cutover alone records nothing, and a recorded switch is not undone.
+- A node that saw the switch writes the key again. A node that restarts with the key missing treats the group as switched when a live router entry of its application reports `sw=<group>`. With no node left that remembers it, a missing key reads as not switched, so keep the cutover setting on for a switched group.
+
+### State read
+
+The router reads the state before the first call is admitted (at most the start bound), then every `AdvertiseInterval`, and again after every mode change.
+
+- A group that has not cut over may take the source only while a read succeeded within three intervals. Otherwise, and when the value is not one this version knows, the group is answered unavailable.
+- A call that has fallen from the library asks again before it takes the source. So does a write that waited on a factory or a lock. A state that went stale, a cutover that applied or a switch that was recorded meanwhile stops it: the write goes to the library or is not sent.
+
+### Format gate
+
+MessagePack writes stay held, through the format negotiation's own hold, until all of these hold:
+
+- Every group that asks for MessagePack has cut over (with `UseWriteFormatWhen`; without it, every group of the router).
+- Every live router entry of the application has `cut=<group>`.
+- Every library advertisement has a router entry, and this node's own entry is in the list.
+- The switch is recorded against their acknowledgement records.
+- No Redis Streams consumer group is left that no router entry accounts for (see [Nodes that read the streams and advertise nothing](#nodes-that-read-the-streams-and-advertise-nothing)).
+
+A node that joins before cutting over, an incomplete node list, a failed state write or a node list that cannot be read closes the gate. A gate that closes even briefly restarts the hold. An unreadable node list keeps the last decision for `FormatNegotiation.MaxViewAge`. The gate applies to the router's envelope too: while it is closed the envelope writes the old format. The gate reports `cutover_lost` if a covered group loses its acknowledgement or durable switch before the gate snapshot is refreshed.
+
+### Applications on one hash
+
+The router stack's node list key has no application part, so applications on one Redis share `caching:nodes`. Entries are told apart by the `ap` token of the router entry (a library advertisement by the router entry of its node, or by a router entry that names its field in `as`), and the state key and gate count only the application's own. An entry that names no application (an older build, or a router with no `KeyNamespace` in its section or the application's `CacheOptions`) cannot be attributed: it holds the gate and never approves it. The router's library stack takes the same namespace, so its streams carry the application's prefix. A cutover setting with no `KeyNamespace` in either place fails router creation. Two applications with the same `KeyNamespace` on one Redis are not told apart.
+
+Group names hold none of `+ @ = { }`. `Add`, `AddHash` and `AddSet` refuse such a name, with or without a cutover setting. `Clear` still clears through the source client, so a switched group's `Clear` still needs a working source client.
+
+### Nodes that read the streams and advertise nothing
+
+A node of an older application build (UiPath.Caching 3.1.x) writes neither a router entry nor a library advertisement with `vr=`. It does own a Redis Streams consumer group on the application's stream keys, named by its lowercased `CacheOptions.SourceUri`. The gate lists those groups when the application registers a Redis Streams transport, has it enabled (`RedisStreamsTopicOptions.Enabled`) and has broadcast on. It lists them in a loop of its own, so a refresh pass never waits for Redis on their account: it reads the last listing.
+
+An application skips the check, logged once at startup, in any of these cases:
+
+- It has no Redis Streams transport.
+- The transport is off (`RedisStreamsTopicOptions.Enabled`) or broadcast is off (`CacheOptions.BroadcastEnabled`).
+- It has no `MaintainerSearchPattern`, no `RedisStreamKeyStrategy`, no `KeyNamespace` in its container or the router's section, and no topic with a key strategy of its own.
+
+The key move start gate does not make this check.
+
+#### Which streams are listed
+
+The loop scans the keys that `RedisStreamsTopicOptions.MaintainerSearchPattern` names in the application's container. When it is not set, the loop uses the stream maintainer's own default under the prefix the application's connector really prepends. The default is the key the application's `RedisStreamKeyStrategy` gives. Without a strategy it is the default key under the application's `KeyNamespace`, or the router section's when the application's container names none.
+
+- The prefix and the pattern are both matched as they are written. A `*`, `?`, `[`, `]` or backslash before or after the stream name is escaped, and a key that is not UTF-8 text keeps its bytes in the pattern.
+- The gate finds where the name lies by asking the key strategy for the keys of the names `*` and `?`, which differ only there. A strategy whose keys do not carry the name as it is written (one that hashes or encodes it) has no such pattern. Its listing fails and the gate stays closed until `MaintainerSearchPattern` names the keys.
+- A topic that has a `RedisStreamKeyStrategy` of its own (`ConfigureRedisStreamsTopic`) has its stream listed too, under the same prefix, whatever the pattern is.
+- The keys are read as they are stored, byte for byte and without the connector's prefix. So a stream that a `MaintainerSearchPattern` matches outside that prefix is read as well, and so is one whose key is not UTF-8 text.
+
+The scan runs on the connection of the router's node entry. An instance move that names a `Destination` scans the application's connector instead, since the application's streams stay on it, and the prefix is that connector's. The scan runs on every primary at once, 1000 keys a page. A primary that is not connected, or a cluster with no primary to ask, fails the listing. A primary whose scan fails stops the scans of the others.
+
+The prefix is asked of the connector's database, by its type and else with an `ECHO` probe, and is never guessed. When the probe fails, or answers no prefix while `KeyPrefix` is set, the listing fails and the gate stays closed. The probe's answer is kept for the connector's connection, so a connector that returns a new database object on every access is probed once.
+
+A decorator that prefixes the key arguments of the typed methods but forwards `ExecuteAsync` as it is answers the probe with no prefix. With `KeyPrefix` set its listing fails. For such a connector, set `MaintainerSearchPattern` to the pattern of the keys as they are stored, prefix included. A pattern that is given is scanned as written and needs no probe, as long as no topic has a key strategy of its own. Otherwise make the decorator prefix the key arguments of `ExecuteAsync` too, or attest with `Cutover:IgnoreStreamReaders`.
+
+#### Which groups hold the gate
+
+The loop reads the groups that a consumer read within `LivenessWindow`. A group with no consumer costs no lookup. A group that a router entry accounts for (on a stream of the application's own, an entry of the application) is not looked up while that entry has not left and is more than three refresh intervals short of stale. It is listed as read at that moment, which can only hold the gate.
+
+These groups are left out: a group no consumer ever read, a group of the router's own stacks (`?stack=UiPath.Caching.Migration` and `?stack=UiPath.Caching.Migration.Source`), and a group that a fresh router entry accounts for. An entry accounts for a group by `as=`, or because the group is the router's identity. A group of a named stack (`<source>?stack=<name>`) belongs to the node whose `as`, without its query string, is `<source>`, since a named stack drops the query from its source.
+
+Whose entry accounts for a group is decided stream by stream:
+
+- The streams that the derived pattern names under the application's `KeyNamespace` are the application's own, and so is the stream of a topic that goes back to the default key strategy. Only a router entry of the application (`ap`) accounts for a read on them.
+- A `MaintainerSearchPattern` or a `RedisStreamKeyStrategy` of your own, application-wide or of one topic, may name the streams of other applications. An entry of any application accounts for a read on the streams it names.
+- A topic with a key strategy of its own changes nothing for the other streams. A group that reads both kinds of stream is judged by its last read on each.
+
+A router that stops writes `left=1`, and that entry keeps accounting for its node's group until it ages out, so a stop or a scale-in does not close the gate. It accounts for the reads up to its writing and two refresh intervals more. A later read is another process's under the same identity, which may be an older build, and holds the gate. A read is placed from the time its lookup answered, so a listing that takes long does not make it look older.
+
+Any other group holds the gate as `stream_reader_without_router`. The router logs the group names, again when they change and every 10 minutes while they stay. The node list is judged first, so what it shows holds the gate whatever the streams show.
+
+#### Age of a listing
+
+- Until the first listing, and once the last one is older than `MaxViewAge` (Redis cannot be read, or a listing takes longer than that), the gate is closed as `stream_readers_unreadable`. A gate that was open keeps its last listing until then.
+- The groups are read once per refresh interval.
+- The key list is kept for half of `UpgradeHold`, 5 minutes at most (1 minute at most when it found no stream), so a stream created after a listing is found before a hold that began then can end. A listing whose keys are as old as `UpgradeHold`, which only failed listings leave, counts as no listing.
+- The streams are listed again before a switch is recorded. The pass that finds the gate ready asks for the listing and holds the gate as `stream_keys_pending`, and the pass that the listing wakes records the switch.
+- One listing serves the groups that wait together. A group that cuts over while it runs waits for a listing that began after it did. So does a group that withdraws its cutover, stops asking for MessagePack or is held by a key move, and comes back while it runs.
+- A listing is given up after `MaxViewAge`. One that fails is tried again after a backoff that runs from the end of the attempt.
+- The gate's view is as old as the oldest read it rests on, and a switch is not recorded on a view older than `MaxViewAge` (`view_stale`). For a switch the view is as old as the start of the key listing.
+- Both that age and the age of the stream keys against `UpgradeHold` are checked again after the acknowledgements are read, right before the switch is recorded, and so is the group's listing. A group that withdrew or stopped asking while they were read is not recorded, and asks for a listing of its own.
+
+#### Quiet streams before Redis 7.2
+
+Before Redis 7.2 the server resets a consumer's idle time only when it delivers an entry, so a node that reads a quiet stream looks as idle as one that is gone. On such a server (a primary below 7.2, or one whose version cannot be read) a group that is idle past `LivenessWindow` still counts while it has nothing left to read. That means the stream holds no entry past the group's last delivery (an entry that was trimmed is not one). It stops counting once an entry has waited for it that long. On a stream with no traffic the group of a node that is gone therefore holds the gate until the next entry, until the stream maintainer removes it, or until you list it in `Cutover:IgnoredStreamReaders`.
+
+#### Release the gate
+
+The check tells nodes apart by group name only. An older process that shares its `SourceUri` with a newer one on the same host (an overlapped recycle with a host-only `SourceUri`) shares its group, and the newer router's `as` accounts for both.
+
+To release the gate while such a node is still up, you attest that it reads the new format. Set `Cutover:IgnoreStreamReaders` to `true` in the router's configuration section to turn the check off (a value that is not `true` or `false` is logged and keeps the check on). Or list the groups to skip in `Cutover:IgnoredStreamReaders` (an array of group names, compared without case). Without either, the check is on. The settings are read once at startup.
 
 ## Write format per group
 
-`UseValueSerializers(stack => stack.AddMessagePackSerializer())` registers value serializers in the router's own stack (the application's registrations are not seen there), and `UseWriteFormatWhen((group, token) => ...)` is a live setting, polled in the background every 30 seconds by default, whose cached value every library write reads: `"messagepack"`, `"json"` or `null` (`json`). Both need `UseCutoverWhen`, and `UseWriteFormatWhen` needs `UseValueSerializers`; registration fails otherwise.
+`UseValueSerializers(stack => stack.AddMessagePackSerializer())` registers value serializers in the router's own stack (the application's registrations are not seen there). `UseWriteFormatWhen((group, token) => ...)` is a live setting, polled in the background every 30 seconds by default, whose cached value every library write reads: `"messagepack"`, `"json"` or `null` (`json`). Both need `UseCutoverWhen`, and `UseWriteFormatWhen` needs `UseValueSerializers`. Registration fails otherwise.
 
-The setting applies to in-place keys only. The standard keys of a group, which a [key move](key-move.md) or an instance move writes, are written by the application's own cache and follow its serializer configuration: a serializer it registers, for example with `AddMessagePackSerializer`, and the `Serializer.Write` of its `DefaultCachePolicy`. A write of standard keys does not ask for the switch, and the policy of a named cache does not apply to it. To move standard keys to another format, configure the application's own stack; see [MessagePack](extending.md#messagepack).
+The setting applies to in-place keys only. The standard keys of a group, which a [key move](key-move.md) or an instance move writes, are written by the application's own cache and follow its serializer configuration. That is a serializer it registers, for example with `AddMessagePackSerializer`, and the `Serializer.Write` of its `DefaultCachePolicy`. A write of standard keys does not ask for the switch, and the policy of a named cache does not apply to it. To move standard keys to another format, configure the application's own stack; see [MessagePack](extending.md#messagepack).
 
-- **Envelope until ready.** `"json"` writes the older client's envelope. `"messagepack"` writes MessagePack only while the group is cut over, acknowledged and switched, and the gate is open; in every other case the group writes the envelope. The library's own negotiation still applies beneath: a node that joins before cutting over or without the format turns the write back to the envelope on the next write, and with `UseWriteFormatWhen` the stack's `FormatNegotiation` timings come from the router's configuration section, the one the cutover validates (a router without it keeps the stack's defaults).
-- **No switch during a key move.** While a group's keys move (key move state Preparing to Copied, in either direction), a group that has not switched yet keeps its format: a write that asks for `"messagepack"` writes the envelope and does not ask for the switch, so promoters, the mover and a reverse never meet the in-place keys in two formats. Each such write counts `uipath.caching.router.format_switch_held` (tags `group` and `pending`), and the first one raises the key move alert `format_switch_held` with the pending format. A node also holds a group of its key move registration until it has read that group's state, so a node that restarts in the middle of a move cannot switch before it knows. Once the state is Off or Done, the next write of an in-place key asks for the switch again, with no restart; a write of a standard key never asks, so a group at Done that writes only standard keys does not switch. A group that switched before its move started keeps its format.
-- **Gate over the groups that ask.** The gate is one for the stack, so a group that asks for MessagePack waits for every other group that asks, and a group that does not ask (`json`, `null`, a name that is not known, or a setting that throws, which clears the group's asking at once) holds nothing, is never recorded as switched, and may stay on the source path. A group counts from its first write that asked for MessagePack, and stops counting at the next pass after its setting goes back. The switch of each asking group is recorded separately.
-- **Fail closed.** A setting that throws or answers a name other than `messagepack`, `json` or `null` writes the envelope and is logged once per group; the group stops counting, as for `json`, until its setting answers `messagepack` again.
-- **Reads.** A read of a group that does not ask for MessagePack, or is not applied, acknowledged, switched and durable, carries the envelope policy, so a `MigrateOnRead` in the stack's default policy never rewrites it.
-- **Back to json.** Setting a group back to `json` writes the envelope on the next write. Converted values stay MessagePack and still read; the group does not go back to the older client, since a switched group stays on the library path.
+| Setting answer | What the group writes |
+| --- | --- |
+| `"json"` | The older client's envelope. |
+| `"messagepack"` | MessagePack only while the group is cut over, acknowledged and switched and the gate is open. In every other case the envelope. |
+| `null` | As `"json"`. |
+| A throwing setting, or any other name | The envelope, logged once per group. The group stops counting as asking, as for `json`, until its setting answers `messagepack` again. |
+
+- The library's own negotiation still applies beneath. A node that joins before cutting over or without the format turns the write back to the envelope on the next write. With `UseWriteFormatWhen` the stack's `FormatNegotiation` timings come from the router's configuration section, the one the cutover validates (a router without it keeps the stack's defaults).
+- A read of a group that does not ask for MessagePack, or is not applied, acknowledged, switched and durable, carries the envelope policy, so a `MigrateOnRead` in the stack's default policy never rewrites it.
 - Converting values already stored, and telling when the conversion is complete, are not part of this setting.
+
+### No switch during a key move
+
+While a group's keys move (key move state Preparing to Copied, in either direction), a group that has not switched yet keeps its format. A write that asks for `"messagepack"` writes the envelope and does not ask for the switch, so promoters, the mover and a reverse never meet the in-place keys in two formats.
+
+- Each such write counts `uipath.caching.router.format_switch_held` (tags `group` and `pending`). The first one raises the key move alert `format_switch_held` with the pending format.
+- A node also holds a group of its key move registration until it has read that group's state, so a node that restarts in the middle of a move cannot switch before it knows.
+- Once the state is Off or Done, the next write of an in-place key asks for the switch again, with no restart. A write of a standard key never asks, so a group at Done that writes only standard keys does not switch. A group that switched before its move started keeps its format.
+
+### Gate over the groups that ask
+
+The gate is one for the stack, so a group that asks for MessagePack waits for every other group that asks. A group that does not ask (`json`, `null`, a name that is not known, or a setting that throws) holds nothing, is never recorded as switched, and may stay on the source path.
+
+A group counts from its first write that asked for MessagePack, and stops counting at the next pass after its setting goes back. The switch of each asking group is recorded separately.
+
+### Back to json
+
+Setting a group back to `json` writes the envelope on the next write. Converted values stay MessagePack and still read. The group does not go back to the older client, since a switched group stays on the library path.
 
 ## Writes made while Redis is down
 
 `Redis:DisconnectedWriteReplayLimit` in the router's configuration section (default `0`, off) keeps the sets, removals and swaps the library path makes while its connection is down, and sends them again once Redis is back. It needs `UseWriteFormatWhen`: a limit above zero without it fails the router's creation, and so does a negative one.
 
-- **Only after the cutover.** A write is kept only for a group that has cut over and writes MessagePack. Before the cutover nothing is kept: a write made then while Redis is down answers not sent, and the router writes it through the other client as it always did. A group that goes back to the envelope loses its notes: each note asks the group's policy again when it is sent and ends unsent if the group no longer writes MessagePack.
-- **Per call, never for the whole stack.** Entries of a cut-over group carry a write stamp in an entry frame, and its removals leave a stamped tombstone that lives 10 minutes, so the longest outage a replay survives is a little under that. The group's policy decides this on each call. The stack's `EntryMetadataEnabled`, `WriteStamp` and `RemoveTombstone` stay refused, so a group before its cutover and a router with the limit at `0` write and read the bytes they did before.
-- **Unknown, not unsent.** A kept write answers unknown for the note's window plus the settle bound, so the router settles and keeps the key protected, and never writes it through the other client as well: the replay could land over that write. A create, a fill and a write made while the connection is up and refused are not kept.
-- **Every node runs the limit.** A removal leaves a tombstone unless the node list view drops the limit, and a node reads a tombstone as a miss only with the limit above zero. A node without it would run the origin for a removed key until the tombstone ends, so set the limit on every node of the key space. With the view dropped, a removal deletes the key as it did before.
-- **Batches and peers.** A batch removal leaves the same tombstone, and a batch that writes or removes a key drops the note of that key. A replayed write tells the other nodes once it has landed, as the layered cache does. The limit turns on the replay script, and a refresh or an add then checks for a tombstone in the same step; the read path keeps its plain commands unless `ReadScriptsEnabled` is set.
-- **The same replay.** A note is sent only after a node list view and a clock sample taken since the restore, and only if the tier holds nothing newer, on the rules of the layered cache's `DisconnectedWriteReplayLimit` (see [Settings](../reference/settings.md)).
+### Which writes are kept
+
+- A write is kept only for a group that has cut over and writes MessagePack. Before the cutover nothing is kept: a write made while Redis is down is not sent, and the router writes it through the other client as it always did.
+- A group that goes back to the envelope loses its notes. Each note asks the group's policy again when it is sent and ends unsent if the group no longer writes MessagePack.
+- A create, a fill and a write made while the connection is up and refused are not kept.
+- A batch that writes or removes a key drops the note of that key.
+
+### What a kept write does
+
+- A kept write answers unknown for the note's window plus the settle bound, so the router settles and keeps the key protected. It is never written through the other client as well, because the replay could land over that write.
+- Entries of a cut-over group carry a write stamp in an entry frame. Its removals, including batch removals, leave a stamped tombstone that lives 10 minutes, so the longest outage a replay survives is a little under that.
+- The group's policy decides this on each call. The stack's `EntryMetadataEnabled`, `WriteStamp` and `RemoveTombstone` stay refused, so a group before its cutover and a router with the limit at `0` write and read the bytes they did before.
+- A replayed write tells the other nodes once it has landed, as the layered cache does.
+- A note is sent only after a node list view and a clock sample taken since the restore, and only if the tier holds nothing newer. These are the rules of the layered cache's `DisconnectedWriteReplayLimit` (see [Settings](../reference/settings.md)).
+
+### Set the limit on every node
+
+A removal leaves a tombstone unless the node list view drops the limit, and a node reads a tombstone as a miss only with the limit above zero. A node without it would run the origin for a removed key until the tombstone ends, so set the limit on every node of the key space. With the view dropped, a removal deletes the key as it did before.
+
+The limit turns on the replay script, and a refresh or an add then checks for a tombstone in the same step. The read path uses the read script by default (`ReadScriptsEnabled` is on), so reads use it with or without the limit.
 
 ## Merged removals
 
@@ -160,42 +583,21 @@ The router's stack publishes its events on Redis Streams of its own, and trims e
 
 ## Telemetry
 
-Meter `UiPath.Caching.Migration`, counters `uipath.caching.router.local_hit`, `uipath.caching.router.redis_hit`, `uipath.caching.router.miss`, `uipath.caching.router.factory_runs`, `uipath.caching.router.unavailable`, `uipath.caching.router.unreadable`, `uipath.caching.router.publish_failed` and `uipath.caching.router.pending`, each tagged `cache`, `group`, `path` and `path_reason` (`flag`, `predicate_error`, `bypass`, `bypass_flag_error`, `library_unavailable`, `other_client_read`, `other_client_unreadable`, `cutover`, `cutover_state_unknown`, `router_stopped`). `uipath.caching.router.mode_change` (tags `mode`, `reason`) counts completed transitions and `uipath.caching.router.library_start_failed` counts failed starts. `uipath.caching.router.fill_dropped` counts a factory value the store was closed to, `uipath.caching.router.client_fault` counts an unexpected client error that was answered as a miss or as a write of unknown outcome, and `uipath.caching.router.origin_over_cap` (tags `cache`, `group`) counts an origin load that ran over the instance move's origin cap after waiting for a slot. `uipath.caching.router.format_switch_held` (tags `group`, `uipath.caching.router.pending`) counts a write that kept its format because the group's keys move.
+The meter is `UiPath.Caching.Migration`.
 
-Meter `UiPath.Caching.KeyMove` includes these counters.
+| Counter | Counts | Tags |
+| --- | --- | --- |
+| `uipath.caching.router.local_hit`, `redis_hit`, `stale_served`, `miss`, `factory_runs`, `unavailable`, `unreadable`, `publish_failed`, `pending` | Router calls by result (all names start with `uipath.caching.router.`). | `cache`, `group`, `path`, `path_reason` |
+| `uipath.caching.router.mode_change` | Completed transitions. | `mode`, `reason` |
+| `uipath.caching.router.library_start_failed` | Failed library starts. | |
+| `uipath.caching.router.leave_timed_out` | Leaves of bypass that missed their deadline. | |
+| `uipath.caching.router.fill_dropped` | Factory values the store was closed to. | `cache`, `group`, `path`, `path_reason` |
+| `uipath.caching.router.client_fault` | Unexpected client errors answered as a miss or as a write of unknown outcome. | `cache`, `group`, `path`, `path_reason` |
+| `uipath.caching.router.cleanup_timed_out` | Cleanup steps that did not finish in their bound and were left running. | |
+| `uipath.caching.router.origin_over_cap` | Origin loads that ran over the instance move's origin cap after waiting for a slot. | `cache`, `group` |
+| `uipath.caching.router.format_switch_held` | Writes that kept their format because the group's keys move. | `group`, `pending` |
+| `uipath.caching.router.bridge` | Bridge messages and failures by result (see above). | `outcome`, `kind` |
 
-- `uipath.caching.keymove.gate_overrides`, tagged `group` and `gate`, counts each node gate a completed forced reverse bypassed.
-- `uipath.caching.keymove.exception_operations`, tagged `group` and `operation`, counts abandon and completed forced reverse operations.
-- `uipath.caching.keymove.canary_keys`, tagged `group`, counts keys each inventory pass finds were written after all nodes stopped writing to the source side.
-- `uipath.caching.keymove.witness_busy`, tagged `group`, `side`, and `reason`, counts token-cap refusals with reason `token_cap`.
-- `uipath.caching.keymove.contract_broken`, tagged `group` and `side`, counts writes whose proof found a witness or token lost; the writer refuses further writes to that group for that move. A server that cannot serve (`READONLY`, `OOM`, `BUSY`, `LOADING`) does not count.
-- `uipath.caching.keymove.checked_busy`, tagged `group`, `side`, and `reason`, counts checked writes held by `watch_contention` or `journal_pending`.
+`path_reason` is one of `flag`, `predicate_error`, `bypass`, `bypass_flag_error`, `library_unavailable`, `other_client_read`, `other_client_unreadable`, `cutover`, `cutover_state_unknown`, `router_stopped`.
 
-## Key move stage checks
-
-The stage flag expresses intent. The leader waits for the next step’s gates, reports failures in `BlockingGates`, and raises an alert. The table also includes the instance-admission checks.
-
-| IDs | What they check |
-| --- | --- |
-| `start.km_support`, `start.cutovers`, `start.foreign_node` | Fresh nodes support key move, have cut over for the group and are out of bypass, and belong to the same scope. |
-| `start.node_list` | Every advertised node is fresh, and membership has been stable for `KeyMove:NodeListStableWindow` under the router section. The default is twice `Redis:FormatNegotiation:LivenessWindow`. |
-| `start.release_floor`, `start.snapshot_freshness` | Every fresh node advertises the release floor (`km_floor`) and has a fresh state snapshot. |
-| `start.dry_run`, `start.unsettled_keys` | The leader’s dry run is recent, belongs to the current Off identity, and accounts for the keys. |
-| `start.memory_headroom` | Each Redis primary can absorb the full dry-run estimate while keeping 20% of its finite capacity free. `KeyMove:MemoryCapacityBytes` under the router section takes precedence and is the setting for managed Redis. Otherwise the gate uses `CONFIG GET maxmemory`, with a positive `INFO` limit as a fallback. Only a zero from `CONFIG` means unlimited. Missing required readings block start and raise an alert. |
-| `start.format_settled` | Every advertised node reports the group’s format settled (`km_format_settled=<group>`). A requested MessagePack switch must be durably recorded. |
-| `start.group_listed`, `start.server_preflight`, `start.cache_set`, `start.standard_empty` | All nodes list the group, Redis passes preflight including the control-record eviction check, the registered cache sets agree, and the masters find no owned standard keys. |
-| `start.claim_available`, `start.binding` | Groups that require a move claim have a claim provider configured, and fresh nodes advertise support for marker binding. |
-| `close.acks`, `close.soak`, `close.canary` | Every fresh node acknowledges the identity, the soak has elapsed, and no canary activity occurred during it. |
-| `close.node_readiness`, `close.views` | The node list is complete, every fresh node supports the move, meets the release floor and has cut over for the group and is out of bypass, and all views confirm the close stage. |
-| `close.inventory` | Residue is known for every managed cache and current counts fit within the stored counts. Residue in a cache without an origin requires refill support. |
-| `close.in_place_readers` | Every fresh node advertises readers for the group (`km_readers=<group>`) and includes every managed cache in its `ca=` list. |
-| `drain.confirming_pass`, `drain.skipped_accounted`, `drain.promotions_idle`, `drain.canary_zero` | The confirming pass finds nothing movable, all skips are accounted for, no promotions remain in flight, and the forward canary is zero. The first two IDs are reported together because the mover supplies one verdict for both. |
-| `transition.barrier` | A transition waits for replication confirmation or for the leader to resolve an uncertain commit. |
-| `reverse.retire` | A complete retirement pass must find no markers of the retiring generation before the reverse copy can proceed. |
-| `dst_preflight`, `dst_state_missing`, `dst_unreachable`, `dst_preflight_timeout`, `dst_not_master`, `dst_replica_unhealthy` | Before updating the source control record, the destination state and masters must answer within the timeout, and known replica counts must meet the configured expectation. |
-| `baseline_unavailable`, `pend_wait_unavailable`, `mirror_open_unavailable` | The controller could not establish or confirm the generation baselines, the destination mirror pend, or the destination mirror open. |
-| `src_admission_pending`, `mirror_repair_pending` | Source admission needs fresh mirror evidence that the move ended. Destination admission or commit needs a mirror confirmed in the current destination generation. |
-
-Normal stage changes follow the flag and pass through the gates without approval. Use `force_reverse` to bypass the key move support, cutover, node list, or snapshot checks when starting a reversal. Use `abandon` to start a closed group cold when every managed cache accepts a refill; an instance move group has no abandon. An active hold blocks a forward drain.
-
-See [Operating a key move](key-move.md) for the stage sequence, exception confirmation texts, and rollback paths.
+The key move counters, gauges, stage checks (gate ids) and approvals are in [Operating a key move](key-move.md#telemetry-and-gate-ids).

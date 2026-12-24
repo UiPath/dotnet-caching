@@ -6,9 +6,13 @@ The stage flag expresses the operator’s intent for each group. The leader atte
 
 ## Get the operations
 
+The key move types live in two namespaces. `UiPath.Caching.Migration` holds `IKeyMoveOperations`, `KeyMoveApprovalKinds` and the router types. `UiPath.Caching.Migration.KeyMove` holds the stage sources such as `StringFlagStageSource`.
+
 `UseKeyMove` with at least one group registers `IKeyMoveOperations` as a singleton. Every call reads or writes the group's state in Redis, so any node gives the same answer.
 
 ```csharp
+using UiPath.Caching.Migration;
+
 var operations = services.GetRequiredService<IKeyMoveOperations>();
 
 // The router keeps retrying a start that fails, and a host must not fail because of it: log the wait's report and wait again.
@@ -40,6 +44,8 @@ Use `StringFlagStageSource` with a string flag getter. It accepts `off`, `copyin
 The numeric strings `0` through `5` remain accepted. `IntFlagStageSource` continues accepting integer flags.
 
 ```csharp
+using UiPath.Caching.Migration.KeyMove;
+
 var stages = new StringFlagStageSource((group, fallback, cancellationToken) =>
     ValueTask.FromResult<string?>(configuration[$"KeyMove:{group}:Stage"] ?? fallback));
 ```
@@ -307,7 +313,7 @@ A set whose scan pattern matches a key and whose key map throws on it is no long
 
 If a Redis failover loses the claim and another move acquires it first, the leader sets an operator hold with reason `claim_conflict`.
 
-In Done, the mover deletes leftover in-place keys that belong to the group's managed caches and map back to their original key. After an empty pass, it waits out the replica lag window and checks the masters for any keys that resurfaced. The leader confirms the deletes and the sweep marker in Redis before closing the claim. `RemoveGroup` can then remove the completed group. A paused or unconfirmed sweep keeps the claim open.
+In Done, the mover deletes leftover in-place keys that belong to the group's managed caches and map back to their original key. After an empty pass, it waits out the replica lag window and checks the masters for any keys that resurfaced. The leader confirms the deletes and the sweep marker in Redis before closing the claim. A finished group stays registered: 4.0.0 has no public command that removes its control records. A paused or unconfirmed sweep keeps the claim open.
 
 Set timing overrides under `KeyMove` in the section passed to `AddCachingRouter`. For example, with `sectionName: "RouterCaching"`, set `RouterCaching:KeyMove:MoverPollInterval` to `00:00:03`. The router validates positive durations at startup and applies changes on restart. See [the key move settings reference](../reference/settings.md#router-key-move).
 
@@ -326,13 +332,20 @@ Set the mover's pace under `KeyMove:Mover`, for example `RouterCaching:KeyMove:M
 
 `ApproveAsync` stores an exception for the current state identity. Pass exactly the confirmation text returned by `KeyMoveApprovalKinds.ConfirmTextOf(kind)`. `Approvals` in the status lists the active exceptions.
 
-| Kind | Effect | Confirm text |
+| Kind | Effect and what the operator does | Confirm text |
 | --- | --- | --- |
-| `force_reverse` | Starts a step back past a failing reverse node gate. The retirement and release checks still apply. | `reverse although a node does not meet the reverse gates` |
-| `abandon` | Starts a closed group cold when every managed cache accepts a refill. An instance move group has no abandon: `ApproveAsync` answers `NotApplicable` and stores nothing. | `abandon the move and start every cache of the group cold` |
+| `force_reverse` | Starts a step back past a failing reverse node gate. The retirement and release checks still apply. Approve it when the reverse gates wait on a node that will not recover. | `reverse although a node does not meet the reverse gates` |
+| `abandon` | Starts a closed group cold when every managed cache accepts a refill. Approve it from Done. An instance move group has no abandon: `ApproveAsync` answers `NotApplicable` and stores nothing. | `abandon the move and start every cache of the group cold` |
 | `drain_discard` | Deletes the sets a set cache leaves on the side the next step leaves behind: the old side at Close, the new side on the way back to Off. It covers the sets and member counts at the time of the approval, and a pop or remove since voids it. | `delete the members left on the drained side of the group's set caches` |
+| `enable_instance_move` | Not stored through `ApproveAsync`. `EnableInstanceMoveAsync` sends it as the first enable of an instance move group (see below). | `create the enrollment of an instance move group that has never moved` |
+| `force_init` | Not stored through `ApproveAsync`. `ForceInitializeAsync` sends it to recover an instance move group after a total loss (see below). | `start the group off and accept possible data loss` |
+| `unconfirmed_writes` | Not stored through `ApproveAsync`. `AcceptUnconfirmedWritesAsync` sends it to let an open instance move go on when a `confirmed` side lost its replicas (see [Replicas of an instance move](#replicas-of-an-instance-move)). | `go on without a replica and accept that a failover can lose the last writes` |
+| `stream_group_abandon` | Not stored through `ApproveAsync`. `ApproveStreamGroupAbandonAsync` stores it: the drain skips a consumer group of a drained stream that has no live consumer (see [Stream drain of an instance move](#stream-drain-of-an-instance-move)). | `skip a consumer group of the drained stream that has no live consumer` |
+| `stream_drain_discard` | Not stored through `ApproveAsync`. `ApproveStreamDiscardAsync` stores it: the drain deletes a drained stream that has no consumer group left, with the entries it still holds. | `delete the drained stream with the entries it still holds` |
 
-Close waits until the old side of every set cache holds no set (`close.sets_drained`), so a set that is only read, never popped, blocks it until a `drain_discard`. The start refuses a set on the new side (`start.receiving_sets`), and the way back to Off waits for the new side to be empty (`receiving_not_empty`, gate `way_back.sets_drained`). `RemoveGroup` refuses a done group while a fresh node, this one included, still keys a set cache of the group on the old side: switch the set cache to the new keys on every node first. Switch them only after Close: before the group is done, a set cache on the new keys refuses every call, and the start, Close and the way back to Off wait while any node keys one there (`sets.new_side_before_done`). The start also refuses while any node registers a cache of the group with no source, and so does `abandon` from Done, which also waits while any advert is stale. Over two instances a set cache keys the same on both sides, so these new-side checks and the `RemoveGroup` layout check do not apply there. `RemoveGroup` also refuses while no node advertises or any advert is stale, and the alert `remove_sets_on_old_keys` names the nodes that block it. These checks read the node list: a node absent from it, and a rollback after `RemoveGroup`, are not fenced. Do not roll back below this build after `RemoveGroup`.
+Close waits until the old side of every set cache holds no set (`close.sets_drained`), so a set that is only read, never popped, blocks it until a `drain_discard`. The start refuses a set on the new side (`start.receiving_sets`), and the way back to Off waits for the new side to be empty (`receiving_not_empty`, gate `way_back.sets_drained`).
+
+Switch a set cache to the new keys only after Close. Before the group is done, a set cache on the new keys refuses every call, and the start, Close and the way back to Off wait while any node keys one there (`sets.new_side_before_done`). The start also refuses while any node registers a cache of the group with no source, and so does `abandon` from Done, which also waits while any advert is stale. Over two instances a set cache keys the same on both sides, so the new-side checks do not apply there.
 
 `EnableInstanceMoveAsync(group, confirm)` sends the first enable of an instance move group, with the text `KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.EnableInstanceMove)` returns. It writes and spends the enrollment pair on both instances and creates the group's state in Off, under the leader lease of the node that leads the group, and raises the `enrollment_created` report. Only that node runs it: any other node, the leader while a step of the group runs, or a node that lost the lease during the enable answers `LeaseBusy`, so send the command again until it answers `Created` or `AlreadyEnabled`. Any node answers `AlreadyEnabled` once the group has a state past its first enable, so a repeated enable writes nothing. `Refused` means the records do not allow the enable, and a resend does not help until they change; the reason comes in an `enable_refused` alert, raised once per group and reason until an enable succeeds. Init can finish an interrupted first enable or refresh an existing Off identity, and it refuses to create Off from absence after the enrollment is spent.
 
@@ -397,7 +410,7 @@ In both calls `stream` is the name the alert prints before `held by`. They work 
 With `Reverse` set, enum values `Preparing`, `Copying` and `Copied` display as `returning`, `copying-back` and `copied-back`, respectively.
 A released reverse group returns to `Off`, displayed as `off`.
 
-During `returning`, a same-slot conditional create on a custom in-place source layout checks both keys and retires an observed, nonservable in-place row in one script. For different Redis Cluster slots, the create checks that the in-place key is physically absent, then creates the standard key only if absent and under the same move identity. An in-place row that would require cross-slot retirement causes an unsent result and increments `uipath.caching.keymove.reverse_create_cross_slot` with the cache and group tags.
+During `returning`, a same-slot conditional create on a custom in-place source layout checks both keys and retires an observed, nonservable in-place row in one script. For different Redis Cluster slots, the create checks that the in-place key is physically absent, then creates the standard key only if absent and under the same move identity. An in-place row that would require cross-slot retirement causes an unsent result and increments `uipath.caching.keymove.reverse_create_cross_slot` (meter `UiPath.Caching.Migration`) with the cache and group tags.
 
 A step back starts only once a node has shown the lower flag for 60 seconds without a change. A flag that comes back up within that time asks for nothing. A flag raised while a reverse runs waits until the group is `Off` again.
 
@@ -435,7 +448,7 @@ Keep `UseKeyMove` and the code that reads the in-place keys registered while a s
 While a group's keys move, no cache or hash cache call throws because of the move or of a store that cannot answer. A call answers as the library does on a store fault:
 
 - **Reads.** A read that got no answer is a miss: null, false, an empty hash or no expiry. It counts `uipath.caching.router.unavailable`.
-- **Read-through.** `GetOrAddAsync` runs the factory once and returns its value. After a read with no answer it stores nothing. A fill the store is closed to is dropped and counts `uipath.caching.router.fill_dropped`.
+- **Read-through.** `GetOrAddAsync` runs the factory once and returns its value. After a read with no answer it writes nothing to Redis, because the store may hold a value the read could not see. The local tier may keep the value (see below). A fill the store is closed to is dropped and counts `uipath.caching.router.fill_dropped`.
 - **Writes.** A write that is closed, refused or of unknown outcome returns false. `SetIfChangedAsync` reports `Failed` and `TryFillAsync` reports `Failed`. Check the result of a write whose value lives only in the cache.
 - **Members with no checked form.** On a string cache, `RefreshAsync` returns false and `SetIfChangedAsync` reports `Failed` from Preparing until the group is removed. On a hash cache, a write or refresh that carries metadata returns false where the in-place format cannot hold it. Each counts `uipath.caching.keymove.member_refused`, tagged `cache`, `group` and `reason` (`refresh`, `set_if_changed`, `hash_metadata`).
 - **After the router stops.** A read is a miss, `GetOrAddAsync` returns the factory's value and a write returns false.
@@ -443,7 +456,7 @@ While a group's keys move, no cache or hash cache call throws because of the mov
 
 Still thrown: argument errors, the caller's own cancellation, whatever the caller's factory throws, `ClearAsync` during a move, `SetMetadataAsync`, and the members a source route refuses.
 
-A value the store did not take is kept in the local tier of a cache with an origin, up to its `LocalCap`, so the next call on that node does not run the factory again. A peer's write, a gap in the events and a local write that commits evict it, as for any local copy. The value is kept only while the cache is subscribed to peer events: without them no peer write could evict it, so the factory runs on each call until the subscription is back. A cache with no origin keeps none.
+While a group's keys move, a value the store did not take is kept in the local tier of a cache with an origin, up to its `LocalCap`, so the next call on that node does not run the factory again. Outside a move nothing is kept. A peer's write, a gap in the events and a local write that commits evict it, as for any local copy. The value is kept only while the cache is subscribed to peer events: without them no peer write could evict it, so the factory runs on each call until the subscription is back. A cache with no origin keeps none.
 
 During an instance move:
 
@@ -469,32 +482,75 @@ A group whose caches write entry frames with a stale window (`FailSafeDistribute
 
 ## Telemetry and gate IDs
 
-The meter `UiPath.Caching.KeyMove` has these counters:
+A key move reports on two meters: `UiPath.Caching.KeyMove` for the counters and gauges below, and `UiPath.Caching.Migration` (the router's meter) for `uipath.caching.keymove.member_refused`, `uipath.caching.keymove.keys_moved` and `uipath.caching.keymove.reverse_create_cross_slot`. The router's own counters are in [the router page](router.md#telemetry).
 
-- `uipath.caching.keymove.member_refused`, tagged `cache`, `group` and `reason`, counts a call the move has no checked form for: `refresh`, `set_if_changed` or `hash_metadata`. The call returned false or `Failed`.
-- `uipath.caching.keymove.exception_operations`, tagged `group` and `operation`, counts abandon and forced reverse.
-- `uipath.caching.keymove.gate_overrides`, tagged `group` and `gate`, counts each node gate a forced reverse bypassed.
-- `uipath.caching.keymove.canary_keys`, tagged `group`: keys counted as written after the switch during a forward move. This metric is forward-only.
-- `uipath.caching.keymove.marker_orphans`, tagged `group`: markers that no generation owns.
-- `uipath.caching.keymove.marker_cleanup_failures`, tagged `group`: cleanups of a writer's marker after a landed reverse move that failed. The move still counts as done, and the sweeper cleans the marker.
-- `uipath.caching.keymove.witness_busy`, tagged `group`, `side`, and `reason`, counts token-cap refusals with reason `token_cap`.
-- `uipath.caching.keymove.contract_broken`, tagged `group` and `side`, counts writes whose proof found a witness or token lost; the writer refuses further writes to that group for that move. A server that cannot serve (`READONLY`, `OOM`, `BUSY`, `LOADING`) does not count.
-- `uipath.caching.keymove.checked_busy`, tagged `group`, `side`, and `reason`, counts checked writes held by `watch_contention` or `journal_pending`.
+### Counters on the `UiPath.Caching.KeyMove` meter
+
+- `uipath.caching.keymove.exception_operations`, tagged `group` and `operation`, counts the steps that an operator's exception let through: `abandon`, `force_reverse`, `drain_discard`, `stream_drain_discard` and `force_init`.
+- `uipath.caching.keymove.gate_overrides`, tagged `group` and `gate`, counts each node gate a completed forced reverse bypassed.
+- `uipath.caching.keymove.canary_keys`, tagged `group`, counts keys that each inventory pass finds were written after all nodes stopped writing to the source side. This metric is forward-only.
+- `uipath.caching.keymove.marker_orphans`, tagged `group`, counts markers that no generation owns.
+- `uipath.caching.keymove.marker_cleanup_failures`, tagged `group`, counts cleanups of a writer's marker after a landed reverse move that failed. The move still counts as done, and the sweeper cleans the marker.
+- `uipath.caching.keymove.witness_busy`, tagged `group`, `side` and `reason`, counts token-cap refusals with reason `token_cap`.
+- `uipath.caching.keymove.contract_broken`, tagged `group` and `side`, counts writes whose proof found a witness or token lost. The writer refuses further writes to that group for that move. A server that cannot serve (`READONLY`, `OOM`, `BUSY`, `LOADING`) does not count.
+- `uipath.caching.keymove.checked_busy`, tagged `group`, `side` and `reason`, counts checked writes held by `watch_contention` or `journal_pending`.
 - `uipath.caching.keymove.replica_unconfirmed`, tagged `side`, counts durable writes whose wait for a replica ran out of retries or time, or ended because the connection changed. The write ended as unknown.
 - `uipath.caching.keymove.replica_mode_unreadable`, tagged `side` and `error`, counts failed reads of the stored mode of a side. The node then goes by the last mode it read, or by its own check from when it started.
 
-Progress of each group, from the state and counts the leader and the movers already hold. No cache call writes them, and only the leader reads Redis for them: once on its first step after it takes the lease, and again when the direction changes.
+### Counters on the `UiPath.Caching.Migration` meter
+
+- `uipath.caching.keymove.member_refused`, tagged `cache`, `group` and `reason`, counts a call the move has no checked form for: `refresh`, `set_if_changed` or `hash_metadata`. The call returned false or `Failed`.
+- `uipath.caching.keymove.keys_moved`, tagged `cache` and `group`, counts the keys both movers moved. The percent done is its sum over `uipath.caching.keymove.keys_total`.
+- `uipath.caching.keymove.reverse_create_cross_slot`, tagged `cache` and `group`, counts conditional creates left unsent during `returning` (see Rolling back).
+
+### Progress gauges on the `UiPath.Caching.KeyMove` meter
+
+Progress of each group comes from the state and counts the leader and the movers already hold. No cache call writes them, and only the leader reads Redis for them: once on its first step after it takes the lease, and again when the direction changes.
 
 - `uipath.caching.keymove.stage`, a gauge of 1 tagged `group`, `stage` (as the status shows it, such as `copying` or `returning`), `direction` and `held` (`none`, `operator` or `automatic`). Only the group's leader reports it.
 - `uipath.caching.keymove.stage_durable`, a gauge tagged `group`: 1 while the state is durable.
 - `uipath.caching.keymove.stage_age`, a gauge in seconds tagged `group`, `stage` and `direction`: how long ago the group entered its stage, at the leader's last step. The entry time is the clock of the node that made the transition, so clock skew between nodes shifts the age.
 - `uipath.caching.keymove.stage_duration`, a histogram in seconds tagged `group`, `stage` and `direction`: the time spent in a stage the leader saw the group leave, from the stored entry times. A transition across a change of leader is not recorded. Its count is the number of transitions.
 - `uipath.caching.keymove.keys_total`, a gauge tagged `group` and `cache`: the keys the leader's last start dry run found to move. A new leader, or one that sees the direction change, reads the stored report of that direction once.
-- `uipath.caching.keymove.keys_left`, a gauge tagged `group` and `cache`: the keys the last full pass of the movers on this node found and did not move. It is an estimate: writes during the move add keys. A drained group reads 0. A node drops its value once it sees another node hold the unit or start its next pass, so the sum across nodes counts each unit once, except while a node that ended a pass waits for its next attempt, at most one pass interval (`MoverPassInterval`).
+- `uipath.caching.keymove.keys_left`, a gauge tagged `group` and `cache`: the keys the last full pass of the movers on this node found and did not move. It is an estimate, since writes during the move add keys. A drained group reads 0. A node drops its value once it sees another node hold the unit or start its next pass, so the sum across nodes counts each unit once, except while a node that ended a pass waits for its next attempt, at most one pass interval (`MoverPassInterval`).
 - `uipath.caching.keymove.leftover_keys` and `uipath.caching.keymove.leftover_cap`, gauges tagged `group` and `kind` (`in_place`, `unclaimed` or `foreign`): the leftover keys of that kind the gate's last source inventory found, and the cap that applies. Only the group's leader reports them.
-- `uipath.caching.keymove.keys_moved` (meter `UiPath.Caching.Migration`), tagged `cache` and `group`, counts the keys both movers moved; the percent done is its sum over `uipath.caching.keymove.keys_total`.
 
-The stage and age gauges stop for a group that is removed, or done and swept. A failed read of the state keeps them as they were.
+The stage and age gauges stop for a group that is done and swept. A failed read of the state keeps them as they were.
+
+### Gate ids
+
+The stage flag expresses intent. The leader waits for the next step's gates, reports failures in `BlockingGates` and raises an alert. The six start gates described in [Start evidence](#start-evidence) are not repeated here. Match the ids shown in `BlockingGates` to this table, to Start evidence and to the controls table.
+
+| Id | What it waits for and what the operator does |
+| --- | --- |
+| `start.km_support`, `start.foreign_node` | Every fresh node supports key move and belongs to the same scope. Deploy a build with key move to the node, or wait until the foreign node leaves. |
+| `start.release_floor`, `start.snapshot_freshness` | Every fresh node advertises the release floor (`km_floor`) and has a fresh state snapshot. Deploy a qualifying build. |
+| `start.dry_run`, `start.unsettled_keys` | The leader's dry run is recent, belongs to the current Off identity and accounts for the keys. Wait for it, or fix the keys it names. |
+| `start.group_listed`, `start.cache_set` | All nodes list the group and the registered cache sets agree. Register the same caches on every node. |
+| `start.standard_empty` | The masters find no owned standard keys. The detail names what was found. |
+| `start.binding` | Fresh nodes advertise support for marker binding. Deploy a qualifying build. |
+| `start.instance_claim` | Every fresh node advertises support for the instance move claim. The detail lists the nodes that do not. Deploy a qualifying build to them. |
+| `start.sourceless_cache` | A cache of the group is registered with `WithoutSource`. Register its source again, and leave `WithoutSource` off until the group is Done and swept. |
+| `start.receiving_sets` | A set cache holds a set on the new side. Empty it before the start. |
+| `start.hash_too_large` | An instance move source holds a hash with more fields than the largest `MaxHashFields` of the group's hash caches. Raise `MaxHashFields` or shrink the hash. |
+| `guarded_activation_unavailable` | Reported with `start.claim_available`: the claim cannot be activated with a guarded write. |
+| `claim_primary_split` | Reported with `start.claim_available` and at commit: the claim does not live on the primary that holds the state, so it cannot be bound to the publication. |
+| `close.acks`, `close.soak`, `close.canary` | Every fresh node acknowledges the identity, the soak has elapsed and no canary activity occurred during it. Wait, or stop the writer of the canary keys. |
+| `close.node_readiness`, `close.views` | The node list is complete, every fresh node supports the move, meets the release floor, has cut over for the group and is out of bypass, and all views confirm the close stage. |
+| `close.inventory` | Residue is known for every managed cache and current counts fit within the stored counts. Residue in a cache without an origin requires refill support. |
+| `close.in_place_readers` | Every fresh node advertises readers for the group (`km_readers=<group>`) and includes every managed cache in its `ca=` list. Keep the group's readers registered. |
+| `close.sets_drained`, `way_back.sets_drained` | The old side (at Close) or the new side (on the way back to Off) of every set cache holds no set. Approve `drain_discard`, or let the sets be consumed. |
+| `close.streams_drained`, `way_back.streams_drained` | The drained streams have no consumer group or entries left. Stop the consumers and wait. For a group with no live consumer that stays, use `ApproveStreamGroupAbandonAsync`. For a stream that holds entries and has no group left, use `ApproveStreamDiscardAsync`, because waiting does not end that case. |
+| `sets.new_side_before_done` | A node keys a set cache on the new side before the group is done. Switch the set cache to the new keys only after Close. |
+| `drain.confirming_pass`, `drain.skipped_accounted`, `drain.promotions_idle`, `drain.canary_zero` | The confirming pass finds nothing movable, all skips are accounted for, no promotions remain in flight and the forward canary is zero. The first two ids are reported together because the mover supplies one verdict for both. |
+| `transition.barrier` | A transition waits for replication confirmation or for the leader to resolve an uncertain commit. A stalled replication barrier reports it. |
+| `reverse.retire` | A complete retirement pass must find no markers of the retiring generation before the reverse copy can proceed. |
+| `dst_preflight`, `dst_state_missing`, `dst_unreachable`, `dst_preflight_timeout`, `dst_not_master`, `dst_replica_unhealthy` | Before updating the source control record, the destination state and masters must answer within the timeout, and known replica counts must meet the configured expectation. Restore the destination, then wait. |
+| `src_unreachable`, `src_probe_unsupported` | The source instance does not answer the control probe, or refuses it (an ACL or an unknown command). Restore access. A refused probe gives no evidence however often it is retried. |
+| `baseline_unavailable`, `pend_wait_unavailable`, `mirror_open_unavailable` | The controller could not establish or confirm the generation baselines, the destination mirror pend or the destination mirror open. Wait for the next pass. |
+| `src_admission_pending`, `mirror_repair_pending` | Source admission needs fresh mirror evidence that the move ended. Destination admission or commit needs a mirror confirmed in the current destination generation. |
+
+Normal stage changes follow the flag and pass through the gates without approval. Use `force_reverse` to bypass the key move support, cutover, node list or snapshot checks when starting a reversal. Use `abandon` to start a closed group cold when every managed cache accepts a refill. An active hold blocks a forward drain.
 
 `UseKeyMove(..., moves => moves.OnAlert(...))` receives every alert, with the codes above. Match the IDs shown in `BlockingGates` to the checks in the stage and controls tables. A stalled replication barrier reports `transition.barrier`.
 
