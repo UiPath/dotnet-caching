@@ -429,6 +429,7 @@ A service that uses Redis Streams with the notify doorbell enabled on a high-tra
 builder.Host.ConfigureCaching(x => x
     .AddRedisConnection()
     .AddBroadcast()
+    .AddRedis()
     .AddInMemoryRedis());
 ```
 

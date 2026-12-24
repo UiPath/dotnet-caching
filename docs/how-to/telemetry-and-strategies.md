@@ -233,6 +233,8 @@ For a default strategy on every cache of one provider, set `CacheKeyStrategy` on
 
 ```csharp
 builder.Host.ConfigureCaching(b => b
+    .AddRedisConnection()
+    .AddRedis()
     .AddInMemoryRedis(opt => opt.CacheKeyStrategy = new PrefixCacheKeyStrategy("v2", CacheOptions.KeySeparator)));
 ```
 

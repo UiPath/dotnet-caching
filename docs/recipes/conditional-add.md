@@ -21,7 +21,8 @@ using UiPath.Caching;
 
 public class DailyDigest(ICacheFactory cacheFactory, IMailer mailer)
 {
-    private readonly ICache cache = cacheFactory.CreateCache();
+    // A provider without a shared Redis lets every node win, so name one and check it at startup (see Notes).
+    private readonly ICache cache = cacheFactory.CreateCache(KnownCacheProviderNames.Redis);
 
     // The key is the dedup unit: one send per user per UTC calendar day. The TTL only
     // cleans the marker up afterwards. It is not a rolling 24-hour window, so two

@@ -121,7 +121,7 @@ Prefix metadata keys with `_` to mark them as side-channel data in logs and debu
 
 ### Read the value and the metadata together
 
-`GetAsync` and `GetMetadataAsync` are two independent reads, and the pair is not atomic. When you need the payload and its metadata from the same read, call `GetCacheEntryAsync` and use `entry.Value` and `entry.Metadata`.
+`GetAsync` and `GetMetadataAsync` are two independent reads, and the pair is not atomic. When you need the payload and its metadata from the same read, call `GetCacheEntryAsync` and use `entry.Value` and `entry.Metadata`. A hash that is read in pages is not one snapshot, so there the two can come from different writes (see [Hashes of many fields](#hashes-of-many-fields)).
 
 ```csharp
 var entry = await cache.GetCacheEntryAsync($"user:{userId}", token);
