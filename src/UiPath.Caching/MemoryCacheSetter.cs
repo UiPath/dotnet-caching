@@ -116,10 +116,7 @@ internal abstract partial class MemoryCacheSetter(
                     entry.Size = size = SizeProvider.GetSize(EntryValidators.PublicEntry(item));
                 }
 
-                if (kept is not null)
-                {
-                    entry.RegisterPostEvictionCallback(StaleValues.EntryLeft, kept);
-                }
+                kept?.RegisterEviction(entry);
 
                 if (item is ILocalEntry recorded)
                 {
