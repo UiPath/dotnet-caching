@@ -155,12 +155,12 @@ internal class AdoptionHashProxy : AdoptionProxyBase, ISharedHashTier
         return new VersionedWrite(written, 0, null);
     }
 
-    async ValueTask<VersionedWrite> ISharedHashTier.FillVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, CancellationToken token)
+    async ValueTask<VersionedWrite> ISharedHashTier.FillVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, bool counted, CancellationToken token)
         where T : default
     {
         if (Target is ISharedHashTier shared)
         {
-            return await shared.FillVersionedAsync(cacheKey, values, options, policy, limits, token).ConfigureAwait(false);
+            return await shared.FillVersionedAsync(cacheKey, values, options, policy, limits, counted, token).ConfigureAwait(false);
         }
 
         var written = await ((IHashCache)Target!).SetAsync<T>(cacheKey, values, options, policy, token).ConfigureAwait(false);
@@ -169,12 +169,6 @@ internal class AdoptionHashProxy : AdoptionProxyBase, ISharedHashTier
 
     ValueTask<bool> ISharedHashTier.RemoveIfUnreadableAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token) =>
         Target is ISharedHashTier shared ? shared.RemoveIfUnreadableAsync<T>(cacheKey, policy, token) : new(false);
-
-    ValueTask<bool> ISharedHashTier.RemoveFieldsVersionedAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token)
-        where T : default =>
-        Target is ISharedHashTier shared
-            ? shared.RemoveFieldsVersionedAsync<T>(cacheKey, fields, token)
-            : ((IHashCache)Target!).RemoveFieldsAsync<T>(cacheKey, fields, token);
 
     bool ISharedHashTier.TryDecodeFields<T>(IReadOnlyDictionary<string, byte[]?> encoded, CachePolicy? policy, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out Dictionary<string, T?> values)
         where T : default

@@ -219,7 +219,7 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
     }
 
     public ValueTask<bool> RemoveFieldsAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token = default) =>
-        RemoveFieldsCoreAsync<T>(cacheKey, fields, versioned: false, token);
+        RemoveFieldsCoreAsync<T>(cacheKey, fields, token);
 
     public ValueTask<bool> SetAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, CachePolicy? policy, CancellationToken token = default) =>
         SetCoreAsync(cacheKey, values, GetExpiration(policy), policy, token);
@@ -240,14 +240,11 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
         return new VersionedWrite(written, report.Version, report.Fields);
     }
 
-    public ValueTask<VersionedWrite> FillVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, CancellationToken token = default) =>
-        FillVersionedCoreAsync(cacheKey, values, options, policy, limits, detectTaggedWinner: false, token);
+    public ValueTask<VersionedWrite> FillVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, bool counted, CancellationToken token = default) =>
+        FillVersionedCoreAsync(cacheKey, values, options, policy, new WriteReport(limits) { OnlyIfAbsent = true, Counts = counted }, token);
 
     public ValueTask<VersionedWrite> FillForRoutingAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token) =>
-        FillVersionedCoreAsync(cacheKey, values, options, policy, default, detectTaggedWinner: true, token);
-
-    public ValueTask<bool> RemoveFieldsVersionedAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token = default) =>
-        RemoveFieldsCoreAsync<T>(cacheKey, fields, versioned: true, token);
+        FillVersionedCoreAsync(cacheKey, values, options, policy, new WriteReport(default) { OnlyIfAbsent = true, DetectTaggedWinner = true }, token);
 
     public ValueTask<TimeSpan?> TimeToLiveAsync<T>(CacheKey cacheKey, CancellationToken token = default)
     {
@@ -285,9 +282,8 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
 
     private static ImmutableDictionary<string, T?> Empty<T>() => [];
 
-    private async ValueTask<VersionedWrite> FillVersionedCoreAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, bool detectTaggedWinner, CancellationToken token)
+    private async ValueTask<VersionedWrite> FillVersionedCoreAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, WriteReport report, CancellationToken token)
     {
-        var report = new WriteReport(limits) { OnlyIfAbsent = true, DetectTaggedWinner = detectTaggedWinner };
         var written = await SetCountingAsync(cacheKey, values, options, policy, report, token).ConfigureAwait(false);
         return new VersionedWrite(written, report.Version, report.Fields, report.Existed, report.Tagged);
     }

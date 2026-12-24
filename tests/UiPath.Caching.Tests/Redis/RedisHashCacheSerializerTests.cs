@@ -127,7 +127,7 @@ public class RedisHashCacheSerializerTests(ITestContextAccessor testContextAcces
 
         written.Should().ContainSingle().Which.Select(e => e.Name.ToString()).Should().Equal("a", "_metadata_");
         _ = _database.DidNotReceive().HashDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>());
-        await _transaction.Received(1).HashDeleteAsync(Arg.Any<RedisKey>(), (RedisValue)KnownFieldNames.TagsKey, Arg.Any<CommandFlags>());
+        await _transaction.Received(1).HashDeleteAsync(Arg.Any<RedisKey>(), Arg.Is<RedisValue[]>(f => f.SequenceEqual(new RedisValue[] { KnownFieldNames.TagsKey, KnownFieldNames.VersionKey })), Arg.Any<CommandFlags>());
         await _transaction.DidNotReceive().HashDeleteAsync(Arg.Any<RedisKey>(), (RedisValue)KnownFieldNames.MetadataKey, Arg.Any<CommandFlags>());
     }
 
@@ -142,7 +142,7 @@ public class RedisHashCacheSerializerTests(ITestContextAccessor testContextAcces
 
         Bytes(written.Single(), "_metadata_").Should().Equal(Encoding.UTF8.GetBytes("{}"));
         _ = _database.DidNotReceive().HashDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>());
-        await _transaction.Received(1).HashDeleteAsync(Arg.Any<RedisKey>(), (RedisValue)KnownFieldNames.TagsKey, Arg.Any<CommandFlags>());
+        await _transaction.Received(1).HashDeleteAsync(Arg.Any<RedisKey>(), Arg.Is<RedisValue[]>(f => f.SequenceEqual(new RedisValue[] { KnownFieldNames.TagsKey, KnownFieldNames.VersionKey })), Arg.Any<CommandFlags>());
         await _transaction.DidNotReceive().HashDeleteAsync(Arg.Any<RedisKey>(), (RedisValue)KnownFieldNames.MetadataKey, Arg.Any<CommandFlags>());
     }
 

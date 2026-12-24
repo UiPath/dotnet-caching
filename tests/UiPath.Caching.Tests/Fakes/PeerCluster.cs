@@ -195,13 +195,12 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
         {
             lock (_gate)
             {
-                var keepVersion = options.SetOption == HashCacheSetOption.HashReplace && _hashes.TryGetValue(key, out var held) ? held.Version : 0;
                 Write(key, values, options, default, counted: false);
-                _hashes[key].Version = keepVersion;
+                _hashes[key].Version = 0;
             }
         }
 
-        public void RemoveFields(string key, string[] fields, bool counted)
+        public void RemoveFields(string key, string[] fields)
         {
             lock (_gate)
             {
@@ -210,17 +209,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
                     return;
                 }
 
-                if (counted)
-                {
-                    CountedWrites++;
-                    if (hash.Version == 0 && Epochs)
-                    {
-                        hash.Version = NextEpoch();
-                    }
-
-                    hash.Version++;
-                }
-
+                hash.Version = 0;
                 foreach (var field in fields)
                 {
                     hash.Fields.Remove(field);
@@ -515,8 +504,6 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
         /// <summary>When set, runs as an event's fields are decoded: the node has read its copy and not yet written the merge.</summary>
         public Action? Decoding { get; set; }
 
-        public int CountedRemovals { get; private set; }
-
         void ISharedTier.Invalidated(CacheKey key)
         {
         }
@@ -530,19 +517,13 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
         public ValueTask<VersionedWrite> SetVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, CancellationToken token = default) =>
             WriteVersionedAsync(cacheKey, values, options, limits, onlyIfAbsent: false, token);
 
-        public ValueTask<VersionedWrite> FillVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, CancellationToken token = default) =>
-            WriteVersionedAsync(cacheKey, values, options, limits, onlyIfAbsent: true, token);
+        public ValueTask<VersionedWrite> FillVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, bool counted, CancellationToken token = default) =>
+            WriteVersionedAsync(cacheKey, values, options, limits, onlyIfAbsent: true, token, counted);
 
         public ValueTask<bool> RemoveIfUnreadableAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token) => new(Store.RemoveIfUnreadable(cacheKey.Name));
 
-        public ValueTask<bool> RemoveFieldsVersionedAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token = default)
-        {
-            CountedRemovals++;
-            return RemoveFieldsAfter(cacheKey.Name, fields, counted: true);
-        }
-
         ValueTask<bool> ISpanKeyHashCache.RemoveFieldsAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token) =>
-            RemoveFieldsAfter(cacheKey.Name, fields, counted: false);
+            RemoveFieldsAfter(cacheKey.Name, fields);
 
         public bool TryDecodeFields<T>(IReadOnlyDictionary<string, byte[]?> encoded, CachePolicy? policy, [MaybeNullWhen(false)] out Dictionary<string, T?> values)
         {
@@ -557,7 +538,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             return true;
         }
 
-        // The multilayer cache removes fields only through a span-key cache; the versioned removal above is the one it calls.
+        // The multilayer cache removes fields only through a span-key cache.
         ValueTask<T?> ISpanKeyHashCache.GetItemAsync<T>(Span<char> cacheKey, string field, CachePolicy? policy, CancellationToken token) where T : default => throw new NotSupportedException();
 
         ValueTask<IDictionary<string, T?>> ISpanKeyHashCache.GetAsync<T>(Span<char> cacheKey, CachePolicy? policy, CancellationToken token) where T : default => throw new NotSupportedException();
@@ -645,7 +626,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             }
         }
 
-        private async ValueTask<VersionedWrite> WriteVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, PeerFieldLimits limits, bool onlyIfAbsent, CancellationToken token)
+        private async ValueTask<VersionedWrite> WriteVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, PeerFieldLimits limits, bool onlyIfAbsent, CancellationToken token, bool counted = true)
         {
             Interlocked.Increment(ref _countedWrites);
             if (Hold is { } hold)
@@ -658,7 +639,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
                 return default;
             }
 
-            var written = Store.Write(cacheKey.Name, (IDictionary<string, string?>)values, options, limits, counted: true, onlyIfAbsent);
+            var written = Store.Write(cacheKey.Name, (IDictionary<string, string?>)values, options, limits, counted, onlyIfAbsent);
             if (AfterWrite?.Invoke((IDictionary<string, string?>)values) is { } after)
             {
                 await after.WaitAsync(token);
@@ -672,11 +653,11 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             return ReportsUnwritten ? written with { Written = false } : written;
         }
 
-        private ValueTask<bool> RemoveFieldsAfter(string key, string[] fields, bool counted)
+        private ValueTask<bool> RemoveFieldsAfter(string key, string[] fields)
         {
             if (RemoveHold is not { } hold)
             {
-                Store.RemoveFields(key, fields, counted);
+                Store.RemoveFields(key, fields);
                 return new ValueTask<bool>(true);
             }
 
@@ -685,7 +666,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             async Task<bool> LaterAsync()
             {
                 await hold;
-                Store.RemoveFields(key, fields, counted);
+                Store.RemoveFields(key, fields);
                 return true;
             }
         }

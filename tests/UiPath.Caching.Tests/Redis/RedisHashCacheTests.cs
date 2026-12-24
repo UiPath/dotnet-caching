@@ -688,7 +688,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     }
 
     [Fact]
-    public async Task RemoveFields_sends_one_HDEL_per_batch_of_fields()
+    public async Task RemoveFields_sends_one_HDEL_per_batch_of_fields_with_the_write_count_in_the_last()
     {
         _redisCacheOptions.HashFieldBatchSize = 3;
         Sut = null;
@@ -697,11 +697,12 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
 
         (await Sut.RemoveFieldsAsync<string>(_cacheKey, fields, testContextAccessor.Current.CancellationToken)).Should().BeTrue();
 
-        var sizes = _database.ReceivedCalls()
+        var removed = _database.ReceivedCalls()
             .Where(c => c.GetMethodInfo().Name == nameof(IDatabaseAsync.HashDeleteAsync))
-            .Select(c => ((RedisValue[])c.GetArguments()[1]!).Length)
+            .Select(c => ((RedisValue[])c.GetArguments()[1]!).Select(f => (string)f!).ToArray())
             .ToArray();
-        sizes.Should().Equal(3, 3, 1);
+        removed.Should().BeEquivalentTo([["f0", "f1", "f2"], ["f3", "f4", "f5"], new[] { "f6", KnownFieldNames.VersionKey }], o => o.WithStrictOrdering());
+        _database.DidNotReceive().CreateTransaction();
     }
 
     [Fact]
@@ -748,7 +749,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _transaction.AddCondition(Arg.Any<Condition>()).Returns((ConditionResult)null!);
         var values = new Dictionary<string, string?> { ["f"] = "v" };
 
-        var written = await Sut.FillVersionedAsync(_cacheKey, values, new HashCacheEntryOptions(ExpireTime: Now.AddMinutes(5)), policy: null, new PeerFieldLimits(2, 1024), testContextAccessor.Current.CancellationToken);
+        var written = await Sut.FillVersionedAsync(_cacheKey, values, new HashCacheEntryOptions(ExpireTime: Now.AddMinutes(5)), policy: null, new PeerFieldLimits(2, 1024), counted: true, testContextAccessor.Current.CancellationToken);
 
         written.Written.Should().Be(committed);
         written.Existed.Should().Be(!committed, "a transaction whose condition fails found the key held");
@@ -763,7 +764,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     {
         var values = new Dictionary<string, string?> { ["f"] = "v" };
 
-        var written = await Sut.FillVersionedAsync(_cacheKey, values, new HashCacheEntryOptions(ExpireTime: Now.AddMinutes(-1)), policy: null, new PeerFieldLimits(2, 1024), testContextAccessor.Current.CancellationToken);
+        var written = await Sut.FillVersionedAsync(_cacheKey, values, new HashCacheEntryOptions(ExpireTime: Now.AddMinutes(-1)), policy: null, new PeerFieldLimits(2, 1024), counted: true, testContextAccessor.Current.CancellationToken);
 
         written.Written.Should().BeFalse();
         written.Existed.Should().BeFalse();
@@ -792,7 +793,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         _database.KeyRenameAsync(Arg.Any<RedisKey>(), Arg.Any<RedisKey>(), Arg.Any<When>(), Arg.Any<CommandFlags>()).Returns(renamed);
         var values = Enumerable.Range(0, 8).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
 
-        var written = await Sut.FillVersionedAsync(_cacheKey, values, new HashCacheEntryOptions(ExpireTime: Now.AddMinutes(5), SetOption: HashCacheSetOption.HashReplace), policy: null, new PeerFieldLimits(2, 1024), testContextAccessor.Current.CancellationToken);
+        var written = await Sut.FillVersionedAsync(_cacheKey, values, new HashCacheEntryOptions(ExpireTime: Now.AddMinutes(5), SetOption: HashCacheSetOption.HashReplace), policy: null, new PeerFieldLimits(2, 1024), counted: true, testContextAccessor.Current.CancellationToken);
 
         written.Written.Should().Be(renamed);
         written.Existed.Should().Be(!renamed);

@@ -94,9 +94,7 @@ internal sealed partial class MultilayerHashCache
                 {
                     try
                     {
-                        var removed = s.Cache._versioned is { } versioned
-                            ? await versioned.RemoveFieldsVersionedAsync<T>(s.Options.CacheKey, s.Fields, s.Options.Token).ConfigureAwait(false)
-                            : await s.Inner.RemoveFieldsAsync<T>(s.Options.CacheKey, s.Fields, s.Options.Token).ConfigureAwait(false);
+                        var removed = await s.Inner.RemoveFieldsAsync<T>(s.Options.CacheKey, s.Fields, s.Options.Token).ConfigureAwait(false);
                         return (true, removed, false);
                     }
                     catch (OperationCanceledException) when (s.Options.Token.IsCancellationRequested)

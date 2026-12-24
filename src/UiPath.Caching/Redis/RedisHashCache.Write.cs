@@ -28,7 +28,7 @@ internal sealed partial class RedisHashCache
         }
     }
 
-    private static void QueueHashWrite(ITransaction transaction, RedisKey redisKey, HashEntry[] hashEntries, HashCacheSetOption setOption, bool dropMetadata, List<Task>? commands)
+    private static void QueueHashWrite(ITransaction transaction, RedisKey redisKey, HashEntry[] hashEntries, HashCacheSetOption setOption, bool dropMetadata, bool counted, List<Task>? commands)
     {
         var flags = QueuedFlags(commands);
         if (setOption == HashCacheSetOption.KeyReplace)
@@ -43,7 +43,10 @@ internal sealed partial class RedisHashCache
         commands?.Add(stored);
         if (setOption == HashCacheSetOption.HashReplace)
         {
-            var cleared = transaction.HashDeleteAsync(redisKey, KnownFieldNames.TagsKey, flags);
+            // A merge that is not counted ends the epoch, so no copy that missed it is one write behind the next.
+            Task cleared = counted
+                ? transaction.HashDeleteAsync(redisKey, KnownFieldNames.TagsKey, flags)
+                : transaction.HashDeleteAsync(redisKey, [KnownFieldNames.TagsKey, KnownFieldNames.VersionKey], flags);
             cleared.Forget();
             commands?.Add(cleared);
             if (dropMetadata)
@@ -402,8 +405,9 @@ internal sealed partial class RedisHashCache
             commands = [with(capacity)];
         }
 
-        QueueHashWrite(transaction, write.Key, write.Entries, write.SetOption, write.DropMetadata, commands);
-        if (write.Report is not null)
+        var counted = write.Report is { Counts: true };
+        QueueHashWrite(transaction, write.Key, write.Entries, write.SetOption, write.DropMetadata, counted, commands);
+        if (counted)
         {
             transaction.HashSetAsync(write.Key, KnownFieldNames.VersionKey, HashVersion.NewEpochSeed(), When.NotExists, CommandFlags.DemandMaster).Forget();
             write.Counted = transaction.HashIncrementAsync(write.Key, KnownFieldNames.VersionKey, 1, CommandFlags.DemandMaster);

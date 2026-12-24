@@ -69,7 +69,7 @@ internal sealed partial class MultilayerHashCache
                 return (FillState.Superseded, default);
             }
 
-            counted = await tier.FillVersionedAsync<T?>(options.CacheKey, values, new HashCacheEntryOptions(options.Expiration, null, options.Metadata, options.SetOption), policy, _peerLimits, options.Token).ConfigureAwait(false);
+            counted = await tier.FillVersionedAsync<T?>(options.CacheKey, values, new HashCacheEntryOptions(options.Expiration, null, options.Metadata, options.SetOption), policy, _peerLimits, _versioned is not null, options.Token).ConfigureAwait(false);
             if (_versioned is not null)
             {
                 keeper.Returned(options.CacheKey.Name, counted.Written ? counted.Version : 0);
@@ -208,7 +208,7 @@ internal sealed partial class MultilayerHashCache
                 return false;
             }
 
-            var counted = await tier.FillVersionedAsync<T?>(options.CacheKey, values, new HashCacheEntryOptions(options.Expiration, null, options.Metadata, options.SetOption), policy, _peerLimits, token).ConfigureAwait(false);
+            var counted = await tier.FillVersionedAsync<T?>(options.CacheKey, values, new HashCacheEntryOptions(options.Expiration, null, options.Metadata, options.SetOption), policy, _peerLimits, _versioned is not null, token).ConfigureAwait(false);
             local.Counted = counted;
             Returned(options.CacheKey.Name, local.Pending, counted.Written ? counted.Version : 0);
             if (counted.Existed)
