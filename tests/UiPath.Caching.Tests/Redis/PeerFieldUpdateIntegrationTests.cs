@@ -303,8 +303,65 @@ public sealed class PeerFieldUpdateIntegrationTests(RedisContainerFixture fixtur
         (await Raw(key, "_version_")).Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(false, 1000)]
+    [InlineData(false, 2)]
+    [InlineData(true, 1000)]
+    public async Task With_the_option_off_a_fill_leaves_no_count(bool background, int fieldBatch)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var writer = Node("a", peerFieldUpdates: false, fieldBatch: fieldBatch);
+        var key = Unique();
+        var fields = Fields(("a", "1"), ("b", "2"), ("c", "3"));
+
+        await writer.Hashes.GetOrAddAsync<string>(key, _ => Task.FromResult<IDictionary<string, string?>>(fields), new CachePolicy { BackgroundDistributedWrite = background }, Ct);
+
+        (await UntilAsync(async () => await RawField(key, "c") is not null)).Should().BeTrue();
+        (await Raw(key, "_version_")).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(1000)]
+    [InlineData(2)]
+    public async Task A_merge_that_is_not_counted_ends_the_epoch_so_no_copy_is_one_write_behind_the_next(int fieldBatch)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var counting = Node("a", peerFieldUpdates: true);
+        var other = Node("b", peerFieldUpdates: false, fieldBatch: fieldBatch);
+        var key = Unique();
+        await counting.Hashes.SetAsync<string>(key, Fields(("a", "1")), TimeSpan.FromMinutes(10), Ct);
+        var first = await Epoch(key);
+
+        (await other.Hashes.SetAsync<string>(key, Fields(("b", "2"), ("c", "3"), ("d", "4")), Merge, Ct)).Should().BeTrue();
+
+        (await Raw(key, "_version_")).Should().BeNull();
+        await counting.Hashes.SetAsync<string>(key, Fields(("e", "5")), Merge, Ct);
+        (await Epoch(key)).Should().BePositive().And.NotBe(first);
+        (await counting.Redis.GetAsync<string>(key, Ct)).Should().HaveCount(5);
+    }
+
     [Fact]
-    public async Task Removing_fields_counts_the_write_and_the_peer_drops_its_copy_and_a_missing_key_is_not_made()
+    public async Task Fields_removed_while_other_writes_change_the_hash_are_gone()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var remover = Node("a", peerFieldUpdates: true);
+        var writer = Node("b", peerFieldUpdates: true);
+        var key = Unique();
+        const int rounds = 200;
+        await remover.Hashes.SetAsync<string>(key, Enumerable.Range(0, rounds).ToDictionary(i => $"f{i}", i => (string?)"1"), TimeSpan.FromMinutes(10), Ct);
+
+        for (var i = 0; i < rounds; i++)
+        {
+            var writing = writer.Hashes.SetAsync<string>(key, Fields(("w", $"{i}")), Merge, Ct).AsTask();
+            var removing = remover.Hashes.RemoveFieldsAsync<string>(key, [$"f{i}"], Ct).AsTask();
+            (await Task.WhenAll(writing, removing)).Should().OnlyContain(done => done);
+        }
+
+        (await remover.Redis.GetAsync<string>(key, Ct)).Keys.Should().BeEquivalentTo(["w"]);
+    }
+
+    [Fact]
+    public async Task Removing_fields_ends_the_epoch_and_the_peer_drops_its_copy_and_a_missing_key_is_not_made()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         var writer = Node("a", peerFieldUpdates: true);
@@ -315,7 +372,7 @@ public sealed class PeerFieldUpdateIntegrationTests(RedisContainerFixture fixtur
 
         (await writer.Hashes.RemoveFieldsAsync<string>(key, ["b"], Ct)).Should().BeTrue();
 
-        (await Counted(key)).Should().Be(2);
+        (await Raw(key, "_version_")).Should().BeNull();
         (await UntilAsync(async () => (await peer.Hashes.GetAsync<string>(key, Ct)).Count == 2)).Should().BeTrue();
         (await peer.Redis.TimeToLiveAsync<string>(key, Ct)).Should().BeGreaterThan(TimeSpan.Zero);
         var missing = Unique();
@@ -326,19 +383,22 @@ public sealed class PeerFieldUpdateIntegrationTests(RedisContainerFixture fixtur
     }
 
     [Theory]
-    [InlineData(1, 4)]
-    [InlineData(2, 1)]
-    [InlineData(3, 2)]
-    public async Task Removing_the_last_field_of_a_counted_hash_removes_the_key_and_no_version_is_left_alone(int fields, int fieldBatch)
+    [InlineData(1, 4, true)]
+    [InlineData(2, 1, true)]
+    [InlineData(3, 2, true)]
+    [InlineData(1, 4, false)]
+    [InlineData(3, 2, false)]
+    public async Task Removing_the_last_field_of_a_counted_hash_removes_the_key_and_no_version_is_left_alone(int fields, int fieldBatch, bool counts)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         var writer = Node("a", peerFieldUpdates: true, fieldBatch: fieldBatch);
+        var remover = counts ? writer : Node("b", peerFieldUpdates: false, fieldBatch: fieldBatch);
         var key = Unique();
         var names = Enumerable.Range(0, fields).Select(i => $"f{i}").ToArray();
         await writer.Hashes.SetAsync<string>(key, names.ToDictionary(n => n, n => (string?)"1"), TimeSpan.FromMinutes(10), Ct);
         await writer.Hashes.SetAsync<string>(key, Fields(("x", "1")), Merge, Ct);
 
-        (await writer.Hashes.RemoveFieldsAsync<string>(key, [.. names, "x"], Ct)).Should().BeTrue();
+        (await remover.Hashes.RemoveFieldsAsync<string>(key, [.. names, "x"], Ct)).Should().BeTrue();
 
         (await writer.Redis.ContainsAsync<string>(key, Ct)).Should().BeFalse();
         (await Raw(key, "_version_")).Should().BeNull();

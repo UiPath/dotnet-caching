@@ -131,7 +131,7 @@ public sealed class SafeFillRedisIntegrationTests(RedisContainerFixture fixture)
         var key = (CacheKey)$"it-{Guid.NewGuid():N}";
         (await inner.SetVersionedAsync<string>(key, new Dictionary<string, string?> { ["z"] = "0" }, new HashCacheEntryOptions(ExpireTime: _time.GetUtcNow().AddMinutes(5)), null, new PeerFieldLimits(8, 1024), Ct)).Written.Should().BeTrue();
 
-        var filled = await inner.FillVersionedAsync<string>(key, new Dictionary<string, string?> { ["a"] = "1" }, new HashCacheEntryOptions(ExpireTime: _time.GetUtcNow().AddSeconds(-1)), null, new PeerFieldLimits(8, 1024), Ct);
+        var filled = await inner.FillVersionedAsync<string>(key, new Dictionary<string, string?> { ["a"] = "1" }, new HashCacheEntryOptions(ExpireTime: _time.GetUtcNow().AddSeconds(-1)), null, new PeerFieldLimits(8, 1024), counted: true, Ct);
 
         filled.Written.Should().BeFalse();
         (await Raw.HashExistsAsync(HashKey(key), "z")).Should().BeTrue("a fill of an absent key deletes nothing it did not find absent");

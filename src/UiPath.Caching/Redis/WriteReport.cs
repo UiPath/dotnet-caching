@@ -8,6 +8,9 @@ internal sealed class WriteReport(PeerFieldLimits limits)
     /// <summary>The write fills an absent key and leaves a held one alone.</summary>
     public bool OnlyIfAbsent { get; init; }
 
+    /// <summary>Off, the write reports whether the key was held and leaves no count.</summary>
+    public bool Counts { get; init; } = true;
+
     /// <summary>The write replaces a hash only while it holds the tag marker.</summary>
     public bool OnlyIfTagged { get; init; }
 

@@ -49,10 +49,11 @@ public sealed class InnerTierTests
     }
 
     [Fact]
-    public void Versioned_writes_need_peer_field_updates_switched_on()
+    public void Versioned_writes_are_on_by_default_and_stop_with_peer_field_updates_off()
     {
         var cache = FullFeatured();
 
+        InnerTier.For(cache, new InMemoryRedisCacheOptions()).Versioned.Should().BeSameAs(cache);
         InnerTier.For(cache, new InMemoryRedisCacheOptions { PeerFieldUpdates = false }).Versioned.Should().BeNull();
         InnerTier.For(cache).Versioned.Should().BeNull();
     }
@@ -118,13 +119,10 @@ public sealed class InnerTierTests
         public ValueTask<VersionedWrite> SetVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, CancellationToken token = default) =>
             throw new NotSupportedException();
 
-        public ValueTask<VersionedWrite> FillVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, CancellationToken token = default) =>
+        public ValueTask<VersionedWrite> FillVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, CachePolicy? policy, PeerFieldLimits limits, bool counted, CancellationToken token = default) =>
             throw new NotSupportedException();
 
         public ValueTask<bool> RemoveIfUnreadableAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token) =>
-            throw new NotSupportedException();
-
-        public ValueTask<bool> RemoveFieldsVersionedAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token = default) =>
             throw new NotSupportedException();
 
         public bool TryDecodeFields<T>(IReadOnlyDictionary<string, byte[]?> encoded, CachePolicy? policy, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out Dictionary<string, T?> values) =>

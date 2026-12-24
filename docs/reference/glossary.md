@@ -96,7 +96,7 @@ A cache with a local tier in front of a distributed one. `InMemoryRedis` is the 
 
 ### Peer field update
 
-A write that tells the other nodes which hash fields it wrote, so a node whose local copy is exactly one write behind patches the copy instead of dropping it. Opt in with `PeerFieldUpdates`. See [version / epoch](#version--epoch).
+A write that tells the other nodes which hash fields it wrote, so a node whose local copy is exactly one write behind patches the copy instead of dropping it. On by default, see `PeerFieldUpdates` in [settings](settings.md). See [version / epoch](#version--epoch).
 
 ### Per-topic overlay
 
@@ -166,4 +166,4 @@ The `ETag` and `LastModified` values that identify the source version of a cache
 
 ### Version / epoch
 
-A hash's version counts its writes, kept in the reserved `_version_` field. The high bits are the epoch, drawn when a write makes the hash. A hash made again after a removal, expiry or eviction has a new epoch.
+A hash's version counts its writes, kept in the reserved `_version_` field. The high bits are the epoch, drawn when a write makes the hash. A hash made again after a removal, expiry or eviction has a new epoch, and so has one that lost fields to `RemoveFieldsAsync`.

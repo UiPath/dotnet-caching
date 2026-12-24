@@ -93,9 +93,18 @@ internal sealed partial class RedisHashCache
                 return false;
             }
 
+            var counted = report is { Counts: true };
+            if (!counted && setOption == HashCacheSetOption.HashReplace)
+            {
+                pending.Add(Database.HashDeleteAsync(target, KnownFieldNames.VersionKey, CommandFlags.DemandMaster));
+            }
+
             await ObserveAllAsync(pending).ConfigureAwait(false);
-            // Apart from the chunks, which are not atomic as a whole; the write reads as unversioned if the key is already gone.
-            report?.Version = await CountWriteAsync(target).ConfigureAwait(false);
+            if (counted)
+            {
+                // Apart from the chunks, which are not atomic as a whole; the write reads as unversioned if the key is already gone.
+                report!.Version = await CountWriteAsync(target).ConfigureAwait(false);
+            }
 
             if (setOption == HashCacheSetOption.KeyReplace)
             {

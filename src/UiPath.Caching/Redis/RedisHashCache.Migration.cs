@@ -195,7 +195,7 @@ internal sealed partial class RedisHashCache : IMigrationHashCache
         {
             trace.MarkSent();
             // The chunks are not issued through the write pipeline, so a hung server is told apart from a refused delete by the caller's token.
-            await DeleteFieldsAsync(redisKey, fields, versioned: false, token).AsTask().WaitAsync(token).ConfigureAwait(false);
+            await DeleteFieldsAsync(redisKey, fields, token).AsTask().WaitAsync(token).ConfigureAwait(false);
             trace.MarkAnswered(true);
             return true;
         }

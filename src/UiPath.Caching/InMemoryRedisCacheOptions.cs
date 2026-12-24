@@ -78,8 +78,8 @@ public class InMemoryRedisCacheOptions : IMultilayerCacheOptions, IMemoryCacheOp
     public int? BatchTopicInvalidationThreshold { get; set; }
 
     /// <summary>A small <c>HashReplace</c> write tells the other nodes which fields it wrote, and a node holding the hash adds them to its copy instead of dropping it, when its copy is exactly one write behind; any other copy is dropped.</summary>
-    /// <remarks>Every write of a hash then also counts the hash's writes in a reserved <c>_version_</c> field. Set it only once every node that writes the hashes knows it: a write by a node that does not count leaves the copies of the others to be dropped by its event.</remarks>
-    public bool PeerFieldUpdates { get; set; }
+    /// <remarks>On by default. Every write of a hash then also counts the hash's writes in a reserved <c>_version_</c> field. In a rolling upgrade, turn it off until every node runs 4.0.0: a node before 3.1.0 takes that field for one of the hash's own, and a 3.1 node with the option off changes fields without a count.</remarks>
+    public bool PeerFieldUpdates { get; set; } = true;
 
     /// <summary>With Redis Active-Active, a node drops its local copy of a key again this long after a peer's invalidation of it, as well as at once, so a copy refilled from a replica that had not yet received the write is dropped and read again; null keeps the single drop.</summary>
     /// <remarks>Set it above the replication lag, for example one second. It costs one extra Redis read per remote invalidation. Zero and negative values are rejected.</remarks>

@@ -855,18 +855,16 @@ public class PeerFieldUpdateTests
     }
 
     [Fact]
-    public async Task Removing_fields_counts_a_write_and_drops_the_writer_s_and_the_peer_s_copies()
+    public async Task Removing_fields_ends_the_epoch_and_drops_the_writer_s_and_the_peer_s_copies()
     {
         using var c = new PeerCluster(Clock);
         var (writer, peer) = (c.Add("a"), c.Add("b"));
         await Seed(writer);
         await peer.Cache.GetAsync<string>("k", Awaited, Ct);
-        var before = c.Redis.Version();
 
         (await writer.Cache.RemoveFieldsAsync<string>("k", ["a"], Ct)).Should().BeTrue();
 
-        writer.Inner.CountedRemovals.Should().Be(1);
-        c.Redis.Version().Should().Be(before + 1);
+        c.Redis.Version().Should().Be(0);
         writer.Published[^1].Type.Should().Be(KnownEventTypes.CacheRemoved);
         (await peer.Cache.GetAsync<string>("k", Awaited, Ct)).Should().BeEquivalentTo(Fields(("b", "2")));
         peer.InnerReads.Should().Be(2);
@@ -875,7 +873,7 @@ public class PeerFieldUpdateTests
     }
 
     [Fact]
-    public async Task Copies_read_after_a_field_removal_are_at_its_count_and_take_the_next_write_on_both_nodes()
+    public async Task Copies_read_after_a_field_removal_are_read_again_after_the_first_write_and_take_the_ones_after_it()
     {
         using var c = new PeerCluster(Clock);
         var (writer, peer) = (c.Add("a"), c.Add("b"));
@@ -886,12 +884,23 @@ public class PeerFieldUpdateTests
 
         await Add(writer, ("c", "3"));
         await Add(peer, ("d", "4"));
+        await writer.Settled();
+        await peer.Settled();
 
         var expected = Fields(("b", "2"), ("c", "3"), ("d", "4"));
         (await peer.Cache.GetAsync<string>("k", Awaited, Ct)).Should().BeEquivalentTo(expected);
         (await writer.Cache.GetAsync<string>("k", Awaited, Ct)).Should().BeEquivalentTo(expected);
-        peer.InnerReads.Should().Be(1);
-        writer.InnerReads.Should().Be(1);
+        var (peerReads, writerReads) = (peer.InnerReads, writer.InnerReads);
+
+        await Add(writer, ("e", "5"));
+        await writer.Settled();
+        await peer.Settled();
+
+        expected = Fields(("b", "2"), ("c", "3"), ("d", "4"), ("e", "5"));
+        (await peer.Cache.GetAsync<string>("k", Awaited, Ct)).Should().BeEquivalentTo(expected);
+        (await writer.Cache.GetAsync<string>("k", Awaited, Ct)).Should().BeEquivalentTo(expected);
+        peer.InnerReads.Should().Be(peerReads);
+        writer.InnerReads.Should().Be(writerReads);
         c.Redis.Fields().Should().BeEquivalentTo(expected);
     }
 
@@ -1031,6 +1040,32 @@ public class PeerFieldUpdateTests
         writer.Inner.PlainWrites.Should().Be(2);
         c.Redis.CountedWrites.Should().Be(0);
         writer.Published.Should().OnlyContain(e => e.Data!.Properties == null);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_copy_that_missed_an_uncounted_change_is_dropped_on_the_next_write_instead_of_patched(bool removal)
+    {
+        using var c = new PeerCluster(Clock);
+        var (writer, peer) = (c.Add("a"), c.Add("b"));
+        await Seed(writer);
+        await peer.Cache.GetAsync<string>("k", AwaitedDropping, Ct);
+
+        // No event tells of it.
+        if (removal)
+        {
+            c.Redis.RemoveFields(c.Redis.Key(), ["a"]);
+        }
+        else
+        {
+            c.Redis.WriteUncounted(c.Redis.Key(), Fields(("a", "9")), new HashCacheEntryOptions(ExpireTime: c.Redis.Expiration(), SetOption: HashCacheSetOption.HashReplace));
+        }
+
+        await Add(writer, AwaitedDropping, ("c", "3"));
+
+        (await peer.Cache.GetAsync<string>("k", AwaitedDropping, Ct)).Should().BeEquivalentTo(removal ? Fields(("b", "2"), ("c", "3")) : Fields(("a", "9"), ("b", "2"), ("c", "3")));
+        peer.InnerReads.Should().Be(2);
     }
 
     [Fact]
