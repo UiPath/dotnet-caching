@@ -633,9 +633,9 @@ cannot read the value misses and regenerates it (see [rolling a serializer out](
 Setting `Write` back to `json` keeps values already stored as MessagePack readable while the default JSON proxy is in use; with a custom `ISerializerProxy` registered, headers are only recognized under a policy that writes a non-JSON format, so under `Write = "json"` those values go to your proxy and read as misses.
 
 MessagePack checks nullable annotations and required members; JSON accepts a null in any reference member. A value with a null in
-a member declared non-nullable (`string Name`) cannot be written: a string cache logs the failure and does not cache the value,
-so `GetOrAdd` runs its generator every time, and a hash cache throws to the caller. A stored value with such a null, or without a
-`required` member or a constructor parameter that has no default, is a miss. Declare a member that can be null as nullable
+a member declared non-nullable (`string Name`) cannot be written: the cache logs the failure and does not store the value, so
+`GetOrAdd` runs its generator every time. A stored value with such a null, or without a `required` member or a constructor
+parameter that has no default, is a miss. Declare a member that can be null as nullable
 before you move its policy to MessagePack. To turn the checks off, supply `SerializerOptions` whose
 `MessagePackFormatterResolver` sets `ValidateNullableAnnotations` and `ValidateRequiredMembers` to `false`.
 

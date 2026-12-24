@@ -413,19 +413,28 @@ public class RedisHashCacheSerializerTests(ITestContextAccessor testContextAcces
     }
 
     [Fact]
-    public async Task A_field_that_fails_to_serialize_throws_from_SetAsync_and_GetOrAdd()
+    public async Task A_field_that_fails_to_serialize_is_not_cached_and_GetOrAdd_still_returns_it()
     {
+        var logger = Substitute.For<ILogger<RedisHashCache>>();
+        logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
         var registry = new ValueSerializerRegistry([RegistryEntry.Of("bad", new ThrowingValueSerializer())]);
-        var sut = Create(registry);
+        var sut = Create(registry, logger: logger);
         var written = CaptureWrites();
         _database.HashGetAllAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns([]);
         var policy = ReadingPolicy(registry, "bad");
+        var expiration = _time.GetUtcNow().AddMinutes(1);
         var fields = new Dictionary<string, string?> { ["a"] = "x" };
 
-        await FluentActions.Awaiting(async () => await sut.SetAsync("k", fields, new HashCacheEntryOptions(_time.GetUtcNow().AddMinutes(5)), policy, Token)).Should().ThrowAsync<NotSupportedException>();
-        await FluentActions.Awaiting(async () => await sut.GetOrAddAsync<string>("k", _ => Task.FromResult<IDictionary<string, string?>>(fields), _time.GetUtcNow().AddMinutes(1), HashCacheSetOption.HashReplace, policy, Token)).Should().ThrowAsync<NotSupportedException>();
+        var stored = await sut.SetAsync("k", fields, expiration, policy, Token);
+        var storedWithOptions = await sut.SetAsync("k", fields, new HashCacheEntryOptions(expiration), policy, Token);
+        var values = await sut.GetOrAddAsync<string>("k", _ => Task.FromResult<IDictionary<string, string?>>(fields), expiration, HashCacheSetOption.HashReplace, policy, Token);
 
+        stored.Should().BeFalse();
+        storedWithOptions.Should().BeFalse();
+        values.Should().Equal(fields);
         written.Should().BeEmpty();
+        AssertNothingDeleted();
+        logger.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(ILogger.Log) && call.GetArguments()[3] is NotSupportedException).Should().Be(3);
     }
 
     [Fact]

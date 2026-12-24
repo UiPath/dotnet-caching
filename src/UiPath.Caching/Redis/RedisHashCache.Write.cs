@@ -68,7 +68,18 @@ internal sealed partial class RedisHashCache
         var setOption = values.Count == 0 && CachesNulls && !metadataMerge ? HashCacheSetOption.KeyReplace : options.SetOption;
 
         // Everything that can throw runs before the fields and the metadata rent buffers, which SetInnerAsync then owns.
-        var (entries, payloads) = SerializeFields(values, metadata, writer);
+        HashEntry[] entries;
+        SerializedPayload[] payloads;
+        try
+        {
+            (entries, payloads) = SerializeFields(values, metadata, writer);
+        }
+        catch (Exception ex) when (trace is null)
+        {
+            // A write that is traced reports the failure itself, as one that was not sent.
+            return NotSerialized<T>(ex);
+        }
+
         if (requested is not null && metadata is null && setOption == HashCacheSetOption.HashReplace)
         {
             // A replacement too large for one transaction drops the stale metadata field after its chunks, since it is not atomic anyway.
@@ -85,8 +96,27 @@ internal sealed partial class RedisHashCache
         NotCacheableException.ThrowIfNotCacheable<T>();
         HashFields.ValidateForWrite(values);
         var redisKey = ToRedisKey(cacheKey, token);
-        var (hashEntries, payloads) = SerializeFields(values, metadata: null, FormatFor(policy, forWrite: true).Writer);
-        return SetInnerAsync<T>(cacheKey, redisKey, hashEntries, payloads, HashCacheSetOption.KeyReplace, effective, token);
+        var writer = FormatFor(policy, forWrite: true).Writer;
+        HashEntry[] entries;
+        SerializedPayload[] payloads;
+        try
+        {
+            (entries, payloads) = SerializeFields(values, metadata: null, writer);
+        }
+        catch (Exception ex)
+        {
+            return NotSerialized<T>(ex);
+        }
+
+        return SetInnerAsync<T>(cacheKey, redisKey, entries, payloads, HashCacheSetOption.KeyReplace, effective, token);
+    }
+
+    /// <summary>As a string write does, a value that cannot be serialized is logged and counted as a failed write, and what is stored stays.</summary>
+    private ValueTask<bool> NotSerialized<T>(Exception ex)
+    {
+        LogRedisHashCacheException(ex);
+        StartOperation<T>(nameof(SetAsync)).Track(false);
+        return new ValueTask<bool>(false);
     }
 
     /// <summary>One entry per field, then the metadata entry when there is metadata; the payloads go back once the write has completed.</summary>
