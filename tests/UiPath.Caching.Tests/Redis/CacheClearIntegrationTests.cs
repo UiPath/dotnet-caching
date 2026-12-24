@@ -162,7 +162,7 @@ public sealed class CacheClearIntegrationTests(RedisContainerFixture fixture) : 
 
     private static string Prefix(string name)
     {
-        FactoryCacheKeyspace.TryPrefixOf(new PrefixCacheKeyStrategy(name), out var prefix, out var reason).Should().BeTrue(reason);
+        FactoryCacheKeyspace.TryPrefixOf<Item>(new PrefixCacheKeyStrategy(name), out var prefix, out var reason, out _).Should().BeTrue(reason);
         return prefix!;
     }
 

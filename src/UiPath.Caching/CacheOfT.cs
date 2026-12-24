@@ -247,9 +247,9 @@ public class Cache<T> : ICache<T>, ISpanKeyCache<T>, IResultCache<T>, ICondition
 
     public ValueTask ClearAsync(CancellationToken token = default)
     {
-        if (!FactoryCacheKeyspace.TryPrefixOf(_cacheKeyStrategy, out var prefix, out var reason))
+        if (!FactoryCacheKeyspace.TryPrefixOf<T>(_cacheKeyStrategy, out var prefix, out var reason, out var failure))
         {
-            throw new NotSupportedException(reason);
+            throw new NotSupportedException(reason, failure);
         }
 
         if (_cache is NullCache)

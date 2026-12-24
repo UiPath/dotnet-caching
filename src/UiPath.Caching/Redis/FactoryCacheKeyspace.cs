@@ -2,8 +2,8 @@ namespace UiPath.Caching.Redis;
 
 /// <summary>The literal text the keys of one cache definition start with, as the application's own key strategies name them.</summary>
 /// <remarks>
-/// Only what can be proved is supported. The definition's key strategy must be a <see cref="PrefixCacheKeyStrategy"/>, whose prefix is fixed text, and the application's Redis key strategy must be a built-in one,
-/// whose only additions to a name are a fixed prefix and, with a shard key format, a hash tag around the whole name. A custom strategy is refused, not probed for a shape.
+/// Only what can be proved is supported. The definition's key strategy must declare a prefix in its <see cref="IKeyLayoutSource.Layout"/> and write it, as <see cref="PrefixCacheKeyStrategy"/> does, and the application's Redis key strategy must be a built-in one,
+/// whose only additions to a name are a fixed prefix and, with a shard key format, a hash tag around the whole name. A custom Redis key strategy is refused, not probed for a shape.
 /// </remarks>
 internal sealed class FactoryCacheKeyspace
 {
@@ -32,34 +32,16 @@ internal sealed class FactoryCacheKeyspace
     /// <summary>Every form the start of a key of the definition can take: unwrapped and, when the format shards, wrapped with the opening brace.</summary>
     public IReadOnlyList<string> HeadForms => Wrapped ? [LiteralHead, Head] : [Head];
 
-    /// <summary>The fixed text <paramref name="strategy"/> puts before every key, or why no such text can be known.</summary>
-    public static bool TryPrefixOf(ICacheKeyStrategy strategy, [NotNullWhen(true)] out string? prefix, [NotNullWhen(false)] out string? reason)
-    {
-        prefix = null;
-        if (strategy is not PrefixCacheKeyStrategy prefixStrategy)
-        {
-            reason = $"The cache names its keys with a {strategy.GetType().Name}, not a PrefixCacheKeyStrategy, so its keys have no fixed start.";
-            return false;
-        }
-
-        var text = prefixStrategy.PrefixWithSeparator;
-        if (PrefixFault(text) is { } fault)
-        {
-            reason = $"The prefix '{text}' {fault}";
-            return false;
-        }
-
-        prefix = text;
-        reason = null;
-        return true;
-    }
+    /// <summary>The fixed text <paramref name="strategy"/> puts before every key of a cache of <typeparamref name="T"/>, or why no such text can be known.</summary>
+    public static bool TryPrefixOf<T>(ICacheKeyStrategy strategy, [NotNullWhen(true)] out string? prefix, [NotNullWhen(false)] out string? reason, out Exception? failure) =>
+        TryPrefixOf(strategy, strategy.GetCacheKey<T>, out prefix, out reason, out failure);
 
     /// <summary>The prefix the key strategy of <paramref name="definition"/> puts before every key.</summary>
-    /// <exception cref="ArgumentException">The strategy is not a prefix strategy, or its prefix is one that the cache key normalization or a hash tag would change.</exception>
+    /// <exception cref="ArgumentException">The layout of the strategy declares no prefix, the strategy does not write the one it declares or throws on a probe, or the cache key normalization or a hash tag would change it.</exception>
     public static string PrefixOf(CacheDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);
-        if (TryPrefixOf(definition.KeyStrategy, out var prefix, out _))
+        if (TryPrefixOf(definition.KeyStrategy, definition.GetCacheKey, out var prefix, out var reason, out var failure))
         {
             return prefix;
         }
@@ -67,8 +49,9 @@ internal sealed class FactoryCacheKeyspace
         throw new ArgumentException(
             definition.KeyStrategy is PrefixCacheKeyStrategy strategy
                 ? $"The prefix '{strategy.PrefixWithSeparator}' of the cache definition '{definition.Name}' {PrefixFault(strategy.PrefixWithSeparator)}"
-                : $"The cache definition '{definition.Name}' names its keys with a {definition.KeyStrategy.GetType().Name}, whose keys an instance move cannot know: use a PrefixCacheKeyStrategy, whose keys all start with its prefix.",
-            nameof(definition));
+                : $"An instance move cannot know the keys of the cache definition '{definition.Name}'. {reason} Use a PrefixCacheKeyStrategy, or a key strategy whose layout declares a prefix and that writes it before the name.",
+            nameof(definition),
+            failure);
     }
 
     public static FactoryCacheKeyspace Of(CacheDefinition definition, IRedisKeyStrategy redis)
@@ -123,10 +106,77 @@ internal sealed class FactoryCacheKeyspace
         return name is not null;
     }
 
+    // The layout says what the strategy means to write, and the probe that it does.
+    private static bool TryPrefixOf(ICacheKeyStrategy strategy, Func<CacheKey, CacheKey> compose, [NotNullWhen(true)] out string? prefix, [NotNullWhen(false)] out string? reason, out Exception? failure)
+    {
+        prefix = null;
+        failure = null;
+        var layout = strategy.Layout;
+        if (layout is null || layout.IsOpaque)
+        {
+            // The built-in strategy reports an opaque layout for a prefix with white space at an edge, which has a reason of its own.
+            reason = strategy is PrefixCacheKeyStrategy builtIn && PrefixFault(builtIn.PrefixWithSeparator) is { } edgeFault
+                ? $"The prefix '{builtIn.PrefixWithSeparator}' {edgeFault}"
+                : NoFixedStart(strategy, "reports an opaque key layout");
+        }
+        else if (layout.Placement != KeyPlacement.Prefix)
+        {
+            reason = NoFixedStart(strategy, "puts the cache part after the name in its key layout");
+        }
+        else if (layout.CachePart.Length == 0)
+        {
+            reason = NoFixedStart(strategy, "declares no cache part in its key layout");
+        }
+        else if (layout.ShardKey)
+        {
+            reason = NoFixedStart(strategy, "wraps a name in a hash tag, as its key layout says");
+        }
+        else if (PrefixFault(layout.Affix) is { } fault)
+        {
+            reason = $"The prefix '{layout.Affix}' {fault}";
+        }
+        else if (ProbeFault(compose, layout, out failure) is { } lack)
+        {
+            reason = NoFixedStart(strategy, lack);
+        }
+        else
+        {
+            prefix = layout.Affix;
+            reason = null;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static string NoFixedStart(ICacheKeyStrategy strategy, string lack) =>
+        $"The key strategy {strategy.GetType().Name} {lack}, so the keys of the cache have no fixed start.";
+
+    // Probed with a key kept as given and with an insensitive one, whatever the default casing: a strategy that composes with WithName keeps the mode, which can change the case of its prefix.
+    private static string? ProbeFault(Func<CacheKey, CacheKey> compose, KeyLayout layout, out Exception? failure)
+    {
+        failure = null;
+        var name = $"Ab{layout.Separator}1";
+        try
+        {
+            return Writes(compose, layout.Affix, CacheKey.Verbatim(name)) && Writes(compose, layout.Affix, new CacheKey(name, CacheKeyCasing.Insensitive))
+                ? null
+                : $"does not write the declared prefix '{layout.Affix}' followed by the unchanged name";
+        }
+        catch (Exception ex) when (ex is not (OutOfMemoryException or OperationCanceledException))
+        {
+            failure = ex;
+            return $"threw on a probe key ({ex.Message})";
+        }
+    }
+
+    private static bool Writes(Func<CacheKey, CacheKey> compose, string affix, CacheKey key) =>
+        string.Equals(compose(key).Name, affix + key.Name, StringComparison.Ordinal);
+
     private static string? PrefixFault(string prefix)
     {
-        // The strategy ends the prefix with its separator, which is never white space, so the character before it is the last one of the prefix itself.
-        if (char.IsWhiteSpace(prefix[0]) || char.IsWhiteSpace(prefix[^2]))
+        // The prefix ends with its separator, and the character before that is the last one of the cache part.
+        if (char.IsWhiteSpace(prefix[0]) || char.IsWhiteSpace(prefix[^2]) || char.IsWhiteSpace(prefix[^1]))
         {
             return "starts or ends with white space, which the cache key normalization trims, so its keys would not start with it.";
         }
