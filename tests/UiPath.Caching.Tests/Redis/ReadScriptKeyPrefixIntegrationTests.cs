@@ -50,7 +50,7 @@ public sealed class ReadScriptKeyPrefixIntegrationTests(RedisContainerFixture fi
     }
 
     /// <summary>A connector over the test's own connection whose database carries a key prefix, as a host's wrapper does.</summary>
-    private sealed class PrefixedConnector(IConnectionMultiplexer mux, string prefix) : IRedisConnector
+    internal sealed class PrefixedConnector(IConnectionMultiplexer mux, string prefix) : IRedisConnector
     {
         public event EventHandler? OnConnectionFailed
         {

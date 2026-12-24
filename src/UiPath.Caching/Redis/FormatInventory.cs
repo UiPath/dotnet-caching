@@ -125,13 +125,7 @@ internal sealed class FormatInventory(
         var stringPattern = prefix + Literally(strings.GetRedisKey(keyPattern).ToString(), name);
         var hashPattern = prefix + Literally(hashes.GetRedisKey(keyPattern).ToString(), name);
         var multiplexer = database.Multiplexer;
-        var primaries = redis.GetPrimaries().ToList();
-        if (primaries.Count == 0)
-        {
-            // A connector written outside this library inherits the empty default, yet its multiplexer knows every shard.
-            primaries = [.. ClusterServers.Nodes(multiplexer.GetServers()).Where(static server => !server.IsReplica && server.IsConnected)];
-        }
-
+        var primaries = ClusterServers.Primaries(redis, multiplexer);
         primaries.Sort(static (a, b) => string.CompareOrdinal(a.EndPoint?.ToString(), b.EndPoint?.ToString()));
         return new(database, multiplexer.GetDatabase(database.Database), prefixBytes, stringPattern, hashPattern, primaries);
     }

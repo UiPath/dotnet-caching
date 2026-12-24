@@ -211,6 +211,12 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         return ClearOwnAsync(cancellationToken);
     }
 
+    ValueTask ICache<T>.ClearAsync(CancellationToken token)
+    {
+        _core.ThrowIfStopped();
+        return ClearAsync(token);
+    }
+
     public void Dispose()
     {
         _subscription?.Dispose();

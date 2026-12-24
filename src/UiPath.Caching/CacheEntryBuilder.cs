@@ -33,4 +33,15 @@ internal sealed class CacheEntryBuilder(
             Expiration = _clock.ToDateTimeOffset(expiration),
         };
     }
+
+    /// <summary>The options of a key as the tiers already hold it, which the key strategy does not compose again.</summary>
+    public CacheEntryOptions BuildStoredEntryOptions<T>(CacheKey storedKey, CancellationToken token) =>
+        new()
+        {
+            CacheKey = storedKey,
+            CallerKey = storedKey,
+            TopicKey = _topicKeyStrategy.GetTopicKey<T>(),
+            Token = token,
+            Expiration = _clock.ToDateTimeOffset(default(DateTimeOffset?)),
+        };
 }

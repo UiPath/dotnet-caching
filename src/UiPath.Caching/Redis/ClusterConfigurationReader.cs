@@ -13,4 +13,9 @@ internal sealed class ClusterConfigurationReader : IClusterTopologyReader
         [.. ((ClusterConfiguration)configuration).Nodes
             .Where(node => node.EndPoint is not null && !node.IsHandshake) // the client does not dial nodes still joining, so a rebuilt connection would not retry them
             .Select(node => node.EndPoint!)];
+
+    public IReadOnlyList<SlotRangeOwner> GetSlotRanges(object configuration) =>
+        [.. ((ClusterConfiguration)configuration).Nodes
+            .Where(node => !node.IsReplica && node.EndPoint is not null)
+            .SelectMany(node => node.Slots, (node, range) => new SlotRangeOwner(node.EndPoint!, range.From, range.To))];
 }

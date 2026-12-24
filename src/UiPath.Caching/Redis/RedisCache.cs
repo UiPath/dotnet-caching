@@ -8,7 +8,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Redis;
 
-internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, IMigrationCache, IFrameTier, IStaleCopyTier
+internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, IMigrationCache, IFrameTier, IStaleCopyTier, IPrefixScanTier, IPrefixClearCache
 {
     private const string WriteStampNeedsMessage = "RedisCacheOptions.WriteStamp needs EntryMetadataEnabled, RemoveTombstone and a FormatNegotiation mode other than Force.";
     private const string LibraryFramesNeedMessage = "The router's library frames need a positive removal grace and a FormatNegotiation mode other than Force.";

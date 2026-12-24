@@ -21,6 +21,8 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
     private readonly List<Node> _nodes = [];
     private readonly CacheEventFormatter _formatter = new();
 
+    internal interface IScanningCache : ICache, IPrefixScanTier;
+
     public SharedStore Store { get; } = new();
 
     /// <summary>Whether the nodes' inner tier leaves remove tombstones, so a fill is told how long its generator ran.</summary>
@@ -31,6 +33,12 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
     /// <summary>Whether each node's inner tier hands back expired copies with a miss, read when the node is built.</summary>
     public bool StaleCopies { get; set; }
+
+    /// <summary>Whether each node's local tier is the library's own memory cache, which lists its keys, with none of the hooks here; read when the node is built.</summary>
+    public bool ListableLocal { get; set; }
+
+    /// <summary>Whether each node's inner tier lists the store's keys by their start, read when the node is built.</summary>
+    public bool Scans { get; set; }
 
     /// <summary>Whether each node's inner tier stamps its writes and takes a replay, read when the node is built.</summary>
     public bool Replays { get; set; }
@@ -155,7 +163,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             Name = name;
             _telemetry = telemetry ?? new RecordingTelemetryProvider();
             var cacheOptions = new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true, SourceUri = new Uri($"urn:node:{name}") };
-            var inner = DispatchProxy.Create<ICache, NodeInner>();
+            var inner = peers.Scans ? DispatchProxy.Create<IScanningCache, NodeInner>() : DispatchProxy.Create<ICache, NodeInner>();
             Inner = (NodeInner)(object)inner;
             Inner.Store = peers.Store;
             Inner.Clock = clock;
@@ -178,7 +186,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             Cache = RunTables.Track(new MultilayerCache(
                 shared ? KnownCacheProviderNames.InMemoryRedis : KnownCacheProviderNames.InMemory,
                 shared ? inner : NullCache.Instance,
-                new KeptMemoryCacheFactory(this, localClock),
+                peers.ListableLocal ? new PlainMemoryCacheFactory(this, localClock) : new KeptMemoryCacheFactory(this, localClock),
                 tokens,
                 topics,
                 events,
@@ -288,6 +296,13 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             private readonly MemoryCacheFactory _inner = new(clock, NullLoggerFactory.Instance);
 
             public IMemoryCache Get(IMemoryCacheOptions memoryOptions) => node.Local = new HookedMemoryCache(node, _inner.Get(memoryOptions));
+        }
+
+        private sealed class PlainMemoryCacheFactory(Node node, TimeProvider clock) : IMemoryCacheFactory
+        {
+            private readonly MemoryCacheFactory _inner = new(clock, NullLoggerFactory.Instance);
+
+            public IMemoryCache Get(IMemoryCacheOptions memoryOptions) => node.Local = _inner.Get(memoryOptions);
         }
 
         private sealed class HookedMemoryCache(Node node, IMemoryCache inner) : IMemoryCache
@@ -512,6 +527,21 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         /// <summary>When set, a removal reaches no store and answers false.</summary>
         public bool RemovesFail { get; set; }
+
+        /// <summary>While set, a single-key set waits for it before it reaches the store.</summary>
+        public Task? BeforeWrite { get; set; }
+
+        /// <summary>What a scan of the store throws, while set.</summary>
+        public Exception? ScanFails { get; set; }
+
+        /// <summary>Run once a scan has listed the store, before its first page is handed over.</summary>
+        public Func<Task>? AfterScan { get; set; }
+
+        /// <summary>The prefix of every scan asked for, in order.</summary>
+        public ConcurrentQueue<string> Scanned { get; } = [];
+
+        /// <summary>The number of keys of every batch removal, in order.</summary>
+        public ConcurrentQueue<int> RemovedBatches { get; } = [];
 
         /// <summary>What the checked removal of an expired copy throws, while set.</summary>
         public Exception? DropFails { get; set; }
@@ -870,6 +900,8 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                         return "Redis";
                     case "Dispose":
                         return null;
+                    case nameof(IPrefixScanTier.ScanNamesAsync):
+                        return Scan((string)args![0]!);
                     case nameof(ICache.GetCacheEntryAsync):
                         return ReadOne.MakeGenericMethod(targetMethod.GetGenericArguments()).Invoke(this, [args![0], args[2]]);
                     case nameof(ICache.GetCacheEntriesAsync):
@@ -879,6 +911,8 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                         return new ValueTask<bool>(false);
                     case nameof(ICache.RemoveAsync) when RemovesFail:
                         return new ValueTask<bool>(false);
+                    case nameof(ICache.SetAsync) when BeforeWrite is { } before && args![0] is CacheKey key:
+                        return new ValueTask<bool>(WriteAfterAsync(before, key, args[1]));
                     case nameof(ICache.SetAsync) when args![0] is CacheKey key:
                         Store.Values[key.Name] = args[1];
                         Store.Changes.Pulse();
@@ -898,6 +932,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                     case nameof(ICache.RemoveAsync) when args![0] is CacheKey key:
                         return RemoveAfter([key]);
                     case nameof(ICache.RemoveAsync):
+                        RemovedBatches.Enqueue(((CacheKey[])args[0]!).Length);
                         return RemoveAfter((CacheKey[])args[0]!);
                     default:
                         throw new NotSupportedException(targetMethod.Name);
@@ -998,6 +1033,35 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             return AfterWrite is { } after ? new(after.ContinueWith(_ => added, TaskScheduler.Default)) : new(added);
         }
 
+        private async Task<bool> WriteAfterAsync(Task before, CacheKey key, object? value)
+        {
+            await before;
+            Store.Values[key.Name] = value;
+            Store.Changes.Pulse();
+            return true;
+        }
+
+        private async IAsyncEnumerable<CacheKey[]> Scan(string namePrefix)
+        {
+            Scanned.Enqueue(namePrefix);
+            await Task.CompletedTask;
+            if (ScanFails is { } failure)
+            {
+                throw failure;
+            }
+
+            var pages = Store.Values.Keys.Where(k => k.StartsWith(namePrefix, StringComparison.Ordinal)).Select(CacheKey.Verbatim).Chunk(500).ToList();
+            if (AfterScan is { } scanned)
+            {
+                await scanned();
+            }
+
+            foreach (var page in pages)
+            {
+                yield return page;
+            }
+        }
+
         private ValueTask<bool> RemoveAfter(CacheKey[] keys)
         {
             return RemoveHold is { } hold ? new ValueTask<bool>(RemoveLaterAsync(hold)) : new ValueTask<bool>(Remove());
@@ -1016,7 +1080,8 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                     removed |= Store.Values.TryRemove(each.Name, out _);
                 }
 
-                return removed;
+                // Redis answers a removal of an absent key as done.
+                return removed || this is IScanningCache;
             }
         }
 

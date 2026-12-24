@@ -8,4 +8,7 @@ internal interface IClusterTopologyReader
     object? GetConfiguration(IServer server);
 
     HashSet<EndPoint> GetMembers(object configuration);
+
+    /// <summary>The slot ranges of the primaries that own at least one slot.</summary>
+    IReadOnlyList<SlotRangeOwner> GetSlotRanges(object configuration);
 }

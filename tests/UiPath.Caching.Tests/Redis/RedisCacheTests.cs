@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Net;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Configuration;
@@ -3410,6 +3411,257 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         return ValueTask.CompletedTask;
     }
 
+    [Fact]
+    public async Task A_clear_with_no_primary_throws()
+    {
+        _connector.GetPrimaries().Returns([]);
+        _database.Multiplexer.GetServers().Returns([]);
+
+        var act = async () => await ((IPrefixClearCache)(ICache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<RedisConnectionException>();
+    }
+
+    [Fact]
+    public async Task A_clear_whose_remove_fails_throws_after_the_scan_ends()
+    {
+        _cacheOptions.RedisKeyStrategyFactory = null;
+        var primary = Substitute.For<IServer>();
+        var scans = 0;
+        primary.ExecuteAsync(Arg.Any<int?>(), "SCAN", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
+            .Returns(_ => ScanReply(++scans == 1 ? "7" : "0", "test:s:roles:a"));
+        _connector.GetPrimaries().Returns([primary]);
+        AnswerThePrefixProbe();
+        _database.KeyDeleteAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>()).Returns(_ => Task.FromException<long>(new RedisException("refused")));
+
+        var act = async () => await ((IPrefixClearCache)(ICache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'roles:'*");
+        scans.Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_clear_whose_primaries_do_not_hold_every_slot_throws_before_any_scan(bool ownerListed)
+    {
+        _cacheOptions.RedisKeyStrategyFactory = null;
+        var primary = ClearPrimary(7000);
+        _connector.GetPrimaries().Returns([primary]);
+        SlotRangeOwner[] held = [new(Node(7000), 0, 8191)];
+        Topology(primary, ownerListed ? [.. held, new(Node(7001), 8192, 16383)] : held);
+        AnswerThePrefixProbe();
+
+        var act = async () => await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<RedisConnectionException>().WithMessage("*do not hold every slot*");
+        primary.ReceivedCalls().Should().NotContain(call => call.GetMethodInfo().Name == nameof(IServer.ExecuteAsync));
+    }
+
+    [Fact]
+    public async Task A_clear_on_a_cluster_node_that_gave_no_slot_map_throws_before_any_scan()
+    {
+        _cacheOptions.RedisKeyStrategyFactory = null;
+        var primary = ClearPrimary(7000);
+        primary.IsConnected.Returns(true);
+        _connector.GetPrimaries().Returns([primary]);
+        AnswerThePrefixProbe();
+
+        var act = async () => await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<RedisConnectionException>().WithMessage("*gave no slot map*");
+        Scans(primary).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_clear_throws_when_a_primary_lost_its_slot_map_during_the_scan()
+    {
+        _cacheOptions.RedisKeyStrategyFactory = null;
+        var first = ClearPrimary(7000);
+        var second = ClearPrimary(7001);
+        first.IsConnected.Returns(true);
+        second.IsConnected.Returns(true);
+        _connector.GetPrimaries().Returns([first, second]);
+        SlotRangeOwner[] map = [new(Node(7000), 0, 8191), new(Node(7001), 8192, 16383)];
+        Topology(first, map);
+        Topology(second, map);
+        var configuration = new object();
+        Sut.TopologyReader!.GetConfiguration(second).Returns(configuration, (object?)null);
+        Sut.TopologyReader.GetSlotRanges(configuration).Returns(map);
+        AnswerThePrefixProbe();
+
+        var act = async () => await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<RedisConnectionException>().WithMessage("*changed during the clear*");
+        Scans(second).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_clear_on_an_unchanged_cluster_that_holds_every_slot_returns()
+    {
+        _cacheOptions.RedisKeyStrategyFactory = null;
+        var primary = ClearPrimary(7000);
+        _connector.GetPrimaries().Returns([primary]);
+        Topology(primary, [new(Node(7000), 0, 16383)], [new(Node(7000), 0, 16383)]);
+        AnswerThePrefixProbe();
+
+        await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        Scans(primary).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_clear_throws_when_a_slot_range_moved_during_the_scan()
+    {
+        _cacheOptions.RedisKeyStrategyFactory = null;
+        var first = ClearPrimary(7000);
+        var second = ClearPrimary(7001);
+        _connector.GetPrimaries().Returns([first, second]);
+        SlotRangeOwner[] before = [new(Node(7000), 0, 8191), new(Node(7001), 8192, 16383)];
+        SlotRangeOwner[] after = [new(Node(7000), 0, 8192), new(Node(7001), 8193, 16383)];
+        Topology(first, before, after);
+        Topology(second, before, after);
+        AnswerThePrefixProbe();
+
+        var act = async () => await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<RedisConnectionException>().WithMessage("*changed during the clear*");
+        Scans(second).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_clear_throws_when_a_primary_joined_during_the_scan()
+    {
+        _cacheOptions.RedisKeyStrategyFactory = null;
+        var first = ClearPrimary(7000);
+        var second = ClearPrimary(7001);
+        _connector.GetPrimaries().Returns(_ => [first], _ => [first, second]);
+        AnswerThePrefixProbe();
+
+        var act = async () => await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<RedisConnectionException>().WithMessage("*changed during the clear*");
+    }
+
+    [Fact]
+    public async Task A_clear_whose_prefix_probe_fails_throws_before_any_scan_or_remove()
+    {
+        _cacheOptions.RedisKeyStrategyFactory = null;
+        var primary = ClearPrimary(7000, "test:s:roles:a");
+        _connector.GetPrimaries().Returns([primary]);
+        _database.ExecuteAsync("ECHO", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
+            .Returns(_ => Task.FromException<RedisResult>(new RedisException("no answer")));
+
+        var act = async () => await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<RedisConnectionException>().WithMessage("*key prefix*");
+        Scans(primary).Should().Be(0);
+        _database.ReceivedCalls().Should().NotContain(call => call.GetMethodInfo().Name == nameof(IDatabase.KeyDeleteAsync));
+    }
+
+    [Fact]
+    public async Task A_clear_whose_prefix_probe_answers_empty_scans_behind_the_configured_prefix()
+    {
+        _cacheOptions.RedisKeyStrategyFactory = null;
+        _cacheOptions.KeyPrefix = "app:";
+        var primary = ClearPrimary(7000);
+        _connector.GetPrimaries().Returns([primary]);
+        AnswerThePrefixProbe();
+
+        await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        primary.ReceivedCalls().Where(IsScan).Should().ContainSingle()
+            .Which.GetArguments()[2].Should().BeAssignableTo<ICollection<object>>()
+            .Which.Should().Contain(argument => argument.ToString()!.StartsWith("app:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_scan_reply_larger_than_a_page_is_handed_over_in_pages_of_500()
+    {
+        _cacheOptions.RedisKeyStrategyFactory = null;
+        var primary = ClearPrimary(7000, [.. Enumerable.Range(0, 501).Select(static i => $"test:s:roles:{i}")]);
+        _connector.GetPrimaries().Returns([primary]);
+        AnswerThePrefixProbe();
+
+        var pages = new List<int>();
+        await foreach (var page in Sut.ScanNamesAsync("roles:", testContextAccessor.Current.CancellationToken))
+        {
+            pages.Add(page.Length);
+        }
+
+        pages.Should().Equal(500, 1);
+    }
+
+    [Fact]
+    public async Task A_clear_cancelled_during_a_page_asks_for_no_further_one()
+    {
+        _cacheOptions.RedisKeyStrategyFactory = null;
+        using var cancelled = new CancellationTokenSource();
+        var primary = ClearPrimary(7000);
+        primary.ExecuteAsync(Arg.Any<int?>(), "SCAN", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
+            .Returns(
+                _ =>
+                {
+                    cancelled.Cancel();
+                    return ScanReply("7");
+                },
+                _ => ScanReply("0"));
+        _connector.GetPrimaries().Returns([primary]);
+        AnswerThePrefixProbe();
+
+        var act = async () => await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", cancelled.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        Scans(primary).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_clear_scans_the_multiplexer_primaries_of_a_connector_that_lists_none()
+    {
+        _cacheOptions.RedisKeyStrategyFactory = null;
+        var primary = Substitute.For<IServer>();
+        primary.IsConnected.Returns(true);
+        primary.ExecuteAsync(Arg.Any<int?>(), "SCAN", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>()).Returns(ScanReply("0"));
+        _connector.GetPrimaries().Returns([]);
+        _database.Multiplexer.GetServers().Returns([primary]);
+        AnswerThePrefixProbe();
+
+        await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        Scans(primary).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_clear_of_an_empty_prefix_is_refused_before_any_scan_or_remove()
+    {
+        _cacheOptions.RedisKeyStrategyFactory = null;
+        var primary = Substitute.For<IServer>();
+        _connector.GetPrimaries().Returns([primary]);
+        var sut = Sut;
+
+        var clear = async () => await sut.ClearAsync<string>(string.Empty, testContextAccessor.Current.CancellationToken);
+        var scan = async () => await sut.ScanNamesAsync(string.Empty, testContextAccessor.Current.CancellationToken).GetAsyncEnumerator(testContextAccessor.Current.CancellationToken).MoveNextAsync();
+
+        await clear.Should().ThrowExactlyAsync<ArgumentException>();
+        await scan.Should().ThrowExactlyAsync<ArgumentException>();
+        primary.ReceivedCalls().Should().BeEmpty();
+        _database.ReceivedCalls().Should().NotContain(call => call.GetMethodInfo().Name == nameof(IDatabase.KeyDeleteAsync));
+    }
+
+    [Fact]
+    public async Task A_clear_under_a_custom_redis_key_format_says_the_keys_cannot_be_found_by_prefix()
+    {
+        var primary = Substitute.For<IServer>();
+        _connector.GetPrimaries().Returns([primary]);
+        AnswerThePrefixProbe();
+
+        var act = async () => await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        (await act.Should().ThrowAsync<NotSupportedException>()).Which.Message.Should()
+            .Be("The cache cannot be cleared: its Redis key format does not let its keys be found by prefix.");
+        primary.ReceivedCalls().Should().NotContain(call => call.GetMethodInfo().Name == nameof(IServer.ExecuteAsync));
+    }
+
     public ValueTask InitializeAsync()
     {
         // A lifetime of whole seconds, as a caller gives: a generated TimeSpan of a few ticks is under the 1 ms a write can send.
@@ -3460,6 +3712,37 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         _connector.IsConnected.Returns(ctx => _isConnected);
         return ValueTask.CompletedTask;
     }
+
+    private static IPEndPoint Node(int port) => new(IPAddress.Loopback, port);
+
+    private static IServer ClearPrimary(int port, params string[] keys)
+    {
+        var primary = Substitute.For<IServer>();
+        primary.ServerType.Returns(ServerType.Cluster);
+        primary.EndPoint.Returns(Node(port));
+        primary.ExecuteAsync(Arg.Any<int?>(), "SCAN", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>()).Returns(ScanReply("0", keys));
+        return primary;
+    }
+
+    private static bool IsScan(NSubstitute.Core.ICall call) => call.GetArguments() is [_, "SCAN", ..];
+
+    private static int Scans(IServer primary) => primary.ReceivedCalls().Count(IsScan);
+
+    private static RedisResult ScanReply(string cursor, params string[] keys) =>
+        RedisResult.Create([RedisResult.Create((RedisValue)cursor), RedisResult.Create([.. keys.Select(static key => (RedisValue)key)])]);
+
+    // Each read of the server's configuration answers with the next of the slot maps, then with the last one.
+    private void Topology(IServer server, params SlotRangeOwner[][] maps)
+    {
+        var topology = Sut.TopologyReader ??= Substitute.For<IClusterTopologyReader>();
+        var configuration = new object();
+        topology.GetConfiguration(server).Returns(configuration);
+        topology.GetSlotRanges(configuration).Returns(maps[0], [.. maps[Math.Min(1, maps.Length - 1)..]]);
+    }
+
+    private void AnswerThePrefixProbe() =>
+        _database.ExecuteAsync("ECHO", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create((RedisValue)ConnectorKeyPrefix.ProbeMarker));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private async Task ReadThroughAFailingPairAsync(string marker)

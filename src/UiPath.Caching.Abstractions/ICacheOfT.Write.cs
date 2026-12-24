@@ -149,4 +149,8 @@ public partial interface ICache<T>
     [OverloadResolutionPriority(2)]
     sealed ValueTask<bool> RefreshAsync(ref CacheKeyHandler cacheKey, DateTimeOffset expiration, CancellationToken token = default) =>
         RefreshAsync(cacheKey.ToCacheKey(), expiration, token);
+
+    /// <summary>Removes everything this cache holds.</summary>
+    /// <exception cref="NotSupportedException">The cache has no way to find its own keys.</exception>
+    ValueTask ClearAsync(CancellationToken token = default);
 }
