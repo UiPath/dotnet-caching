@@ -30,6 +30,9 @@ internal sealed class WriteReplay(int limit)
     /// <summary>How many notes were dropped because a node that leaves no stamped tombstone joined.</summary>
     internal long Unsure => Volatile.Read(ref _unsure);
 
+    /// <summary>The keys that have a note now.</summary>
+    internal ICollection<string> Keys => _notes.Keys;
+
     internal Ticket Take(long stamp, long born) => new(stamp, Interlocked.Increment(ref _sequence), born);
 
     /// <summary>Keeps the write as the key's latest unless a later call already left a note; false when the key is new and the limit is reached.</summary>

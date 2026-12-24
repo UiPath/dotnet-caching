@@ -267,6 +267,9 @@ internal sealed partial class StaleValues(ITopicProvider topics, Uri? source, Ti
         Invalidate();
     }
 
+    /// <summary>The cache key name a local tier key keeps a value for; null for any other key.</summary>
+    internal static string? KeptName(object localKey) => (localKey as KeptKey)?.Name;
+
     private static string? Text(Uri? uri) => uri switch
     {
         null => null,

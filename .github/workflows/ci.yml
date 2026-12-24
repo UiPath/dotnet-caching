@@ -137,6 +137,7 @@ jobs:
             library="$library -class UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.$c"
           done
           ./tests/UiPath.Caching.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Tests -class UiPath.Caching.Tests.Redis.RedisConnectorSelectProbeTests
+          ./tests/UiPath.Caching.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Tests -class UiPath.Caching.Tests.Redis.CacheClearIntegrationTests
           # shellcheck disable=SC2086 # one argument per word
           ./tests/UiPath.Caching.Migration.Tests/bin/Release/${{ matrix.tfm }}/UiPath.Caching.Migration.Tests $library \
             -class UiPath.Caching.Migration.Tests.KeyMove.KeyMoveHashClusterTests -class UiPath.Caching.Migration.Tests.KeyMove.MoverLeaseTests \

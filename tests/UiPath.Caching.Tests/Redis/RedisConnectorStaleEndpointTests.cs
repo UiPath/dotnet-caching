@@ -729,6 +729,8 @@ public class RedisConnectorStaleEndpointTests
 
         public object? GetConfiguration(IServer server) => Members is null ? null : _configuration;
 
+        public IReadOnlyList<SlotRangeOwner> GetSlotRanges(object configuration) => [];
+
         public HashSet<EndPoint> GetMembers(object configuration)
         {
             Reads++;

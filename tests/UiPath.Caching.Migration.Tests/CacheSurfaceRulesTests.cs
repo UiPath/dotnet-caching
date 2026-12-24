@@ -18,7 +18,10 @@ public sealed class CacheSurfaceRulesTests : RouterTestBase
         var members = MemberSignature.Required().Select(MemberSignature.Of).ToList();
 
         members.Should().OnlyHaveUniqueItems();
-        members.Where(m => !CacheMemberRules.Table.ContainsKey(m)).Should().BeEmpty("every abstract member of ICache<T> needs a rule");
+        // A clear is not a routed call: it throws while keys move and after a stop, which no rule here allows, so it has its own tests.
+        const string clear = "ClearAsync(CancellationToken)";
+        members.Should().Contain(clear);
+        members.Where(m => m != clear && !CacheMemberRules.Table.ContainsKey(m)).Should().BeEmpty("every other abstract member of ICache<T> needs a rule");
         CacheMemberRules.Table.Keys.Where(k => !members.Contains(k)).Should().BeEmpty("a rule for a member that is not on the interface is stale");
         CacheMemberRules.Table.Values.Should().OnlyContain(r => r.Note.Length > 0);
     }
@@ -278,6 +281,34 @@ public sealed class CacheSurfaceRulesTests : RouterTestBase
         node.SourceBackend.Clears.Should().Be(1, "the source scans and deletes the keys, which are the library's keys too");
         (await cache.GetAsync("k", Ct)).Should().BeNull();
         target.Reads.Should().BeGreaterThan(0);
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task A_routed_cache_clears_through_its_own_clear(string mode)
+    {
+        var (node, target, _) = Node(mode);
+        var cache = node.Router.Get<Item>(node.CacheName);
+        await cache.SetAsync("k", new Item("1"), Life, Ct);
+
+        await cache.ClearAsync(Ct);
+
+        node.SourceBackend.Clears.Should().Be(1, "the source scans and deletes the keys, which are the library's keys too");
+        (await cache.GetAsync("k", Ct)).Should().BeNull();
+        target.Reads.Should().BeGreaterThan(0);
+    }
+
+    [Fact]
+    public async Task A_routed_cache_refuses_a_clear_on_a_stopped_router()
+    {
+        // With no source the clear itself refuses, so only the router's stopped check answers with ObjectDisposedException.
+        var node = NewNode(withoutSource: true);
+        var cache = node.Router.Get<Item>(node.CacheName);
+        await node.StopAsync();
+
+        var clear = async () => await cache.ClearAsync(Ct);
+
+        await clear.Should().ThrowAsync<ObjectDisposedException>();
     }
 
     [Fact]

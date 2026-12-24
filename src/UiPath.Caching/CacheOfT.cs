@@ -245,6 +245,23 @@ public class Cache<T> : ICache<T>, ISpanKeyCache<T>, IResultCache<T>, ICondition
     public ValueTask<bool> RemoveAsync(CacheKey[] cacheKeys, CancellationToken token = default) =>
         _cache.RemoveAsync<T>(GetCacheKeys(cacheKeys), token);
 
+    public ValueTask ClearAsync(CancellationToken token = default)
+    {
+        if (!FactoryCacheKeyspace.TryPrefixOf(_cacheKeyStrategy, out var prefix, out var reason))
+        {
+            throw new NotSupportedException(reason);
+        }
+
+        if (_cache is NullCache)
+        {
+            return default;
+        }
+
+        return _cache is IPrefixClearCache clearable
+            ? clearable.ClearAsync<T>(prefix, token)
+            : throw new NotSupportedException("This cache does not support a clear.");
+    }
+
     public ValueTask<IReadOnlyList<CacheKey>> RemoveManyAsync(IEnumerable<CacheKey> cacheKeys, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(cacheKeys);

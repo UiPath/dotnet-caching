@@ -246,6 +246,33 @@ Both surfaces are cheap to keep alive. `CreateCache()` does no connection poolin
 
 See also: [reference/interfaces.md](reference/interfaces.md), [recipes/factory-extension-methods.md](recipes/factory-extension-methods.md), [recipes/mediatr-pipeline-behavior.md](recipes/mediatr-pipeline-behavior.md).
 
+### Clearing one cache
+
+`ICache<T>.ClearAsync()` removes what one typed cache holds. It is meant for an administrative action or a rare event, not for a request path: on a Redis-backed provider it scans every Redis primary, so its cost grows with the number of keys in Redis, not with the size of the cache.
+
+The clear finds the cache's keys by their prefix, so the cache needs a `PrefixCacheKeyStrategy`, and a Redis-backed provider also needs a built-in Redis key strategy (the default prefix strategy, with or without shard keys, or a `RedisKeyFormat`). A provider's own cache key strategy must be a prefix strategy or the default one. A prefix that holds a brace, or starts or ends with white space, is refused, and so is a custom local store or Redis tier that cannot list its keys, or a cache with no clear support, such as a custom provider's `ICache`. In each case `ClearAsync` throws `NotSupportedException` with the reason.
+
+The prefix is all that identifies the keys. A clear removes the string cache keys under it, including the keys of a second cache with the same prefix or with a nested one (`roles` also clears `roles:admin`). With a shard (hash tag) key format, a leftover key under the prefix that has no tag is matched by the scan but stays, because the remove addresses the tagged key; the cache cannot read such a key either. Hash cache and set cache keys are not touched.
+
+On `InMemoryRedis`, a clear does the following:
+
+1. It scans every primary for the string keys under the prefix, in pages of 500, and removes each page as any remove does, so other nodes drop those keys.
+2. It removes this node's memory entries and fail-safe values under the prefix, and the writes under it that this node still holds for later: queued in the background, or kept for replay after a Redis outage.
+3. It publishes one topic invalidation. Every other node then drops all its memory entries of the cache's value type, so other caches of that type reload from Redis there, as after a batch above `BatchTopicInvalidationThreshold`. A node that has used fail-safe for that type also drops its provider's fail-safe values of every value type.
+
+Without broadcast, other nodes hear nothing and keep their memory copies until they expire. The `Redis` provider has no memory tier, so it only scans and removes. On `InMemory`, a clear removes this node's entries and fail-safe values under the prefix. With broadcast enabled, other nodes drop the keys this node held and then, through the topic invalidation, all memory entries of the value type. A node that has used fail-safe for that type also drops the provider's fail-safe values of every value type. Without broadcast, only this node changes. On a disabled provider, a cache that meets the prefix rule returns without doing anything.
+
+A clear is not atomic. A write that runs during the clear can survive it. A load that began before the clear, for a key that existed nowhere yet, stores its value after the clear. With `DisconnectedWriteReplayLimit` above 0 (it is off by default), a clear drops only the writes that the node running it keeps for replay; another node can still send a kept write for a key that exists nowhere else, and the value returns. The clear compares the primaries and the slot ranges the client knows before and after the scan. It does not detect a slot move the client has not learned of yet, or a server that restarted, or failed over behind the same address, during the scan, and the keys of such a server can then be skipped. On a node with no broadcast, where the cache has so far used no fail-safe, background write or conditional write (such as `SetIfChangedAsync`), a read that was already in flight when the clear ran can put the old value back into that node's memory until it expires there, as with a remove.
+
+A clear that throws may have removed part of the cache:
+
+- `RedisConnectionException`: no primary is connected, a cluster node gives no slot map, the connected primaries of a cluster do not hold every slot, or the connector does not answer which key prefix it adds, and then the clear removes nothing. The slot check reads the cluster configuration the client cached for each primary. The client refreshes it for the endpoints of its connection string, and for another primary only when it reconnects to it, so after a failover or a slot move a node can keep refusing a clear until its connection is rebuilt, for example by a restart. It is also thrown after the scan when the primaries or their slots changed during the clear, so some keys may remain, and a connection lost during the scan can throw it after some pages were removed.
+- `TimeoutException`: a command timed out (`RedisTimeoutException` is a `TimeoutException`), as a slow `SCAN` does, or the resilience pipeline's circuit was open while the first connect was still pending. Other errors from Redis and from the resilience pipeline pass through to the caller.
+- `InvalidOperationException`: a key could not be removed or announced. It is thrown at the end of the clear.
+- `OperationCanceledException`: the clear was cancelled.
+
+For a cache handed out by a key move router, see [Operating a key move](how-to/key-move.md).
+
 ---
 
 ## Batch get-or-add

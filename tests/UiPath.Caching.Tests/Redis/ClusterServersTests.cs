@@ -105,6 +105,81 @@ public class ClusterServersTests
         ClusterServers.Nodes([a]).Should().Equal(a);
     }
 
+    [Fact]
+    public void Primaries_that_hold_every_slot_pass()
+    {
+        SlotRangeOwner[] map = [new(ShardB, 8192, 16383), new(ShardA, 0, 8191)];
+
+        ClusterServers.HoldEverySlot([Server(ShardA), Server(ShardB)], [map]).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(1, 8191, 8192, 16383)]
+    [InlineData(0, 8190, 8192, 16383)]
+    [InlineData(0, 8191, 8192, 16382)]
+    public void One_slot_that_no_primary_holds_refuses(int fromA, int toA, int fromB, int toB)
+    {
+        SlotRangeOwner[] map = [new(ShardA, fromA, toA), new(ShardB, fromB, toB)];
+
+        ClusterServers.HoldEverySlot([Server(ShardA), Server(ShardB)], [map]).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Slots_of_an_owner_that_is_not_connected_are_not_held()
+    {
+        SlotRangeOwner[] map = [new(ShardA, 0, 8191), new(ShardB, 8192, 16383)];
+
+        ClusterServers.HoldEverySlot([Server(ShardA)], [map]).Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_map_with_a_gap_refuses_although_another_map_has_none()
+    {
+        SlotRangeOwner[] whole = [new(ShardA, 0, 16383)];
+        SlotRangeOwner[] partial = [new(ShardA, 0, 8191)];
+
+        ClusterServers.HoldEverySlot([Server(ShardA)], [whole, partial]).Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_standalone_server_and_a_disconnected_server_with_no_configuration_give_no_slot_map()
+    {
+        var standalone = Server(new DnsEndPoint("localhost", 6379), ServerType.Standalone);
+        var unread = Server(ShardB, connected: false);
+        var read = Server(ShardA);
+        var reader = new Reader(new() { [standalone] = [ShardA], [read] = [ShardA] });
+
+        var maps = ClusterServers.SlotMaps([standalone, unread, read], reader);
+
+        maps.Should().ContainSingle().Which.Should().Equal(new SlotRangeOwner(ShardA, 0, 16383));
+        ClusterServers.HoldEverySlot([standalone], ClusterServers.SlotMaps([standalone], reader)!).Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_connected_cluster_primary_with_no_configuration_gives_no_answer()
+    {
+        var unread = Server(ShardA);
+
+        ClusterServers.SlotMaps([unread], new Reader([])).Should().BeNull();
+    }
+
+    [Fact]
+    public void One_cluster_primary_with_no_configuration_among_read_ones_gives_no_answer()
+    {
+        var read = Server(ShardA);
+        var unread = Server(ShardB);
+
+        ClusterServers.SlotMaps([read, unread], new Reader(new() { [read] = [ShardA] })).Should().BeNull();
+    }
+
+    [Fact]
+    public void A_non_cluster_primary_with_no_configuration_gives_no_slot_map()
+    {
+        var standalone = Server(new DnsEndPoint("localhost", 6379), ServerType.Standalone);
+
+        ClusterServers.SlotMaps([standalone], new Reader([])).Should().BeEmpty();
+    }
+
     private static IServer Server(EndPoint endpoint, ServerType type = ServerType.Cluster, bool connected = true, bool replica = false)
     {
         var server = Substitute.For<IServer>();
@@ -118,6 +193,8 @@ public class ClusterServersTests
     /// <summary>ClusterConfiguration has no public constructor, so a server "has one" when the reader hands back a token for it.</summary>
     private sealed class Reader(Dictionary<IServer, EndPoint[]?> members) : IClusterTopologyReader
     {
+        public IReadOnlyList<SlotRangeOwner> GetSlotRanges(object configuration) => [new(((EndPoint[])configuration)[0], 0, 16383)];
+
         public object? GetConfiguration(IServer server) => members.TryGetValue(server, out var found) && found is not null ? found : null;
 
         public HashSet<EndPoint> GetMembers(object configuration) => [.. (EndPoint[])configuration];

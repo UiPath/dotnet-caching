@@ -436,6 +436,7 @@ public class CapturingGeneratorTests
                 ValueTask<KeyValuePair<TState, Item?>[]> ICache<Item>.GetOrAddAsync<TState, TArg>(KeyValuePair<CacheKey, TState>[] entries, TArg argument, Func<TArg, TState[], CancellationToken, Task<KeyValuePair<TState, Item?>[]>> generator, DateTimeOffset expiration, CancellationToken token) => throw null!;
                 ValueTask<bool> ICache<Item>.RemoveAsync(CacheKey cacheKey, CancellationToken token) => throw null!;
                 ValueTask<bool> ICache<Item>.RemoveAsync(CacheKey[] cacheKeys, CancellationToken token) => throw null!;
+                ValueTask ICache<Item>.ClearAsync(CancellationToken token) => throw null!;
                 ValueTask<bool> ICache<Item>.SetAsync(CacheKey cacheKey, Item? value, CancellationToken token) => throw null!;
                 ValueTask<bool> ICache<Item>.SetAsync(CacheKey cacheKey, Item? value, TimeSpan expiration, CancellationToken token) => throw null!;
                 ValueTask<bool> ICache<Item>.SetAsync(CacheKey cacheKey, Item? value, DateTimeOffset expiration, CancellationToken token) => throw null!;

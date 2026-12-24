@@ -126,6 +126,8 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     /// <summary>The version of the server, resolved on first use.</summary>
     private protected Version ServerVersion => _redis.Version;
 
+    private protected string ConfiguredKeyPrefix => _keyPrefix;
+
     public void Dispose()
     {
         Dispose(true);

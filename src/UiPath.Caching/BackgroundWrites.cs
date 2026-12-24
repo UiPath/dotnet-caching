@@ -63,6 +63,15 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     internal int InFlight => Volatile.Read(ref _inFlight);
 
 
+    /// <summary>The keys that have a write queued or running in their turn now.</summary>
+    public string[] PendingKeys()
+    {
+        lock (_gate)
+        {
+            return [.. _tails.Keys];
+        }
+    }
+
     /// <summary>Tracks the awaited writes from now on, for a cache that must know the order its writes landed in even when it takes no background write.</summary>
     public void Activate()
     {
