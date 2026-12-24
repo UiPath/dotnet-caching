@@ -1,27 +1,29 @@
 # Contributing to UiPath.Caching
 
-Thanks for your interest in contributing! This document outlines the process for contributing code, reporting issues, and submitting pull requests.
+This document describes how to build the project, submit a pull request and report an issue.
 
 ## Build and test locally
 
 Prerequisites:
-- .NET 8 SDK and .NET 10 SDK
+- The .NET SDK that `global.json` pins (11.0), plus the .NET 10 runtime to run the `net10.0` tests
 - Docker (for Redis integration tests)
 
 ```bash
 git clone https://github.com/UiPath/dotnet-caching.git
 cd dotnet-caching
 docker run -d --name caching-redis -p 6379:6379 redis:7
-dotnet build
-dotnet test
+dotnet build UiPath.Caching.slnx
+RUN_REDIS_INTEGRATION_TESTS=1 dotnet test --solution UiPath.Caching.slnx
 ```
+
+Without `RUN_REDIS_INTEGRATION_TESTS=1` the Redis-backed tests skip and the rest of the suite runs.
 
 ## Pull requests
 
 - Branch off `main`. Branch name convention: `feat/<topic>`, `fix/<topic>`, `docs/<topic>`.
 - One logical change per PR.
 - Add or update tests for any behavior change.
-- Update CHANGELOG.md under `## [Unreleased]`.
+- Update CHANGELOG.md under the top section, the one marked `Unreleased`.
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/): `<type>(<scope>): <subject>`. Example: `feat(redis): add cluster sharding support`.
 
 ## Maintenance releases
@@ -43,7 +45,7 @@ Update the files automatically from the repo root:
 dotnet format analyzers UiPath.Caching.slnx --diagnostics RS0016 RS0017
 ```
 
-…or apply the **"Add to public API"** code fix in your IDE. Entries already released live in `PublicAPI.Shipped.txt`; newly added members go in `PublicAPI.Unshipped.txt` and are promoted to shipped at release time. A public API change is also one of the signals that a [CLA](#contributor-license-agreement-cla) may be required.
+You can also apply the "Add to public API" code fix in your IDE. Entries already released live in `PublicAPI.Shipped.txt`; newly added members go in `PublicAPI.Unshipped.txt` and are promoted to shipped at release time. A public API change is also one of the signals that a [CLA](#contributor-license-agreement-cla) may be required.
 
 ## Sign-off (DCO)
 
@@ -57,7 +59,7 @@ This appends a `Signed-off-by: Your Name <you@example.com>` trailer (using your 
 
 ## Contributor License Agreement (CLA)
 
-Most contributions need only the DCO sign-off above. For **material or strategic** contributions, UiPath additionally requires a signed [Contributor License Agreement](./CLA.md). A maintainer will tell you when one applies by adding the `cla-required` label to your pull request — you don't need to sign one preemptively.
+Most contributions need only the DCO sign-off above. For **material or strategic** contributions, UiPath additionally requires a signed [Contributor License Agreement](./CLA.md). A maintainer will tell you when one applies by adding the `cla-required` label to your pull request. You don't need to sign one in advance.
 
 A CLA is typically requested when a contribution is:
 
@@ -66,15 +68,15 @@ A CLA is typically requested when a contribution is:
 - made by or on behalf of a corporate contributor (i.e. your employer holds IP rights in your work); or
 - intended for broader commercial or product use.
 
-An automated check may add a `needs-cla-review` label to flag a pull request for a maintainer to assess — this is only a prompt for human review, not a decision that a CLA is required.
+An automated check may add a `needs-cla-review` label to flag a pull request for a maintainer to assess. The label is a prompt for human review. It does not mean that a CLA is required.
 
 ### How the CLA process works
 
 1. A maintainer adds the `cla-required` label to your pull request, and an automated comment links to [CLA.md](./CLA.md). A `legal/cla` status check on the PR turns red while a CLA is outstanding.
-2. Read [CLA.md](./CLA.md), complete the section that applies to you (**Option A — Individual Contributor** or **Option B — Corporate Contributor**), sign it, and email the signed copy to **contractnotice@uipath.com**, referencing your pull request URL.
+2. Read [CLA.md](./CLA.md), complete the section that applies to you (Option A for an individual contributor or Option B for a corporate contributor), sign it, and email the signed copy to **contractnotice@uipath.com**, referencing your pull request URL.
 3. Once UiPath has confirmed and recorded your signed CLA, a maintainer adds you to the [CLA registry](./signatures/cla.json) (a reviewed, version-controlled record). The `legal/cla` check then turns green and the pull request becomes eligible to merge.
 
-The CLA covers your present and future Contributions, so you won't be asked to sign again for later pull requests — unless you change employers, in which case a new agreement is required (see clause 5.3 of the CLA).
+The CLA covers your present and future Contributions, so you won't be asked to sign again for later pull requests. If you change employers, a new agreement is required (see clause 5.3 of the CLA).
 
 ## Reporting security issues
 

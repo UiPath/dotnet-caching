@@ -1,6 +1,6 @@
 # Server support
 
-Which Redis-compatible servers the library supports and where each one falls short. Results are from the integration suite (6500 tests, StackExchange.Redis 3.4.31).
+Which Redis-compatible servers the library supports and where each one falls short. The library ships with StackExchange.Redis 3.5.0. The server matrix on this page was recorded with StackExchange.Redis 3.4.31, using `eng/compat-matrix.sh`.
 
 ## Support policy
 

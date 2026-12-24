@@ -1,11 +1,12 @@
 # Caching Benchmarks With Aspire
 
-Run benchmark smoke tests through the Aspire wrapper from the `Caching/`
-folder. The wrapper starts `Sample.AspNetCore.AppHost` in the background, waits
-for the Aspire Redis container to be reachable from the host, runs
-`Caching.BenchmarkTests` on `net10.0`, then stops the AppHost process. The
-Redis container uses a named volume so state survives across runs; clear it
-explicitly (e.g. `docker volume rm`) for a fully cold benchmark.
+Run benchmark smoke tests through the Aspire wrapper from the repository root.
+The wrapper starts `samples/UiPath.Caching.Sample.AppHost` in the background and
+waits for the Aspire Redis container to be reachable from the host. It then runs
+`benchmarks/UiPath.Caching.Benchmarks` on `net10.0` and stops the AppHost
+process. The Redis container uses a named volume, so state survives across runs.
+Clear it explicitly (for example with `docker volume rm`) for a fully cold
+benchmark.
 
 Prerequisites:
 
@@ -81,8 +82,8 @@ dotnet run --project benchmarks/UiPath.Caching.Benchmarks/UiPath.Caching.Benchma
 
 ## Distributed Cache Benchmark
 
-`DistributedCacheBenchmark` exercises both halves of the `IDistributedCache` contract on the adapter —
-`Get`/`TryGet` and `Set` from an array or a `ReadOnlySequence<byte>` — per tier (`Redis`, `InMemory`)
+`DistributedCacheBenchmark` exercises both halves of the `IDistributedCache` contract on the adapter
+(`Get`/`TryGet`, and `Set` from an array or a `ReadOnlySequence<byte>`) per tier (`Redis`, `InMemory`)
 and payload size, with `MemoryDiagnoser` on. The allocation columns are the point: the buffer half exists
 to take the per-operation array off the caller's side, and the Redis write path hands a caller's memory to
 the wire without one in between. A local Redis on `localhost:6379` is enough; `--inProcess` keeps

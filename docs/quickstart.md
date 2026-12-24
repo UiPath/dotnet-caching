@@ -1,10 +1,8 @@
 # Quickstart
 
-Get a working `ICache<MyDto>` injected and a sensible `appsettings.json` in under five minutes.
+This page takes you from an empty project to a working `ICache<T>`. You install the packages, register the services, add two settings and call the cache.
 
 ## 1. Install
-
-Add the three packages a typical consumer needs:
 
 ```bash
 dotnet add package UiPath.Caching
@@ -12,39 +10,26 @@ dotnet add package UiPath.Caching.Polly
 dotnet add package UiPath.Caching.CloudEvents
 ```
 
-`UiPath.Caching.Abstractions` is pulled in transitively by `Runtime`, so you don't need to add it explicitly.
+`UiPath.Caching` brings `UiPath.Caching.Abstractions` with it.
 
-**Optional**, depending on your platform:
+`UiPath.Caching.OpenTelemetry` is optional. It sends the library's traces and metrics to OpenTelemetry. See [Telemetry and strategies](how-to/telemetry-and-strategies.md).
 
-- `UiPath.Caching.OpenTelemetry` — wires the lib's `ICachingTelemetryProvider` to an OpenTelemetry `ActivitySource` + `Meter` named `UiPath.Caching` via `.AddOpenTelemetry()` on the caching builder.
+## 2. Register the services
 
-To collect cache telemetry, add `AddSource("UiPath.Caching")` / `AddMeter("UiPath.Caching")` to your OTel providers and follow [how-to/telemetry-and-strategies.md](how-to/telemetry-and-strategies.md).
-
-## 2. Wire DI
-
-The recommended shape is a static `ConfigureCaching(this IServiceCollection, IConfiguration, ...)` extension that wraps `AddCaching`. Do that.
+Wrap `AddCaching` in one static extension method, so the wiring lives in one place.
 
 ```csharp
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using UiPath.Caching;
 using UiPath.Caching.CloudEvents;
 using UiPath.Caching.Config;
 using UiPath.Caching.Polly;
-using UiPath.Caching.Redis;
 
 public static class CachingExtensions
 {
     public static IServiceCollection ConfigureCaching(this IServiceCollection services, IConfiguration configuration)
     {
-        var section = configuration.GetSection("Caching");
-        services.AddCaching(section, Configure, options =>
-        {
-            section.Bind(options);
-            options.KeyNamespace = "my-service";   // REQUIRED in practice — AddCaching throws on blank
-        });
-
-        return services;
+        return services.AddCaching(configuration, Configure);
 
         static void Configure(ICachingBuilder builder) => builder
             .AddRedisConnection()
@@ -58,17 +43,53 @@ public static class CachingExtensions
 }
 ```
 
-Then call it from `Program.cs`:
+Call it from `Program.cs`:
 
 ```csharp
 builder.Services.ConfigureCaching(builder.Configuration);
 ```
 
-**Why `KeyNamespace` matters:** every cache key is prefixed with this value. Without it, multiple services sharing a Redis instance step on each other's keys. Treat it as required and validate at startup.
+Pass the configuration root. This overload reads the `Caching` section and binds `CacheOptions` from it.
 
-**Why the `Configure` chain in that order:** `AddRedisConnection` must come first (the rest depend on it). `AddBroadcast` registers the topic factory (used for L1 invalidation across nodes). `AddRedis` + `AddInMemoryRedis` + `AddMemory` register the three cache providers (your `DefaultCache` setting picks one). `AddResilienceStrategies` wraps every cache call in a Polly pipeline. `AddCloudEvents` wraps broadcast events in CNCF CloudEvents envelopes.
+The builder calls do the following:
 
-## 3. Minimum `appsettings.json`
+- `AddRedisConnection` registers the Redis connection that the other calls use.
+- `AddBroadcast` registers the topics that carry invalidations between nodes.
+- `AddRedis`, `AddInMemoryRedis` and `AddMemory` register the three cache providers. The `DefaultCache` setting picks the one an injected cache uses. It defaults to `InMemoryRedis`, the two-tier provider.
+- `AddResilienceStrategies` wraps the Redis reads and writes of the caches in a retry, timeout and circuit breaker pipeline.
+- `AddCloudEvents` wraps broadcast events in the CloudEvents envelope.
+
+### Setting options from code
+
+To set a value from code, use the overload that takes a section and an options callback:
+
+```csharp
+var section = configuration.GetSection("Caching");
+services.AddCaching(section, Configure, options =>
+{
+    section.Bind(options);
+    options.KeyNamespace = "my-service";
+});
+```
+
+This overload binds nothing by itself. Without the `section.Bind(options)` line, the settings of the `Caching` section never reach `CacheOptions`, and only the values the callback assigns apply.
+
+## 3. Add the settings
+
+```json
+{
+  "Caching": {
+    "KeyNamespace": "my-service",
+    "Connections": {
+      "Redis": { "ConnectionString": "localhost:6379" }
+    }
+  }
+}
+```
+
+Every Redis key starts with `KeyNamespace`. Services that share a Redis server need different values. A blank value makes the first Redis operation throw.
+
+Every other setting has a default. For a deployed service, also set the connection timeouts:
 
 ```json
 {
@@ -87,43 +108,54 @@ builder.Services.ConfigureCaching(builder.Configuration);
 }
 ```
 
-That's it. Everything else has a sensible default. For the full set of options, see [`Sample.AspNetCore/appsettings.all.json`](../Sample.AspNetCore/appsettings.all.json) (every binding-visible knob) and [reference/settings.md](reference/settings.md) (the readable index).
+The [settings reference](reference/settings.md) describes every option. The sample's [`appsettings.all.json`](../samples/UiPath.Caching.Sample/appsettings.all.json) shows them in one file.
 
-## 4. Use it
+## 4. Use the cache
 
-> ### Use `ICache<T>` / `IHashCache<T>`, not the non-generic surface
->
-> Regular consumers inject `ICache<T>` or `IHashCache<T>` via an `ICacheFactory` extension method. The typed surface is compile-safe and composes with one `ICacheKeyStrategy`. To get **named-policy resolution** (TTLs/rehydration from `CacheOptions.Policies[typeof(T).FullName]`), also pass an `ICachePolicyFactory` to the `Cache<T>` constructor — see the snippet below. Without it, `Cache<T>.Policy` stays `null` and only the underlying cache's default policy applies.
->
-> `ICache` / `IHashCache` exist for dynamic-key scenarios — they're the power-user surface. If you find yourself reaching for them, double-check the typed surface won't do.
+Inject `ICache<T>` and call `GetOrAddAsync`:
 
-Define a typed-cache extension method on `ICacheFactory`:
+```csharp
+using UiPath.Caching;
+
+public class UserService(ICache<User> cache, IUserRepository repository)
+{
+    public ValueTask<User?> GetUserAsync(int userId, CancellationToken token) =>
+        cache.GetOrAddAsync(
+            cacheKey: $"user:{userId}",
+            generator: ct => repository.LoadAsync(userId, ct),
+            expiration: TimeSpan.FromMinutes(5),
+            token: token);
+}
+```
+
+On a miss the generator runs once and the cache stores its result in both tiers. Later calls return the stored value.
+
+An injected `ICache<T>` uses the key as you pass it. Two types that use the same key collide, so put the entity name in the key. The cache takes its policy from the named policy whose name is the full type name of `T`, when one is configured.
+
+The lambda form is the one to start with. [Choosing a GetOrAdd overload](how-to/choosing-a-get-or-add-overload.md) lists the other forms and what each costs.
+
+### A key prefix per type
+
+To add the prefix in one place, build the cache through `ICacheFactory` with a key strategy:
 
 ```csharp
 using UiPath.Caching;
 
 public static class CacheFactoryExtensions
 {
-    private static readonly ICacheKeyStrategy UserStrategy =
+    private static readonly ICacheKeyStrategy UserKeys =
         new PrefixCacheKeyStrategy("user", CacheOptions.KeySeparator);
 
-    // Pre-resolve the policy by typeof(User).FullName so Cache<T>'s snapshot Policy is set
-    // from CacheOptions.Policies. The base ctor takes a resolved CachePolicy?, not a factory.
     public static ICache<User> Users(this ICacheFactory factory, ICachePolicyFactory policies) =>
-        new Cache<User>(factory.CreateCache(KnownCacheProviderNames.InMemoryRedis), UserStrategy,
-            policies?.Resolve(typeof(User).FullName!));
+        factory.CreateCache<User>(
+            KnownCacheProviderNames.InMemoryRedis,
+            UserKeys,
+            policies.Resolve(typeof(User).FullName!));
 }
-```
 
-Inject and use:
-
-```csharp
-public class UserService(
-    ICacheFactory cacheFactory,
-    ICachePolicyFactory policies,
-    IUserRepository repository)
+public class UserService(ICacheFactory factory, ICachePolicyFactory policies, IUserRepository repository)
 {
-    private readonly ICache<User> _cache = cacheFactory.Users(policies);
+    private readonly ICache<User> _cache = factory.Users(policies);
 
     public ValueTask<User?> GetUserAsync(int userId, CancellationToken token) =>
         _cache.GetOrAddAsync(
@@ -134,31 +166,24 @@ public class UserService(
 }
 ```
 
-The extension-method pattern scales: each cache gets its own `ICacheKeyStrategy` (e.g. `"user:"`, `"order:"`, `"tenant:"`) so keys never collide. It's common to see a single service define dozens of these extensions, one per typed cache.
+A service with many caches writes one such extension method per type. Each gets its own prefix, so keys never collide.
 
-The lambda above is the shape to use unless a profiler says otherwise; interpolated keys and the state overloads are for hot paths, and [how-to/choosing-a-get-or-add-overload.md](how-to/choosing-a-get-or-add-overload.md) says what each costs.
-
-For richer patterns — provider fallback when Redis is disabled, app-version prefixes for deploy-time invalidation, MediatR caching behaviors — see [recipes/](recipes/).
+`ICache` and `IHashCache` are the non-generic forms. They take the value type on each call. Use them when one cache instance holds several types.
 
 ## 5. Verify
 
-Run your app and look for:
+Run the app and call `GetUserAsync(42, ct)`. Then check these:
 
-- **Logs** — `Caching.*` log scopes; SE.Redis connection events at Information level.
-- **Telemetry** — activities and `uipath.caching.*` metrics on the `UiPath.Caching` OTel source/meter (if you wired `.AddOpenTelemetry()` + `AddSource`/`AddMeter`), `Redis.*` command spans in OpenTelemetry (if you wired the OTel multiplexer factory).
-- **RedisInsight** — keys prefixed with `my-service:user:*` (where `my-service` is your `KeyNamespace` and `user` is the strategy prefix).
+- Redis holds the key `my-service:s:user:42`. `my-service` is the `KeyNamespace`, `s` is the keyspace of `ICache` entries and `user:42` is the cache key.
+- The library logs under categories that start with `UiPath.Caching`. A warning or an error there points to a connection or configuration problem.
+- With `UiPath.Caching.OpenTelemetry` wired, the `UiPath.Caching` source and meter emit activities and `uipath.caching.*` metrics.
 
-If you see `my-service:user:42` after a call to `GetUserAsync(42, ct)`, the typed surface is wired correctly.
+## 6. Next steps
 
-## 6. What next?
-
-Pick the next page based on what you need:
-
-- **Build the mental model** — [concepts.md](concepts.md). Architecture overview: providers, layers, topics, locks, policies, telemetry, and the two surfaces.
-- **Wire Redis into the ASP.NET health probe** — [recipes/redis-health-check.md](recipes/redis-health-check.md). The shipped `RedisHealthCheck` reports red on connection failure but stays green during Azure Redis planned maintenance.
-- **Wondering which `GetOrAddAsync` overload to call** — [how-to/choosing-a-get-or-add-overload.md](how-to/choosing-a-get-or-add-overload.md). Lambda first; what the delegate, state and interpolated-key shapes cost and when they pay.
-- **Need resilience knobs** — [how-to/resilience.md](how-to/resilience.md). Single-flight, hydrating cache, jitter, named policies, Polly.
-- **Need cross-node sync** — [how-to/broadcast.md](how-to/broadcast.md). Streams vs Pub/Sub, per-topic options, the notify doorbell.
-- **Need per-field caching** — [how-to/hash-cache.md](how-to/hash-cache.md). `IHashCache<T>`, metadata, bundled GET+TTL.
-- **Need OpenTelemetry or custom key strategies** — [how-to/telemetry-and-strategies.md](how-to/telemetry-and-strategies.md).
-- **Want short patterns to paste** — [recipes/](recipes/).
+- [Concepts](concepts.md) explains providers, tiers, topics, locks, policies and telemetry.
+- [Resilience](how-to/resilience.md) covers single-flight, rehydration, jitter, named policies, fail-safe and the Polly pipelines.
+- [Broadcast](how-to/broadcast.md) covers cross-node invalidation over Redis Streams and Pub/Sub.
+- [Hash cache](how-to/hash-cache.md) covers `IHashCache<T>`: one entry with many fields.
+- [Telemetry and strategies](how-to/telemetry-and-strategies.md) covers OpenTelemetry and custom key strategies.
+- [Redis health check](recipes/redis-health-check.md) adds Redis to the ASP.NET Core health probe.
+- [Recipes](recipes/) holds short patterns such as provider fallback and a key prefix per app version.

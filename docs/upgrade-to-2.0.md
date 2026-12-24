@@ -23,10 +23,10 @@ do not show at compile time.
 
 ## Packages and floors
 
-Move every `UiPath.Caching.*` reference to the same 2.0 version. The floors a consumer's own
-references must clear, from `Directory.Packages.props`:
+Move every `UiPath.Caching.*` reference to the same 2.0 version. The 2.0.0 floors a consumer's own
+references must clear, with the 1.3.0 floors for comparison:
 
-| Package | 1.3.0 | 2.0.0 |
+| Package | 1.3.0 floor | 2.0.0 floor |
 |---|---|---|
 | `StackExchange.Redis` | 3.1.13 | 3.1.31 |
 | `Microsoft.Extensions.*` on `net10.0` | 10.0.10 | 10.0.12 |
@@ -43,7 +43,7 @@ Four options keys were `[Obsolete]` in 1.x and are gone in 2.0: three multilayer
 that forwarded to the `Local*` properties, and `ThreadPoolSocketManager`, a no-op since
 StackExchange.Redis 3.0 with nothing to forward to. The configuration binder ignores a key it cannot
 place, so a leftover key does not fail the build or write a log line; the value falls back to its
-default. For `PrimaryMaxExpiration` that means the L1 cap disappears.
+default. For `PrimaryMaxExpiration` that means the local tier cap disappears.
 
 | Section | Remove | Use |
 |---|---|---|
@@ -197,7 +197,7 @@ saturates at `DateTimeOffset.MaxValue` instead of overflowing.
 `GetCacheEntryAsync` on a key with no TTL reports an `Expiration` of `DateTimeOffset.MaxValue` rather
 than `now + DefaultExpiration`; `TimeToLiveAsync` and `ExpireTimeAsync` return `null` for the same
 key, as they did in 1.x, so the two surfaces now agree that no deadline exists. The fabricated
-deadline also acted as a hidden L1 cap in 1.x: the local copy of a no-TTL key turned
+deadline also acted as a hidden local tier cap in 1.x: the local copy of a no-TTL key turned
 over every `DefaultExpiration`. It now lives until a broadcast invalidation or `LocalMaxExpiration`
 evicts it, so set `LocalMaxExpiration` if you were relying on the turnover.
 
@@ -220,7 +220,7 @@ higher assembly version than the one referenced. Loading is not working: every m
 and **BREAKING** entries name is gone or has a new signature, and a 1.3 binary that touches one fails
 at the first call with `MissingMethodException` or `TypeLoadException`, with no compile error on your
 side. Which members a given integration touches is something only its source can answer. The
-telemetry and profiler seams, `ICachingTelemetryProvider`, `ITelemetryOperation`, `ICachingBuilder`,
+telemetry and profiler seams, `ICachingTelemetryProvider`, `ICachingBuilder`,
 `IRedisProfiler` and the `RedisConnectionOptions` members a profiler reads, have no binary change
 since 1.3.0, so an integration confined to those runs. That is a fact about 2.0.0, not a promise.
 

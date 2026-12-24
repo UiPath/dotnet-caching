@@ -1,11 +1,12 @@
 # Custom `ICachingTelemetryProvider`
 
-**What:** Implement `ICachingTelemetryProvider` to bridge cache events to a host platform telemetry surface (an internal `ITelemetryProvider`, a structured logging pipeline, a metrics bus).
+Implement `ICachingTelemetryProvider` to bridge cache events to a host telemetry surface, such as a structured logging pipeline or a metrics bus.
 
-**When to use:**
+## When to use
+
 - Your service has its own telemetry surface and you want cache events on it.
-- The built-in OpenTelemetry adapter (`.AddOpenTelemetry()`) doesn't fit, and you want more than the Redis-command spans the OTel multiplexer factory provides.
-- You want to control what events get emitted and how (e.g. drop some, redact others, route by category).
+- The built-in OpenTelemetry adapter (`.AddOpenTelemetry()`) does not fit, and you want more than the Redis-command spans the OpenTelemetry multiplexer factory provides.
+- You want to control which events are emitted and how, for example to drop some, redact others or route by category.
 
 ## Code
 
@@ -54,13 +55,18 @@ public class HostTelemetryBridge(IHostTelemetry hostTelemetry) : ICachingTelemet
 }
 ```
 
-Register the bridge **instead of** calling `.AddOpenTelemetry()` on the caching builder:
+Register the bridge instead of calling `.AddOpenTelemetry()` on the caching builder. Passing the configuration root binds `CacheOptions` from the `Caching` section.
 
 ```csharp
+using UiPath.Caching.CloudEvents;
+using UiPath.Caching.Config;
+using UiPath.Caching.Polly;
+using UiPath.Caching.Telemetry;
+
 services.AddSingleton<ICachingTelemetryProvider, HostTelemetryBridge>();
 
 services.AddCaching(
-    configuration.GetSection("Caching"),
+    configuration,
     builder => builder
         .AddRedisConnection()
         .AddBroadcast()
@@ -69,16 +75,16 @@ services.AddCaching(
         .AddMemory()
         .AddResilienceStrategies()
         .AddCloudEvents());
-// Note: no .AddOpenTelemetry() — the bridge replaces it.
+// No .AddOpenTelemetry(): the bridge replaces it.
 ```
 
 ## Notes
 
-`IHostTelemetry` is a placeholder for your service's actual telemetry interface — adapt the method names to your host's API.
+`IHostTelemetry` is a placeholder for your service's actual telemetry interface. Adapt the method names to your host's API.
 
-The interface takes tag bags as `TelemetryTags<T>`, a struct that holds up to nine pairs inline, so the hot path is allocation-free when telemetry is disabled. Materializing the tags into a `Dictionary` is only paid when you actually forward the event. If your host telemetry can enumerate `KeyValuePair` pairs directly, skip the dict materialization entirely.
+The interface takes tag bags as `TelemetryTags<T>`, a struct that holds up to nine pairs inline, so the hot path is allocation-free when telemetry is disabled. The cost of copying the tags into a `Dictionary` is paid only when you forward the event. If your host telemetry can enumerate `KeyValuePair` pairs directly, skip the dict materialization entirely.
 
-The `eventName` parameter on `TrackEvent` is the library's event name (e.g. `cache.miss`, `cache.write`, `uipath.caching.distributedlock.unavailable`). Filter by name if you only want a subset of events forwarded.
+The `eventName` parameter on `TrackEvent` is the library's event name (for example `uipath.caching.distributedlock.unavailable` or `uipath.caching.fail_safe.served`). Filter by name if you only want a subset of events forwarded.
 
 Implement all four methods; a method you do not forward gets an empty body. The interface has no default bodies, so Moq and NSubstitute can mock it, and a test can match the tags it receives, `[new("key", "value")]` included, because `TelemetryTags<T>` compares by value. `Substitute.For<ICachingTelemetryProvider, ITelemetryListening>()` returns false for `IsListening` by default, so configure it to true in a test that expects telemetry, or the scopes and topic metrics are skipped.
 
@@ -86,8 +92,8 @@ Optionally implement `ITelemetryListening` as well. `IsListening` is true when a
 
 ## When not to use
 
-- The built-in OpenTelemetry adapter `.AddOpenTelemetry()` does what you need — one extra line beats a 60-line bridge.
-- You only want Redis-level instrumentation (commands, dependencies) and don't care about cache-semantic events. Use the OTel multiplexer-factory path instead — see [recipes/opentelemetry-multiplexer-factory.md](opentelemetry-multiplexer-factory.md).
+- The built-in OpenTelemetry adapter `.AddOpenTelemetry()` does what you need. One extra line is cheaper than a 60-line bridge.
+- You only want Redis-level instrumentation (commands, dependencies) and do not need cache events. Use the [OpenTelemetry multiplexer factory](opentelemetry-multiplexer-factory.md) instead.
 
 ## See also
 

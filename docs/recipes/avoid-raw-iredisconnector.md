@@ -1,10 +1,10 @@
-# Don't reach for `IRedisConnector.Database`
+# Do not reach for `IRedisConnector.Database`
 
-Three recurring shapes routinely show up in consumer code that goes around `ICache` straight to `IRedisConnector.Database`. Each has a supported library primitive that does the same thing better.
+Three shapes recur in consumer code that goes around `ICache` straight to `IRedisConnector.Database`. Each has a supported library primitive that does the same job better.
 
 ## Anti-pattern 1: hand-rolled `CacheStrategy<T>`
 
-**Before** (manual JSON, manual TTL, manual sentinels):
+Before (manual JSON, manual TTL, manual sentinels):
 
 ```csharp
 public class CacheStrategy<T>(IRedisConnector connector) : ICacheStrategy<T>
@@ -20,7 +20,7 @@ public class CacheStrategy<T>(IRedisConnector connector) : ICacheStrategy<T>
 }
 ```
 
-**After** (typed cache, automatic TTL, lib-side null sentinel via `CacheNullValues`):
+After (typed cache, automatic TTL, library-side null sentinel via `CacheNullValues`):
 
 ```csharp
 public class CachedThings(ICacheFactory factory)
@@ -33,11 +33,11 @@ public class CachedThings(ICacheFactory factory)
 }
 ```
 
-Set `CacheNullValues: true` on the provider in `appsettings.json` if you want null persistence (otherwise the cache treats `null` as "miss / drop entry").
+Set `CacheNullValues: true` on the provider in `appsettings.json` to persist nulls. Otherwise the cache treats `null` as a miss and drops the entry.
 
 ## Anti-pattern 2: `StringIncrement`-based distributed latch
 
-**Before** (manual once-per-key flag, manual TTL):
+Before (manual once-per-key flag, manual TTL):
 
 ```csharp
 var count = await connector.Database.StringIncrementAsync(latchKey);
@@ -45,22 +45,22 @@ if (count == 1) await connector.Database.KeyExpireAsync(latchKey, TimeSpan.FromM
 if (count > 1) return;  // someone else got there first
 ```
 
-**After** (`IDistributedLock` with built-in TTL and cooldown):
+After (`IDistributedLock` with a built-in TTL):
 
 ```csharp
 await using var handle = await distributedLock.TryAcquireAsync(
     latchKey,
     expiry: TimeSpan.FromMinutes(5),
     token);
-if (handle is null) return;  // contended — someone else holds the lock
+if (handle is null) return;  // lock held by someone else, or Redis unavailable
 // Do the work; lock is released on DisposeAsync.
 ```
 
-`AddInMemoryRedis()` registers `RedisDistributedLock` automatically, so the typical opt-in is just `DistributedLockEnabled: true` in appsettings (or in a `CachePolicy.Lock` block). `AddMemory()`-only deployments and any custom wiring that skips `AddInMemoryRedis()` need an explicit `.AddRedisDistributedLock()` on the builder — see [how-to/resilience.md](../how-to/resilience.md).
+`AddInMemoryRedis()` registers `RedisDistributedLock` automatically, so the usual opt-in is `DistributedLockEnabled: true` in appsettings (or in a `CachePolicy.Lock` block). Wiring that skips `AddInMemoryRedis()` needs `.AddRedisDistributedLock()` on the builder to register `IDistributedLock` for direct use like the sample above. The `InMemory` provider always uses a no-op lock, so `.AddRedisDistributedLock()` does not give it cross-node single-flight. Use the `InMemoryRedis` provider for that. See [how-to/resilience.md](../how-to/resilience.md).
 
 ## Anti-pattern 3: counter-based throttle
 
-**Before** (manual increment/decrement, manual race correction):
+Before (manual increment/decrement, manual race correction):
 
 ```csharp
 var current = await connector.Database.StringIncrementAsync(throttleKey);
@@ -73,21 +73,21 @@ try { /* do work */ }
 finally { await connector.Database.StringDecrementAsync(throttleKey); }
 ```
 
-**After:** there are two correct shapes depending on what you actually need.
+After: there are two correct shapes, depending on what you need.
 
-- **Single-flight per key** (one generator runs at a time per cache key): use `CachePolicy.LockProfile` — see [how-to/resilience.md](../how-to/resilience.md). This is what most "throttle" patterns actually want.
-- **True rate-limiting** (N ops per second): use a dedicated rate-limiter (`System.Threading.RateLimiting`) — the cache library is not a rate-limiter and won't grow into one.
+- Single-flight per key (one generator runs at a time per cache key): use `CachePolicy.Lock` (a `LockProfile`). See [how-to/resilience.md](../how-to/resilience.md). Most throttle patterns want this.
+- Rate limiting (N operations per second): use a dedicated rate limiter such as `System.Threading.RateLimiting`. The cache library is not a rate limiter.
 
 ## Why this matters
 
-Hand-rolled patterns on `IRedisConnector.Database` skip every safety net the lib provides:
+Hand-rolled patterns on `IRedisConnector.Database` skip every safety net the library provides:
 
-- **No telemetry** — `cache.miss`, `cache.write`, `uipath.caching.distributedlock.unavailable` events don't fire for hand-rolled code. You lose visibility into how the cache is actually used.
-- **No resilience** — the Polly pipeline (`AddResilienceStrategies`) wraps every `ICache` call with retry and circuit-breaker. Hand-rolled `StringSetAsync` calls bypass it.
-- **No L1** — `InMemoryRedis` consumers get free in-process caching on top of Redis. Hand-rolled `StringGet` hits Redis on every call.
-- **No test coverage** — the lib has years of coverage on edge cases (cluster reconfigurations, planned maintenance, hung connections). Hand-rolled code reinvents them.
+- No telemetry. The `Caching.Stats.*` metrics and events such as `uipath.caching.distributedlock.unavailable` do not cover hand-rolled calls, so you lose visibility into how the cache is used.
+- No resilience. The Polly pipeline (`AddResilienceStrategies`) wraps the library's Redis operations with retry and a circuit breaker. Hand-rolled `StringSetAsync` calls bypass it.
+- No local tier. `InMemoryRedis` consumers get in-process caching in front of Redis. Hand-rolled `StringGet` hits Redis on every call.
+- No tested edge cases. The library covers cluster reconfigurations, planned maintenance and hung connections. Hand-rolled code has to handle them itself.
 
-The library exists so you don't have to think about these. If you're reaching for `IRedisConnector.Database`, the right move is almost always "find the lib primitive that does this and use it."
+If you are reaching for `IRedisConnector.Database`, look for the library primitive that does the job and use it.
 
 ## See also
 
