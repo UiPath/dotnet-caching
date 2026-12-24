@@ -269,6 +269,43 @@ public class MemoryCacheSetterTests : IAsyncLifetime
     }
 
     [Fact]
+    public void A_shared_copy_keeps_its_token_and_invalidation_callbacks_across_promotion()
+    {
+        _memoryCache = new MemoryCacheFactory(_moving, NullLoggerFactory.Instance).Get(_options);
+        var tokens = new ChangeTokenFactory<byte[]>(Microsoft.Extensions.Options.Options.Create(new CacheOptions()), Substitute.For<ISerializerProxy<byte[]>>(), NullLoggerFactory.Instance, _telemetryProvider);
+        var invalidations = new RecordingInvalidations();
+        var repeated = new List<string>();
+        var changed = new List<ICacheEntry>();
+        var setter = new CountingSetter(tokens, _topicProvider, _memoryCache, _moving, _options, _telemetryProvider)
+        {
+            DropsOnRefreshEvent = true,
+            TokenChanged = (_, entry) => changed.Add(entry),
+            RepeatInvalidation = repeated.Add,
+            Invalidations = invalidations,
+        };
+        var item = new CacheEntryFactory().Create("v", Options().Expiration);
+        var commit = new LocalCommit();
+        setter.Set(Options(), item, typeof(string), TimeSpan.FromSeconds(5), refresh: null, out _, out _, commit: commit).Should().BeTrue();
+        var token = commit.State!.Token.Should().BeOfType<ChangeToken<byte[]>>().Subject;
+        ((ITopicObserver<ICacheEvent>)token).Key.Should().Be(_cacheKey.Name);
+        setter.TryExtend(Options(), item, commit, TimeSpan.FromMinutes(1), out _, out _).Should().BeTrue();
+        _moving.Advance(TimeSpan.FromSeconds(6));
+        _memoryCache.TryGetValue(_cacheKey.Name, out _).Should().BeTrue();
+
+        token.OnNext(new TestCacheEvent
+        {
+            Source = new Uri("urn:peer"),
+            Data = new CacheEventData(_cacheKey.Name, new Dictionary<string, object?> { [KnownFieldNames.ExpirationKey] = Options().Expiration }),
+        });
+
+        invalidations.Keys.Should().Equal(_cacheKey.Name);
+        repeated.Should().Equal(_cacheKey.Name);
+        changed.Should().ContainSingle().Which.Should().BeSameAs(item);
+        setter.Creates.Should().Be(0);
+        _memoryCache.TryGetValue(_cacheKey.Name, out _).Should().BeFalse();
+    }
+
+    [Fact]
     public void Without_DropsOnRefreshEvent_the_entry_is_rebuilt_as_today()
     {
         var (setter, token) = Held(drops: false);
