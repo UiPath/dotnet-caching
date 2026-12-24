@@ -577,6 +577,7 @@ redis	UiPath.Caching.Negotiation.FormatNegotiationService	.ctor
 redis	UiPath.Caching.InMemoryRedisCacheOptions	get_TrackStatistics
 redis	UiPath.Caching.Redis.RedisPlannedMaintenance	StartAsync
 UiPath.Caching.CachePolicy	set_FailSafeDistributedReadTimeout
+UiPath.Caching.CachePolicy	get_ProbeEntryMisses	set_ProbeEntryMisses
 redis	UiPath.Caching.InMemoryRedisCacheOptions	get_CompactionPercentage
 redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_PollBatchSize
 redis	UiPath.Caching.Redis.RedisPlannedMaintenance	ProbeKeyFor

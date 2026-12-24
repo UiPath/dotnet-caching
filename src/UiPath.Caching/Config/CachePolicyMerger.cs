@@ -75,6 +75,7 @@ public static class CachePolicyMerger
             DistributedExpiration = primary.DistributedExpiration ?? fallback.DistributedExpiration,
             FactoryTimeout = primary.FactoryTimeout ?? fallback.FactoryTimeout,
             BackgroundDistributedWrite = primary.BackgroundDistributedWrite ?? fallback.BackgroundDistributedWrite,
+            ProbeEntryMisses = primary.ProbeEntryMisses ?? fallback.ProbeEntryMisses,
             RefreshLocalOnPeerWrite = primary.RefreshLocalOnPeerWrite ?? fallback.RefreshLocalOnPeerWrite,
             RefreshLocalRetryWindow = primary.RefreshLocalRetryWindow ?? fallback.RefreshLocalRetryWindow,
             JitterMaxDuration = primary.JitterMaxDuration ?? fallback.JitterMaxDuration,

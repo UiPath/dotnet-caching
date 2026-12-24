@@ -421,3 +421,5 @@ UiPath.Caching.ConditionalWriteResult.Applied = 1 -> UiPath.Caching.ConditionalW
 UiPath.Caching.ConditionalWriteResult.ConditionNotMet = 2 -> UiPath.Caching.ConditionalWriteResult
 UiPath.Caching.ConditionalWriteResult.Unavailable = 3 -> UiPath.Caching.ConditionalWriteResult
 UiPath.Caching.ConditionalWriteResult.Unknown = 0 -> UiPath.Caching.ConditionalWriteResult
+UiPath.Caching.CachePolicy.ProbeEntryMisses.get -> bool?
+UiPath.Caching.CachePolicy.ProbeEntryMisses.init -> void

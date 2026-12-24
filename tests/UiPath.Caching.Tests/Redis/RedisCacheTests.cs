@@ -1100,6 +1100,37 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         HitCount.Should().Be(0);
     }
 
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    public async Task Entry_probe_skips_the_ttl_only_on_an_opted_in_miss(bool probe, int ttlReads)
+    {
+        var policy = new CachePolicy { ProbeEntryMisses = probe };
+        _database.StringGetAsync(_redisKey, CommandFlags.PreferMaster).Returns(RedisValue.Null);
+
+        var entry = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy, token: testContextAccessor.Current.CancellationToken);
+
+        entry.Found.Should().BeFalse();
+        entry.Should().NotBeAssignableTo<IUnconfirmedMiss>();
+        await _database.Received(1).StringGetAsync(_redisKey, CommandFlags.PreferMaster);
+        await _database.Received(ttlReads).KeyTimeToLiveAsync(_redisKey, CommandFlags.PreferMaster);
+    }
+
+    [Fact]
+    public async Task A_probe_hit_reads_the_current_value_with_its_ttl()
+    {
+        var policy = new CachePolicy { ProbeEntryMisses = true };
+        _database.StringGetAsync(_redisKey, CommandFlags.PreferMaster)
+            .Returns((RedisValue)_serializer.Serialize("old"), (RedisValue)_serializer.Serialize("current"));
+        _database.KeyTimeToLiveAsync(_redisKey, CommandFlags.PreferMaster).Returns(TimeSpan.FromMinutes(5));
+
+        var entry = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy, token: testContextAccessor.Current.CancellationToken);
+
+        entry.Value.Should().Be("current");
+        entry.Expiration.Should().Be(Now.AddMinutes(5));
+        HitCount.Should().Be(1);
+    }
+
     [Fact]
     public async Task GetCacheEntry_that_hits_asks_the_entry_factory_for_no_miss_entry()
     {

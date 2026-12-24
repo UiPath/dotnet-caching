@@ -27,6 +27,9 @@ public sealed class CachePolicy
     /// <summary>Single-key <c>SetAsync</c> and the fill after a <c>GetOrAdd</c> miss return after the local write; the distributed write (and a set's broadcast) follows detached. <c>null</c> inherits (default off).</summary>
     public bool? BackgroundDistributedWrite { get; init; }
 
+    /// <summary>Probe for absence with GET before a single Redis entry lookup that would pipeline GET and PTTL. A miss saves PTTL. A hit costs another GET and round trip. <c>null</c> inherits (default off).</summary>
+    public bool? ProbeEntryMisses { get; init; }
+
     /// <summary>Keeps the local copy on a peer's write and refreshes it from the inner tier in the background, if a local hit read it since it was stored and within the local expiration; any other copy is dropped. <c>null</c> inherits (default on).</summary>
     public bool? RefreshLocalOnPeerWrite { get; init; }
 

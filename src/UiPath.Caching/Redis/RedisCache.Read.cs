@@ -198,8 +198,15 @@ internal sealed partial class RedisCache
             return true;
         }
 
-        // A GET with a PTTL in one round trip. Not atomic: a key that expires between them reads as a value without a TTL.
         var flags = self.ReadFlagsFor(key);
+        // Only absence settles the read. On a hit, read again to avoid pairing the probe value with a replacement's TTL.
+        if (read.ProbeMiss && (await self.Database.StringGetAsync(key, flags).ConfigureAwait(false)).IsNull)
+        {
+            read.TrySet(RedisValue.Null, null);
+            return true;
+        }
+
+        // A GET with a PTTL in one round trip. Not atomic: a key that expires between them reads as a value without a TTL.
         var valueTask = self.Database.StringGetAsync(key, flags);
         var timeToLiveTask = self.Database.KeyTimeToLiveAsync(key, flags);
         try
@@ -705,11 +712,11 @@ internal sealed partial class RedisCache
         return again;
     }
 
-    private ValueTask<ICacheEntry<T?>> GetCacheEntryInternalAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token, string methodName = nameof(GetCacheEntryInternalAsync))
+    private ValueTask<ICacheEntry<T?>> GetCacheEntryInternalAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token, string methodName = nameof(GetCacheEntryInternalAsync), bool probeMiss = false)
         where TFormat : struct, IValueFormat =>
         format.Frame.Window > TimeSpan.Zero
             ? GetCacheEntryAnchoredAsync<T, TFormat, EntryShape<T>, ICacheEntry<T?>>(cacheKey, format, methodName, token)
-            : GetCacheEntryReadAsync<T, TFormat, EntryShape<T>, ICacheEntry<T?>>(cacheKey, format, methodName, token, oneGet: OneGetEntryRead);
+            : GetCacheEntryReadAsync<T, TFormat, EntryShape<T>, ICacheEntry<T?>>(cacheKey, format, methodName, token, oneGet: OneGetEntryRead, probeMiss: probeMiss);
 
     private void StartEntryRead<T>(
         CacheKey cacheKey, string methodName, out RedisKey redisKey, out TelemetryScope operation, out bool connected, CancellationToken token)
@@ -749,7 +756,7 @@ internal sealed partial class RedisCache
     /// <summary>The entry read starting with a plain value and TTL pair, or with <paramref name="oneGet"/> a GET that a deadline frame answers alone.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S2436:Types and methods should not have too many generic parameters", Justification = "The struct format and result shape keep the shared Redis read free of boxing and virtual dispatch. The entry value and shaped result types are separate type parameters.")]
-    private async ValueTask<TResult> GetCacheEntryReadAsync<T, TFormat, TShape, TResult>(CacheKey cacheKey, TFormat format, string methodName, CancellationToken token, bool oneGet = false)
+    private async ValueTask<TResult> GetCacheEntryReadAsync<T, TFormat, TShape, TResult>(CacheKey cacheKey, TFormat format, string methodName, CancellationToken token, bool oneGet = false, bool probeMiss = false)
         where TFormat : struct, IValueFormat
         where TShape : struct, IReadShape<T, TResult>
     {
@@ -785,7 +792,7 @@ internal sealed partial class RedisCache
             else
             {
                 // Per attempt; one holder so the pipeline stays bool without allocating an inner box.
-                var read = new EntryReadSlot();
+                var read = new EntryReadSlot { ProbeMiss = probeMiss };
                 var committed = await _read.ExecuteAsync(static (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
@@ -1405,6 +1412,8 @@ internal sealed partial class RedisCache
         private int _state;
         private RedisValue _value;
         private DateTimeOffset? _expiration;
+
+        public bool ProbeMiss { get; init; }
 
         public void TrySet(RedisValue value, DateTimeOffset? expiration)
         {

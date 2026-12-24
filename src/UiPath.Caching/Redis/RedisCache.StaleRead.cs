@@ -18,7 +18,7 @@ internal sealed partial class RedisCache
     /// <summary>The entry read that runs for one format.</summary>
     private interface IEntryReader
     {
-        static abstract ValueTask<ICacheEntry<T?>> ReadAsync<T, TFormat>(RedisCache cache, CacheKey cacheKey, TFormat format, CancellationToken token)
+        static abstract ValueTask<ICacheEntry<T?>> ReadAsync<T, TFormat>(RedisCache cache, CacheKey cacheKey, TFormat format, bool probeMiss, CancellationToken token)
             where TFormat : struct, IValueFormat;
     }
 
@@ -33,30 +33,31 @@ internal sealed partial class RedisCache
         where TReader : struct, IEntryReader
     {
         var format = FormatFor(policy, forWrite: false);
+        var probeMiss = (policy?.ProbeEntryMisses ?? DefaultPolicy.ProbeEntryMisses) == true;
         if (FrameFor(policy) is { Window.Ticks: > 0 } frame)
         {
-            return format.Sniff ? TReader.ReadAsync<T, FramedFormat<ValueFormat>>(this, cacheKey, new(format, frame), token) : TReader.ReadAsync<T, FramedFormat<PlainFormat>>(this, cacheKey, new(default, frame), token);
+            return format.Sniff ? TReader.ReadAsync<T, FramedFormat<ValueFormat>>(this, cacheKey, new(format, frame), probeMiss, token) : TReader.ReadAsync<T, FramedFormat<PlainFormat>>(this, cacheKey, new(default, frame), probeMiss, token);
         }
 
-        return format.Sniff ? TReader.ReadAsync<T, ValueFormat>(this, cacheKey, format, token) : TReader.ReadAsync<T, PlainFormat>(this, cacheKey, default, token);
+        return format.Sniff ? TReader.ReadAsync<T, ValueFormat>(this, cacheKey, format, probeMiss, token) : TReader.ReadAsync<T, PlainFormat>(this, cacheKey, default, probeMiss, token);
     }
 
     private readonly struct PlainEntryReader : IEntryReader
     {
-        public static ValueTask<ICacheEntry<T?>> ReadAsync<T, TFormat>(RedisCache cache, CacheKey cacheKey, TFormat format, CancellationToken token)
-            where TFormat : struct, IValueFormat => cache.GetCacheEntryInternalAsync<T, TFormat>(cacheKey, format, token);
+        public static ValueTask<ICacheEntry<T?>> ReadAsync<T, TFormat>(RedisCache cache, CacheKey cacheKey, TFormat format, bool probeMiss, CancellationToken token)
+            where TFormat : struct, IValueFormat => cache.GetCacheEntryInternalAsync<T, TFormat>(cacheKey, format, token, probeMiss: probeMiss);
     }
 
     private readonly struct StaleCopyEntryReader : IEntryReader
     {
-        public static ValueTask<ICacheEntry<T?>> ReadAsync<T, TFormat>(RedisCache cache, CacheKey cacheKey, TFormat format, CancellationToken token)
+        public static ValueTask<ICacheEntry<T?>> ReadAsync<T, TFormat>(RedisCache cache, CacheKey cacheKey, TFormat format, bool probeMiss, CancellationToken token)
             where TFormat : struct, IValueFormat => cache.GetCacheEntryOrStaleAsync<T, TFormat>(cacheKey, format, readOnly: false, token);
     }
 
     /// <summary>The entry read of a plain read that may return the confirmed expired copy: its confirm read writes nothing.</summary>
     private readonly struct StaleReadEntryReader : IEntryReader
     {
-        public static ValueTask<ICacheEntry<T?>> ReadAsync<T, TFormat>(RedisCache cache, CacheKey cacheKey, TFormat format, CancellationToken token)
+        public static ValueTask<ICacheEntry<T?>> ReadAsync<T, TFormat>(RedisCache cache, CacheKey cacheKey, TFormat format, bool probeMiss, CancellationToken token)
             where TFormat : struct, IValueFormat => cache.GetCacheEntryOrStaleAsync<T, TFormat>(cacheKey, format, readOnly: true, token);
     }
 

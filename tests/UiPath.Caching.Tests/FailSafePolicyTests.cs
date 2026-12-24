@@ -135,7 +135,7 @@ public class FailSafePolicyTests
         {
             LocalExpiration = TimeSpan.FromSeconds(1), LocalExpirationDisconnected = TimeSpan.FromSeconds(1), DistributedExpiration = TimeSpan.FromSeconds(1),
             LocalExpirationOnRead = TimeSpan.FromSeconds(1), LocalJitterMaxDuration = TimeSpan.FromSeconds(1),
-            FactoryTimeout = TimeSpan.FromSeconds(1), BackgroundDistributedWrite = true, RefreshLocalOnPeerWrite = true, RefreshLocalRetryWindow = TimeSpan.FromSeconds(1),
+            FactoryTimeout = TimeSpan.FromSeconds(1), BackgroundDistributedWrite = true, ProbeEntryMisses = true, RefreshLocalOnPeerWrite = true, RefreshLocalRetryWindow = TimeSpan.FromSeconds(1),
             JitterMaxDuration = TimeSpan.FromSeconds(1), RehydrateEnabled = true, Rehydrate = new RehydrateOptions(), Lock = new LockProfile(),
             FailSafeEnabled = true, FailSafeMaxStaleAge = TimeSpan.FromSeconds(1), FailSafeCooldown = TimeSpan.FromSeconds(1), FailSafeTimeout = TimeSpan.FromSeconds(1),
             FailSafeDistributedReadTimeout = TimeSpan.FromSeconds(1), FailSafeDistributedEnabled = true, FailSafeDistributedMaxStaleAge = TimeSpan.FromSeconds(1),
