@@ -187,7 +187,7 @@ See also: [how-to/resilience.md](how-to/resilience.md#named-policies), [referenc
 Values are JSON unless a policy says otherwise. A policy chooses its format with `Serializer`, a `SerializerPolicy` with three settings:
 
 - `Write` names a registered serializer, or `json`. Its values are stored behind a *format id* (a one-byte or two-byte header, see [format ids](reference/format-ids.md)). JSON has no header, and no JSON text starts with a byte a header can use.
-- `Read` lists the formats the policy accepts, plus the one it writes. Any other format is a counted miss (`uipath.caching.serializer.unreadable`), and the key stays as it is.
+- `Read` lists the formats the policy accepts, plus the one it writes. Any other registered format is a counted miss (`uipath.caching.serializer.unreadable`), and the key stays as it is. A string value in a format that no serializer is registered for is a miss too, if the read looks for a header (see [custom proxies](how-to/extending.md#choosing-when-a-format-is-written)). When a serializer is registered and `RemoveUnreadable` is on, the default, a read that recognizes such a header also tries to delete the key, unless the value changed in the meantime.
 - `MigrateOnRead` rewrites a value read in another format into the `Write` format, in the background.
 
 The reader looks at the first byte. A format id picks the serializer registered for it, and anything else is JSON. Unless the policy limits `Read`, this works whatever the reading policy writes, so a key written as JSON, then MessagePack, then JSON again reads correctly each time. Hash fields and a hash's `_metadata_` field follow the same rule. Events stay JSON unless you register an event format such as `AddMessagePackEvents`.
@@ -196,11 +196,11 @@ Three settings decide how a new format reaches the fleet:
 
 | Setting | What it does |
 |---|---|
-| `FormatNegotiation:Mode` = `Auto` (default) | A node writes the policy's format only while every node on the transport is known to read it, and writes JSON until then. A node that registers the serializer and sets `Write` can be deployed in one step. |
+| `FormatNegotiation:Mode` = `Auto` (default) | A node writes the policy's format only while every node on the transport is known to read it, and writes JSON until then. A node that registers the serializer and sets `Write` can be deployed in one step. This needs the default JSON proxy or an `IHeaderFreeSerializerProxy`. Until the switch the latter writes its own bytes, not plain JSON, so every node that shares the keys must read them. With another custom proxy nothing is held back, and deploying readers first does not help (see [custom proxies](how-to/extending.md#choosing-when-a-format-is-written)). |
 | `FormatNegotiation:Mode` = `Force` | A node writes exactly what each policy says, with no node list. Deploy readers first and set `Write` only after every node has the serializer registered. |
 | `Serializer.MigrateOnRead` | Moves values already in Redis to the `Write` format as they are read. It never rewrites toward JSON and never rewrites while the node list holds the format back. |
 
-Switching a policy back to JSON is safe at any time: new writes are JSON and older values still read. A node that cannot read a format treats the value as a miss and the generator rewrites it, so a bad rollout costs load, never a wrong value.
+With the default JSON proxy, switching a policy back to JSON is safe at any time: new writes are JSON and older values still read. A node that cannot read a format treats the value as a miss and the generator rewrites it, so a bad rollout costs load, never a wrong value. With an `IHeaderFreeSerializerProxy` the same holds only on nodes that look for a header: those with a serializer registered and, for string values, those with `RemoveUnreadable` off.
 
 For the rollout steps, node list behavior, migration limits, the inventory and sweep calls and rollback, see [Rolling out a serializer change](how-to/extending.md#rolling-out-a-serializer-change). To write or register a serializer, see [how-to/extending.md](how-to/extending.md#value-serializers).
 
@@ -208,7 +208,7 @@ For the rollout steps, node list behavior, migration limits, the inventory and s
 
 On a Redis provider with `EntryMetadataEnabled`, a value is stored in an *entry frame* when its policy has `FailSafeDistributedEnabled` or when it carries conditional refresh validators (see [Conditional refresh](how-to/choosing-a-get-or-add-overload.md#conditional-refresh-with-getoraddasync)). The frame is a short head in front of the value's own bytes. It holds the logical expiration and, when there is one, the stale window, the modification time and the ETag. With a window, the key's TTL is the lifetime plus the window.
 
-Every node on 4.0.0 reads frames, whether or not the option is on. Frames are written only while the frame write gate is open, which follows the same rule as other formats: it opens once every node the transport shows advertises it and `UpgradeHold` has passed. A node before 4.0 reads no frame and advertises nothing, so it keeps frames back. The rollout and rollback order is in [Fail-safe from the Redis copy](how-to/resilience.md#rollout).
+Every node on 4.0.0 reads frames, whether or not the option is on. Frames are written only while the frame write gate is open, which follows the same rule as other formats: it opens once every node the transport shows advertises it and `UpgradeHold` has passed. A node before 4.0 reads no frame and advertises nothing, so it keeps frames back. With `FormatNegotiation:Mode` = `Force` nothing keeps them back, so every node must read frames first. The rollout and rollback order is in [Fail-safe from the Redis copy](how-to/resilience.md#rollout).
 
 `RedisCacheOptions.FrameClock` decides whose clock judges a frame. `Server` (the default) reads the key's TTL together with the value. `Client` sends one `GET` and judges the frame by its own expiration on the reading node's clock, which is cheaper but trusts the nodes' clocks to agree. Clock skew then moves a value's end by the skew, never past the key's own TTL. Use `Client` only where NTP or chrony holds the skew small. The settings are in [reference/settings.md](reference/settings.md).
 

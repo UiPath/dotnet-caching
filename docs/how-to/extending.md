@@ -94,7 +94,7 @@ public static class MemcachedCachingBuilderExtensions
 Consumers wire it like any other provider:
 
 ```csharp
-services.AddCaching(section, b => b.AddRedisConnection().AddMemcached().AddInMemoryRedis(), o => { section.Bind(o); o.KeyNamespace = "my-service"; });
+services.AddCaching(section, b => b.AddRedisConnection().AddRedis().AddMemcached().AddInMemoryRedis(), o => { section.Bind(o); o.KeyNamespace = "my-service"; });
 ```
 
 And select it by name in `appsettings.json`:
@@ -645,7 +645,7 @@ The integer event type values on the wire (`CacheSet` 0, `CacheRefreshed` 1, `Ca
 
 ### Rolling out a serializer change
 
-Changing what a policy writes involves three decisions: when each node starts writing the new format, what happens to the values already in Redis, and how to go back. A node that cannot read a format treats the value as a miss and the generator rewrites it, so a bad rollout costs factory load, never a wrong value. Switching a policy back to JSON is safe at any time, because new writes are JSON and older values still read.
+Changing what a policy writes involves three decisions: when each node starts writing the new format, what happens to the values already in Redis, and how to go back. With the default JSON proxy, a node that cannot read a format treats the value as a miss and the generator rewrites it, so a bad rollout costs factory load, never a wrong value. Switching a policy back to JSON is then safe at any time, because new writes are JSON and older values still read. With an `IHeaderFreeSerializerProxy` this holds only on nodes that look for a header: those with a serializer registered and, for string values, those with `RemoveUnreadable` off. Looking for the header is enough for a miss. Reading the value still needs its serializer. Another custom proxy does not have this protection. See the last paragraph of [Choosing when a format is written](#choosing-when-a-format-is-written).
 
 #### Choosing when a format is written
 
@@ -666,7 +666,7 @@ How the node list works:
 
 An app with `BroadcastEnabled` off, or with neither a Streams nor a Pub/Sub topic, cannot see the other nodes and writes JSON. Set `FormatNegotiation:AssumeAllNodesCanRead` to attest that every node that says nothing reads the desired formats. The attestation covers nodes that advertise nothing. It does not cover a node whose advertisement lacks the format, and the hold still applies. Every node judges the others by its own `AdvertiseInterval` and `LivenessWindow`, so keep them alike across the fleet. The advertisement needs a host that runs hosted services. Without one, nothing advertises and values stay JSON.
 
-A custom `ISerializerProxy<byte[]>`, a subclass of the default or `RawByteSerializerProxy` looks for a format header only under a policy that itself writes a non-JSON format. For every other policy the node advertises that it reads JSON only, and no writer upgrades while it is on the node list. A policy on such a proxy never falls back to JSON, because its bytes are not JSON and could read back as a header. It always writes the format it names, as in `Force`. A custom proxy that implements `IHeaderFreeSerializerProxy` promises that its bytes never start with a header byte (`0x01` to `0x1F` except tab, line feed and carriage return). It is treated like the default proxy.
+A custom `ISerializerProxy<byte[]>`, a subclass of the default or `RawByteSerializerProxy` looks for a format header only under a policy that itself writes a non-JSON format. For every other policy the node advertises that it reads JSON only, and no writer upgrades while it is on the node list. A policy on such a proxy never falls back to JSON, because its bytes are not JSON and could read back as a header. It always writes the format it names, as in `Force`. A node whose policy writes JSON hands such a value to the proxy with its header, even when the serializer is registered. A proxy that parses the bytes fails, which is a miss, but `RawByteSerializerProxy` returns them from a `byte[]` read as a hit. Deploying readers first does not prevent this, and neither does switching back to JSON, so store the values of such a policy under new key names. A custom proxy that implements `IHeaderFreeSerializerProxy` promises that its bytes never start with a header byte (`0x01` to `0x1F` except tab, line feed and carriage return). It is treated like the default proxy, but where this page says that a node writes JSON until the switch, it writes the proxy's own bytes. Every node that shares the keys must read them.
 
 #### Telemetry of the switch
 
@@ -774,7 +774,7 @@ services.AddCaching(
     section,
     builder =>
     {
-        builder.AddRedisConnection().AddInMemoryRedis();
+        builder.AddRedisConnection().AddRedis().AddInMemoryRedis();
 
         // (a) Generic: DI activates the type, injecting any dependencies it needs.
         builder.UseCacheFactory<MyCacheFactory>();
@@ -804,7 +804,7 @@ services.AddCaching(
     section,
     builder =>
     {
-        builder.AddRedisConnection().AddInMemoryRedis();
+        builder.AddRedisConnection().AddRedis().AddInMemoryRedis();
         builder.UseCachePolicyFactory<MyPolicyFactory>();
         // or
         builder.UseCachePolicyFactory(new MyPolicyFactory());
