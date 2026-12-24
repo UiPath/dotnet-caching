@@ -8,7 +8,8 @@ internal sealed class AdmissionRecordingClaim(
     IAdmissionBaselines baselines,
     Func<CancellationToken, Task<ClaimRecord>> readSrcClaim,
     Action<string, string, string>? alert = null,
-    IAcquisitionTokens? guard = null) : IInstanceClaimSteps
+    IAcquisitionTokens? guard = null,
+    IReplicaModes? modes = null) : IInstanceClaimSteps
 {
     public bool BindsPublication => inner.BindsPublication;
 
@@ -87,7 +88,38 @@ internal sealed class AdmissionRecordingClaim(
     public Task<bool> ReconcileAbandonAsync(string group, string token, LeaseFence? fence, CancellationToken cancellationToken) =>
         inner.ReconcileAbandonAsync(group, token, fence, cancellationToken);
 
-    public Task<bool> ReleasePendAsync(string group, string token, CancellationToken cancellationToken) => inner.ReleasePendAsync(group, token, cancellationToken);
+    public async Task<bool> ReleasePendAsync(string group, string token, CancellationToken cancellationToken)
+    {
+        var released = await inner.ReleasePendAsync(group, token, cancellationToken).ConfigureAwait(false);
+        if (released)
+        {
+            await RemoveReplicaModesAsync(group, cancellationToken).ConfigureAwait(false);
+        }
+
+        return released;
+    }
+
+    // The source claim is read here; the removal itself checks the destination's claim in the same step as it deletes.
+    public async Task RemoveReplicaModesAsync(string group, CancellationToken cancellationToken)
+    {
+        if (modes is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var source = await readSrcClaim(cancellationToken).ConfigureAwait(false);
+            if (!source.Live.Any(move => move.Key.StartsWith("im", StringComparison.Ordinal)))
+            {
+                await modes.ClearAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is StackExchange.Redis.RedisException or TimeoutException)
+        {
+            alert?.Invoke(group, KeyMoveGateIds.BaselineUnavailable, $"the replica modes could not be removed: {ex.GetType().Name}");
+        }
+    }
 
     // The move has ended: nothing is left for a gate to wait for. A baseline that cannot be removed is removed by the claim recovery of a settled field.
     private async Task<ClaimOutcome> EndedAsync(string group, string token, Task<ClaimOutcome> step, CancellationToken cancellationToken)
@@ -103,6 +135,8 @@ internal sealed class AdmissionRecordingClaim(
             {
                 alert?.Invoke(group, KeyMoveGateIds.BaselineUnavailable, $"the baselines could not be removed: {ex.GetType().Name}");
             }
+
+            await RemoveReplicaModesAsync(group, cancellationToken).ConfigureAwait(false);
         }
 
         return outcome;

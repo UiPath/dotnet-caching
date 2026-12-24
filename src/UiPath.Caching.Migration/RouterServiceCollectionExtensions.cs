@@ -1264,6 +1264,11 @@ public static partial class RouterServiceCollectionExtensions
 
         var driver = ReadKeyMoveDriver(setup.Driver, section, advertisement?.LivenessWindow, setup.Groups.Any(group => group.InstanceMove), advertisement?.RefreshInterval ?? default);
         var state = ReadKeyMoveState(setup.State, section);
+        if (setup.Groups.Any(group => group.InstanceMove))
+        {
+            state = InstanceMoveGateConfiguration.BindReplicas(state, section);
+        }
+
         var pause = setup.Groups.Any(group => group.InstanceMove) ? InstanceMovePauseOptions.Reader(root.GetRequiredService<IOptionsMonitor<InstanceMovePauseOptions>>()) : setup.PauseSettings;
         return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey, State = state, PauseSettings = pause, ScanPace = ScanPaceOf(root, builder, timings) }, time) { CountMoved = RouterTelemetry.CountMoverMoved };
     }

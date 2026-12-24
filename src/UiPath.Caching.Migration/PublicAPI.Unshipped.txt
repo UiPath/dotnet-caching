@@ -526,6 +526,11 @@ UiPath.Caching.Migration.WriteResult.ConditionNotMet.get -> bool
 UiPath.Caching.Migration.WriteResult.ConditionNotMet.init -> void
 UiPath.Caching.Migration.ISourceHashCache<T>.SetFieldsIfFieldEqualsAsync(string! key, string! guardField, T? guardValue, System.Collections.Generic.IDictionary<string!, T?>! fields, UiPath.Caching.Migration.CacheExpiry expiry, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<UiPath.Caching.Migration.WriteResult>
 UiPath.Caching.Migration.ISourceHashCache<T>.RemoveIfFieldEqualsAsync(string! key, string! guardField, T? guardValue, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<UiPath.Caching.Migration.WriteResult>
+UiPath.Caching.Migration.KeyMoveInstance
+UiPath.Caching.Migration.KeyMoveInstance.Source = 0 -> UiPath.Caching.Migration.KeyMoveInstance
+UiPath.Caching.Migration.KeyMoveInstance.Destination = 1 -> UiPath.Caching.Migration.KeyMoveInstance
+const UiPath.Caching.Migration.KeyMoveApprovalKinds.UnconfirmedWrites = "unconfirmed_writes" -> string!
+UiPath.Caching.Migration.IKeyMoveOperations.AcceptUnconfirmedWritesAsync(UiPath.Caching.Migration.KeyMoveInstance instance, string! confirm, string! operatorId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 const UiPath.Caching.Migration.KeyMoveApprovalKinds.StreamDrainDiscard = "stream_drain_discard" -> string!
 const UiPath.Caching.Migration.KeyMoveApprovalKinds.StreamGroupAbandon = "stream_group_abandon" -> string!
 UiPath.Caching.Migration.IKeyMoveOperations.ApproveStreamDiscardAsync(string! group, string! stream, string! confirm, string! operatorId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<UiPath.Caching.Migration.KeyMoveApproval>!

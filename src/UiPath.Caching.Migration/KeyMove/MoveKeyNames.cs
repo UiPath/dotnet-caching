@@ -45,6 +45,9 @@ internal sealed class MoveKeyNames
 
     public bool Cluster { get; }
 
+    /// <summary>The one slot a tagged connector prefix puts every key of the application in, on a cluster; null otherwise.</summary>
+    public int? PrefixSlot => _prefixSlot;
+
     public bool NeedsContractSlotIndex => Cluster && !_prefixSlot.HasValue;
 
     public int FixedContractSlot => _prefixSlot ?? 0;
@@ -282,6 +285,8 @@ internal sealed class MoveKeyNames
 
     // Both baselines share the Dst claim hash slot, so a Src failover cannot lose the Src baseline.
     public string Baseline(string app, string kind) => $"{Claim(app)}:gen:{kind}";
+
+    public string ReplicaMode(string app, string kind) => $"{Claim(app)}:replicas:{kind}";
 
     internal static bool IsNonce(ReadOnlySpan<char> hex)
     {

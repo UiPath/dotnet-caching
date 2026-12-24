@@ -4,14 +4,22 @@ internal sealed partial class MoveScripts
 {
     internal const long StateHeld = -17;
 
-    // KEYS 1 state, 2 fence (optional). ARGV 1 expected id (empty for none), 2 fence token, 3 number of fields to set, then name and value pairs, then the names to delete.
-    private const string FieldsScript = """
+    internal const long CommitAlreadyBegun = -24;
+
+    internal const long FieldChanged = -25;
+
+    // KEYS 1 state, 2 fence (optional). ARGV 1 expected id (empty for none), 2 fence token, 3 a field (empty for none) that must hold ARGV 4 with the commit of that id not begun, 5 number of fields to set, then name and value pairs, then the names to delete. -24 is CommitAlreadyBegun, -25 FieldChanged.
+    private const string FieldsScript = $$"""
         if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[2] then return -7 end
         if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
         if ARGV[1] ~= '' and redis.call('HGET', KEYS[1], 'id') ~= ARGV[1] then return -1 end
-        local n = tonumber(ARGV[3])
-        for i = 1, n do redis.call('HSET', KEYS[1], ARGV[2 + 2 * i], ARGV[3 + 2 * i]) end
-        for i = 4 + 2 * n, #ARGV do redis.call('HDEL', KEYS[1], ARGV[i]) end
+        if ARGV[3] ~= '' then
+            if redis.call('HGET', KEYS[1], '{{StateFields.CommitBegun}}') == ARGV[1] then return -24 end
+            if redis.call('HGET', KEYS[1], ARGV[3]) ~= ARGV[4] then return -25 end
+        end
+        local n = tonumber(ARGV[5])
+        for i = 1, n do redis.call('HSET', KEYS[1], ARGV[4 + 2 * i], ARGV[5 + 2 * i]) end
+        for i = 6 + 2 * n, #ARGV do redis.call('HDEL', KEYS[1], ARGV[i]) end
         return 1
         """;
 
@@ -60,45 +68,17 @@ internal sealed partial class MoveScripts
         return 1;
     }
 
-    /// <summary>Sets and deletes plain fields of an existing state hash, only while its id is <paramref name="expectedId"/> when one is given; never creates the hash.</summary>
-    public async Task<long> FieldsAsync(RedisKey state, string expectedId, IReadOnlyList<(string Field, string Value)> set, IReadOnlyList<string> delete, LeaseFence? fence = null)
+    /// <summary>Sets and deletes plain fields of an existing state hash, only while its id is <paramref name="expectedId"/> when one is given, and with <paramref name="uncommittedAt"/> only while that field holds that value and the commit of the id has not begun; never creates the hash.</summary>
+    public async Task<long> FieldsAsync(RedisKey state, string expectedId, IReadOnlyList<(string Field, string Value)> set, IReadOnlyList<string> delete, LeaseFence? fence = null, (string Field, string Value)? uncommittedAt = null)
     {
-        RedisValue[] arguments = [expectedId, fence?.Token ?? string.Empty, set.Count, .. set.SelectMany(s => new RedisValue[] { s.Field, s.Value }), .. delete.Select(d => (RedisValue)d)];
+        RedisValue[] arguments = [expectedId, fence?.Token ?? string.Empty, uncommittedAt?.Field ?? string.Empty, uncommittedAt?.Value ?? string.Empty, set.Count, .. set.SelectMany(s => new RedisValue[] { s.Field, s.Value }), .. delete.Select(d => (RedisValue)d)];
         var reply = await EvaluateAsync(FieldsScript, KeysOf(state, fence), arguments).ConfigureAwait(false);
         if (reply is not null)
         {
             return (long)reply;
         }
 
-        return await WatchedAsync(async () =>
-        {
-            if (fence is not null && !await HoldsFenceAsync(fence).ConfigureAwait(false))
-            {
-                return LeaseNotHeld;
-            }
-
-            if (!await _db.KeyExistsAsync(state, Master).ConfigureAwait(false))
-            {
-                return 0;
-            }
-
-            if (expectedId.Length > 0 && await _db.HashGetAsync(state, StateFields.Id, Master).ConfigureAwait(false) != expectedId)
-            {
-                return IdentityMismatch;
-            }
-
-            var transaction = _db.CreateTransaction();
-            var queued = new List<Task>();
-            transaction.AddCondition(Condition.KeyExists(state));
-            AddFence(transaction, fence);
-            if (expectedId.Length > 0)
-            {
-                transaction.AddCondition(Condition.HashEqual(state, StateFields.Id, expectedId));
-            }
-
-            QueueFieldChanges(transaction, state, set, delete, queued);
-            return await ExecuteAllAsync(transaction, queued).ConfigureAwait(false) ? Written : null;
-        }).ConfigureAwait(false);
+        return await WatchedAsync(() => TryFieldsInTransactionAsync(state, expectedId, set, delete, fence, uncommittedAt)).ConfigureAwait(false);
     }
 
     /// <summary>Stores <c>lswept</c> under <paramref name="id"/>, only while the state holds that id, no hold is set and the fence's lease is the caller's.</summary>
@@ -151,5 +131,58 @@ internal sealed partial class MoveScripts
             queued.Add(transaction.HashDeleteAsync(state, [.. delete.Select(d => (RedisValue)d)], Master));
         }
 
+    }
+
+    private async Task<long?> RefusedUncommittedAsync(RedisKey state, string expectedId, (string Field, string Value) held)
+    {
+        if (await _db.HashGetAsync(state, StateFields.CommitBegun, Master).ConfigureAwait(false) == expectedId)
+        {
+            return CommitAlreadyBegun;
+        }
+
+        return await _db.HashGetAsync(state, held.Field, Master).ConfigureAwait(false) != held.Value ? FieldChanged : null;
+    }
+
+    // One attempt without scripts; null when the transaction aborted on its conditions.
+    private async Task<long?> TryFieldsInTransactionAsync(
+        RedisKey state, string expectedId, IReadOnlyList<(string Field, string Value)> set, IReadOnlyList<string> delete, LeaseFence? fence, (string Field, string Value)? uncommittedAt)
+    {
+        if (fence is not null && !await HoldsFenceAsync(fence).ConfigureAwait(false))
+        {
+            return LeaseNotHeld;
+        }
+
+        if (!await _db.KeyExistsAsync(state, Master).ConfigureAwait(false))
+        {
+            return 0;
+        }
+
+        if (expectedId.Length > 0 && await _db.HashGetAsync(state, StateFields.Id, Master).ConfigureAwait(false) != expectedId)
+        {
+            return IdentityMismatch;
+        }
+
+        if (uncommittedAt is { } held && await RefusedUncommittedAsync(state, expectedId, held).ConfigureAwait(false) is { } refused)
+        {
+            return refused;
+        }
+
+        var transaction = _db.CreateTransaction();
+        var queued = new List<Task>();
+        transaction.AddCondition(Condition.KeyExists(state));
+        if (uncommittedAt is { } unchanged)
+        {
+            transaction.AddCondition(Condition.HashNotEqual(state, StateFields.CommitBegun, expectedId));
+            transaction.AddCondition(Condition.HashEqual(state, unchanged.Field, unchanged.Value));
+        }
+
+        AddFence(transaction, fence);
+        if (expectedId.Length > 0)
+        {
+            transaction.AddCondition(Condition.HashEqual(state, StateFields.Id, expectedId));
+        }
+
+        QueueFieldChanges(transaction, state, set, delete, queued);
+        return await ExecuteAllAsync(transaction, queued).ConfigureAwait(false) ? Written : null;
     }
 }

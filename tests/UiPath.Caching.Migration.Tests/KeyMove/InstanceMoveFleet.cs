@@ -17,6 +17,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     public const string Group = "g1";
     public const string CacheName = "items";
     public const string HashCacheName = "fields";
+    public const string LocalCacheName = "local";
     public const string FactoryCacheName = "units";
 
     /// <summary>The flag of a group that does not move.</summary>
@@ -38,6 +39,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     private const string ClockSkewOff = "-00:00:00.001";
 
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan ServerWait = TimeSpan.FromSeconds(60);
 
     // Past the stable windows in one step and well inside the lease, so the leader keeps it; the lowered flag's hold takes a few steps.
     private static readonly TimeSpan StepPause = TimeSpan.FromSeconds(10);
@@ -69,6 +71,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     public ManualTimeProvider Clock { get; }
 
+    /// <summary>How long the cache named <see cref="LocalCacheName"/> keeps a local copy; zero when the fleet has none.</summary>
+    public TimeSpan LocalCap => _options.LocalCap;
+
     public IReadOnlyCollection<KeyMoveAlert> Alerts => _alerts;
 
     public Router Leader => _nodes[0];
@@ -92,9 +97,58 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     private string User => "ime" + _id;
 
-    public static FleetCache StringCache(string name) => new(
-        new RouterCacheRegistration<Item> { Name = name, Group = Group, WithoutSource = true, RedisKey = key => key },
-        libraryPrefix => MoveCache(name, libraryPrefix));
+    public static FleetCache StringCache(string name, bool durable = false, TimeSpan localCap = default) => new(
+        new RouterCacheRegistration<Item> { Name = name, Group = Group, WithoutSource = true, RedisKey = key => key, LocalCap = localCap },
+        libraryPrefix => MoveCache(name, libraryPrefix, durable));
+
+    /// <summary>Writes the server's data to its disk, which is what it keeps through <see cref="LoseUnsavedWritesAsync"/>.</summary>
+    public static async Task SaveAsync(string endpoint)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint + ",allowAdmin=true");
+        await mux.GetServers()[0].ExecuteAsync("SAVE");
+    }
+
+    /// <summary>How many WAIT commands the server has run.</summary>
+    public static async Task<long> WaitCallsAsync(string endpoint)
+    {
+        var stats = await InfoAsync(endpoint, "commandstats", "cmdstat_wait");
+        return stats is null ? 0 : long.Parse(stats.Split(',')[0].Split('=')[1], CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Crashes the server and waits until it answers again, with the data it last saved and a new run id.</summary>
+    public static async Task LoseUnsavedWritesAsync(string endpoint)
+    {
+        var before = await RunIdAsync(endpoint);
+        await using (var mux = await ConnectionMultiplexer.ConnectAsync(endpoint + ",allowAdmin=true"))
+        {
+            try
+            {
+                await mux.GetServers()[0].ExecuteAsync("DEBUG", "CRASH-AND-RECOVER", "0");
+            }
+            catch (Exception ex) when (ex is RedisException or TimeoutException)
+            {
+                // The crash drops the connection before any reply.
+            }
+        }
+
+        await UntilAsync(async () => await RunIdAsync(endpoint) != before, $"{endpoint} comes back with a new run id");
+    }
+
+    /// <summary>Makes the one replica of the server a primary of its own; returns how to attach it again.</summary>
+    public static async Task<Func<Task>> DetachReplicaAsync(string primary)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(primary + ",allowAdmin=true");
+        var server = mux.GetServers()[0];
+        var replica = ((Role.Master)await server.RoleAsync()).Replicas.Should().ContainSingle().Which;
+        var endpoint = $"{replica.Ip}:{replica.Port}";
+        var port = primary[(primary.LastIndexOf(':') + 1)..];
+        await SendAsync(endpoint, "REPLICAOF", "NO", "ONE");
+        return async () =>
+        {
+            await SendAsync(endpoint, "REPLICAOF", replica.Ip, port);
+            await UntilAsync(async () => (await InfoAsync(endpoint, "replication", "master_link_status")) == "up", $"{endpoint} links to {primary} again");
+        };
+    }
 
     public static async Task<InstanceMoveFleet> StartAsync(TwoServerFixture fixture, FleetOptions? options = null)
     {
@@ -106,7 +160,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
             await ClearNodeListAsync(TwoServerFixture.Src!);
             await ClearNodeListAsync(TwoServerFixture.Dst!);
             fleet._sourceEndpoint = fleet._options.SourceWithoutScripts ? await fleet.WithoutScriptsAsync(TwoServerFixture.Src!) : TwoServerFixture.Src!;
+            fleet._sourceEndpoint = fleet._options.SourceWithoutRole ? await fleet.WithoutRoleAsync(TwoServerFixture.Src!) : fleet._sourceEndpoint;
+            fleet._sourceEndpoint = fleet._options.SourceWithoutWait ? await fleet.WithoutWaitAsync(TwoServerFixture.Src!) : fleet._sourceEndpoint;
             fleet._destinationEndpoint = fleet._options.DestinationWithoutScripts ? await fleet.WithoutScriptsAsync(TwoServerFixture.Dst!) : TwoServerFixture.Dst!;
+            fleet._destinationEndpoint = fleet._options.DestinationWithoutRole ? await fleet.WithoutRoleAsync(TwoServerFixture.Dst!) : fleet._destinationEndpoint;
+            fleet._destinationEndpoint = fleet._options.DestinationWithoutWait ? await fleet.WithoutWaitAsync(TwoServerFixture.Dst!) : fleet._destinationEndpoint;
             for (var i = 0; i < fleet._options.Nodes; i++)
             {
                 fleet._nodes.Add(await fleet.StartNodeAsync("n" + i));
@@ -166,6 +224,24 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await db.HashSetAsync(claim, FormatMoveField + Group, $"{move.ClaimStatus}|{token}|rt|1:{KeyMoveStates.Done}");
         var (_, control) = placement.Control(RecordSide.Src, Group)[0];
         await db.HashSetAsync(control, [new(StateFields.Ep, 3), new(StateFields.Id, id), new(StateFields.State, move.ControlState), new(StateFields.Direction, MoverPasses.Forward), new(StateFields.Durable, "1"), new(StateFields.RecordNPop, 0)]);
+    }
+
+    /// <summary>The replica mode stored for the side, or null when none is.</summary>
+    public async Task<string?> ReplicaModeAsync(RecordSide side)
+    {
+        var placement = LeaderNode.InstanceParts!.Placement;
+        await using var dst = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Dst!);
+        return (string?)await dst.GetDatabase().StringGetAsync(placement.Names(RecordSide.Dst).ReplicaMode(placement.App, SideCapabilities.Label(side)));
+    }
+
+    /// <summary>Waits until the connections the app's caches and the move's source use answer again.</summary>
+    public async Task ReconnectAsync()
+    {
+        var connections = _sources.Cast<IConnectionMultiplexer>().Concat(_providers.Select(provider => provider.GetRequiredService<IRedisConnector>().Database.Multiplexer));
+        foreach (var connection in connections)
+        {
+            await UntilAsync(async () => await connection.GetDatabase().PingAsync() >= TimeSpan.Zero, "the connection answers");
+        }
     }
 
     public ICache<Item> Cache(int node) => _nodes[node].Get<Item>(CacheName);
@@ -504,17 +580,10 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     }
 
     /// <summary>The data keys of the moved cache still on the source server.</summary>
-    public async Task<IReadOnlyList<string>> SourceDataKeysAsync()
-    {
-        await using var mux = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
-        var keys = new List<string>();
-        await foreach (var key in mux.GetServers()[0].KeysAsync(pattern: $"{SourcePrefix}{LibraryPrefix}n:{CacheName}:*"))
-        {
-            keys.Add(key.ToString());
-        }
+    public Task<IReadOnlyList<string>> SourceDataKeysAsync() => DataKeysAsync(TwoServerFixture.Src!, SourcePrefix);
 
-        return keys;
-    }
+    /// <summary>The data keys of the moved cache on the destination server.</summary>
+    public Task<IReadOnlyList<string>> DestinationDataKeysAsync() => DataKeysAsync(TwoServerFixture.Dst!, _options.SharedPrefix ? SourcePrefix : string.Empty);
 
     /// <summary>The move's witness, fence and checkpoint records left on either server.</summary>
     public async Task<IReadOnlyList<string>> MoveRecordsAsync()
@@ -613,8 +682,9 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         await DeleteAsync(TwoServerFixture.Dst!);
     }
 
-    private static KeyMoveCacheRegistration MoveCache(string name, string libraryPrefix) => new()
+    private static KeyMoveCacheRegistration MoveCache(string name, string libraryPrefix, bool durable = false) => new()
     {
+        Durable = durable,
         Name = name,
         Group = Group,
         InPlacePattern = name + ":*",
@@ -646,6 +716,57 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     private static bool At(StateRecord state, string target, string direction) =>
         state.Durable && state.State == target && (target == KeyMoveStates.Off || state.Direction == direction);
+
+    private static async Task SendAsync(string endpoint, string command, params object[] arguments)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint + ",allowAdmin=true");
+        await mux.GetServers()[0].ExecuteAsync(command, arguments);
+    }
+
+    private static async Task<string?> InfoAsync(string endpoint, string section, string field)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint + ",allowAdmin=true");
+        var info = await mux.GetServers()[0].InfoAsync(section);
+        return info.SelectMany(group => group).FirstOrDefault(pair => pair.Key == field).Value;
+    }
+
+    private static Task<string?> RunIdAsync(string endpoint) => InfoAsync(endpoint, "server", "run_id");
+
+    // Each try waits on the server's own answer, so the loop needs no pause; the bound ends a wait for a server that never gets there.
+    private static async Task UntilAsync(Func<Task<bool>> reached, string what)
+    {
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        bound.CancelAfter(ServerWait);
+        Exception? last = null;
+        while (!bound.IsCancellationRequested)
+        {
+            try
+            {
+                if (await reached())
+                {
+                    return;
+                }
+            }
+            catch (Exception ex) when (ex is RedisException or TimeoutException)
+            {
+                last = ex;
+            }
+        }
+
+        Assert.Fail($"Timed out until {what}: {last?.Message}");
+    }
+
+    private async Task<IReadOnlyList<string>> DataKeysAsync(string endpoint, string connectorPrefix)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint);
+        var keys = new List<string>();
+        await foreach (var key in mux.GetServers()[0].KeysAsync(pattern: $"{connectorPrefix}{LibraryPrefix}n:{CacheName}:*"))
+        {
+            keys.Add(key.ToString());
+        }
+
+        return keys;
+    }
 
     private async Task<List<(string Endpoint, string Stream, string Name, string Delivered)>> NodeGroupsAsync(string identity)
     {
@@ -726,7 +847,11 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisStreams;
         settings[$"{Section}:Broadcast:RedisStreams:Enabled"] = "true";
         settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "false";
-        settings[KeyMove + "ExpectedReplicasPerMaster"] = TwoServerFixture.Replicas;
+        if (!_options.UnsetReplicaCount)
+        {
+            settings[KeyMove + "ExpectedReplicasPerMaster"] = TwoServerFixture.Replicas;
+        }
+
         settings[KeyMove + "Mover:StartKeysPerSecond"] = "1000000000";
         settings[KeyMove + "Mover:MaxKeysPerSecond"] = "1000000000";
         settings[KeyMove + "Mover:StartBytesPerSecond"] = "1000000000000";
@@ -817,24 +942,30 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         return router;
     }
 
+    private IEnumerable<FleetCache> StringCaches()
+    {
+        var caches = _options.Caches ?? [StringCache(CacheName)];
+        return _options.LocalCap > TimeSpan.Zero ? caches.Append(StringCache(LocalCacheName, localCap: _options.LocalCap)) : caches;
+    }
+
     private RouterBuilder WithStringCaches(RouterBuilder router)
     {
-        foreach (var cache in _options.Caches ?? [])
+        foreach (var cache in StringCaches())
         {
             router.Add(cache.Router);
         }
 
-        return _options.Caches is null ? router.Add(new RouterCacheRegistration<Item> { Name = CacheName, Group = Group, WithoutSource = true, RedisKey = key => key }) : router;
+        return router;
     }
 
     private KeyMoveBuilder WithMoveCaches(KeyMoveBuilder moves)
     {
-        foreach (var cache in _options.Caches ?? [])
+        foreach (var cache in StringCaches())
         {
             moves.AddCache(cache.Move(LibraryPrefix));
         }
 
-        return _options.Caches is null ? moves.AddCache(MoveCache(CacheName, LibraryPrefix)) : moves;
+        return moves;
     }
 
     // The hash cache sets no MaxHashFields, so every part of the move reads the default cap.
@@ -894,9 +1025,24 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
     // A server without scripts: this fleet's user on it may run neither scripts nor WAIT.
     private async Task<string> WithoutScriptsAsync(string endpoint)
     {
-        Assert.SkipUnless(TwoServerFixture.Replicas == "0", "A server that refuses WAIT cannot confirm a write on its replicas.");
         await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint + ",allowAdmin=true");
         await mux.GetServers()[0].ExecuteAsync(Acl, "SETUSER", User, "on", ">" + UserPassword, "~*", "&*", "+@all", "-@scripting", "-wait");
+        return $"{endpoint},user={User},password={UserPassword}";
+    }
+
+    // A server with scripts whose replicas confirm nothing to this fleet: its user may not run WAIT.
+    private async Task<string> WithoutWaitAsync(string endpoint)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint + ",allowAdmin=true");
+        await mux.GetServers()[0].ExecuteAsync(Acl, "SETUSER", User, "on", ">" + UserPassword, "~*", "&*", "+@all", "-wait");
+        return $"{endpoint},user={User},password={UserPassword}";
+    }
+
+    // A server that hides its replicas: this fleet's user on it may not run ROLE.
+    private async Task<string> WithoutRoleAsync(string endpoint)
+    {
+        await using var mux = await ConnectionMultiplexer.ConnectAsync(endpoint + ",allowAdmin=true");
+        await mux.GetServers()[0].ExecuteAsync(Acl, "SETUSER", User, "on", ">" + UserPassword, "~*", "&*", "+@all", "-role");
         return $"{endpoint},user={User},password={UserPassword}";
     }
 
@@ -919,6 +1065,24 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
         /// <summary>The destination runs no scripts and no WAIT for this fleet's connections.</summary>
         public bool DestinationWithoutScripts { get; init; }
+
+        /// <summary>The source refuses ROLE for this fleet's connections.</summary>
+        public bool SourceWithoutRole { get; init; }
+
+        /// <summary>The destination refuses ROLE for this fleet's connections.</summary>
+        public bool DestinationWithoutRole { get; init; }
+
+        /// <summary>The source runs no WAIT for this fleet's connections.</summary>
+        public bool SourceWithoutWait { get; init; }
+
+        /// <summary>The destination runs no WAIT for this fleet's connections.</summary>
+        public bool DestinationWithoutWait { get; init; }
+
+        /// <summary>Adds the cache named <see cref="LocalCacheName"/> to the group, which keeps a local copy this long.</summary>
+        public TimeSpan LocalCap { get; init; }
+
+        /// <summary>No node sets how many replicas a primary has.</summary>
+        public bool UnsetReplicaCount { get; init; }
 
         /// <summary>The source connector prefix carries no hash tag.</summary>
         public bool UntaggedSource { get; init; }

@@ -55,6 +55,9 @@ internal sealed record SideCapabilities(
     /// <summary>Every master confirmed a probe write with WAIT.</summary>
     public bool Wait => Masters.All(static m => m.Wait);
 
+    /// <summary>Every master confirmed a probe write with WAIT, or was asked and refused it or did not confirm in time.</summary>
+    public bool WaitAsked => Masters.All(static m => m.Wait || m.WaitUnanswered);
+
     /// <summary>The fewest replicas of any master; null when one refused ROLE.</summary>
     public int? Replicas => Masters.Any(static m => m.Replicas is null) ? null : Masters.Min(static m => m.Replicas);
 

@@ -146,6 +146,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
         await DeleteAllowedKeysAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
         await DeliverToleratedAsync(group, state).ConfigureAwait(false);
         var input = await InputAsync(group, state, memory, cancellationToken).ConfigureAwait(false);
+        AlertOlderNodes(group, state, input);
         var plan = WithDryRunPause(await StepPlanner.DecideAsync(input, options).ConfigureAwait(false), state, memory);
         if (plan.Kind != StepKind.ColdStart)
         {
@@ -440,7 +441,7 @@ internal sealed partial class StageDriver(StageDriverServices services, StageDri
             services.OwnScope,
             stateOptions.StaleAfter(stateOptions.PollInterval),
             services.Facts,
-            replicasOnly => services.Preflight.CheckAsync(replicasOnly, readMemoryLimit: options.MemoryCapacityBytes is null, cancellationToken, sourceLayoutScripts: services.SourceLayoutScripts?.Invoke(group), drainCaches: services.HoldsDrainCaches?.Invoke(group) == true),
+            replicasOnly => services.Preflight.CheckAsync(replicasOnly, readMemoryLimit: options.MemoryCapacityBytes is null, cancellationToken, sourceLayoutScripts: services.SourceLayoutScripts?.Invoke(group), drainCaches: services.HoldsDrainCaches?.Invoke(group) == true, destinationConfirms: IsInstanceGroup(group) ? () => DestinationConfirmsAsync(state, cancellationToken) : null),
             () => _standard.ReadAsync(group, state.Id, cancellationToken, holdStandard, forTolerance: options.Leftovers.Tolerates && !services.Facts.SidesOnInstances(group)),
             drain,
             inventory,

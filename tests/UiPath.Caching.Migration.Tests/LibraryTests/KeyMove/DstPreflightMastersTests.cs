@@ -17,7 +17,7 @@ public sealed class DstPreflightMastersTests
     {
         var failures = new List<PreflightFailure>();
 
-        await InstanceTransitionSequence.CheckMastersAsync([RoleFails(error)], failures, expected: null, TestContext.Current.CancellationToken);
+        await InstanceTransitionSequence.CheckMastersAsync([RoleFails(error)], failures, expected: null, fromSettings: false, Confirms(false), TestContext.Current.CancellationToken);
 
         failures.Should().BeEmpty();
     }
@@ -29,9 +29,33 @@ public sealed class DstPreflightMastersTests
     {
         var failures = new List<PreflightFailure>();
 
-        await InstanceTransitionSequence.CheckMastersAsync([RoleFails(error)], failures, expected: 1, TestContext.Current.CancellationToken);
+        await InstanceTransitionSequence.CheckMastersAsync([RoleFails(error)], failures, expected: 1, fromSettings: true, Confirms(false), TestContext.Current.CancellationToken);
 
         failures.Should().ContainSingle().Which.Should().Match<PreflightFailure>(f => f.Code == KeyMoveGateIds.DstReplicaUnhealthy && f.Detail.StartsWith(detail));
+    }
+
+    // Listed null is a refused ROLE; confirmed is false only for a side whose stored mode says no replica confirms.
+    [Theory]
+    [InlineData(null, 0, false, null)]
+    [InlineData(null, 0, true, null)]
+    [InlineData(1, 0, true, null)]
+    [InlineData(1, 0, false, KeyMoveGateIds.DstReplicaUnhealthy)]
+    [InlineData(2, 1, true, KeyMoveGateIds.DstReplicaUnhealthy)]
+    [InlineData(0, 1, true, "replicas_mismatch")]
+    [InlineData(null, null, false, null)]
+    [InlineData(1, null, true, null)]
+    [InlineData(1, null, false, KeyMoveGateIds.DstReplicaUnhealthy)]
+    [InlineData(0, null, false, null)]
+    [InlineData(0, null, true, null)]
+    public async Task A_master_is_judged_by_the_count_and_by_the_mode_of_the_destination(int? expected, int? listed, bool confirmed, string? code)
+    {
+        var server = listed is { } count ? RoleLists(count) : RoleFails(Refused);
+        var failures = new List<PreflightFailure>();
+
+        await InstanceTransitionSequence.CheckMastersAsync([server], failures, expected, fromSettings: expected is not null, Confirms(confirmed), TestContext.Current.CancellationToken);
+
+        IEnumerable<string> wanted = code is null ? [] : [code];
+        failures.Select(failure => failure.Code).Should().Equal(wanted);
     }
 
     [Fact]
@@ -42,7 +66,7 @@ public sealed class DstPreflightMastersTests
         server.EndPoint.Returns(new DnsEndPoint("dst-old", 6379));
         var failures = new List<PreflightFailure>();
 
-        await InstanceTransitionSequence.CheckMastersAsync([server], failures, expected: null, TestContext.Current.CancellationToken);
+        await InstanceTransitionSequence.CheckMastersAsync([server], failures, expected: null, fromSettings: false, Confirms(true), TestContext.Current.CancellationToken);
 
         var failure = failures.Should().ContainSingle().Subject;
         failure.Code.Should().Be(KeyMoveGateIds.DstUnreachable);
@@ -55,9 +79,20 @@ public sealed class DstPreflightMastersTests
     {
         var failures = new List<PreflightFailure>();
 
-        await InstanceTransitionSequence.CheckMastersAsync([], failures, expected: null, TestContext.Current.CancellationToken);
+        await InstanceTransitionSequence.CheckMastersAsync([], failures, expected: null, fromSettings: false, Confirms(true), TestContext.Current.CancellationToken);
 
         failures.Should().ContainSingle().Which.Code.Should().Be(KeyMoveGateIds.DstUnreachable);
+    }
+
+    private static Func<ValueTask<bool>> Confirms(bool confirmed) => () => ValueTask.FromResult(confirmed);
+
+    private static IServer RoleLists(int replicas)
+    {
+        var server = Substitute.For<IServer>();
+        server.IsConnected.Returns(true);
+        server.EndPoint.Returns(new DnsEndPoint("dst-1", 6379));
+        server.RoleAsync(Arg.Any<CommandFlags>()).Returns(Task.FromResult(FakeRoles.Master(replicas)));
+        return server;
     }
 
     private static IServer RoleFails(string error)

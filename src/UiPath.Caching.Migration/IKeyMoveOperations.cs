@@ -54,6 +54,12 @@ public interface IKeyMoveOperations
     /// <exception cref="ArgumentException">The confirm text is not the one the kind needs, or a text is empty.</exception>
     Task<KeyMoveApproval> ApproveAsync(string group, string kind, string confirm, string operatorId, CancellationToken cancellationToken = default);
 
+    /// <summary>Lets the open instance move go on without a replica of <paramref name="instance"/> confirming its writes, accepting that a failover can lose the last ones.</summary>
+    /// <param name="confirm">The exact text <see cref="KeyMoveApprovalKinds.ConfirmTextOf"/> returns for <see cref="KeyMoveApprovalKinds.UnconfirmedWrites"/>.</param>
+    /// <returns>False when no move is open, when a moving group has a cache that must keep its data, is durable or is not registered by this node, or when the move changed during the call.</returns>
+    /// <exception cref="ArgumentException">The confirm text is not the one the command needs, or <paramref name="operatorId"/> is empty.</exception>
+    Task<bool> AcceptUnconfirmedWritesAsync(KeyMoveInstance instance, string confirm, string operatorId, CancellationToken cancellationToken = default);
+
     /// <summary>Stores the consent to skip one consumer group of a drained stream of an instance move group; it holds while the group's position stays.</summary>
     /// <remarks>A group with a consumer active in the last 5 minutes cannot be abandoned, but before Redis 7.2 a live reader of a quiet stream can have no consumer or look idle; abandoning its group costs it missed cache entries only. It works on any node.</remarks>
     /// <param name="stream">The stream name as the <c>drain_pending</c> alert prints it, before <c>held by</c>.</param>

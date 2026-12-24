@@ -9,6 +9,8 @@ internal sealed class ServerRecordWriter(ServerBarrier barrier, SideCapabilities
 
     public bool CanProveWrites => barrier.CanProveWrites;
 
+    public Task<ReplicaRule> RuleAsync() => barrier.RuleAsync();
+
     public Task<RecordWrite> RunControlSyncAsync(
         IReadOnlyList<RecordOp> ops, bool wayBack, string prefix, Func<EndPoint, CancellationToken, Task<RecoveryWatchConnection>> openWatch, CancellationToken cancellationToken)
     {

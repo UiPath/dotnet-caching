@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
@@ -108,6 +109,62 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
+    [InlineData("probe_failed:one:1", "src:unreadable:probe_failed")]
+    [InlineData("topology_changed", "src:unreadable:topology_changed")]
+    [InlineData("aof_off:one:1", "src:unreadable:probe_failed")]
+    [InlineData(null, "src:unreadable:lease_lost")]
+    public async Task A_start_reading_that_says_nothing_about_the_replicas_refuses(string? reason, string detail)
+    {
+        var input = Ready();
+        var reading = reason is null ? null : Reading(RecordSide.Src, input.Time, confirmed: false, reason);
+        var source = input.Source with { ReadStartWait = (_, _) => Task.FromResult(reading) };
+
+        (await CheckAsync(input with { Source = source })).Should().ContainSingle().Which.Should().Be(new GateFailure("instance.replica_evidence", detail));
+    }
+
+    [Fact]
+    public async Task A_start_reading_that_fails_names_the_error()
+    {
+        var input = Ready();
+        var destination = input.Destination with { ReadStartWait = (_, _) => Task.FromException<InstanceDurabilityReading?>(new RedisTimeoutException(CommandFlags.None, "no reply", CommandStatus.Sent)) };
+
+        (await CheckAsync(input with { Destination = destination })).Should().ContainSingle().Which.Should().Be(new GateFailure("instance.replica_evidence", "dst:unreadable:read_timeout"));
+    }
+
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, "wait_unconfirmed:one:1")]
+    public async Task A_start_reading_that_names_no_server_refuses(bool confirmed, string? reason)
+    {
+        var input = Ready();
+        var reading = Reading(RecordSide.Src, input.Time, confirmed, reason) with { Generation = null };
+        var source = input.Source with { ReadStartWait = (_, _) => Task.FromResult<InstanceDurabilityReading?>(reading) };
+
+        (await CheckAsync(input with { Source = source })).Should().ContainSingle().Which.Should().Be(new GateFailure("instance.replica_evidence", "src:unreadable:generation_changed"));
+    }
+
+    [Theory]
+    [InlineData("imd:other", "pend", true)]
+    [InlineData("imd:other", "open", true)]
+    [InlineData("im:other", "open", true)]
+    [InlineData("imd:other", "closed", false)]
+    public async Task A_confirmed_side_is_not_lowered_while_another_group_moves(string field, string status, bool refused)
+    {
+        var input = Ready();
+        var claim = (field, $"{status}|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|inst|");
+        var destination = input.Destination with { ReadStartWait = (_, _) => Task.FromResult<InstanceDurabilityReading?>(Reading(RecordSide.Dst, input.Time, confirmed: false, "wait_unconfirmed:one:1")) };
+        destination = field.StartsWith("imd", StringComparison.Ordinal) ? destination with { ReadClaim = _ => Claim(claim) } : destination;
+        var source = field.StartsWith("imd", StringComparison.Ordinal) ? input.Source : input.Source with { ReadClaim = _ => Claim(("rt:" + Group, ClosedClaim), claim) };
+        var modes = Substitute.For<IReplicaModes>();
+        modes.ReadAsync(RecordSide.Dst, Arg.Any<CancellationToken>()).Returns(ReplicaMode.Confirmed);
+
+        var failures = await CheckAsync(input with { Source = source, Destination = destination, ReplicaModes = new ReplicaRules(modes, _ => true) });
+
+        failures.Contains(new GateFailure("instance.replica_evidence", "dst:was_confirmed")).Should().Be(refused);
+        await modes.DidNotReceiveWithAnyArgs().SwapAsync(default, default, default, default, Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_generation_change_after_inventory_refuses_on_each_side(bool destination)
@@ -200,8 +257,6 @@ public sealed partial class InstanceMoveGateTests
     [Theory]
     [InlineData(false, "aof")]
     [InlineData(true, "aof")]
-    [InlineData(false, "replicas")]
-    [InlineData(true, "replicas")]
     [InlineData(false, "wait_generation")]
     [InlineData(true, "wait_generation")]
     public async Task Fresh_durability_evidence_is_required_independently_on_each_side(bool destination, string missing)
@@ -210,15 +265,25 @@ public sealed partial class InstanceMoveGateTests
         var src = Durable(input.Source, RecordSide.Src, !destination);
         var dst = Durable(input.Destination, RecordSide.Dst, destination);
         (await CheckAsync(input with { Source = src, Destination = dst })).Should().Contain(failure =>
-            failure.Gate == "instance.broadcast_durability" && failure.Reason == (destination ? "dst:wait_or_aof_unavailable" : "src:wait_or_aof_unavailable"));
+            failure.Gate == "instance.broadcast_durability" && failure.Reason == (destination ? "dst:wait_or_aof_unavailable:a" : "src:wait_or_aof_unavailable:a"));
 
         InstanceMoveGateSide Durable(InstanceMoveGateSide original, RecordSide side, bool breakSide)
         {
-            var result = WithDurability(original with { Capabilities = Caps(wait: true, aof: true) }, side, aof: !breakSide || missing != "aof", replicas: breakSide && missing == "replicas" ? 0 : 1);
+            var result = WithDurability(original with { Capabilities = Caps(wait: true, aof: true) }, side, aof: !breakSide || missing != "aof");
             return breakSide && missing == "wait_generation"
-                ? result with { ReadWaitProof = _ => Task.FromResult<InstanceWaitProof?>(new InstanceWaitProof(side, Generation with { RunId = "old" }, input.Time.GetUtcNow(), [PlannerKit.UnlimitedPrimary.Endpoint])) }
+                ? result with { ReadStartWait = (_, _) => Task.FromResult<InstanceDurabilityReading?>(Reading(side, input.Time) with { Proof = Proof(side, input.Time) with { Generation = Generation with { RunId = "old" } } }) }
                 : result;
         }
+    }
+
+    [Fact]
+    public async Task A_durable_start_with_a_proof_passes_though_the_primary_lists_no_replica()
+    {
+        var input = Ready() with { Caches = [new InstanceMoveCacheRequirements("a", Durable: true, NoOrigin: true)] };
+        var src = WithDurability(input.Source with { Capabilities = Caps(wait: true, aof: true) }, RecordSide.Src, replicas: 0);
+        var dst = WithDurability(input.Destination with { Capabilities = Caps(wait: true, aof: true) }, RecordSide.Dst, replicas: 0);
+
+        (await CheckAsync(input with { Source = src, Destination = dst })).Should().NotContain(failure => failure.Gate == "instance.broadcast_durability");
     }
 
     [Fact]
@@ -228,7 +293,7 @@ public sealed partial class InstanceMoveGateTests
         var src = WithDurability(input.Source, RecordSide.Src);
         var dst = WithDurability(input.Destination, RecordSide.Dst, aof: false);
 
-        (await CopyAsync(input with { Source = src, Destination = dst })).Should().Contain(failure => failure.Reason == "dst:wait_or_aof_unavailable");
+        (await CopyAsync(input with { Source = src, Destination = dst })).Should().Contain(failure => failure.Reason == "dst:wait_or_aof_unavailable:a");
     }
 
     [Theory]
@@ -340,4 +405,76 @@ public sealed partial class InstanceMoveGateTests
         var src = input.Source with { Inventory = (_, _, _) => throw (cause == "timeout" ? new TimeoutException("private") : new FormatException("private")) };
         (await CheckAsync(input with { Source = src })).Should().Contain(failure => failure.Reason == (cause == "timeout" ? "read_timeout" : "malformed_evidence"));
     }
+
+    [Theory]
+    [InlineData("mode")]
+    [InlineData("claim")]
+    public async Task A_record_that_cannot_be_read_is_not_taken_for_a_failed_probe(string record)
+    {
+        var input = Ready();
+        var lost = new RedisTimeoutException(CommandFlags.None, "no reply", CommandStatus.Sent);
+        var destination = input.Destination with { ReadStartWait = (_, _) => Task.FromResult<InstanceDurabilityReading?>(Reading(RecordSide.Dst, input.Time, confirmed: false, "wait_unconfirmed:one:1")) };
+        var modes = Substitute.For<IReplicaModes>();
+        modes.ReadAsync(RecordSide.Dst, Arg.Any<CancellationToken>()).Returns(ReplicaMode.Confirmed);
+        if (record == "mode")
+        {
+            modes.ReadAsync(RecordSide.Dst, Arg.Any<CancellationToken>()).Returns(Task.FromException<ReplicaMode?>(lost));
+        }
+        else
+        {
+            destination = destination with { ReadClaim = _ => Task.FromException<ClaimRecord>(lost) };
+        }
+
+        var failures = await CheckAsync(input with { Destination = destination, ReplicaModes = new ReplicaRules(modes, _ => true) });
+
+        failures.Should().Contain(new GateFailure("instance.replica_evidence", $"dst:unreadable:{record}:read_timeout"));
+    }
+
+    [Fact]
+    public async Task A_start_reads_both_sides_at_the_same_time()
+    {
+        var input = Ready();
+        var source = new TaskCompletionSource<InstanceDurabilityReading?>();
+        var destinationAsked = false;
+
+        var check = CheckAsync(input with
+        {
+            Source = input.Source with { ReadStartWait = (_, _) => source.Task },
+            Destination = input.Destination with
+            {
+                ReadStartWait = (_, _) =>
+                {
+                    destinationAsked = true;
+                    return Task.FromResult<InstanceDurabilityReading?>(Reading(RecordSide.Dst, input.Time));
+                },
+            },
+        });
+
+        destinationAsked.Should().BeTrue("the source has not answered yet");
+        source.SetResult(Reading(RecordSide.Src, input.Time));
+        (await check).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_start_reading_of_another_server_refuses()
+    {
+        var input = Ready();
+        var asked = new List<ServerGeneration>();
+        var source = input.Source with
+        {
+            ReadStartWait = (generation, _) =>
+            {
+                asked.Add(generation);
+                return Task.FromResult<InstanceDurabilityReading?>(Reading(RecordSide.Src, input.Time) with { Generation = generation with { RunId = "old" } });
+            },
+        };
+
+        var failures = await CheckAsync(input with { Source = source });
+
+        failures.Should().ContainSingle().Which.Should().Be(new GateFailure("instance.replica_evidence", "src:unreadable:generation_changed"));
+        asked.Should().Equal(Generation);
+    }
+
+    private static InstanceDurabilityReading Reading(RecordSide side, TimeProvider time, bool confirmed = true, string? reason = null) =>
+        new(side, time.GetUtcNow(), confirmed, true, reason, null) { Generation = Generation };
 }

@@ -618,26 +618,6 @@ public sealed partial class MoveSidesTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task Configured_instance_move_views_use_the_tagged_source_and_unprefixed_destination()
-    {
-        Assert.SkipUnless(fixture.Enabled && TwoServerFixture.Src is not null, "Needs two Redis servers.");
-        await using var oldServer = await ConnectionMultiplexer.ConnectAsync(TwoServerFixture.Src!);
-        await using var newServer = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
-        using var src = Substitute.For<IRedisConnector>();
-        using var dst = Substitute.For<IRedisConnector>();
-        src.Database.Returns(oldServer.GetDatabase().WithKeyPrefix("{old}:"));
-        dst.Database.Returns(newServer.GetDatabase());
-        var move = new InstanceMoveSpec(["g"], src, Substitute.For<IMigrationStageSource>()) { ClockRegressionBound = TimeSpan.Zero };
-
-        using var views = await MoveViews.CreateAsync(move, dst, new("{old}:", string.Empty), RedisReadFrom.Master, RedisReadFrom.Master, false, NullLogger.Instance, TestContext.Current.CancellationToken);
-
-        views.SourcePrefixed.Should().BeSameAs(src.Database);
-        views.SourceRaw.Should().BeSameAs(oldServer.GetDatabase());
-        views.SourceScanPattern("app:*").Should().Be("{old}:app:*");
-        views.Destination.Should().BeSameAs(dst.Database);
-    }
-
-    [Fact]
     public async Task The_views_keep_the_connection_prefix_of_a_destination_and_refuse_one_that_differs_from_its_configured_prefix()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);

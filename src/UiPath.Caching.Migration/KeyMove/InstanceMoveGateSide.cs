@@ -20,6 +20,9 @@ internal sealed record InstanceMoveGateSide(
     // Supplied by the leader from the acknowledged writes on this side.
     public Func<CancellationToken, Task<InstanceWaitProof?>>? ReadWaitProof { get; init; }
 
+    // A recent probe reading for the start, asked for whatever the group's caches are.
+    public Func<ServerGeneration, CancellationToken, Task<InstanceDurabilityReading?>>? ReadStartWait { get; init; }
+
     /// <summary>Makes the side's fenced inventory read wait for a scan begun after now.</summary>
     public Action? RenewInventoryFence { get; init; }
 
@@ -45,7 +48,8 @@ internal sealed record InstanceMoveGateSide(
         Func<CancellationToken, Task<InstanceWaitProof?>>? readWaitProof = null,
         StageDriverOptions? options = null,
         FlagViews? flagHistory = null,
-        Action<string>? forgetMembership = null)
+        Action<string>? forgetMembership = null,
+        Func<ServerGeneration, CancellationToken, Task<InstanceDurabilityReading?>>? readStartWait = null)
     {
         if (adverts is TwoServerAdverts)
         {
@@ -72,6 +76,7 @@ internal sealed record InstanceMoveGateSide(
             ReadView = ReadViewAsync,
             ObserveCloseFlags = ObserveCloseFlagsAsync,
             ReadWaitProof = readWaitProof,
+            ReadStartWait = readStartWait,
             RenewInventoryFence = gateInventory.RenewGateFence,
             InventoryFlight = () => gateInventory.GateInventoryFlight,
             InventorySpan = () => gateInventory.GateInventorySpan,

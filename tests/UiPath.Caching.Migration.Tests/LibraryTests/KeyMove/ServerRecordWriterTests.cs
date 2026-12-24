@@ -23,6 +23,7 @@ public sealed class ServerRecordWriterTests(TwoServerFixture fixture)
     public async Task A_queued_transit_writes_the_state_and_a_repeat_answers_2_without_being_the_first_code()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
+        kit.HideReplicas();
         var seeded = await kit.SeedAsync();
         var target = TwoServerKit.Target(seeded);
         var op = MoveScripts.TransitOp(kit.StateKey, StateExpectation.Holding(seeded.Ep, seeded.Id, 1), target, null);
@@ -117,6 +118,7 @@ public sealed class ServerRecordWriterTests(TwoServerFixture fixture)
     public async Task The_condition_form_reads_back_after_a_result_that_did_not_confirm_and_reports_the_applied_write()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstScripts: false, DstReplicaFree: false));
+        kit.HideReplicas();
 
         var write = await kit.DstMaster.RunAsync(MoveScripts.ControlSyncOp(kit.DstRecord, Record(5, "id5")), false);
 

@@ -1,9 +1,11 @@
 namespace UiPath.Caching.Migration.KeyMove;
 
-/// <summary>The five claim scripts of the move, each the shared header and its body, as written there.</summary>
+/// <summary>The claim scripts of the move, each the shared header and its body, as written there.</summary>
 internal static class ClaimScripts
 {
     public const string Pend = Header + "\n" + PendBody;
+    public const string ClearModes = Header + "\n" + ClearModesBody;
+    public const string SwapMode = Header + "\n" + SwapModeBody;
     public const string Open = Header + "\n" + OpenBody;
     public const string Release = Header + "\n" + ReleaseBody;
     public const string Reopen = Header + "\n" + ReopenBody;
@@ -90,6 +92,37 @@ internal static class ClaimScripts
           if same then return -3 end
           return 0
         end
+        """;
+
+    private const string ClearModesBody = """
+        -- KEYS 1 claim, 2 and 3 the replica modes. They stay while an instance move field of the claim is live.
+        local all = redis.call('HGETALL', KEYS[1])
+        for i = 1, #all, 2 do
+          local k = validfield(all[i])
+          if k == 'im' or k == 'imd' then
+            local s = parse(all[i + 1])
+            if s == 'pend' or s == 'open' then return 0 end
+          end
+        end
+        redis.call('DEL', KEYS[2], KEYS[3])
+        return 1
+        """;
+
+    private const string SwapModeBody = $$"""
+        -- KEYS 1 claim, 2 the replica mode, 3 state (optional). ARGV 1 field, 2 status, 3 token, 4 whether a text is expected (0 expects no key), 5 that text, 6 the mode, and with a state 7 its id, 8 its approved modes.
+        local s, t = parse(redis.call('HGET', KEYS[1], ARGV[1]))
+        if s ~= ARGV[2] or t ~= ARGV[3] then return 0 end
+        if #KEYS > 2 then
+          if redis.call('HGET', KEYS[3], '{{StateFields.Id}}') ~= ARGV[7] then return 0 end
+          if redis.call('HGET', KEYS[3], '{{StateFields.CommitBegun}}') == ARGV[7] then return 0 end
+          if redis.call('HGET', KEYS[3], '{{StateFields.ApprovedReplicaModes}}') ~= ARGV[8] then return 0 end
+        end
+        local current = redis.call('GET', KEYS[2])
+        if ARGV[4] == '0' then
+          if current then return 0 end
+        elseif current ~= ARGV[5] then return 0 end
+        redis.call('SET', KEYS[2], ARGV[6])
+        return 1
         """;
 
     private const string PendBody = """

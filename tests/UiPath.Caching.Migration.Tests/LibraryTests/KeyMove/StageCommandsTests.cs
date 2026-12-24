@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
 
@@ -24,6 +25,287 @@ public class StageCommandsTests(RedisContainerFixture fixture)
         var s0 = (await kit.Store.ReadAsync(kit.Group, CancellationToken.None))!;
         await kit.Sequence.RunAsync(kit.Group, StateKit.Expecting(s0), StateKit.TargetFrom(s0, "S1", "fwd", 0), null, CancellationToken.None);
         (await commands.InitAsync(kit.Group, ["a"], CancellationToken.None)).Code.Should().Be(MoveScripts.StateNotInitial);
+    }
+
+    [Theory]
+    [InlineData("go on without a replica")]
+    [InlineData(" ")]
+    public async Task The_command_needs_its_exact_text(string confirm)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture);
+
+        var act = () => run.AcceptAsync(confirm);
+
+        await act.Should().ThrowAsync<ArgumentException>();
+        (await run.ModeAsync()).Should().Be("confirmed");
+        run.Alerts.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("Dst", "Src", "dst")]
+    [InlineData("Src", "Dst", "src")]
+    public async Task The_command_lowers_the_side_and_names_the_operator(string lowered, string kept, string label)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture);
+
+        (await run.AcceptAsync(side: Enum.Parse<RecordSide>(lowered))).Should().BeTrue();
+
+        (await run.ModeAsync(Enum.Parse<RecordSide>(lowered))).Should().Be("unconfirmed");
+        (await run.ModeAsync(Enum.Parse<RecordSide>(kept))).Should().Be("confirmed");
+        run.Alerts.Should().ContainSingle().Which.Should().BeEquivalentTo(new KeyMoveAlert(
+            run.Group, "replica_unconfirmed", label + ": operator alice let the move go on without a replica's confirmation, a failover can lose its last writes"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task The_command_needs_an_operator(string operatorId)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture);
+
+        var act = () => run.AcceptAsync(operatorId: operatorId);
+
+        await act.Should().ThrowAsync<ArgumentException>();
+        (await run.ModeAsync()).Should().Be("confirmed");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Commands_for_both_sides_at_once_keep_both_approvals_lowered(bool useScripts)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, useScripts);
+        await run.ApproveConfirmedAsync();
+        var other = false;
+        run.AfterClaimRead = async () =>
+        {
+            run.AfterClaimRead = null;
+            other = await run.AcceptAsync(side: RecordSide.Src);
+        };
+
+        (await run.AcceptAsync()).Should().BeTrue();
+
+        other.Should().BeTrue();
+        (await run.ApprovedAsync()).Should().EndWith($":{ReplicaMode.Unconfirmed}:{ReplicaMode.Unconfirmed}");
+        (await run.ModeAsync(RecordSide.Src)).Should().Be("unconfirmed");
+        (await run.ModeAsync()).Should().Be("unconfirmed");
+    }
+
+    [Fact]
+    public async Task A_command_for_a_side_that_is_unconfirmed_already_is_refused_once_the_claim_changed()
+    {
+        await using var run = await UnconfirmedRunAsync(fixture);
+        await run.PlantModeAsync("unconfirmed");
+        run.AfterClaimRead = () => run.PlantClaimAsync("open", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+        (await run.AcceptAsync()).Should().BeFalse();
+        run.Alerts.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_marker_set_after_the_read_keeps_the_approved_mode()
+    {
+        await using var run = await UnconfirmedRunAsync(fixture);
+        var approved = await run.ApproveConfirmedAsync();
+        run.AfterClaimRead = run.SetMarkerAsync;
+
+        (await run.AcceptAsync()).Should().BeTrue();
+
+        (await run.ApprovedAsync()).Should().Be(approved);
+        (await run.ModeAsync()).Should().Be("unconfirmed");
+        run.Alerts.Should().ContainSingle().Which.Code.Should().Be("replica_unconfirmed");
+    }
+
+    [Fact]
+    public async Task An_approval_that_is_lowered_alone_names_the_operator()
+    {
+        await using var run = await UnconfirmedRunAsync(fixture);
+        var approved = await run.ApproveConfirmedAsync();
+        await run.PlantModeAsync("unconfirmed");
+
+        (await run.AcceptAsync()).Should().BeTrue();
+
+        (await run.ApprovedAsync()).Should().NotBe(approved).And.EndWith(":Confirmed:Unconfirmed");
+        run.Alerts.Should().ContainSingle().Which.Code.Should().Be("replica_unconfirmed");
+    }
+
+    [Fact]
+    public async Task A_lowered_approval_names_the_operator_when_the_mode_cannot_be_stored()
+    {
+        await using var run = await UnconfirmedRunAsync(fixture);
+        await run.ApproveConfirmedAsync();
+        run.AfterClaimRead = () => run.PlantClaimAsync("open", new string('b', 32));
+
+        (await run.AcceptAsync()).Should().BeFalse();
+
+        (await run.ModeAsync()).Should().Be("confirmed");
+        run.Alerts.Should().ContainSingle().Which.Code.Should().Be("replica_unconfirmed");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_group_that_finished_its_move_does_not_refuse_the_command(bool swept)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, Cache("plain"));
+        var other = "g" + Guid.NewGuid().ToString("N")[..12];
+        (await run.Kit.Store.InitAsync(other, ["kept"], CancellationToken.None)).Code.Should().Be(MoveScripts.StateCreated);
+        var id = (await run.Kit.Store.ReadAsync(other, CancellationToken.None))!.Id;
+        await run.Kit.Db.HashSetAsync(run.Kit.Names.State(other), [new HashEntry(StateFields.State, KeyMoveStates.Done), new HashEntry(StateFields.Swept, swept ? id : string.Empty)]);
+        run.OtherGroup = other;
+
+        (await run.AcceptAsync()).Should().Be(swept);
+
+        (await run.ModeAsync()).Should().Be(swept ? "unconfirmed" : "confirmed");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_field_write_refuses_a_state_whose_commit_began(bool useScripts)
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts);
+        var s0 = await kit.InitAsync("a");
+
+        Task<long> WriteAsync(string value) => kit.Scripts.FieldsAsync(kit.StateKey, s0.Id, [("x", value)], [], uncommittedAt: (StateFields.Id, s0.Id));
+
+        (await WriteAsync("1")).Should().Be(MoveScripts.Written);
+        (await kit.Scripts.FieldsAsync(kit.StateKey, s0.Id, [("x", "0")], [], uncommittedAt: ("x", "stale"))).Should().Be(MoveScripts.FieldChanged);
+        await kit.Db.HashSetAsync(kit.StateKey, StateFields.CommitBegun, "another");
+        (await WriteAsync("2")).Should().Be(MoveScripts.Written, "the marker of an earlier id says nothing");
+        await kit.Db.HashSetAsync(kit.StateKey, StateFields.CommitBegun, s0.Id);
+        (await WriteAsync("3")).Should().Be(MoveScripts.CommitAlreadyBegun);
+        (await kit.Store.ReadAsync(kit.Group, CancellationToken.None))!.Field("x").Should().Be("2");
+    }
+
+    [Theory]
+    [InlineData("x", MoveScripts.FieldChanged)]
+    [InlineData(StateFields.CommitBegun, MoveScripts.CommitAlreadyBegun)]
+    public async Task The_field_write_without_scripts_refuses_a_change_made_after_its_read(string changed, long refused)
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: false);
+        var s0 = await kit.InitAsync("a");
+        await kit.Db.HashSetAsync(kit.StateKey, "x", "1");
+        var written = changed == "x" ? "2" : s0.Id;
+        var database = ReplicaModesTests.BeforeEveryExec(kit.Db, () => kit.Db.HashSetAsync(kit.StateKey, changed, written));
+        var scripts = new MoveScripts(database, false, fixture.ServerVersion);
+
+        (await scripts.FieldsAsync(kit.StateKey, s0.Id, [("x", "3")], [], uncommittedAt: ("x", "1"))).Should().Be(refused);
+
+        (await kit.Db.HashGetAsync(kit.StateKey, "x")).ToString().Should().Be(changed == "x" ? "2" : "1");
+    }
+
+    [Fact]
+    public async Task The_command_is_refused_while_the_move_has_a_cache_this_node_does_not_register()
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, Cache("plain"));
+        var approved = await run.ApproveConfirmedAsync();
+        await run.Kit.Db.HashSetAsync(run.Kit.StateKey, StateFields.Caches, StateRecord.EncodeCaches(["a", "missed"]));
+
+        (await run.AcceptAsync()).Should().BeFalse();
+
+        run.Alerts.Should().ContainSingle().Which.Should().BeEquivalentTo(new KeyMoveAlert(run.Group, "replica_unconfirmed_refused", "missed"));
+        (await run.ApprovedAsync()).Should().Be(approved);
+        (await run.ModeAsync()).Should().Be("confirmed");
+    }
+
+    [Theory]
+    [InlineData(StateFields.Id)]
+    [InlineData(StateFields.Claim)]
+    public async Task A_retry_of_the_command_does_not_lower_a_move_that_started_since(string changed)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture);
+        var approved = await run.ApproveConfirmedAsync();
+        var id = approved.Split(':')[0];
+        var other = changed == StateFields.Id ? "another" : id;
+        var newer = StateRecord.FormatApprovedModes(other, ReplicaMode.Confirmed, ReplicaMode.Confirmed);
+
+        // The first write finds the field changed, and the state read again is of another move.
+        run.AfterClaimRead = () => run.Kit.Db.HashSetAsync(run.Kit.StateKey, StateFields.ApprovedReplicaModes, $"{id}:Unconfirmed:Confirmed");
+        run.AfterFirstScript = () => run.Kit.Db.HashSetAsync(
+            run.Kit.StateKey,
+            [
+                new(changed, changed == StateFields.Id ? other : "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+                new(StateFields.ApprovedReplicaModes, newer),
+            ]);
+
+        (await run.AcceptAsync()).Should().BeFalse();
+
+        (await run.ApprovedAsync()).Should().Be(newer);
+        (await run.ModeAsync()).Should().Be("confirmed");
+    }
+
+    [Fact]
+    public async Task The_command_leaves_an_unconfirmed_side_as_it_is()
+    {
+        await using var run = await UnconfirmedRunAsync(fixture);
+        await run.PlantModeAsync("unconfirmed");
+
+        (await run.AcceptAsync()).Should().BeTrue();
+
+        (await run.ModeAsync()).Should().Be("unconfirmed");
+        run.Alerts.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, false, false, true)]
+    public async Task The_command_is_refused_while_a_moving_group_has_a_cache_that_must_keep_its_data(bool atMostOnce, bool noOrigin, bool acceptRefill, bool durable)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, Cache("kept", atMostOnce, noOrigin, acceptRefill, durable), Cache("plain"));
+
+        (await run.AcceptAsync()).Should().BeFalse();
+
+        (await run.ModeAsync()).Should().Be("confirmed");
+        run.Alerts.Should().ContainSingle().Which.Should().BeEquivalentTo(new KeyMoveAlert(run.Group, "replica_unconfirmed_refused", "kept"));
+    }
+
+    [Fact]
+    public async Task A_cache_that_accepts_a_refill_does_not_refuse_the_command()
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, Cache("refilled", noOrigin: true, acceptRefill: true));
+
+        (await run.AcceptAsync()).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_group_at_off_does_not_refuse_the_command()
+    {
+        await using var run = await UnconfirmedRunAsync(fixture, Cache("plain"));
+        var other = "g" + Guid.NewGuid().ToString("N")[..12];
+        (await run.Kit.Store.InitAsync(other, ["kept"], CancellationToken.None)).Code.Should().Be(MoveScripts.StateCreated);
+        run.OtherGroup = other;
+
+        (await run.AcceptAsync()).Should().BeTrue();
+
+        (await run.ModeAsync()).Should().Be("unconfirmed");
+    }
+
+    [Theory]
+    [InlineData("closed")]
+    [InlineData("idle")]
+    public async Task The_command_does_nothing_without_an_open_move(string status)
+    {
+        await using var run = await UnconfirmedRunAsync(fixture);
+        await run.PlantClaimAsync(status, UnconfirmedRun.Token);
+
+        (await run.AcceptAsync()).Should().BeFalse();
+
+        (await run.ModeAsync()).Should().Be("confirmed");
+        run.Alerts.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task The_command_changes_nothing_when_the_claim_changed()
+    {
+        await using var run = await UnconfirmedRunAsync(fixture);
+        run.AfterClaimRead = () => run.PlantClaimAsync("open", new string('b', 32));
+
+        (await run.AcceptAsync()).Should().BeFalse();
+
+        (await run.ModeAsync()).Should().Be("confirmed");
+        run.Alerts.Should().BeEmpty();
     }
 
     [Fact]
@@ -180,5 +462,130 @@ public class StageCommandsTests(RedisContainerFixture fixture)
         var stored = (await kit.Store.ReadAsync(kit.Group, CancellationToken.None))!;
         Approval.ValidFor(stored, ApprovalKinds.ForceReverse).Should().NotBeNull();
         stored.HoldOp.Should().Be("pause");
+    }
+
+    private static KeyMoveCache Cache(string name, bool atMostOnce = false, bool noOrigin = false, bool acceptRefill = false, bool durable = false) =>
+        new(name, string.Empty, noOrigin, atMostOnce, acceptRefill, null, "l:*", k => k, k => k, "n:*", k => k, k => k) { Durable = durable };
+
+    // A group in the middle of a move whose claim is open, with both sides stored as confirmed.
+    private static Task<UnconfirmedRun> UnconfirmedRunAsync(RedisContainerFixture fixture, params KeyMoveCache[] caches) =>
+        UnconfirmedRunAsync(fixture, useScripts: true, caches);
+
+    private static async Task<UnconfirmedRun> UnconfirmedRunAsync(RedisContainerFixture fixture, bool useScripts, params KeyMoveCache[] caches)
+    {
+        var run = new UnconfirmedRun(await StateKit.StandaloneAsync(fixture, useScripts), caches);
+        var s0 = await run.Kit.InitAsync("a");
+        await run.Kit.Sequence.RunAsync(run.Group, StateKit.Expecting(s0), StateKit.TargetFrom(s0, "S1", "fwd", 0), null, CancellationToken.None);
+        await run.Kit.Db.HashSetAsync(run.Kit.StateKey, StateFields.Claim, UnconfirmedRun.Token);
+        await run.PlantClaimAsync("open", UnconfirmedRun.Token);
+        await run.PlantModeAsync("confirmed", RecordSide.Src);
+        await run.PlantModeAsync("confirmed");
+        return run;
+    }
+
+    private sealed class UnconfirmedRun(StateKit kit, KeyMoveCache[] caches) : IAsyncDisposable
+    {
+        public const string Token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+        private readonly string _app = "app" + kit.Group;
+
+        public StateKit Kit { get; } = kit;
+
+        public string Group => Kit.Group;
+
+        public string? OtherGroup { get; set; }
+
+        public Func<Task>? AfterClaimRead { get; set; }
+
+        // Runs after the first script of the command's own writes.
+        public Func<Task>? AfterFirstScript { get; set; }
+
+        public List<KeyMoveAlert> Alerts { get; } = [];
+
+        private RedisKey ClaimKey => Kit.Names.Claim(_app);
+
+        // A start that approved both sides and has not committed.
+        public async Task<string> ApproveConfirmedAsync()
+        {
+            await Kit.Db.HashDeleteAsync(Kit.StateKey, StateFields.CommitBegun);
+            var id = (await Kit.Store.ReadAsync(Group, CancellationToken.None))!.Id;
+            var approved = StateRecord.FormatApprovedModes(id, ReplicaMode.Confirmed, ReplicaMode.Confirmed);
+            await Kit.Db.HashSetAsync(Kit.StateKey, StateFields.ApprovedReplicaModes, approved);
+            return approved;
+        }
+
+        public async Task<string?> ApprovedAsync() => await Kit.Db.HashGetAsync(Kit.StateKey, StateFields.ApprovedReplicaModes);
+
+        public async Task SetMarkerAsync() => await Kit.Db.HashSetAsync(Kit.StateKey, StateFields.CommitBegun, (await Kit.Store.ReadAsync(Group, CancellationToken.None))!.Id);
+
+        public Task<bool> AcceptAsync(string confirm = ApprovalKinds.UnconfirmedWritesConfirmation, RecordSide side = RecordSide.Dst, string operatorId = "alice")
+        {
+            string[] groups = OtherGroup is null ? [Group] : [OtherGroup, Group];
+
+            // The cache of the other group is one that would refuse the command if that group were moving.
+            // The state lists the cache "a", so the node registers it.
+            KeyMoveCache[] registered = [.. caches.Select(cache => cache with { Group = Group }), Cache("a") with { Group = Group }];
+            if (OtherGroup is not null)
+            {
+                registered = [.. registered, Cache("kept", atMostOnce: true) with { Group = OtherGroup }];
+            }
+
+            var parts = new ReplicaCommandParts(
+                new RedisReplicaModes(Kit.Db, Kit.Names, _app, Kit.Scripts), ReadClaimAsync, groups, registered, Alerts.Add);
+            var commands = new StageCommands(Kit.Store, HookedScripts(), Kit.Names, replicas: parts);
+            return commands.AcceptUnconfirmedWritesAsync(side, confirm, operatorId, CancellationToken.None);
+        }
+
+        public Task<bool> PlantClaimAsync(string status, string token) => Kit.Db.HashSetAsync(ClaimKey, "imd:" + Group, $"{status}|{token}|inst|");
+
+        public Task<bool> PlantModeAsync(string mode, RecordSide side = RecordSide.Dst) => Kit.Db.StringSetAsync(ModeKey(side), mode);
+
+        public async Task<string?> ModeAsync(RecordSide side = RecordSide.Dst) => await Kit.Db.StringGetAsync(ModeKey(side));
+
+        public async ValueTask DisposeAsync()
+        {
+            await Kit.Db.KeyDeleteAsync([ClaimKey, ModeKey(RecordSide.Src), ModeKey(RecordSide.Dst)]);
+            await Kit.DisposeAsync();
+        }
+
+        private MoveScripts HookedScripts()
+        {
+            if (AfterFirstScript is not { } after)
+            {
+                return Kit.Scripts;
+            }
+
+            var database = InterceptingProxy.Wrap(Kit.Db, (method, arguments) =>
+            {
+                if (method.Name != nameof(IDatabase.ScriptEvaluateAsync) || AfterFirstScript is null)
+                {
+                    return InterceptingProxy.Proceed;
+                }
+
+                AfterFirstScript = null;
+                return ThenAsync((Task<RedisResult>)method.Invoke(Kit.Db, arguments)!, after);
+            });
+            return new MoveScripts(database, true, RedisFixture.GetPrimaryVersion(Kit.Mux));
+
+            static async Task<RedisResult> ThenAsync(Task<RedisResult> script, Func<Task> then)
+            {
+                var result = await script;
+                await then();
+                return result;
+            }
+        }
+
+        private RedisKey ModeKey(RecordSide side) => Kit.Names.ReplicaMode(_app, SideCapabilities.Label(side));
+
+        private async Task<ClaimValue?> ReadClaimAsync(string group, CancellationToken cancellationToken)
+        {
+            var read = (string?)await Kit.Db.HashGetAsync(ClaimKey, "imd:" + group);
+            if (AfterClaimRead is { } after)
+            {
+                await after();
+            }
+
+            return ClaimGrammar.Parse(read);
+        }
     }
 }

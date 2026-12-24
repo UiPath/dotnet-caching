@@ -111,6 +111,37 @@ internal sealed record InstanceKeyRegistration(
         return key => sets.Any(cache => Claims(cache.ParseInPlace, cache.OwnsInPlace, key) || Claims(cache.ParseStandard, cache.OwnsStandard, key));
     }
 
+    /// <summary>Whether the key is a durability probe's, named and typed as <see cref="MoveKeyNames.DurabilityProbe"/> writes it, plain or under a slot tag.</summary>
+    public static bool IsDurabilityProbe(string library, string logical, RedisType type)
+    {
+        const string record = "durable:";
+        var prefix = library + MoveKeyNames.Keyspace + ":";
+        if (type != RedisType.String || !logical.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var suffix = logical[prefix.Length..];
+        if (suffix.StartsWith('{'))
+        {
+            var close = suffix.IndexOf("}:", StringComparison.Ordinal);
+            if (close < 0 || !IsSlotTag(suffix[1..close]))
+            {
+                return false;
+            }
+
+            suffix = suffix[(close + 2)..];
+        }
+
+        if (!suffix.StartsWith(record, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var group = suffix[record.Length..];
+        return MoveKeyNames.IsValidName(group) && ClaimGrammar.ValidGroup(group);
+    }
+
     public static string? StateGroup(string library, string logical) => TaggedGroup(library, logical, "}:state");
 
     public static string? LeaderGroup(string library, string logical) => TaggedGroup(library, logical, "}:lead");
@@ -248,6 +279,8 @@ internal sealed record InstanceKeyRegistration(
     public bool AcceptsWrapped(InstanceSide side, string inner, RedisType type) =>
         !side.IsDestination && FinalScanPatterns is not null && InPlaceOwnership(side, inner) is (null, false) &&
         IsAcceptedForeign(side, inner, type, Matches(PinnedPatterns, inner));
+
+    private static bool IsSlotTag(string tag) => tag.Length is > 0 and <= SlotTags.MaxLength && SlotTags.For(HashSlot.Of(tag)) == tag;
 
     // A cache that excludes a key by its ownership predicate does not claim it, as the drain gate reads it; a parser or predicate that throws leaves the key claimed.
     private static bool Claims(Func<string, string?> parse, Func<string, bool>? owns, string key)

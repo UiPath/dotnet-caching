@@ -7,8 +7,9 @@ internal sealed partial class InstanceTransitionSequence
 {
     private const int ReadBatch = 512;
 
-    /// <summary>Checks every Dst master the topology lists: each must be connected and, when replicas are expected, show them.</summary>
-    internal static async Task CheckMastersAsync(IReadOnlyList<IServer> masters, List<PreflightFailure> failures, int? expected, CancellationToken cancellationToken)
+    /// <summary>Checks every Dst master the topology lists: each must be connected and, when replicas are expected, show them or hide them behind a confirmed WAIT.</summary>
+    internal static async Task CheckMastersAsync(
+        IReadOnlyList<IServer> masters, List<PreflightFailure> failures, int? expected, bool fromSettings, Func<ValueTask<bool>> confirms, CancellationToken cancellationToken)
     {
         if (masters.Count == 0)
         {
@@ -19,7 +20,7 @@ internal sealed partial class InstanceTransitionSequence
         {
             if (server.IsConnected)
             {
-                await CheckMasterAsync(server, failures, expected, cancellationToken).ConfigureAwait(false);
+                await CheckMasterAsync(server, failures, expected, fromSettings, confirms, cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -50,7 +51,8 @@ internal sealed partial class InstanceTransitionSequence
             }
 
             var masters = database.Multiplexer.GetServers().Where(static s => !s.IsReplica).ToArray();
-            await CheckMastersAsync(masters, failures, options.ExpectedReplicasPerMaster, bound.Token).ConfigureAwait(false);
+            var destination = options.For(RecordSide.Dst);
+            await CheckMastersAsync(masters, failures, destination.ExpectedReplicasPerMaster, destination.ExpectedReplicasFromSettings, ConfirmsAsync, bound.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -62,9 +64,12 @@ internal sealed partial class InstanceTransitionSequence
         }
 
         return new PreflightResult(failures);
+
+        async ValueTask<bool> ConfirmsAsync() => replicas is null || await replicas.WaitsAsync(RecordSide.Dst, bound.Token).ConfigureAwait(false);
     }
 
-    private static async Task CheckMasterAsync(IServer server, List<PreflightFailure> failures, int? expected, CancellationToken cancellationToken)
+    private static async Task CheckMasterAsync(
+        IServer server, List<PreflightFailure> failures, int? expected, bool fromSettings, Func<ValueTask<bool>> confirms, CancellationToken cancellationToken)
     {
         try
         {
@@ -73,18 +78,24 @@ internal sealed partial class InstanceTransitionSequence
             {
                 failures.Add(new PreflightFailure(KeyMoveGateIds.DstNotMaster, $"{server.EndPoint} is not a master"));
             }
-            else if (expected is { } wanted && master.Replicas.Count < wanted)
+            else if (await PreflightChecker.JudgeReplicasAsync(server.EndPoint, master.Replicas.Count, expected, fromSettings, confirms).ConfigureAwait(false) is { } failure)
             {
-                failures.Add(new PreflightFailure(KeyMoveGateIds.DstReplicaUnhealthy, $"{server.EndPoint} has {master.Replicas.Count} of {wanted} replicas"));
+                failures.Add(failure.Code == PreflightChecker.ReplicasMismatch
+                    ? failure
+                    : new PreflightFailure(KeyMoveGateIds.DstReplicaUnhealthy, $"{server.EndPoint} has {master.Replicas.Count} of {expected} replicas"));
             }
         }
         catch (RedisServerException ex)
         {
             // ROLE serves the replica count: without an expected count, a server that cannot answer it does not block the preflight.
-            if (expected is { } wanted)
+            var refused = RedisUtils.IsServerRefusal(ex);
+            var unverified = refused
+                ? await PreflightChecker.JudgeReplicasAsync(server.EndPoint, listed: null, expected, fromSettings, confirms).ConfigureAwait(false) is not null
+                : expected is not null;
+            if (unverified)
             {
-                var what = RedisUtils.IsServerRefusal(ex) ? "was refused" : "failed";
-                failures.Add(new PreflightFailure(KeyMoveGateIds.DstReplicaUnhealthy, $"ROLE {what} at {server.EndPoint}, so {wanted} expected replicas could not be verified"));
+                var what = refused ? "was refused" : "failed";
+                failures.Add(new PreflightFailure(KeyMoveGateIds.DstReplicaUnhealthy, $"ROLE {what} at {server.EndPoint}, so {expected} expected replicas could not be verified"));
             }
         }
     }
@@ -292,7 +303,7 @@ internal sealed partial class InstanceTransitionSequence
         var before = await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false);
         if (approval is not null && before != approval.Generations)
         {
-            return GateBlocked();
+            return GateBlocked(episode);
         }
 
         if (VerifyOpenClaimGenerations(episode, before) is { } changed)
@@ -329,7 +340,7 @@ internal sealed partial class InstanceTransitionSequence
         var after = await generations.ReadPairAsync(cancellationToken).ConfigureAwait(false);
         if (approval is not null && after != approval.Generations)
         {
-            return GateBlocked();
+            return GateBlocked(episode);
         }
 
         if (before is not { } held || after != held || !await HasSameDestinationOwnerAsync(approval, group, owner, cancellationToken).ConfigureAwait(false))

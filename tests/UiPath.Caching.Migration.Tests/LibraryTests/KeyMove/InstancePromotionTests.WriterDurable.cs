@@ -40,6 +40,35 @@ public sealed partial class InstancePromotionTests
     }
 
     [Theory]
+    [InlineData(false, false, false, false, true, false)]
+    [InlineData(true, true, false, false, true, false)]
+    [InlineData(true, false, false, false, false, false)]
+    [InlineData(true, false, false, true, true, true)]
+    [InlineData(false, true, true, false, false, false)]
+    [InlineData(false, true, true, true, true, true)]
+    public async Task A_write_during_the_move_needs_the_durable_tier_only_for_a_cache_that_must_keep_its_data(bool noOrigin, bool acceptRefill, bool atMostOnce, bool durable, bool sent, bool waits)
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        var state = (await kit.ReadStateAsync())! with { State = KeyMoveStates.Copying };
+        var logical = kit.LibraryPrefix + "kept-or-refilled";
+        // The registration marks an at-most-once cache as having no origin too.
+        var cache = new InstanceMoveCacheRequirements("cache", durable, noOrigin || atMostOnce, atMostOnce, AcceptRefill: acceptRefill);
+        var waited = new List<RecordSide>();
+        var writer = new InstanceWriter(Witness(kit), Breaker(kit), TimeSpan.FromHours(1), new ReplicaWaitHook((side, _, _) =>
+        {
+            waited.Add(side);
+            return Task.FromResult(true);
+        }));
+
+        var result = await writer.WriteAsync(kit.Group, logical, cache, state, "v1", MoveScripts.NoExpiry, Ct);
+
+        using var scope = new AssertionScope();
+        result.Should().Be(sent ? InstanceWriteResult.Applied : new InstanceWriteResult(InstanceWriteOutcome.Closed, InstanceWriteResult.UnsupportedCache));
+        (await kit.RawDst.KeyExistsAsync(N(kit, logical))).Should().Be(sent);
+        (waited.Count > 0).Should().Be(waits);
+    }
+
+    [Theory]
     [InlineData(KeyMoveStates.Preparing, "src", false)]
     [InlineData(KeyMoveStates.Preparing, "dst", true)]
     [InlineData(KeyMoveStates.Copying, "dst", false)]
@@ -73,6 +102,126 @@ public sealed partial class InstancePromotionTests
         waited.Should().BeEmpty();
         (await kit.RawSrc.KeyExistsAsync(L(kit, logical))).Should().BeFalse();
         (await kit.RawDst.KeyExistsAsync(N(kit, logical))).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("src")]
+    [InlineData("dst")]
+    public async Task A_side_whose_wait_was_not_answered_at_the_start_takes_a_durable_write_after_the_recheck_time(string unanswered)
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        var state = (await kit.ReadStateAsync())! with { State = KeyMoveStates.Copying };
+        var logical = kit.LibraryPrefix + "durable-unanswered-at-start";
+        var (src, dst) = (new WaitAnswers { Acknowledged = 1 }, new WaitAnswers { Acknowledged = 1 });
+        var servers = unanswered == "src" ? src : dst;
+        servers.Acknowledged = 0;
+        var (writer, _) = await StartedDurableAsync(kit, src, dst);
+
+        (await writer.WriteAsync(kit.Group, logical, DurableCache, state, "v1", MoveScripts.NoExpiry, Ct))
+            .Should().Be(new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.ReplicaUnavailable));
+        (await kit.RawDst.KeyExistsAsync(N(kit, logical))).Should().BeFalse();
+
+        servers.Acknowledged = 1;
+        kit.Time.Advance(new InstanceDurableWaitOptions().Recheck);
+
+        (await writer.WriteAsync(kit.Group, logical, DurableCache, state, "v2", MoveScripts.NoExpiry, Ct)).Should().Be(InstanceWriteResult.Applied);
+        (await kit.RawDst.StringGetAsync(N(kit, logical))).Should().Be((RedisValue)"v2");
+    }
+
+    [Fact]
+    public async Task A_confirmed_probe_reopens_a_side_whose_wait_was_not_answered_at_the_start()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        var state = (await kit.ReadStateAsync())! with { State = KeyMoveStates.Copying };
+        var logical = kit.LibraryPrefix + "durable-reopened";
+        var servers = new WaitAnswers { Acknowledged = 0 };
+        var (writer, wait) = await StartedDurableAsync(kit, servers, servers);
+        servers.Acknowledged = 1;
+
+        foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
+        {
+            wait.Observe(new InstanceDurabilityReading(side, kit.Time.GetUtcNow(), true, true, null, null));
+        }
+
+        (await writer.WriteAsync(kit.Group, logical, DurableCache, state, "v1", MoveScripts.NoExpiry, Ct)).Should().Be(InstanceWriteResult.Applied);
+    }
+
+    [Theory]
+    [InlineData("src")]
+    [InlineData("dst")]
+    public async Task A_side_that_refused_wait_at_the_start_takes_a_durable_write_after_the_recheck_time(string refusing)
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        var state = (await kit.ReadStateAsync())! with { State = KeyMoveStates.Copying };
+        var logical = kit.LibraryPrefix + "durable-refused";
+        var (src, dst) = (new WaitAnswers { Acknowledged = 1 }, new WaitAnswers { Acknowledged = 1 });
+        var servers = refusing == "src" ? src : dst;
+        servers.Refused = true;
+        var (writer, _) = await StartedDurableAsync(kit, src, dst);
+        var unavailable = new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.ReplicaUnavailable);
+
+        (await writer.WriteAsync(kit.Group, logical, DurableCache, state, "v1", MoveScripts.NoExpiry, Ct)).Should().Be(unavailable);
+        servers.Refused = false;
+        kit.Time.Advance(new InstanceDurableWaitOptions().Recheck);
+
+        (await writer.WriteAsync(kit.Group, logical, DurableCache, state, "v2", MoveScripts.NoExpiry, Ct)).Should().Be(InstanceWriteResult.Applied);
+        (await kit.RawDst.StringGetAsync(N(kit, logical))).Should().Be((RedisValue)"v2");
+    }
+
+    [Theory]
+    [InlineData("src")]
+    [InlineData("dst")]
+    public async Task A_confirmed_reading_of_the_leader_pass_reopens_a_stopped_side_before_the_recheck_time(string stopped)
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        var state = (await kit.ReadStateAsync())! with { State = KeyMoveStates.Copying };
+        var logical = kit.LibraryPrefix + "durable-probed";
+        var (src, dst) = (new WaitAnswers { Acknowledged = 1 }, new WaitAnswers { Acknowledged = 1 });
+        var servers = stopped == "src" ? src : dst;
+        servers.Acknowledged = 0;
+        var (writer, wait) = await StartedDurableAsync(kit, src, dst);
+        servers.Acknowledged = 1;
+        await using var pass = InstanceMovePassTests.DurablePass(kit, InstanceMovePassTests.Replicated(kit), readingTaken: wait.Observe);
+
+        await pass.RunAsync(kit.Group, state, await InstanceMovePassTests.FenceAsync(kit), Ct);
+
+        (await writer.WriteAsync(kit.Group, logical, DurableCache, state, "v1", MoveScripts.NoExpiry, Ct)).Should().Be(InstanceWriteResult.Applied);
+    }
+
+    [Theory]
+    [InlineData("src")]
+    [InlineData("dst")]
+    public async Task A_failed_reading_of_the_leader_pass_refuses_the_next_durable_write_before_its_effect(string failing)
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        var state = (await kit.ReadStateAsync())! with { State = KeyMoveStates.Copying };
+        var logical = kit.LibraryPrefix + "durable-probe-failed";
+        var answers = new WaitAnswers { Acknowledged = 1 };
+        var (writer, wait) = await StartedDurableAsync(kit, answers, answers);
+        var (src, dst) = (InstanceMovePassTests.Replicated(kit, RecordSide.Src), InstanceMovePassTests.Replicated(kit));
+        (failing == "src" ? src : dst).Wait = (_, _) => 0;
+        await using var pass = InstanceMovePassTests.DurablePass(kit, dst, src, readingTaken: wait.Observe);
+
+        await pass.RunAsync(kit.Group, state, await InstanceMovePassTests.FenceAsync(kit), Ct);
+        var result = await writer.WriteAsync(kit.Group, logical, DurableCache, state, "v1", MoveScripts.NoExpiry, Ct);
+
+        result.Should().Be(new InstanceWriteResult(InstanceWriteOutcome.NotSent, InstanceWriteResult.ReplicaUnavailable));
+        (await kit.RawDst.KeyExistsAsync(N(kit, logical))).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_wait_that_the_connection_has_disabled_leaves_a_durable_write_unconfirmed()
+    {
+        await using var kit = await OpenAsync(scripts: true);
+        var state = (await kit.ReadStateAsync())! with { State = KeyMoveStates.Copying };
+        var logical = kit.LibraryPrefix + "durable-disabled";
+        var servers = new WaitAnswers { Disabled = true };
+        var (writer, _) = await StartedDurableAsync(kit, servers, servers);
+        kit.Time.Advance(new InstanceDurableWaitOptions().Recheck);
+
+        var result = await writer.WriteAsync(kit.Group, logical, DurableCache, state, "v1", MoveScripts.NoExpiry, Ct);
+
+        result.Should().Be(new InstanceWriteResult(InstanceWriteOutcome.Unknown, InstanceWriteResult.ReplicaUnconfirmed));
     }
 
     [Fact]
@@ -154,5 +303,45 @@ public sealed partial class InstancePromotionTests
         var logical = kit.LibraryPrefix + "origin-rolled";
 
         (await Writer(kit).WriteAsync(kit.Group, logical, OriginBacked, state, "v1", MoveScripts.NoExpiry, Ct)).Should().Be(InstanceWriteResult.Applied);
+    }
+
+    // Probes both servers as a host does at its start, and writes with the durable wait built from what the probe learned.
+    private static async Task<(InstanceWriter Writer, InstanceDurableWait Wait)> StartedDurableAsync(TwoServerKit kit, WaitAnswers srcServer, WaitAnswers dstServer)
+    {
+        var (src, dst) = (srcServer.On(kit.RawSrc), dstServer.On(kit.RawDst));
+        Task<SideCapabilities> ProbeAsync(IDatabase database) =>
+            SideProbe.ProbeAsync(database, kit.LibraryPrefix, kit.LibraryPrefix + "*", scanBudget: null, unlistedWaitOn: database, cancellationToken: Ct);
+        var placement = new MovePlacement(kit.Views, TwoServerKit.App, kit.LibraryPrefix, await ProbeAsync(src), await ProbeAsync(dst), dstCluster: false);
+        var wait = placement.DurableWait(
+            new InstanceDurableWaitOptions { Retries = 0 }, kit.Time, side => new MoveScripts(side == RecordSide.Src ? src : dst, true, kit.DstCapabilities.Version), kit.Views.Changes);
+        return (new InstanceWriter(Witness(kit), Breaker(kit), TimeSpan.FromHours(1), wait), wait);
+    }
+
+    // What every WAIT on the wrapped servers answers, so the test does not depend on the replicas the servers have.
+    private sealed class WaitAnswers
+    {
+        public long Acknowledged { get; set; }
+
+        public bool Refused { get; set; }
+
+        public bool Disabled { get; set; }
+
+        public IDatabase On(IDatabase real)
+        {
+            var multiplexer = InterceptingProxy.Wrap(real.Multiplexer, (method, args) =>
+                method.Name == nameof(IConnectionMultiplexer.GetServer) && args is [System.Net.EndPoint endpoint, ..]
+                    ? Server(real.Multiplexer.GetServer(endpoint))
+                    : InterceptingProxy.Proceed);
+            return InterceptingProxy.Wrap(real, (method, _) => method.Name == "get_Multiplexer" ? multiplexer : InterceptingProxy.Proceed);
+        }
+
+        private IServer Server(IServer real) => InterceptingProxy.Wrap(real, (method, args) =>
+            method.Name == nameof(IServer.ExecuteAsync) && args is ["WAIT", ..]
+                ? Disabled
+                    ? Task.FromException<RedisResult>(new RedisCommandException("This operation has been disabled in the command-map and cannot be used: WAIT"))
+                    : Refused
+                    ? Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'wait' command"))
+                    : Task.FromResult(RedisResult.Create((RedisValue)Acknowledged))
+                : InterceptingProxy.Proceed);
     }
 }

@@ -55,6 +55,16 @@ internal sealed record StateRecord(
     /// <summary>The generation that is retiring in returning; empty elsewhere.</summary>
     public string RetiringGeneration => Field(StateFields.Rg);
 
+    /// <summary>The move is done and swept, so no control record of it is left to write.</summary>
+    public bool MoveFinished => Durable && State == KeyMoveStates.Done && Swept == Id;
+
+    /// <summary>The replica modes this pending start approved, up to its commit marker; null past it, or when the field is another start's or does not parse.</summary>
+    public (ReplicaMode Source, ReplicaMode Destination)? UncommittedApprovedModes =>
+        Field(StateFields.CommitBegun) != Id && Field(StateFields.ApprovedReplicaModes).Split(':') is [var id, var source, var destination] && id == Id &&
+        ModeNamed(source) is { } from && ModeNamed(destination) is { } to
+            ? (from, to)
+            : null;
+
     public IReadOnlyList<string> CacheIds => Caches.Length == 0 ? [] : Caches.Split(CacheSeparator);
 
     /// <summary>The managed cache ids as the hash stores them: sorted, joined with a character no cache name may hold.</summary>
@@ -75,6 +85,9 @@ internal sealed record StateRecord(
     /// <summary>The previous-state text <c>st:dir:nPop:ep:id</c> that a transition and DURABLE keep.</summary>
     public static string FormatPrev(string state, string direction, int nPop, long ep, string id) =>
         string.Create(CultureInfo.InvariantCulture, $"{state}:{direction}:{nPop}:{ep}:{id}");
+
+    /// <summary>The text of <see cref="StateFields.ApprovedReplicaModes"/>.</summary>
+    public static string FormatApprovedModes(string id, ReplicaMode source, ReplicaMode destination) => $"{id}:{source}:{destination}";
 
     /// <summary>Record equality compares the collections by reference; this compares what they hold.</summary>
     public static bool SameContent(StateRecord? a, StateRecord? b)
@@ -163,6 +176,13 @@ internal sealed record StateRecord(
             WitnessRepairId = Field(InstanceWitness.RepairIdentity) == Id || InstanceWitness.IsQuarantined(this) || Field(InstanceWitness.QuarantineRelease) == Id ? Id : string.Empty,
         };
     }
+
+    private static ReplicaMode? ModeNamed(string name) => name switch
+    {
+        nameof(ReplicaMode.Confirmed) => ReplicaMode.Confirmed,
+        nameof(ReplicaMode.Unconfirmed) => ReplicaMode.Unconfirmed,
+        _ => null,
+    };
 
     private static Dictionary<string, long> ReadResidue(Dictionary<string, string?> fields) =>
         fields.Where(f => f.Key.StartsWith(StateFields.ResiduePrefix, StringComparison.Ordinal) && long.TryParse(f.Value, NumberStyles.None, CultureInfo.InvariantCulture, out _))

@@ -487,11 +487,13 @@ internal sealed partial class KeyMoveNode
             scanner,
             mode.Claim ?? Setup.Claim,
             claimConnection,
-            new DoneSweep(sweepUnits, sweepTopology, control, names, Setup.KeySpace, state, _time),
+            new DoneSweep(sweepUnits, sweepTopology, control, names, Setup.KeySpace, state, _time) { Replicas = mode.Replicas },
             mode.Sets ?? new SetDrainGate(scanner, control, controlScripts, names, Setup.Caches, _time),
             mode.Monitored,
             mode.Pause,
-            mode.Gates);
+            mode.Gates,
+            mode.Replicas,
+            mode.MirrorClaim);
     }
 
     private (InstanceClaimEvidence Evidence, RecordSide Side)? BindRouterTopology(IConnectionMultiplexer local, int database, ClaimStore store, string key)
@@ -556,7 +558,8 @@ internal sealed partial class KeyMoveNode
                 wiring.Pause,
                 _instanceRun?.Streams,
                 wiring.Gates,
-                Groups),
+                Groups,
+                wiring.Replicas),
             Setup.Driver,
             Setup.State,
             new FlagViews(Setup.Driver, _time),
@@ -569,7 +572,12 @@ internal sealed partial class KeyMoveNode
     }
 
     private KeyMoveRuntime RuntimeOf(Wiring w) =>
-        new(w.Store, new StageCommands(w.Store, w.StateScripts, w.Names, w.Sets, OnInstances), w.Data, w.Clear, w.Sweep, w.Removal, w.Recovery, _driver);
+        new(w.Store, new StageCommands(w.Store, w.StateScripts, w.Names, w.Sets, OnInstances, ReplicaCommandsOf(w)), w.Data, w.Clear, w.Sweep, w.Removal, w.Recovery, _driver);
+
+    // Only an instance move keeps replica modes.
+    private ReplicaCommandParts? ReplicaCommandsOf(Wiring w) => w is { Replicas: { } modes, MirrorClaim: { } claim }
+        ? new(modes, claim, [.. Setup.Groups.Where(g => g.InstanceMove).Select(g => g.Name)], Setup.Caches, Setup.Alert)
+        : null;
 
     // The connector replaces its connection after a failure and on a forced reconnect, and disposes the old one: the services are rebuilt over the new one, keeping the leases and their tokens.
     private async Task RunRewireAsync(string[] names, CancellationToken cancellationToken)
@@ -894,7 +902,9 @@ internal sealed partial class KeyMoveNode
         ISetDrain Sets,
         IStateReader Monitored,
         InstanceMovePass? Pause,
-        InstanceGateInputs? Gates)
+        InstanceGateInputs? Gates,
+        ReplicaRules? Replicas,
+        Func<string, CancellationToken, Task<ClaimValue?>>? MirrorClaim)
     {
         /// <summary>True when the node runs an instance move, whose upkeep is the instance upkeep alone.</summary>
         public bool Instance => Sequence is InstanceTransitionSequence;

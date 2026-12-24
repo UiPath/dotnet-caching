@@ -20,6 +20,9 @@ internal sealed record InstanceInventory(long Movable, long Invalid, IReadOnlyLi
 
     public long TransferRecords { get; init; }
 
+    /// <summary>The durability probe keys, of any group, among the control and transfer records.</summary>
+    public long DurabilityProbes { get; init; }
+
     // Counts the subset whose exact logical keys were supplied for this destination move.
     public long ReceivingStreams { get; init; }
 

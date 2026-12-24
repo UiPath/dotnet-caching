@@ -35,7 +35,10 @@ internal sealed class RegisteredGroupFacts(
 
     /// <summary>The abandon from done to off needs every managed cache to accept a refill, and at least one.</summary>
     public bool AllAcceptRefill(string group, IReadOnlyList<string> cacheIds) =>
-        cacheIds.Count > 0 && cacheIds.All(id => caches.Any(c => c.Group == group && c.Name == id && c.AcceptRefill));
+        cacheIds.Count > 0 && cacheIds.All(id => caches.Any(c => c.Group == group && c.Name == id && Refills(c)));
+
+    // Between instances a claim that is swept cannot be refilled: a second creator would win it.
+    private bool Refills(KeyMoveCache cache) => cache.AcceptRefill && !(cache.AtMostOnce && InstanceMove(cache.Group));
 
     private IEnumerable<KeyMoveCache> Managed(string group, IReadOnlyList<string> cacheIds) =>
         caches.Where(c => c.Group == group && cacheIds.Contains(c.Name, StringComparer.Ordinal));

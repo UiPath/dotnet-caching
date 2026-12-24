@@ -8,6 +8,13 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
 {
+    internal static readonly (string Stage, int Flag)[] Forward =
+    [
+        (KeyMoveStates.Preparing, Copying),
+        (KeyMoveStates.Copying, Copying),
+        (KeyMoveStates.Copied, Copied),
+    ];
+
     private const int Copying = 3;
     private const int Copied = 4;
     private const int Done = 5;
@@ -18,13 +25,6 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
     private const string SourceScriptsRequired = "src: drain_requires_scripts";
     private const string NoState = "no state";
     private const string OtherCacheName = "other";
-
-    private static readonly (string Stage, int Flag)[] Forward =
-    [
-        (KeyMoveStates.Preparing, Copying),
-        (KeyMoveStates.Copying, Copying),
-        (KeyMoveStates.Copied, Copied),
-    ];
 
     // Longer than a catch-up reuses a state read, shorter than the ack interval.
     private static readonly TimeSpan BeforeAckTick = new StageDriverOptions().AckInterval / 2;
@@ -147,6 +147,78 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         await load.StageAsync(NoState);
 
         history.Violations.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_side_that_refuses_ROLE_starts(bool source)
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { SourceWithoutRole = source, DestinationWithoutRole = !source });
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+
+        await fleet.AdvanceAsync(KeyMoveStates.Copying);
+    }
+
+    [Fact]
+    public async Task A_move_with_no_replica_count_set_reaches_its_end()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { UnsetReplicaCount = true });
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+        foreach (var (stage, flag) in Forward)
+        {
+            await fleet.SetFlagAsync(flag);
+            await fleet.AdvanceAsync(stage);
+        }
+
+        await fleet.SetFlagAsync(Done);
+        await fleet.AdvanceAsync(KeyMoveStates.Done);
+    }
+
+    [Fact]
+    public async Task Each_side_is_held_to_its_own_count_where_the_shared_one_would_block()
+    {
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, WithReplicaCounts(new()
+        {
+            ["KeyMove:ExpectedReplicasPerMaster"] = "2",
+            ["InstanceMove:Source:ExpectedReplicasPerMaster"] = TwoServerFixture.Replicas,
+            ["InstanceMove:Destination:ExpectedReplicasPerMaster"] = TwoServerFixture.Replicas,
+        }));
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+
+        await fleet.AdvanceAsync(KeyMoveStates.Copying);
+    }
+
+    // The shared count is left unset, so a count above what is listed and one below it both rest on the setting of the side.
+    [Fact]
+    public async Task The_count_of_the_source_blocks_the_start_under_its_label()
+    {
+        var (wrong, refusal) = WrongCount();
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, WithReplicaCounts(new() { ["InstanceMove:Source:ExpectedReplicasPerMaster"] = wrong }));
+        await fleet.SetFlagAsync(Copying);
+        await fleet.StampDryRunAsync();
+
+        await fleet.StepUntilAsync(_ => fleet.Alerts.Any(alert => alert.Detail.Contains("src:" + refusal, StringComparison.Ordinal)));
+
+        (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Off);
+    }
+
+    // The enrollment already checks the destination, so the move is never enabled.
+    [Fact]
+    public async Task The_count_of_the_destination_blocks_the_first_enable_under_its_label()
+    {
+        var (wrong, refusal) = WrongCount();
+        var options = WithReplicaCounts(new() { ["InstanceMove:Destination:ExpectedReplicasPerMaster"] = wrong }) with { Enable = false };
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, options);
+
+        var enabled = await fleet.EnableAsync();
+
+        enabled.Code.Should().NotBe(MoveScripts.StateCreated);
+        fleet.Diagnostics().Should().Contain("dst_preflight").And.Contain(refusal);
+        (await fleet.StateAsync()).State.Should().Be(KeyMoveStates.Off);
     }
 
     [Fact]
@@ -660,19 +732,22 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         await fleet.AdvanceAsync(KeyMoveStates.Done, steps: 12);
     }
 
-    private static async Task WriteBothAsync(InstanceMoveFleet fleet, string round)
-    {
-        await WriteAsync(fleet, round);
-        await fleet.Cache(0, OtherCacheName).SetAsync($"{OtherCacheName}:{round}", new Item(round), token: Ct);
-    }
-
-    private static async Task StepsAsync(InstanceMoveFleet fleet, int steps)
+    internal static async Task StepsAsync(InstanceMoveFleet fleet, int steps)
     {
         for (var step = 0; step < steps; step++)
         {
             fleet.Clock.Advance(TimeSpan.FromSeconds(10));
             await fleet.StepAsync();
         }
+    }
+
+    internal static async Task SourceDrainedAsync(InstanceMoveFleet fleet) =>
+        (await fleet.SourceDataKeysAsync()).Should().BeEmpty("the drain moved every data key off the source");
+
+    private static async Task WriteBothAsync(InstanceMoveFleet fleet, string round)
+    {
+        await WriteAsync(fleet, round);
+        await fleet.Cache(0, OtherCacheName).SetAsync($"{OtherCacheName}:{round}", new Item(round), token: Ct);
     }
 
     private static async Task WriteAsync(InstanceMoveFleet fleet, string round)
@@ -695,9 +770,6 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
         }
     }
 
-    private static async Task SourceDrainedAsync(InstanceMoveFleet fleet) =>
-        (await fleet.SourceDataKeysAsync()).Should().BeEmpty("the drain moved every data key off the source");
-
     private static async Task SweptAsync(InstanceMoveFleet fleet)
     {
         for (var step = 0; step < 10 && await PendingSweepAsync(fleet); step++)
@@ -711,6 +783,11 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
 
     private static async Task<bool> PendingSweepAsync(InstanceMoveFleet fleet) =>
         (await fleet.StateAsync()) is var state && state.Field(StateFields.DestinationSweepPending) == state.Id;
+
+    // One replica more than a server without one lists, or one fewer than a server with one.
+    private static (string Count, string Refusal) WrongCount() => TwoServerFixture.Replicas == "0" ? ("1", "replica_unhealthy") : ("0", "replicas_mismatch");
+
+    private static InstanceMoveFleet.FleetOptions WithReplicaCounts(Dictionary<string, string> settings) => new() { UnsetReplicaCount = true, RouterSettings = settings };
 
     private async Task<InstanceMoveFleet> StartTwoStreamsAsync()
     {
@@ -735,7 +812,7 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
     }
 
     // Each stage writes keys of its own once through one node and removes one key of the stage before, then both nodes read every key written so far.
-    private sealed class Load(InstanceMoveFleet fleet, InstanceMoveHistory history)
+    internal sealed class Load(InstanceMoveFleet fleet, InstanceMoveHistory history)
     {
         private const int Keys = 3;
         private int _stage;
@@ -753,6 +830,12 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
             if (round > 0)
             {
                 await history.RemoveAsync(writer, $"items:{round - 1}:k0", stage, Ct);
+                await OverwriteAsync(writer, $"items:{round - 1}:k1", new Item($"s{round}over"), stage);
+            }
+
+            if (fleet.LocalCap > TimeSpan.Zero)
+            {
+                await OverwriteLocalAsync(round, stage);
             }
 
             foreach (var key in history.Keys)
@@ -760,6 +843,30 @@ public sealed class InstanceMoveEndToEndTests(TwoServerFixture fixture)
                 await history.ReadAsync(fleet.Cache(0), key, stage, Ct);
                 await history.ReadAsync(fleet.Cache(1), key, stage, Ct);
             }
+        }
+
+        // The node of this round did not write the key in the round before, so it overwrites the other node's value.
+        private async Task OverwriteAsync(ICache<Item> writer, string key, Item value, string stage)
+        {
+            await history.SetAsync(writer, key, value, stage, Ct);
+            await history.ReadUnderFaultAsync(fleet.Cache(0), key, stage, Ct);
+            await history.ReadUnderFaultAsync(fleet.Cache(1), key, stage, Ct);
+        }
+
+        // Both nodes read the first value, so both may keep a copy of it. The node that did not write the second may serve
+        // that copy until the event of the write reaches it, and no longer than the cache keeps a local copy.
+        private async Task OverwriteLocalAsync(int round, string stage)
+        {
+            var first = fleet.Cache(round % 2, InstanceMoveFleet.LocalCacheName);
+            var second = fleet.Cache((round + 1) % 2, InstanceMoveFleet.LocalCacheName);
+            var key = $"local:{round}";
+            await history.Local.SetAsync(first, key, new Item($"l{round}a"), stage, Ct);
+            await history.Local.ReadAsync(first, key, stage, Ct);
+            await history.Local.ReadAsync(second, key, stage, Ct);
+            await history.Local.SetAsync(second, key, new Item($"l{round}b"), stage, Ct);
+            fleet.Clock.Advance(fleet.LocalCap);
+            await history.Local.ReadUnderFaultAsync(first, key, stage, Ct);
+            await history.Local.ReadUnderFaultAsync(second, key, stage, Ct);
         }
     }
 }

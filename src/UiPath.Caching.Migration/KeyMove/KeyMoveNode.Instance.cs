@@ -32,12 +32,16 @@ internal sealed partial class KeyMoveNode
         var srcNames = placement.Names(RecordSide.Src);
         var dstNames = placement.Names(RecordSide.Dst);
         var dst = connections.Barrier(RecordSide.Dst);
-        var dstControl = Writer(dst, placement.Claim(RecordSide.Dst).Key, dstCaps, RecordSide.Dst, null);
+        var stateScripts = dstCaps.MoveScriptsOn(database, SideCapabilities.Label(RecordSide.Dst));
+        IReplicaModes modes = new RedisReplicaModes(database, dstNames, app, stateScripts);
+        modes = parts.Modes?.Invoke(modes) ?? modes;
+        var rules = new ReplicaRules(modes, side => side == RecordSide.Src ? srcCaps.Wait : dstCaps.Wait);
+        var dstControl = Writer(dst, placement.Claim(RecordSide.Dst).Key, dstCaps, RecordSide.Dst, rules, null);
         var sequence = new InstanceTransitionSequence(
             placement,
             connections,
-            Writer(dst, placement.Claim(RecordSide.Dst).Key, dstCaps, RecordSide.Dst, fence => HoldsFenceAsync(dst, fence)),
-            Writer(connections.Barrier(RecordSide.Src), placement.Claim(RecordSide.Src).Key, srcCaps, RecordSide.Src, null),
+            Writer(dst, placement.Claim(RecordSide.Dst).Key, dstCaps, RecordSide.Dst, rules, fence => HoldsFenceAsync(dst, fence)),
+            Writer(connections.Barrier(RecordSide.Src), placement.Claim(RecordSide.Src).Key, srcCaps, RecordSide.Src, rules, null),
 
             // The host refuses a clustered destination whose prefix has no hash tag, so the master of the prefix's slot takes every record.
             _ => dstControl,
@@ -50,8 +54,8 @@ internal sealed partial class KeyMoveNode
             Setup.Groups,
             FencedEpochFloorAsync,
             nodeLease: group => _leases.GetValueOrDefault(group),
-            groups: Groups);
-        var stateScripts = dstCaps.MoveScriptsOn(database, SideCapabilities.Label(RecordSide.Dst));
+            groups: Groups,
+            replicas: rules);
         var store = new StateStore(database, dstNames, stateScripts, sampler, _time, Setup.ContractJournal, sequence);
         var srcClaim = connections.Claim(RecordSide.Src, placement, srcCaps);
         var dstClaim = connections.Claim(RecordSide.Dst, placement, dstCaps);
@@ -59,7 +63,7 @@ internal sealed partial class KeyMoveNode
         var tokens = new StateAcquisitionTokens(stateScripts, database, group => dstNames.State(group));
         var claim = new InstanceMoveClaim(srcClaim, dstClaim, generations, _time, state, HoldsLease, Alert, tokens);
         var baselines = new RedisAdmissionBaselines(database, dstNames, stateScripts);
-        var steps = new AdmissionRecordingClaim(claim, app, generations, baselines, _ => srcClaim.ReadAsync(), Alert, tokens);
+        var steps = new AdmissionRecordingClaim(claim, app, generations, baselines, _ => srcClaim.ReadAsync(), Alert, tokens, rules);
         var reader = new InstanceClaimReader(srcClaim, dstClaim);
         var records = new InstanceRecordReader(
             new ControlRecordReader(() => views.SourcePrefixed, srcNames),
@@ -94,6 +98,9 @@ internal sealed partial class KeyMoveNode
             _time)
         {
             Alert = Setup.Alert,
+            Modes = rules,
+            ReadingTaken = parts.ReadingTaken,
+            StartReadingLife = Setup.Driver.AdvertFresh / 2,
         });
         return new ModeWiring(
             store,
@@ -105,7 +112,9 @@ internal sealed partial class KeyMoveNode
             new InstanceMonitorReader(store, samples),
             pause,
             new InstanceSetDrain(SetGate(parts, RecordSide.Src), SetGate(parts, RecordSide.Dst)),
-            WireGates(parts, sampler, srcClaim, dstClaim, store, pause));
+            WireGates(parts, sampler, srcClaim, dstClaim, store, pause, rules),
+            rules,
+            reader.ReadMirrorAsync);
     }
 
     // Each instance's set gate scans and drains on the host's barrier connection, under that instance's prefix.
@@ -127,11 +136,10 @@ internal sealed partial class KeyMoveNode
         return new ModeWiring(store, stateScripts, sequence, new ControlUpkeep(records, sequence, store, Setup.State, _time, report), new StateRecovery(store, store, records, sequence, _time), claim, store, null);
     }
 
-    // Limit: one ExpectedReplicasPerMaster sets replicaFree for both writers, so a pair with replicas on one side only keeps the other side's barrier stuck, which fails closed.
-    private ServerRecordWriter Writer(IDatabase database, RedisKey owner, SideCapabilities caps, RecordSide side, Func<LeaseFence, Task<bool>>? holdsFence)
+    private ServerRecordWriter Writer(IDatabase database, RedisKey owner, SideCapabilities caps, RecordSide side, ReplicaRules rules, Func<LeaseFence, Task<bool>>? holdsFence)
     {
         var state = Setup.State;
-        var barrier = new ServerBarrier(database, owner, _time, replicaFree: state.ExpectedReplicasPerMaster == 0)
+        var barrier = new ServerBarrier(database, owner, _time, () => rules.OfAsync(side))
         {
             Retries = state.BarrierRetries,
             Timeout = state.BarrierWait,
@@ -140,7 +148,7 @@ internal sealed partial class KeyMoveNode
     }
 
     // The gates read the source's own states, which earlier moves of other groups may have left there.
-    private InstanceGateInputs? WireGates(InstanceNodeParts parts, ControlSampler sampler, ClaimStore srcClaim, ClaimStore dstClaim, StateStore store, InstanceMovePass pause)
+    private InstanceGateInputs? WireGates(InstanceNodeParts parts, ControlSampler sampler, ClaimStore srcClaim, ClaimStore dstClaim, StateStore store, InstanceMovePass pause, ReplicaRules modes)
     {
         if (parts.Gates is not { } gates || _adverts is not { } adverts)
         {
@@ -151,7 +159,12 @@ internal sealed partial class KeyMoveNode
         var views = parts.Views;
         var srcNames = parts.Placement.Names(RecordSide.Src);
         IStateReader SrcState() => new StateStore(views.SourcePrefixed, srcNames, parts.Source.MoveScriptsOn(views.SourcePrefixed, SideCapabilities.Label(RecordSide.Src)), sampler, _time);
-        var readers = new InstanceGateReaders(srcClaim, dstClaim, SrcState, store, adverts, Setup.Caches, pause.ReadWaitProofAsync) { ReadCanary = CanaryAsync };
+        var readers = new InstanceGateReaders(srcClaim, dstClaim, SrcState, store, adverts, Setup.Caches, pause.ReadWaitProofAsync)
+        {
+            ReadCanary = CanaryAsync,
+            StartWait = pause.ReadStartAsync,
+            ReplicaModes = modes,
+        };
         return new InstanceGateInputs(gates, parts, readers, Setup.Driver, Setup.State, _time, Setup.ScanPace);
     }
 
@@ -258,5 +271,5 @@ internal sealed partial class KeyMoveNode
     private void Alert(string group, string code, string detail) => Setup.Alert?.Invoke(new KeyMoveAlert(group, code, detail));
 
     // The parts that differ between a key move on the router's connection and an instance move over two instances.
-    private sealed record ModeWiring(StateStore Store, MoveScripts StateScripts, ITransitionSequence Sequence, IControlUpkeep Upkeep, StateRecovery Recovery, IMoveClaim? Claim, IStateReader Monitored, InstanceMovePass? Pause, ISetDrain? Sets = null, InstanceGateInputs? Gates = null);
+    private sealed record ModeWiring(StateStore Store, MoveScripts StateScripts, ITransitionSequence Sequence, IControlUpkeep Upkeep, StateRecovery Recovery, IMoveClaim? Claim, IStateReader Monitored, InstanceMovePass? Pause, ISetDrain? Sets = null, InstanceGateInputs? Gates = null, ReplicaRules? Replicas = null, Func<string, CancellationToken, Task<ClaimValue?>>? MirrorClaim = null);
 }

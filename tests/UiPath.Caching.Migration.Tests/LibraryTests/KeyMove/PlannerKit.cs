@@ -57,6 +57,9 @@ internal static class PlannerKit
         return new StateRecord(state, direction, ep, "id" + ep, durable, nPop, prev, null, caches, StateRecord.HashOfCaches(caches), string.Empty, swept, claim, string.Empty, string.Empty, holdOp, holdAuto, residue, [.. values.Keys], values);
     }
 
+    /// <summary>The advert as a build that knows no accepted refill and gives a hash no durable tier writes it.</summary>
+    public static NodeAdvert Earlier(NodeAdvert advert) => advert with { Tokens = [.. advert.Tokens.Where(token => token != NodeAdvert.SendsRefillAndKeptHashWrites)] };
+
     public static NodeAdvert Advert(string node, int? fl = 3, bool km = true, bool cutover = true, bool kmg = true, string? ca = "a", StateRecord? acks = null, string? scope = null, int? snap = 0, int? pi = 0, long? rc = null, bool byp = false, string? group = null, bool binding = true, bool floor = true, bool readers = true, bool formatSettled = true, bool instanceClaim = true, bool listensBoth = true)
     {
         group ??= Group;
@@ -85,6 +88,8 @@ internal static class PlannerKit
         {
             tokens.Add(NodeAdvert.InstanceListensBoth);
         }
+
+        tokens.Add(NodeAdvert.SendsRefillAndKeptHashWrites);
 
         if (readers)
         {

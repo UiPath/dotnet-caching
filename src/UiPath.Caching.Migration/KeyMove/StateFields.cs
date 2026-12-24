@@ -80,6 +80,10 @@ internal static class StateFields
 
     /// <summary>The reservation that last wrote <see cref="StandardPurged"/>; each start removes it. A purge changes the count only while the state holds the reservation it read or made.</summary>
     public const string StandardReserve = "standardReserve";
+
+    /// <summary>The replica modes a start approved, as <c>id:source:destination</c>; up to the commit marker a leader that opens its claim raises a side approved as <c>confirmed</c> back to it.</summary>
+    public const string ApprovedReplicaModes = "approvedReplicaModes";
+
     public const string CopiedAt = "drainedAt";
     public const string DoneAt = "closedAt";
     public const string DryRun = "dry";

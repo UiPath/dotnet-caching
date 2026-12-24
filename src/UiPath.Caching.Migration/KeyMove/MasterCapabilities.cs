@@ -13,6 +13,9 @@ internal sealed record MasterCapabilities(
     int? Replicas,
     string? EvictionPolicy)
 {
+    /// <summary>The probe asked this master to WAIT, and it refused or no replica confirmed in time.</summary>
+    public bool WaitUnanswered { get; init; }
+
     /// <summary>Two clients observed the checked script's fence, data effect and token as a single step.</summary>
     public bool ScriptAtomic { get; init; }
 

@@ -25,6 +25,7 @@ internal sealed class KeyMoveAdvertTokens(
         tokens.Add(NodeAdvert.ReleaseFloor);
         tokens.Add(NodeAdvert.InstanceClaim);
         tokens.Add(NodeAdvert.InstanceListensBoth);
+        tokens.Add(NodeAdvert.SendsRefillAndKeptHashWrites);
         if (leftoverCaps is not null)
         {
             tokens.Add(NodeAdvert.LeftoverCapsPrefix + leftoverCaps);

@@ -13,14 +13,14 @@ for c in AdmissionRecordingClaimTests FormatMoveEnableTests GenerationReaderTest
          InstanceNodeTests InstancePromotionTests InstanceRecoveryTests InstanceRepairSweepTests \
          InstanceTransitionGenerationTests InstanceTransitionSequenceReviewTests InstanceTransitionSequenceTests \
          InstanceWitnessTests MoveScriptsExitFenceTests MoveSidesTests RouterClaimTopologyTests ServerRecordWriterTests \
-         StageDriverReviewTests StreamDrainGateTests TwoServerLeaseTests TwoServerStateReaderTests; do
+         MoveViewsTwoServerTests StageDriverInstanceExitTests StageDriverReviewTests StreamDrainGateTests TwoServerLeaseTests TwoServerStateReaderTests; do
   classes+=(-class "UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.$c")
 done
 for c in InstanceMoveClearRedisTests InstanceMoveClientAdmissionTests InstanceMoveClientFillTests \
          InstanceMoveClientOperationsTests InstanceMoveClientSourceTests InstanceMoveClientTests InstanceMoveEndToEndTests \
          InstanceMoveEvidenceRedisTests InstanceMoveHashClientTests InstanceMoveRoutedCacheTests InstanceMoveRouterRedisTests \
          InstanceMoveStageChangeReadTests InstanceMoverPaceTests InstanceSetClientTests InstanceSetDrainTests \
-         InstanceSetStateTests KeyMoveOtherServerSideTests; do
+         InstanceSetStateTests InstanceWholeMoveTests KeyMoveOtherServerSideTests; do
   classes+=(-class "UiPath.Caching.Migration.Tests.KeyMove.$c")
 done
 

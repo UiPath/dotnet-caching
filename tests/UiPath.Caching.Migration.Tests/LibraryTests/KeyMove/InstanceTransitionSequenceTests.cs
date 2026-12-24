@@ -303,6 +303,7 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
     public async Task A_dst_that_never_confirms_the_transit_waits_and_writes_no_record_anywhere()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstReplicaFree: false));
+        kit.HideReplicas();
         var seeded = await kit.SeedAsync();
 
         var result = await kit.RunAsync(seeded, TwoServerKit.Target(seeded));
@@ -543,6 +544,7 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
     public async Task A_resume_after_the_marker_completes_even_when_the_dst_has_fewer_replicas_than_expected()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture);
+        kit.HideReplicas();
         var seeded = await kit.SeedAsync();
         var cut = new TwoServerKit.Cut(RecordSide.Src, "CTLCOMMIT", TwoServerKit.CutMode.Down);
         kit.Cuts.Add(cut);
@@ -552,7 +554,7 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         // The resume expects a replica the Dst does not have: before the marker dst_preflight would stop it, from the marker on the completion never aborts.
         var options = new KeyMoveStateOptions { BarrierRetries = 2, BarrierWait = TimeSpan.FromSeconds(2), ExpectedReplicasPerMaster = 1 };
         var reports = new List<string>();
-        var sequence = new InstanceTransitionSequence(kit.Placement, kit.Conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, options, kit.Time, (kind, _) => reports.Add(kind));
+        var sequence = new InstanceTransitionSequence(kit.Placement, kit.Conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, options, kit.Time, (kind, _) => reports.Add(kind), replicas: TwoServerKit.UnconfirmedModes());
         (await sequence.DstPreflightAsync(kit.Group, CancellationToken.None)).Ok.Should().BeFalse("the Dst has no replica");
 
         (await sequence.ResumeAsync(kit.Group, kit.WithGateRecovery(null), CancellationToken.None)).Outcome.Should().Be(TransitionOutcome.Completed);
@@ -561,10 +563,29 @@ public sealed class InstanceTransitionSequenceTests(TwoServerFixture fixture)
         (await kit.RecordAsync(RecordSide.Src))["dur"].Should().Be("1");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Without_a_stored_mode_the_dst_check_passes_a_hidden_list_only_when_the_writes_wait(bool probed)
+    {
+        Assert.SkipUnless(TwoServerFixture.Replicas == "0", "The destination must list no replica.");
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        await kit.SeedAsync();
+        var options = kit.Options with { ExpectedReplicasPerMaster = 1 };
+        var rules = new ReplicaRules(Substitute.For<IReplicaModes>(), _ => probed);
+        var sequence = new InstanceTransitionSequence(kit.Placement, kit.Conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, options, kit.Time, null, replicas: rules);
+
+        var result = await sequence.DstPreflightAsync(kit.Group, TestContext.Current.CancellationToken);
+
+        IEnumerable<string> wanted = probed ? [] : [KeyMoveGateIds.DstReplicaUnhealthy];
+        result.Failures.Select(failure => failure.Code).Should().Equal(wanted);
+    }
+
     [Fact]
     public async Task A_dst_with_fewer_replicas_than_expected_fails_the_preflight_and_nothing_is_written_to_the_src()
     {
-        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(ExpectedReplicas: 1));
+        await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(ExpectedReplicas: 1, UnconfirmedDst: true));
+        kit.HideReplicas();
         var seeded = await kit.SeedAsync();
 
         var result = await kit.RunAsync(seeded, TwoServerKit.Target(seeded));

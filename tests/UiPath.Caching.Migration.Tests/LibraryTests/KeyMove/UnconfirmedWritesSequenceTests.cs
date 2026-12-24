@@ -1,0 +1,97 @@
+using UiPath.Caching.Migration.KeyMove;
+using static UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.StageDriverReplicaModeTests;
+
+namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
+
+/// <summary>A move held because a confirmed side stopped answering, and the two ways out of it.</summary>
+[Collection("TwoServers")]
+[Trait("Category", "Integration")]
+public sealed class UnconfirmedWritesSequenceTests(TwoServerFixture fixture)
+{
+    [Fact]
+    public async Task A_held_move_goes_on_after_the_command()
+    {
+        await using var run = await RunAsync(fixture);
+        await HoldAsync(run);
+
+        (await run.AcceptUnconfirmedWritesAsync(RecordSide.Dst)).Should().BeTrue();
+
+        (await run.StepAsync())!.Result!.Outcome.Should().Be(TransitionOutcome.Completed);
+        (await run.Kit.ReadStateAsync())!.Durable.Should().BeTrue();
+        (await run.ModeAsync(RecordSide.Dst)).Should().Be("unconfirmed");
+        InstanceNodeTests.Alerts(run.AlertList, "replica_unconfirmed").Should().ContainSingle().Which.Detail.Should().StartWith("dst: operator alice ");
+    }
+
+    [Theory]
+    [InlineData(KeyMoveInstance.Source, "Src", "Dst")]
+    [InlineData(KeyMoveInstance.Destination, "Dst", "Src")]
+    public async Task The_public_operation_lowers_the_named_instance(KeyMoveInstance instance, string lowered, string kept)
+    {
+        await using var run = await RunAsync(fixture);
+        await run.StartAsync();
+
+        (await run.Operations.AcceptUnconfirmedWritesAsync(
+            instance, KeyMoveApprovalKinds.ConfirmTextOf(KeyMoveApprovalKinds.UnconfirmedWrites)!, "alice", TestContext.Current.CancellationToken)).Should().BeTrue();
+
+        (await run.ModeAsync(Enum.Parse<RecordSide>(lowered))).Should().Be("unconfirmed");
+        (await run.ModeAsync(Enum.Parse<RecordSide>(kept))).Should().Be("confirmed");
+    }
+
+    [Fact]
+    public async Task A_held_move_goes_on_by_itself_when_the_replica_answers_again()
+    {
+        await using var run = await RunAsync(fixture);
+        await HoldAsync(run);
+
+        run.Answers[RecordSide.Dst] = 1;
+
+        (await run.StepAsync())!.Result!.Outcome.Should().Be(TransitionOutcome.Completed);
+        (await run.ModeAsync(RecordSide.Dst)).Should().Be("confirmed");
+    }
+
+    [Fact]
+    public async Task Before_the_marker_the_command_also_lowers_the_approved_mode()
+    {
+        await using var run = await RunAsync(fixture);
+        run.FailOpenReads = true;
+        await run.StartAsync();
+        run.FailOpenReads = false;
+        var pending = (await run.Kit.ReadStateAsync())!;
+        pending.UncommittedApprovedModes.Should().Be((ReplicaMode.Confirmed, ReplicaMode.Confirmed));
+        run.Answers[RecordSide.Dst] = 0;
+
+        (await run.AcceptUnconfirmedWritesAsync(RecordSide.Dst)).Should().BeTrue();
+
+        (await run.Kit.ReadStateAsync())!.UncommittedApprovedModes.Should().Be((ReplicaMode.Confirmed, ReplicaMode.Unconfirmed));
+        InstanceNodeTests.Alerts(run.AlertList, "replica_unconfirmed").Should().ContainSingle("the two writes of one command are told once");
+        await run.StepsAsync();
+        (await run.Kit.ReadStateAsync())!.Durable.Should().BeTrue();
+        (await run.ModeAsync(RecordSide.Src)).Should().Be("confirmed");
+        (await run.ModeAsync(RecordSide.Dst)).Should().Be("unconfirmed");
+    }
+
+    [Fact]
+    public async Task The_command_stores_a_mode_that_was_lost()
+    {
+        await using var run = await RunAsync(fixture);
+        await HoldAsync(run);
+        await run.DeleteModeAsync(RecordSide.Dst);
+
+        (await run.AcceptUnconfirmedWritesAsync(RecordSide.Dst)).Should().BeTrue();
+
+        (await run.ModeAsync(RecordSide.Dst)).Should().Be("unconfirmed");
+        (await run.StepAsync())!.Result!.Outcome.Should().Be(TransitionOutcome.Completed);
+    }
+
+    // The start completes with both sides confirmed, the destination then stops answering, and the nodes get ready for the next step, which makes it a transition.
+    private static async Task HoldAsync(Run run)
+    {
+        await run.StartAsync();
+        (await run.Kit.ReadStateAsync())!.Durable.Should().BeTrue();
+        run.Answers[RecordSide.Dst] = 0;
+        await run.ReadyForNextStepAsync();
+
+        (await run.StepAsync())!.Result!.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        InstanceNodeTests.Alerts(run.AlertList, "barrier_stuck").Should().NotBeEmpty();
+    }
+}

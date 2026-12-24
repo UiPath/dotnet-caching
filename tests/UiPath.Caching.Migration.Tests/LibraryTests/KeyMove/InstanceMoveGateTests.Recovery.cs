@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
@@ -137,6 +138,128 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
+    [InlineData(true, nameof(ReplicaMode.Confirmed), false)]
+    [InlineData(true, nameof(ReplicaMode.Unconfirmed), true)]
+    [InlineData(true, null, true)]
+    [InlineData(false, nameof(ReplicaMode.Unconfirmed), false)]
+    [InlineData(false, null, false)]
+    public Task A_resumed_start_of_a_durable_group_needs_a_stored_confirmed_mode(bool durable, string? stored, bool refused) =>
+        ResumedStartJudgesModesAsync(durable, stored, recorded: null, marker: false, refused);
+
+    // A deploy can make a cache durable after the start stored its modes: a fresh proof says a replica answers, and the writes still wait for none.
+    [Theory]
+    [InlineData(true, nameof(ReplicaMode.Confirmed), nameof(ReplicaMode.Unconfirmed), true, KeyMoveStates.Preparing, "dst")]
+    [InlineData(true, nameof(ReplicaMode.Unconfirmed), nameof(ReplicaMode.Confirmed), true, KeyMoveStates.Preparing, "src")]
+    [InlineData(true, nameof(ReplicaMode.Confirmed), nameof(ReplicaMode.Confirmed), false, KeyMoveStates.Preparing, "")]
+    [InlineData(true, null, null, true, KeyMoveStates.Preparing, "")]
+    [InlineData(true, null, null, false, KeyMoveStates.Preparing, "src,dst")]
+    [InlineData(false, nameof(ReplicaMode.Unconfirmed), nameof(ReplicaMode.Unconfirmed), true, KeyMoveStates.Preparing, "")]
+    [InlineData(true, nameof(ReplicaMode.Unconfirmed), nameof(ReplicaMode.Unconfirmed), true, KeyMoveStates.Switching, "")]
+    public async Task A_durable_group_leaves_preparing_only_while_the_writes_of_each_side_wait(
+        bool durable, string? source, string? destination, bool probed, string state, string refused)
+    {
+        var modes = Substitute.For<IReplicaModes>();
+        modes.ReadAsync(RecordSide.Src, Arg.Any<CancellationToken>()).Returns(source is null ? null : Enum.Parse<ReplicaMode>(source));
+        modes.ReadAsync(RecordSide.Dst, Arg.Any<CancellationToken>()).Returns(destination is null ? null : Enum.Parse<ReplicaMode>(destination));
+
+        var failures = await CopyAsync(StepFrom(state, durable) with { ReplicaModes = new ReplicaRules(modes, _ => probed) });
+
+        failures.Where(failure => failure.Gate == "instance.broadcast_durability").Select(failure => failure.Reason)
+            .Should().Equal(refused.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(side => side + ":wait_or_aof_unavailable:a"));
+    }
+
+    [Fact]
+    public async Task A_side_with_no_proof_and_an_unconfirmed_mode_fails_once()
+    {
+        var modes = Substitute.For<IReplicaModes>();
+        modes.ReadAsync(Arg.Any<RecordSide>(), Arg.Any<CancellationToken>()).Returns(ReplicaMode.Unconfirmed);
+        var input = StepFrom(KeyMoveStates.Preparing, durable: true);
+        input = input with { Destination = input.Destination with { ReadWaitProof = null }, ReplicaModes = new ReplicaRules(modes, _ => true) };
+
+        var failures = await CopyAsync(input);
+
+        failures.Where(failure => failure.Gate == "instance.broadcast_durability").Select(failure => failure.Reason)
+            .Should().BeEquivalentTo("src:wait_or_aof_unavailable:a", "dst:wait_or_aof_unavailable:a");
+    }
+
+    [Fact]
+    public async Task A_mode_that_cannot_be_read_holds_the_step_out_of_preparing()
+    {
+        var modes = Substitute.For<IReplicaModes>();
+        modes.ReadAsync(Arg.Any<RecordSide>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<ReplicaMode?>(new RedisTimeoutException(CommandFlags.None, "no answer", CommandStatus.Sent)));
+
+        var failures = await CopyAsync(StepFrom(KeyMoveStates.Preparing, durable: true) with { ReplicaModes = new ReplicaRules(modes, _ => true) });
+
+        failures.Where(failure => failure.Gate == KeyMoveGateIds.InstanceReplicaEvidence).Select(failure => failure.Reason)
+            .Should().Equal("src:unreadable:mode:read_timeout", "dst:unreadable:mode:read_timeout");
+    }
+
+    // A group with a cache that has no origin leaves preparing through switching, where the copy step no longer waits.
+    [Theory]
+    [InlineData(true, nameof(ReplicaMode.Unconfirmed), nameof(ReplicaMode.Confirmed), "src")]
+    [InlineData(true, nameof(ReplicaMode.Confirmed), nameof(ReplicaMode.Unconfirmed), "dst")]
+    [InlineData(true, nameof(ReplicaMode.Confirmed), nameof(ReplicaMode.Confirmed), "")]
+    [InlineData(false, nameof(ReplicaMode.Unconfirmed), nameof(ReplicaMode.Unconfirmed), "")]
+    public async Task A_durable_group_leaves_preparing_for_switching_only_while_the_writes_of_each_side_wait(
+        bool durable, string source, string destination, string refused)
+    {
+        var modes = Substitute.For<IReplicaModes>();
+        modes.ReadAsync(RecordSide.Src, Arg.Any<CancellationToken>()).Returns(Enum.Parse<ReplicaMode>(source));
+        modes.ReadAsync(RecordSide.Dst, Arg.Any<CancellationToken>()).Returns(Enum.Parse<ReplicaMode>(destination));
+        var input = StepFrom(KeyMoveStates.Preparing, durable);
+        input = WithViews(WithOwnClaims(input with
+        {
+            Start = input.Start with { Facts = new FakeGroupFacts { NoOrigin = true } },
+            Caches = [new InstanceMoveCacheRequirements("a", Durable: durable, NoOrigin: true, AcceptRefill: true)],
+            ReplicaModes = new ReplicaRules(modes, _ => true),
+        }));
+
+        var verdict = await InstanceMoveGates.BeforeSwitchAsync(input, PlannerKit.Defaults, TwoServerKit.Target(input.Start.State, KeyMoveStates.Switching), Ct);
+
+        verdict.Failures.Where(failure => failure.Gate == "instance.broadcast_durability").Select(failure => failure.Reason)
+            .Should().Equal(refused.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(side => side + ":wait_or_aof_unavailable:a"));
+    }
+
+    // A resumed step reads the gate again after its commit marker, when it can no longer be called off.
+    [Theory]
+    [InlineData(KeyMoveStates.Copying)]
+    [InlineData(KeyMoveStates.Switching)]
+    public async Task A_resumed_step_out_of_preparing_is_not_held_for_the_waits(string state)
+    {
+        var modes = Substitute.For<IReplicaModes>();
+        modes.ReadAsync(Arg.Any<RecordSide>(), Arg.Any<CancellationToken>()).Returns(ReplicaMode.Unconfirmed);
+        var prior = PlannerKit.State(KeyMoveStates.Preparing, claim: OwnToken);
+        var pending = ToPending(prior, TwoServerKit.Target(prior, state) with { NPop = state == KeyMoveStates.Copying ? 1 : 0 });
+        var noOrigin = state == KeyMoveStates.Switching;
+        var input = CopyInput(prior, pending);
+        input = input with
+        {
+            Start = input.Start with { Facts = new FakeGroupFacts { NoOrigin = noOrigin } },
+            Caches = [new InstanceMoveCacheRequirements("a", Durable: true, NoOrigin: noOrigin, AcceptRefill: noOrigin)],
+            Source = WithDurability(input.Source with { Capabilities = Caps(wait: true, aof: true) }, RecordSide.Src),
+            Destination = WithDurability(input.Destination with { Capabilities = Caps(wait: true, aof: true) }, RecordSide.Dst),
+            ReplicaModes = new ReplicaRules(modes, _ => true),
+        };
+
+        var verdict = await RecoverAsync(input, pending);
+
+        verdict.Failures.Where(failure => failure.Gate == "instance.broadcast_durability").Should().BeEmpty();
+        verdict.Approval.Should().NotBeNull();
+    }
+
+    // The approved modes a start recorded decide up to its commit marker; a record of another start, or one that does not parse, is none.
+    [Theory]
+    [InlineData("{id}:Unconfirmed:Unconfirmed", nameof(ReplicaMode.Confirmed), false, true)]
+    [InlineData("{id}:Confirmed:Confirmed", nameof(ReplicaMode.Unconfirmed), false, false)]
+    [InlineData("{id}:Confirmed:Confirmed", null, false, false)]
+    [InlineData("{id}:Confirmed:Confirmed", nameof(ReplicaMode.Unconfirmed), true, true)]
+    [InlineData("other:Confirmed:Confirmed", nameof(ReplicaMode.Unconfirmed), false, true)]
+    [InlineData("{id}:Confirmed:7", nameof(ReplicaMode.Unconfirmed), false, true)]
+    [InlineData("{id}:Confirmed", nameof(ReplicaMode.Unconfirmed), false, true)]
+    public Task A_resumed_start_of_a_durable_group_is_judged_by_the_modes_it_approved(string recorded, string? stored, bool marker, bool refused) =>
+        ResumedStartJudgesModesAsync(durable: true, stored, recorded, marker, refused);
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Resuming_start_only_exempts_its_own_pending_controls_and_claim(bool ownsRecords)
@@ -252,5 +375,71 @@ public sealed partial class InstanceMoveGateTests
 
         refused.Approval.Should().BeNull();
         refused.Failures.Should().Contain(failure => failure.Reason == "src:generation_changed");
+    }
+
+    private static async Task ResumedStartJudgesModesAsync(bool durable, string? stored, string? recorded, bool marker, bool refused)
+    {
+        var (input, pending) = PendingStart(durable, recorded, marker);
+        var modes = Substitute.For<IReplicaModes>();
+        modes.ReadAsync(Arg.Any<RecordSide>(), Arg.Any<CancellationToken>()).Returns(stored is null ? null : Enum.Parse<ReplicaMode>(stored));
+        var recovery = InstanceMoveGates.WithRecovery(new SequenceOptions(), input with { ReplicaModes = new ReplicaRules(modes, _ => true) }, PlannerKit.Defaults).RecheckInstanceGate!;
+
+        var verdict = await recovery(Group, pending, Ct);
+
+        if (refused)
+        {
+            verdict.Failures.Should().Contain(new GateFailure("instance.broadcast_durability", "src:wait_or_aof_unavailable:a"))
+                .And.Contain(new GateFailure("instance.broadcast_durability", "dst:wait_or_aof_unavailable:a"));
+        }
+        else
+        {
+            verdict.Failures.Should().BeEmpty();
+            verdict.Approval.Should().NotBeNull();
+        }
+    }
+
+    private static InstanceMoveGateInput StepFrom(string state, bool durable)
+    {
+        var prior = PlannerKit.State(state, claim: OwnToken);
+        var input = Ready();
+        var advert = PlannerKit.Advert("node", fl: 3, acks: prior);
+        return input with
+        {
+            Start = input.Start with { State = prior, Advertised = [advert], Fresh = [advert] },
+            Caches = [new InstanceMoveCacheRequirements("a", Durable: durable)],
+            Source = WithDurability(input.Source with { Capabilities = Caps(wait: true, aof: true) }, RecordSide.Src),
+            Destination = WithDurability(input.Destination with { Capabilities = Caps(wait: true, aof: true) }, RecordSide.Dst),
+        };
+    }
+
+    // A start that stopped with its state written, with the claims it left and what it approved.
+    private static (InstanceMoveGateInput Input, StateRecord Pending) PendingStart(bool durable, string? recorded, bool marker)
+    {
+        const string token = "0123456789abcdef0123456789abcdef";
+        var input = Ready() with { Caches = [new InstanceMoveCacheRequirements("a", Durable: durable)] };
+        var predecessor = input.Start.State with { Direction = "none" };
+        var target = TwoServerKit.Target(predecessor) with { Claim = token, MoveId = predecessor.Ep + 1 };
+        var pending = (predecessor with { State = target.State, Direction = target.Direction, Ep = target.Ep, Id = target.Id, Prev = target.Prev, Durable = false, Claim = token, MoveId = target.MoveId })
+            .With((StateFields.GatedTransit, target.Id));
+        if (recorded is not null)
+        {
+            pending = pending.With((StateFields.ApprovedReplicaModes, recorded.Replace("{id}", target.Id, StringComparison.Ordinal)));
+        }
+
+        if (marker)
+        {
+            pending = pending.With((StateFields.CommitBegun, target.Id));
+        }
+
+        var dst = WithDurability(input.Destination with { Capabilities = Caps(wait: true, aof: true) }, RecordSide.Dst) with
+        {
+            ReadView = (_, _) => Task.FromResult(new InstanceSideView(pending, input.Start.Advertised, input.Start.ViewStable)),
+            ReadClaim = _ => Claim(("imd:" + Group, $"pend|{token}|inst|")),
+        };
+        var source = WithDurability(input.Source with { Capabilities = Caps(wait: true, aof: true) }, RecordSide.Src) with
+        {
+            ReadClaim = _ => Claim(("rt:" + Group, ClosedClaim), ("im:" + Group, $"pend|{token}|inst|")),
+        };
+        return (WithViews(input with { Source = source, Destination = dst }), pending);
     }
 }

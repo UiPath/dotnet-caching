@@ -395,6 +395,49 @@ public sealed partial class InstanceWitnessTests
         result.Code.Should().Be(enabled ? MoveScripts.StateCreated : MoveScripts.StateNotInitial);
     }
 
+    // With none listed the start gate has judged the side already.
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(0, true)]
+    public async Task An_enrollment_on_an_unconfirmed_side_waits_for_a_configured_replica_unless_none_is_listed(int listed, bool spent)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(fixture, new(ExpectedReplicas: 2, NodeListRegistered: false, StoredModes: true));
+        var kit = recovery.Kit;
+        await kit.PlantModeAsync(RecordSide.Src, ReplicaMode.Unconfirmed);
+        await kit.PlantModeAsync(RecordSide.Dst, ReplicaMode.Unconfirmed);
+        var waits = 0;
+
+        // The replicas go away once the two tickets are written, so the start's checks list both. A side that lists none answers nothing.
+        kit.ReplicaRole = _ => FakeRoles.Master(Volatile.Read(ref waits) < 2 ? 2 : listed);
+        kit.WaitAcknowledgments = (_, requested) => Interlocked.Increment(ref waits) <= 2 || listed > 0 ? requested : 0;
+
+        var result = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+
+        result.Code.Should().Be(spent ? MoveScripts.StateCreated : MoveScripts.StateNotInitial);
+        foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
+        {
+            (await ReadEnrollmentAsync(kit, side)).ToString().StartsWith("fresh:", StringComparison.Ordinal).Should().Be(!spent, "a replica that is away may come back with the unspent enrollment");
+        }
+    }
+
+    [Theory]
+    [InlineData(1, null, 1, 2, true)]
+    [InlineData(null, 1, 2, 1, true)]
+    [InlineData(2, 1, 1, 1, false)]
+    [InlineData(1, 2, 1, 1, false)]
+    public async Task The_enrollment_takes_the_count_of_its_own_side(int? source, int? destination, int sourceListed, int destinationListed, bool enabled)
+    {
+        await using var recovery = await InstanceRecoveryKit.CreateAsync(
+            fixture, new(SrcReplicaFree: false, DstReplicaFree: false, ExpectedReplicas: 2, NodeListRegistered: false, SrcExpectedReplicas: source, DstExpectedReplicas: destination));
+        var kit = recovery.Kit;
+        kit.WaitAcknowledgments = (_, requested) => requested;
+        kit.ReplicaRole = side => FakeRoles.Master(side == RecordSide.Src ? sourceListed : destinationListed);
+
+        var result = await recovery.Store.EnableInstanceMoveAsync(kit.Group, Ct);
+
+        result.Code.Should().Be(enabled ? MoveScripts.StateCreated : MoveScripts.StateNotInitial);
+    }
+
     [Theory]
     [InlineData(1, true)]
     [InlineData(0, false)]

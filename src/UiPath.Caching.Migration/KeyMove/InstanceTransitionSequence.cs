@@ -18,12 +18,14 @@ internal sealed partial class InstanceTransitionSequence(
     IReadOnlyList<GroupRegistration>? registrations = null,
     Func<string, CancellationToken, Task<long?>>? readFencedEpochFloor = null,
     Func<string, LeaderLease?>? nodeLease = null,
-    GroupGate? groups = null) : ITransitionSequence, IStagedExitSequence
+    GroupGate? groups = null,
+    ReplicaRules? replicas = null) : ITransitionSequence, IStagedExitSequence
 {
     internal const string ForceInitRefusedAlert = "force_init_refused";
     internal const string EnableRefusedAlert = "enable_refused";
     internal const string ForceInitReplacedAlert = "force_init_replaced";
     internal const string ContractHoldDetail = "checked keys need reconciliation";
+    internal const string GateBlockedDetail = "the pending transition needs current gate evidence";
     private const string RecordSurvives = "record_survives";
     private const string LeaseLostReason = "lease_lost";
     private const string PendingKept = "pending_kept";
@@ -171,8 +173,11 @@ internal sealed partial class InstanceTransitionSequence(
     private static TransitionResult ContractHold() =>
         new(TransitionOutcome.BarrierStuck, Detail: ContractHoldDetail);
 
-    private static TransitionResult GateBlocked() =>
-        new(TransitionOutcome.BarrierStuck, Detail: "the pending transition needs current gate evidence");
+    // The reasons follow the sentence, so a caller that reads the alerts sees what holds the transition.
+    private static TransitionResult GateBlocked(Episode episode) => new(
+        TransitionOutcome.BarrierStuck,
+        Detail: episode.GateFailures.Count == 0 ? GateBlockedDetail : $"{GateBlockedDetail}: {string.Join(',', episode.GateFailures)}",
+        NeedsGateEvidence: true);
 
     private static TransitionResult AdminRequired() =>
         new(TransitionOutcome.BarrierStuck, Detail: "destination_barrier_admin_required");
@@ -191,13 +196,14 @@ internal sealed partial class InstanceTransitionSequence(
     {
         var decision = await recheck(group, state, cancellationToken).ConfigureAwait(false);
         episode.Approval = decision.Failures.Count == 0 ? decision.Approval : null;
+        episode.GateFailures = decision.Failures;
     }
 
     // The hook can open or restore the claim. Read both exact OPEN records before the transition
     // writes the marker that prevents abandonment.
     private static async Task<TransitionResult?> CheckApprovedClaimsAsync(Episode episode, CancellationToken cancellationToken) =>
         episode.AlreadyDurable || episode.Approval?.ReadOpenClaims is not { } readClaims ||
-        await readClaims(cancellationToken).ConfigureAwait(false) ? null : GateBlocked();
+        await readClaims(cancellationToken).ConfigureAwait(false) ? null : GateBlocked(episode);
 
     private static bool ValidPendingPredecessor(StateRecord state)
     {
@@ -290,7 +296,7 @@ internal sealed partial class InstanceTransitionSequence(
 
         if (approval.ReadOpenClaims is null)
         {
-            return GateBlocked();
+            return GateBlocked(episode);
         }
 
         return approval.Matches(group, expected, target) && await ApprovalIsCurrentAsync(approval, cancellationToken).ConfigureAwait(false)
@@ -307,7 +313,7 @@ internal sealed partial class InstanceTransitionSequence(
 
         if (write.Code == MoveScripts.GateExpired)
         {
-            return GateBlocked();
+            return GateBlocked(episode);
         }
 
         if (write.Code != RecordWrite.NoCode && write.Code is not (MoveScripts.Written or MoveScripts.Repeated))
@@ -451,7 +457,7 @@ internal sealed partial class InstanceTransitionSequence(
             // The marker controls abandonment. Every unpublished gated state still needs current evidence.
             if (episode.Sequence.RecheckInstanceGate is not { } recheck)
             {
-                return GateBlocked();
+                return GateBlocked(episode);
             }
 
             episode.GateRefreshed = true;
@@ -507,7 +513,7 @@ internal sealed partial class InstanceTransitionSequence(
 
             if (!await RefreshOnRetryAsync(group, state, episode, cancellationToken).ConfigureAwait(false))
             {
-                return GateBlocked();
+                return GateBlocked(episode);
             }
 
             episode.Blocked = "a generation changed or cannot be read since the final verification";
@@ -530,7 +536,7 @@ internal sealed partial class InstanceTransitionSequence(
         }
 
         if (episode.Approval?.Remaining() > TimeSpan.Zero &&
-            await DurableStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is var result && result != GateBlocked())
+            await DurableStepAsync(group, state, episode, cancellationToken).ConfigureAwait(false) is var result && result is not { NeedsGateEvidence: true })
         {
             return result;
         }
@@ -659,7 +665,7 @@ internal sealed partial class InstanceTransitionSequence(
         return episode.Approval is { ReadOpenClaims: not null } approval && approval.Matches(group, state) &&
             await ApprovalIsCurrentAsync(approval, cancellationToken).ConfigureAwait(false)
             ? null
-            : GateBlocked();
+            : GateBlocked(episode);
     }
 
     // A resumable stop, reported once: the stop of a sequence that is blocked is never Completed, and past the marker never an abort.
@@ -705,7 +711,7 @@ internal sealed partial class InstanceTransitionSequence(
 
         if (write.Code == MoveScripts.GateExpired)
         {
-            return GateBlocked();
+            return GateBlocked(episode);
         }
 
         if (write.Code is not (RecordWrite.NoCode or MoveScripts.Written or MoveScripts.Repeated))
@@ -746,7 +752,7 @@ internal sealed partial class InstanceTransitionSequence(
 
         if (write.Code == MoveScripts.GateExpired)
         {
-            return (GateBlocked(), null);
+            return (GateBlocked(episode), null);
         }
 
         if (write.Code != MoveScripts.Written || write.Proof is not { } proof || episode.Final is not { } final ||
@@ -773,7 +779,7 @@ internal sealed partial class InstanceTransitionSequence(
             return gated;
         }
 
-        return !episode.AlreadyDurable && episode.Approval is { } approval && episode.Final?.Generations != approval.Generations ? GateBlocked() : null;
+        return !episode.AlreadyDurable && episode.Approval is { } approval && episode.Final?.Generations != approval.Generations ? GateBlocked(episode) : null;
     }
 
     private Task<RecordWrite> WriteDurableAsync(string group, StateRecord state, Episode episode, ConnectionProof? proof, BoundControl? control, CancellationToken cancellationToken)
@@ -910,7 +916,7 @@ internal sealed partial class InstanceTransitionSequence(
 
         if (write.Code == MoveScripts.GateExpired)
         {
-            return GateBlocked();
+            return GateBlocked(episode);
         }
 
         if (write.Code == MoveScripts.LeaseNotHeld)
@@ -1146,6 +1152,9 @@ internal sealed partial class InstanceTransitionSequence(
         public InstanceGateApproval? Approval { get; set; } = sequence.GateApproval;
 
         public bool GateRefreshed { get; set; }
+
+        /// <summary>What the last recheck of the gates refused; empty once one accepts.</summary>
+        public IReadOnlyList<GateFailure> GateFailures { get; set; } = [];
 
         /// <summary>The commit marker is confirmed or this is a completion: from here on nothing aborts.</summary>
         public bool PastMarker { get; set; }

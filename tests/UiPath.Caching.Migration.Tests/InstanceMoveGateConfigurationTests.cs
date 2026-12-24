@@ -404,6 +404,44 @@ public sealed class InstanceMoveGateConfigurationTests
     public void A_null_or_absent_foreign_key_limit_in_json_is_no_limit(string limit) =>
         InstanceMoveGateConfiguration.Read(ForeignJson(limit)).MaxForeignKeys.Should().BeNull();
 
+    [Theory]
+    [InlineData(null, null, 1, 1, 1)]
+    [InlineData("0", null, 1, 0, 1)]
+    [InlineData(null, "2", 1, 1, 2)]
+    [InlineData("3", " 2 ", null, 3, 2)]
+    [InlineData(null, null, null, null, null)]
+    public void Each_side_takes_its_own_count_before_the_shared_one(string? source, string? destination, int? shared, int? expectedSource, int? expectedDestination)
+    {
+        var state = InstanceMoveGateConfiguration.BindReplicas(new KeyMoveStateOptions { ExpectedReplicasPerMaster = shared }, Replicas(source, destination));
+
+        state.For(RecordSide.Src).ExpectedReplicasPerMaster.Should().Be(expectedSource);
+        state.For(RecordSide.Dst).ExpectedReplicasPerMaster.Should().Be(expectedDestination);
+        state.For(RecordSide.Src).ExpectedReplicasFromSettings.Should().Be(source is not null);
+        state.For(RecordSide.Dst).ExpectedReplicasFromSettings.Should().Be(destination is not null);
+    }
+
+    [Theory]
+    [InlineData("Source", "")]
+    [InlineData("Source", " ")]
+    [InlineData("Source", "-1")]
+    [InlineData("Destination", "one")]
+    [InlineData("Destination", "1.5")]
+    public void A_count_that_is_not_a_whole_number_is_refused_with_its_path(string side, string value)
+    {
+        var router = side == "Source" ? Replicas(value, null) : Replicas(null, value);
+
+        var read = () => InstanceMoveGateConfiguration.Read(router);
+
+        read.Should().Throw<InvalidOperationException>().Which.Message.Should().StartWith($"Router:InstanceMove:{side}:ExpectedReplicasPerMaster ");
+    }
+
+    private static IConfigurationSection Replicas(string? source, string? destination) =>
+        new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Router:InstanceMove:Source:ExpectedReplicasPerMaster"] = source,
+            ["Router:InstanceMove:Destination:ExpectedReplicasPerMaster"] = destination,
+        }).Build().GetSection("Router");
+
     private static IConfigurationSection ForeignJson(string limit)
     {
         using var json = new MemoryStream(System.Text.Encoding.UTF8.GetBytes($"{{ \"Router\": {{ \"InstanceMove\": {{ \"Leftovers\": {{ \"AcceptForeignKeys\": true{limit} }} }} }} }}"));

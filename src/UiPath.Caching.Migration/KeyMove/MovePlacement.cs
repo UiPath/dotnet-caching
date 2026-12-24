@@ -64,16 +64,29 @@ internal sealed class MovePlacement(MoveViews views, string app, string libraryP
         }
     }
 
-    /// <summary>The replica wait of a durable write: a side whose probe did not prove WAIT never confirms.</summary>
+    /// <summary>The replica wait of a durable write, on the views' own connections.</summary>
     public InstanceDurableWait DurableWait(InstanceDurableWaitOptions options, TimeProvider time) => DurableWait(options, time, WitnessScripts, views.Changes);
 
-    /// <summary>The replica wait of a durable write, sent with <paramref name="scripts"/>: the connection of the effect, whose reconnects <paramref name="changes"/> counts.</summary>
+    /// <summary>The replica wait of a durable write, sent with <paramref name="scripts"/>: the connection of the effect, whose reconnects <paramref name="changes"/> counts. A side whose probe could not write never confirms.</summary>
     public InstanceDurableWait DurableWait(InstanceDurableWaitOptions options, TimeProvider time, Func<RecordSide, MoveScripts> scripts, ConnectionChanges changes)
     {
         options.Validate();
-        Func<RedisKey, long, Task<bool>>? srcWait = src.Wait ? (key, milliseconds) => scripts(RecordSide.Src).ReplicaWaitAsync(key, milliseconds) : null;
-        Func<RedisKey, long, Task<bool>>? dstWait = dst.Wait ? (key, milliseconds) => scripts(RecordSide.Dst).ReplicaWaitAsync(key, milliseconds) : null;
-        return new InstanceDurableWait(side => side == RecordSide.Src ? srcWait : dstWait, changes, options, time);
+        Func<RedisKey, long, Task<bool>>? srcWait = src.WaitAsked ? (key, milliseconds) => scripts(RecordSide.Src).ReplicaWaitAsync(key, milliseconds) : null;
+        Func<RedisKey, long, Task<bool>>? dstWait = dst.WaitAsked ? (key, milliseconds) => scripts(RecordSide.Dst).ReplicaWaitAsync(key, milliseconds) : null;
+        var wait = new InstanceDurableWait(side => side == RecordSide.Src ? srcWait : dstWait, changes, options, time);
+
+        // A side that was asked and did not confirm starts stopped, so a later write or probe tries it again.
+        if (!src.Wait)
+        {
+            wait.Stop(RecordSide.Src);
+        }
+
+        if (!dst.Wait)
+        {
+            wait.Stop(RecordSide.Dst);
+        }
+
+        return wait;
     }
 
     internal MoveScripts WitnessScripts(RecordSide side) =>

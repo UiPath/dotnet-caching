@@ -24,7 +24,7 @@ internal sealed class TwoServerKit : IAsyncDisposable
         LibraryPrefix = $"t{_id}:";
         SrcPrefix = $"s{_id}:";
         Group = "g" + _id;
-        Options = new KeyMoveStateOptions { BarrierRetries = 2, BarrierWait = TimeSpan.FromSeconds(2), ExpectedReplicasPerMaster = kit.ExpectedReplicas };
+        Options = new KeyMoveStateOptions { BarrierRetries = 2, BarrierWait = TimeSpan.FromSeconds(2), ExpectedReplicasPerMaster = kit.ExpectedReplicas, SourceExpectedReplicasPerMaster = kit.SrcExpectedReplicas, DestinationExpectedReplicasPerMaster = kit.DstExpectedReplicas };
         RawSrc = srcMux.GetDatabase().WithKeyPrefix(SrcPrefix);
         DstPrefix = kit.DstPrefixed ? $"{{d{_id}}}:" : string.Empty;
         RawDst = kit.DstPrefixed ? dstMux.GetDatabase().WithKeyPrefix(DstPrefix) : dstMux.GetDatabase();
@@ -56,7 +56,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
             registrations: kit.RegisteredForInstanceMove ? [TestRegistration(kit, Group, dstMux)] : [],
             readFencedEpochFloor: (_, _) => Task.FromResult(ForceInitEpochFloor),
             nodeLease: NodeLease is null ? null : _ => NodeLease,
-            groups: Groups);
+            groups: Groups,
+            replicas: kit.UnconfirmedDst ? UnconfirmedModes() : null);
     }
 
     internal enum CutMode
@@ -158,6 +159,9 @@ internal sealed class TwoServerKit : IAsyncDisposable
     /// <summary>The <c>maxmemory</c> a side's servers report, for a gate that needs a memory limit the test servers run without.</summary>
     public Func<RecordSide, long?>? MaxMemory { get; set; }
 
+    /// <summary>The INFO persistence text a preflight reads through the dedicated connections; needs <see cref="MaxMemory"/> or <see cref="WaitAcknowledgments"/> to be set.</summary>
+    public string? Persistence { get; set; }
+
     public Func<RecordSide, Role>? ReplicaRole { get; set; }
 
     /// <summary>Adjusts script TIME at a selected test transaction without adjusting the shared Redis server clock.</summary>
@@ -203,6 +207,14 @@ internal sealed class TwoServerKit : IAsyncDisposable
     /// <summary>The store of the allowed-keys record on the two servers, as the node wires it.</summary>
     public InstanceAllowedKeyRecords AllowedRecords => new(Placement);
 
+    /// <summary>Stored modes that say no replica of either side confirms.</summary>
+    public static ReplicaRules UnconfirmedModes()
+    {
+        var modes = Substitute.For<IReplicaModes>();
+        modes.ReadAsync(Arg.Any<RecordSide>(), Arg.Any<CancellationToken>()).Returns(ReplicaMode.Unconfirmed);
+        return new ReplicaRules(modes, _ => false);
+    }
+
     public static async Task<TwoServerKit> CreateAsync(TwoServerFixture fixture, KitOptions? options = null)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1, TWO_SERVER_SRC and TWO_SERVER_DST to run.");
@@ -218,6 +230,18 @@ internal sealed class TwoServerKit : IAsyncDisposable
     public static StateTarget Target(StateRecord from, string state = "S1", string direction = "fwd") =>
         new(state, direction, 0, from.Ep + 1, MoveScripts.NewNonce(), StateRecord.FormatPrev(from.State, from.Direction, from.NPop, from.Ep, from.Id), 2);
 
+    /// <summary>Makes both servers of a pair with replicas answer as primaries without one; a pair without replicas answers so by itself.</summary>
+    public void HideReplicas()
+    {
+        if (TwoServerFixture.Replicas == "0")
+        {
+            return;
+        }
+
+        ReplicaRole = _ => FakeRoles.Master(0);
+        WaitAcknowledgments = (_, _) => 0;
+    }
+
     /// <summary>The physical key of the group's allowed-keys record on a side's raw server.</summary>
     public RedisKey AllowedKey(RecordSide side) => Placement.Names(side).AllowedKeys(Group);
 
@@ -228,6 +252,20 @@ internal sealed class TwoServerKit : IAsyncDisposable
     /// <summary>The record key and checksum a guarded write binds, for the record <see cref="WriteAllowedAsync"/> writes.</summary>
     public (RedisKey Key, string Sum) AllowedBinding(long moveId = 1, (string Source, string Destination)? keys = null) =>
         (AllowedRecords.Key(Group), InstanceAllowedKeys.Checksum(moveId, (keys ?? ("v1:", "v1:")).Source, (keys ?? ("v1:", "v1:")).Destination));
+
+    /// <summary>The stored replica modes over a Dst database.</summary>
+    public RedisReplicaModes ModesOn(IDatabase dst, bool scripts = true) => new(dst, Placement.Names(RecordSide.Dst), App, new MoveScripts(dst, scripts, DstCapabilities.Version));
+
+    /// <summary>Plants the Dst claim field a mode is stored for.</summary>
+    public async Task<ReplicaModeClaim> ModeClaimAsync(string status = ClaimGrammar.Pending, string token = InstanceRecoveryKit.Token)
+    {
+        await RawDst.HashSetAsync(Placement.Claim(RecordSide.Dst).Key, "imd:" + Group, $"{status}|{token}|{InstanceMoveClaim.Descriptor}|");
+        return new(Group, status, token);
+    }
+
+    /// <summary>Plants a stored mode as it is, with no claim.</summary>
+    public Task PlantModeAsync(RecordSide side, ReplicaMode mode) =>
+        RawDst.StringSetAsync(Placement.Names(RecordSide.Dst).ReplicaMode(App, SideCapabilities.Label(side)), mode == ReplicaMode.Confirmed ? "confirmed" : "unconfirmed");
 
     /// <summary>The off state, <c>dur=1</c>, with one managed cache, created on the Dst.</summary>
     public async Task<StateRecord> SeedAsync()
@@ -320,7 +358,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
     private static SideCapabilities CapabilitiesOf(ConnectionMultiplexer mux, bool scripts)
     {
         var endpoint = mux.GetEndPoints()[0];
-        var master = new MasterCapabilities(endpoint, mux.GetServer(endpoint).Version, scripts, true, true, true, null, "noeviction") { ScriptAtomic = scripts };
+        var replicated = TwoServerFixture.Replicas != "0";
+        var master = new MasterCapabilities(endpoint, mux.GetServer(endpoint).Version, scripts, true, true, replicated, null, "noeviction") { ScriptAtomic = scripts };
         return new SideCapabilities([master], ScanMode.PerShard, false, [], []);
     }
 
@@ -404,11 +443,23 @@ internal sealed class TwoServerKit : IAsyncDisposable
 
     private ServerRecordWriter Writer(IDatabase db, RedisKey owner, SideCapabilities caps, string side, bool replicaFree, Func<LeaseFence, Task<bool>>? holdsFence) =>
         new(
-            new ServerBarrier(db, owner, Time, replicaFree) { Retries = Kit.BarrierRetries, Timeout = TimeSpan.FromSeconds(2) },
+            Barrier(db, owner, side == SideCapabilities.Label(RecordSide.Src) ? RecordSide.Src : RecordSide.Dst, replicaFree),
             caps,
             side,
             key => db.HashGetAllAsync(key, CommandFlags.DemandMaster),
             holdsFence);
+
+    private ServerBarrier Barrier(IDatabase db, RedisKey owner, RecordSide side, bool replicaFree)
+    {
+        var limits = (Kit.BarrierRetries, Timeout: TimeSpan.FromSeconds(2));
+        if (!Kit.StoredModes)
+        {
+            return new ServerBarrier(db, owner, Time, replicaFree) { Retries = limits.BarrierRetries, Timeout = limits.Timeout };
+        }
+
+        var rules = new ReplicaRules(ModesOn(DstDb), _ => false);
+        return new ServerBarrier(db, owner, Time, () => rules.OfAsync(side)) { Retries = limits.BarrierRetries, Timeout = limits.Timeout };
+    }
 
     private async Task<InstanceGateDecision> RecheckGateAsync(string group, StateRecord pending, CancellationToken cancellationToken)
     {
@@ -476,6 +527,8 @@ internal sealed class TwoServerKit : IAsyncDisposable
                 Task.FromException<DateTime>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "TIME failed", null, CommandStatus.Sent)),
             nameof(IServer.ConfigGetAsync) when args[0] is RedisValue setting && setting == "maxmemory" && MaxMemory?.Invoke(side) is { } limit =>
                 Task.FromResult(new[] { KeyValuePair.Create("maxmemory", limit.ToString(System.Globalization.CultureInfo.InvariantCulture)) }),
+            nameof(IServer.InfoRawAsync) when args[0] is RedisValue section && section == "persistence" && Persistence is { } text =>
+                Task.FromResult<string?>(text),
             nameof(IServer.RoleAsync) when WaitAcknowledgments is not null => Task.FromResult(ReplicaRole?.Invoke(side) ?? FakeRoles.Master(replicas)),
             nameof(IServer.ExecuteAsync) when args is ["WAIT", object[] wait] && WaitAcknowledgments is { } acknowledge =>
                 Task.FromResult(RedisResult.Create(acknowledge(side, (int)wait[0]))),
@@ -778,7 +831,11 @@ internal sealed class TwoServerKit : IAsyncDisposable
         bool DstPrefixed = false,
         bool NodeLease = false,
         bool WitnessHooks = false,
-        bool NodeListRegistered = true);
+        bool NodeListRegistered = true,
+        bool StoredModes = false,
+        int? SrcExpectedReplicas = null,
+        int? DstExpectedReplicas = null,
+        bool UnconfirmedDst = false);
 
 
     private sealed record DeferredControlScript(string Script, RedisKey[] Keys, RedisValue[] Values, CommandFlags Flags, bool Bootstrap, int ProofIndex = -1)

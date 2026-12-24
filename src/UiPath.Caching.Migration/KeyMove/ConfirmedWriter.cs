@@ -3,7 +3,7 @@ using System.Net;
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>Writes one transaction on a master over a dedicated connection and proves it on a replica, each attempt on a fresh connection.</summary>
-internal sealed class ConfirmedWriter(IStateTopology topology, KeyMoveStateOptions options, TimeProvider time)
+internal sealed class ConfirmedWriter(IStateTopology topology, KeyMoveStateOptions options, TimeProvider time, Func<Task<ReplicaRule>>? rule = null)
 {
     /// <summary>The proof of the connection the write was confirmed on; null when it was not confirmed. A write that is not confirmed may still have reached the master.
     /// With <paramref name="everyReplica"/> the write is proved on every replica the master reports, and on no fewer than it is set up with: one replica is not enough for a write that no replica may come back without.</summary>
@@ -35,16 +35,16 @@ internal sealed class ConfirmedWriter(IStateTopology topology, KeyMoveStateOptio
             ? new PromotionNodeList([.. role.Replicas.Select(replica => new DnsEndPoint(replica.Ip, replica.Port))])
             : null;
 
+    private ServerBarrier Barrier(IDatabase connection, RedisKey key, MasterLayout master) => rule is null
+        ? new(connection, key, time, replicaFree: master.ConfiguredReplicas == 0) { Retries = 0, Timeout = options.BarrierWait }
+        : new(connection, key, time, rule) { Retries = 0, Timeout = options.BarrierWait };
+
     // One attempt on a fresh connection: done with the proof when the write was confirmed, done without one when the server answered with an error, and not done when another attempt may confirm it.
     private async Task<(bool Done, ConnectionProof? Proof)> AttemptAsync(MasterLayout master, RedisKey key, bool control, Action<ITransaction> write, bool everyReplica, CancellationToken cancellationToken)
     {
         await using var channel = await topology.OpenAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
         var connection = control ? channel.ControlDatabase : channel.StateDatabase;
-        var barrier = new ServerBarrier(connection, key, time, replicaFree: master.ConfiguredReplicas == 0)
-        {
-            Retries = 0,
-            Timeout = options.BarrierWait,
-        };
+        var barrier = Barrier(connection, key, master);
         var replicas = everyReplica ? await ReplicasAsync(connection, master).ConfigureAwait(false) : null;
         if (everyReplica && replicas is null)
         {

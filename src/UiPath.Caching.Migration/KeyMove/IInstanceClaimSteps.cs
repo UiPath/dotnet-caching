@@ -9,4 +9,7 @@ internal interface IInstanceClaimSteps : IMoveClaim
     Task<ClaimOutcome> RecoverClosedAsync(string group, ClaimValue closed, LeaseFence? fence, CancellationToken cancellationToken);
 
     Task<bool> ReadSettledAsync(string group, ClaimValue settled, CancellationToken cancellationToken);
+
+    /// <summary>Removes the application's replica modes when no instance move is open; a failure is alerted and not thrown.</summary>
+    Task RemoveReplicaModesAsync(string group, CancellationToken cancellationToken);
 }

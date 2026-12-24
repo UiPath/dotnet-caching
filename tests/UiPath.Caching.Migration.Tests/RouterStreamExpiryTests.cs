@@ -286,7 +286,8 @@ public sealed class RouterStreamExpiryTests
     public async Task A_router_topic_made_after_the_start_expires_at_the_next_pass_and_a_direct_topic_does_not()
     {
         var redis = new ExpiryRedis("app:");
-        await using var provider = Build(redis, router => router.UseDirectPeerTopics());
+        // The fake server has no stream support, and a topic that found this out before the pass would have moved to Pub/Sub.
+        await using var provider = Build(redis, router => router.UseDirectPeerTopics(), [("Router:Broadcast:RedisStreams:StreamsUnsupported", "Fail")]);
         var expiry = Expiry(provider);
         await expiry.StartAsync(Ct);
         await redis.NextAsync(1);

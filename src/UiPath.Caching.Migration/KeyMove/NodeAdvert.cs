@@ -17,6 +17,10 @@ internal sealed record NodeAdvert(string Node, TimeSpan Age, IReadOnlyList<strin
 
     /// <summary>The node takes the invalidations of both instances in forward copying and copied, so it hears a way back that publishes on the source alone.</summary>
     public const string InstanceListensBoth = "im_lsb";
+
+    /// <summary>The node sends, while an instance move runs, the writes of a no-origin cache that accepts a refill and of a hash that must keep its data.</summary>
+    public const string SendsRefillAndKeptHashWrites = "im_rfl";
+
     /// <summary>The prefix of the token that carries the node's leftover caps, written as <see cref="InstanceMoveGateSettings.AdvertisedLeftoverCaps"/>; a node whose caps tolerate nothing advertises none.</summary>
     public const string LeftoverCapsPrefix = "lc=";
     /// <summary>How a report writes the leftover caps of a node that advertises none.</summary>

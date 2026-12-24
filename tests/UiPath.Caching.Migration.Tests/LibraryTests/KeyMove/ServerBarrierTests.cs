@@ -67,6 +67,17 @@ public sealed class ServerBarrierTests
         (await fake.Barrier(retries: 1, replicaFree).WriteAndWaitAsync(Fake.Write, wayBack: false, nodeList)).ToString().Should().Be(expected);
     }
 
+    [Fact]
+    public async Task A_promoted_sole_registered_replica_does_not_match_as_a_list_that_was_registered_empty()
+    {
+        var nodeList = new PromotionNodeList([new DnsEndPoint("a", 6379)]);
+        var fake = new Fake { Role = _ => Task.FromResult(FakeRoles.Master(0)) };
+
+        var outcome = await fake.Barrier(Rule(nameof(ReplicaRule.Unconfirmed)), retries: 1).WriteAndWaitAsync(Fake.Write, wayBack: false, nodeList);
+
+        outcome.Should().Be(BarrierOutcome.ReplicaNodeListMismatch);
+    }
+
     [Theory]
     [InlineData("host-name-primary", nameof(BarrierOutcome.ReplicaNodeListMismatch))]
     [InlineData("same-port-target", nameof(BarrierOutcome.Confirmed))]
@@ -191,6 +202,179 @@ public sealed class ServerBarrierTests
 
         (await fake.Barrier(retries: 2, replicaFree: true).WriteAndWaitAsync(Fake.Write, wayBack: false)).Should().Be(BarrierOutcome.NotConfirmed);
         fake.Waits.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(nameof(ReplicaRule.Acknowledged), "none", 1L, nameof(BarrierOutcome.Confirmed), 1)]
+    [InlineData(nameof(ReplicaRule.Acknowledged), "denied", 1L, nameof(BarrierOutcome.Confirmed), 1)]
+    [InlineData(nameof(ReplicaRule.Acknowledged), "none", 0L, nameof(BarrierOutcome.NotConfirmed), 1)]
+    [InlineData(nameof(ReplicaRule.Acknowledged), "one", 0L, nameof(BarrierOutcome.NotConfirmed), 1)]
+    [InlineData(nameof(ReplicaRule.Unconfirmed), "none", 1L, nameof(BarrierOutcome.NoReplica), 0)]
+    [InlineData(nameof(ReplicaRule.Unconfirmed), "one", 1L, nameof(BarrierOutcome.NoReplica), 0)]
+    [InlineData(nameof(ReplicaRule.Unconfirmed), "denied", 1L, nameof(BarrierOutcome.NoReplica), 0)]
+    public async Task A_rule_decides_whether_the_wait_is_sent_and_what_it_proves(string rule, string role, long acknowledged, string expected, int waits)
+    {
+        var fake = new Fake { Role = _ => RoleReply(role), Wait = _ => Task.FromResult(acknowledged) };
+
+        (await fake.Barrier(Rule(rule), retries: 0).WriteAndWaitAsync(Fake.Write, wayBack: false)).ToString().Should().Be(expected);
+        fake.Waits.Should().Be(waits);
+    }
+
+    [Fact]
+    public async Task An_unconfirmed_write_on_a_connection_that_was_replaced_is_not_done()
+    {
+        var fake = new Fake { PostClientId = _ => 8 };
+
+        (await fake.Barrier(Rule(nameof(ReplicaRule.Unconfirmed)), retries: 1).WriteAndWaitAsync(Fake.Write, wayBack: false)).Should().Be(BarrierOutcome.NotConfirmed);
+        fake.Writes.Should().Be(2);
+        fake.Waits.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task The_proof_of_a_failed_wait_is_not_kept_for_a_run_that_sent_none()
+    {
+        var listed = FakeRoles.Master(1);
+        var fake = new Fake { Wait = _ => Task.FromResult(0L), Role = _ => Task.FromResult(listed) };
+        var barrier = fake.Barrier(retries: 0);
+        await barrier.WriteAndWaitAsync(Fake.Write, wayBack: false);
+        barrier.FailedWaitProof.Should().NotBeNull();
+
+        listed = FakeRoles.Unknown();
+        await barrier.WriteAndWaitAsync(Fake.Write, wayBack: false);
+
+        barrier.FailedWaitProof.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(nameof(ReplicaRule.Acknowledged))]
+    [InlineData(nameof(ReplicaRule.Unconfirmed))]
+    public async Task A_node_list_decides_whatever_the_rule_is(string rule)
+    {
+        var registered = new PromotionNodeList([new DnsEndPoint("r", 6380)]);
+        var fake = new Fake { Role = _ => Task.FromResult(FakeRoles.Master(100, (6380, 100L))) };
+
+        (await fake.Barrier(Rule(rule), retries: 0).WriteAndWaitAsync(Fake.Write, wayBack: false, registered)).Should().Be(BarrierOutcome.Confirmed);
+        fake.Waits.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(nameof(ReplicaRule.Unconfirmed), 0, nameof(BarrierOutcome.NoReplica))]
+    [InlineData(nameof(ReplicaRule.Unconfirmed), 1, nameof(BarrierOutcome.ReplicaNodeListMismatch))]
+    [InlineData(nameof(ReplicaRule.Acknowledged), 0, nameof(BarrierOutcome.ReplicaNodeListMismatch))]
+    [InlineData(nameof(ReplicaRule.Listed), 0, nameof(BarrierOutcome.ReplicaNodeListMismatch))]
+    public async Task An_empty_node_list_matches_only_an_unconfirmed_side_without_replicas(string rule, int listed, string expected)
+    {
+        var fake = new Fake { Role = _ => Task.FromResult(listed == 0 ? FakeRoles.Master(0) : FakeRoles.Master(100, (6380, 100L))) };
+
+        var outcome = await fake.Barrier(Rule(rule), retries: 0).WriteAndWaitAsync(Fake.Write, wayBack: false, new PromotionNodeList([]));
+
+        outcome.ToString().Should().Be(expected);
+        fake.Waits.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task The_rule_is_read_once_for_each_run()
+    {
+        var reads = 0;
+        var fake = new Fake { Wait = _ => Task.FromResult(0L) };
+        var barrier = fake.Barrier(() => Task.FromResult(++reads > 0 ? ReplicaRule.Listed : default), retries: 2);
+
+        await barrier.WriteAndWaitAsync(Fake.Write, wayBack: false);
+
+        fake.Writes.Should().Be(3);
+        reads.Should().Be(1);
+        await barrier.WriteManyAndWaitAsync([Fake.Write], wayBack: false);
+        reads.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task The_rule_is_read_once_for_a_keyed_batch_over_two_primaries()
+    {
+        var reads = 0;
+        var fake = new Fake { Identify = call => call is 0 or 2 or 3 ? A : B };
+        var barrier = fake.Barrier(() => Task.FromResult(++reads > 0 ? ReplicaRule.Listed : default), retries: 0);
+
+        (await barrier.WriteManyByKeyAndWaitAsync(TwoPrimaries(), wayBack: false)).Should().Be(BarrierOutcome.Confirmed);
+
+        fake.Waits.Should().Be(2);
+        reads.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("zero", true)]
+    [InlineData("refused", true)]
+    [InlineData("lost", false)]
+    [InlineData("timeout", false)]
+    [InlineData("zero-then-lost", false)]
+    [InlineData("lost-then-zero", false)]
+    [InlineData("replaced-then-zero", false)]
+    [InlineData("replaced-then-refused", false)]
+    public async Task A_wait_that_answers_zero_or_is_refused_is_told_apart_from_a_lost_connection(string shape, bool waitFailed)
+    {
+        var lost = new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost");
+        var fake = new Fake
+        {
+            Wait = call => shape switch
+            {
+                "refused" or "replaced-then-refused" => Task.FromException<long>(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'wait' command")),
+                "lost" => Task.FromException<long>(lost),
+                "timeout" => Task.FromException<long>(new RedisTimeoutException(CommandFlags.None, "timeout", CommandStatus.Sent)),
+                "zero-then-lost" when call > 0 => Task.FromException<long>(lost),
+                "lost-then-zero" when call == 0 => Task.FromException<long>(lost),
+                _ => Task.FromResult(0L),
+            },
+            PostClientId = proof => shape.StartsWith("replaced", StringComparison.Ordinal) && proof == 0 ? 8 : 7,
+        };
+        var barrier = fake.Barrier(retries: 1);
+
+        (await barrier.WriteAndWaitAsync(Fake.Write, wayBack: false)).Should().Be(BarrierOutcome.NotConfirmed);
+
+        barrier.LastWaitFailed.Should().Be(waitFailed);
+    }
+
+    [Fact]
+    public async Task A_failed_wait_is_forgotten_by_the_next_run()
+    {
+        var fake = new Fake { Wait = call => Task.FromResult(call == 0 ? 0L : 1L) };
+        var barrier = fake.Barrier(retries: 0);
+        await barrier.WriteAndWaitAsync(Fake.Write, wayBack: false);
+        barrier.LastWaitFailed.Should().BeTrue();
+
+        (await barrier.WriteFencedAsync(Fake.Write, _ => Task.FromResult(false))).Should().Be(BarrierOutcome.OwnerChanged);
+
+        barrier.LastWaitFailed.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_failed_wait_on_one_primary_of_a_keyed_batch_is_kept_after_the_next_primary_confirms()
+    {
+        var fake = new Fake { Identify = call => call is 0 or 2 or 3 ? A : B, Wait = call => Task.FromResult(call == 0 ? 0L : 1L) };
+        var barrier = fake.Barrier(retries: 0);
+
+        (await barrier.WriteManyByKeyAndWaitAsync(TwoPrimaries(), wayBack: false)).Should().Be(BarrierOutcome.NotConfirmed);
+
+        barrier.LastWaitFailed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_rule_that_cannot_be_read_does_not_repeat_the_write()
+    {
+        var reads = 0;
+        var fake = new Fake();
+        var barrier = fake.Barrier(
+            () =>
+            {
+                reads++;
+                return Task.FromException<ReplicaRule>(new RedisTimeoutException(CommandFlags.None, "timeout", CommandStatus.Sent));
+            },
+            retries: 2);
+
+        (await barrier.WriteAndWaitAsync(Fake.Write, wayBack: false)).Should().Be(BarrierOutcome.NotConfirmed);
+        (await barrier.WriteManyByKeyAndWaitAsync(TwoPrimaries(), wayBack: false)).Should().Be(BarrierOutcome.NotConfirmed);
+
+        fake.Writes.Should().Be(0);
+        reads.Should().Be(2);
+        barrier.LastProof.Should().BeNull();
     }
 
     [Fact]
@@ -523,6 +707,17 @@ public sealed class ServerBarrierTests
     }
 
     /// <summary>A database, multiplexer, transaction and server whose answers come from delegates, each given its call number.</summary>
+    private static Func<Task<ReplicaRule>> Rule(string name) => () => Task.FromResult(Enum.Parse<ReplicaRule>(name));
+
+    private static Task<Role> RoleReply(string shape) => shape switch
+    {
+        "denied" => Task.FromException<Role>(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'role' command")),
+        "one" => Task.FromResult(FakeRoles.Master(1)),
+        _ => Task.FromResult(FakeRoles.Master(0)),
+    };
+
+    private static KeyedWrite[] TwoPrimaries() => [new("barriertest:{a}", Fake.Write), new("barriertest:{b}", Fake.Write)];
+
     private sealed class Fake
     {
         public const string Run = "run-a";
@@ -601,22 +796,12 @@ public sealed class ServerBarrierTests
 
         public static void Write(ITransaction transaction) => _ = transaction.StringSetAsync("barriertest:{fake}", "v");
 
+        public ServerBarrier Barrier(Func<Task<ReplicaRule>> rule, int retries) =>
+            new(Database(), "barriertest:{fake}", new ManualTimeProvider(DateTimeOffset.UnixEpoch), rule) { Retries = retries };
+
         public ServerBarrier Barrier(int retries = 3, bool replicaFree = false, TimeSpan? timeout = null)
         {
-            var configuration = Configuration ?? $"a:6379,allowAdmin={Admin}";
-            var mux = InterceptingProxy.Wrap<IConnectionMultiplexer>(null!, (method, args) => method.Name switch
-            {
-                nameof(IConnectionMultiplexer.GetServer) when args[0] is EndPoint endpoint => Server(endpoint),
-                "get_Configuration" => configuration,
-                _ => throw new NotSupportedException(method.Name),
-            });
-            var db = InterceptingProxy.Wrap<IDatabase>(null!, (method, _) => method.Name switch
-            {
-                "get_Multiplexer" => mux,
-                nameof(IDatabase.IdentifyEndpointAsync) => Task.FromResult(Identify(_identifies++)),
-                nameof(IDatabase.CreateTransaction) => Transaction(),
-                _ => throw new NotSupportedException(method.Name),
-            });
+            var db = Database();
             return timeout is { } explicitTimeout
                 ? new ServerBarrier(db, "barriertest:{fake}", new ManualTimeProvider(DateTimeOffset.UnixEpoch), replicaFree) { Retries = retries, Timeout = explicitTimeout }
                 : new ServerBarrier(db, "barriertest:{fake}", new ManualTimeProvider(DateTimeOffset.UnixEpoch), replicaFree) { Retries = retries };
@@ -632,6 +817,24 @@ public sealed class ServerBarrierTests
         {
             timeouts?.Add(timeout);
             return RedisResult.Create(await value.ConfigureAwait(false));
+        }
+
+        private IDatabase Database()
+        {
+            var configuration = Configuration ?? $"a:6379,allowAdmin={Admin}";
+            var mux = InterceptingProxy.Wrap<IConnectionMultiplexer>(null!, (method, args) => method.Name switch
+            {
+                nameof(IConnectionMultiplexer.GetServer) when args[0] is EndPoint endpoint => Server(endpoint),
+                "get_Configuration" => configuration,
+                _ => throw new NotSupportedException(method.Name),
+            });
+            return InterceptingProxy.Wrap<IDatabase>(null!, (method, _) => method.Name switch
+            {
+                "get_Multiplexer" => mux,
+                nameof(IDatabase.IdentifyEndpointAsync) => Task.FromResult(Identify(_identifies++)),
+                nameof(IDatabase.CreateTransaction) => Transaction(),
+                _ => throw new NotSupportedException(method.Name),
+            });
         }
 
         private ITransaction Transaction()

@@ -10,35 +10,6 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
 {
     private static readonly TimeSpan Ten = TimeSpan.FromSeconds(10);
 
-    [Fact]
-    public async Task An_instance_exit_purges_no_standard_data_before_it_reaches_off()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        await using var kit = await DriverKit.CreateAsync(fixture);
-        await using var instance = await TwoServerKit.CreateAsync(new TwoServerFixture());
-        await ToCopiedBackAsync(kit);
-        var fence = new LeaseFence(instance.Placement.Lead(kit.Group).Key, MoveScripts.NewNonce());
-        await kit.Kit.Db.StringSetAsync(fence.Key, fence.Token);
-        kit.Fence = fence;
-        var state = await kit.StateAsync();
-        var driver = kit.CreateDriver(sequence: instance.Sequence);
-        kit.Data.Standard = 1;
-
-        try
-        {
-            var result = await driver.StepAsync(kit.Group, ct);
-
-            result!.Result!.Outcome.Should().NotBe(TransitionOutcome.Completed);
-            kit.Data.Calls.Should().NotContain("purge_n");
-            kit.Data.Standard.Should().Be(1);
-            (await kit.StateAsync()).Id.Should().Be(state.Id);
-        }
-        finally
-        {
-            await kit.Kit.Db.KeyDeleteAsync(fence.Key);
-        }
-    }
-
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -348,6 +319,12 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
         }
     }
 
+    internal static async Task ToCopiedBackAsync(DriverKit kit)
+    {
+        await ToCopyingBackAsync(kit);
+        await kit.StepUntilAsync("S4", "rev");
+    }
+
     private static async Task<(LeaderLease Lease, RedisKey Key)> LeaseAsync(DriverKit kit)
     {
         var key = kit.Kit.Names.Lead(kit.Group);
@@ -366,11 +343,5 @@ public class StageDriverReviewTests(RedisContainerFixture fixture)
         kit.Fleet.All(n => n.Fl = 2);
         await kit.StepUntilAsync("S1", "rev", advance: Ten);
         await kit.StepUntilAsync("S3", "rev");
-    }
-
-    private static async Task ToCopiedBackAsync(DriverKit kit)
-    {
-        await ToCopyingBackAsync(kit);
-        await kit.StepUntilAsync("S4", "rev");
     }
 }

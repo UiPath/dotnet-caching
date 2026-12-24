@@ -23,7 +23,7 @@ internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache sta
             return null;
         }
 
-        var binding = new KeyMoveBinding<T>(new LibraryKeyMoveCodec<T>(inPlace, Options.MaxValueBytes, InPlacePolicyOf(cache.Group)), new LibraryKeyMoveCodec<T>(standard, Options.MaxValueBytes), cache.FormatInPlace, cache.FormatStandard, cache.NoOrigin) { Options = Options, AtMostOnce = cache.AtMostOnce, Durable = cache.Durable, HardExpiry = cache.HardExpiry };
+        var binding = new KeyMoveBinding<T>(new LibraryKeyMoveCodec<T>(inPlace, Options.MaxValueBytes, InPlacePolicyOf(cache.Group)), new LibraryKeyMoveCodec<T>(standard, Options.MaxValueBytes), cache.FormatInPlace, cache.FormatStandard, cache.NoOrigin) { Options = Options, AtMostOnce = cache.AtMostOnce, Durable = cache.Durable, HardExpiry = cache.HardExpiry, AcceptRefill = cache.AcceptRefill };
         Register(name, binding);
         return binding;
     }
@@ -56,7 +56,7 @@ internal sealed class KeyMoveBinder(IByteCodecCache inPlace, IByteCodecCache sta
             cache.FormatInPlace,
             cache.FormatStandard,
             cache.NoOrigin,
-            fields) { Options = Options };
+            fields) { Options = Options, Durable = cache.Durable, AtMostOnce = cache.AtMostOnce, HardExpiry = cache.HardExpiry, AcceptRefill = cache.AcceptRefill };
         RegisterHash(name, binding);
         return binding;
     }

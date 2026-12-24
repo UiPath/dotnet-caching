@@ -306,6 +306,7 @@ internal sealed class InstanceInventoryReader(
             ForeignLeftovers = foreign.ToLeftovers(),
             DistinctMovable = inventory.DistinctMovable,
             TransferRecords = inventory.TransferRecords,
+            DurabilityProbes = inventory.DurabilityProbes,
             Residue = inventory.Residue,
             Classes = inventory.Counts,
             SlotControlsByGroup = inventory.SlotControlsByGroup,
@@ -333,7 +334,8 @@ internal sealed class InstanceInventoryReader(
     private bool IsDestinationClaimControl(string key, RedisType type) =>
         (key == destinationClaimKey && type == RedisType.Hash) ||
         (destinationClaimKey is not null && type == RedisType.String &&
-            (key == destinationClaimKey + ":gen:src" || key == destinationClaimKey + ":gen:dst"));
+            (key == destinationClaimKey + ":gen:src" || key == destinationClaimKey + ":gen:dst" ||
+                key == destinationClaimKey + ":replicas:src" || key == destinationClaimKey + ":replicas:dst"));
 
     private async Task<InstanceDependencyInventory> ReadServerAsync(IReadOnlyList<IServer> primaries, ClusterLayout layout, long foreignSourceKeyListingMaxBytes, CancellationToken cancellationToken)
     {
@@ -598,7 +600,9 @@ internal sealed class InstanceInventoryReader(
         var unclaimed = category == InstanceKeyClass.Invalid && rules.IsUnclaimedName(side, logical, type);
         // A leftover under the data affix was counted as invalid before the class existed, and one outside it as foreign.
         var wasInvalid = category == InstanceKeyClass.InPlaceLeftover && side.IsOwnedLogicalKey(logical);
-        return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed, WasInvalid: wasInvalid);
+        // By name, not by class alone: a group called tokens or contract makes its probe key read as a transfer record.
+        var probe = category is InstanceKeyClass.Control or InstanceKeyClass.TransferRecord && InstanceKeyRegistration.IsDurabilityProbe(side.LibraryPrefix, logical, type);
+        return new InventoryEntry(key, type, category, owner, group, admissionGroup, Unclaimed: unclaimed, WasInvalid: wasInvalid, DurabilityProbe: probe);
     }
 
     private (string? Group, string? AdmissionGroup) RecordGroups(InstanceKeyClass category, RedisType type, string logical)
@@ -621,7 +625,7 @@ internal sealed class InstanceInventoryReader(
     /// <summary>Which kinds of leftover a read classifies as the invalid or foreign key they were before the class existed, because no cap tolerates them.</summary>
     private readonly record struct KindsAsBefore(bool InPlace, bool Unclaimed, bool Foreign = false);
 
-    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false, bool Unclaimed = false, bool WasInvalid = false, bool NoTtl = false);
+    private readonly record struct InventoryEntry(RedisKey Key, RedisType Type, InstanceKeyClass Class, string? Owner, string? RecordGroup, string? AdmissionGroup = null, bool TooLarge = false, bool Unclaimed = false, bool WasInvalid = false, bool NoTtl = false, bool DurabilityProbe = false);
 
     private sealed class DependencyTotals(InstanceForeignSourceKeyListing listing)
     {
@@ -668,6 +672,8 @@ internal sealed class InstanceInventoryReader(
 
         public long TransferRecords => Counts.GetValueOrDefault(InstanceKeyClass.TransferRecord);
 
+        public long DurabilityProbes { get; private set; }
+
         public Dictionary<int, long> SlotKeys { get; } = [];
 
         public Dictionary<string, long> Residue { get; } = [with(StringComparer.Ordinal)];
@@ -682,6 +688,7 @@ internal sealed class InstanceInventoryReader(
         {
             Counts[entry.Class] = Counts.GetValueOrDefault(entry.Class) + 1;
             Types[entry.Type] = Types.GetValueOrDefault(entry.Type) + 1;
+            DurabilityProbes += entry.DurabilityProbe ? 1 : 0;
             if (entry.Class == InstanceKeyClass.Data)
             {
                 AddData(entry);

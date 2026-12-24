@@ -19,7 +19,8 @@ internal sealed class InstanceRecoveryKit : IAsyncDisposable
         Tokens = new StateAcquisitionTokens(new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version), kit.RawDst, g => kit.Placement.State(g).Key);
         Claim = new InstanceMoveClaim(SrcClaim, DstClaim, kit.Generations, kit.Time, kit.Options, _ => true, Alert, Tokens);
         Baselines = new RedisAdmissionBaselines(kit.RawDst, dstNames, new MoveScripts(kit.RawDst, true, kit.DstCapabilities.Version));
-        Steps = new AdmissionRecordingClaim(Claim, TwoServerKit.App, kit.Generations, Baselines, _ => SrcClaim.ReadAsync(), Alert, Tokens);
+        Modes = kit.ModesOn(kit.RawDst);
+        Steps = new AdmissionRecordingClaim(Claim, TwoServerKit.App, kit.Generations, Baselines, _ => SrcClaim.ReadAsync(), Alert, Tokens, Modes);
         Reader = new InstanceClaimReader(SrcClaim, DstClaim);
         Mirror = new InstanceMirrorRepair(DstClaim, _ => true, Alert);
         var topology = new MultiplexerTopology(kit.DstMux, string.Empty, true, kit.DstCapabilities.Version);
@@ -49,6 +50,8 @@ internal sealed class InstanceRecoveryKit : IAsyncDisposable
     public InstanceMoveClaim Claim { get; }
 
     public RedisAdmissionBaselines Baselines { get; }
+
+    public RedisReplicaModes Modes { get; }
 
     public AdmissionRecordingClaim Steps { get; }
 

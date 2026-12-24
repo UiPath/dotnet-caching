@@ -26,6 +26,12 @@ internal sealed record KeyMoveStateOptions
     /// <summary>The count comes from <c>KeyMove:ExpectedReplicasPerMaster</c>, so a primary with more connected replicas than that blocks a start (<c>replicas_mismatch</c>).</summary>
     public bool ExpectedReplicasFromSettings { get; init; }
 
+    /// <summary>The count of the source of an instance move (<c>InstanceMove:Source:ExpectedReplicasPerMaster</c>); null takes <see cref="ExpectedReplicasPerMaster"/>.</summary>
+    public int? SourceExpectedReplicasPerMaster { get; init; }
+
+    /// <summary>The count of the destination of an instance move (<c>InstanceMove:Destination:ExpectedReplicasPerMaster</c>); null takes <see cref="ExpectedReplicasPerMaster"/>.</summary>
+    public int? DestinationExpectedReplicasPerMaster { get; init; }
+
     /// <summary>The bound of the Dst health read that runs immediately before the first Src write of a transition (<c>dst_preflight</c>); a read that exceeds it fails the step, which waits.</summary>
     public TimeSpan DstPreflightTimeout { get; init; } = TimeSpan.FromSeconds(2);
 
@@ -92,6 +98,13 @@ internal sealed record KeyMoveStateOptions
 
     /// <summary>Each read of a server's clock gives up after this.</summary>
     public TimeSpan ClockSkewReadTimeout => ClockSkewInterval / 2;
+
+    /// <summary>The options as one side of an instance move reads them: its own replica count before the shared one.</summary>
+    public KeyMoveStateOptions For(RecordSide side)
+    {
+        var own = side == RecordSide.Src ? SourceExpectedReplicasPerMaster : DestinationExpectedReplicasPerMaster;
+        return own is null ? this : this with { ExpectedReplicasPerMaster = own, ExpectedReplicasFromSettings = true };
+    }
 
     /// <summary>The age beyond which a snapshot is stale: <see cref="MaxSnapshotAge"/>, or three polls when that is longer.</summary>
     public TimeSpan StaleAfter(TimeSpan pollInterval) => TimeSpan.FromTicks(Math.Max(MaxSnapshotAge.Ticks, pollInterval.Ticks * 3));

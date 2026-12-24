@@ -4,6 +4,8 @@ internal sealed partial class StageDriver
 {
     private const string InstanceGateRefusedAlert = "instance_gate_refused";
     private const string InstanceGatesUnavailable = "instance.gates:unavailable";
+    private const string RefillAcceptedAlert = "refill_accepted";
+    private const string OlderNodeAlert = "older_node_refuses_writes";
 
     /// <summary>Whether a gate decision lets the step go on: a bound transition also needs the approval.</summary>
     internal static bool Accepts(InstanceGateDecision decision, bool bound) => decision.Failures.Count == 0 && (!bound || decision.Approval is not null);
@@ -63,7 +65,26 @@ internal sealed partial class StageDriver
         return await AcceptedAsync(group, state, decision, bound: true).ConfigureAwait(false) ? decision.Bind(recovering) : null;
     }
 
+    // Past preparing no gate waits for a node of an earlier build, so the leader tells of one that joined.
+    private void AlertOlderNodes(string group, StateRecord state, StepInput input)
+    {
+        var preparing = state.State == KeyMoveStates.Preparing && state.Direction != MoverPasses.Reverse;
+        if (preparing || !InstanceWritePrograms.Moving(state) || !IsInstanceGroup(group) || services.Gates is not { } gates)
+        {
+            return;
+        }
+
+        foreach (var failure in InstanceMoveGates.OlderNodeWrites([.. gates.RequirementsOf(group).Where(cache => cache.OlderNodeRefusesWrites)], [.. input.Fresh, .. Fresh(input.SourceAdvertised ?? [])]))
+        {
+            Notify(group, OlderNodeAlert, failure.Reason);
+        }
+    }
+
     private bool IsInstanceGroup(string group) => services.Facts.InstanceMove(group);
+
+    // A start judges the count of the destination by its own WAIT reading; a later step goes by what the writes wait for.
+    private async ValueTask<bool> DestinationConfirmsAsync(StateRecord state, CancellationToken cancellationToken) =>
+        state.State == KeyMoveStates.Off || services.Replicas is not { } modes || await modes.WaitsAsync(RecordSide.Dst, cancellationToken).ConfigureAwait(false);
 
     // Only an instance group reads gate inputs, so an in-place group's pass reads nothing more.
     private async Task<InstanceMoveGateInput?> GateInputAsync(string group, StepInput input, CancellationToken cancellationToken) =>
@@ -102,6 +123,12 @@ internal sealed partial class StageDriver
         ReportLeftovers(group, decision, bound);
         if (Accepts(decision, bound))
         {
+            // Only the bound decision tells: a start that stops at the claim would repeat it for a move that never starts.
+            foreach (var cache in bound ? decision.RefillAccepted : [])
+            {
+                Notify(group, RefillAcceptedAlert, cache);
+            }
+
             return true;
         }
 

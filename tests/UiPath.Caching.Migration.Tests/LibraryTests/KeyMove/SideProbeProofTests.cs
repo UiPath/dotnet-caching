@@ -1,4 +1,5 @@
 using System.Net;
+using AwesomeAssertions.Execution;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Tests.Redis;
@@ -119,6 +120,111 @@ public sealed class SideProbeProofTests(RedisContainerFixture fixture)
         caps.Failures("src").Should().BeEmpty();
         caps.Notes("src").Should().Contain("src: a WAIT proof needs allowAdmin on the move connection");
     }
+
+    [Fact]
+    public async Task An_instance_side_that_lists_no_replica_is_still_asked_to_wait()
+    {
+        var side = new FakeSide(new FakePrimary(A, Wait: 1L), new FakePrimary(B, Wait: 1L));
+
+        var caps = await ProbeInstanceSideAsync(side);
+
+        caps.Wait.Should().BeTrue();
+        side.Waited.Should().BeEquivalentTo([A, B]);
+    }
+
+    [Fact]
+    public async Task An_instance_side_that_lists_no_replica_is_asked_once_for_half_a_second()
+    {
+        var side = new FakeSide(new FakePrimary(A, Wait: 0L), new FakePrimary(B, Wait: new RedisTimeoutException(CommandFlags.None, "timeout", CommandStatus.Sent)));
+
+        var caps = await ProbeInstanceSideAsync(side);
+
+        caps.Wait.Should().BeFalse();
+        side.Waited.Should().BeEquivalentTo([A, B]);
+        side.WaitTimeouts.Should().Equal(500, 500);
+    }
+
+    [Fact]
+    public async Task An_in_place_side_that_lists_no_replica_is_not_asked_to_wait()
+    {
+        var side = new FakeSide(new FakePrimary(A, Wait: 1L), new FakePrimary(B, Wait: 1L));
+
+        var caps = await SideProbe.ProbeAsync(side.Database, "side:", "side:*", cancellationToken: TestContext.Current.CancellationToken);
+
+        caps.Wait.Should().BeFalse();
+        side.Waited.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("zero", 0, true)]
+    [InlineData("zero", 1, true)]
+    [InlineData("timeout", 0, true)]
+    [InlineData("timeout", 1, true)]
+    [InlineData("refused", 0, true)]
+    [InlineData("refused", 1, true)]
+    [InlineData("unwritable", 0, false)]
+    public async Task A_wait_that_is_asked_and_not_confirmed_is_told_apart_from_one_that_cannot_be_asked(string shape, int listed, bool asked)
+    {
+        object reply = shape switch
+        {
+            "timeout" => new RedisTimeoutException(CommandFlags.None, "timeout", CommandStatus.Sent),
+            "refused" => Noperm("wait"),
+            _ => 0L,
+        };
+        var side = new FakeSide(new FakePrimary(A, Replicas: listed, Wait: reply)) { SetFault = shape == "unwritable" ? Noperm("set") : null };
+
+        var caps = await ProbeInstanceSideAsync(side);
+
+        caps.Wait.Should().BeFalse();
+        caps.WaitAsked.Should().Be(asked);
+    }
+
+    [Fact]
+    public async Task A_side_has_been_asked_only_when_every_primary_was()
+    {
+        var caps = await ProbeInstanceSideAsync(new FakeSide(new FakePrimary(A, Wait: 1L), new FakePrimary(B, Wait: 1L)));
+        var oneNotAsked = caps with { Masters = [caps.Masters[0], caps.Masters[1] with { Wait = false }] };
+
+        oneNotAsked.WaitAsked.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_refused_wait_counts_as_asked_and_its_denial_is_reported()
+    {
+        var side = new FakeSide(new FakePrimary(A, Wait: Noperm("wait")));
+
+        var caps = await ProbeInstanceSideAsync(side);
+
+        using var scope = new AssertionScope();
+        caps.Wait.Should().BeFalse();
+        caps.WaitAsked.Should().BeTrue();
+        caps.Denied.Should().Contain($"WAIT@{A}");
+    }
+
+    [Theory]
+    [InlineData(false, 1L, true)]
+    [InlineData(true, 1L, true)]
+    [InlineData(true, 0L, false)]
+    public async Task A_primary_that_shows_no_replica_takes_the_write_its_wait_and_the_delete_on_the_dedicated_connection(bool roleRefused, long reply, bool confirmed)
+    {
+        var primary = new FakePrimary(A, Role: roleRefused ? Noperm("role") : null, Wait: reply);
+        var (application, dedicated) = (new FakeSide(primary), new FakeSide(primary));
+
+        var caps = await SideProbe.ProbeAsync(application.Database, "side:", "side:*", scanBudget: null, unlistedWaitOn: dedicated.Database, cancellationToken: TestContext.Current.CancellationToken);
+
+        using var scope = new AssertionScope();
+        caps.Wait.Should().Be(confirmed);
+        caps.WaitAsked.Should().BeTrue();
+        application.Waited.Should().BeEmpty();
+        dedicated.Waited.Should().Equal(A);
+        dedicated.WaitTimeouts.Should().Equal(500);
+        var written = dedicated.Sets.Should().ContainSingle().Which;
+        application.Sets.Should().NotContain(written);
+        dedicated.Deletions.Should().ContainSingle().Which.Should().Equal(written);
+    }
+
+    private static Task<SideCapabilities> ProbeInstanceSideAsync(FakeSide side) =>
+        SideProbe.ProbeAsync(side.Database, "side:", "side:*", scanBudget: null, unlistedWaitOn: side.Database, cancellationToken: TestContext.Current.CancellationToken);
 
     private static RedisServerException Noperm(string command) => new(RedisErrorKind.None, CommandFlags.None, $"NOPERM User u has no permissions to run the '{command}' command");
 }

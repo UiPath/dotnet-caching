@@ -72,7 +72,7 @@ internal static partial class InstanceMoveGates
         return window.Target is { } target && prior is { Durable: true, HoldAuto.Length: 0, HoldOp.Length: 0 } &&
             InstanceGateApproval.Transition(target.Prev, target.State, target.Direction, target.NPop) == transition && target.Ep - 1 == prior.Ep &&
             target.Prev == StateRecord.FormatPrev(prior.State, prior.Direction, prior.NPop, prior.Ep, prior.Id)
-            ? Approved(input, InstanceGateApproval.ForTarget(input.Start.Group, prior, target, pair, expiresAt, input.Time, clockRegressionBound, allowed))
+            ? Approved(input, InstanceGateApproval.ForTarget(input.Start.Group, prior, target, pair, expiresAt, input.Time, clockRegressionBound, allowed) with { Replicas = window.Replicas })
             : InvalidTransition();
     }
 
@@ -166,8 +166,8 @@ internal static partial class InstanceMoveGates
         var now = input.Time.GetUtcNow();
         await CheckCloseFleetAsync(input, options, src, stored, RecordSide.Src, now, canary.Report, window, failures).ConfigureAwait(false);
         await CheckCloseFleetAsync(input, options, dst, stored, RecordSide.Dst, now, canary.Report, window, failures).ConfigureAwait(false);
-        var srcSide = await ReadStartSideAsync(input.Source, RecordSide.Src, input.Caches, failures, cancellationToken).ConfigureAwait(false);
-        var dstSide = await ReadStartSideAsync(input.Destination, RecordSide.Dst, input.Caches, failures, cancellationToken).ConfigureAwait(false);
+        var srcSide = await ReadStartSideAsync(input.Source, RecordSide.Src, input.Caches, token => WritesWaitAsync(input, RecordSide.Src, token), failures, cancellationToken).ConfigureAwait(false);
+        var dstSide = await ReadStartSideAsync(input.Destination, RecordSide.Dst, input.Caches, token => WritesWaitAsync(input, RecordSide.Dst, token), failures, cancellationToken).ConfigureAwait(false);
         now = input.Time.GetUtcNow();
         CheckMemoryAge(srcSide.Preflight, input.Source, RecordSide.Src, now, failures);
         CheckMemoryAge(dstSide.Preflight, input.Destination, RecordSide.Dst, now, failures);
@@ -230,6 +230,9 @@ internal static partial class InstanceMoveGates
 
         /// <summary>The allowed keys of the move's record, read once at the head of the gate; null for a fresh start, which has none.</summary>
         public InstanceAllowedKeys? Allowed { get; set; }
+
+        /// <summary>The replica modes a start would store; null until both sides were judged.</summary>
+        public (ReplicaModeChange Source, ReplicaModeChange Destination)? Replicas { get; set; }
 
         /// <summary>The leftover in-place keys the gate's source inventory found, against the cap; null until an inventory is read.</summary>
         public InstanceLeftoverReport? Leftovers { get; set; }

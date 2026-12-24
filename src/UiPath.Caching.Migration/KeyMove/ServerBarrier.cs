@@ -3,7 +3,7 @@ using System.Net;
 namespace UiPath.Caching.Migration.KeyMove;
 
 /// <summary>The barrier on the master that holds one owner key: it sends the writes and proves on the server that its WAIT ran on the connection that carried them.</summary>
-internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, TimeProvider clock, bool replicaFree)
+internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, TimeProvider clock, Func<Task<ReplicaRule>> rule)
 {
     private const string ClientCommand = "CLIENT";
     private const string InfoCommand = "INFO";
@@ -19,6 +19,11 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     private int _sawReplicas;
     private TimeSpan? _timeout;
     private Exception? _lastError;
+
+    public ServerBarrier(IDatabase database, RedisKey owner, TimeProvider clock, bool replicaFree)
+        : this(database, owner, clock, Fixed(replicaFree ? ReplicaRule.ListedOrNone : ReplicaRule.Listed))
+    {
+    }
 
     /// <summary>The WAIT timeout; by default 80% of the connection's async timeout, so WAIT returns before the client gives up on it.</summary>
     public TimeSpan Timeout
@@ -44,11 +49,20 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         private set;
     }
 
+    /// <summary>Whether, on a primary of the last run, every attempt ended with WAIT answering 0 or refused on a connection still bound to it.</summary>
+    public bool LastWaitFailed { get; private set; }
+
+    /// <summary>The connection proof of the write whose WAIT <see cref="LastWaitFailed"/> reports, which names the server that gave that answer.</summary>
+    public ConnectionProof? FailedWaitProof { get; private set; }
+
     public bool CanProveWrites { get; } = AllowsAdmin(database.Multiplexer);
 
     public int Retries { get; init; } = 3;
 
     public TimeSpan Episode { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>The rule a run started now would follow.</summary>
+    public Task<ReplicaRule> RuleAsync() => rule();
 
     /// <summary>Runs the writes in a transaction on the owner's master and returns once WAIT proves them on a replica, or the retries are spent.</summary>
     public Task<BarrierOutcome> WriteAndWaitAsync(Action<ITransaction> queueWrites, bool wayBack, PromotionNodeList? nodeList = null) =>
@@ -95,16 +109,24 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
             throw new ArgumentException("At least one transaction is needed.", nameof(writes));
         }
 
+        if (await BeginRunAsync().ConfigureAwait(false) is not { } read)
+        {
+            SetProof(null);
+            return BarrierOutcome.NotConfirmed;
+        }
+
         var parts = await GroupWritesAsync(writes).ConfigureAwait(false);
         var outcomes = new List<BarrierOutcome>(parts.Count);
         var tallies = new List<Tally>(parts.Count);
+        var waitFailed = false;
         foreach (var (_, key, queues) in parts)
         {
             var tally = new Tally();
             tallies.Add(tally);
             try
             {
-                outcomes.Add(await RunAsync(queues, key, wayBack, tally).ConfigureAwait(false));
+                outcomes.Add(await RunUnderAsync(read, queues, key, wayBack, tally).ConfigureAwait(false));
+                waitFailed |= LastWaitFailed;
             }
             catch (Exception ex) when (tallies.Exists(static t => t.Committed))
             {
@@ -115,10 +137,12 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
                     throw;
                 }
 
+                LastWaitFailed |= waitFailed;
                 return BarrierOutcome.NotConfirmed;
             }
         }
 
+        LastWaitFailed = waitFailed;
         return FinishKeyedBatch(tallies, outcomes, parts.Any(static p => p.Endpoint is null));
     }
 
@@ -205,7 +229,9 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
             return nodeList;
         }
 
-        return new PromotionNodeList([.. targets.Where(target => !SameAddress(target, primary))]);
+        // No list left is not the same as a list registered empty.
+        System.Net.DnsEndPoint[] left = [.. targets.Where(target => !SameAddress(target, primary))];
+        return new PromotionNodeList(left.Length > 0 ? left : null);
     }
 
     private static bool SameAddress(System.Net.DnsEndPoint target, EndPoint endpoint) => endpoint switch
@@ -246,6 +272,12 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
     }
 
     private static bool Transient(Exception ex) => ex is RedisException or RedisTimeoutException;
+
+    private static Func<Task<ReplicaRule>> Fixed(ReplicaRule rule)
+    {
+        var read = Task.FromResult(rule);
+        return () => read;
+    }
 
     /// <summary>Whether the connection allows the admin commands INFO needs; false when its configuration cannot be read.</summary>
     private static bool AllowsAdmin(IConnectionMultiplexer multiplexer)
@@ -293,9 +325,37 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
             : null;
     }
 
+    /// <summary>Starts a run and reads its rule; null when it cannot be read, so nothing is written.</summary>
+    private async Task<ReplicaRule?> BeginRunAsync()
+    {
+        LastWaitFailed = false;
+        FailedWaitProof = null;
+        try
+        {
+            return await rule().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Transient(ex))
+        {
+            return null;
+        }
+    }
+
     private async Task<BarrierOutcome> RunAsync(IReadOnlyList<Action<ITransaction>> writes, RedisKey at, bool wayBack, Tally tally, Func<IServer, Task<bool>>? verifyOwner = null, PromotionNodeList? nodeList = null)
     {
+        if (await BeginRunAsync().ConfigureAwait(false) is { } read)
+        {
+            return await RunUnderAsync(read, writes, at, wayBack, tally, verifyOwner, nodeList).ConfigureAwait(false);
+        }
+
         SetProof(null);
+        return BarrierOutcome.NotConfirmed;
+    }
+
+    private async Task<BarrierOutcome> RunUnderAsync(ReplicaRule read, IReadOnlyList<Action<ITransaction>> writes, RedisKey at, bool wayBack, Tally tally, Func<IServer, Task<bool>>? verifyOwner = null, PromotionNodeList? nodeList = null)
+    {
+        SetProof(null);
+        LastWaitFailed = false;
+        FailedWaitProof = null;
         var failedAt = Interlocked.Read(ref _failedAt);
         if (wayBack && failedAt != long.MinValue && clock.GetElapsedTime(failedAt) < Episode)
         {
@@ -316,9 +376,12 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         }
 
         var attempt = 0;
+        var waitFailed = true;
         while (true)
         {
-            if (await AttemptAsync(writes, at, tally, verifyOwner, nodeList).ConfigureAwait(false) is { } outcome)
+            var result = await AttemptAsync(read, writes, at, tally, verifyOwner, nodeList).ConfigureAwait(false);
+            waitFailed &= LastWaitFailed;
+            if (result is { } outcome)
             {
                 if (outcome == BarrierOutcome.NotConfirmed)
                 {
@@ -330,6 +393,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
 
             if (attempt >= Retries)
             {
+                LastWaitFailed = waitFailed;
                 Interlocked.Exchange(ref _failedAt, clock.GetTimestamp());
                 return BarrierOutcome.NotConfirmed;
             }
@@ -391,8 +455,10 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         }
     }
 
-    private async Task<BarrierOutcome?> AttemptAsync(IReadOnlyList<Action<ITransaction>> writes, RedisKey at, Tally tally, Func<IServer, Task<bool>>? verifyOwner, PromotionNodeList? nodeList)
+    private async Task<BarrierOutcome?> AttemptAsync(ReplicaRule read, IReadOnlyList<Action<ITransaction>> writes, RedisKey at, Tally tally, Func<IServer, Task<bool>>? verifyOwner, PromotionNodeList? nodeList)
     {
+        LastWaitFailed = false;
+        FailedWaitProof = null;
         try
         {
             if (await ResolveAsync(at).ConfigureAwait(false) is not { } target)
@@ -405,7 +471,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
                 return BarrierOutcome.OwnerChanged;
             }
 
-            if (nodeList is { } registered && !MatchesNodeList(target.MasterRole, Eligible(registered, target.Server.EndPoint)))
+            if (nodeList is { } registered && !MatchesNodeList(read, target.MasterRole, Eligible(registered, target.Server.EndPoint)))
             {
                 return BarrierOutcome.ReplicaNodeListMismatch;
             }
@@ -424,7 +490,7 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
             }
 
             var endpoint = await database.IdentifyEndpointAsync(at, Master).ConfigureAwait(false);
-            var confirmed = Equals(endpoint, target.Server.EndPoint) ? await ConfirmAsync(target, proven, nodeList).ConfigureAwait(false) : null;
+            var confirmed = Equals(endpoint, target.Server.EndPoint) ? await ConfirmAsync(read, target, proven, nodeList).ConfigureAwait(false) : null;
             if (confirmed is BarrierOutcome.Confirmed or BarrierOutcome.NoReplica)
             {
                 SetProof(proven.Proof);
@@ -569,11 +635,11 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         return (sent, failure);
     }
 
-    private async Task<BarrierOutcome?> ConfirmAsync(Target target, Proven sent, PromotionNodeList? nodeList)
+    private async Task<BarrierOutcome?> ConfirmAsync(ReplicaRule read, Target target, Proven sent, PromotionNodeList? nodeList)
     {
         if (nodeList is { } fixedNodeList)
         {
-            return await ConfirmNodeListAsync(target, sent, Eligible(fixedNodeList, target.Server.EndPoint)).ConfigureAwait(false);
+            return await ConfirmNodeListAsync(read, target, sent, Eligible(fixedNodeList, target.Server.EndPoint)).ConfigureAwait(false);
         }
 
         var replicas = target.MasterRole?.Replicas.Count;
@@ -583,17 +649,23 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
             return null;
         }
 
-        if (replicas == 0)
-        {
-            return replicaFree && Volatile.Read(ref _sawReplicas) == 0 && await StillBoundAsync(target, sent).ConfigureAwait(false) ? BarrierOutcome.NoReplica : null;
-        }
-
         if (replicas > 0)
         {
             Volatile.Write(ref _sawReplicas, 1);
         }
 
-        if ((long)await target.Server.ExecuteAsync("WAIT", 1, (long)Timeout.TotalMilliseconds).ConfigureAwait(false) < 1)
+        // No WAIT here: on a server without a replica it blocks for its whole timeout on every write.
+        if (read == ReplicaRule.Unconfirmed)
+        {
+            return await StillBoundAsync(target, sent).ConfigureAwait(false) ? BarrierOutcome.NoReplica : null;
+        }
+
+        if (replicas == 0 && read != ReplicaRule.Acknowledged)
+        {
+            return read == ReplicaRule.ListedOrNone && Volatile.Read(ref _sawReplicas) == 0 && await StillBoundAsync(target, sent).ConfigureAwait(false) ? BarrierOutcome.NoReplica : null;
+        }
+
+        if (await WaitForReplicasAsync(target, sent, 1).ConfigureAwait(false) < 1)
         {
             return null;
         }
@@ -602,31 +674,50 @@ internal sealed partial class ServerBarrier(IDatabase database, RedisKey owner, 
         return await StillBoundAsync(target, sent).ConfigureAwait(false) ? BarrierOutcome.Confirmed : null;
     }
 
-    private bool MatchesNodeList(Role.Master? master, PromotionNodeList nodeList) => master is not null &&
+    // A WAIT on a connection that replaced the one of the write says nothing about the write, so a 0 or a refusal counts only while still bound.
+    private async Task<long> WaitForReplicasAsync(Target target, Proven sent, int replicas)
+    {
+        try
+        {
+            var acknowledged = (long)await target.Server.ExecuteAsync("WAIT", replicas, (long)Timeout.TotalMilliseconds).ConfigureAwait(false);
+            LastWaitFailed = acknowledged == 0 && await StillBoundAsync(target, sent).ConfigureAwait(false);
+            FailedWaitProof = LastWaitFailed ? sent.Proof : null;
+            return acknowledged;
+        }
+        catch (Exception ex) when (Denies(ex))
+        {
+            LastWaitFailed = await StillBoundAsync(target, sent).ConfigureAwait(false);
+            FailedWaitProof = LastWaitFailed ? sent.Proof : null;
+            throw;
+        }
+    }
+
+    // An empty list says the server has no replica: a side whose replicas must confirm cannot be one.
+    private bool MatchesNodeList(ReplicaRule read, Role.Master? master, PromotionNodeList nodeList) => master is not null &&
         (nodeList.Targets is { Count: > 0 } targets
             ? CoversTargets(master, targets)
-            : replicaFree && master.Replicas.Count == 0 && Volatile.Read(ref _sawReplicas) == 0);
+            : master.Replicas.Count == 0 && ((read == ReplicaRule.Unconfirmed && nodeList.Targets is not null) || (read == ReplicaRule.ListedOrNone && Volatile.Read(ref _sawReplicas) == 0)));
 
-    private async Task<BarrierOutcome?> ConfirmNodeListAsync(Target target, Proven sent, PromotionNodeList nodeList)
+    private async Task<BarrierOutcome?> ConfirmNodeListAsync(ReplicaRule read, Target target, Proven sent, PromotionNodeList nodeList)
     {
         // Take the primary offset after EXEC. WAIT can count ineligible replicas, so ROLE must confirm the offset for each eligible address.
-        if (await target.Server.RoleAsync().ConfigureAwait(false) is not Role.Master written || !MatchesNodeList(written, nodeList))
+        if (await target.Server.RoleAsync().ConfigureAwait(false) is not Role.Master written || !MatchesNodeList(read, written, nodeList))
         {
             return BarrierOutcome.ReplicaNodeListMismatch;
         }
 
         if (nodeList.Targets is not { Count: > 0 } targets)
         {
-            return await StillBoundAsync(target, sent, master => MatchesNodeList(master, nodeList)).ConfigureAwait(false) ? BarrierOutcome.NoReplica : null;
+            return await StillBoundAsync(target, sent, master => MatchesNodeList(read, master, nodeList)).ConfigureAwait(false) ? BarrierOutcome.NoReplica : null;
         }
 
         Volatile.Write(ref _sawReplicas, 1);
-        if ((long)await target.Server.ExecuteAsync("WAIT", targets.Count, (long)Timeout.TotalMilliseconds).ConfigureAwait(false) < targets.Count)
+        if (await WaitForReplicasAsync(target, sent, targets.Count).ConfigureAwait(false) < targets.Count)
         {
             return null;
         }
 
-        if (await target.Server.RoleAsync().ConfigureAwait(false) is not Role.Master acknowledged || !MatchesNodeList(acknowledged, nodeList))
+        if (await target.Server.RoleAsync().ConfigureAwait(false) is not Role.Master acknowledged || !MatchesNodeList(read, acknowledged, nodeList))
         {
             return BarrierOutcome.ReplicaNodeListMismatch;
         }

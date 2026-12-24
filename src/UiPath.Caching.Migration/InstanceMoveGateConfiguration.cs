@@ -8,6 +8,8 @@ internal static class InstanceMoveGateConfiguration
     private const string DestinationPubSub = "DestinationPubSub";
     private const string DestinationIsolatedSetting = "DestinationIsolated";
     private const string LeftoversSection = "Leftovers";
+    private const string SourceSection = "Source";
+    private const string DestinationSection = "Destination";
 
     public static InstanceMoveGateInput Bind(InstanceMoveGateInput input, IConfigurationSection router) =>
         input with
@@ -22,9 +24,22 @@ internal static class InstanceMoveGateConfiguration
     /// <summary>The operator's assertion that the destination is isolated from the application, set in the router's section.</summary>
     public static bool DestinationIsolated(IConfigurationSection router) => router.GetSection(SectionName).GetValue<bool>(DestinationIsolatedSetting);
 
+    /// <summary>The replica count of each side over <paramref name="state"/>; an unset one keeps the value the setup holds.</summary>
+    public static KeyMoveStateOptions BindReplicas(KeyMoveStateOptions state, IConfigurationSection router)
+    {
+        var section = router.GetSection(SectionName);
+        return state with
+        {
+            SourceExpectedReplicasPerMaster = RegistrationValidator.ReadSideReplicas(section.GetSection(SourceSection)) ?? state.SourceExpectedReplicasPerMaster,
+            DestinationExpectedReplicasPerMaster = RegistrationValidator.ReadSideReplicas(section.GetSection(DestinationSection)) ?? state.DestinationExpectedReplicasPerMaster,
+        };
+    }
+
     public static InstanceMoveGateSettings Read(IConfigurationSection router)
     {
         var section = router.GetSection(SectionName);
+        // Only for its refusals: the key move node binds the counts.
+        _ = BindReplicas(new KeyMoveStateOptions(), router);
         var leftovers = section.GetSection(LeftoversSection);
         // An empty value, as from an unfilled template, or a list or an object would read as no limit.
         var limit = leftovers.GetSection(nameof(InstanceMoveGateSettings.MaxForeignKeys));

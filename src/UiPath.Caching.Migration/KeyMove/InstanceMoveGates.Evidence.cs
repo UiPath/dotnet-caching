@@ -141,6 +141,7 @@ internal static partial class InstanceMoveGates
                 window.Include(now + (current.StaleAfter - advert.Age - TimeSpan.FromSeconds(advert.SnapshotSeconds!.Value)));
             }
 
+            failures.AddRange(OlderNodeWrites(input.Caches, current.Fresh).Except(failures).ToArray());
             CheckRegistration(input with { Start = current }, window.Pending, failures);
             if (window.AuthorizesTransition && current.Advertised.Any(node => node.FlagOf(current.Group) is not >= 3))
             {
@@ -158,6 +159,13 @@ internal static partial class InstanceMoveGates
 
         var group = current.Group;
         var state = current.State;
+
+        // Only the step out of preparing waits: a rollback is still cheap there, and a wait in switching would keep the no-origin writes closed on every node.
+        if (window.Pending is null && state.State == KeyMoveStates.Preparing)
+        {
+            failures.AddRange(OlderNodeWrites(input.Caches, current.Fresh).Except(failures).ToArray());
+        }
+
         var reason = StartGates.NodeListReason(current.Advertised, current.ViewStable, options, differs: current.ViewDiffers);
         if (reason is not null || current.Advertised.Any(node => node.Bypasses || readiness.Drain && !HasBoundTokens(node)))
         {
@@ -194,9 +202,154 @@ internal static partial class InstanceMoveGates
 
     }
 
-    private static async Task<StartSideReading> ReadStartSideAsync(InstanceMoveGateSide side, RecordSide role, IReadOnlyList<InstanceMoveCacheRequirements> caches, List<GateFailure> failures, CancellationToken cancellationToken)
+    // A resumed start judges no mode, so its modes must still allow what the caches need now: a redeploy may have made one durable.
+    // Up to the commit marker the approved ones decide: the check under the open claim raises a stored mode to them, and a late swap can still lower it before.
+    private static async Task CheckStoredModesAsync(InstanceMoveGateInput input, StateRecord pending, List<GateFailure> failures, CancellationToken cancellationToken)
     {
-        var preflight = await ReadPreflightAsync(side, role, failures, cancellationToken).ConfigureAwait(false);
+        var durable = string.Join(',', input.Caches.Where(cache => cache.Durable).Select(cache => cache.Cache));
+        if (durable.Length == 0 || input.ReplicaModes is null)
+        {
+            return;
+        }
+
+        foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
+        {
+            var label = SideCapabilities.Label(side);
+            var before = failures.Count;
+            var mode = await ReadAsync(KeyMoveGateIds.InstanceReplicaEvidence, () => ApprovedModeAsync(input, pending, side, cancellationToken), failures, $"{label}:unreadable:mode").ConfigureAwait(false);
+            if (failures.Count == before && mode != ReplicaMode.Confirmed)
+            {
+                failures.Add(new GateFailure(DurabilityGate, $"{label}:wait_or_aof_unavailable:{durable}"));
+            }
+        }
+    }
+
+    // A deploy can make a cache durable after the start stored its modes, and a proof says nothing about what the writes wait for.
+    // Only the step out of preparing waits, as for an older node; the close asks for a proof that covers every earlier write.
+    private static async Task CheckWritesWaitAsync(InstanceMoveGateInput input, GateWindow window, List<GateFailure> failures, CancellationToken cancellationToken)
+    {
+        var durable = string.Join(',', input.Caches.Where(cache => cache.Durable).Select(cache => cache.Cache));
+        if (durable.Length == 0 || window.Pending is not null || input.Start.State.State != KeyMoveStates.Preparing)
+        {
+            return;
+        }
+
+        foreach (var side in new[] { RecordSide.Src, RecordSide.Dst })
+        {
+            var label = SideCapabilities.Label(side);
+            var before = failures.Count;
+            var waits = await ReadAsync(KeyMoveGateIds.InstanceReplicaEvidence, () => WritesWaitAsync(input, side, cancellationToken).AsTask(), failures, $"{label}:unreadable:mode").ConfigureAwait(false);
+            var failure = new GateFailure(DurabilityGate, $"{label}:wait_or_aof_unavailable:{durable}");
+            if (failures.Count == before && !waits && !failures.Contains(failure))
+            {
+                failures.Add(failure);
+            }
+        }
+    }
+
+    private static async Task<ReplicaMode?> StoredModeAsync(InstanceMoveGateInput input, RecordSide side, CancellationToken cancellationToken) =>
+        input.ReplicaModes is { } modes ? await modes.ReadAsync(side, cancellationToken).ConfigureAwait(false) : null;
+
+    private static Task<ReplicaMode?> ApprovedModeAsync(InstanceMoveGateInput input, StateRecord pending, RecordSide side, CancellationToken cancellationToken)
+    {
+        if (pending.UncommittedApprovedModes is var (source, destination))
+        {
+            return Task.FromResult<ReplicaMode?>(side == RecordSide.Src ? source : destination);
+        }
+
+        return StoredModeAsync(input, side, cancellationToken);
+    }
+
+    // The approved mode decides the replicas of a resumed start, and without one what the writes of this node wait for.
+    private static async ValueTask<bool> ResumedConfirmsAsync(InstanceMoveGateInput input, StateRecord pending, RecordSide side, CancellationToken cancellationToken) =>
+        pending.UncommittedApprovedModes is null
+            ? await WritesWaitAsync(input, side, cancellationToken).ConfigureAwait(false)
+            : await ApprovedModeAsync(input, pending, side, cancellationToken).ConfigureAwait(false) != ReplicaMode.Unconfirmed;
+
+    private static async ValueTask<bool> WritesWaitAsync(InstanceMoveGateInput input, RecordSide side, CancellationToken cancellationToken) =>
+        input.ReplicaModes is not { } rules || await rules.WaitsAsync(side, cancellationToken).ConfigureAwait(false);
+
+    // Both sides at once: each may wait for its probe, and the approval's lifetime already runs.
+    private static async Task<(ReplicaJudgment? Source, ReplicaJudgment? Destination)> CheckReplicasAsync(InstanceMoveGateInput input, GenerationPair generations, List<GateFailure> failures, CancellationToken cancellationToken)
+    {
+        List<GateFailure> sourceFailures = [];
+        List<GateFailure> destinationFailures = [];
+        var source = CheckReplicaSideAsync(input, input.Source, RecordSide.Src, generations.Src, sourceFailures, cancellationToken);
+        var destination = CheckReplicaSideAsync(input, input.Destination, RecordSide.Dst, generations.Dst, destinationFailures, cancellationToken);
+        await Task.WhenAll(source, destination).ConfigureAwait(false);
+        failures.AddRange(sourceFailures);
+        failures.AddRange(destinationFailures);
+        return (await source.ConfigureAwait(false), await destination.ConfigureAwait(false));
+    }
+
+    // A reading says either that a replica confirms or that none does; any other one keeps the start waiting.
+    private static async Task<ReplicaJudgment?> CheckReplicaSideAsync(InstanceMoveGateInput input, InstanceMoveGateSide side, RecordSide role, ServerGeneration generation, List<GateFailure> failures, CancellationToken cancellationToken)
+    {
+        var label = SideCapabilities.Label(role);
+        var unreadable = $"{label}:unreadable";
+        if (await ReadAsync(KeyMoveGateIds.InstanceReplicaEvidence, ReadingAsync, failures, unreadable).ConfigureAwait(false) is not { } reading)
+        {
+            return null;
+        }
+
+        if (UnusableReason(reading, generation) is { } why)
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.InstanceReplicaEvidence, $"{unreadable}:{why}"));
+            return null;
+        }
+
+        var judged = reading.WaitConfirmed ? ReplicaMode.Confirmed : ReplicaMode.Unconfirmed;
+        var before = failures.Count;
+        var stored = await ReadAsync(KeyMoveGateIds.InstanceReplicaEvidence, () => StoredModeAsync(input, role, cancellationToken), failures, $"{unreadable}:mode").ConfigureAwait(false);
+        if (failures.Count != before)
+        {
+            return null;
+        }
+
+        if (judged == ReplicaMode.Unconfirmed && stored == ReplicaMode.Confirmed &&
+            await ReadAsync(KeyMoveGateIds.InstanceReplicaEvidence, AnotherGroupMovesAsync, failures, $"{unreadable}:claim").ConfigureAwait(false))
+        {
+            failures.Add(new GateFailure(KeyMoveGateIds.InstanceReplicaEvidence, $"{label}:was_confirmed"));
+        }
+
+        return new ReplicaJudgment(new ReplicaModeChange(stored, judged), reading.Proof);
+
+        async Task<InstanceDurabilityReading?> ReadingAsync()
+        {
+            var read = side.ReadStartWait ?? throw new InstanceEvidenceException("replica_reader_unavailable");
+            return await read(generation, cancellationToken).ConfigureAwait(false) ?? throw new InstanceEvidenceException(InstanceDurabilityProbe.LeaseLost);
+        }
+
+        // The mode belongs to the server, so a move of another group still relies on a confirmed side.
+        async Task<bool> AnotherGroupMovesAsync()
+        {
+            var (source, destination) = await ReadClaimsAsync(input, cancellationToken).ConfigureAwait(false);
+            return source.Live.Concat(destination.Live).Any(move => ClaimGrammar.ValidField(move.Key) is { Kind: "im" or "imd" } field && field.Group != input.Start.Group);
+        }
+    }
+
+    // Why a reading judges nothing; null when it says of this server that a replica confirms or that none does.
+    private static string? UnusableReason(InstanceDurabilityReading reading, ServerGeneration generation)
+    {
+        if (reading.Generation is { } probed && probed != generation)
+        {
+            return InstanceDurabilityProbe.GenerationChanged;
+        }
+
+        if (!reading.WaitConfirmed && !InstanceDurabilityProbe.SaysWaitFails(reading.Reason))
+        {
+            // The probe names an unhealthy append-only file first, which says nothing about WAIT.
+            return InstanceDurabilityProbe.SaysAppendOnlyFails(reading.Reason) ? InstanceDurabilityProbe.ProbeFailed : reading.Reason?.Split(':')[0] ?? string.Empty;
+        }
+
+        // An answer counts only for the server it names.
+        return reading.Generation is null ? InstanceDurabilityProbe.GenerationChanged : null;
+    }
+
+    private static async Task<StartSideReading> ReadStartSideAsync(
+        InstanceMoveGateSide side, RecordSide role, IReadOnlyList<InstanceMoveCacheRequirements> caches, Func<CancellationToken, ValueTask<bool>> confirms, List<GateFailure> failures, CancellationToken cancellationToken)
+    {
+        var preflight = await ReadPreflightAsync(side, role, confirms, failures, cancellationToken).ConfigureAwait(false);
         var proof = caches.Any(cache => cache.Durable) && side.ReadWaitProof is { } read
             ? await ReadAsync(DurabilityGate, () => read(cancellationToken), failures, SideCapabilities.Label(role)).ConfigureAwait(false)
             : null;
@@ -206,22 +359,23 @@ internal static partial class InstanceMoveGates
 
     private static void CheckDurability(InstanceMoveGateInput input, StageDriverOptions options, StartSideReading src, StartSideReading dst, GenerationPair generations, DateTimeOffset now, List<GateFailure> failures)
     {
-        if (input.Caches.Any(cache => cache.Durable))
+        var durable = string.Join(',', input.Caches.Where(cache => cache.Durable).Select(cache => cache.Cache));
+        if (durable.Length > 0)
         {
-            CheckDurableSide(src, RecordSide.Src, generations.Src, now, options.AdvertFresh, failures);
-            CheckDurableSide(dst, RecordSide.Dst, generations.Dst, now, options.AdvertFresh, failures);
+            CheckDurableSide(src, RecordSide.Src, durable, generations.Src, now, options.AdvertFresh, failures);
+            CheckDurableSide(dst, RecordSide.Dst, durable, generations.Dst, now, options.AdvertFresh, failures);
         }
     }
 
-    private static void CheckDurableSide(StartSideReading evidence, RecordSide side, ServerGeneration generation, DateTimeOffset now, TimeSpan fresh, List<GateFailure> failures)
+    private static void CheckDurableSide(StartSideReading evidence, RecordSide side, string caches, ServerGeneration generation, DateTimeOffset now, TimeSpan fresh, List<GateFailure> failures)
     {
         var proof = evidence.Wait;
         if (evidence.Preflight is not { Memory.Count: > 0 } preflight || proof is null ||
             proof.Side != side || proof.Generation != generation || proof.At > now || now - proof.At > fresh ||
-            preflight.Memory.Any(reading => reading.AppendOnly != true || reading.ConnectedReplicas < 1) ||
+            preflight.Memory.Any(reading => reading.AppendOnly != true) ||
             !CoversDistinctPrimaries(preflight.Memory, proof))
         {
-            failures.Add(new GateFailure(DurabilityGate, $"{SideCapabilities.Label(side)}:wait_or_aof_unavailable"));
+            failures.Add(new GateFailure(DurabilityGate, $"{SideCapabilities.Label(side)}:wait_or_aof_unavailable:{caches}"));
         }
     }
 
@@ -253,6 +407,8 @@ internal static partial class InstanceMoveGates
     private readonly record struct CopyReadiness(bool Drain, bool Streams);
 
     private sealed record ViewReading(InstanceSideView View, DateTimeOffset At, long Timestamp);
+
+    private sealed record ReplicaJudgment(ReplicaModeChange Change, InstanceWaitProof? Proof);
 
     private sealed record StartSideReading(InstanceMovePreflight? Preflight, InstanceWaitProof? Wait);
 

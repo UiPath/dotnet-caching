@@ -8,6 +8,7 @@ internal sealed partial class StageDriver
     internal const string ClaimRefused = "the move claim refused to open";
 
     internal const string AllowedKeysNotWritten = "allowed_keys_record_not_written";
+    internal const string ReplicaModesNotStored = "replica_modes_not_stored";
 
     private const string StartBlockedAlert = "start_blocked";
     private const string StagePending = "stage_pending";
@@ -80,6 +81,19 @@ internal sealed partial class StageDriver
 
     private static bool? CheckedJournal(StateRecord state) => state.ContractJournalChecked ? !state.ContractJournalUnavailable : null;
 
+    // Null when stored; else why not. The swap expects what the gate read, so a mode stored since then stays.
+    private static async Task<string?> StoreReplicaModeAsync(ReplicaRules modes, RecordSide side, ReplicaModeChange change, ReplicaModeClaim claim, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await modes.SwapAsync(side, change.Judged, change.Stored, claim, cancellationToken).ConfigureAwait(false) ? null : "changed";
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            return ex.GetType().Name;
+        }
+    }
+
     private static void CountForceReverse(string group, IReadOnlyList<string>? gates)
     {
         if (gates is not { Count: > 0 })
@@ -131,6 +145,25 @@ internal sealed partial class StageDriver
         plan.Kind == StepKind.RunDryRun && memory.DryRunPause is { } paused && paused.Id == state.Id
             ? plan with { Alerts = [new StageAlert(StartBlockedAlert, DryRunPausedGate(paused.Detail))] }
             : plan;
+
+    // A start that takes the claim records the modes its approval judged, in the state it writes.
+    private static (StateTarget Target, SequenceOptions Sequence) CarryingApprovedModes(TransitionSpec spec, StateTarget target, SequenceOptions sequence)
+    {
+        if (!spec.TakeClaim || sequence.GateApproval is not { Replicas: { } replicas } approval)
+        {
+            return (target, sequence);
+        }
+
+        var modes = StateRecord.FormatApprovedModes(target.Id, replicas.Source.Judged, replicas.Destination.Judged);
+        var carrying = target with { Set = [.. target.Set ?? [], (StateFields.ApprovedReplicaModes, modes)] };
+        return (carrying, sequence with { GateApproval = approval.Carrying(carrying) });
+    }
+
+    private static bool LostItsGrounds(TransitionResult result) =>
+        result.Outcome == TransitionOutcome.StateChanged && result.Detail is ViewsFell or ClaimRefused;
+
+    private static bool LeavesPending(TransitionOutcome outcome) =>
+        outcome is TransitionOutcome.BarrierStuck or TransitionOutcome.CommitIncomplete or TransitionOutcome.CommitUncertain or TransitionOutcome.ExitSettling;
 
     private async Task<TransitionResult?> ExecuteAsync(string group, StateRecord state, StepInput input, StepPlan plan, GroupMemory memory, CancellationToken cancellationToken)
     {
@@ -279,13 +312,20 @@ internal sealed partial class StageDriver
             return null;
         }
 
+        if (await ReplicaModesUnstoredAsync(group, state, sequence.GateApproval?.Replicas, token, cancellationToken).ConfigureAwait(false) is { } unstored)
+        {
+            return unstored;
+        }
+
+        (target, sequence) = CarryingApprovedModes(spec, target, sequence);
+
         if (await AllowedKeysUnwrittenAsync(group, target, gate, spec, token, cancellationToken).ConfigureAwait(false) is { } unwritten)
         {
             return unwritten;
         }
 
         var result = await RunTransitAsync(group, state, target, sequence, prefence, spec.WayBack, cancellationToken).ConfigureAwait(false);
-        if (result.Outcome == TransitionOutcome.StateChanged && result.Detail is ViewsFell or ClaimRefused)
+        if (LostItsGrounds(result))
         {
             return await AbandonAsync(group, state with { Ep = ep, Id = target.Id, Durable = false, Prev = target.Prev, State = spec.State, Direction = spec.Direction, Claim = token }, input, cancellationToken).ConfigureAwait(false);
         }
@@ -296,12 +336,47 @@ internal sealed partial class StageDriver
             await RaiseCommitAlertsAsync(group, plan, target.Id).ConfigureAwait(false);
             await AfterCompletedAsync(group, spec, token, ep, target.Id, cancellationToken).ConfigureAwait(false);
         }
-        else if (result.Outcome is TransitionOutcome.BarrierStuck or TransitionOutcome.CommitIncomplete or TransitionOutcome.CommitUncertain or TransitionOutcome.ExitSettling)
+        else if (LeavesPending(result.Outcome))
         {
             memory.Seed($"{ep}:{target.Id}", time);
         }
 
         return result;
+    }
+
+    // Stored after the pend, since the end of an earlier move removes the modes only while no claim is live, and before every write that follows them.
+    private async Task<TransitionResult?> ReplicaModesUnstoredAsync(string group, StateRecord state, (ReplicaModeChange Source, ReplicaModeChange Destination)? judged, string token, CancellationToken cancellationToken)
+    {
+        if (judged is not var (source, destination) || services.Replicas is not { } modes)
+        {
+            return null;
+        }
+
+        var unstored = new TransitionResult(TransitionOutcome.StateChanged, Detail: ReplicaModesNotStored);
+        var claim = new ReplicaModeClaim(group, ClaimGrammar.Pending, token);
+        (RecordSide Side, ReplicaModeChange Change)[] sides = [(RecordSide.Src, source), (RecordSide.Dst, destination)];
+        foreach (var (side, change) in sides)
+        {
+            // A node that stalled past its lease writes nothing more: the move may be another leader's by now.
+            if (!services.HoldsLease(group))
+            {
+                return unstored;
+            }
+
+            if (await StoreReplicaModeAsync(modes, side, change, claim, cancellationToken).ConfigureAwait(false) is { } error)
+            {
+                await services.Claim.ReleasePendAsync(group, token, cancellationToken).ConfigureAwait(false);
+                await RecordGateAsync(group, state, StartBlockedAlert, $"{KeyMoveGateIds.InstanceReplicaEvidence}:{SideCapabilities.Label(side)}:not_stored:{error}").ConfigureAwait(false);
+                return unstored;
+            }
+        }
+
+        foreach (var (side, _) in sides.Where(stored => stored.Change.Judged == ReplicaMode.Unconfirmed))
+        {
+            Notify(group, InstanceWitness.ReplicaUnconfirmed, $"{SideCapabilities.Label(side)}: no replica confirmed a write or the server refuses WAIT, a failover can lose the last writes of the move; to confirm, allow WAIT for the user before a new start");
+        }
+
+        return null;
     }
 
     private async Task RaiseCommitAlertsAsync(string group, StepPlan plan, string id)
@@ -571,7 +646,7 @@ internal sealed partial class StageDriver
             var restore = services.Claim.BindsPublication && state is { State: KeyMoveStates.Preparing, Durable: false } && state.Claim == token;
             beforeCommit = async ct => await services.Claim.OpenAsync(group, token, restore, Fence(group), ct).ConfigureAwait(false) switch
             {
-                ClaimOutcome.Done => null,
+                ClaimOutcome.Done => await ApprovedModesUnheldAsync(group, token, ct).ConfigureAwait(false),
                 ClaimOutcome.DoneUnconfirmed => new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the move claim OPEN could not be verified"),
                 ClaimOutcome.Refused => new TransitionResult(TransitionOutcome.StateChanged, Detail: ClaimRefused),
                 _ => new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the move claim could not be opened"),
@@ -593,6 +668,52 @@ internal sealed partial class StageDriver
         }
 
         return beforeCommit;
+    }
+
+    // Null when each side approved as confirmed is stored so. A leader that stalled before the open may have lowered it, and no swap on a pend lands after it.
+    private async Task<TransitionResult?> ApprovedModesUnheldAsync(string group, string token, CancellationToken cancellationToken)
+    {
+        if (services.Replicas is not { } modes ||
+            await services.Store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is not { UncommittedApprovedModes: { } approved } state)
+        {
+            return null;
+        }
+
+        var unheld = new TransitionResult(TransitionOutcome.BarrierStuck, Detail: "the approved replica modes could not be checked under the open claim");
+        var claim = new ReplicaModeClaim(group, ClaimGrammar.Open, token) { Approval = new(state.Id, state.Field(StateFields.ApprovedReplicaModes)) };
+        foreach (var (side, mode) in new[] { (RecordSide.Src, approved.Source), (RecordSide.Dst, approved.Destination) })
+        {
+            try
+            {
+                // Only ever raised: a stored confirmed may have been proven since the approval.
+                if (mode != ReplicaMode.Confirmed)
+                {
+                    continue;
+                }
+
+                if (!await RaiseApprovedModeAsync(modes, side, claim, cancellationToken).ConfigureAwait(false))
+                {
+                    return unheld;
+                }
+            }
+            catch (Exception ex) when (ex is RedisException or TimeoutException)
+            {
+                return unheld;
+            }
+        }
+
+        return null;
+    }
+
+    private async Task<bool> RaiseApprovedModeAsync(ReplicaRules modes, RecordSide side, ReplicaModeClaim claim, CancellationToken cancellationToken)
+    {
+        var stored = await modes.ReadAsync(side, cancellationToken).ConfigureAwait(false);
+        if (stored == ReplicaMode.Confirmed)
+        {
+            return true;
+        }
+
+        return services.HoldsLease(claim.Group) && await modes.SwapAsync(side, ReplicaMode.Confirmed, stored, claim, cancellationToken).ConfigureAwait(false);
     }
 
     private bool IsGuardedColdFlip(StateRecord state, string token) =>

@@ -31,7 +31,7 @@ public class ServerAttestationTests
         var probe = await real.ProbeAsync(Primary, Ct);
         var topology = new ScriptedTopology(new ScriptedPrimary(Primary)) { Layout = _ => layout, Probe = _ => probe };
 
-        var result = await Preflight(topology, Options(attested: null) with { ExpectedReplicasFromSettings = fromSettings });
+        var result = await Judged(await Preflight(topology, Options(attested: null) with { ExpectedReplicasFromSettings = fromSettings }));
 
         result.Failures.Select(f => f.Code).Should().Equal(Codes(failures));
     }
@@ -53,7 +53,7 @@ public class ServerAttestationTests
 
         var topology = new ScriptedTopology(new ScriptedPrimary(Primary), new ScriptedPrimary(Second)) { Layout = _ => layout, Probe = master => probes[master] };
 
-        var result = await Preflight(topology, Options(attested: null) with { ExpectedReplicasPerMaster = configured, ExpectedReplicasFromSettings = fromSettings });
+        var result = await Judged(await Preflight(topology, Options(attested: null) with { ExpectedReplicasPerMaster = configured, ExpectedReplicasFromSettings = fromSettings }));
 
         result.Failures.Select(f => f.Code).Should().Equal(Codes(failures));
     }
@@ -165,6 +165,23 @@ public class ServerAttestationTests
         probe.MaxmemoryPolicy.Should().BeNull("the application connection has no admin commands");
         result.Failures.Select(f => f.Code).Should().Equal(Codes(failures));
     }
+
+    [Theory]
+    [InlineData(true, "")]
+    [InlineData(false, "replica_unhealthy,replica_unhealthy")]
+    public async Task On_a_cluster_with_no_count_set_a_hidden_list_is_judged_by_whether_a_replica_confirms(bool confirmed, string failures)
+    {
+        var real = new MultiplexerTopology(Cluster(new FakeServer(Primary), new FakeServer(Second)), string.Empty, true, new Version(7, 4));
+        var layout = await real.ReadLayoutAsync(Ct);
+        var topology = new ScriptedTopology(new ScriptedPrimary(Primary), new ScriptedPrimary(Second)) { Layout = _ => layout };
+        var evidence = await Preflight(topology, Options(attested: null) with { ExpectedReplicasPerMaster = null });
+
+        var result = await PreflightChecker.WithReplicaVerdictsAsync(evidence, () => ValueTask.FromResult(confirmed));
+
+        result.Failures.Select(f => f.Code).Should().Equal(Codes(failures));
+    }
+
+    private static Task<InstanceMovePreflight> Judged(InstanceMovePreflight evidence) => PreflightChecker.WithReplicaVerdictsAsync(evidence, () => ValueTask.FromResult(true));
 
     private static KeyMoveStateOptions Options(string? attested) => new() { ExpectedReplicasPerMaster = 0, EvictionPolicy = attested, ClockSkewBound = Timeout.InfiniteTimeSpan };
 

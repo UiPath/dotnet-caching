@@ -4,11 +4,12 @@
 #   eng/keymove-kit.sh up cluster [--base 17100]   three masters and three replicas on base to base+5
 #   eng/keymove-kit.sh up replica [--base 17110]   a primary on base and its replica on base+1
 #   eng/keymove-kit.sh up pair [--base 17120]      two primaries for an instance move: the source on base, the destination on base+1
-#   eng/keymove-kit.sh up replicated-pair [--base 17130]   the same pair, with a replica of each on base+2 and base+3
+#   eng/keymove-kit.sh up replicated-pair [--base 17130]   the same pair, append-only, with a replica of each on base+2 and base+3
 #   eng/keymove-kit.sh down [--base N]             removes the containers of that base
 #
 # Every container runs on the host network with restart=always, so SHUTDOWN NOSAVE starts a new Redis process.
-# DEBUG is enabled for the fault tests. "up" prints the variables the tests read, ready for eval.
+# DEBUG is enabled for the fault tests. Each server starts by the full path of its binary, which DEBUG CRASH-AND-RECOVER needs to start it again.
+# "up" prints the variables the tests read, ready for eval.
 # KEYMOVE_KIT_IMAGE picks another image; KEYMOVE_KIT_SERVER and KEYMOVE_KIT_CLI name its binaries, such as valkey-server and valkey-cli.
 set -euo pipefail
 
@@ -57,8 +58,10 @@ ensure_image() {
 start() {
   local port=$1
   shift
-  docker run -d --name "$(prefix "$base")-$port" --network host --restart always "$image" \
-    "$server" --port "$port" --save "" --appendonly no --enable-debug-command yes "$@" >/dev/null
+  # The path is looked up inside the container, so no shell on the host can rewrite it.
+  # shellcheck disable=SC2016 # expanded by the shell in the container
+  docker run -d --name "$(prefix "$base")-$port" --network host --restart always --entrypoint sh "$image" \
+    -c 'exec "$(command -v "$0")" "$@"' "$server" --port "$port" --save "" --appendonly no --enable-debug-command yes "$@" >/dev/null
 }
 
 wait_ping() {
@@ -146,8 +149,8 @@ up_replica() {
 
 up_pair() {
   base=${base:-17120}
-  start "$base"
-  start $((base + 1))
+  start "$base" "$@"
+  start $((base + 1)) "$@"
   wait_ping "$base"
   wait_ping $((base + 1))
 
@@ -159,7 +162,8 @@ up_pair() {
 up_replicated_pair() {
   base=${base:-17130}
   replicas=1
-  up_pair
+  # A durable cache moves only between servers with an append-only file.
+  up_pair --appendonly yes
   start $((base + 2)) --replicaof 127.0.0.1 "$base"
   start $((base + 3)) --replicaof 127.0.0.1 $((base + 1))
   wait_ping $((base + 2))

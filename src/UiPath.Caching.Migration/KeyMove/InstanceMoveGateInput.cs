@@ -31,6 +31,9 @@ internal sealed record InstanceMoveGateInput(
     /// <summary>The move's record of the allowed keys, on both instances. With none, a started move has no readable keys, and every gate that needs them refuses.</summary>
     public IInstanceAllowedKeyRecords? AllowedRecords { get; init; }
 
+    /// <summary>Stored replica modes a start compares, and whether writes wait, which copy, close and resume ask; null reads none.</summary>
+    public ReplicaRules? ReplicaModes { get; init; }
+
     public bool DestinationBarrierAllowsAdmin { get; init; }
 
     /// <summary>Whether the source now enforces hash slots while its key prefix has no hash tag, so its control records would span slots.</summary>

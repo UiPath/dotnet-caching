@@ -42,6 +42,40 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
+    [InlineData(KeyMoveStates.Preparing, KeyMoveStates.Switching, true)]
+    [InlineData(KeyMoveStates.Preparing, KeyMoveStates.Copying, true)]
+    [InlineData(KeyMoveStates.Switching, KeyMoveStates.Copying, false)]
+    public async Task Only_the_step_out_of_preparing_waits_for_a_node_of_an_earlier_build(string from, string to, bool waits)
+    {
+        var prior = PlannerKit.State(from, claim: OwnToken);
+        var target = TwoServerKit.Target(prior, to) with { NPop = to == KeyMoveStates.Copying ? 1 : 0 };
+        var input = CopyInput(prior, prior);
+        input = input with
+        {
+            Start = input.Start with { Facts = new FakeGroupFacts { NoOrigin = to == KeyMoveStates.Switching || from == KeyMoveStates.Switching } },
+            Caches = [new InstanceMoveCacheRequirements("a", Streams: true, NoOrigin: true, AcceptRefill: true)],
+        };
+        var member = input.Start.Advertised.Single();
+
+        var joined = await DecideAsync(WithMember(PlannerKit.Earlier(member)));
+        var left = await DecideAsync(input);
+
+        joined.Failures.Should().Equal(waits ? [new GateFailure(KeyMoveGateIds.InstanceFleet, "unsupported_cache_fleet:a")] : []);
+        left.Failures.Should().BeEmpty();
+
+        Task<InstanceGateDecision> DecideAsync(InstanceMoveGateInput given) => to == KeyMoveStates.Switching
+            ? InstanceMoveGates.BeforeSwitchAsync(given, PlannerKit.Defaults, target, Ct)
+            : InstanceMoveGates.BeforeCopyAsync(given, PlannerKit.Defaults, Ct, target);
+
+        InstanceMoveGateInput WithMember(NodeAdvert advert) => input with
+        {
+            Start = input.Start with { Advertised = [advert], Fresh = [advert] },
+            Source = input.Source with { ReadView = (_, _) => Task.FromResult(new InstanceSideView(null, [advert], input.Start.ViewStable)) },
+            Destination = input.Destination with { ReadView = (_, _) => Task.FromResult(new InstanceSideView(prior, [advert], input.Start.ViewStable)) },
+        };
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Switching_refuses_capabilities_probed_on_a_previous_source_primary_on_entry_and_recovery(bool resume)
