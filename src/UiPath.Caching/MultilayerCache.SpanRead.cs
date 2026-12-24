@@ -10,7 +10,7 @@ internal sealed partial class MultilayerCache
         return probe == LocalProbe.Hit;
     }
 
-    /// <summary>A local hit by the key's text, for a key that <see cref="SpanKey.TryCompose{T}"/> would normalize as it was built: one with the default casing.</summary>
+    /// <summary>A local hit by the key's text, without changing its casing.</summary>
     private bool TryGetLocal<T>(CacheKey cacheKey, CancellationToken token, [MaybeNullWhen(false)] out ICacheEntry<T> entry)
     {
         var probe = ProbeLocal<T>(cacheKey, token, out var found);
@@ -56,15 +56,17 @@ internal sealed partial class MultilayerCache
     /// <summary>The read behind <see cref="TryGetLocal{T}(CacheKey, CancellationToken, out ICacheEntry{T})"/>, which also says when the tier definitively holds nothing.</summary>
     private LocalProbe ProbeLocal<T>(CacheKey cacheKey, CancellationToken token, out ICacheEntry<T>? entry)
     {
-        entry = default;
-        if (cacheKey.Casing != CacheKey.DefaultCasing)
-        {
-            return LocalProbe.Unavailable;
-        }
-
+        // The default strategy stores the name exactly as the caller built it, in every casing mode.
         if (_entryBuilder.KeyStrategy is DefaultCacheKeyStrategy)
         {
             return ProbeLocalByName(cacheKey, out entry);
+        }
+
+        // Span composition normalizes the name again using the default casing.
+        if (cacheKey.Casing != CacheKey.DefaultCasing)
+        {
+            entry = default;
+            return LocalProbe.Unavailable;
         }
 
         return ProbeLocal(cacheKey.Name.AsSpan(), token, out entry);

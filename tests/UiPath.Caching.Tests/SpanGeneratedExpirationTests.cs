@@ -261,6 +261,52 @@ public class SpanGeneratedExpirationTests
         memory.Lookups.Should().Be(1);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_warm_verbatim_hit_skips_the_fail_safe_lookup(bool shared)
+    {
+        var inner = Substitute.For<ICache>();
+        inner.SetAsync<string>(Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), Arg.Any<CachePolicy?>(), Arg.Any<CancellationToken>()).Returns(true);
+        using var cache = InMemoryMultilayer.Cache(inner: shared ? inner : null, clock: Clock);
+        var key = CacheKey.Verbatim(" Mixed ");
+        var policy = new CachePolicy { FailSafeEnabled = true };
+        (await cache.SetAsync<string>(key, "value", policy, Ct)).Should().BeTrue();
+
+        Complete(cache.GetOrAddWithExpirationAsync(key, 1, UnexpectedState, policy, Ct)).Should().Be("value");
+        AllocatedBy(() => Complete(cache.GetOrAddWithExpirationAsync(key, 1, UnexpectedState, policy, Ct))).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_verbatim_key_under_a_prefix_strategy_is_not_served_from_the_default_cased_name()
+    {
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { CacheKeyStrategy = new PrefixCacheKeyStrategy("tier") }, clock: Clock);
+        var key = CacheKey.Verbatim(" Mixed ");
+        var calls = 0;
+        Task<GeneratedValue<string>> Count(int state, CancellationToken token)
+        {
+            calls++;
+            return Task.FromResult(new GeneratedValue<string>("verbatim", Deadline));
+        }
+
+        (await cache.SetAsync<string>("mixed", "default-cased", policy: null, Ct)).Should().BeTrue();
+
+        Complete(cache.GetOrAddWithExpirationAsync(key, 1, Count, null, Ct)).Should().Be("verbatim");
+        Complete(cache.GetOrAddWithExpirationAsync(key, 1, Count, null, Ct)).Should().Be("verbatim");
+        calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_warm_default_cased_key_under_a_prefix_strategy_is_served_without_allocating()
+    {
+        using var cache = InMemoryMultilayer.Cache(new InMemoryCacheOptions { CacheKeyStrategy = new PrefixCacheKeyStrategy("tier") }, clock: Clock);
+        var key = new CacheKey(" Mixed ");
+        (await cache.SetAsync<string>(key, "value", policy: null, Ct)).Should().BeTrue();
+
+        Complete(cache.GetOrAddWithExpirationAsync(key, 1, UnexpectedState, null, Ct)).Should().Be("value");
+        AllocatedBy(() => Complete(cache.GetOrAddWithExpirationAsync(key, 1, UnexpectedState, null, Ct))).Should().Be(0);
+    }
+
     [Fact]
     public async Task Warm_span_get_or_add_with_expiration_allocates_nothing()
     {

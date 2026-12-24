@@ -351,7 +351,7 @@ internal sealed partial class MultilayerCache
     }
 
     /// <summary>The probe a key overload, or a span key the local tier could not look up, has not made yet; true on a found entry.</summary>
-    private bool ProbeMemoryOnly<T>(CacheKey cacheKey, CancellationToken token, out T? value, out bool missed)
+    private bool ProbeLocalValue<T>(CacheKey cacheKey, CancellationToken token, out T? value, out bool missed)
     {
         var probe = ProbeLocal<T?>(cacheKey, token, out var local);
         var found = probe == LocalProbe.Hit && local!.Found;
@@ -376,7 +376,7 @@ internal sealed partial class MultilayerCache
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
         options = default;
-        if (!localMissed && !_sharedInner && !token.IsCancellationRequested && ProbeMemoryOnly<T>(cacheKey, token, out value, out localMissed))
+        if (!localMissed && !token.IsCancellationRequested && ProbeLocalValue<T>(cacheKey, token, out value, out localMissed))
         {
             return true;
         }
