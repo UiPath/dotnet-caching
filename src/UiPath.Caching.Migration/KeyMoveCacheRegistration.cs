@@ -17,7 +17,7 @@ public sealed class KeyMoveCacheRegistration
     /// <summary>The cache holds claims that two creators must not both win across the flip, so it is treated as <see cref="NoOrigin"/>; the runbook also holds its claim traffic during a reverse.</summary>
     public bool AtMostOnce { get; init; }
 
-    /// <summary>The app refills what is lost: it consents to the cold start of the abandon from done to off (which purges the standard keys and the in-place residue), and accepts that a late standard write can leave a stale standard key or delete an in-place key.</summary>
+    /// <summary>The app refills what is lost: it consents to the cold start of the abandon from done to off (which purges the standard keys and the in-place residue), and accepts that a late standard write can leave a stale standard key or delete an in-place key; a NoOrigin cache that is not AtMostOnce then moves to another instance without a confirmed side.</summary>
     public bool AcceptRefill { get; init; }
 
     /// <summary>The longest life of a value the old client wrote, which bounds the canary and the soak before done; null when unknown.</summary>
@@ -56,7 +56,7 @@ public sealed class KeyMoveCacheRegistration
     /// <summary>The remaining life below which the mover leaves a key of this cache to its next read, overriding the group's <see cref="KeyMoveBuilder.UseMoveMinTtl"/>; null follows the group. Zero moves every key. A <see cref="NoOrigin"/> cache is always moved in full, and a read-through promotion ignores it.</summary>
     public TimeSpan? MoveMinTtl { get; init; }
 
-    /// <summary>The cache's writes wait for a replica during an instance move, which a NoOrigin or AtMostOnce cache needs.</summary>
+    /// <summary>The cache's writes wait for a replica during an instance move, which an AtMostOnce cache, and a NoOrigin cache without AcceptRefill, needs.</summary>
     public bool Durable { get; init; }
 
     /// <summary>The cache's entries must not outlive their expiry, which an instance move cannot promise, so the move refuses the cache.</summary>

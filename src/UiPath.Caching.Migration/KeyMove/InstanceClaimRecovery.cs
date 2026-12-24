@@ -565,6 +565,9 @@ internal sealed class InstanceClaimRecovery(
             await claim.ReadSettledAsync(group, src, cancellationToken).ConfigureAwait(false))
         {
             await ClearBaselinesAsync(group, src.Token, cancellationToken).ConfigureAwait(false);
+
+            // Every pass over a settled claim, so a removal that failed or that the end of the move never reached is done.
+            await claim.RemoveReplicaModesAsync(group, cancellationToken).ConfigureAwait(false);
         }
     }
 

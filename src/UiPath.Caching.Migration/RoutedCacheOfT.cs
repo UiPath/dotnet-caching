@@ -439,7 +439,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
 
         var standardKey = _registration.KeyMove is not null && library.Binder?.StandardKeyWithParts(_registration.Name) is { } withParts ? withParts : binding.StandardKey;
         standardKey = StackReservedKeyspace.Guard(_registration.Reserved, _registration.Name, standardKey);
-        var requirements = new InstanceMoveCacheRequirements(_registration.Name, binding.Durable, binding.NoOrigin, binding.AtMostOnce, binding.HardExpiry);
+        var requirements = new InstanceMoveCacheRequirements(_registration.Name, binding.Durable, binding.NoOrigin, binding.AtMostOnce, binding.HardExpiry, AcceptRefill: binding.AcceptRefill);
         return new InstanceMoveClient<T>(_registration.Group, requirements, standardKey, binding.Standard, runtime, _core.Clock, library.LibrarySettleWithin, HoldSourceAdmission);
     }
 

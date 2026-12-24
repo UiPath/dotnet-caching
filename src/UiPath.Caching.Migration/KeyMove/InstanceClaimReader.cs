@@ -13,6 +13,10 @@ internal sealed class InstanceClaimReader(ClaimStore src, ClaimStore dstMirror)
         return new InstanceClaims(authority.Moves.GetValueOrDefault(AuthorityKind + group), mirror?.Moves.GetValueOrDefault(MirrorKind + group), authority.Malformed, mirror);
     }
 
+    /// <summary>The group's mirror claim on the destination.</summary>
+    public async Task<ClaimValue?> ReadMirrorAsync(string group, CancellationToken cancellationToken) =>
+        (await dstMirror.ReadAsync().WaitAsync(cancellationToken).ConfigureAwait(false)).Moves.GetValueOrDefault(MirrorKind + group);
+
     public async Task<ClaimFields?> FieldsAsync(string group, CancellationToken cancellationToken)
     {
         var claims = await ReadAsync(group, cancellationToken).ConfigureAwait(false);

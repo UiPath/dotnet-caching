@@ -214,34 +214,68 @@ internal sealed partial class InstanceTransitionSequence
         var srcSpend = MoveScripts.EnrollmentOp(source.Key, source.Value, used, null, sourceBootstrap: state.Id);
         var dstNodeList = PromotionNodeList.Registered(registration.DstPromotionTargets);
         var srcNodeList = PromotionNodeList.Registered(registration.SrcPromotionTargets);
+        var unheard = new HashSet<RecordSide>();
         return await ConfirmAsync(RecordSide.Dst, dstPending, dstNodeList, "Dst pending bootstrap").ConfigureAwait(false) ??
             await ConfirmAsync(RecordSide.Src, srcPending, srcNodeList, "Src pending bootstrap").ConfigureAwait(false) ??
             await ConfirmAsync(RecordSide.Dst, dstSpend, dstNodeList, "Dst enrollment spend").ConfigureAwait(false) ??
             await ConfirmAsync(RecordSide.Src, srcSpend, srcNodeList, "Src enrollment spend").ConfigureAwait(false);
 
-        async Task<TransitionResult?> ConfirmAsync(RecordSide side, RecordOp op, PromotionNodeList? registered, string step)
-        {
-            if (await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is { } lost)
-            {
-                return lost;
-            }
-
-            var nodeList = registered ?? await ListedReplicasAsync(side, op.Key).ConfigureAwait(false);
-            if (registered is null && nodeList?.Targets?.Count < options.ExpectedReplicasPerMaster)
-            {
-                return new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: $"the {step} needs every configured replica, and ROLE lists fewer");
-            }
-
-            var writer = side == RecordSide.Dst ? dstState : src;
-            var write = await writer.RunAsync(op, wayBack: false, nodeList: nodeList).ConfigureAwait(false);
-            return write switch
-            {
-                { Confirmed: true, Code: MoveScripts.Written } => null,
-                { Outcome: BarrierOutcome.ReplicaNodeListMismatch } => new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: $"the {step} promotion node list does not match ROLE"),
-                _ => new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: $"the {step} is unconfirmed"),
-            };
-        }
+        Task<TransitionResult?> ConfirmAsync(RecordSide side, RecordOp op, PromotionNodeList? registered, string step) =>
+            ConfirmBootstrapAsync(episode, side, op, registered, step, unheard, cancellationToken);
     }
+
+    private async Task<TransitionResult?> ConfirmBootstrapAsync(
+        Episode episode, RecordSide side, RecordOp op, PromotionNodeList? registered, string step, HashSet<RecordSide> unheard, CancellationToken cancellationToken)
+    {
+        if (await CheckLeaseAsync(episode, cancellationToken).ConfigureAwait(false) is { } lost)
+        {
+            return lost;
+        }
+
+        var writer = side == RecordSide.Dst ? dstState : src;
+        // An unconfirmed side may come from one missed WAIT, so the replicas listed now are asked first. A side that stays silent is not asked again: a group that is not enrolled never starts.
+        if (registered is null && await writer.RuleAsync().ConfigureAwait(false) == ReplicaRule.Unconfirmed &&
+            await ListedReplicasAsync(side, op.Key).ConfigureAwait(false) is { } listed)
+        {
+            if (FewerThanConfigured(side, listed, step) is { } away)
+            {
+                return away;
+            }
+
+            if (!unheard.Contains(side))
+            {
+                if (await writer.RunAsync(op, wayBack: false, nodeList: listed).ConfigureAwait(false) is { Confirmed: true, Code: MoveScripts.Written })
+                {
+                    return null;
+                }
+
+                unheard.Add(side);
+            }
+        }
+
+        var nodeList = registered ?? await RoleNodeListAsync(writer, side, op.Key).ConfigureAwait(false);
+        if (registered is null && FewerThanConfigured(side, nodeList, step) is { } fewer)
+        {
+            return fewer;
+        }
+
+        var write = await writer.RunAsync(op, wayBack: false, nodeList: nodeList).ConfigureAwait(false);
+        return write switch
+        {
+            { Confirmed: true, Code: MoveScripts.Written } => null,
+            { Outcome: BarrierOutcome.ReplicaNodeListMismatch } => new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: $"the {step} promotion node list does not match ROLE"),
+            _ => new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: $"the {step} is unconfirmed"),
+        };
+    }
+
+    private TransitionResult? FewerThanConfigured(RecordSide side, PromotionNodeList? listed, string step) =>
+        listed?.Targets?.Count < options.For(side).ExpectedReplicasPerMaster
+            ? new TransitionResult(TransitionOutcome.CommitIncomplete, Detail: $"the {step} needs every configured replica, and ROLE lists fewer")
+            : null;
+
+    // A node list decides over the rule, so none is built from ROLE for a side whose writes wait for no replica.
+    private async Task<PromotionNodeList?> RoleNodeListAsync(ServerRecordWriter writer, RecordSide side, RedisKey key) =>
+        await writer.RuleAsync().ConfigureAwait(false) == ReplicaRule.Unconfirmed ? null : await ListedReplicasAsync(side, key).ConfigureAwait(false);
 
     // A promoted replica that still holds the unspent ticket and no state would let an ordinary init start the group over, so every replica ROLE lists must hold the write.
     // Null when ROLE lists none or is denied: the barrier then decides as for the other records.

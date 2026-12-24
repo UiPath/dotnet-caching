@@ -178,7 +178,7 @@ jobs:
             cli: valkey-cli
     if: github.event_name != 'schedule'
     runs-on: uipath-ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -213,7 +213,7 @@ jobs:
         run: eng/two-server-tests.sh net10.0
 
       - name: Move between two servers with a replica each
-        timeout-minutes: 5
+        timeout-minutes: 12
         env:
           RUN_REDIS_INTEGRATION_TESTS: '1'
           KEYMOVE_KIT_IMAGE: ${{ matrix.image }}
@@ -223,7 +223,15 @@ jobs:
           set -o pipefail
           servers=$(eng/keymove-kit.sh up replicated-pair --base 7030)
           eval "$servers"
-          ./tests/UiPath.Caching.Migration.Tests/bin/Release/net10.0/UiPath.Caching.Migration.Tests -class UiPath.Caching.Migration.Tests.KeyMove.InstanceMoveEndToEndTests -longRunning 120
+          classes=()
+          for c in InstanceMoveEndToEndTests InstanceWholeMoveTests InstanceMoveRouterRedisTests InstanceMoveEvidenceRedisTests; do
+            classes+=(-class "UiPath.Caching.Migration.Tests.KeyMove.$c")
+          done
+          for c in InstanceNodeTests InstanceTransitionSequenceTests InstanceTransitionSequenceReviewTests \
+                   InstanceExitPublicationTests ServerRecordWriterTests; do
+            classes+=(-class "UiPath.Caching.Migration.Tests.LibraryTests.KeyMove.$c")
+          done
+          ./tests/UiPath.Caching.Migration.Tests/bin/Release/net10.0/UiPath.Caching.Migration.Tests "${classes[@]}" -longRunning 120
 
       - name: Stop the servers
         if: always()
@@ -337,7 +345,7 @@ jobs:
         run: dotnet build UiPath.Caching.slnx -c Release --no-restore
 
       - name: Test
-        timeout-minutes: 12
+        timeout-minutes: 17
         run: bash eng/shard-redis-tests.sh --tfm net10.0
 
       - name: SonarQube Cloud end
@@ -392,7 +400,7 @@ jobs:
         run: dotnet build UiPath.Caching.slnx -c Release --no-restore
 
       - name: Test
-        timeout-minutes: 12
+        timeout-minutes: 17
         run: bash eng/shard-redis-tests.sh --tfm net11.0 --no-coverage
 
       - name: Upload test results

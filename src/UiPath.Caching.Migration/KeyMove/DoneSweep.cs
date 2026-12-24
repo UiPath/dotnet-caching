@@ -13,6 +13,9 @@ internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IData
 
     private readonly ConcurrentDictionary<string, (string Plan, long Since)> _observed = new(StringComparer.Ordinal);
 
+    /// <summary>The replica rules of an instance move, for the destination the sweep writes to; null takes the rule from the topology.</summary>
+    public ReplicaRules? Replicas { get; init; }
+
     public static bool Applies(StateRecord? state) =>
         state is { State: KeyMoveStates.Done, Durable: true, HoldOp.Length: 0, HasContractHold: false, ContractJournalUnavailable: false }
         && state.Field(StateFields.ColdStart).Length == 0;
@@ -72,7 +75,8 @@ internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IData
         }
 
         // The state and the fence are stored under the connection prefix, so they are written on the prefixed control view.
-        return await ConfirmWriteAsync(master, key, control: true, Write, generation: null, cancellationToken).ConfigureAwait(false);
+        // The claim close removes the stored modes, and a lost marker only leads to another sweep, so it does not wait by this node's own probe.
+        return await ConfirmWriteAsync(master, key, control: true, Write, generation: null, Replicas is { } marker ? () => marker.OfStoredAsync(RecordSide.Dst) : null, cancellationToken).ConfigureAwait(false);
     }
 
     // Over the application connection too, which has no admin mode: see ServerInfo.
@@ -110,7 +114,7 @@ internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IData
                 _ = transaction.HashSetAsync(key, StateFields.Id, state.Id, When.Always, CommandFlags.DemandMaster);
             }
 
-            if (!await ConfirmWriteAsync(master, key, control: true, Write, generation, cancellationToken).ConfigureAwait(false))
+            if (!await ConfirmWriteAsync(master, key, control: true, Write, generation, Replicas is { } rules ? () => rules.OfAsync(RecordSide.Dst) : null, cancellationToken).ConfigureAwait(false))
             {
                 return null;
             }
@@ -121,8 +125,8 @@ internal sealed class DoneSweep(IScanUnits units, IStateTopology topology, IData
             : null;
     }
 
-    private async Task<bool> ConfirmWriteAsync(MasterLayout master, RedisKey key, bool control, Action<ITransaction> write, ServerGeneration? generation, CancellationToken cancellationToken) =>
-        await new ConfirmedWriter(topology, options, time).WriteAsync(master, key, control, write, cancellationToken).ConfigureAwait(false) is { } proof
+    private async Task<bool> ConfirmWriteAsync(MasterLayout master, RedisKey key, bool control, Action<ITransaction> write, ServerGeneration? generation, Func<Task<ReplicaRule>>? rule, CancellationToken cancellationToken) =>
+        await new ConfirmedWriter(topology, options, time, rule).WriteAsync(master, key, control, write, cancellationToken).ConfigureAwait(false) is { } proof
         && (generation is null || generation.Value.Includes(proof.RunId, proof.ReplicationId));
 
     private async Task<(string? Phase, string Plan)> PhaseAsync(string group, StateRecord state, View view, CancellationToken cancellationToken)

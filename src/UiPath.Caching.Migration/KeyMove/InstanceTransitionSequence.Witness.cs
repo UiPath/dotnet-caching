@@ -146,7 +146,7 @@ internal sealed partial class InstanceTransitionSequence
 
         if (!MatchesGatedEntryRepair(stored, expected, target) || episode.Sequence.Fence is null || episode.Sequence.RecheckInstanceGate is not { } recheck)
         {
-            return GateBlocked();
+            return GateBlocked(episode);
         }
 
         if (!dstState.CanProveWrites)

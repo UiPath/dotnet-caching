@@ -8,6 +8,9 @@ internal sealed record InstanceGateApproval(
 {
     public Func<CancellationToken, Task<bool>>? ReadOpenClaims { get; init; }
 
+    /// <summary>The replica modes a start stores before its first write; null for any other transition.</summary>
+    public (ReplicaModeChange Source, ReplicaModeChange Destination)? Replicas { get; init; }
+
     private HashEntry[]? CloseFields { get; init; }
 
     private StateTarget? RequestedTarget { get; init; }
@@ -80,6 +83,9 @@ internal sealed record InstanceGateApproval(
             ? pending with { State = stage, Direction = direction, NPop = population[0] - '0', Ep = fromEpoch, Id = id, Durable = true }
             : null;
     }
+
+    /// <summary>The same evidence for the approved target once it also records what the evidence judged.</summary>
+    public InstanceGateApproval Carrying(StateTarget target) => this with { RequestedTarget = target };
 
     public TimeSpan Remaining()
     {

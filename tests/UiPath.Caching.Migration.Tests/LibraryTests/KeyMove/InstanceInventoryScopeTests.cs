@@ -48,6 +48,54 @@ public sealed class InstanceInventoryScopeTests
         InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: true).Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_destination_is_empty_when_it_holds_only_durability_probe_keys(bool cluster)
+    {
+        var names = new MoveKeyNames(string.Empty, Library, cluster);
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [names.DurabilityProbe(Group, 5000)] = "string",
+            [names.DurabilityProbe("other", 12000)] = "string",
+            [names.DurabilityProbe("tokens", 1)] = "string",
+        };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, connectorPrefix: string.Empty);
+
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("lib:mg:durable:g", "hash")]
+    [InlineData("lib:mg:durable:g=x", "string")]
+    [InlineData("lib:mg:durable:", "string")]
+    [InlineData("lib:mg:{not-a-slot-tag}:durable:g", "string")]
+    public async Task A_key_that_only_resembles_a_durability_probe_key_still_counts(string name, string type)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { [name] = type };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, connectorPrefix: string.Empty);
+
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false).Should().NotBeNull();
+    }
+
+    [Theory]
+    [InlineData("bad group", 1)]
+    [InlineData("bad/group", 1)]
+    [InlineData("g", 201)]
+    public async Task A_durability_probe_shaped_key_with_an_invalid_group_name_still_counts(string group, int repeats)
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new() { ["lib:mg:durable:" + string.Concat(Enumerable.Repeat(group, repeats))] = "string" };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, connectorPrefix: string.Empty);
+
+        InstanceMoveGates.DestinationNotEmpty(inventory, Group, allowStreams: false).Should().NotBeNull();
+    }
+
     [Fact]
     public async Task A_stray_key_under_the_prefix_still_blocks_the_source_and_the_pinned_count_and_digest_still_accept_it()
     {
@@ -248,6 +296,21 @@ public sealed class InstanceInventoryScopeTests
         var inventory = await ReadAsync(primary, RecordSide.Dst, allowed: ["lib:st:items", "lib:mx:{other}", "lib:caching:nodes2"], claimKey: "lib:mx:{mine}");
 
         inventory.Invalid.Should().Be(2, "a stream name holding a string and a claim of another move are library records, which no allowed key can hide");
+    }
+
+    [Fact]
+    public async Task The_destination_inventory_counts_the_modes_as_library_keys()
+    {
+        var primary = new ScriptedPrimary(First);
+        primary.Databases[0] = new()
+        {
+            [AppPrefix + "lib:mx:{mine}:replicas:src"] = "string",
+            [AppPrefix + "lib:mx:{mine}:replicas:dst"] = "string",
+        };
+
+        var inventory = await ReadAsync(primary, RecordSide.Dst, claimKey: "lib:mx:{mine}");
+
+        inventory.Invalid.Should().Be(0);
     }
 
     [Fact]

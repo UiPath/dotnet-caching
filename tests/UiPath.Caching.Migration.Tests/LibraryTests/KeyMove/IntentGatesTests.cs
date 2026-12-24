@@ -200,6 +200,28 @@ public class IntentGatesTests
         (await DecideAsync(input)).Spec?.Code.Should().Be("X10");
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task The_way_back_between_instances_keeps_the_claims_of_an_at_most_once_cache(bool instance, bool waits)
+    {
+        var state = State("S4", "rev", nPop: 1, residue: new Dictionary<string, long> { ["a"] = 1 }).With((StateFields.ResidueId, "id10")).Approved("release");
+        var mover = new FakeMoverStatus { Report = FakeMoverStatus.Drained(0, ("a", 1)) };
+        var cache = new KeyMoveCache("a", PlannerKit.Group, true, true, true, null, "*", key => key, key => key, "*", key => key, key => key);
+        var facts = new RegisteredGroupFacts([cache], claimWired: true, instanceGroups: instance ? [PlannerKit.Group] : null);
+
+        var plan = await DecideAsync(Input(state, flag: Verdict(min: 2), mover: mover, facts: facts));
+
+        if (waits)
+        {
+            Waits(plan, "reverse_blocked", "release_noorigin_residue:a");
+        }
+        else
+        {
+            plan.Spec?.Code.Should().Be("X10");
+        }
+    }
+
     [Fact]
     public async Task A_stored_retire_markers_consent_cannot_skip_a_blocked_retire_gate()
     {

@@ -113,7 +113,7 @@ internal static class InstanceCapabilityGates
 
         foreach (var cache in input.Caches)
         {
-            if (cache.HardExpiry || (cache.NoOrigin || cache.AtMostOnce) && !cache.Durable)
+            if (cache.HardExpiry || cache.MustKeep && !cache.Durable)
             {
                 yield return new GateFailure(gate, $"unsupported_cache:{cache.Cache}");
             }

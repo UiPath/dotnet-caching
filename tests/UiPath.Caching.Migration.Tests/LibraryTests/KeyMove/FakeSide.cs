@@ -38,6 +38,8 @@ internal sealed class FakeSide
 
     public Exception? DeleteFault { get; init; }
 
+    public Exception? SetFault { get; init; }
+
     public Exception? ExpireFault { get; init; }
 
     public Exception? PublishFault { get; init; }
@@ -60,6 +62,10 @@ internal sealed class FakeSide
     public List<int> ScannedDatabases { get; } = [];
 
     public List<EndPoint> Waited { get; } = [];
+
+    public List<string> Sets { get; } = [];
+
+    public List<long> WaitTimeouts { get; } = [];
 
     public List<string[]> Deletions { get; } = [];
 
@@ -96,6 +102,11 @@ internal sealed class FakeSide
         }
 
         Record(args);
+        if (method.Name == nameof(IDatabase.StringSetAsync))
+        {
+            Sets.Add(((RedisKey)args[0]!).ToString());
+        }
+
         return method.Name switch
         {
             "get_Multiplexer" => _multiplexer,
@@ -104,6 +115,7 @@ internal sealed class FakeSide
             nameof(IDatabase.HashSetAsync) when DatabaseFault is not null => Task.FromException<bool>(DatabaseFault),
             nameof(IDatabase.ScriptEvaluateAsync) when args[0] is string script && script.StartsWith("-- Key move atomicity probe", StringComparison.Ordinal) =>
                 AtomicProbe?.Invoke() ?? Number(Equals(InterleavingEndpoint, Owner(((RedisKey[])args[1]!)[0].ToString())) ? 2 : AtomicProbeReply),
+            nameof(IDatabase.StringSetAsync) when SetFault is not null => Task.FromException<bool>(SetFault),
             nameof(IDatabase.KeyDeleteAsync) when args[0] is RedisKey[] keys => Delete(keys),
             nameof(IDatabase.KeyExpireAsync) when ExpireFault is not null => Task.FromException<bool>(ExpireFault),
             nameof(IDatabase.ExecuteAsync) when args[0] is "TYPE" && args[1] is object[] items && items is [RedisKey key] => KeyType(key),
@@ -175,6 +187,7 @@ internal sealed class FakeSide
         switch (command)
         {
             case "WAIT":
+                WaitTimeouts.Add(Convert.ToInt64(args[1], System.Globalization.CultureInfo.InvariantCulture));
                 return Wait(primary);
             case "CONFIG":
                 if (primary.Config is not null)

@@ -20,6 +20,7 @@ internal static class KeyMoveTelemetry
     internal const string ContractBrokenInstrument = "uipath.caching.keymove.contract_broken";
     internal const string WrittenAfterCopyingInstrument = "uipath.caching.keymove.written_after_copying";
     internal const string ReplicaUnconfirmedInstrument = "uipath.caching.keymove.replica_unconfirmed";
+    internal const string ReplicaModeUnreadableInstrument = "uipath.caching.keymove.replica_mode_unreadable";
     internal const string SweepPendingInstrument = "uipath.caching.keymove.sweep_pending";
     internal const string InventoryWrittenAfterCopyingInstrument = "uipath.caching.keymove.inventory_written_after_copying";
     internal const string InventoryExpectedUnmappedInstrument = "uipath.caching.keymove.inventory_expected_unmapped";
@@ -60,6 +61,7 @@ internal static class KeyMoveTelemetry
     private static readonly Counter<long> ContractBroken = KeyMoveMeter.CreateCounter<long>(ContractBrokenInstrument);
     private static readonly Counter<long> WrittenAfterCopying = KeyMoveMeter.CreateCounter<long>(WrittenAfterCopyingInstrument);
     private static readonly Counter<long> ReplicaUnconfirmed = KeyMoveMeter.CreateCounter<long>(ReplicaUnconfirmedInstrument);
+    private static readonly Counter<long> ReplicaModeUnreadable = KeyMoveMeter.CreateCounter<long>(ReplicaModeUnreadableInstrument);
     private static readonly ConcurrentDictionary<string, InventorySnapshot> LastInventory = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, double> SweepAges = new(StringComparer.Ordinal);
     private static readonly ObservableGauge<double> SweepPendingGauge = KeyMoveMeter.CreateObservableGauge(SweepPendingInstrument, SweepMeasurements, unit: "s");
@@ -114,6 +116,15 @@ internal static class KeyMoveTelemetry
         if (ReplicaUnconfirmed.Enabled)
         {
             ReplicaUnconfirmed.Add(1, new TagList { { "side", SideCapabilities.Label(side) } });
+        }
+    }
+
+    /// <summary>A read of a side's stored replica mode that failed, so the last mode read or the node's probe decided.</summary>
+    public static void CountReplicaModeUnreadable(RecordSide side, string error)
+    {
+        if (ReplicaModeUnreadable.Enabled)
+        {
+            ReplicaModeUnreadable.Add(1, new TagList { { "side", SideCapabilities.Label(side) }, { "error", error } });
         }
     }
 

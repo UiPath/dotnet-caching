@@ -28,4 +28,5 @@ internal sealed record StageDriverServices(
     InstanceMovePass? Pause = null,
     InstanceStreamDrain? Streams = null,
     InstanceGateInputs? Gates = null,
-    GroupGate? Groups = null);
+    GroupGate? Groups = null,
+    ReplicaRules? Replicas = null);

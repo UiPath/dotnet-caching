@@ -40,6 +40,9 @@ internal static class BackgroundInventory
         public async Task<StepOutcome?> StepSettledAsync(string group, CancellationToken cancellationToken)
         {
             var outcome = await node.StepDriverAsync(group, cancellationToken);
+
+            // The scans end before the loop looks, so what it does never depends on how fast the server is.
+            await Task.WhenAny(node.InventoryFlights(group));
             for (var step = 0; step < 4 && node.InventoryFlights(group) is var flights && (!flights.IsCompleted || node.InventoryUnread(group) || node.InventoryWaited(group)); step++)
             {
                 await Task.WhenAny(flights);

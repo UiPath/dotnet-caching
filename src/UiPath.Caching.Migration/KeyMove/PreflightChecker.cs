@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Runtime.ExceptionServices;
 
 namespace UiPath.Caching.Migration.KeyMove;
 
@@ -8,6 +9,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
 {
     internal const string ReplicasMismatch = "replicas_mismatch";
     internal const string ServerIdentityUnreadable = "server_identity_admin_or_script_required";
+    private const string ReplicaUnhealthy = "replica_unhealthy";
     private const string ClockSkew = "clock_skew";
     private const string EvictionPolicy = "eviction_policy";
     private const string EvictionPolicyMismatch = "eviction_policy_mismatch";
@@ -18,7 +20,8 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
     public Task<PreflightResult> CheckAsync(bool replicasOnly, CancellationToken cancellationToken) =>
         CheckAsync(replicasOnly, readMemoryLimit: true, cancellationToken);
 
-    public async Task<PreflightResult> CheckAsync(bool replicasOnly, bool readMemoryLimit, CancellationToken cancellationToken, IReadOnlyList<string>? sourceLayoutScripts = null, bool drainCaches = false)
+    /// <summary>With <paramref name="destinationConfirms"/> the server is the destination of an instance move, its replicas are judged by <see cref="JudgeReplicasAsync"/>, and a refused WAIT is no failure.</summary>
+    public async Task<PreflightResult> CheckAsync(bool replicasOnly, bool readMemoryLimit, CancellationToken cancellationToken, IReadOnlyList<string>? sourceLayoutScripts = null, bool drainCaches = false, Func<ValueTask<bool>>? destinationConfirms = null)
     {
         var failures = new List<PreflightFailure>();
         var memory = new List<PrimaryMemory>();
@@ -26,14 +29,27 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         foreach (var master in layout.Masters)
         {
             var probe = await topology.ProbeAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
-            CheckReplicas(failures, master, probe);
+            if (destinationConfirms is not null)
+            {
+                await CheckDestinationReplicasAsync(failures, master, probe, destinationConfirms).ConfigureAwait(false);
+            }
+            else
+            {
+                if (probe.RoleRefusal is { } refusal)
+                {
+                    ExceptionDispatchInfo.Throw(refusal);
+                }
+
+                CheckReplicas(failures, master, probe);
+            }
+
             if (!replicasOnly && !await topology.IdentityReadableAsync(master.Endpoint, cancellationToken).ConfigureAwait(false))
             {
                 // The mover binds each scan cursor to the run id of its server, and never scans a server whose run id it cannot read.
                 failures.Add(new PreflightFailure(ServerIdentityUnreadable, $"{master.Endpoint}: the run id cannot be read over the application connection, which needs allowAdmin=true or permission to run scripts"));
             }
 
-            var (info, limit) = await CheckProtocolAsync(failures, master.Endpoint, !replicasOnly && readMemoryLimit, sourceLayoutScripts, drainCaches, cancellationToken).ConfigureAwait(false);
+            var (info, limit) = await CheckProtocolAsync(failures, master.Endpoint, !replicasOnly && readMemoryLimit, sourceLayoutScripts, drainCaches, mayRefuseWait: destinationConfirms is not null, cancellationToken).ConfigureAwait(false);
             CheckEviction(failures, master.Endpoint, probe.MaxmemoryPolicy ?? MultiplexerTopology.EvictionPolicyFromInfo(info), replicasOnly);
             if (!replicasOnly)
             {
@@ -71,11 +87,11 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
                 try
                 {
                     var probe = await topology.ProbeAsync(master.Endpoint, cancellationToken).ConfigureAwait(false);
-                    CheckReplicas(failures, master, probe);
                     var server = await ReadAdminServerAsync(master.Endpoint, admin, channels, cancellationToken).ConfigureAwait(false);
                     identities.Add((master.Endpoint, server, await ReadIdentityAsync(server, cancellationToken).ConfigureAwait(false)));
                     var (reading, infoPolicy) = await ReadPrimaryAsync(failures, side, server, probe, clock, cancellationToken).ConfigureAwait(false);
-                    memory.Add(reading);
+                    // The gate that has the mode of the side judges the replicas.
+                    memory.Add(reading with { ExpectedReplicas = Known(master.ConfiguredReplicas), ExpectedFromSettings = options.ExpectedReplicasFromSettings });
                     CheckEviction(failures, master.Endpoint, probe.MaxmemoryPolicy ?? infoPolicy, replicasOnly: false);
                     await CheckClockAsync(failures, master.Endpoint, clock, cancellationToken).ConfigureAwait(false);
                 }
@@ -104,6 +120,47 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         }
 
         return new InstanceMovePreflight(failures, memory);
+    }
+
+    /// <summary>The replica verdict on a primary of an instance move; <paramref name="confirms"/> says whether WAIT counts a replica the server does not list, and is asked only then.</summary>
+    internal static async ValueTask<PreflightFailure?> JudgeReplicasAsync(EndPoint master, int? listed, int? expected, bool fromSettings, Func<ValueTask<bool>> confirms)
+    {
+        if (expected is not { } wanted)
+        {
+            return null;
+        }
+
+        // A server that lists no replica, or refuses ROLE, may hide the ones it has.
+        if (listed is null or 0 && wanted > 0)
+        {
+            return await confirms().ConfigureAwait(false)
+                ? null
+                : new PreflightFailure(ReplicaUnhealthy, $"{master}: no replica of {wanted} is listed, and none confirmed a write");
+        }
+
+        if (listed < wanted)
+        {
+            return new PreflightFailure(ReplicaUnhealthy, $"{master}: {listed} of {wanted} replicas connected");
+        }
+
+        return fromSettings && listed > wanted
+            ? new PreflightFailure(ReplicasMismatch, $"{master}: {listed} replicas connected but {wanted} configured")
+            : null;
+    }
+
+    /// <summary>The evidence of one instance with the replica verdict on each primary it read, for the gate that has the mode of the side.</summary>
+    internal static async Task<InstanceMovePreflight> WithReplicaVerdictsAsync(InstanceMovePreflight evidence, Func<ValueTask<bool>> confirms)
+    {
+        var failures = evidence.Failures.ToList();
+        foreach (var reading in evidence.Memory)
+        {
+            if (await JudgeReplicasAsync(reading.Memory.Endpoint, reading.ConnectedReplicas, reading.ExpectedReplicas, reading.ExpectedFromSettings, confirms).ConfigureAwait(false) is { } failure)
+            {
+                failures.Add(failure);
+            }
+        }
+
+        return evidence with { Failures = failures };
     }
 
     /// <summary>An enabled append-only file counts once its first rewrite is done and its last write and rewrite succeeded.</summary>
@@ -187,6 +244,8 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         }, policy);
     }
 
+    private static int? Known(int configured) => configured == MasterLayout.UnknownReplicas ? null : configured;
+
     private static bool IsSafePolicy(string policy) =>
         policy.Equals("noeviction", StringComparison.OrdinalIgnoreCase) || policy.StartsWith("volatile-", StringComparison.OrdinalIgnoreCase);
 
@@ -263,6 +322,15 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         }
     }
 
+    private async Task CheckDestinationReplicasAsync(List<PreflightFailure> failures, MasterLayout master, MasterProbe probe, Func<ValueTask<bool>> confirms)
+    {
+        var side = options.For(RecordSide.Dst);
+        if (await JudgeReplicasAsync(master.Endpoint, probe.ConnectedReplicas, options.DestinationExpectedReplicasPerMaster ?? Known(master.ConfiguredReplicas), side.ExpectedReplicasFromSettings, confirms).ConfigureAwait(false) is { } failure)
+        {
+            failures.Add(failure);
+        }
+    }
+
     private void CheckReplicas(List<PreflightFailure> failures, MasterLayout master, MasterProbe probe)
     {
         if (master.ConfiguredReplicas == MasterLayout.UnknownReplicas)
@@ -271,7 +339,7 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         }
         else if (probe.ConnectedReplicas < master.ConfiguredReplicas)
         {
-            failures.Add(new PreflightFailure("replica_unhealthy", $"{master.Endpoint}: {probe.ConnectedReplicas} of {master.ConfiguredReplicas} replicas connected"));
+            failures.Add(new PreflightFailure(ReplicaUnhealthy, $"{master.Endpoint}: {probe.ConnectedReplicas} of {master.ConfiguredReplicas} replicas connected"));
         }
         else if (options.ExpectedReplicasFromSettings && probe.ConnectedReplicas > master.ConfiguredReplicas)
         {
@@ -336,8 +404,8 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
         }
     }
 
-    // Scripts or the 6.0.9 fallback, and a WAIT that answers on a dedicated connection together with the CLIENT ID and INFO that prove it ran on the connection that wrote.
-    private async Task<(string? Info, long? Limit)> CheckProtocolAsync(List<PreflightFailure> failures, EndPoint master, bool readMemoryLimit, IReadOnlyList<string>? sourceLayoutScripts, bool drainCaches, CancellationToken cancellationToken)
+    // Scripts or the 6.0.9 fallback, and a WAIT that answers on a dedicated connection together with the CLIENT ID and INFO that prove it ran on the connection that wrote. The destination of an instance move may refuse the WAIT.
+    private async Task<(string? Info, long? Limit)> CheckProtocolAsync(List<PreflightFailure> failures, EndPoint master, bool readMemoryLimit, IReadOnlyList<string>? sourceLayoutScripts, bool drainCaches, bool mayRefuseWait, CancellationToken cancellationToken)
     {
         try
         {
@@ -362,7 +430,15 @@ internal sealed class PreflightChecker(IStateTopology topology, KeyMoveStateOpti
                 await CheckSourceLayoutScriptsAsync(failures, server, sourceLayoutScripts, cancellationToken).ConfigureAwait(false);
             }
 
-            await server.ExecuteAsync("WAIT", 0, 1L).WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await server.ExecuteAsync("WAIT", 0, 1L).WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (mayRefuseWait && ServerBarrier.Denies(ex))
+            {
+                // The durability probe judges the side unconfirmed, and refuses a cache that needs a confirmed write.
+            }
+
             await server.ExecuteAsync("CLIENT", "ID").WaitAsync(cancellationToken).ConfigureAwait(false);
             var limit = readMemoryLimit ? await ReadMemoryLimitAsync(server, cancellationToken).ConfigureAwait(false) : null;
             var info = (string?)await server.ExecuteAsync("INFO").WaitAsync(cancellationToken).ConfigureAwait(false);

@@ -162,8 +162,8 @@ internal sealed class InstanceWriter
         };
     }
 
-    // The start gate's rule, held again at every write: a hard expiry, or a no-origin or at-most-once cache without the durable tier.
-    private static bool Refused(InstanceMoveCacheRequirements cache) => cache.HardExpiry || ((cache.NoOrigin || cache.AtMostOnce) && !cache.Durable);
+    // The start gate's rule, held again at every write: a hard expiry, or a cache that must keep its data without the durable tier.
+    private static bool Refused(InstanceMoveCacheRequirements cache) => cache.HardExpiry || (cache.MustKeep && !cache.Durable);
 
     private static SourceProbe ProbeOf(RedisValue value) => value.IsNull ? SourceProbe.Delete : SourceProbe.Write;
 
@@ -275,8 +275,8 @@ internal sealed class InstanceWriter
             return new InstanceWriteResult(InstanceWriteOutcome.Closed, InstanceWriteResult.NoOriginHold);
         }
 
-        // A cache that cannot take a miss needs the replica wait after each effect, or a failover loses its only copy.
-        if (moving && (cache.NoOrigin || cache.AtMostOnce) && ReplicaWait is null)
+        // A cache that must keep its data needs the replica wait after each effect, or a failover loses its only copy.
+        if (moving && cache.MustKeep && ReplicaWait is null)
         {
             return new InstanceWriteResult(InstanceWriteOutcome.Closed, InstanceWriteResult.ReplicaWaitRequired);
         }

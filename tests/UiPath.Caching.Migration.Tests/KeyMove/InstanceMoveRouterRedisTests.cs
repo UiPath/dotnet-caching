@@ -1,11 +1,13 @@
 using System.Net;
 using System.Runtime.CompilerServices;
+using AwesomeAssertions.Execution;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
+using StackExchange.Redis.Profiling;
 using UiPath.Caching.Config;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
@@ -34,12 +36,15 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
     private readonly List<ServiceProvider> _providers = [];
     private ConnectionMultiplexer? _src;
     private ConnectionMultiplexer? _dst;
+    private ConnectionMultiplexer? _restricted;
     private InstanceMoveSpec? _move;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     // The key namespace of a maintainer a test builds alone, apart from any router.
     private string Ns => "mt" + _id;
+
+    private string RestrictedUser => "norole" + _id;
 
     public async ValueTask InitializeAsync()
     {
@@ -53,6 +58,13 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         foreach (var provider in _providers)
         {
             await provider.DisposeAsync();
+        }
+
+        if (_restricted is not null)
+        {
+            await _restricted.DisposeAsync();
+            await _src!.GetServers()[0].ExecuteAsync("ACL", "DELUSER", RestrictedUser);
+            await _dst!.GetServers()[0].ExecuteAsync("ACL", "DELUSER", RestrictedUser);
         }
 
         await DeleteAsync(_src);
@@ -225,6 +237,8 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
             (await ScanAsync(host, RecordSide.Src)).Should().ContainSingle().Which.Should().EndWith("a" + _id);
             (await ScanAsync(host, RecordSide.Dst)).Should().ContainSingle().Which.Should().EndWith("b" + _id);
             host.Writer.ReplicaWait.Should().BeOfType<InstanceDurableWait>();
+            host.NodeParts.ReadingTaken.Should().NotBeNull("the leader's probes feed the writer's wait");
+            host.NodeParts.ReadingTaken!.Target.Should().BeSameAs(host.Writer.ReplicaWait);
             host.NodeParts.Movers!.Witness.ConnectionOf(RecordSide.Src).Should().BeSameAs(host.Writer.ScriptsOf(RecordSide.Src).Multiplexer, "the mover writes through the effect connections");
             host.NodeParts.Movers.EffectChanges.Should().NotBeSameAs(host.NodeParts.Views.Changes, "a promotion unit watches the connections its effects go on");
         }
@@ -234,6 +248,96 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
         }
 
         opened.Should().OnlyContain(mux => !mux.IsConnected);
+    }
+
+    [Fact]
+    public async Task Only_the_start_of_the_host_asks_a_server_that_lists_no_replica_to_wait()
+    {
+        Assert.SkipUnless(TwoServerFixture.Replicas == "0", "A server that lists a replica is asked by every probe.");
+        var provider = Router();
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, TaggedSource(), provider.GetRequiredService<IRedisConnector>(), "imr" + _id) with { Gates = router.InstanceGates! };
+        var before = await WaitsAsync(_dst!);
+        var host = await InstanceMoveHost.OpenAsync(options, router.KeyMove!, router.InstanceListening!, new ManualTimeProvider(DateTimeOffset.UnixEpoch), Ct);
+        try
+        {
+            var started = await WaitsAsync(_dst!);
+            started.Should().BeGreaterThan(before);
+
+            await host.NodeParts.Gates!.Reprobe(Ct);
+
+            (await WaitsAsync(_dst!)).Should().Be(started);
+        }
+        finally
+        {
+            await host.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_start_of_the_host_sends_no_wait_on_the_application_connections_to_a_server_that_shows_no_replica(bool roleRefused)
+    {
+        Assert.SkipUnless(TwoServerFixture.Replicas == "0", "A server that lists a replica is asked on the application's connection.");
+        var user = RestrictedUser;
+        var (source, destinationEndpoint) = (_src!, TwoServerFixture.Dst!);
+        if (roleRefused)
+        {
+            await _src!.GetServers()[0].ExecuteAsync("ACL", "SETUSER", user, "on", ">norolepw", "~*", "&*", "+@all", "-role");
+            await _dst!.GetServers()[0].ExecuteAsync("ACL", "SETUSER", user, "on", ">norolepw", "~*", "&*", "+@all", "-role");
+            source = _restricted = await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Src},user={user},password=norolepw");
+            destinationEndpoint += $",user={user},password=norolepw";
+        }
+
+        var provider = Router(applicationEndpoint: destinationEndpoint);
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var destination = provider.GetRequiredService<IRedisConnector>();
+        var move = _move! with { Source = new PrefixingConnector(source, $"{{s{_id}}}:") };
+        var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, move, destination, "imr" + _id);
+        var application = new ProfilingSession();
+        source.RegisterProfiler(() => application);
+        destination.Database.Multiplexer.RegisterProfiler(() => application);
+        var (srcBefore, dstBefore) = (await WaitsAsync(_src!), await WaitsAsync(_dst!));
+        var keysBefore = await ProbeKeysAsync();
+
+        await using var host = await InstanceMoveHost.OpenAsync(options, router.KeyMove!, router.InstanceListening!, new ManualTimeProvider(DateTimeOffset.UnixEpoch), Ct);
+
+        var sent = application.FinishProfiling().Select(command => command.Command).ToArray();
+        using var scope = new AssertionScope();
+        sent.Should().Contain("HSETNX", "the profiler sees what the probe sends on the application's connections").And.NotContain("WAIT");
+        (await WaitsAsync(_src!) - srcBefore).Should().Be(1);
+        (await WaitsAsync(_dst!) - dstBefore).Should().Be(1);
+        (await ProbeKeysAsync()).Except(keysBefore).Should().BeEmpty();
+
+        async Task<string[]> ProbeKeysAsync()
+        {
+            var src = (string[])(await _src!.GetDatabase().ExecuteAsync("KEYS", "*probe:*"))!;
+            var dst = (string[])(await _dst!.GetDatabase().ExecuteAsync("KEYS", "*probe:*"))!;
+            return [.. src, .. dst];
+        }
+    }
+
+    [Fact]
+    public async Task The_start_of_the_host_takes_WAIT_from_a_primary_that_has_a_replica_and_hides_it()
+    {
+        Assert.SkipUnless(TwoServerFixture.Replicas != "0", "Only a server with a replica has one to hide.");
+        var user = RestrictedUser;
+        await _src!.GetServers()[0].ExecuteAsync("ACL", "SETUSER", user, "on", ">norolepw", "~*", "&*", "+@all", "-role");
+        await _dst!.GetServers()[0].ExecuteAsync("ACL", "SETUSER", user, "on", ">norolepw", "~*", "&*", "+@all", "-role");
+        _restricted = await ConnectionMultiplexer.ConnectAsync($"{TwoServerFixture.Src},user={user},password=norolepw");
+        var provider = Router(applicationEndpoint: $"{TwoServerFixture.Dst},user={user},password=norolepw");
+        var router = (Router)provider.GetRequiredService<IRouter>();
+        var move = _move! with { Source = new PrefixingConnector(_restricted, $"{{s{_id}}}:") };
+        var options = RouterServiceCollectionExtensions.InstanceHostOptionsOf(provider, move, provider.GetRequiredService<IRedisConnector>(), "imr" + _id);
+
+        await using var host = await InstanceMoveHost.OpenAsync(options, router.KeyMove!, router.InstanceListening!, new ManualTimeProvider(DateTimeOffset.UnixEpoch), Ct);
+
+        foreach (var side in new[] { host.NodeParts.Source, host.NodeParts.Destination })
+        {
+            side.Masters.Should().OnlyContain(master => master.Replicas == null, "the user may not list them");
+            side.Wait.Should().BeTrue("the start asked the server to WAIT and its replica answered");
+        }
     }
 
     [Fact]
@@ -2260,6 +2364,14 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
 
         (await GroupsAsync(_src!, source.Stream)).Should().NotContain(source.Group);
         (await GroupsAsync(_dst!, destination.Stream)).Should().NotContain(destination.Group);
+    }
+
+    // The tests of this collection run one at a time, so the count of a server is the running test's own.
+    private static async Task<long> WaitsAsync(ConnectionMultiplexer server)
+    {
+        var stats = (string)(await server.GetDatabase().ExecuteAsync("INFO", "commandstats"))!;
+        var line = stats.Split('\n').FirstOrDefault(entry => entry.StartsWith("cmdstat_wait:calls=", StringComparison.Ordinal));
+        return line is null ? 0 : long.Parse(line.Split('=', ',')[1], System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static async Task<List<string>> ScanAsync(InstanceMoveHost host, RecordSide side)

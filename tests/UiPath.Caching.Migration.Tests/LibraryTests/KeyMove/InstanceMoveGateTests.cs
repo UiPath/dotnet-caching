@@ -1,8 +1,11 @@
+using AwesomeAssertions.Execution;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.LibraryTests.KeyMove;
 
+// Some of its tests use the two servers, which the tests that crash one must not run beside.
+[Collection("TwoServers")]
 public sealed partial class InstanceMoveGateTests
 {
     private const string Group = PlannerKit.Group;
@@ -153,6 +156,22 @@ public sealed partial class InstanceMoveGateTests
     }
 
     [Theory]
+    [InlineData(false, true, 1, "")]
+    [InlineData(false, true, 2, "a")]
+    [InlineData(true, true, 1, "noorigin_source_residue")]
+    [InlineData(false, false, 1, "noorigin_source_residue")]
+    public async Task Close_accepts_leftovers_of_a_cache_without_an_origin_only_when_it_need_not_keep_its_data(bool atMostOnce, bool acceptRefill, long count, string failure)
+    {
+        var input = WithSource(Ready(), Inventory(movable: count) with { Residue = new Dictionary<string, long> { ["a"] = count } });
+        var state = PlannerKit.State(KeyMoveStates.Copied, residue: new Dictionary<string, long> { ["a"] = 1 });
+        input = input with { Start = input.Start with { State = state }, Caches = [new InstanceMoveCacheRequirements("a", NoOrigin: true, AtMostOnce: atMostOnce, AcceptRefill: acceptRefill)] };
+
+        var failures = await InstanceMoveGates.CloseInventoryAsync(input, Ct);
+
+        failures.Select(f => f.Reason).Should().Equal(failure.Length == 0 ? [] : [failure]);
+    }
+
+    [Theory]
     [InlineData(true, false, false, false)]
     [InlineData(true, true, false, false)]
     [InlineData(true, false, true, false)]
@@ -179,6 +198,99 @@ public sealed partial class InstanceMoveGateTests
     {
         var input = Ready() with { Caches = [new InstanceMoveCacheRequirements("a", NoOrigin: noOrigin, AtMostOnce: atMostOnce, HardExpiry: hardExpiry)] };
         (await CheckAsync(input)).Should().Contain(f => f.Gate == "instance.broadcast_durability");
+    }
+
+    [Theory]
+    [InlineData(false, false, false, false, "passes", false)]
+    [InlineData(true, true, false, false, "passes", true)]
+    [InlineData(true, false, false, false, "unsupported", false)]
+    [InlineData(true, false, false, true, "proof", false)]
+    [InlineData(false, true, true, false, "unsupported", false)]
+    [InlineData(false, true, true, true, "proof", false)]
+    public async Task Only_a_cache_that_must_keep_its_data_needs_a_confirmed_side_to_start(bool noOrigin, bool acceptRefill, bool atMostOnce, bool durable, string start, bool alerted)
+    {
+        // The registration marks an at-most-once cache as having no origin too.
+        var cache = new InstanceMoveCacheRequirements("a", durable, noOrigin || atMostOnce, atMostOnce, AcceptRefill: acceptRefill);
+        var input = Ready() with { Caches = [cache] };
+        var proven = input with { Source = WithDurability(input.Source, RecordSide.Src), Destination = WithDurability(input.Destination, RecordSide.Dst) };
+
+        var decision = await DecideAsync(start == "proof" ? proven : input);
+
+        using var scope = new AssertionScope();
+        decision.Failures.Select(failure => failure.Reason).Should().Equal(start == "unsupported" ? ["unsupported_cache:a"] : []);
+        decision.RefillAccepted.Should().Equal(alerted ? ["a"] : []);
+        if (start == "proof")
+        {
+            (await CheckAsync(input)).Should().Contain(failure => failure.Reason == "src:wait_or_aof_unavailable:a");
+        }
+    }
+
+    [Fact]
+    public async Task A_refused_start_tells_of_no_accepted_refill()
+    {
+        var input = Ready() with { Caches = [new InstanceMoveCacheRequirements("a", NoOrigin: true, AcceptRefill: true), new InstanceMoveCacheRequirements("b", NoOrigin: true)] };
+
+        (await DecideAsync(input)).RefillAccepted.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_durable_start_on_an_unconfirmed_side_names_its_caches()
+    {
+        var input = Ready();
+        input = input with
+        {
+            Source = WithDurability(input.Source, RecordSide.Src),
+            Destination = WithDurability(input.Destination, RecordSide.Dst, wait: false),
+            Caches = [new InstanceMoveCacheRequirements("orders", Durable: true), new InstanceMoveCacheRequirements("plain"), new InstanceMoveCacheRequirements("locks", Durable: true, AtMostOnce: true)],
+        };
+
+        (await CheckAsync(input)).Select(failure => failure.Reason).Should().Contain("dst:wait_or_aof_unavailable:orders,locks");
+    }
+
+    [Theory]
+    [InlineData(false, true, false, 0)]
+    [InlineData(true, true, false, 0)]
+    [InlineData(true, false, false, 64)]
+    [InlineData(true, false, true, 64)]
+    public async Task The_start_waits_for_a_node_that_does_not_know_refill_moves(bool durable, bool acceptRefill, bool atMostOnce, int hashFields)
+    {
+        var input = WithoutRefillToken(Ready());
+        input = input with
+        {
+            Source = WithDurability(input.Source, RecordSide.Src),
+            Destination = WithDurability(input.Destination, RecordSide.Dst),
+            Caches = [new InstanceMoveCacheRequirements("a", durable, NoOrigin: true, AtMostOnce: atMostOnce, MaxHashFields: hashFields, AcceptRefill: acceptRefill)],
+        };
+
+        (await CheckAsync(input)).Should().ContainSingle()
+            .Which.Should().Be(new GateFailure(KeyMoveGateIds.InstanceFleet, "unsupported_cache_fleet:a"));
+    }
+
+    [Fact]
+    public async Task The_start_waits_for_an_earlier_build_that_writes_a_durable_hash_without_a_replica()
+    {
+        var input = WithoutRefillToken(Ready());
+        input = input with
+        {
+            Source = WithDurability(input.Source, RecordSide.Src),
+            Destination = WithDurability(input.Destination, RecordSide.Dst),
+            Caches = [new InstanceMoveCacheRequirements("a", Durable: true, MaxHashFields: 64)],
+        };
+
+        (await CheckAsync(input)).Should().ContainSingle()
+            .Which.Should().Be(new GateFailure(KeyMoveGateIds.InstanceFleet, "unsupported_cache_fleet:a"));
+    }
+
+    [Theory]
+    [InlineData(false, false, false, 0)]
+    [InlineData(true, false, false, 0)]
+    [InlineData(true, true, true, 0)]
+    [InlineData(false, false, false, 64)]
+    public async Task A_group_without_such_a_cache_does_not_need_the_token(bool noOrigin, bool acceptRefill, bool atMostOnce, int hashFields)
+    {
+        var input = WithoutRefillToken(Ready()) with { Caches = [new InstanceMoveCacheRequirements("a", NoOrigin: noOrigin, AtMostOnce: atMostOnce, MaxHashFields: hashFields, AcceptRefill: acceptRefill)] };
+
+        (await CheckAsync(input)).Should().NotContain(failure => failure.Gate == KeyMoveGateIds.InstanceFleet);
     }
 
     [Fact]
@@ -807,30 +919,7 @@ public sealed partial class InstanceMoveGateTests
         (await CheckAsync(Ready())).Should().NotContain(failure => failure.Gate == KeyMoveGateIds.StartAllowedKey);
     }
 
-    private static async Task<IReadOnlyList<GateFailure>> CheckAsync(InstanceMoveGateInput input, InstanceMoveGateSettings? settings = null) =>
-        (await InstanceMoveGates.BeforeStartAsync(WithViews(input) with { Settings = settings is null ? input.Settings : settings with { CapacityReserveBytes = input.Settings.CapacityReserveBytes } }, new StageDriverOptions(), Ct)).Failures;
-
-    private static async Task<IReadOnlyList<GateFailure>> CopyAsync(InstanceMoveGateInput input) =>
-        (await InstanceMoveGates.BeforeCopyAsync(WithViews(input), PlannerKit.Defaults, Ct)).Failures;
-
-    private static InstanceMoveGateInput WithViews(InstanceMoveGateInput input)
-    {
-        Func<string, CancellationToken, Task<InstanceSideView>> read = (_, _) => Task.FromResult(new InstanceSideView(input.Start.State, input.Start.Advertised, input.Start.ViewStable));
-        return input with
-        {
-            Source = input.Source with { ReadView = input.Source.ReadView ?? read },
-            Destination = input.Destination with { ReadView = input.Destination.ReadView ?? read },
-            ReadPlainWritesDrained = input.ReadPlainWritesDrained ?? (_ => Task.FromResult(input.PlainWritesDrained)),
-        };
-    }
-
-    private static InstanceMoveGateSide WithDurability(InstanceMoveGateSide side, RecordSide role, bool wait = true, bool aof = true, int replicas = 1) => side with
-    {
-        ReadPreflight = _ => Task.FromResult(new InstanceMovePreflight([], [new InstanceMemoryReading(role, side.TimeProvider.GetUtcNow(), new PrimaryMemory(PlannerKit.UnlimitedPrimary.Endpoint, 0, 1000), replicas, aof) { DatasetBytes = 400, DatasetKeys = 40 }])),
-        ReadWaitProof = wait ? _ => Task.FromResult<InstanceWaitProof?>(new InstanceWaitProof(role, Generation, side.TimeProvider.GetUtcNow(), [PlannerKit.UnlimitedPrimary.Endpoint])) : null,
-    };
-
-    private static InstanceMoveGateInput Ready()
+    internal static InstanceMoveGateInput Ready()
     {
         var start = PlannerKit.Input(PlannerKit.State(), [PlannerKit.Advert("node", acks: PlannerKit.State())]);
         var time = new ManualTimeProvider(start.Now);
@@ -845,8 +934,14 @@ public sealed partial class InstanceMoveGateTests
         {
             ReadGeneration = _ => Task.FromResult<ServerGeneration?>(Generation),
             CapabilityGeneration = Generation,
+            ReadStartWait = (_, _) => Task.FromResult<InstanceDurabilityReading?>(Reading(RecordSide.Src, time)),
         };
-        var destination = source with { ReadClaim = _ => Claim(), ReadPreflight = _ => Task.FromResult(Preflight(time.GetUtcNow(), RecordSide.Dst)) };
+        var destination = source with
+        {
+            ReadClaim = _ => Claim(),
+            ReadPreflight = _ => Task.FromResult(Preflight(time.GetUtcNow(), RecordSide.Dst)),
+            ReadStartWait = (_, _) => Task.FromResult<InstanceDurabilityReading?>(Reading(RecordSide.Dst, time)),
+        };
         var input = new InstanceMoveGateInput(
             start,
             source,
@@ -867,6 +962,41 @@ public sealed partial class InstanceMoveGateTests
         };
         return WithAdverts(input, InstanceMoveRegistrationEvidence.OldLibraryRemoved, InstanceMoveRegistrationEvidence.SlotIndependent);
     }
+
+    private static Task<InstanceGateDecision> DecideAsync(InstanceMoveGateInput input) =>
+        InstanceMoveGates.BeforeStartAsync(WithViews(input), new StageDriverOptions(), Ct);
+
+    private static InstanceMoveGateInput WithoutRefillToken(InstanceMoveGateInput input)
+    {
+        var adverts = input.Start.Advertised.Select(PlannerKit.Earlier).ToArray();
+        return input with { Start = input.Start with { Fresh = adverts, Advertised = adverts } };
+    }
+
+    private static async Task<IReadOnlyList<GateFailure>> CheckAsync(InstanceMoveGateInput input, InstanceMoveGateSettings? settings = null) =>
+        (await InstanceMoveGates.BeforeStartAsync(WithViews(input) with { Settings = settings is null ? input.Settings : settings with { CapacityReserveBytes = input.Settings.CapacityReserveBytes } }, new StageDriverOptions(), Ct)).Failures;
+
+    private static async Task<IReadOnlyList<GateFailure>> CopyAsync(InstanceMoveGateInput input) =>
+        (await InstanceMoveGates.BeforeCopyAsync(WithViews(input), PlannerKit.Defaults, Ct)).Failures;
+
+    private static InstanceMoveGateInput WithViews(InstanceMoveGateInput input)
+    {
+        Func<string, CancellationToken, Task<InstanceSideView>> read = (_, _) => Task.FromResult(new InstanceSideView(input.Start.State, input.Start.Advertised, input.Start.ViewStable));
+        return input with
+        {
+            Source = input.Source with { ReadView = input.Source.ReadView ?? read },
+            Destination = input.Destination with { ReadView = input.Destination.ReadView ?? read },
+            ReadPlainWritesDrained = input.ReadPlainWritesDrained ?? (_ => Task.FromResult(input.PlainWritesDrained)),
+        };
+    }
+
+    private static InstanceMoveGateSide WithDurability(InstanceMoveGateSide side, RecordSide role, bool wait = true, bool aof = true, int replicas = 1) => side with
+    {
+        ReadPreflight = _ => Task.FromResult(new InstanceMovePreflight([], [new InstanceMemoryReading(role, side.TimeProvider.GetUtcNow(), new PrimaryMemory(PlannerKit.UnlimitedPrimary.Endpoint, 0, 1000), replicas, aof) { DatasetBytes = 400, DatasetKeys = 40 }])),
+        ReadWaitProof = wait ? _ => Task.FromResult<InstanceWaitProof?>(Proof(role, side.TimeProvider)) : null,
+        ReadStartWait = (_, _) => Task.FromResult<InstanceDurabilityReading?>(Reading(role, side.TimeProvider) with { Proof = wait ? Proof(role, side.TimeProvider) : null }),
+    };
+
+    private static InstanceWaitProof Proof(RecordSide role, TimeProvider time) => new(role, Generation, time.GetUtcNow(), [PlannerKit.UnlimitedPrimary.Endpoint]);
 
     private static InstanceMoveGateInput WithSource(InstanceMoveGateInput input, InstanceInventory inventory) =>
         input with { Source = input.Source with { Inventory = (_, _, _) => Task.FromResult((inventory, false)) } };

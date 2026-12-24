@@ -9,6 +9,8 @@ internal static class ApprovalKinds
     public const string DrainDiscard = "drain_discard";
     public const string StreamGroupAbandon = "stream_group_abandon";
     public const string StreamDrainDiscard = "stream_drain_discard";
+    public const string UnconfirmedWrites = "unconfirmed_writes";
+    public const string UnconfirmedWritesConfirmation = "go on without a replica and accept that a failover can lose the last writes";
     public const string StreamGroupAbandonConfirmation = "skip a consumer group of the drained stream that has no live consumer";
     public const string StreamDrainDiscardConfirmation = "delete the drained stream with the entries it still holds";
     public const string ForceInitConfirmation = "start the group off and accept possible data loss";
@@ -23,5 +25,6 @@ internal static class ApprovalKinds
         [StreamDrainDiscard] = StreamDrainDiscardConfirmation,
         [EnableInstanceMove] = EnableInstanceMoveConfirmation,
         [ForceInit] = ForceInitConfirmation,
+        [UnconfirmedWrites] = UnconfirmedWritesConfirmation,
     };
 }

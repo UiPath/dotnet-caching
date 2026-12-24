@@ -3,6 +3,8 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export LC_ALL=C
+# The longest a shard may run; the hang timer below is what catches a stall.
+shard_minutes=15
 dry_run=false
 coverage=true
 tfms=(net10.0 net11.0)
@@ -121,7 +123,9 @@ done
 # Each integration process owns all six endpoints, including both replica pairs.
 echo "Cores: $(nproc), shards: ${#apps[@]}"
 started=$SECONDS
+# Each server starts by the full path of its binary, which DEBUG CRASH-AND-RECOVER needs to start it again.
 docker run -d --name "$container" --network host redis:7 sh -c '
+  server=$(command -v redis-server)
   for base do
     [ "$base" -ne 0 ] || continue
     for offset in 0 1 2 3 4 5; do
@@ -131,7 +135,7 @@ docker run -d --name "$container" --network host redis:7 sh -c '
         1) set -- --replicaof 127.0.0.1 "$base" ;;
         5) set -- --replicaof 127.0.0.1 "$((base + 4))" ;;
       esac
-      redis-server --port "$((base + offset))" --dir "/tmp/$((base + offset))" \
+      "$server" --port "$((base + offset))" --dir "/tmp/$((base + offset))" \
         --bind 127.0.0.1 --save "" --appendonly no \
         --enable-debug-command yes --repl-diskless-sync-delay 0 "$@" &
     done
@@ -170,7 +174,7 @@ for i in "${!apps[@]}"; do
     # dotnet test starts the runner on the testing platform, which owns the trx, coverage and class filter.
     # The hang timer restarts on every test event, so it measures a stall; no test here goes quiet for 3m unless it is hung.
     # The dump is taken well before the outer timeout, and its log names the tests still running.
-    exec timeout 10m dotnet test --project "${projects[i]}" --framework "${frameworks[i]}" -c Release --no-build \
+    exec timeout "${shard_minutes}m" dotnet test --project "${projects[i]}" --framework "${frameworks[i]}" -c Release --no-build \
       --filter-class "${classes[@]}" \
       --results-directory "$results/${names[i]}" --report-xunit-trx --output Detailed \
       --hangdump --hangdump-timeout 3m --hangdump-type Mini "${options[@]}"
@@ -203,7 +207,7 @@ if ((${#failed[@]})); then
   for entry in "${failed[@]}"; do
     i=${entry%%:*} code=${entry#*:}
     echo "${names[i]} (exit code $code):"
-    if ((code == 124)); then echo "  The shard ran past 10 minutes and was stopped."; fi
+    if ((code == 124)); then echo "  The shard ran past $shard_minutes minutes and was stopped."; fi
     sed -E 's/\x1b\[[0-9;]*m//g' "$results/${names[i]}/output.log" | grep -E '^failed ' | sed 's/^/  /' || true
     for hang in "$results/${names[i]}"/*_hang.log; do
       [[ -e "$hang" ]] || continue

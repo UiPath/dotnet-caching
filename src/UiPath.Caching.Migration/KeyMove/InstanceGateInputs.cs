@@ -37,7 +37,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             sides.Dst,
             [group],
             [.. gates.Groups.Where(other => other != group)],
-            [.. readers.Caches.Where(cache => cache.Group == group).Select(Requirements)],
+            RequirementsOf(group),
             gates.Broadcast,
             gates.Maintainer(group),
             gates.KeySpacesValid,
@@ -55,8 +55,13 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             DestinationClockRegressionBound = gates.ClockRegressionBound,
             ReadPlainWritesDrained = ct => PlainWritesDrainedAsync(group, ct),
             ReadCanary = readers.ReadCanary,
+            ReplicaModes = readers.ReplicaModes,
         };
     }
+
+    /// <summary>What the gates need to know about the caches of the group.</summary>
+    public IReadOnlyList<InstanceMoveCacheRequirements> RequirementsOf(string group) =>
+        [.. readers.Caches.Where(cache => cache.Group == group).Select(cache => Requirements(cache, gates.StreamCaches.Contains(cache.Name)))];
 
     /// <summary>Reads the source adverts on a leader pass and feeds the source stability tracker, so the time a view has been stable counts from when the leader first saw it and not from the first pass that reaches a gate. The read is one more of a node list per pass, and its adverts go to the planner; null when the read failed.</summary>
     public Task<IReadOnlyList<NodeAdvert>?> ObserveSourceAsync(string group, CancellationToken cancellationToken) =>
@@ -109,6 +114,18 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
 
         return null;
     }
+
+    /// <summary>What the gates need to know about a cache of the group.</summary>
+    internal static InstanceMoveCacheRequirements Requirements(KeyMoveCache cache, bool streams) => new(
+        cache.Name,
+        cache.Durable,
+        cache.NoOrigin,
+        cache.AtMostOnce,
+        cache.HardExpiry,
+        Sets: cache.Kind == KeyMoveKind.Set,
+        Streams: streams,
+        MaxHashFields: cache.Kind == KeyMoveKind.Hash ? cache.MaxHashFields ?? InstancePromotionOptions.DefaultMaxHashFields : 0,
+        AcceptRefill: cache.AcceptRefill);
 
     /// <summary>The start failure when a fresh node, an older one included, advertises other factory cache prefixes than this node's.</summary>
     internal static GateFailure? PrefixFleetRefusal(InstanceMoveGateSettings settings, string group, IReadOnlyList<NodeAdvert> fresh)
@@ -195,16 +212,6 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         }
     }
 
-    private InstanceMoveCacheRequirements Requirements(KeyMoveCache cache) => new(
-        cache.Name,
-        cache.Durable,
-        cache.NoOrigin,
-        cache.AtMostOnce,
-        cache.HardExpiry,
-        Sets: cache.Kind == KeyMoveKind.Set,
-        Streams: gates.StreamCaches.Contains(cache.Name),
-        MaxHashFields: cache.Kind == KeyMoveKind.Hash ? cache.MaxHashFields ?? InstancePromotionOptions.DefaultMaxHashFields : 0);
-
     private async Task<bool> PlainWritesDrainedAsync(string group, CancellationToken cancellationToken)
     {
         var stored = await readers.DestinationState.ReadAsync(group, cancellationToken).ConfigureAwait(false);
@@ -234,7 +241,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
         var topology = source ? node.SourceTopology : node.DestinationTopology;
         var scanner = new MasterScanner(raw.Multiplexer.GetServers, topology, raw.Database, string.Empty, time, ScanRetryDelay, pace: pace);
         var durable = readers.Caches.Any(cache => cache.Group == group && cache.Durable);
-        var hashCap = readers.Caches.Where(cache => cache.Group == group).Select(Requirements).DefaultIfEmpty().Max(requirements => requirements?.MaxHashFields ?? 0);
+        var hashCap = readers.Caches.Where(cache => cache.Group == group).Select(cache => Requirements(cache, streams: false)).DefaultIfEmpty().Max(requirements => requirements?.MaxHashFields ?? 0);
         return InstanceMoveGateSide.FromReaders(
             side,
             source ? readers.SourceClaim : readers.DestinationClaim,
@@ -243,7 +250,7 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             _views.Observer(side),
             new InstanceInventoryReader(scanner, source ? gates.Source : gates.Destination, raw, gates.Registration, time, hashCap: hashCap, allowedKeys: source ? gates.Settings.AllowedSourceKeys : gates.Settings.AllowedDestinationKeys, allowedPrefixes: AllowedPrefixesBeforeStart(gates)),
             node.Generations,
-            new PreflightChecker(topology, state, time),
+            new PreflightChecker(topology, state.For(side), time),
             capabilities.Of(side),
             capabilities.GenerationOf(side),
             primaryOnly: true,
@@ -252,7 +259,8 @@ internal sealed class InstanceGateInputs(InstanceGateParts gates, InstanceNodePa
             durable ? cancellationToken => readers.WaitProof(group, side, cancellationToken) : null,
             options,
             source ? _srcFlags : _dstFlags,
-            _views.Forgetter(side));
+            _views.Forgetter(side),
+            readers.StartWait is { } start ? (generation, cancellationToken) => start(group, side, generation, cancellationToken) : null);
     }
 
     // The sides of a group over one source connection and one capability probe; Changed is when they replaced the sides of another.

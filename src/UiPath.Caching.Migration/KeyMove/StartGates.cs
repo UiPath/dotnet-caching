@@ -18,7 +18,7 @@ internal static class StartGates
 
     public static readonly string[] ReverseGates = [KeyMoveGateIds.StartKeyMoveSupport, KeyMoveGateIds.StartCutovers, KeyMoveGateIds.StartNodeList, KeyMoveGateIds.StartSnapshotFreshness];
 
-    private static readonly Regex StableTiming = new(@"(?<=^|,)((?:start\.node_list|close\.node_readiness|instance\.drain_readiness):(?:(?:src|dst):)?view_changed(?::(?:src|dst))?):stable=\d+s/\d+s", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    private static readonly Regex StableTiming = new(@"(?<=^|,|" + InstanceTransitionSequence.GateBlockedDetail + @": )((?:start\.node_list|close\.node_readiness|instance\.drain_readiness):(?:(?:src|dst):)?view_changed(?::(?:src|dst))?):stable=\d+s/\d+s", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     public static List<GateFailure> Readiness(StepInput i, StageDriverOptions options, bool sidesOnInstances = false, string? side = null)
     {

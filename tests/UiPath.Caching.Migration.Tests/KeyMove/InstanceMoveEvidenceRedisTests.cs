@@ -450,7 +450,7 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
         settings[$"{Section}:DefaultTopic"] = KnownTopicNames.RedisStreams;
         settings[$"{Section}:Broadcast:RedisStreams:Enabled"] = "true";
         settings[$"{Section}:Broadcast:RedisPubSub:Enabled"] = "false";
-        settings[$"{Section}:KeyMove:ExpectedReplicasPerMaster"] = "0";
+        settings[$"{Section}:KeyMove:ExpectedReplicasPerMaster"] = TwoServerFixture.Replicas;
         if (stableWindow is { } window)
         {
             settings[$"{Section}:KeyMove:NodeListStableWindow"] = window.ToString("c", System.Globalization.CultureInfo.InvariantCulture);

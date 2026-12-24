@@ -11,6 +11,7 @@ internal sealed partial class InstanceWitness(
     ILogger? logger = null)
 {
     internal const string ReplicaUnconfirmed = "replica_unconfirmed";
+    internal const string ReplicaUnconfirmedRefused = "replica_unconfirmed_refused";
     private const string PeerWitnessUnverified = "The peer witness could not be verified.";
     private const string LocalTokenUnverified = "The local effect token could not be verified.";
 

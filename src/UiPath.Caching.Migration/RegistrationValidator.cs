@@ -162,6 +162,19 @@ internal static class RegistrationValidator
         return true;
     }
 
+    /// <summary>The replica count of one side of an instance move, null when unset; unlike the shared setting, an empty value is refused.</summary>
+    internal static int? ReadSideReplicas(IConfigurationSection side)
+    {
+        var setting = side.GetSection(ExpectedReplicasPerMasterSetting);
+        var empty = setting.Value is { } text && string.IsNullOrWhiteSpace(text);
+        if (empty || setting.GetChildren().Any() || !TryReadReplicas(side, out var replicas))
+        {
+            throw new InvalidOperationException($"{setting.Path} must be a whole number, 0 or more: the replicas each Redis primary of that instance is configured with.");
+        }
+
+        return replicas;
+    }
+
     /// <summary>The attested policy name, trimmed; null when it is unset.</summary>
     internal static string? ReadEvictionPolicy(IConfigurationSection keyMove) =>
         keyMove[EvictionPolicySetting] is { } text && !string.IsNullOrWhiteSpace(text) ? text.Trim() : null;

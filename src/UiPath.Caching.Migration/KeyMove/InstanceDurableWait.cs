@@ -26,6 +26,9 @@ internal sealed class InstanceDurableWait(Func<RecordSide, Func<RedisKey, long, 
         return time.GetElapsedTime(stopped) < options.Recheck || Interlocked.CompareExchange(ref _stoppedAt[(int)side], time.GetTimestamp(), stopped) != stopped;
     }
 
+    /// <summary>Takes the side as failing from now, until the recheck time or a confirmed reading.</summary>
+    public void Stop(RecordSide side) => Volatile.Write(ref _stoppedAt[(int)side], time.GetTimestamp());
+
     public long Mark(RecordSide side) => side == RecordSide.Src ? changes.SourceCurrent : changes.DestinationCurrent;
 
     public async Task<bool> ConfirmAsync(RecordSide side, RedisKey key, long mark, CancellationToken cancellationToken)
@@ -45,7 +48,7 @@ internal sealed class InstanceDurableWait(Func<RecordSide, Func<RedisKey, long, 
         }
         else if (InstanceDurabilityProbe.SaysWaitFails(reading.Reason))
         {
-            Volatile.Write(ref _stoppedAt[(int)reading.Side], time.GetTimestamp());
+            Stop(reading.Side);
         }
     }
 
@@ -70,7 +73,7 @@ internal sealed class InstanceDurableWait(Func<RecordSide, Func<RedisKey, long, 
                     return !changes.ChangedSince(side, mark);
                 }
             }
-            catch (Exception ex) when (ex is RedisException or TimeoutException)
+            catch (Exception ex) when (ex is RedisException or RedisCommandException or TimeoutException)
             {
                 // Not confirmed: the next attempt, or an unknown outcome.
             }

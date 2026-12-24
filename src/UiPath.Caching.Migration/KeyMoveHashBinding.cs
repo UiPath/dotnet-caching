@@ -5,4 +5,16 @@ internal sealed record KeyMoveHashBinding<T>(IKeyMoveHashCodec<T> InPlace, IKeyM
     where T : class
 {
     public KeyMoveOptions Options { get; init; } = new();
+
+    /// <inheritdoc cref="KeyMoveBinding{T}.Durable"/>
+    public bool Durable { get; init; }
+
+    /// <inheritdoc cref="KeyMoveBinding{T}.AtMostOnce"/>
+    public bool AtMostOnce { get; init; }
+
+    /// <inheritdoc cref="KeyMoveBinding{T}.AcceptRefill"/>
+    public bool AcceptRefill { get; init; }
+
+    /// <inheritdoc cref="KeyMoveBinding{T}.HardExpiry"/>
+    public bool HardExpiry { get; init; }
 }

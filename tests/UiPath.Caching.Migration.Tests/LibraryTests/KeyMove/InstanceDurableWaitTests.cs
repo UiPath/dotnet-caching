@@ -95,7 +95,6 @@ public sealed class InstanceDurableWaitTests : IDisposable
 
     [Theory]
     [InlineData(InstanceDurabilityProbe.WaitUnconfirmed + ":h:1", false, true)]
-    [InlineData(InstanceDurabilityProbe.NoReplica + ":h:1", false, true)]
     [InlineData(InstanceDurabilityProbe.GenerationUnreadable, false, false)]
     [InlineData(InstanceDurabilityProbe.ProbeFailed + ":h:1", false, false)]
     [InlineData(InstanceDurabilityProbe.AppendOnlyOff + ":h:1", false, false)]

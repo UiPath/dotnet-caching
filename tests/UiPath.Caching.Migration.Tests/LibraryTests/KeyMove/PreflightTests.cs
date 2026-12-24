@@ -66,7 +66,9 @@ public class PreflightTests(RedisContainerFixture fixture)
         kit.Topology.Probe = _ => new MasterProbe(0, "noeviction");
         var result = await preflight.CheckInstanceAsync(RecordSide.Src, kit.Time, TestContext.Current.CancellationToken);
 
-        result.Failures.Should().ContainSingle().Which.Code.Should().Be("replica_unhealthy");
+        result.Failures.Should().BeEmpty("the gate that has the mode of the side judges the replicas");
+        var judged = await PreflightChecker.WithReplicaVerdictsAsync(result, () => ValueTask.FromResult(false));
+        judged.Failures.Should().ContainSingle().Which.Code.Should().Be("replica_unhealthy");
         var sample = result.Memory.Should().ContainSingle().Subject;
         sample.Side.Should().Be(RecordSide.Src);
         sample.At.Should().Be(kit.Time.GetUtcNow());
@@ -79,6 +81,68 @@ public class PreflightTests(RedisContainerFixture fixture)
         var unsettled = await preflight.CheckInstanceAsync(RecordSide.Dst, kit.Time, TestContext.Current.CancellationToken);
         unsettled.Failures.Should().ContainSingle().Which.Code.Should().Be("cluster_layout_incomplete");
         unsettled.Memory.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task An_in_place_side_without_a_count_still_blocks()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, new KeyMoveStateOptions { EvictionPolicy = "noeviction" });
+
+        var result = await kit.Preflight.CheckAsync(replicasOnly: true, CancellationToken.None);
+
+        result.Failures.Should().ContainSingle().Which.Code.Should().Be("replicas_unknown");
+    }
+
+    [Fact]
+    public async Task An_in_place_side_that_refuses_ROLE_does_not_start_with_a_count_of_zero()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, new KeyMoveStateOptions { ExpectedReplicasPerMaster = 0, EvictionPolicy = "noeviction" });
+        var refusal = new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'role' command");
+        kit.Topology.Probe = _ => new MasterProbe(null, "noeviction") { RoleRefusal = refusal };
+
+        var check = () => kit.Preflight.CheckAsync(replicasOnly: true, CancellationToken.None);
+
+        (await check.Should().ThrowAsync<RedisServerException>()).Which.Should().BeSameAs(refusal);
+    }
+
+    [Fact]
+    public async Task The_destination_of_an_instance_move_that_refuses_WAIT_is_still_read()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true);
+        kit.Topology.Probe = _ => new MasterProbe(0, null);
+        kit.Topology.BeforeWait = (_, _) => throw RefusedWait();
+
+        var result = await kit.Preflight.CheckAsync(replicasOnly: false, readMemoryLimit: true, CancellationToken.None, destinationConfirms: () => ValueTask.FromResult(false));
+
+        result.Failures.Should().BeEmpty("the durability probe judges the replicas, and the policy comes from the INFO read after WAIT");
+        result.Memory.Should().ContainSingle().Which.UsedBytes.Should().BePositive();
+    }
+
+    [Fact]
+    public async Task An_in_place_side_that_refuses_WAIT_does_not_start()
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, Attested);
+        kit.Topology.BeforeWait = (_, _) => throw RefusedWait();
+
+        var result = await kit.Preflight.CheckAsync(replicasOnly: false, CancellationToken.None);
+
+        result.Failures.Should().ContainSingle().Which.Code.Should().Be("wait_unavailable");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_WAIT_the_destination_does_not_answer_still_blocks(bool timeout)
+    {
+        await using var kit = await StateKit.StandaloneAsync(fixture, useScripts: true, Attested);
+        Exception failure = timeout
+            ? new RedisTimeoutException(CommandFlags.None, "The WAIT timed out.", CommandStatus.Sent)
+            : new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "The connection was lost.");
+        kit.Topology.BeforeWait = (_, _) => throw failure;
+
+        var result = await kit.Preflight.CheckAsync(replicasOnly: false, readMemoryLimit: true, CancellationToken.None, destinationConfirms: () => ValueTask.FromResult(false));
+
+        result.Failures.Should().ContainSingle().Which.Code.Should().Be("wait_unavailable");
     }
 
     [Theory]
@@ -321,4 +385,7 @@ public class PreflightTests(RedisContainerFixture fixture)
 
         result.Ok.Should().BeTrue();
     }
+
+    private static RedisServerException RefusedWait() =>
+        new(RedisErrorKind.None, CommandFlags.None, "NOPERM this user has no permissions to run the 'wait' command");
 }

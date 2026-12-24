@@ -28,10 +28,20 @@ internal sealed class MultiplexerTopology(
     public async Task<MasterProbe> ProbeAsync(EndPoint master, CancellationToken cancellationToken)
     {
         var server = application.GetServer(master);
-        var replicas = await ConnectedReplicasAsync(server).WaitAsync(cancellationToken).ConfigureAwait(false);
+        int? replicas = null;
+        RedisServerException? refusal = null;
+        try
+        {
+            replicas = await ConnectedReplicasAsync(server).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (RedisServerException ex) when (RedisUtils.IsServerRefusal(ex))
+        {
+            refusal = ex;
+        }
+
         var policy = await ConfigEvictionPolicyAsync(server, cancellationToken).ConfigureAwait(false)
             ?? await InfoEvictionPolicyAsync(server, cancellationToken).ConfigureAwait(false);
-        return new MasterProbe(replicas, policy);
+        return new MasterProbe(replicas, policy) { RoleRefusal = refusal };
     }
 
     public async Task<bool> IdentityReadableAsync(EndPoint master, CancellationToken cancellationToken)

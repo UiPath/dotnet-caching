@@ -271,6 +271,18 @@ public class StepPlannerForwardTests
         Takes(refill, "X5", "S5", "fwd", 1);
     }
 
+    [Theory]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public void Only_a_group_on_instances_never_counts_an_at_most_once_cache_as_refilled(bool instance, bool atMostOnce, bool refilled)
+    {
+        var cache = new KeyMoveCache("a", PlannerKit.Group, true, atMostOnce, true, null, "*", key => key, key => key, "*", key => key, key => key);
+        var facts = new RegisteredGroupFacts([cache], instanceGroups: instance ? [PlannerKit.Group] : null);
+
+        facts.AllAcceptRefill(PlannerKit.Group, ["a"]).Should().Be(refilled);
+    }
+
     [Fact]
     public async Task X4_and_X5_are_never_taken_without_the_flag_asking()
     {

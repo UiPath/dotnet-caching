@@ -228,6 +228,22 @@ public sealed class InstanceMoveClientSelectionTests : RouterTestBase
         (requirements.Durable, requirements.HardExpiry).Should().Be((durable, hardExpiry));
     }
 
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, false)]
+    public void The_client_takes_the_refill_and_claim_declarations_of_the_cache(bool noOrigin, bool atMostOnce, bool acceptRefill)
+    {
+        var cache = new KeyMoveCache("items", Group, noOrigin, atMostOnce, acceptRefill, null, "*", key => key, key => key, "*", key => key, key => key);
+        var binder = new KeyMoveBinder(new Codecs(), new Codecs(), [cache]);
+        var routed = Routed(version: false, bound: false);
+
+        routed.Prepare(Parts(new FakeMigrationCache()) with { Binder = binder, InstanceMoves = _ => InstanceMoveRuntimeStub.Detached(Clock) }).Commit();
+
+        var requirements = ((InstanceMoveClient<Item>)routed.Library).Requirements;
+        (requirements.NoOrigin, requirements.AtMostOnce, requirements.AcceptRefill).Should().Be((noOrigin, atMostOnce, acceptRefill));
+    }
+
     private static StateRecord Preparing() =>
         new(KeyMoveStates.Preparing, MoverPasses.Forward, 1, "id1", true, 1, string.Empty, null, "items", StateRecord.HashOfCaches("items"), string.Empty, string.Empty, string.Empty, string.Empty);
 

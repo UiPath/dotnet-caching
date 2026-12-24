@@ -182,7 +182,7 @@ public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixtu
         var dst = InterceptingProxy.Wrap(kit.DstDb, (method, _) =>
             method.Name == "get_Multiplexer" ? mux : InterceptingProxy.Proceed);
         await using var conns = new SideConnections(kit.SrcDb, dst, kit.Options);
-        var sequence = new InstanceTransitionSequence(kit.Placement, conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, kit.Options, kit.Time);
+        var sequence = new InstanceTransitionSequence(kit.Placement, conns, kit.DstState, kit.SrcWriter, _ => kit.DstMaster, kit.Views, kit.Generations, kit.Options, kit.Time, replicas: TwoServerKit.UnconfirmedModes());
 
         var result = await sequence.DstPreflightAsync(kit.Group, TestContext.Current.CancellationToken);
 
@@ -311,6 +311,7 @@ public sealed class InstanceTransitionSequenceReviewTests(TwoServerFixture fixtu
     public async Task A_resume_starts_past_the_stored_commit_marker_so_an_unconfirmed_write_is_skipped_not_stuck()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstReplicaFree: false));
+        kit.HideReplicas();
         var seeded = await kit.SeedAsync();
         var target = TwoServerKit.Target(seeded);
         var stop = new SequenceOptions(SkipBarriers: true, BeforeCommit: _ => Task.FromResult<TransitionResult?>(new TransitionResult(TransitionOutcome.BarrierStuck)));

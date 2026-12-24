@@ -193,6 +193,23 @@ public sealed class HashRegistrationTests : RouterTestBase
         prepare.Should().Throw<InvalidOperationException>().WithMessage("*'u'*binding*");
     }
 
+    [Theory]
+    [InlineData(true, false, true, false, false)]
+    [InlineData(true, true, true, false, false)]
+    [InlineData(true, false, false, true, false)]
+    [InlineData(false, false, false, false, true)]
+    public void The_instance_hash_client_takes_the_refill_claim_durable_and_hard_expiry_declarations_of_the_cache(bool noOrigin, bool atMostOnce, bool acceptRefill, bool durable, bool hardExpiry)
+    {
+        var cache = new KeyMoveCache("h", "g", noOrigin, atMostOnce, acceptRefill, null, "p*", k => k, k => k, "n*", k => "standard:" + k, k => k, Kind: KeyMoveKind.Hash) { Durable = durable, HardExpiry = hardExpiry };
+        var binder = new KeyMoveBinder(new Strings(), new Strings(), [cache], new KeyMoveOptions { MaxHashFields = Cap }, new KeyMoveValueClasses(), new Hashes(), new Hashes());
+        var routed = new RoutedHashCache<Item>(NewCore(), Hash("h"));
+
+        routed.Prepare(HashParts() with { Binder = binder, InstanceMoves = _ => KeyMove.InstanceMoveRuntimeStub.Detached(new ManualTimeProvider(DateTimeOffset.UnixEpoch)) }).Commit();
+
+        var requirements = ((InstanceMoveHashClient<Item>)routed.Library).Requirements;
+        (requirements.NoOrigin, requirements.AtMostOnce, requirements.AcceptRefill, requirements.Durable, requirements.HardExpiry).Should().Be((noOrigin, atMostOnce, acceptRefill, durable, hardExpiry));
+    }
+
     [Fact]
     public void The_plain_library_path_is_given_the_hash_cache_and_its_shared_tier()
     {

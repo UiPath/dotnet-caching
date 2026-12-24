@@ -61,6 +61,20 @@ public sealed class InstanceGateInputsTests
         InstanceGateInputs.AllowsAdmin(connection).Should().Be(allows);
     }
 
+    [Theory]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, true, true, true)]
+    public void The_requirements_of_a_registered_cache_keep_its_refill_and_claim_declarations(bool noOrigin, bool atMostOnce, bool acceptRefill, bool mustKeep)
+    {
+        var cache = new KeyMoveCache("a", PlannerKit.Group, noOrigin, atMostOnce, acceptRefill, null, "*", key => key, key => key, "*", key => key, key => key);
+
+        var requirements = InstanceGateInputs.Requirements(cache, streams: false);
+
+        (requirements.NoOrigin, requirements.AtMostOnce, requirements.AcceptRefill, requirements.MustKeep).Should().Be((noOrigin, atMostOnce, acceptRefill, mustKeep));
+    }
+
     [Fact]
     public async Task The_capability_snapshot_reads_the_generations_before_it_probes()
     {

@@ -41,6 +41,7 @@ For AWS and Google Cloud IAM tokens, see [cloud IAM authentication](../recipes/c
 - `SELECT` ignored: the library logs one error.
 - A cluster entry endpoint (Azure Managed Redis): counted once, not as an extra shard.
 - `PUBSUB NUMSUB` that is not a client count (Azure Managed Redis): Pub/Sub writes stay JSON unless `AssumeAllNodesCanRead` is set.
+- A server that hides or has no replicas: an instance move asks `WAIT`. With no answer, or with `WAIT` refused, it goes on with an alert, and caches that must keep their data cannot move. Allow `WAIT` for the user before a new start. See [Replicas of an instance move](../how-to/key-move.md#replicas-of-an-instance-move).
 
 ## Known limits per server
 

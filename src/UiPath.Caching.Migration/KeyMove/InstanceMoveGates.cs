@@ -45,16 +45,22 @@ internal static partial class InstanceMoveGates
     public static async Task<IReadOnlyList<GateFailure>> CloseInventoryAsync(InstanceMoveGateInput input, CancellationToken cancellationToken) =>
         (await CloseAsync(input, new StageDriverOptions(), new GateWindow(Clock: input.Time), cancellationToken).ConfigureAwait(false)).Failures;
 
+    // An older node refuses the writes of a refill cache or a must-keep hash and leaves the old value in place, which a reader then takes as current, and it does not wait for a durable hash.
+    internal static IEnumerable<GateFailure> OlderNodeWrites(IReadOnlyList<InstanceMoveCacheRequirements> caches, IReadOnlyList<NodeAdvert> fresh) =>
+        fresh.All(node => node.Has(NodeAdvert.SendsRefillAndKeptHashWrites))
+            ? []
+            : caches.Where(cache => cache.OlderNodeRefusesWrites || cache.OlderNodeSkipsWait).Select(cache => new GateFailure(KeyMoveGateIds.InstanceFleet, $"unsupported_cache_fleet:{cache.Cache}"));
+
     /// <summary>The close gate's decision, with the leftover report that goes with its failures; for tests.</summary>
     internal static Task<InstanceGateDecision> CloseDecisionAsync(InstanceMoveGateInput input, CancellationToken cancellationToken) =>
         CloseAsync(input, new StageDriverOptions(), new GateWindow(Clock: input.Time), cancellationToken);
 
-    /// <summary>The destination's standard keys, less the group's own records: its admission and slot controls and, when allowed, its receiving streams.</summary>
+    /// <summary>The destination's standard keys, less every durability probe key and the group's own records: its admission and slot controls and, when allowed, its receiving streams.</summary>
     internal static GateFailure? DestinationNotEmpty(InstanceInventory destination, string group, bool allowStreams)
     {
         var slots = destination.SlotControlsByGroup.GetValueOrDefault(group);
         var extraControls = destination.Classes.GetValueOrDefault(InstanceKeyClass.Control) - destination.AdmissionControlsByGroup.GetValueOrDefault(group);
-        var records = destination.TransferRecords + destination.SlotControls - slots + extraControls + destination.Classes.GetValueOrDefault(InstanceKeyClass.Lock);
+        var records = destination.TransferRecords + destination.SlotControls - slots + extraControls + destination.Classes.GetValueOrDefault(InstanceKeyClass.Lock) - destination.DurabilityProbes;
         var foreign = destination.Classes.GetValueOrDefault(InstanceKeyClass.ForeignSource);
         var drainKeys = destination.DrainKeys - (allowStreams ? destination.ReceivingStreams : 0);
         return StartGates.StandardEmpty((destination.Movable + drainKeys + records + foreign, destination.Invalid > 0), DestinationEmpty);
@@ -64,31 +70,14 @@ internal static partial class InstanceMoveGates
         InstanceMoveGateInput input, StageDriverOptions options, GateWindow window, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!input.Settings.ForeignSourceListingIsValid)
+        if (InvalidSettings(input.Settings) is { } invalid)
         {
-            return new InstanceGateDecision([new GateFailure(SourceInventory, "invalid_foreign_source_key_settings")]);
+            return new InstanceGateDecision([invalid]);
         }
 
-        if (!input.Settings.LeftoversAreValid || !input.Settings.ForeignKeysAreValid)
-        {
-            return new InstanceGateDecision([new GateFailure(SourceInventory, "invalid_leftover_settings")]);
-        }
-
-        if (!input.Settings.CapacityIsValid)
-        {
-            return new InstanceGateDecision([new GateFailure(CapacityGate, "invalid_capacity_settings")]);
-        }
-
-        // Only a fresh start validates this node's settings; a recovered pending start carries the keys it stored.
-        if (window.Pending is null && input.AllowedKeyRefusal is { } refused)
+        if (FreshStartRefusal(input, window) is { } refused)
         {
             return new InstanceGateDecision([refused]);
-        }
-
-        // As the allowed keys, the caps are this node's own settings: only a fresh start asks the fleet to agree on them.
-        if (window.Pending is null && input.LeftoverFleetRefusal is { } disagreement)
-        {
-            return new InstanceGateDecision([disagreement]);
         }
 
         if (CheckGateReaders(input, window) is { } unavailable)
@@ -118,7 +107,36 @@ internal static partial class InstanceMoveGates
             }
         }
 
-        return Decide(input, options, window, generations, failures, "X1");
+        var decision = Decide(input, options, window, generations, failures, "X1");
+        return decision.Failures.Count > 0
+            ? decision
+            : decision with { RefillAccepted = [.. input.Caches.Where(cache => cache.RefillAccepted).Select(cache => cache.Cache)] };
+    }
+
+    private static GateFailure? InvalidSettings(InstanceMoveGateSettings settings)
+    {
+        if (!settings.ForeignSourceListingIsValid)
+        {
+            return new GateFailure(SourceInventory, "invalid_foreign_source_key_settings");
+        }
+
+        if (!settings.LeftoversAreValid || !settings.ForeignKeysAreValid)
+        {
+            return new GateFailure(SourceInventory, "invalid_leftover_settings");
+        }
+
+        return settings.CapacityIsValid ? null : new GateFailure(CapacityGate, "invalid_capacity_settings");
+    }
+
+    private static GateFailure? FreshStartRefusal(InstanceMoveGateInput input, GateWindow window)
+    {
+        // A recovered pending start carries the allowed keys it stored, and asks the fleet nothing about this node's caps.
+        if (window.Pending is not null)
+        {
+            return null;
+        }
+
+        return input.AllowedKeyRefusal ?? input.LeftoverFleetRefusal;
     }
 
     private static async Task<InstanceGateDecision> SwitchAsync(
@@ -163,6 +181,7 @@ internal static partial class InstanceMoveGates
             }
         }
 
+        await CheckWritesWaitAsync(input, window, failures, cancellationToken).ConfigureAwait(false);
         return Decide(input, options, window, generations, failures, "X2");
     }
 
@@ -311,15 +330,42 @@ internal static partial class InstanceMoveGates
     {
         window.IncludeClaimRead(input.Time, options);
         await CheckExclusivityAsync(input, source, destination, OwnStartClaim(input, window), failures, cancellationToken).ConfigureAwait(false);
-        if (failures.Count != 0)
+        var excluded = failures.Count != 0;
+
+        Func<CancellationToken, ValueTask<bool>> sourceConfirms;
+        Func<CancellationToken, ValueTask<bool>> destinationConfirms;
+
+        // A recovered pending start stored its modes before its first write, and records the ones it approved. A fresh one reads them beside the claims, so a refusal names both.
+        if (window.Pending is { } pending)
+        {
+            await CheckStoredModesAsync(input, pending, failures, cancellationToken).ConfigureAwait(false);
+            sourceConfirms = token => ResumedConfirmsAsync(input, pending, RecordSide.Src, token);
+            destinationConfirms = token => ResumedConfirmsAsync(input, pending, RecordSide.Dst, token);
+        }
+        else
+        {
+            var (sourceSide, destinationSide) = await CheckReplicasAsync(input, generations, failures, cancellationToken).ConfigureAwait(false);
+            window.Replicas = sourceSide is not null && destinationSide is not null ? (sourceSide.Change, destinationSide.Change) : null;
+            sourceConfirms = _ => ValueTask.FromResult(sourceSide?.Change.Judged != ReplicaMode.Unconfirmed);
+            destinationConfirms = _ => ValueTask.FromResult(destinationSide?.Change.Judged != ReplicaMode.Unconfirmed);
+
+            // A durable start takes its proof from the reading that gave the mode: a later one could prove a side whose mode says no replica confirms.
+            input = input with
+            {
+                Source = input.Source with { ReadWaitProof = _ => Task.FromResult(sourceSide?.Proof) },
+                Destination = input.Destination with { ReadWaitProof = _ => Task.FromResult(destinationSide?.Proof) },
+            };
+        }
+
+        if (excluded)
         {
             return;
         }
 
         var plainWritesDrained = await ReadAsync(OffGate, ReadPlainWritesAsync, failures).ConfigureAwait(false);
         input = input with { PlainWritesDrained = plainWritesDrained };
-        var src = await ReadStartSideAsync(input.Source, RecordSide.Src, input.Caches, failures, cancellationToken).ConfigureAwait(false);
-        var dst = await ReadStartSideAsync(input.Destination, RecordSide.Dst, input.Caches, failures, cancellationToken).ConfigureAwait(false);
+        var src = await ReadStartSideAsync(input.Source, RecordSide.Src, input.Caches, sourceConfirms, failures, cancellationToken).ConfigureAwait(false);
+        var dst = await ReadStartSideAsync(input.Destination, RecordSide.Dst, input.Caches, destinationConfirms, failures, cancellationToken).ConfigureAwait(false);
         var (srcView, dstView) = await ReadViewsAsync(input, failures, cancellationToken).ConfigureAwait(false);
         if (!await SameGenerationsAsync(input, generations, failures, cancellationToken).ConfigureAwait(false))
         {
@@ -394,8 +440,8 @@ internal static partial class InstanceMoveGates
             await CheckAuthoritativeStateAsync(input, window, failures, cancellationToken).ConfigureAwait(false);
         }
 
-        var src = await ReadStartSideAsync(input.Source, RecordSide.Src, input.Caches, failures, cancellationToken).ConfigureAwait(false);
-        var dst = await ReadStartSideAsync(input.Destination, RecordSide.Dst, input.Caches, failures, cancellationToken).ConfigureAwait(false);
+        var src = await ReadStartSideAsync(input.Source, RecordSide.Src, input.Caches, token => WritesWaitAsync(input, RecordSide.Src, token), failures, cancellationToken).ConfigureAwait(false);
+        var dst = await ReadStartSideAsync(input.Destination, RecordSide.Dst, input.Caches, token => WritesWaitAsync(input, RecordSide.Dst, token), failures, cancellationToken).ConfigureAwait(false);
         var drain = InstanceCapabilityGates.NeedsDrain(input, source);
         var checkFleet = window.AuthorizesTransition || drain;
         var (srcView, dstView) = checkFleet ? await ReadViewsAsync(input, failures, cancellationToken).ConfigureAwait(false) : default;
@@ -422,6 +468,7 @@ internal static partial class InstanceMoveGates
         CheckMemoryAge(src.Preflight, input.Source, RecordSide.Src, now, failures);
         CheckMemoryAge(dst.Preflight, input.Destination, RecordSide.Dst, now, failures);
         CheckDurability(input, options, src, dst, generations, now, failures);
+        await CheckWritesWaitAsync(input, window, failures, cancellationToken).ConfigureAwait(false);
         window.Include(options, src, dst);
     }
 
@@ -503,11 +550,11 @@ internal static partial class InstanceMoveGates
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseInventory, "unclassified_source_residue"));
         }
-        else if (caches.Any(cache => cache.NoOrigin && inventory.Residue.GetValueOrDefault(cache.Cache) > 0))
+        else if (caches.Any(cache => cache.MustKeep && inventory.Residue.GetValueOrDefault(cache.Cache) > 0))
         {
             failures.Add(new GateFailure(KeyMoveGateIds.CloseInventory, "noorigin_source_residue"));
         }
-        // Origin-backed caps are quantitative. Treat the observed count as an upper estimate.
+        // What is left is lost or refilled, so the cap only bounds its count. Treat the observed count as an upper estimate.
         else if (CloseGates.Inventory(state, inventory.Residue) is { } grown)
         {
             failures.Add(grown);
@@ -728,10 +775,10 @@ internal static partial class InstanceMoveGates
     }
 
     private static async Task<InstanceMovePreflight?> ReadPreflightAsync(
-        InstanceMoveGateSide side, RecordSide role, List<GateFailure> failures, CancellationToken cancellationToken)
+        InstanceMoveGateSide side, RecordSide role, Func<CancellationToken, ValueTask<bool>> confirms, List<GateFailure> failures, CancellationToken cancellationToken)
     {
         var label = SideCapabilities.Label(role);
-        var evidence = await ReadAsync(KeyMoveGateIds.StartServerPreflight, () => side.ReadPreflight(cancellationToken), failures, label).ConfigureAwait(false);
+        var evidence = await ReadAsync(KeyMoveGateIds.StartServerPreflight, JudgedAsync, failures, label).ConfigureAwait(false);
         if (evidence is null)
         {
             return null;
@@ -745,6 +792,11 @@ internal static partial class InstanceMoveGates
         }
 
         return evidence;
+
+        async Task<InstanceMovePreflight> JudgedAsync() =>
+            await PreflightChecker.WithReplicaVerdictsAsync(await side.ReadPreflight(cancellationToken).ConfigureAwait(false), ConfirmsAsync).ConfigureAwait(false);
+
+        ValueTask<bool> ConfirmsAsync() => confirms(cancellationToken);
     }
 
     private static bool MemoryIsCurrent(IReadOnlyList<InstanceMemoryReading> readings, SideCapabilities? capabilities, RecordSide role, DateTimeOffset now) =>

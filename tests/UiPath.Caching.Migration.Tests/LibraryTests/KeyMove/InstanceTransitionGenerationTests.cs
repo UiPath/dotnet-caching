@@ -1308,6 +1308,31 @@ public sealed class InstanceTransitionGenerationTests(TwoServerFixture fixture)
     }
 
     [Fact]
+    public async Task A_resumed_transition_that_its_gate_refuses_names_the_gates_and_their_reasons()
+    {
+        await using var kit = await TwoServerKit.CreateAsync(fixture);
+        var prior = await kit.SeedAsync();
+        var target = TwoServerKit.Target(prior);
+        var ct = TestContext.Current.CancellationToken;
+        var held = await kit.RunAsync(prior, target, new SequenceOptions(BeforeDurable: _ => Task.FromResult<TransitionResult?>(new(TransitionOutcome.BarrierStuck))));
+        held.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        var refusing = new SequenceOptions
+        {
+            RecheckInstanceGate = (_, _, _) => Task.FromResult(new InstanceGateDecision(
+                [new GateFailure("start.node_list", "view_changed:stable=3s/240s"), new GateFailure("instance.broadcast_durability", "dst:wait_or_aof_unavailable:c1")])),
+        };
+
+        var result = await kit.ResumeAsync(kit.Group, refusing, ct);
+
+        result.Outcome.Should().Be(TransitionOutcome.BarrierStuck);
+        result.Detail.Should().Be("the pending transition needs current gate evidence: start.node_list:view_changed:stable=3s/240s,instance.broadcast_durability:dst:wait_or_aof_unavailable:c1");
+
+        // The time a view has been stable changes on every pass, so it is no part of the key of the alert.
+        StartGates.WithoutTiming("transition.barrier:" + result.Detail).Should().Be(
+            "transition.barrier:the pending transition needs current gate evidence: start.node_list:view_changed,instance.broadcast_durability:dst:wait_or_aof_unavailable:c1");
+    }
+
+    [Fact]
     public async Task A_transition_without_destination_barrier_admin_refuses_before_writing()
     {
         await using var kit = await TwoServerKit.CreateAsync(fixture, new TwoServerKit.KitOptions(DstAllowsAdmin: false));

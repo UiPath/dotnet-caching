@@ -1,7 +1,9 @@
 namespace UiPath.Caching.Migration.KeyMove;
 
-internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveKeyNames names, ISetDrain? sets = null, Func<string, bool>? onInstances = null)
+internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveKeyNames names, ISetDrain? sets = null, Func<string, bool>? onInstances = null, ReplicaCommandParts? replicas = null)
 {
+    private const int ApprovalWrites = 3;
+
     public Task<InitResult> InitAsync(string group, IEnumerable<string> cacheIds, CancellationToken cancellationToken) => store.InitAsync(group, cacheIds, cancellationToken);
 
     public Task<bool> HoldAsync(string group, string reason) => store.SetHoldAsync(group, HoldKind.Operator, reason);
@@ -49,6 +51,40 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
     public Task<ApproveResult> AbandonAsync(string group, string confirm, string operatorId, CancellationToken cancellationToken) =>
         ApproveAsync(group, ApprovalKinds.Abandon, confirm, operatorId, cancellationToken);
 
+    /// <summary>Stores <c>unconfirmed</c> for a side of the open instance move; false when there is none, when a cache must keep its data, or when the move changed meanwhile.</summary>
+    internal async Task<bool> AcceptUnconfirmedWritesAsync(RecordSide side, string confirm, string operatorId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(operatorId);
+        if (confirm != ApprovalKinds.UnconfirmedWritesConfirmation)
+        {
+            throw new ArgumentException($"Going on without a replica needs exactly this text: \"{ApprovalKinds.UnconfirmedWritesConfirmation}\".", nameof(confirm));
+        }
+
+        if (replicas is not { } parts)
+        {
+            return false;
+        }
+
+        var moving = await MovingGroupsAsync(parts, cancellationToken).ConfigureAwait(false);
+        if (RefusedForKeptData(parts, moving))
+        {
+            return false;
+        }
+
+        foreach (var (group, state) in moving)
+        {
+            // A claim that is live under the state's token is the open move; the claim refuses a second one.
+            if (state.Claim.Length > 0 &&
+                await parts.ReadClaim(group, cancellationToken).ConfigureAwait(false) is { IsLive: true } claim && claim.Token == state.Claim)
+            {
+                var held = new ReplicaModeClaim(group, claim.Status, claim.Token);
+                return await LowerAsync(parts, side, state, held, operatorId, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return false;
+    }
+
     internal Task<InitResult> EnableInstanceMoveAsync(string group, string confirm, CancellationToken cancellationToken)
     {
         if (confirm != ApprovalKinds.EnableInstanceMoveConfirmation)
@@ -70,6 +106,107 @@ internal sealed class StageCommands(StateStore store, MoveScripts scripts, MoveK
         }
 
         return store.ForceInitializeAsync(group, cacheIds, new ForcedInitialization(operatorId, reason), cancellationToken);
+    }
+
+    private static bool RefusedForKeptData(ReplicaCommandParts parts, IReadOnlyList<(string Group, StateRecord State)> moving)
+    {
+        var refused = false;
+        foreach (var (group, state) in moving)
+        {
+            var registered = parts.Caches.Where(cache => cache.Group == group).Select(cache => InstanceGateInputs.Requirements(cache, streams: false)).ToArray();
+
+            // A durable cache counts too: the application asked for a confirmed write. A cache of the move that this node does not register may be either.
+            var kept = registered
+                .Where(cache => cache.MustKeep || cache.Durable)
+                .Select(cache => cache.Cache)
+                .Concat(state.CacheIds.Except(registered.Select(cache => cache.Cache), StringComparer.Ordinal))
+                .ToArray();
+            if (kept.Length > 0)
+            {
+                parts.Alert?.Invoke(new KeyMoveAlert(group, InstanceWitness.ReplicaUnconfirmedRefused, string.Join(',', kept)));
+                refused = true;
+            }
+        }
+
+        return refused;
+    }
+
+    private static string Lowered(RecordSide side, string id, ReplicaMode source, ReplicaMode destination) =>
+        StateRecord.FormatApprovedModes(
+            id,
+            side == RecordSide.Src ? ReplicaMode.Unconfirmed : source,
+            side == RecordSide.Dst ? ReplicaMode.Unconfirmed : destination);
+
+    private async Task<IReadOnlyList<(string Group, StateRecord State)>> MovingGroupsAsync(ReplicaCommandParts parts, CancellationToken cancellationToken)
+    {
+        var moving = new List<(string, StateRecord)>();
+        foreach (var group in parts.Groups)
+        {
+            if (await store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is { } state && state is not { State: KeyMoveStates.Off, Durable: true } && !state.MoveFinished)
+            {
+                moving.Add((group, state));
+            }
+        }
+
+        return moving;
+    }
+
+    private async Task<bool> LowerAsync(
+        ReplicaCommandParts parts, RecordSide side, StateRecord state, ReplicaModeClaim claim, string operatorId, CancellationToken cancellationToken)
+    {
+        // Up to the commit marker the leader raises the stored mode back to the approved one, so that goes first: a command that stops in between leaves a start that still waits.
+        if (await LowerApprovalAsync(side, claim.Group, state, cancellationToken).ConfigureAwait(false) is not { } approvalLowered)
+        {
+            return false;
+        }
+
+        var stored = await parts.Modes.ReadAsync(side, cancellationToken).ConfigureAwait(false);
+        // A mode that is unconfirmed already is swapped too: the swap is what notices a claim that changed since it was read.
+        var swapped = await parts.Modes.SwapAsync(side, ReplicaMode.Unconfirmed, stored, claim, cancellationToken).ConfigureAwait(false);
+        if (approvalLowered || (swapped && stored != ReplicaMode.Unconfirmed))
+        {
+            parts.Alert?.Invoke(new KeyMoveAlert(
+                claim.Group,
+                InstanceWitness.ReplicaUnconfirmed,
+                $"{SideCapabilities.Label(side)}: operator {operatorId} let the move go on without a replica's confirmation, a failover can lose its last writes"));
+        }
+
+        return swapped;
+    }
+
+    // Whether the approval of the side was lowered; null when it could not be. A command for the other side writes the same field.
+    private async Task<bool?> LowerApprovalAsync(RecordSide side, string group, StateRecord state, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; attempt <= ApprovalWrites; attempt++)
+        {
+            if (state.UncommittedApprovedModes is not var (source, destination) || (side == RecordSide.Src ? source : destination) != ReplicaMode.Confirmed)
+            {
+                return false;
+            }
+
+            var lowered = Lowered(side, state.Id, source, destination);
+            var written = await scripts.FieldsAsync(
+                names.State(group), state.Id, [(StateFields.ApprovedReplicaModes, lowered)], [], uncommittedAt: (StateFields.ApprovedReplicaModes, state.Field(StateFields.ApprovedReplicaModes)))
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            // A marker set since the state was read leaves only the stored mode to lower.
+            if (written is MoveScripts.Written or MoveScripts.CommitAlreadyBegun)
+            {
+                return written == MoveScripts.Written;
+            }
+
+            // A move abandoned and started again since is not the one the operator accepted.
+            if (written != MoveScripts.FieldChanged ||
+                await store.ReadAsync(group, cancellationToken).ConfigureAwait(false) is not { } current ||
+                current.Id != state.Id || current.Claim != state.Claim)
+            {
+                return null;
+            }
+
+            state = current;
+        }
+
+        return null;
     }
 
     private bool Applies(string group, string kind, StateRecord state) => kind switch

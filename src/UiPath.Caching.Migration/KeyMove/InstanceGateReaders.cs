@@ -10,4 +10,8 @@ internal sealed record InstanceGateReaders(
     Func<string, RecordSide, CancellationToken, Task<InstanceWaitProof?>> WaitProof)
 {
     public Func<string, StateRecord, CancellationToken, Task<InstanceCanaryEvidence?>>? ReadCanary { get; init; }
+
+    public Func<string, RecordSide, ServerGeneration?, CancellationToken, Task<InstanceDurabilityReading?>>? StartWait { get; init; }
+
+    public ReplicaRules? ReplicaModes { get; init; }
 }

@@ -78,6 +78,17 @@ internal sealed class KeyMoveOperations(Router router, KeyMoveSetup setup) : IKe
         return (KeyMoveApproval)(int)result;
     }
 
+    public Task<bool> AcceptUnconfirmedWritesAsync(KeyMoveInstance instance, string confirm, string operatorId, CancellationToken cancellationToken = default)
+    {
+        var side = instance switch
+        {
+            KeyMoveInstance.Source => RecordSide.Src,
+            KeyMoveInstance.Destination => RecordSide.Dst,
+            _ => throw new ArgumentOutOfRangeException(nameof(instance), instance, "Not an instance of a move."),
+        };
+        return Runtime().Commands.AcceptUnconfirmedWritesAsync(side, confirm, operatorId, cancellationToken);
+    }
+
     public Task<KeyMoveApproval> ApproveStreamGroupAbandonAsync(string group, string stream, string consumerGroup, string confirm, string operatorId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(consumerGroup);

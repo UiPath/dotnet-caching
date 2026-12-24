@@ -18,6 +18,12 @@ internal sealed record InstanceNodeParts(
     /// <summary>The streams of each group; null retires none.</summary>
     public InstanceStreamParts? Streams { get; init; }
 
+    /// <summary>For tests: wraps the store of the replica modes; null uses it as it is.</summary>
+    public Func<IReplicaModes, IReplicaModes>? Modes { get; init; }
+
+    /// <summary>Takes each durability reading of the leader's probes; null drops them.</summary>
+    public Action<InstanceDurabilityReading>? ReadingTaken { get; init; }
+
     /// <summary>What the host knows of the gates; null leaves the node without gate inputs.</summary>
     public InstanceGateParts? Gates { get; init; }
 }

@@ -75,9 +75,12 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             var prefix = node.Setup.LibraryPrefix;
             // Only the source's slot probe runs inside its connector prefix. A destination probed outside it before, so probing it inside
             // could change its record names under a move already running. A source with an untagged prefix could not move before.
-            Task<SideCapabilities> ProbeAsync(RecordSide side, CancellationToken ct) =>
-                SideProbe.ProbeConnectorAsync(side == RecordSide.Src ? src : dst, prefix, prefix + "*", side == RecordSide.Src ? views.SourcePrefix : string.Empty, ct);
-            var probed = await CapabilitySnapshot.ReadAsync(generations, ProbeAsync, cancellationToken).ConfigureAwait(false);
+            // Only the start asks a side that shows no replica, listed or hidden, on the move's own connection: a later probe runs during traffic.
+            Task<CapabilitySnapshot> ReadCapabilitiesAsync(SideConnections? unlistedWaitOn, CancellationToken token) => CapabilitySnapshot.ReadAsync(
+                generations,
+                (side, ct) => SideProbe.ProbeConnectorAsync(side == RecordSide.Src ? src : dst, prefix, prefix + "*", side == RecordSide.Src ? views.SourcePrefix : string.Empty, unlistedWaitOn?.Barrier(side), ct),
+                token);
+            var probed = await ReadCapabilitiesAsync(barriers, cancellationToken).ConfigureAwait(false);
             var srcCaps = probed.Source;
             var dstCaps = probed.Destination;
             var placement = new MovePlacement(views, options.App, prefix, srcCaps, dstCaps, IsCluster(dst), IsCluster(src));
@@ -121,8 +124,9 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
             {
                 // The mover writes through the effect connections, as the caches' own writes do.
                 Movers = new InstanceMoverParts(effectWitness, sides, effectChanges),
+                ReadingTaken = wait.Observe,
                 Gates = options.Gates is { } gates
-                    ? GatesOf(options, gates, node.Setup.KeySpace, (views.SourcePrefix, views.DestinationPrefix), (srcSide, dstSide), probed, ct => CapabilitySnapshot.ReadAsync(generations, ProbeAsync, ct), node.Setup.Caches, node.Setup.RoutedScanPatterns, node.Setup.Composer)
+                    ? GatesOf(options, gates, node.Setup.KeySpace, (views.SourcePrefix, views.DestinationPrefix), (srcSide, dstSide), probed, ct => ReadCapabilitiesAsync(unlistedWaitOn: null, ct), node.Setup.Caches, node.Setup.RoutedScanPatterns, node.Setup.Composer)
                     : null,
             });
             return new InstanceMoveHost(options, node, placement, parts, effects, transports, owned, time);
@@ -317,7 +321,7 @@ internal sealed class InstanceMoveHost : IInstanceMoveRuntime, IInstanceKeyScan,
         prefix,
         true,
         caps.Version,
-        state.ExpectedReplicasPerMaster,
+        state.For(side).ExpectedReplicasPerMaster,
         barrierWait: state.BarrierWait,
         time: time,
         configurationFactory: cancellationToken => new ValueTask<ConfigurationOptions>(SideConnections.ConfigurationOfAsync(connector, cancellationToken)));

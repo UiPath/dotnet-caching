@@ -7,9 +7,14 @@ internal sealed partial class ServerBarrier
     internal async Task<RecordWrite> WriteAdmittedControlsAsync(
         IReadOnlyList<RecordOp> ops, string prefix, Func<EndPoint, CancellationToken, Task<RecoveryWatchConnection>> openWatch, CancellationToken cancellationToken)
     {
+        if (await BeginRunAsync().ConfigureAwait(false) is not { } read)
+        {
+            return Refused(RecordWrite.NoCode);
+        }
+
         if (ops.Count == 1)
         {
-            return await WriteAdmittedMasterAsync(ops, prefix, openWatch, cancellationToken).ConfigureAwait(false);
+            return await WriteAdmittedMasterAsync(read, ops, prefix, openWatch, cancellationToken).ConfigureAwait(false);
         }
 
         // A Src barrier can carry more than one master's slots. The admitted run id identifies
@@ -17,7 +22,7 @@ internal sealed partial class ServerBarrier
         var confirmed = Refused(RecordWrite.NoCode);
         foreach (var primary in ops.GroupBy(static op => op.AdmittedControl?.RecoveryGeneration))
         {
-            confirmed = await WriteAdmittedMasterAsync(primary.ToArray(), prefix, openWatch, cancellationToken).ConfigureAwait(false);
+            confirmed = await WriteAdmittedMasterAsync(read, primary.ToArray(), prefix, openWatch, cancellationToken).ConfigureAwait(false);
             if (!confirmed.Confirmed)
             {
                 return confirmed;
@@ -30,6 +35,11 @@ internal sealed partial class ServerBarrier
     internal async Task<RecordWrite> WriteBoundPublicationAsync(
         BoundPublication publication, Func<EndPoint, CancellationToken, Task<RecoveryWatchConnection>> openWatch, CancellationToken cancellationToken)
     {
+        if (await BeginRunAsync().ConfigureAwait(false) is not { } read)
+        {
+            return Refused(RecordWrite.NoCode);
+        }
+
         try
         {
             if (await ResolveAsync(publication.State).ConfigureAwait(false) is not { } target)
@@ -45,7 +55,7 @@ internal sealed partial class ServerBarrier
                 return Refused(code);
             }
 
-            var outcome = await ConfirmAsync(target with { Server = server }, written, nodeList: null).ConfigureAwait(false);
+            var outcome = await ConfirmAsync(read, target with { Server = server }, written, nodeList: null).ConfigureAwait(false);
             return new RecordWrite(outcome ?? BarrierOutcome.NotConfirmed, code, null, Proof: written.Proof);
         }
         catch (Exception ex) when (Transient(ex) || ex is TimeoutException)
@@ -82,7 +92,7 @@ internal sealed partial class ServerBarrier
     }
 
     private async Task<RecordWrite> WriteAdmittedMasterAsync(
-        IReadOnlyList<RecordOp> ops, string prefix, Func<EndPoint, CancellationToken, Task<RecoveryWatchConnection>> openWatch, CancellationToken cancellationToken)
+        ReplicaRule read, IReadOnlyList<RecordOp> ops, string prefix, Func<EndPoint, CancellationToken, Task<RecoveryWatchConnection>> openWatch, CancellationToken cancellationToken)
     {
         try
         {
@@ -94,7 +104,7 @@ internal sealed partial class ServerBarrier
             // Every op in this batch was routed to one master. WATCH, the generation read, and EXEC are
             // sent to that exact socket. A new primary cannot inherit the WATCH or receive its EXEC.
             await using var connection = await openWatch(target.Server.EndPoint, cancellationToken).ConfigureAwait(false);
-            return await WriteAndConfirmAdmissionAsync(target with { Server = connection.Server }, ops, prefix, cancellationToken).ConfigureAwait(false);
+            return await WriteAndConfirmAdmissionAsync(read, target with { Server = connection.Server }, ops, prefix, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (Transient(ex) || ex is TimeoutException)
         {
@@ -102,7 +112,7 @@ internal sealed partial class ServerBarrier
         }
     }
 
-    private async Task<RecordWrite> WriteAndConfirmAdmissionAsync(Target target, IReadOnlyList<RecordOp> ops, string prefix, CancellationToken cancellationToken)
+    private async Task<RecordWrite> WriteAndConfirmAdmissionAsync(ReplicaRule read, Target target, IReadOnlyList<RecordOp> ops, string prefix, CancellationToken cancellationToken)
     {
         var server = target.Server;
         Proven? proof = null;
@@ -122,7 +132,7 @@ internal sealed partial class ServerBarrier
 
         var code = written > 0 ? MoveScripts.Written : MoveScripts.AlreadyWrittenOrOlder;
         if (proof is { } held && Equals(await database.IdentifyEndpointAsync(ops[0].Key, Master).ConfigureAwait(false), server.EndPoint) &&
-            await ConfirmAsync(target, held, nodeList: null).ConfigureAwait(false) is { } outcome)
+            await ConfirmAsync(read, target, held, nodeList: null).ConfigureAwait(false) is { } outcome)
         {
             return new RecordWrite(outcome, code, null, Proof: held.Proof);
         }
