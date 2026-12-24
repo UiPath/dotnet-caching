@@ -1,7 +1,5 @@
 using System.Buffers;
 using MessagePack;
-using MessagePack.Formatters;
-using MessagePack.Resolvers;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
@@ -13,7 +11,7 @@ using UiPath.Caching.Telemetry;
 namespace UiPath.Caching.Tests.MessagePack;
 
 [Collection(WriterPoolCollection.Name)]
-public class MessagePackOutOfMemoryTests(ITestContextAccessor testContextAccessor)
+public partial class MessagePackOutOfMemoryTests(ITestContextAccessor testContextAccessor)
 {
     private static readonly ManualTimeProvider Clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
@@ -21,8 +19,7 @@ public class MessagePackOutOfMemoryTests(ITestContextAccessor testContextAccesso
 
     private readonly MessagePackValueSerializer _serializer = new(new MessagePackValueSerializerOptions
     {
-        SerializerOptions = MessagePackSerializerOptions.Standard.WithResolver(
-            CompositeResolver.Create([new ExhaustedFormatter()], [ContractlessStandardResolver.Instance])),
+        SerializerOptions = new MessagePackSerializerOptions(MessagePackFormatterFactory.Combine(new ExhaustedFormatterFactory(), MessagePackFormatterFactory.Default.WithContractless())),
     });
 
     private CancellationToken Token => testContextAccessor.Current.CancellationToken;
@@ -120,10 +117,21 @@ public class MessagePackOutOfMemoryTests(ITestContextAccessor testContextAccesso
     }
 #pragma warning restore S2094
 
-    public sealed class ExhaustedFormatter : IMessagePackFormatter<Exhausted?>
+    public sealed partial class ExhaustedFormatterFactory : MessagePackFormatterFactory
     {
-        public void Serialize(ref MessagePackWriter writer, Exhausted? value, MessagePackSerializerOptions options) => throw new OutOfMemoryException();
+        public override object? CreateFormatter<TWriteBuffer, TReadBuffer>(Type type) =>
+            type == typeof(Exhausted) ? new ExhaustedFormatter<TWriteBuffer, TReadBuffer>() : null;
+    }
 
-        public Exhausted? Deserialize(ref MessagePackReader reader, MessagePackSerializerOptions options) => throw new OutOfMemoryException();
+    public sealed partial class ExhaustedFormatter<TWriteBuffer, TReadBuffer> : IMessagePackFormatter<TWriteBuffer, TReadBuffer, Exhausted?>
+    {
+        public void Initialize(MessagePackFormatterResolver resolver)
+        {
+            // It never gets as far as a nested value.
+        }
+
+        public void Serialize(ref TWriteBuffer buffer, ref SerializeState state, Exhausted? value) => throw new OutOfMemoryException();
+
+        public void Deserialize(ref TReadBuffer buffer, ref DeserializeState state, ref Exhausted? value) => throw new OutOfMemoryException();
     }
 }

@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.Json;
 using MessagePack;
-using MessagePack.Resolvers;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
@@ -809,7 +808,7 @@ public sealed class KeyMoveCodecTests(RedisFixture fixture) : IAsyncLifetime
         {
             builder.AddRedisConnection();
             builder.AddRedis();
-            builder.AddMessagePackSerializer(configure: o => o.SerializerOptions = MessagePackSerializerOptions.Standard.WithResolver(ContractlessStandardResolverAllowPrivate.Instance));
+            builder.AddMessagePackSerializer(configure: o => o.SerializerOptions = new MessagePackSerializerOptions(MessagePackFormatterFactory.Default.WithContractless(allowPrivate: true)));
         });
         var registration = new RouterCacheRegistration<Item>
         {

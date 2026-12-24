@@ -413,6 +413,22 @@ public class RedisHashCacheSerializerTests(ITestContextAccessor testContextAcces
     }
 
     [Fact]
+    public async Task A_field_that_fails_to_serialize_throws_from_SetAsync_and_GetOrAdd()
+    {
+        var registry = new ValueSerializerRegistry([RegistryEntry.Of("bad", new ThrowingValueSerializer())]);
+        var sut = Create(registry);
+        var written = CaptureWrites();
+        _database.HashGetAllAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns([]);
+        var policy = ReadingPolicy(registry, "bad");
+        var fields = new Dictionary<string, string?> { ["a"] = "x" };
+
+        await FluentActions.Awaiting(async () => await sut.SetAsync("k", fields, new HashCacheEntryOptions(_time.GetUtcNow().AddMinutes(5)), policy, Token)).Should().ThrowAsync<NotSupportedException>();
+        await FluentActions.Awaiting(async () => await sut.GetOrAddAsync<string>("k", _ => Task.FromResult<IDictionary<string, string?>>(fields), _time.GetUtcNow().AddMinutes(1), HashCacheSetOption.HashReplace, policy, Token)).Should().ThrowAsync<NotSupportedException>();
+
+        written.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task A_tagged_hash_makes_a_hash_replace_get_or_add_replace_the_whole_key()
     {
         var sut = Create(out _);

@@ -1,5 +1,6 @@
 using System.Buffers;
 using MessagePack;
+using SerializerFoundation;
 using UiPath.Caching.MessagePack;
 
 namespace UiPath.Caching.Tests.MessagePack;
@@ -10,7 +11,7 @@ public class MessagePackCompressionTests
 
     private readonly MessagePackValueSerializer _serializer = new(new MessagePackValueSerializerOptions { CompressionThresholdBytes = Threshold });
 
-    private delegate void WriteAction(ref MessagePackWriter writer);
+    private delegate void WriteAction(ref BufferWriterWriteBuffer writer);
 
     [Fact]
     public void Below_threshold_writes_id_0x02()
@@ -221,7 +222,7 @@ public class MessagePackCompressionTests
         var value = new string('a', 10 * Threshold);
         var (id, bytes) = Write(value);
 
-        var read = MessagePackSerializer.Deserialize<string>(bytes, MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.Lz4BlockArray), TestContext.Current.CancellationToken);
+        var read = MessagePackSerializer.Deserialize<string>(bytes, MessagePackSerializerOptions.Default.WithLz4BlockArray());
 
         id.Should().Be(0x03);
         read.Should().Be(value);
@@ -256,10 +257,10 @@ public class MessagePackCompressionTests
         var value = string.Concat(Enumerable.Range(0, 16_000).Select(i => $"row-{i % 17};"));
         var (id, bytes) = Write(value);
 
-        var reader = new MessagePackReader(bytes);
+        using var reader = new MessagePackReader(bytes);
         id.Should().Be(0x03);
         reader.ReadArrayHeader().Should().Be(2);
-        reader.ReadExtensionFormatHeader().TypeCode.Should().Be(98);
+        reader.ReadExtHeader().TypeCode.Should().Be(98);
     }
 
     [Fact]
@@ -268,8 +269,8 @@ public class MessagePackCompressionTests
         var bytes = Build((ref w) =>
         {
             w.WriteArrayHeader(1);
-            w.WriteExtensionFormatHeader(new ExtensionHeader(98, 0));
-            w.Write(new byte[3]);
+            w.WriteExtHeader(98, 0);
+            w.WriteBinary(new byte[3]);
         });
 
         var act = () => Read<string>(0x03, bytes);
@@ -283,8 +284,8 @@ public class MessagePackCompressionTests
         var bytes = Build((ref w) =>
         {
             w.WriteArrayHeader(2);
-            w.Write(5);
-            w.Write(new byte[3]);
+            w.WriteInt32(5);
+            w.WriteBinary(new byte[3]);
         });
 
         var act = () => Read<string>(0x03, bytes);
@@ -298,9 +299,9 @@ public class MessagePackCompressionTests
         var bytes = Build((ref w) =>
         {
             w.WriteArrayHeader(2);
-            w.WriteExtensionFormatHeader(new ExtensionHeader(99, 1));
+            w.WriteExtHeader(99, 1);
             w.WriteRaw([0x05]);
-            w.Write(new byte[3]);
+            w.WriteBinary(new byte[3]);
         });
 
         var act = () => Read<string>(0x03, bytes);
@@ -314,9 +315,9 @@ public class MessagePackCompressionTests
         var bytes = Build((ref w) =>
         {
             w.WriteArrayHeader(2);
-            w.WriteExtensionFormatHeader(new ExtensionHeader(98, 1));
+            w.WriteExtHeader(98, 1);
             w.WriteRaw([0xFF]);
-            w.Write(new byte[3]);
+            w.WriteBinary(new byte[3]);
         });
 
         var act = () => Read<string>(0x03, bytes);
@@ -329,16 +330,16 @@ public class MessagePackCompressionTests
     {
         var lengths = Build((ref w) =>
         {
-            w.Write(long.MaxValue);
-            w.Write(long.MaxValue);
+            w.WriteInt64(long.MaxValue);
+            w.WriteInt64(long.MaxValue);
         });
         var bytes = Build((ref w) =>
         {
             w.WriteArrayHeader(3);
-            w.WriteExtensionFormatHeader(new ExtensionHeader(98, (uint)lengths.Length));
+            w.WriteExtHeader(98, lengths.Length);
             w.WriteRaw(lengths);
-            w.Write(new byte[3]);
-            w.Write(new byte[3]);
+            w.WriteBinary(new byte[3]);
+            w.WriteBinary(new byte[3]);
         });
 
         var act = () => Read<string>(0x03, bytes);
@@ -355,16 +356,16 @@ public class MessagePackCompressionTests
         {
             for (var i = 0; i < lengthCount; i++)
             {
-                w.Write(100);
+                w.WriteInt32(100);
             }
         });
         var bytes = Build((ref w) =>
         {
             w.WriteArrayHeader(3);
-            w.WriteExtensionFormatHeader(new ExtensionHeader(98, (uint)lengths.Length));
+            w.WriteExtHeader(98, lengths.Length);
             w.WriteRaw(lengths);
-            w.Write(new byte[3]);
-            w.Write(new byte[3]);
+            w.WriteBinary(new byte[3]);
+            w.WriteBinary(new byte[3]);
         });
 
         var act = () => Read<string>(0x03, bytes);
@@ -375,15 +376,15 @@ public class MessagePackCompressionTests
     [Fact]
     public void A_compressed_value_whose_first_block_is_not_binary_is_rejected()
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        var writer = new MessagePackWriter(buffer);
-        writer.WriteArrayHeader(2);
-        writer.WriteExtensionFormatHeader(new ExtensionHeader(98, 1));
-        writer.WriteRaw([0x05]);
-        writer.Write("not a block");
-        writer.Flush();
+        var bytes = Build((ref w) =>
+        {
+            w.WriteArrayHeader(2);
+            w.WriteExtHeader(98, 1);
+            w.WriteRaw([0x05]);
+            w.WriteString("not a block");
+        });
 
-        var act = () => Read<string>(0x03, buffer.WrittenMemory.ToArray());
+        var act = () => Read<string>(0x03, bytes);
 
         act.Should().Throw<InvalidDataException>();
     }
@@ -391,7 +392,7 @@ public class MessagePackCompressionTests
     private static byte[] Build(WriteAction write)
     {
         var buffer = new ArrayBufferWriter<byte>();
-        var writer = new MessagePackWriter(buffer);
+        var writer = new BufferWriterWriteBuffer(buffer);
         write(ref writer);
         writer.Flush();
         return buffer.WrittenMemory.ToArray();
@@ -399,18 +400,14 @@ public class MessagePackCompressionTests
 
     private static byte[] Hostile(long claim, int blockLength)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        var writer = new MessagePackWriter(buffer);
-        var lengths = new ArrayBufferWriter<byte>();
-        var lengthWriter = new MessagePackWriter(lengths);
-        lengthWriter.Write(claim);
-        lengthWriter.Flush();
-        writer.WriteArrayHeader(2);
-        writer.WriteExtensionFormatHeader(new ExtensionHeader(98, (uint)lengths.WrittenCount));
-        writer.WriteRaw(lengths.WrittenSpan);
-        writer.Write(new byte[blockLength]);
-        writer.Flush();
-        return buffer.WrittenMemory.ToArray();
+        var lengths = Build((ref w) => w.WriteInt64(claim));
+        return Build((ref w) =>
+        {
+            w.WriteArrayHeader(2);
+            w.WriteExtHeader(98, lengths.Length);
+            w.WriteRaw(lengths);
+            w.WriteBinary(new byte[blockLength]);
+        });
     }
 
     private static ReadOnlySequence<byte> Segmented(byte[] bytes, int size)

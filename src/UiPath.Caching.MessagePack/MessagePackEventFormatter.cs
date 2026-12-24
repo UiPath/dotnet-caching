@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Text.Json;
+using SerializerFoundation;
 using UiPath.Caching.Broadcast;
 
 namespace UiPath.Caching.MessagePack;
@@ -34,8 +35,6 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
 
     private const long MaxTicks = 3_155_378_975_999_999_999;
 
-    private static readonly MessagePackSecurity Security = MessagePackSecurity.UntrustedData;
-
     [ThreadStatic] private static ArrayBufferWriter<byte>? ThreadBuffer;
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S2696:Instance members should not write to \"static\" fields", Justification = "The static field is a per-thread ([ThreadStatic]) reusable buffer by design.")]
@@ -65,7 +64,7 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
             return null;
         }
 
-        var reader = new MessagePackReader(body[1..]);
+        var reader = new ReadOnlySpanReadBuffer(body.Span[1..]);
         var count = reader.ReadMapHeader();
         var result = new CacheEvent();
         string? key = null;
@@ -96,14 +95,17 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
                     others = ReadOtherProperties(ref reader);
                     break;
                 default:
-                    Skip(ref reader);
+                    reader.Skip();
                     break;
             }
         }
 
-        if (others is not null)
+        if (properties is null)
         {
-            properties ??= new Dictionary<string, object?>(others.Count, Security.GetEqualityComparer<string>());
+            properties = others;
+        }
+        else if (others is not null)
+        {
             foreach (var (name, value) in others)
             {
                 properties[name] = value;
@@ -128,7 +130,7 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
     {
         buffer.GetSpan(1)[0] = MessagePackFormats.Event;
         buffer.Advance(1);
-        var writer = new MessagePackWriter(buffer);
+        var writer = new BufferWriterWriteBuffer(buffer);
 
         var data = @event.Data;
         var properties = data?.Properties;
@@ -141,35 +143,35 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
         writer.WriteMapHeader(count);
         if (@event.Id is { } id)
         {
-            writer.Write(IdKey);
+            writer.WriteInt32(IdKey);
             WriteId(ref writer, id);
         }
 
         if (@event.Type is { } type)
         {
-            writer.Write(TypeKey);
+            writer.WriteInt32(TypeKey);
             WriteType(ref writer, type);
         }
 
         if (@event.Source is { } source)
         {
-            writer.Write(SourceKey);
-            writer.Write(source.OriginalString);
+            writer.WriteInt32(SourceKey);
+            writer.WriteString(source.OriginalString);
         }
 
         if (data is not null)
         {
-            writer.Write(KeyKey);
-            writer.Write(data.Key);
+            writer.WriteInt32(KeyKey);
+            writer.WriteString(data.Key);
         }
 
         if (properties is not null)
         {
-            writer.Write(PropertiesKey);
+            writer.WriteInt32(PropertiesKey);
             WriteKnownProperties(ref writer, properties, encodedKnown, known);
             if (others > 0)
             {
-                writer.Write(OtherPropertiesKey);
+                writer.WriteInt32(OtherPropertiesKey);
                 WriteOtherProperties(ref writer, properties, encodedKnown, others);
             }
         }
@@ -196,16 +198,16 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
         return (known, index - known);
     }
 
-    private static void WriteType(ref MessagePackWriter writer, string type)
+    private static void WriteType(ref BufferWriterWriteBuffer writer, string type)
     {
         var code = TypeCode(type);
         if (code >= 0)
         {
-            writer.Write(code);
+            writer.WriteInt32(code);
         }
         else
         {
-            writer.Write(type);
+            writer.WriteString(type);
         }
     }
 
@@ -236,42 +238,35 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
         _ => false,
     };
 
-    private static void WriteId(ref MessagePackWriter writer, string id)
+    private static void WriteId(ref BufferWriterWriteBuffer writer, string id)
     {
         Span<char> text = stackalloc char[36];
         if (id.Length == 36 && Guid.TryParseExact(id, "D", out var guid) && guid.TryFormat(text, out _, "D") && text.SequenceEqual(id))
         {
             Span<byte> bytes = stackalloc byte[16];
             guid.TryWriteBytes(bytes);
-            writer.Write(bytes);
+            writer.WriteBinary(bytes);
         }
         else
         {
-            writer.Write(id);
+            writer.WriteString(id);
         }
     }
 
-    private static string? ReadId(ref MessagePackReader reader)
+    private static string? ReadId(ref ReadOnlySpanReadBuffer reader)
     {
-        if (reader.NextMessagePackType == MessagePackType.Binary)
+        if (NextType(ref reader) != MessagePackType.Binary)
         {
-            var bytes = reader.ReadBytes()!.Value;
-            if (bytes.Length != 16)
-            {
-                throw new MessagePackSerializationException("An event id as binary is 16 bytes.");
-            }
-
-            Span<byte> span = stackalloc byte[16];
-            bytes.CopyTo(span);
-            return new Guid(span).ToString();
+            return reader.ReadString();
         }
 
-        return reader.ReadString();
+        var bytes = ReadPayload(ref reader, reader.ReadBinHeader());
+        return bytes.Length == 16 ? new Guid(bytes).ToString() : throw new MessagePackSerializationException("An event id as binary is 16 bytes.");
     }
 
-    private static string? ReadType(ref MessagePackReader reader)
+    private static string? ReadType(ref ReadOnlySpanReadBuffer reader)
     {
-        if (reader.NextMessagePackType == MessagePackType.Integer)
+        if (NextType(ref reader) == MessagePackType.Integer)
         {
             var code = reader.ReadInt32();
             return TypeName(code) ?? throw new MessagePackSerializationException($"Unknown event type {code}.");
@@ -280,7 +275,7 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
         return reader.ReadString();
     }
 
-    private static void WriteKnownProperties(ref MessagePackWriter writer, IDictionary<string, object?> properties, scoped ReadOnlySpan<bool> encodedKnown, int count)
+    private static void WriteKnownProperties(ref BufferWriterWriteBuffer writer, IDictionary<string, object?> properties, scoped ReadOnlySpan<bool> encodedKnown, int count)
     {
         writer.WriteMapHeader(count);
         var index = 0;
@@ -294,52 +289,52 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
             switch (name)
             {
                 case CacheEventPropertyNames.Version:
-                    writer.Write(VersionProperty);
-                    writer.Write((long)value!);
+                    writer.WriteInt32(VersionProperty);
+                    writer.WriteInt64((long)value!);
                     break;
                 case CacheEventPropertyNames.Expiration:
-                    writer.Write(ExpirationProperty);
-                    writer.Write(((DateTimeOffset)value!).UtcTicks);
+                    writer.WriteInt32(ExpirationProperty);
+                    writer.WriteInt64(((DateTimeOffset)value!).UtcTicks);
                     break;
                 case CacheEventPropertyNames.PeerExpiration:
-                    writer.Write(PeerExpirationProperty);
-                    writer.Write(((DateTimeOffset)value!).UtcTicks);
+                    writer.WriteInt32(PeerExpirationProperty);
+                    writer.WriteInt64(((DateTimeOffset)value!).UtcTicks);
                     break;
                 case CacheEventPropertyNames.Metadata:
-                    writer.Write(MetadataProperty);
+                    writer.WriteInt32(MetadataProperty);
                     WriteTextMap(ref writer, (IEnumerable<KeyValuePair<string, string?>>)value!);
                     break;
                 case CacheEventPropertyNames.PeerMetadata:
-                    writer.Write(PeerMetadataProperty);
+                    writer.WriteInt32(PeerMetadataProperty);
                     WriteTextMap(ref writer, (IEnumerable<KeyValuePair<string, string?>>)value!);
                     break;
                 default:
-                    writer.Write(PeerFieldsProperty);
+                    writer.WriteInt32(PeerFieldsProperty);
                     WritePeerFields(ref writer, value!);
                     break;
             }
         }
     }
 
-    private static void WriteTextMap(ref MessagePackWriter writer, IEnumerable<KeyValuePair<string, string?>> map)
+    private static void WriteTextMap(ref BufferWriterWriteBuffer writer, IEnumerable<KeyValuePair<string, string?>> map)
     {
         writer.WriteMapHeader(map.Count());
         foreach (var (name, text) in map)
         {
-            writer.Write(name);
-            writer.Write(text);
+            writer.WriteString(name);
+            writer.WriteString(text);
         }
     }
 
-    private static void WritePeerFields(ref MessagePackWriter writer, object fields)
+    private static void WritePeerFields(ref BufferWriterWriteBuffer writer, object fields)
     {
         if (fields is IEnumerable<KeyValuePair<string, byte[]?>> raw)
         {
             writer.WriteMapHeader(raw.Count());
             foreach (var (name, bytes) in raw)
             {
-                writer.Write(name);
-                writer.Write(bytes);
+                writer.WriteString(name);
+                WriteBinaryOrNil(ref writer, bytes);
             }
 
             return;
@@ -349,19 +344,24 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
         writer.WriteMapHeader(encoded.Count());
         foreach (var (name, text) in encoded)
         {
-            writer.Write(name);
-            if (text is null)
-            {
-                writer.WriteNil();
-            }
-            else
-            {
-                writer.Write(Convert.FromBase64String(text));
-            }
+            writer.WriteString(name);
+            WriteBinaryOrNil(ref writer, text is null ? null : Convert.FromBase64String(text));
         }
     }
 
-    private static void WriteOtherProperties(ref MessagePackWriter writer, IDictionary<string, object?> properties, scoped ReadOnlySpan<bool> encodedKnown, int count)
+    private static void WriteBinaryOrNil(ref BufferWriterWriteBuffer writer, byte[]? bytes)
+    {
+        if (bytes is null)
+        {
+            writer.WriteNil();
+        }
+        else
+        {
+            writer.WriteBinary(bytes);
+        }
+    }
+
+    private static void WriteOtherProperties(ref BufferWriterWriteBuffer writer, IDictionary<string, object?> properties, scoped ReadOnlySpan<bool> encodedKnown, int count)
     {
         writer.WriteMapHeader(count);
         var index = 0;
@@ -372,22 +372,15 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
                 continue;
             }
 
-            writer.Write(name);
-            if (value is null)
-            {
-                writer.WriteNil();
-            }
-            else
-            {
-                writer.Write(JsonSerializer.SerializeToUtf8Bytes(value));
-            }
+            writer.WriteString(name);
+            WriteBinaryOrNil(ref writer, value is null ? null : JsonSerializer.SerializeToUtf8Bytes(value));
         }
     }
 
-    private static Dictionary<string, object?> ReadKnownProperties(ref MessagePackReader reader)
+    private static Dictionary<string, object?> ReadKnownProperties(ref ReadOnlySpanReadBuffer reader)
     {
         var count = reader.ReadMapHeader();
-        var properties = new Dictionary<string, object?>(Math.Min(count, MaxInitialCapacity), Security.GetEqualityComparer<string>());
+        var properties = new Dictionary<string, object?>(Math.Min(count, MaxInitialCapacity));
         for (var i = 0; i < count; i++)
         {
             switch (reader.ReadInt32())
@@ -411,7 +404,7 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
                     properties[CacheEventPropertyNames.PeerFields] = ReadPeerFields(ref reader);
                     break;
                 default:
-                    Skip(ref reader);
+                    reader.Skip();
                     break;
             }
         }
@@ -419,7 +412,7 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
         return properties;
     }
 
-    private static DateTimeOffset ReadInstant(ref MessagePackReader reader)
+    private static DateTimeOffset ReadInstant(ref ReadOnlySpanReadBuffer reader)
     {
         var ticks = reader.ReadInt64();
         if (ticks is < 0 or > MaxTicks)
@@ -430,7 +423,7 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
         return new DateTimeOffset(ticks, TimeSpan.Zero);
     }
 
-    private static Dictionary<string, string?>? ReadTextMap(ref MessagePackReader reader)
+    private static Dictionary<string, string?>? ReadTextMap(ref ReadOnlySpanReadBuffer reader)
     {
         if (reader.TryReadNil())
         {
@@ -438,7 +431,7 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
         }
 
         var count = reader.ReadMapHeader();
-        var map = new Dictionary<string, string?>(Math.Min(count, MaxInitialCapacity), Security.GetEqualityComparer<string>());
+        var map = new Dictionary<string, string?>(Math.Min(count, MaxInitialCapacity));
         for (var i = 0; i < count; i++)
         {
             map[reader.ReadString() ?? throw new MessagePackSerializationException("A map key is not null.")] = reader.ReadString();
@@ -447,7 +440,7 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
         return map;
     }
 
-    private static Dictionary<string, byte[]?>? ReadPeerFields(ref MessagePackReader reader)
+    private static Dictionary<string, byte[]?>? ReadPeerFields(ref ReadOnlySpanReadBuffer reader)
     {
         if (reader.TryReadNil())
         {
@@ -455,60 +448,41 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
         }
 
         var count = reader.ReadMapHeader();
-        var map = new Dictionary<string, byte[]?>(Math.Min(count, MaxInitialCapacity), Security.GetEqualityComparer<string>());
+        var map = new Dictionary<string, byte[]?>(Math.Min(count, MaxInitialCapacity));
         for (var i = 0; i < count; i++)
         {
             var name = reader.ReadString() ?? throw new MessagePackSerializationException("A map key is not null.");
-            map[name] = reader.TryReadNil() ? null : reader.ReadBytes()!.Value.ToArray();
+            map[name] = reader.TryReadNil() ? null : reader.ReadBinary();
         }
 
         return map;
     }
 
-    private static Dictionary<string, object?> ReadOtherProperties(ref MessagePackReader reader)
+    private static Dictionary<string, object?> ReadOtherProperties(ref ReadOnlySpanReadBuffer reader)
     {
         var count = reader.ReadMapHeader();
-        var map = new Dictionary<string, object?>(Math.Min(count, MaxInitialCapacity), Security.GetEqualityComparer<string>());
+        var map = new Dictionary<string, object?>(Math.Min(count, MaxInitialCapacity));
         for (var i = 0; i < count; i++)
         {
             var name = reader.ReadString() ?? throw new MessagePackSerializationException("A property name is not null.");
-            map[name] = reader.TryReadNil() ? null : JsonSerializer.Deserialize<JsonElement>(reader.ReadBytes()!.Value.ToArray());
+            map[name] = reader.TryReadNil() ? null : JsonSerializer.Deserialize<JsonElement>(ReadPayload(ref reader, reader.ReadBinHeader()));
         }
 
         return map;
     }
 
-    private static void Skip(ref MessagePackReader reader)
+    private static MessagePackType NextType(ref ReadOnlySpanReadBuffer reader) =>
+        reader.TryPeek(out var code) ? MessagePackCode.ToMessagePackType(code) : MessagePackType.Unknown;
+
+    private static ReadOnlySpan<byte> ReadPayload(ref ReadOnlySpanReadBuffer reader, int length)
     {
-        Security.DepthStep(ref reader);
-        try
+        if (!reader.TryGetSpan(length, out var span))
         {
-            switch (reader.NextMessagePackType)
-            {
-                case MessagePackType.Array:
-                    for (var n = reader.ReadArrayHeader(); n > 0; n--)
-                    {
-                        Skip(ref reader);
-                    }
-
-                    break;
-                case MessagePackType.Map:
-                    for (var n = reader.ReadMapHeader(); n > 0; n--)
-                    {
-                        Skip(ref reader);
-                        Skip(ref reader);
-                    }
-
-                    break;
-                default:
-                    reader.Skip();
-                    break;
-            }
+            throw new MessagePackSerializationException("The body ends inside a value.");
         }
-        finally
-        {
-            reader.Depth--;
-        }
+
+        reader.Advance(length);
+        return span[..length];
     }
 
     /// <summary>Finds the source in the top-level map and compares its text with one source's, allocating nothing.</summary>
@@ -544,15 +518,15 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
 
             try
             {
-                var reader = new MessagePackReader(payload[1..]);
+                var reader = new ReadOnlySpanReadBuffer(payload.Span[1..]);
                 var matched = false;
                 for (var count = reader.ReadMapHeader(); count > 0; count--)
                 {
                     if (reader.ReadInt32() != SourceKey)
                     {
-                        Skip(ref reader);
+                        reader.Skip();
                     }
-                    else if (matched || reader.NextMessagePackType != MessagePackType.String || !reader.TryReadStringSpan(out var text) || !Matches(text))
+                    else if (matched || NextType(ref reader) != MessagePackType.String || !Matches(ReadPayload(ref reader, reader.ReadStringHeader())))
                     {
                         // A second source key would win the decode, so it is read past only to say no.
                         return false;
@@ -563,7 +537,7 @@ internal sealed class MessagePackEventFormatter : IEventFormatterProxy<ICacheEve
                     }
                 }
 
-                return matched && reader.End;
+                return matched && reader.BytesRemaining == 0;
             }
             // Malformed input of any kind is not this source's: the decode and its drop handling take it from here.
             catch (Exception ex) when (ex is not OutOfMemoryException)
