@@ -1,13 +1,12 @@
 using System.Buffers;
 using System.Text.Json;
 using MessagePack;
-using MessagePack.Formatters;
-using MessagePack.Resolvers;
+using SerializerFoundation;
 using UiPath.Caching.MessagePack;
 
 namespace UiPath.Caching.Tests.MessagePack;
 
-public class MessagePackValueSerializerTests
+public partial class MessagePackValueSerializerTests
 {
     private readonly MessagePackValueSerializer _serializer = new(new MessagePackValueSerializerOptions());
 
@@ -71,14 +70,14 @@ public class MessagePackValueSerializerTests
     public void Deeply_nested_data_is_rejected()
     {
         var nested = new ArrayBufferWriter<byte>();
-        var writer = new MessagePackWriter(nested);
+        var writer = new BufferWriterWriteBuffer(nested);
         for (var i = 0; i < 1000; i++)
         {
             writer.WriteArrayHeader(1);
         }
 
-        writer.Write(1);
-        writer.Flush();
+        writer.WriteInt32(1);
+        writer.Dispose();
 
         var act = () => Read<object>(MessagePackFormats.Value, nested.WrittenMemory.ToArray());
 
@@ -88,54 +87,73 @@ public class MessagePackValueSerializerTests
     [Fact]
     public void Default_options_treat_the_data_as_untrusted()
     {
-        _serializer.Options.Security.Should().BeSameAs(ResilientMessagePackSecurity.Instance);
-        _serializer.Options.Security.HashCollisionResistant.Should().BeTrue();
+        _serializer.Options.Resolver.HashFloodingResistant.Should().BeTrue();
+        _serializer.Options.MaxDepth.Should().Be(500);
     }
 
     [Fact]
-    public void Supplied_options_that_carry_trusted_data_are_made_untrusted()
+    public void Settings_on_the_supplied_options_are_kept()
     {
-        var serializer = new MessagePackValueSerializer(new MessagePackValueSerializerOptions { SerializerOptions = MessagePackSerializerOptions.Standard });
+        var resolver = new MessagePackFormatterResolver(MessagePackFormatterFactory.Default) { HashFloodingResistant = false };
+        var serializer = new MessagePackValueSerializer(new MessagePackValueSerializerOptions
+        {
+            SerializerOptions = new MessagePackSerializerOptions(resolver) { MaxDepth = 10 },
+        });
 
-        serializer.Options.Security.Should().BeSameAs(ResilientMessagePackSecurity.Instance);
+        serializer.Options.Resolver.Should().BeSameAs(resolver);
+        serializer.Options.MaxDepth.Should().Be(10);
     }
 
     [Fact]
-    public void A_custom_security_instance_is_kept()
+    public void Collections_keyed_by_types_without_a_resistant_comparer_round_trip()
     {
-        var custom = MessagePackSecurity.TrustedData.WithMaximumObjectGraphDepth(10);
-        var serializer = new MessagePackValueSerializer(new MessagePackValueSerializerOptions
-        {
-            SerializerOptions = MessagePackSerializerOptions.Standard.WithSecurity(custom),
-        });
-
-        serializer.Options.Security.Should().BeSameAs(custom);
-        serializer.Options.Security.MaximumObjectGraphDepth.Should().Be(10);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Collections_keyed_by_types_without_a_resistant_comparer_round_trip(bool trustedOptions)
-    {
-        var serializer = new MessagePackValueSerializer(new MessagePackValueSerializerOptions
-        {
-            SerializerOptions = trustedOptions ? MessagePackSerializerOptions.Standard.WithResolver(ContractlessStandardResolver.Instance) : null,
-        });
         var spans = new Dictionary<TimeSpan, int> { [TimeSpan.FromSeconds(3)] = 1 };
         var decimals = new Dictionary<decimal, int> { [1.5m] = 2 };
         var tuples = new HashSet<(int, int)> { (1, 2) };
 
-        Round(serializer, spans).Should().Equal(spans);
-        Round(serializer, decimals).Should().Equal(decimals);
-        Round(serializer, tuples).Should().BeEquivalentTo(tuples);
+        Round(_serializer, spans).Should().Equal(spans);
+        Round(_serializer, decimals).Should().Equal(decimals);
+        Round(_serializer, tuples).Should().BeEquivalentTo(tuples);
     }
 
     [Fact]
-    public void String_keys_still_use_the_resistant_comparer()
+    public void A_null_in_a_member_that_is_not_nullable_is_refused_on_write_and_on_read()
     {
-        _serializer.Options.Security.GetEqualityComparer<string>().Should().NotBeSameAs(EqualityComparer<string>.Default);
-        _serializer.Options.Security.HashCollisionResistant.Should().BeTrue();
+        var (id, stored) = Write(new Dictionary<string, string?> { ["Name"] = null });
+
+        var write = () => Write(new Strict { Name = null! });
+        var read = () => Read<Strict>(id, stored);
+
+        write.Should().Throw<MessagePackSerializationException>().WithMessage("*Name*");
+        read.Should().Throw<MessagePackSerializationException>().WithMessage("*Name*");
+    }
+
+    [Fact]
+    public void A_required_member_the_stored_value_lacks_is_refused_and_an_optional_one_is_not()
+    {
+        var (id, stored) = Write(new Dictionary<string, int>());
+
+        var required = () => Read<Needs>(id, stored);
+
+        required.Should().Throw<MessagePackSerializationException>().WithMessage("*Name*");
+        Read<Strict>(id, stored)!.Name.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Supplied_options_can_turn_the_null_and_required_checks_off()
+    {
+        var serializer = new MessagePackValueSerializer(new MessagePackValueSerializerOptions
+        {
+            SerializerOptions = new MessagePackSerializerOptions(new MessagePackFormatterResolver(MessagePackFormatterFactory.Default.WithContractless())
+            {
+                ValidateNullableAnnotations = false,
+                ValidateRequiredMembers = false,
+            }),
+        });
+        var (id, stored) = Write(new Dictionary<string, int>());
+
+        Round(serializer, new Strict { Name = null! })!.Name.Should().BeNull();
+        serializer.Deserialize<Needs>(id, new ReadOnlySequence<byte>(stored)).Should().NotBeNull();
     }
 
     [Fact]
@@ -144,14 +162,14 @@ public class MessagePackValueSerializerTests
         var serializer = new MessagePackValueSerializer(new MessagePackValueSerializerOptions
         {
             CompressionThresholdBytes = int.MaxValue,
-            SerializerOptions = MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.Lz4BlockArray).WithCompressionMinLength(1),
+            SerializerOptions = MessagePackSerializerOptions.Default.WithLz4BlockArray(),
         });
         var target = new ArrayBufferWriter<byte>();
 
         var id = serializer.Serialize(new string('a', 10_000), target);
 
         id.Should().Be(MessagePackFormats.Value);
-        serializer.Options.Compression.Should().Be(MessagePackCompression.None);
+        serializer.Options.MessageProcessor.Should().BeNull();
         target.WrittenCount.Should().BeGreaterThan(10_000);
     }
 
@@ -174,7 +192,7 @@ public class MessagePackValueSerializerTests
     [Fact]
     public void A_plain_value_that_starts_with_the_compression_extension_is_stored_as_plain()
     {
-        var options = MessagePackSerializerOptions.Standard.WithResolver(CompositeResolver.Create([new LookalikeFormatter()], [StandardResolver.Instance]));
+        var options = new MessagePackSerializerOptions(MessagePackFormatterFactory.Combine(new LookalikeFormatterFactory(), MessagePackFormatterFactory.Default));
         var serializer = new MessagePackValueSerializer(new MessagePackValueSerializerOptions { SerializerOptions = options });
         var target = new ArrayBufferWriter<byte>();
 
@@ -249,21 +267,14 @@ public class MessagePackValueSerializerTests
     }
 #pragma warning restore S2094
 
-    public sealed class LookalikeFormatter : IMessagePackFormatter<Lookalike?>
+    public sealed class Strict
     {
-        public void Serialize(ref MessagePackWriter writer, Lookalike? value, MessagePackSerializerOptions options)
-        {
-            writer.WriteArrayHeader(2);
-            writer.WriteExtensionFormatHeader(new ExtensionHeader(98, 1));
-            writer.WriteRaw([0x05]);
-            writer.Write("not a block");
-        }
+        public string Name { get; set; } = string.Empty;
+    }
 
-        public Lookalike? Deserialize(ref MessagePackReader reader, MessagePackSerializerOptions options)
-        {
-            reader.Skip();
-            return new Lookalike();
-        }
+    public sealed class Needs
+    {
+        public required string Name { get; set; }
     }
 
     [MessagePackObject]
@@ -274,5 +285,33 @@ public class MessagePackValueSerializerTests
 
         [Key(1)]
         public int Count { get; set; }
+    }
+
+    public sealed partial class LookalikeFormatterFactory : MessagePackFormatterFactory
+    {
+        public override object? CreateFormatter<TWriteBuffer, TReadBuffer>(Type type) =>
+            type == typeof(Lookalike) ? new LookalikeFormatter<TWriteBuffer, TReadBuffer>() : null;
+    }
+
+    public sealed partial class LookalikeFormatter<TWriteBuffer, TReadBuffer> : IMessagePackFormatter<TWriteBuffer, TReadBuffer, Lookalike?>
+    {
+        public void Initialize(MessagePackFormatterResolver resolver)
+        {
+            // It reads and writes its own tokens only.
+        }
+
+        public void Serialize(ref TWriteBuffer buffer, ref SerializeState state, Lookalike? value)
+        {
+            buffer.WriteArrayHeader(2);
+            buffer.WriteExtHeader(98, 1);
+            buffer.WriteRaw([0x05]);
+            buffer.WriteNil();
+        }
+
+        public void Deserialize(ref TReadBuffer buffer, ref DeserializeState state, ref Lookalike? value)
+        {
+            buffer.Skip();
+            value = new Lookalike();
+        }
     }
 }

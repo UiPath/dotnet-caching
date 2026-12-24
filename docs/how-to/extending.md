@@ -298,11 +298,13 @@ using UiPath.Caching;
 public sealed class MessagePackByteSerializerProxy(MessagePackSerializerOptions? options = null)
     : ISerializerProxy<byte[]>
 {
+    private readonly MessagePackSerializerOptions _options = options ?? MessagePackSerializerOptions.Default;
+
     public byte[]? Serialize(object? value) =>
-        value is null ? null : MessagePackSerializer.Serialize(value.GetType(), value, options);
+        value is null ? null : MessagePackSerializer.Serialize(value.GetType(), value, _options);
 
     public T? Deserialize<T>(byte[]? value) =>
-        value is null or { Length: 0 } ? default : MessagePackSerializer.Deserialize<T>(value, options);
+        value is null or { Length: 0 } ? default : MessagePackSerializer.Deserialize<T>(value, _options);
 
     public bool TryDeserialize<T>(string? value, out T? result)
     {
@@ -313,7 +315,7 @@ public sealed class MessagePackByteSerializerProxy(MessagePackSerializerOptions?
         }
         try
         {
-            result = MessagePackSerializer.Deserialize<T>(Convert.FromBase64String(value), options);
+            result = MessagePackSerializer.Deserialize<T>(Convert.FromBase64String(value), _options);
             return true;
         }
         catch
@@ -329,7 +331,7 @@ public sealed class MessagePackByteSerializerProxy(MessagePackSerializerOptions?
         {
             if (value is byte[] bytes)
             {
-                result = MessagePackSerializer.Deserialize<T>(bytes, options);
+                result = MessagePackSerializer.Deserialize<T>(bytes, _options);
                 return true;
             }
             return TryDeserialize(value?.ToString(), out result);
@@ -491,16 +493,18 @@ using UiPath.Caching;
 
 public sealed class MessagePackValueSerializer(MessagePackSerializerOptions? options = null) : ICacheValueSerializer
 {
+    private readonly MessagePackSerializerOptions _options = options ?? MessagePackSerializerOptions.Default;
+
     public IReadOnlyList<int> FormatIds { get; } = [0x10];
 
     public int Serialize<T>(T value, IBufferWriter<byte> target)
     {
-        MessagePackSerializer.Serialize(target, value, options);
+        MessagePackSerializer.Serialize(target, value, _options);
         return 0x10;
     }
 
     public T? Deserialize<T>(int formatId, ReadOnlySequence<byte> source) =>
-        MessagePackSerializer.Deserialize<T>(source, options);
+        MessagePackSerializer.Deserialize<T>(source, _options);
 }
 ```
 
@@ -598,7 +602,7 @@ A value that never expires, or that `RefreshAsync` keeps alive, never migrates.
 ### MessagePack
 
 `UiPath.Caching.MessagePack` is a ready `ICacheValueSerializer`: MessagePack, LZ4-compressed above a size threshold. It
-needs no attributes on your types. In this repo's benchmarks a small object went from 172 bytes as JSON to 102 as MessagePack, a medium one from 799 to 645, and a large one from 388,780 to 277,208. Compression then cuts repetitive rows to roughly a third at 16 KB and above: 1 KB of rows 1,257 to 626 bytes, 16 KB 19,327 to 7,124, 128 KB 156,651 to 56,385.
+needs no attributes on your types. In this repo's benchmarks a small object went from 172 bytes as JSON to 102 as MessagePack, a medium one from 799 to 645, and a large one from 388,780 to 277,208. Compression then cuts repetitive rows to roughly a third at 16 KB and above: 1 KB of rows 1,257 to 624 bytes, 16 KB 19,327 to 6,925, 128 KB 156,651 to 51,772.
 
 ```csharp
 services.AddCaching(
@@ -617,8 +621,8 @@ The package depends on the exact `UiPath.Caching` version it was built with, so 
 | Option | Default | Notes |
 |---|---|---|
 | `CompressionThresholdBytes` | `1024` | A value whose MessagePack bytes reach this size is compressed when that makes it smaller, so an incompressible value is stored plain. `0` tries every value, `int.MaxValue` none. |
-| `MaxDecompressedBytes` | `67108864` (64 MiB) | A compressed value that claims more than this uncompressed is rejected on read, as is any claim above 255 times its compressed size. Deserializing can allocate several times the decompressed size (measured up to about 8x for typed collections, more for an `object[]` of nils), so size it to available memory. It replaces `MaximumDecompressedSize` on a supplied `MessagePackSecurity`. |
-| `SerializerOptions` | contractless resolver, `MessagePackSecurity.UntrustedData` | Replace it to use your own resolvers. `UntrustedData` adds hash-collision-resistant comparers; the object-graph depth limit is the same as `TrustedData`. A supplied instance that carries `MessagePackSecurity.TrustedData` is switched to `UntrustedData`; to run trusted, pass your own `MessagePackSecurity` instance. Where MessagePack has no resistant comparer for a key type (`TimeSpan`, `decimal`, `Uri`, tuples, custom structs), the default comparer is used instead of failing the read. Compression set on it is ignored: the threshold decides. A resolver you supply that resolves `object` by type name (Typeless) or polymorphically reopens type confusion on bytes read from Redis. |
+| `MaxDecompressedBytes` | `67108864` (64 MiB) | A compressed value that claims more than this uncompressed is rejected on read, as is any claim above 255 times its compressed size. Deserializing can allocate several times the decompressed size (measured up to about 8x for typed collections, more for an `object[]` of nils), so size it to available memory. |
+| `SerializerOptions` | MessagePack's defaults for untrusted data, plus contractless | Replace it to use your own formatter factories or resolver settings. The defaults limit nesting to 500 levels and hash the keys of dictionaries and sets with collision-resistant comparers; a tuple or a struct of your own as a key uses its own `GetHashCode`. Compression and framing set on it are ignored: the threshold decides. Adding `WithTypeless`, or a factory that resolves `object` by type name, reopens type confusion on bytes read from Redis. |
 
 The serializer owns format ids `0x02` (plain) and `0x03` (LZ4); the id stored with each value says which, so a node reads
 both whatever its threshold.
@@ -628,7 +632,20 @@ By default (`FormatNegotiation:Mode` `Auto`) a policy that sets `Write = "messag
 cannot read the value misses and regenerates it (see [rolling a serializer out](../concepts.md#rolling-a-serializer-out)).
 Setting `Write` back to `json` keeps values already stored as MessagePack readable while the default JSON proxy is in use; with a custom `ISerializerProxy` registered, headers are only recognized under a policy that writes a non-JSON format, so under `Write = "json"` those values go to your proxy and read as misses.
 
-The default resolver is contractless, which writes a type's public property names, as JSON does. Renaming a
+MessagePack checks nullable annotations and required members; JSON accepts a null in any reference member. A value with a null in
+a member declared non-nullable (`string Name`) cannot be written: the cache logs the failure and does not store the value, so
+`GetOrAdd` runs its generator every time. A stored value with such a null, or without a `required` member or a constructor
+parameter that has no default, is a miss. Declare a member that can be null as nullable
+before you move its policy to MessagePack. To turn the checks off, supply `SerializerOptions` whose
+`MessagePackFormatterResolver` sets `ValidateNullableAnnotations` and `ValidateRequiredMembers` to `false`.
+
+A value that holds a `System.Type`, an `ExpandoObject`, a `CultureInfo` or a `TimeZoneInfo` is not stored either: MessagePack
+turns these off, because reading them from untrusted bytes is not safe. To allow one, put its factory, such as
+`ExpandoObjectFormatterFactory`, before the default one in `SerializerOptions`.
+
+LZ4 runs on a native library, for Windows, Linux (glibc and musl) and macOS on x64 and arm64. There is none for 32-bit x86.
+
+The default options are contractless, which writes a type's public property names, as JSON does. Renaming a
 property, or changing its type, therefore silently loses that data for values written before the change, exactly as
 it would with JSON: the old values read back with the new property empty. Mark a type with `[MessagePackObject]` and
 `[Key(n)]` to make the format independent of the names.
@@ -669,8 +686,8 @@ not decode, such as a binary event on a node that never registered the formatter
 The stream reader acknowledges the entries and expires the local copies once per batch; the Pub/Sub reader expires
 them through the same coalesced path as an event dropped at a full channel, so it holds for caches that keep their
 tier over a subscription gap too. A body that does not start with one of those ids, such as JSON, garbage or another
-producer's first byte on a shared stream, is still dropped as junk. Binary events are read as untrusted data: nesting
-is limited by `MessagePackSecurity.UntrustedData`, and a count the body cannot hold is rejected before anything is
+producer's first byte on a shared stream, is still dropped as junk. Binary events are read as untrusted data: a nested
+value under an unknown key is skipped without recursion, and a count the body cannot hold is rejected before anything is
 read. A map's initial capacity is capped at 16 entries, so allocation follows the entries the body holds, not the count it claims.
 
 The integer event type values on the wire (`CacheSet` 0, `CacheRefreshed` 1, `CacheRemoved` 2, `TopicInvalidated` 3)

@@ -5,6 +5,7 @@ using CloudNative.CloudEvents;
 using CloudNative.CloudEvents.SystemTextJson;
 using MessagePack;
 using Microsoft.Extensions.DependencyInjection;
+using SerializerFoundation;
 using StackExchange.Redis;
 using UiPath.Caching.CloudEvents;
 using UiPath.Caching.Config;
@@ -21,25 +22,25 @@ public class MessagePackEventFormatterTests
     private readonly CacheEventFormatter _json = new();
     private readonly MessagePackEventFormatter _binary = new();
 
-    private delegate void WriteBody(ref MessagePackWriter writer);
+    private delegate void WriteBody(ref BufferWriterWriteBuffer writer);
 
     public static TheoryData<string, byte[], bool> SourceBodies()
     {
         static byte[] Body(WriteBody write) => Raw(write).ToArray();
         return new()
         {
-            { "the source", Body((ref w) => { w.WriteMapHeader(1); w.Write(2); w.Write("urn:node-a"); }), true },
-            { "after a nested value it skips", Body((ref w) => { w.WriteMapHeader(2); w.Write(99); w.WriteArrayHeader(1); w.WriteMapHeader(1); w.Write(1); w.Write("x"); w.Write(2); w.Write("urn:node-a"); }), true },
-            { "another source", Body((ref w) => { w.WriteMapHeader(1); w.Write(2); w.Write("urn:node-b"); }), false },
-            { "a prefix of the source", Body((ref w) => { w.WriteMapHeader(1); w.Write(2); w.Write("urn:node-"); }), false },
-            { "no source", Body((ref w) => { w.WriteMapHeader(1); w.Write(3); w.Write("k"); }), false },
-            { "a nil source", Body((ref w) => { w.WriteMapHeader(1); w.Write(2); w.WriteNil(); }), false },
-            { "a source that is not text", Body((ref w) => { w.WriteMapHeader(1); w.Write(2); w.Write(7); }), false },
-            { "a second source, which would win the decode", Body((ref w) => { w.WriteMapHeader(2); w.Write(2); w.Write("urn:node-a"); w.Write(2); w.Write("urn:node-b"); }), false },
-            { "a key that is not a number", Body((ref w) => { w.WriteMapHeader(1); w.Write("2"); w.Write("urn:node-a"); }), false },
+            { "the source", Body((ref w) => { w.WriteMapHeader(1); w.WriteInt32(2); w.WriteString("urn:node-a"); }), true },
+            { "after a nested value it skips", Body((ref w) => { w.WriteMapHeader(2); w.WriteInt32(99); w.WriteArrayHeader(1); w.WriteMapHeader(1); w.WriteInt32(1); w.WriteString("x"); w.WriteInt32(2); w.WriteString("urn:node-a"); }), true },
+            { "another source", Body((ref w) => { w.WriteMapHeader(1); w.WriteInt32(2); w.WriteString("urn:node-b"); }), false },
+            { "a prefix of the source", Body((ref w) => { w.WriteMapHeader(1); w.WriteInt32(2); w.WriteString("urn:node-"); }), false },
+            { "no source", Body((ref w) => { w.WriteMapHeader(1); w.WriteInt32(3); w.WriteString("k"); }), false },
+            { "a nil source", Body((ref w) => { w.WriteMapHeader(1); w.WriteInt32(2); w.WriteNil(); }), false },
+            { "a source that is not text", Body((ref w) => { w.WriteMapHeader(1); w.WriteInt32(2); w.WriteInt32(7); }), false },
+            { "a second source, which would win the decode", Body((ref w) => { w.WriteMapHeader(2); w.WriteInt32(2); w.WriteString("urn:node-a"); w.WriteInt32(2); w.WriteString("urn:node-b"); }), false },
+            { "a key that is not a number", Body((ref w) => { w.WriteMapHeader(1); w.WriteString("2"); w.WriteString("urn:node-a"); }), false },
             { "a body that is not a map", Body((ref w) => w.WriteArrayHeader(0)), false },
-            { "trailing bytes", Body((ref w) => { w.WriteMapHeader(1); w.Write(2); w.Write("urn:node-a"); w.WriteNil(); }), false },
-            { "a truncated map", Body((ref w) => { w.WriteMapHeader(2); w.Write(2); w.Write("urn:node-a"); }), false },
+            { "trailing bytes", Body((ref w) => { w.WriteMapHeader(1); w.WriteInt32(2); w.WriteString("urn:node-a"); w.WriteNil(); }), false },
+            { "a truncated map", Body((ref w) => { w.WriteMapHeader(2); w.WriteInt32(2); w.WriteString("urn:node-a"); }), false },
             { "a count beyond an int", Body((ref w) => w.WriteRaw([0xDF, 0xFF, 0xFF, 0xFF, 0xFF])), false },
             { "a count the body cannot hold", Body((ref w) => w.WriteMapHeader(100_000_000)), false },
         };
@@ -296,8 +297,8 @@ public class MessagePackEventFormatterTests
         var body = Raw((ref w) =>
         {
             w.WriteMapHeader(1);
-            w.Write(1);
-            w.Write(99);
+            w.WriteInt32(1);
+            w.WriteInt32(99);
         });
 
         var act = () => _binary.Decode(body);
@@ -314,8 +315,8 @@ public class MessagePackEventFormatterTests
         var body = Raw((ref w) =>
         {
             w.WriteMapHeader(1);
-            w.Write(0);
-            w.Write(new byte[length]);
+            w.WriteInt32(0);
+            w.WriteBinary(new byte[length]);
         });
 
         var act = () => _binary.Decode(body);
@@ -337,10 +338,10 @@ public class MessagePackEventFormatterTests
         var body = Raw((ref w) =>
         {
             w.WriteMapHeader(1);
-            w.Write(4);
+            w.WriteInt32(4);
             w.WriteMapHeader(1);
-            w.Write(peer ? 2 : 1);
-            w.Write(ticks);
+            w.WriteInt32(peer ? 2 : 1);
+            w.WriteInt64(ticks);
         });
         var inRange = ticks is >= 0 and <= 3_155_378_975_999_999_999L;
 
@@ -362,11 +363,11 @@ public class MessagePackEventFormatterTests
         var body = Raw((ref w) =>
         {
             w.WriteMapHeader(1);
-            w.Write(4);
+            w.WriteInt32(4);
             w.WriteMapHeader(2);
-            w.Write(3);
+            w.WriteInt32(3);
             w.WriteNil();
-            w.Write(4);
+            w.WriteInt32(4);
             w.WriteNil();
         });
 
@@ -638,11 +639,11 @@ public class MessagePackEventFormatterTests
         var body = Raw((ref w) =>
         {
             w.WriteMapHeader(1);
-            w.Write(shape == 0 ? 5 : 4);
+            w.WriteInt32(shape == 0 ? 5 : 4);
             if (shape >= 2)
             {
                 w.WriteMapHeader(1);
-                w.Write(shape == 2 ? 3 : 5);
+                w.WriteInt32(shape == 2 ? 3 : 5);
             }
 
             w.WriteMapHeader(Entries);
@@ -650,12 +651,12 @@ public class MessagePackEventFormatterTests
             {
                 if (shape == 1)
                 {
-                    w.Write(99);
+                    w.WriteInt32(99);
                     w.WriteNil();
                 }
                 else
                 {
-                    w.Write(string.Empty);
+                    w.WriteString(string.Empty);
                     w.WriteNil();
                 }
             }
@@ -672,14 +673,14 @@ public class MessagePackEventFormatterTests
         var body = Raw((ref w) =>
         {
             w.WriteMapHeader(3);
-            w.Write(2);
-            w.Write("urn:node-a");
-            w.Write(3);
-            w.Write("k");
-            w.Write(99);
+            w.WriteInt32(2);
+            w.WriteString("urn:node-a");
+            w.WriteInt32(3);
+            w.WriteString("k");
+            w.WriteInt32(99);
             w.WriteArrayHeader(2);
-            w.Write(1);
-            w.Write("x");
+            w.WriteInt32(1);
+            w.WriteString("x");
         });
 
         var decoded = _binary.Decode(body)!;
@@ -689,13 +690,13 @@ public class MessagePackEventFormatterTests
     }
 
     [Fact]
-    public void Nesting_beyond_the_untrusted_data_limit_is_refused()
+    public void A_deeply_nested_value_under_a_key_this_version_does_not_know_is_skipped()
     {
         var body = Raw((ref w) =>
         {
             w.WriteMapHeader(1);
-            w.Write(99);
-            for (var i = 0; i < 2000; i++)
+            w.WriteInt32(99);
+            for (var i = 0; i < 1_000_000; i++)
             {
                 w.WriteArrayHeader(1);
             }
@@ -703,9 +704,7 @@ public class MessagePackEventFormatterTests
             w.WriteNil();
         });
 
-        var act = () => _binary.Decode(body);
-
-        act.Should().Throw<InsufficientExecutionStackException>();
+        _binary.Decode(body).Should().NotBeNull();
     }
 
     [Theory]
@@ -718,27 +717,27 @@ public class MessagePackEventFormatterTests
             w.WriteMapHeader(1);
             if (inProperties)
             {
-                w.Write(4);
+                w.WriteInt32(4);
                 w.WriteMapHeader(1);
-                w.Write(5);
+                w.WriteInt32(5);
             }
             else
             {
-                w.Write(5);
+                w.WriteInt32(5);
             }
 
             w.WriteMapHeader(100_000_000);
         });
 
         var act = () => _binary.Decode(body);
-        act.Should().Throw<EndOfStreamException>();
+        act.Should().Throw<MessagePackSerializationException>();
 
         var before = GC.GetAllocatedBytesForCurrentThread();
         try
         {
             _binary.Decode(body);
         }
-        catch (EndOfStreamException)
+        catch (MessagePackSerializationException)
         {
             // Refused, as above; what is measured is what it allocated before refusing.
         }
@@ -747,7 +746,7 @@ public class MessagePackEventFormatterTests
     }
 
     [Fact]
-    public void Maps_read_off_the_wire_use_collision_resistant_comparers()
+    public void Maps_read_off_the_wire_hash_their_keys_with_the_per_process_seed()
     {
         var original = Event(KnownEventTypes.CacheSet, new Dictionary<string, object?>
         {
@@ -758,9 +757,9 @@ public class MessagePackEventFormatterTests
 
         var properties = ((CacheEvent)_binary.Decode(_binary.Encode(original))!).Data!.Properties!;
 
-        ComparerOf(properties).Should().NotBeSameAs(EqualityComparer<string>.Default, "the properties");
-        ComparerOf(properties[KnownFieldNames.MetadataKey]!).Should().NotBeSameAs(EqualityComparer<string>.Default, "the metadata");
-        ComparerOf(properties[KnownFieldNames.PeerFieldsKey]!).Should().NotBeSameAs(EqualityComparer<string>.Default, "the peer fields");
+        ComparerOf(properties).Should().BeSameAs(EqualityComparer<string>.Default, "the properties");
+        ComparerOf(properties[KnownFieldNames.MetadataKey]!).Should().BeSameAs(EqualityComparer<string>.Default, "the metadata");
+        ComparerOf(properties[KnownFieldNames.PeerFieldsKey]!).Should().BeSameAs(EqualityComparer<string>.Default, "the peer fields");
     }
 
     [Fact]
@@ -829,7 +828,7 @@ public class MessagePackEventFormatterTests
         var buffer = new ArrayBufferWriter<byte>();
         buffer.GetSpan(1)[0] = MessagePackFormats.Event;
         buffer.Advance(1);
-        var writer = new MessagePackWriter(buffer);
+        var writer = new BufferWriterWriteBuffer(buffer);
         write(ref writer);
         writer.Flush();
         return buffer.WrittenMemory;

@@ -10,8 +10,9 @@
     <PackageValidationBaselineVersion />
   </PropertyGroup>
   <ItemGroup>
-    <!-- The central pin is the version the repo builds against; the package accepts any 3.x from it. -->
-    <PackageReference Include="MessagePack" VersionOverride="[3.1.12,4.0)" />
+    <!-- The central pin is the version the repo builds against; the package accepts any 4.x from it. -->
+    <PackageReference Include="MessagePack" VersionOverride="[4.1.2,5.0)" />
+    <PackageReference Include="MessagePack.LZ4" VersionOverride="[4.1.2,5.0)" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\UiPath.Caching\UiPath.Caching.csproj" />

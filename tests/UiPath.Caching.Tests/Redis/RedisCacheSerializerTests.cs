@@ -873,6 +873,22 @@ public class RedisCacheSerializerTests(ITestContextAccessor testContextAccessor)
     }
 
     [Fact]
+    public async Task A_value_that_fails_to_serialize_is_not_cached_and_GetOrAdd_still_returns_it()
+    {
+        var registry = new ValueSerializerRegistry([RegistryEntry.Of("bad", new ThrowingValueSerializer())]);
+        var sut = Create(registry);
+        StubStore(set: true, delete: true);
+        var policy = ResolvedPolicy(registry, "bad");
+
+        var stored = await sut.SetAsync("k", "v", TimeSpan.FromMinutes(1), policy, Token);
+        var value = await sut.GetOrAddAsync<string>("k", _ => Task.FromResult<string?>("fresh"), TimeSpan.FromMinutes(1), policy, Token);
+
+        stored.Should().BeFalse();
+        value.Should().Be("fresh");
+        _ = _database.DidNotReceiveWithAnyArgs().StringSetAsync(default, default, default, default, default);
+    }
+
+    [Fact]
     public async Task A_write_and_delete_that_time_out_after_sending_are_unknown()
     {
         var sut = Create(FastRegistry(), write: new GivingUpPipeline(TimeSpan.FromMilliseconds(100), _time));
