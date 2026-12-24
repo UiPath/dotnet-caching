@@ -236,6 +236,30 @@ A replacing write (`KeyReplace`, the default) fills a staging key and renames it
 
 A read of the whole hash goes by `HSCAN` pages once the hash holds more than ten times `HashFieldBatchSize` fields (on Redis 7 and later with read scripts). Its pages are not one snapshot. Keep a hash within a size that suits its readers, because every read of it moves every field.
 
+## Pipelined merges
+
+A merge (`HashReplace`) of up to `HashFieldBatchSize` fields goes to Redis in a `MULTI`/`EXEC` transaction: the fields, the removal of the `_tags_` field and the expiry, five commands for one field. A cache that adds single fields often, such as a set that grows one member at a time, pays that for every member.
+
+`Caching:Redis:PipelinedHashMerges` (off by default) sends such a merge as one `HSET` and one `PEXPIRE` in a pipeline:
+
+```json
+"Caching": { "Redis": { "PipelinedHashMerges": true } }
+```
+
+```csharp
+// One HSET and one PEXPIRE: the hash keeps its other fields and takes the new expiry.
+await cache.SetAsync(key, new Dictionary<string, string?> { [member] = "1" },
+    new HashCacheEntryOptions(TimeToLive: TimeSpan.FromHours(6), SetOption: HashCacheSetOption.HashReplace), token);
+```
+
+It applies to a write that has an expiration and needs nothing from the server but the write. A write with `KeyReplace`, a merge with no expiration, a write of more than `HashFieldBatchSize` fields, a fill, a counted write of a layered cache with `PeerFieldUpdates` and a write the router traces keep the transaction.
+
+Before you turn it on:
+
+- The two commands are not atomic. When the connection fails between them, a hash the write created stays without an expiry until the next write gives it one. Use it where a reader repairs or accepts that, for example by writing again when `GetCacheEntryAsync` returns an entry that never expires.
+- The write does not remove the `_tags_` field. Keep the setting off for a hash cache that a router or a key move serves.
+- A merge into a key that holds another type fails and returns `false`. Its expiry is still sent, as in the transaction.
+
 ## Bundled GET and TTL
 
 `GetCacheEntryAsync` returns the value and its remaining expiration from one read.

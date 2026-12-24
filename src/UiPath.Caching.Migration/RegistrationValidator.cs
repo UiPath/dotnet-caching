@@ -48,6 +48,11 @@ internal static class RegistrationValidator
             violations.Add($"Redis.{nameof(RedisCacheOptions.RemoveUnreadable)} is on: a value only the source can read would be deleted.");
         }
 
+        if (redisOptions.PipelinedHashMerges)
+        {
+            violations.Add($"Redis.{nameof(RedisCacheOptions.PipelinedHashMerges)} is on: a merge must clear the tag field of a hash and set its expiry in one transaction.");
+        }
+
         if (redisOptions.ReadFrom != RedisReadFrom.Master)
         {
             violations.Add($"Redis.{nameof(RedisCacheOptions.ReadFrom)} is {redisOptions.ReadFrom}: reads go to the primary, as the source's do.");
