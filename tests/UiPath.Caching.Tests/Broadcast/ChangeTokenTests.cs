@@ -734,6 +734,34 @@ public sealed class ChangeTokenTests : IAsyncLifetime
     }
 
     [Fact]
+    public void A_removal_after_a_refresh_clears_the_previous_notification_data()
+    {
+        Sut.TransportId.Should().BeNull();
+        Sut.Expiration.Should().BeNull();
+        Sut.Metadata.Should().BeNull();
+        Sut.OnNext(new TestCacheEvent
+        {
+            Source = new Uri("urn:peer"),
+            TransportId = "1-0",
+            Data = new CacheEventData(_key, new Dictionary<string, object?>
+            {
+                [KnownFieldNames.ExpirationKey] = Clock.GetUtcNow(),
+                [KnownFieldNames.MetadataKey] = new Dictionary<string, string?> { ["k"] = "v" },
+            }),
+        });
+        Sut.TransportId.Should().Be("1-0");
+        Sut.Expiration.Should().Be(Clock.GetUtcNow());
+        Sut.Metadata.Should().ContainKey("k");
+
+        Sut.OnNext(new TestCacheEvent { Source = new Uri("urn:peer"), TransportId = "2-0", Data = new CacheEventData(_key) });
+
+        Sut.TransportId.Should().Be("2-0");
+        Sut.Expiration.Should().BeNull();
+        Sut.Metadata.Should().BeNull();
+        Sut.MetadataHasChanged.Should().BeFalse();
+    }
+
+    [Fact]
     public void Accepted_event_emits_telemetry_on_read()
     {
         var transportId = "123456789013-1";

@@ -81,15 +81,24 @@ internal abstract partial class MemoryCacheSetter(
         try
         {
             var topic = topicProvider.Create(options.TopicKey);
-            token = changeTokenFactory is IMaskedChangeTokenFactory masked
-                ? masked.Create(options.CacheKey, topic, entryType, options.CallerKey, _tokenContext ??= masked.CreateContext(cacheName, _masker, ignoreSubscriptionGaps))
-                : changeTokenFactory.Create(options.CacheKey, TopicForCustomFactory(topic), cacheName, entryType);
+            RefreshMetadataState? state = null;
+            if (changeTokenFactory is IMaskedChangeTokenFactory masked)
+            {
+                state = new RefreshMetadataState(options.CacheKey, options.TopicKey, item, entryType, maxExpiration, options.CallerKey, refresh);
+                var context = _tokenContext ??= masked.CreateContext(cacheName, _masker, ignoreSubscriptionGaps);
+                token = masked.Create(options.CacheKey, topic, entryType, options.CallerKey, context, state);
+            }
+            else
+            {
+                token = changeTokenFactory.Create(options.CacheKey, TopicForCustomFactory(topic), cacheName, entryType);
+            }
+
             // The null token never changes and owns nothing to dispose, so it is not wired to the entry: the wiring costs a token list, a callback list and a thread-pool task per eviction.
             var wired = !ReferenceEquals(token, NullCacheChangeToken.Instance);
-            RefreshMetadataState? state = null;
             if (wired)
             {
-                state = Wire(token, options, item, entryType, maxExpiration, refresh);
+                state ??= new RefreshMetadataState(options.CacheKey, options.TopicKey, item, entryType, maxExpiration, options.CallerKey, refresh);
+                Wire(token, state);
             }
 
             // Filled in place rather than through MemoryCacheEntryOptions, which is copied into the entry and discarded.
@@ -255,17 +264,15 @@ internal abstract partial class MemoryCacheSetter(
     }
 
     /// <summary>The key changed on the master whatever the event carried; a replica may still hold the old value, which the local tier would cache again.</summary>
-    private RefreshMetadataState Wire<TOptions>(ICacheChangeToken token, TOptions options, ICacheEntry item, Type entryType, TimeSpan? maxExpiration, PeerRefreshTarget? refresh)
-        where TOptions : ICacheEntryOptions
+    private void Wire(ICacheChangeToken token, RefreshMetadataState state)
     {
-        // Allocated once as a reference type for every callback that takes it.
-        var state = new RefreshMetadataState(options.CacheKey, options.TopicKey, item, token, entryType, maxExpiration, options.CallerKey, refresh);
+        state.Token = token;
         if ((Invalidations != null || RepeatInvalidation != null) && token is IPeerAwareToken source)
         {
             source.RegisterInvalidatingCallback(_invalidating ??= Invalidating, state);
         }
 
-        if (refresh is not null && PeerRefresh is not null && token is IPeerAwareToken peerRefresh)
+        if (state.Refresh is not null && PeerRefresh is not null && token is IPeerAwareToken peerRefresh)
         {
             peerRefresh.RegisterPeerRefresh(_peerRefresh ??= RefreshOnPeerWrite, state);
         }
@@ -275,8 +282,6 @@ internal abstract partial class MemoryCacheSetter(
         {
             HandlePeerUpdates(peer, state);
         }
-
-        return state;
     }
 
     // Its own method, so only a cache that applies peer updates pays for the closure. In Wire the compiler would create it on every write.

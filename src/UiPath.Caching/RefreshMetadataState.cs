@@ -4,11 +4,10 @@ internal sealed class RefreshMetadataState(
     CacheKey cacheKey,
     TopicKey topicKey,
     ICacheEntry cacheEntity,
-    ICacheChangeToken token,
     Type entryType,
     TimeSpan? maxExpiration,
     CacheKey callerKey,
-    PeerRefreshTarget? refresh = null)
+    PeerRefreshTarget? refresh = null) : ITokenIdentity
 {
     private const long NoMaxExpiration = long.MinValue;
     private long _maxExpirationTicks = maxExpiration?.Ticks ?? NoMaxExpiration;
@@ -19,7 +18,8 @@ internal sealed class RefreshMetadataState(
 
     public ICacheEntry CacheEntity { get; } = cacheEntity;
 
-    public ICacheChangeToken Token { get; } = token;
+    // Set before the first callback registers, including one that fires on registration.
+    public ICacheChangeToken Token { get; set; } = null!;
 
     public Type EntryType { get; } = entryType;
 
@@ -34,4 +34,6 @@ internal sealed class RefreshMetadataState(
         get => Volatile.Read(ref _maxExpirationTicks) is var ticks && ticks != NoMaxExpiration ? TimeSpan.FromTicks(ticks) : null;
         set => Volatile.Write(ref _maxExpirationTicks, value?.Ticks ?? NoMaxExpiration);
     }
+
+    string ITokenIdentity.Key => CacheKey.Name;
 }

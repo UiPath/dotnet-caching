@@ -4,9 +4,6 @@ namespace UiPath.Caching.Broadcast;
 
 public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<ICacheEvent>, IMissedEventsObserver, IPeerAwareToken, IDisposable
 {
-    private readonly string _key;
-    private readonly Type? _entryType;
-    private readonly CacheKey _callerKey;
     private readonly ITopic<ICacheEvent> _sourceTopic;
 
     // What the token has in common with the others of its cache, held as one reference. A cache makes a token for every local entry.
@@ -14,11 +11,9 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
 
     // The lock over the callbacks and the token's state. No change callback runs under it: a memory cache
     // registers while it holds its entry's lock, and the refresh callback waits for that lock to replace the entry.
-    // Its own object and not the token, which is public: outside code could lock on a token.
-    // A Lock costs 16 bytes more per local entry than a plain object, so the plain object is kept.
-#pragma warning disable IDE0330, S9422 // One token per entry; Lock is 16 bytes larger than object.
-    private readonly object _gate = new();
-#pragma warning restore IDE0330, S9422
+    // The built-in setter gives every token its own private callback state before it subscribes.
+    // It already holds the token's keys and type and is never locked by the setter.
+    private readonly ITokenIdentity _gate;
 
     // The topic when the token takes itself off it, which saves the subscription object of every local entry. The subscription for any other topic. Null once released.
     private object? _unsubscriber;
@@ -37,7 +32,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
 
     // An event and a loss report can arrive on different threads; each notification takes its turn, callbacks included. No registration takes it.
     // Made by the first notification, since most entries never get one.
-    private Lock? _notifyLock;
+    private Notification? _notification;
 
     // Set once a removal, a loss or an error expired the entry: a refresh the dispatcher delivers after it would re-insert the old value.
     private bool _expired;
@@ -86,12 +81,10 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
     }
 
     /// <summary>For the tokens a cache makes for its entries, which share one <paramref name="shared"/>.</summary>
-    internal ChangeToken(string key, ITopic<ICacheEvent> topic, Context shared, Type? entryType, CacheKey callerKey)
+    internal ChangeToken(string key, ITopic<ICacheEvent> topic, Context shared, Type? entryType, CacheKey callerKey, RefreshMetadataState? state = null)
     {
         _shared = shared;
-        _entryType = entryType;
-        _callerKey = callerKey;
-        _key = key;
+        _gate = (ITokenIdentity?)state ?? new StandaloneIdentity(key, entryType, callerKey);
         _sourceTopic = topic;
         LogWaitingForMessage(shared.Logger, Logged(), Topic);
         _unsubscriber = topic is IDetachableTopic<ICacheEvent> detachable && detachable.TryAttach(this) ? detachable : topic.Subscribe(this);
@@ -103,11 +96,11 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
 
     public bool ActiveChangeCallbacks => true;
 
-    public DateTimeOffset? Expiration { get; private set; }
+    public DateTimeOffset? Expiration => _notification?.Expiration;
 
-    public IDictionary<string, string?>? Metadata  { get; private set; }
+    public IDictionary<string, string?>? Metadata => _notification?.Metadata;
 
-    public string? TransportId { get; private set; }
+    public string? TransportId => _notification?.TransportId;
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S2292:Trivial properties should be auto-implemented", Justification = "An explicit implementation of an internal interface member cannot be an auto-property.")]
     Func<PeerUpdate, bool>? IPeerAwareToken.PeerUpdateHandler
@@ -116,7 +109,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
         set => _peerUpdateHandler = value;
     }
 
-    string? ITopicObserver<ICacheEvent>.Key => _key;
+    string? ITopicObserver<ICacheEvent>.Key => _gate.Key;
 
     // Read from the topic, which the token holds anyway, and not kept in a field of its own.
     private TopicKey Topic => _sourceTopic.TopicKey;
@@ -136,7 +129,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
         var data = cacheEvent.Data;
         if (IsAcceptedEvent(cacheEvent))
         {
-            TransportId = cacheEvent.TransportId;
+            GetNotification().TransportId = cacheEvent.TransportId;
             LogClearLocalCacheKey(_shared.Logger, Logged(), Topic, cacheEvent.Id, cacheEvent.Source);
             Notify(data, cacheEvent.Type);
             _shared.TelemetryProvider.TrackTopicReadMetric(Topic, TransportId, _sourceTopic.Transport);
@@ -272,10 +265,10 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
     private static partial void LogEventIgnoredWithType(ILogger logger, string? eventType, TopicKey topic, string? eventId, Uri? eventSource);
 
     /// <summary>This token's own key: the caller's, rendered inside the composed key it subscribes with.</summary>
-    private LoggedKey Logged() => LoggedKey.For(_shared.Masker, _callerKey, _key, _entryType);
+    private LoggedKey Logged() => LoggedKey.For(_shared.Masker, _gate.CallerKey, _gate.Key, _gate.EntryType);
 
     /// <summary>A key off the wire has no caller key to judge, so it is masked whole when masking is on.</summary>
-    private LoggedKey LoggedForeign(string key) => LoggedKey.Composed(_shared.Masker, key, _entryType);
+    private LoggedKey LoggedForeign(string key) => LoggedKey.Composed(_shared.Masker, key, _gate.EntryType);
 
     private void Notify(CacheEventData? data = default, string? type = null)
     {
@@ -293,7 +286,8 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
             return;
         }
 
-        lock (NotifyLock())
+        var notification = GetNotification();
+        lock (notification.Gate)
         {
             lock (_gate)
             {
@@ -308,15 +302,15 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
                 // A pending token drops a refresh event too: it would rebuild the pre-write value with a fresh expiry.
                 if (data?.Properties != null && !pending && !_expired && !CarriesWriteFields(data.Properties))
                 {
-                    ExtractExpiration(data.Properties);
-                    ExtractMetadata(data.Properties);
+                    ExtractExpiration(data.Properties, notification);
+                    ExtractMetadata(data.Properties, notification);
                 }
                 else
                 {
                     // A removal or a loss carries nothing to refresh with: what an earlier refresh left would re-insert the value.
                     _expired = true;
-                    Expiration = null;
-                    Metadata = null;
+                    notification.Expiration = null;
+                    notification.Metadata = null;
                     MetadataHasChanged = false;
                 }
             }
@@ -334,16 +328,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
         }
     }
 
-    private Lock NotifyLock()
-    {
-        if (Volatile.Read(ref _notifyLock) is { } current)
-        {
-            return current;
-        }
-
-        var created = new Lock();
-        return Interlocked.CompareExchange(ref _notifyLock, created, null) ?? created;
-    }
+    private Notification GetNotification() => LazyInitializer.EnsureInitialized(ref _notification, static () => new Notification());
 
     /// <summary>Whether the update was applied or the refresh took the write, so the token stays unchanged; anything else, or a declined write, drops the entry.</summary>
     private bool TryHandPeerWrite(CacheEventData? data, bool peerWrite, Func<object?, bool>? peerRefresh, bool pending)
@@ -388,7 +373,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
     {
         var data = cacheEvent.Data;
 
-        if (!string.Equals(data?.Key, _key, StringComparison.Ordinal))
+        if (!string.Equals(data?.Key, _gate.Key, StringComparison.Ordinal))
         {
             // No key to name when the event carried no data; saying so beats logging an empty one.
             if (data?.Key is { } ignoredKey)
@@ -418,7 +403,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
         return true;
     }
 
-    private void ExtractMetadata(IDictionary<string, object?> properties)
+    private void ExtractMetadata(IDictionary<string, object?> properties, Notification notification)
     {
         if (!properties.TryGetValue(KnownFieldNames.MetadataKey, out object? m) || m is null)
         {
@@ -427,7 +412,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
 
         if (m is IDictionary<string, string?> mt || _shared.Serializer.TryDeserialize(m, out mt!))
         {
-            Metadata = mt is null ? null : new Dictionary<string, string?>(mt);
+            notification.Metadata = mt is null ? null : new Dictionary<string, string?>(mt);
             MetadataHasChanged = true;
         }
     }
@@ -492,7 +477,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
         return null;
     }
 
-    private void ExtractExpiration(IDictionary<string, object?> properties)
+    private void ExtractExpiration(IDictionary<string, object?> properties, Notification notification)
     {
         if (!properties.TryGetValue(KnownFieldNames.ExpirationKey, out object? dt) || dt is null)
         {
@@ -501,7 +486,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
 
         if (dt is DateTimeOffset datetime || _shared.Serializer.TryDeserialize(dt, out datetime))
         {
-            Expiration = datetime;
+            notification.Expiration = datetime;
             MetadataHasChanged = true;
         }
     }
@@ -531,5 +516,26 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
 
         /// <summary>Set for a cache that turned ClearLocalOnReconnect off: it keeps entries over a subscription gap, but not over a known loss.</summary>
         public bool IgnoreSubscriptionGaps { get; } = ignoreSubscriptionGaps;
+    }
+
+    // Per-token, but only after its first event or loss. Later notifications share the same lock.
+    private sealed class Notification
+    {
+        public Lock Gate { get; } = new();
+
+        public DateTimeOffset? Expiration { get; set; }
+
+        public IDictionary<string, string?>? Metadata { get; set; }
+
+        public string? TransportId { get; set; }
+    }
+
+    private sealed class StandaloneIdentity(string key, Type? entryType, CacheKey callerKey) : ITokenIdentity
+    {
+        public string Key { get; } = key;
+
+        public Type? EntryType { get; } = entryType;
+
+        public CacheKey CallerKey { get; } = callerKey;
     }
 }
