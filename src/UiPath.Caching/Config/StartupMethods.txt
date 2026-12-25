@@ -868,3 +868,22 @@ redis	UiPath.Caching.Broadcast.Redis.RedisStreamsTopicOptions	get_IdlePollInterv
 redis	UiPath.Caching.Config.RedisCollectionExtensions+<>c__DisplayClass	.ctor	<AddRedis>b__
 redis	UiPath.Caching.Redis.ConnectionStateMonitor	StartPolling
 redis	UiPath.Caching.Redis.FormatNegotiationOptions	get_LivenessWindow
+UiPath.Caching.Config.FlavorAliasProvider	Resolved
+UiPath.Caching.CacheFactory	ProviderFor
+UiPath.Caching.KeyLayout	.ctor
+UiPath.Caching.Config.StartupWarmUp+<WarmCacheAsync>d__	MoveNext
+UiPath.Caching.Redis.NullConnectionStateMonitor	get_IsConnected
+UiPath.Caching.MultilayerCacheBase	SharesRuns	ResolveLocalLock	PositiveOrFallback	DistributedLockOn	Logged	get_Name	GetInnerCacheDisconnected	ConnectedLifetime	WithLocalJitter	get_StaleOrNull	RefreshTarget	Track
+UiPath.Caching.GenerationScope	.ctor	After	get_Token	get_IsAbandoned	get_Run
+UiPath.Caching.MultilayerCache	BeginFill	LogCacheMissed	LateStillCurrent
+UiPath.Caching.CacheEntryOptions	get_CallerKey	get_Expiration	get_Metadata
+UiPath.Caching.LoggedKey	For	.ctor
+UiPath.Caching.Config.StartupWarmUp+<>c	<WarmCacheAsync>b__
+UiPath.Caching.CacheEntryFactory+LocalEntry	.ctor	UiPath.Caching.ILocalEntry.Track
+UiPath.Caching.CacheEntryFactory+Marks	Track
+UiPath.Caching.Broadcast.NullTopicProvider	Create
+UiPath.Caching.MemoryCacheSetter	TopicForCustomFactory
+UiPath.Caching.MemoryCacheSetter+<>c	.cctor	.ctor	<TopicForCustomFactory>b__
+UiPath.Caching.Broadcast.GapFilteringTopic	.ctor
+UiPath.Caching.Broadcast.NullChangeTokenFactory	Create
+UiPath.Caching.Broadcast.NullCacheChangeToken	get_Instance	.cctor
