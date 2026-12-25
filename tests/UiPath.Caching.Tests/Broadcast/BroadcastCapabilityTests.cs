@@ -313,7 +313,94 @@ public class BroadcastCapabilityTests(ITestContextAccessor testContextAccessor)
         _ = sut.Start(settings);
         await sut.DecidedWithinAsync(Wait, Token);
 
-        await database.Received(1).KeyExpireAsync(StreamsFakes.ProbeKey(settings), TimeSpan.FromSeconds(60), CommandFlags.DemandMaster);
+        await database.Received(2).KeyExpireAsync(StreamsFakes.ProbeKey(settings), TimeSpan.FromSeconds(60), CommandFlags.DemandMaster);
+    }
+
+    [Fact]
+    public async Task The_expiry_of_the_probe_key_is_sent_before_the_group_command_is_answered()
+    {
+        var connector = StreamsFakes.Connector(out var database, out _);
+        var created = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        database.StreamCreateConsumerGroupAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue?>(), Arg.Any<bool>(), Arg.Any<CommandFlags>()).Returns(created.Task);
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        database.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(_ =>
+        {
+            sent.TrySetResult();
+            return Task.FromResult(true);
+        });
+        var sut = StreamsFakes.Capability(connector);
+
+        _ = sut.Start(StreamsFakes.Settings());
+
+        await sent.Task.WaitAsync(Bound, Token);
+        sut.State.Should().Be(StreamsState.Unknown, "the group command has no answer yet");
+        created.SetResult(true);
+        (await sut.DecidedWithinAsync(Wait, Token)).Should().Be(StreamsState.Supported);
+    }
+
+    [Fact]
+    public async Task A_server_that_refuses_the_expiry_is_still_supported()
+    {
+        var connector = StreamsFakes.Connector(out var database, out _);
+        database.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).ThrowsAsync(StreamsFakes.NoPermission());
+        var sut = StreamsFakes.Capability(connector);
+        var settings = StreamsFakes.Settings();
+
+        _ = sut.Start(settings);
+
+        (await sut.DecidedWithinAsync(Wait, Token)).Should().Be(StreamsState.Supported);
+        await database.Received(2).KeyExpireAsync(StreamsFakes.ProbeKey(settings), TimeSpan.FromSeconds(60), CommandFlags.DemandMaster);
+        await database.Received(2).KeyDeleteAsync(StreamsFakes.ProbeKey(settings), CommandFlags.DemandMaster);
+    }
+
+    [Fact]
+    public async Task The_stream_the_check_makes_anew_is_given_an_expiry_too()
+    {
+        var connector = StreamsFakes.Connector(out var database, out _);
+        var sut = StreamsFakes.Capability(connector);
+        var settings = StreamsFakes.Settings();
+
+        _ = sut.Start(settings);
+        await sut.DecidedWithinAsync(Wait, Token);
+
+        Received.InOrder(() =>
+        {
+            database.StreamCreateConsumerGroupAsync(StreamsFakes.ProbeKey(settings), "g", StreamPosition.NewMessages, true, CommandFlags.DemandMaster);
+            database.KeyExpireAsync(StreamsFakes.ProbeKey(settings), TimeSpan.FromSeconds(60), CommandFlags.DemandMaster);
+            database.KeyDeleteAsync(StreamsFakes.ProbeKey(settings), CommandFlags.DemandMaster);
+            database.StreamAddAsync(StreamsFakes.ProbeKey(settings), "f", "1", Arg.Any<RedisValue?>(), Arg.Any<long?>(), Arg.Any<bool>(), Arg.Any<long?>(), Arg.Any<StreamTrimMode>(), CommandFlags.DemandMaster);
+            database.KeyExpireAsync(StreamsFakes.ProbeKey(settings), TimeSpan.FromSeconds(60), CommandFlags.DemandMaster);
+            database.StreamReadGroupAsync(StreamsFakes.ProbeKey(settings), "g", Arg.Any<RedisValue>(), StreamPosition.NewMessages, 1, CommandFlags.DemandMaster);
+            database.KeyDeleteAsync(StreamsFakes.ProbeKey(settings), CommandFlags.DemandMaster);
+        });
+    }
+
+    [Fact]
+    public async Task The_expiry_of_the_stream_the_check_makes_anew_is_sent_before_its_XADD_is_answered()
+    {
+        var connector = StreamsFakes.Connector(out var database, out _);
+        var added = new TaskCompletionSource<RedisValue>(TaskCreationOptions.RunContinuationsAsynchronously);
+        database.StreamAddAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue?>(), Arg.Any<long?>(), Arg.Any<bool>(), Arg.Any<long?>(), Arg.Any<StreamTrimMode>(), Arg.Any<CommandFlags>())
+            .Returns(added.Task);
+        var expiries = 0;
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        database.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(_ =>
+        {
+            if (Interlocked.Increment(ref expiries) == 2)
+            {
+                second.TrySetResult();
+            }
+
+            return Task.FromResult(true);
+        });
+        var sut = StreamsFakes.Capability(connector);
+
+        _ = sut.Start(StreamsFakes.Settings());
+
+        await second.Task.WaitAsync(Bound, Token);
+        sut.State.Should().Be(StreamsState.Unknown, "the XADD has no answer yet");
+        added.SetResult("1-0");
+        (await sut.DecidedWithinAsync(Wait, Token)).Should().Be(StreamsState.Supported);
     }
 
     [Fact]
