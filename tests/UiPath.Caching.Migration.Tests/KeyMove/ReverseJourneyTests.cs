@@ -24,7 +24,7 @@ public sealed class ReverseJourneyTests(RedisFixture fixture)
         (await kit.Kit.ExistsAsync(kit.Kit.N("k0"))).Should().BeTrue();
         (await kit.Kit.ExistsAsync(kit.Kit.L("k4"))).Should().BeTrue("a key no read or write touched stays in L");
 
-        // Returning: Src is N; reads take N first and promote nothing, a write lands on N and deletes L, a delete clears both.
+        // Returning: Src is N; reads take N first and promote nothing, a write deletes L and lands on N, a delete clears both.
         await kit.Kit.SetStateAsync("S1", direction: "rev");
         await ExpectAsync(client, expected);
         (await kit.Kit.ExistsAsync(kit.Kit.L("k0"))).Should().BeFalse("an S1(rev) read leaves the N-only key in N");

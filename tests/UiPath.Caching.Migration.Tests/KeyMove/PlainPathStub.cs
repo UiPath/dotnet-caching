@@ -24,6 +24,15 @@ internal sealed class PlainPathStub : IPathClient<Item>
 
     public ILibraryBatch<Item>? PlainBatch { get; set; }
 
+    /// <summary>The answer of a set and a remove.</summary>
+    public WriteResult NextWrite { get; set; } = WriteOutcome.Committed;
+
+    /// <summary>What a set and a remove throw instead of an answer.</summary>
+    public Exception? WriteFault { get; set; }
+
+    /// <summary>Runs before a set and a remove answer.</summary>
+    public Action? Entered { get; set; }
+
     public TimeSpan? SettleWithin => null;
 
     public ValueTask<PathRead<Item>> ReadAsync(string key, CancellationToken cancellationToken)
@@ -35,7 +44,7 @@ internal sealed class PlainPathStub : IPathClient<Item>
     public ValueTask<WriteResult> SetAsync(string key, Item value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         Sets++;
-        return ValueTask.FromResult<WriteResult>(WriteOutcome.Committed);
+        return AnswerAsync();
     }
 
     public ValueTask<AddResult> TryCreateAsync(string key, Item value, DateTimeOffset? deadline, CancellationToken cancellationToken) =>
@@ -44,7 +53,7 @@ internal sealed class PlainPathStub : IPathClient<Item>
     public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken)
     {
         Removes++;
-        return ValueTask.FromResult<WriteResult>(WriteOutcome.Committed);
+        return AnswerAsync();
     }
 
     public ValueTask<WriteResult> FillAsync(string key, Item value, DateTimeOffset? deadline, FillBox<Item>? stored, CancellationToken cancellationToken)
@@ -92,5 +101,11 @@ internal sealed class PlainPathStub : IPathClient<Item>
         var existing = Held;
         Held = value;
         return ValueTask.FromResult(new SwapResult<Item>(new ChangeResult<Item>(ChangeOutcome.Replaced, existing, deadline), WriteOutcome.Committed));
+    }
+
+    private ValueTask<WriteResult> AnswerAsync()
+    {
+        Entered?.Invoke();
+        return WriteFault is { } fault ? ValueTask.FromException<WriteResult>(fault) : ValueTask.FromResult(NextWrite);
     }
 }

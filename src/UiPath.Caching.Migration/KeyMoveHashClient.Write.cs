@@ -173,11 +173,11 @@ internal sealed partial class KeyMoveHashClient<T>
         return plan.Act is { Swept: true } ? [last] : [first, last];
     }
 
-    // In returning, Src is N and L is deleted under GL. Refuse a field write there before building it.
+    // In returning, Src is N and L is deleted under GL first, so a write that stops between its steps never leaves an older L behind a newer N. Refuse a field write there before building it.
     private static HashWriteStep[]? ReverseSourceSteps(HashWriteKind kind) => kind switch
     {
-        HashWriteKind.Delete => [HashWriteStep.SrcDel, HashWriteStep.BumpDel],
-        HashWriteKind.Replace => [HashWriteStep.SrcWrite, HashWriteStep.BumpDel],
+        HashWriteKind.Delete => [HashWriteStep.BumpDel, HashWriteStep.SrcDel],
+        HashWriteKind.Replace => [HashWriteStep.BumpDel, HashWriteStep.SrcWrite],
         _ => null,
     };
 
@@ -371,7 +371,7 @@ internal sealed partial class KeyMoveHashClient<T>
 
         if (run.Plan.Mode == KeyMoveMode.Plain)
         {
-            return Turn.Done(await PlainAsync(run.KeyName, run.Kind, run.Fields, run.Options, run.Names, cancellationToken).ConfigureAwait(false));
+            return Turn.Done(await PlainAsync(run, cancellationToken).ConfigureAwait(false));
         }
 
         if (IsNoOriginReverseWrite(run.Plan.Mode))
@@ -436,7 +436,7 @@ internal sealed partial class KeyMoveHashClient<T>
         run.Steps = steps;
         if (!TryEncodeWrite(run))
         {
-            return Turn.Done(WriteOutcome.NotSent);
+            return Turn.Done(run.Applied ? Typed(WriteOutcome.Unknown) : WriteOutcome.NotSent);
         }
 
         // A write that stores no key is a delete of the key, and a merge of nothing changes nothing.
@@ -526,7 +526,7 @@ internal sealed partial class KeyMoveHashClient<T>
         }
 
         run.Attempted = true;
-        run.Applied |= form.MarkerValue is not null;
+        run.Applied |= form.MarkerValue is not null || form.TargetDeleted;
         run.RefusedUnder = unit.Refused ? (unit.Ep, unit.Id) : null;
         Count(RouterTelemetry.KeyMoveIdentityRerun);
         if (run.Number >= _options.MaxReruns)
@@ -555,11 +555,25 @@ internal sealed partial class KeyMoveHashClient<T>
         return Turn.Again;
     }
 
-    private ValueTask<WriteResult> PlainAsync(string key, HashWriteKind kind, IDictionary<string, T?>? fields, HashWriteOptions options, string[]? names, CancellationToken cancellationToken) => kind switch
+    // After an applied attempt a plain write that was not sent, or that threw, is uncertain.
+    private async ValueTask<WriteResult> PlainAsync(WriteRun run, CancellationToken cancellationToken)
     {
-        HashWriteKind.Delete => _p.Plain.RemoveAsync(key, cancellationToken),
-        HashWriteKind.DeleteFields => _p.Plain.RemoveFieldsAsync(key, names!, cancellationToken),
-        _ => _p.Plain.SetAsync(key, fields!, options, cancellationToken),
+        try
+        {
+            var result = await SendPlainAsync(run, cancellationToken).ConfigureAwait(false);
+            return run.Applied && result.Outcome == WriteOutcome.NotSent ? Typed(WriteOutcome.Unknown) : result;
+        }
+        catch (Exception ex) when (run.Applied && ex is not OutOfMemoryException && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        {
+            return Typed(WriteOutcome.Unknown);
+        }
+    }
+
+    private ValueTask<WriteResult> SendPlainAsync(WriteRun run, CancellationToken cancellationToken) => run.Kind switch
+    {
+        HashWriteKind.Delete => _p.Plain.RemoveAsync(run.KeyName, cancellationToken),
+        HashWriteKind.DeleteFields => _p.Plain.RemoveFieldsAsync(run.KeyName, run.Names!, cancellationToken),
+        _ => _p.Plain.SetAsync(run.KeyName, run.Fields!, run.Options, cancellationToken),
     };
 
     // For merges in copying and copied, and field-delete residue checks in copied. A partial N hides unmerged L fields, so merges wait for promotion.
@@ -644,7 +658,7 @@ internal sealed partial class KeyMoveHashClient<T>
     {
         if (sent.Failed is { } failed)
         {
-            return index != 0 ? (Pending(form, index), false) : (Typed(FirstStepFailure(form, failed)), false);
+            return (index != 0 ? LaterStepFailed(form, index) : Typed(FirstStepFailure(form, failed)), false);
         }
 
         if (form.Steps[index] == HashWriteStep.DstWriteMarked && sent.Code is MoveScripts.RecordFull or MoveScripts.Late or MoveScripts.NoBinding)
@@ -671,17 +685,18 @@ internal sealed partial class KeyMoveHashClient<T>
     // The identity changed: the whole unit runs again under the new rules, never retried under the old one.
     private (WriteResult Result, bool Rerun) IdentityChanged(Form form, AdmittedUnit unit, int index)
     {
+        form.TargetDeleted = index != 0 && form.DeletesTargetFirst;
         if (unit.Readmit())
         {
             return (default, true);
         }
 
-        if (index != 0)
+        if (index != 0 && !form.DeletesTargetFirst)
         {
             return (Pending(form, index), false);
         }
 
-        // The node does not know the server's identity yet. At the first step nothing applied, so the write runs again once the node has read it.
+        // The node does not know the server's identity yet. At the first step nothing applied, and in returning only L is gone, so the write runs again once the node has read it.
         return (default, true);
     }
 
@@ -710,6 +725,9 @@ internal sealed partial class KeyMoveHashClient<T>
 
         Unmarks.Enqueue(control, field, value, _p.CacheId, _p.Group);
     }
+
+    // In returning the later step writes or deletes N, which is in another slot than the fence: a late retry could undo a newer write of another node, so it is not retried.
+    private WriteResult LaterStepFailed(Form form, int step) => form.DeletesTargetFirst ? Typed(WriteOutcome.Unknown) : Pending(form, step);
 
     // A later step that failed: retried with backoff until it succeeds, its write's life has passed, or the node stops. The call reports Unknown while it is pending.
     // A retry runs outside the epoch gate, so the drain of a transition does not wait for it; it is safe because every script checks the identity and a Dst step also the fence.
@@ -1060,10 +1078,16 @@ internal sealed partial class KeyMoveHashClient<T>
         /// <summary>Src is N and the target is L under GL.</summary>
         public bool Reverse { get; init; }
 
+        /// <summary>The form of returning: L is deleted under GL before N is written or deleted.</summary>
+        public bool DeletesTargetFirst => Steps[0] == HashWriteStep.BumpDel;
+
+        /// <summary>The form of returning was refused after it deleted L.</summary>
+        public bool TargetDeleted { get; set; }
+
         /// <summary>True only while no attempt of this logical write has been sent.</summary>
         public bool First { get; init; }
 
-        /// <summary>An earlier attempt of this logical write applied its marked set.</summary>
+        /// <summary>An earlier attempt of this logical write applied its marked set or deleted L.</summary>
         public bool Prior { get; init; }
 
         public WritePermitLease? Lease { get; init; }

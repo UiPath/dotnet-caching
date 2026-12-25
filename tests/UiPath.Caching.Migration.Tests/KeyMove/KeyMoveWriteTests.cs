@@ -33,6 +33,30 @@ public sealed class KeyMoveWriteTests(RedisFixture fixture)
         (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
     }
 
+    // The time passes after L is deleted and before N is written.
+    [Theory]
+    [InlineData(9, true)]
+    [InlineData(9, false)]
+    [InlineData(11, true)]
+    [InlineData(11, false)]
+    public async Task A_copying_set_gives_N_only_the_life_that_is_left_after_the_delete_of_L(int minutes, bool scripts)
+    {
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, scripts);
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync("S3");
+        kit.Schedule.Hook = (step, _) =>
+        {
+            ((ObservedClock)kit.Clock).Manual.Advance(step == SchedulePointStep.Bump ? TimeSpan.FromMinutes(minutes) : TimeSpan.Zero);
+            return Task.CompletedTask;
+        };
+
+        var result = await kit.Client.SetAsync("k", new Item("v1"), kit.Clock.GetUtcNow().AddMinutes(10), Ct);
+
+        result.Outcome.Should().Be(minutes < 10 ? WriteOutcome.Committed : WriteOutcome.Unknown);
+        (await kit.ExistsAsync(kit.N("k"))).Should().Be(minutes < 10);
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k")) ?? TimeSpan.Zero).Should().BeLessThanOrEqualTo(TimeSpan.FromMinutes(1));
+    }
+
     [Theory]
     [InlineData("S1", false)]
     [InlineData("S5", true)]

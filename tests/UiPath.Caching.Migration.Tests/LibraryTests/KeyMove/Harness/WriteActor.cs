@@ -120,7 +120,8 @@ internal sealed record WriteActor(string Name, int Node, int Key, ImmutableArray
                 return string.Empty;
             }
 
-            return unit.Reverse ? (del ? "SrcDel,BumpDel" : "SrcSet,BumpDel") : del ? "SrcDel" : "SrcSet";
+            var source = del ? "SrcDel" : "SrcSet";
+            return unit.Reverse ? "BumpDel," + source : source;
         }
 
         if (unit.St == "S5")

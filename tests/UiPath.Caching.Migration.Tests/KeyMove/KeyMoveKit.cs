@@ -168,12 +168,12 @@ internal sealed class KeyMoveKit : IAsyncDisposable
     }
 
     // The node reads the identity the records already hold: the gate and the rules follow it.
-    public void Learn(long ep, string id, string state)
+    public void Learn(long ep, string id, string state, string direction = "fwd")
     {
         Ep = ep;
         Id = id;
         Gate.Switch(Group, ep, id);
-        ApplyRules(state);
+        ApplyRules(state, direction: direction);
     }
 
     public void ApplyRules(string state, int nPop = 1, bool swept = false, string direction = "fwd") =>
