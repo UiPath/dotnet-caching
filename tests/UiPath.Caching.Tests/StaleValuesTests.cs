@@ -33,6 +33,51 @@ public sealed class StaleValuesTests : IDisposable
 
     private DateTimeOffset Deadline => _clock.GetUtcNow().AddMinutes(1);
 
+    [Fact]
+    public async Task Shared_eviction_registration_drops_only_the_entry_that_left()
+    {
+        using var store = Store();
+        var firstLeft = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondLeft = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = Entry("first");
+        var second = Entry("second");
+        using (var a = _local.CreateEntry(Name))
+        using (var b = _local.CreateEntry("other"))
+        {
+            a.Size = b.Size = Size;
+            a.Value = first;
+            b.Value = second;
+            store.RegisterEviction(a);
+            store.RegisterEviction(b);
+            a.PostEvictionCallbacks.Single().Should().BeSameAs(b.PostEvictionCallbacks.Single());
+            a.RegisterPostEvictionCallback((_, _, _, _) => firstLeft.SetResult());
+            b.RegisterPostEvictionCallback((_, _, _, _) => secondLeft.SetResult());
+        }
+
+        Keep(store, first).Should().NotBeNull();
+        store.Keep("other", Topic, second, Deadline, Size, Age, store.EpochFor(Topic), store.ChangeFor("other")).Should().NotBeNull();
+        _local.Remove(Name);
+        await firstLeft.Task.WaitAsync(Ct);
+        store.Find(Name).Should().BeNull();
+        store.Find("other")!.Entry.Should().BeSameAs(second);
+        _local.Remove("other");
+        await secondLeft.Task.WaitAsync(Ct);
+        store.Find("other").Should().BeNull();
+    }
+
+    [Fact]
+    public void A_custom_tier_gets_independent_eviction_registrations()
+    {
+        using var store = Store(Substitute.For<IMemoryCache>());
+        using var a = _local.CreateEntry(Name);
+        using var b = _local.CreateEntry("other");
+        store.RegisterEviction(a);
+        store.RegisterEviction(b);
+
+        a.PostEvictionCallbacks.Single().State = null;
+        b.PostEvictionCallbacks.Single().State.Should().BeSameAs(store);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

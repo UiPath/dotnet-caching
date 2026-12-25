@@ -34,6 +34,7 @@ internal sealed partial class StaleValues(ITopicProvider topics, Uri? source, Ti
 
     // Why each fail-safe entry left the local tier, held only as long as the entry itself: a keep that runs after the entry left reads it.
     private readonly ConditionalWeakTable<ICacheEntry, StrongBox<EvictionReason>> _left = [];
+    private PostEvictionCallbackRegistration? _registration;
     private long _epoch;
     private bool _disposed;
 
@@ -270,6 +271,20 @@ internal sealed partial class StaleValues(ITopicProvider topics, Uri? source, Ti
     /// <summary>The cache key name a local tier key keeps a value for; null for any other key.</summary>
     internal static string? KeptName(object localKey) => (localKey as KeptKey)?.Name;
 
+    // MemoryCache supplies the key, value and reason on each eviction. Only the store is shared.
+    // Custom tiers can change a registration, so each of their entries gets its own.
+    internal void RegisterEviction(Microsoft.Extensions.Caching.Memory.ICacheEntry entry)
+    {
+        if (_local.GetType() == typeof(MemoryCache))
+        {
+            entry.PostEvictionCallbacks.Add(Volatile.Read(ref _registration) ?? LazyInitializer.EnsureInitialized(ref _registration, CreateRegistration));
+        }
+        else
+        {
+            entry.RegisterPostEvictionCallback(EntryLeft, this);
+        }
+    }
+
     private static string? Text(Uri? uri) => uri switch
     {
         null => null,
@@ -311,6 +326,8 @@ internal sealed partial class StaleValues(ITopicProvider topics, Uri? source, Ti
         && entry is ILocalEntry { TokenChanged: false }
             ? EvictionReason.Expired
             : reason;
+
+    private PostEvictionCallbackRegistration CreateRegistration() => new() { EvictionCallback = EntryLeft, State = this };
 
     private void Left(string name, ICacheEntry entry, EvictionReason reason)
     {
