@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute.ExceptionExtensions;
 using NSubstitute.ReceivedExtensions;
 using StackExchange.Redis;
@@ -3662,6 +3663,254 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         primary.ReceivedCalls().Should().NotContain(call => call.GetMethodInfo().Name == nameof(IServer.ExecuteAsync));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_clear_refused_by_a_stale_slot_map_scans_after_a_refresh_reads_a_full_one(bool everyMapRefreshed)
+    {
+        var cluster = new RefreshableCluster(this, Node(7000), Node(7001));
+        cluster.Topology.Install(Node(7000), new SlotRangeOwner(Node(7000), 0, 8191));
+        cluster.Topology.Install(Node(7001), new SlotRangeOwner(Node(7000), 0, 8191));
+        cluster.OnRefresh = () =>
+        {
+            SlotRangeOwner[] full = [new(Node(7000), 0, 8191), new(Node(7001), 8192, 16383)];
+            cluster.Topology.Install(Node(7000), full);
+            if (everyMapRefreshed)
+            {
+                cluster.Topology.Install(Node(7001), full);
+            }
+        };
+
+        await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        cluster.Servers.Select(Scans).Should().Equal(1, 1);
+        await cluster.Multiplexer.Received(1).ConfigureAsync(Arg.Any<TextWriter?>());
+    }
+
+    [Fact]
+    public async Task A_clear_whose_slot_maps_hold_every_slot_does_not_refresh_them()
+    {
+        var cluster = new RefreshableCluster(this, Node(7000));
+        cluster.Topology.Install(Node(7000), new SlotRangeOwner(Node(7000), 0, 16383));
+
+        await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        Scans(cluster.Servers[0]).Should().Be(1);
+        await cluster.Multiplexer.DidNotReceive().ConfigureAsync(Arg.Any<TextWriter?>());
+    }
+
+    [Theory]
+    [InlineData(false, 16383)] // the refresh could not run
+    [InlineData(true, 16382)] // the fresh map still has a slot with no primary
+    [InlineData(true, null)] // the refresh read nothing new
+    public async Task A_clear_that_a_refresh_does_not_clear_up_is_refused_before_any_scan(bool refreshed, int? lastSlotRead)
+    {
+        var cluster = new RefreshableCluster(this, Node(7000)) { Refreshed = refreshed };
+        cluster.Topology.Install(Node(7000), new SlotRangeOwner(Node(7000), 0, 8191));
+        cluster.OnRefresh = () =>
+        {
+            if (lastSlotRead is { } last)
+            {
+                cluster.Topology.Install(Node(7000), new SlotRangeOwner(Node(7000), 0, last));
+            }
+        };
+
+        var act = async () => await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<RedisConnectionException>().WithMessage("*do not hold every slot*");
+        Scans(cluster.Servers[0]).Should().Be(0);
+        await cluster.Multiplexer.Received(1).ConfigureAsync(Arg.Any<TextWriter?>());
+    }
+
+    [Fact]
+    public async Task A_clear_on_a_node_with_no_slot_map_scans_after_a_refresh_reads_one()
+    {
+        var cluster = new RefreshableCluster(this, Node(7000), Node(7001));
+        SlotRangeOwner[] full = [new(Node(7000), 0, 8191), new(Node(7001), 8192, 16383)];
+        cluster.Topology.Install(Node(7000), full);
+        cluster.OnRefresh = () =>
+        {
+            cluster.Topology.Install(Node(7000), full);
+            cluster.Topology.Install(Node(7001), full);
+        };
+
+        await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        cluster.Servers.Select(Scans).Should().Equal(1, 1);
+        await cluster.Multiplexer.Received(1).ConfigureAsync(Arg.Any<TextWriter?>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_clear_on_a_node_that_gives_no_slot_map_after_a_refresh_is_refused_before_any_scan(bool anotherReadAgain)
+    {
+        var cluster = new RefreshableCluster(this, Node(7000), Node(7001));
+        SlotRangeOwner[] full = [new(Node(7000), 0, 8191), new(Node(7001), 8192, 16383)];
+        cluster.Topology.Install(Node(7000), full);
+        cluster.OnRefresh = () =>
+        {
+            if (anotherReadAgain)
+            {
+                cluster.Topology.Install(Node(7000), full);
+            }
+        };
+
+        var act = async () => await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<RedisConnectionException>().WithMessage("*gave no slot map*");
+        cluster.Servers.Select(Scans).Should().Equal(0, 0);
+        await cluster.Multiplexer.Received(1).ConfigureAsync(Arg.Any<TextWriter?>());
+    }
+
+    [Fact]
+    public async Task A_clear_scans_a_primary_that_the_refresh_connected()
+    {
+        var cluster = new RefreshableCluster(this, Node(7000));
+        var joined = ClearPrimary(7001);
+        joined.IsConnected.Returns(true);
+        cluster.Topology.Install(Node(7000), new SlotRangeOwner(Node(7000), 0, 8191));
+        cluster.OnRefresh = () =>
+        {
+            cluster.Servers.Add(joined);
+            SlotRangeOwner[] full = [new(Node(7000), 0, 8191), new(Node(7001), 8192, 16383)];
+            cluster.Topology.Install(Node(7000), full);
+            cluster.Topology.Install(Node(7001), full);
+        };
+
+        await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        cluster.Servers.Select(Scans).Should().Equal(1, 1);
+    }
+
+    [Fact]
+    public async Task A_clear_cancelled_during_the_refresh_does_not_wait_for_it()
+    {
+        using var cancelled = new CancellationTokenSource();
+        var pending = new TaskCompletionSource<bool>();
+        var cluster = new RefreshableCluster(this, Node(7000));
+        cluster.Topology.Install(Node(7000), new SlotRangeOwner(Node(7000), 0, 8191));
+        cluster.Multiplexer.ConfigureAsync(Arg.Any<TextWriter?>()).Returns(_ =>
+        {
+            cancelled.Cancel();
+            return pending.Task;
+        });
+
+        await cluster.Connector.ConnectAsync(testContextAccessor.Current.CancellationToken);
+
+        var clearing = ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", cancelled.Token).AsTask();
+
+        clearing.IsCompleted.Should().BeTrue("the refresh never answers, so only the token can end the clear");
+        var act = async () => await clearing;
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        Scans(cluster.Servers[0]).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Clears_that_are_refused_at_the_same_time_share_one_refresh()
+    {
+        var token = testContextAccessor.Current.CancellationToken;
+        var pending = new TaskCompletionSource<bool>();
+        var cluster = new RefreshableCluster(this, Node(7000));
+        cluster.Topology.Install(Node(7000), new SlotRangeOwner(Node(7000), 0, 8191));
+        cluster.Multiplexer.ConfigureAsync(Arg.Any<TextWriter?>()).Returns(pending.Task);
+        await cluster.Connector.ConnectAsync(token);
+
+        var first = ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", token).AsTask();
+        var second = ((IPrefixClearCache)Sut).ClearAsync<string>("users:", token).AsTask();
+        cluster.Topology.Install(Node(7000), new SlotRangeOwner(Node(7000), 0, 16383));
+        pending.SetResult(true);
+        await Task.WhenAll(first, second);
+
+        Scans(cluster.Servers[0]).Should().Be(2);
+        await cluster.Multiplexer.Received(1).ConfigureAsync(Arg.Any<TextWriter?>());
+    }
+
+    [Theory]
+    [InlineData(typeof(ObjectDisposedException))]
+    [InlineData(typeof(TaskCanceledException))] // not the caller's cancellation
+    public async Task A_clear_whose_refresh_throws_is_refused_with_the_cause(Type thrown)
+    {
+        var cause = thrown == typeof(TaskCanceledException) ? (Exception)new TaskCanceledException() : new ObjectDisposedException("multiplexer");
+        var cluster = new RefreshableCluster(this, Node(7000));
+        cluster.Topology.Install(Node(7000), new SlotRangeOwner(Node(7000), 0, 8191));
+        cluster.OnRefresh = () => throw cause;
+
+        var act = async () => await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        (await act.Should().ThrowAsync<RedisConnectionException>().WithMessage("*do not hold every slot*")).Which.InnerException.Should().BeSameAs(cause);
+        Scans(cluster.Servers[0]).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_clear_is_refused_when_the_refreshed_layout_is_replaced_before_it_is_read(bool wholeMultiplexer)
+    {
+        var cluster = new RefreshableCluster(this, Node(7000));
+        var read = new InterruptedTopology(cluster.Topology);
+        Sut.TopologyReader = read;
+        cluster.Topology.Install(Node(7000), new SlotRangeOwner(Node(7000), 0, 8191));
+        cluster.OnRefresh = () =>
+        {
+            cluster.Topology.Install(Node(7000), new SlotRangeOwner(Node(7000), 0, 16383));
+            read.BeforeNextRead = () =>
+            {
+                if (wholeMultiplexer)
+                {
+                    _database.Multiplexer.Returns(Substitute.For<IConnectionMultiplexer>());
+                }
+                else
+                {
+                    // A newer map than the refresh read, giving slots to a primary that is not connected.
+                    cluster.Topology.Install(Node(7000), new(Node(7000), 0, 8191), new(Node(7002), 8192, 16383));
+                }
+            };
+        };
+
+        var act = async () => await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<RedisConnectionException>().WithMessage("*do not hold every slot*");
+        Scans(cluster.Servers[0]).Should().Be(0);
+        await cluster.Multiplexer.Received(1).ConfigureAsync(Arg.Any<TextWriter?>());
+    }
+
+    [Fact]
+    public async Task A_clear_is_refused_when_a_server_the_refresh_did_not_read_installs_a_new_map_before_it_is_read()
+    {
+        var cluster = new RefreshableCluster(this, Node(7000), Node(7001));
+        var read = new InterruptedTopology(cluster.Topology);
+        Sut.TopologyReader = read;
+        cluster.Topology.Install(Node(7000), new SlotRangeOwner(Node(7000), 0, 8191));
+        cluster.Topology.Install(Node(7001), new SlotRangeOwner(Node(7000), 0, 8191));
+        cluster.OnRefresh = () =>
+        {
+            cluster.Topology.Install(Node(7000), new(Node(7000), 0, 8191), new(Node(7001), 8192, 16383));
+            read.BeforeNextRead = () => cluster.Topology.Install(Node(7001), new(Node(7000), 0, 8191), new(Node(7002), 8192, 16383));
+        };
+
+        var act = async () => await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<RedisConnectionException>().WithMessage("*do not hold every slot*");
+        cluster.Servers.Select(Scans).Should().Equal(0, 0);
+    }
+
+    [Fact]
+    public async Task A_clear_through_a_custom_connector_is_refused_without_a_refresh()
+    {
+        _cacheOptions.RedisKeyStrategyFactory = null;
+        var primary = ClearPrimary(7000);
+        _connector.GetPrimaries().Returns([primary]);
+        SlotRangeOwner[] half = [new(Node(7000), 0, 8191)];
+        Topology(primary, half);
+        AnswerThePrefixProbe();
+
+        var act = async () => await ((IPrefixClearCache)Sut).ClearAsync<string>("roles:", testContextAccessor.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<RedisConnectionException>().WithMessage("*do not hold every slot*");
+        await _database.Multiplexer.DidNotReceive().ConfigureAsync(Arg.Any<TextWriter?>());
+    }
+
     public ValueTask InitializeAsync()
     {
         // A lifetime of whole seconds, as a caller gives: a generated TimeSpan of a few ticks is under the 1 ms a write can send.
@@ -3885,6 +4134,85 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         actualResponse.Should().Be(expectedResponse);
         await _transaction.Received(1).StringSetAsync(_redisKey, Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>(), Arg.Is<CommandFlags>(f => f.HasFlag(CommandFlags.DemandMaster)));
         await _transaction.Received(1).StringSetAsync(_redisMultiKey, Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>(), Arg.Is<CommandFlags>(f => f.HasFlag(CommandFlags.DemandMaster)));
+    }
+
+    // The library's own connector over a fake multiplexer, whose servers and cached configurations a refresh can change.
+    private sealed class RefreshableCluster
+    {
+        public RefreshableCluster(RedisCacheTests tests, params IPEndPoint[] nodes)
+        {
+            Servers = [.. nodes.Select(static node => ClearPrimary(node.Port))];
+            foreach (var server in Servers)
+            {
+                server.IsConnected.Returns(true);
+            }
+
+            Multiplexer.IsConnected.Returns(true);
+            Multiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object?>()).Returns(tests._database);
+            Multiplexer.GetServers().Returns(_ => [.. Servers]);
+            Multiplexer.ConfigureAsync(Arg.Any<TextWriter?>()).Returns(_ =>
+            {
+                OnRefresh();
+                return Task.FromResult(Refreshed);
+            });
+            tests._database.Multiplexer.Returns(Multiplexer);
+
+            var options = Options.Create(new RedisConnectionOptions
+            {
+                ConnectionString = "localhost:7000",
+                EnableHangDetection = false,
+                EnableStaleEndpointDetection = false,
+            });
+            Connector = new RedisConnector(tests._telemetry, new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, options), new SingleFactory(Multiplexer), options, configurators: null, clock: tests._time, topologyReader: Topology);
+            tests._fixture.Inject<IRedisConnector>(Connector);
+            tests._cacheOptions.RedisKeyStrategyFactory = null;
+            tests.Sut.TopologyReader = Topology;
+            tests.AnswerThePrefixProbe();
+        }
+
+        public RedisConnector Connector { get; }
+        public IConnectionMultiplexer Multiplexer { get; } = Substitute.For<IConnectionMultiplexer>();
+        public List<IServer> Servers { get; }
+        public InstalledTopology Topology { get; } = new();
+        public Action OnRefresh { get; set; } = static () => { };
+        public bool Refreshed { get; init; } = true;
+    }
+
+    private sealed class SingleFactory(IConnectionMultiplexer multiplexer) : IConnectionMultiplexerFactory
+    {
+        public ValueTask<IConnectionMultiplexer> CreateAsync(ConfigurationOptions configuration, CancellationToken cancellationToken = default) => new(multiplexer);
+    }
+
+    // A server's configuration is the array installed for it, so installing again gives a new instance, as a landed re-read does.
+    private sealed class InstalledTopology : IClusterTopologyReader
+    {
+        private readonly Dictionary<EndPoint, SlotRangeOwner[]> _configurations = [];
+
+        public void Install(EndPoint node, params SlotRangeOwner[] map) => _configurations[node] = [.. map];
+
+        public object? GetConfiguration(IServer server) => _configurations.GetValueOrDefault(server.EndPoint);
+
+        public HashSet<EndPoint> GetMembers(object configuration) => [.. ((SlotRangeOwner[])configuration).Select(static range => range.Owner)];
+
+        public IReadOnlyList<SlotRangeOwner> GetSlotRanges(object configuration) => (SlotRangeOwner[])configuration;
+    }
+
+    // Lets something happen between the refresh and the clear's own read of what it left.
+    private sealed class InterruptedTopology(IClusterTopologyReader inner) : IClusterTopologyReader
+    {
+        public Action? BeforeNextRead { get; set; }
+
+        public object? GetConfiguration(IServer server)
+        {
+            var interrupt = BeforeNextRead;
+            BeforeNextRead = null;
+            interrupt?.Invoke();
+            return inner.GetConfiguration(server);
+        }
+
+        public HashSet<EndPoint> GetMembers(object configuration) => inner.GetMembers(configuration);
+
+        public IReadOnlyList<SlotRangeOwner> GetSlotRanges(object configuration) => inner.GetSlotRanges(configuration);
     }
 
     private sealed class RecordingRawSerializer : RawByteSerializerProxy

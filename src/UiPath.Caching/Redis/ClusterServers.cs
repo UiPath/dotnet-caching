@@ -70,6 +70,29 @@ internal static class ClusterServers
         return maps.All(map => CoversEverySlot(map.Where(range => connected.Contains(range.Owner))));
     }
 
+    /// <summary>Whether there is a refreshed configuration and every one gives every slot to one of <paramref name="primaries"/>.</summary>
+    public static bool RefreshedMapsHoldEverySlot(IReadOnlyList<IServer> primaries, IReadOnlyList<object> configurations, IClusterTopologyReader? reader = null)
+    {
+        reader ??= ClusterConfigurationReader.Instance;
+        return configurations.Count > 0 && HoldEverySlot(primaries, [.. configurations.Select(reader.GetSlotRanges)]);
+    }
+
+    /// <summary>Whether connected servers still hold everything <paramref name="refresh"/> read, and no connected cluster server holds a configuration installed since.</summary>
+    public static bool StillAsRefreshed(IEnumerable<IServer> servers, ClusterRefresh refresh, IClusterTopologyReader? reader = null)
+    {
+        reader ??= ClusterConfigurationReader.Instance;
+        var installed = servers.Where(static server => server.IsConnected)
+            .Select(server => (Server: server, Configuration: reader.GetConfiguration(server)))
+            .ToList();
+        var current = installed.Select(static held => held.Configuration).ToHashSet(ReferenceEqualityComparer.Instance);
+        var read = refresh.Read.ToHashSet(ReferenceEqualityComparer.Instance);
+        return read.All(current.Contains)
+            && installed.TrueForAll(now => now.Server.ServerType != ServerType.Cluster
+                || now.Configuration is null
+                || read.Contains(now.Configuration)
+                || (refresh.Held.TryGetValue(now.Server.EndPoint, out var before) && ReferenceEquals(before, now.Configuration)));
+    }
+
     /// <summary>Whether two reads found the same primaries, owning the same slot ranges.</summary>
     public static bool SameLayout(IReadOnlyList<IServer> before, IReadOnlyList<IReadOnlyList<SlotRangeOwner>> mapsBefore, IReadOnlyList<IServer> after, IReadOnlyList<IReadOnlyList<SlotRangeOwner>> mapsAfter) =>
         Endpoints(before).SetEquals(Endpoints(after))
