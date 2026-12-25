@@ -22,15 +22,15 @@ internal sealed partial class MoveScripts
     internal Task<bool> PlainHashAsync(RedisKey key, InstanceHashEffect effect, long px, bool onlyIfAbsent = false)
     {
         CheckLife(px, nameof(px));
+        if (effect.Op == InstanceHashOp.DeleteFields)
+        {
+            return PlainHashDeleteFieldsAsync(key, effect);
+        }
+
         var transaction = _db.CreateTransaction();
         if (onlyIfAbsent)
         {
             transaction.AddCondition(Condition.KeyNotExists(key));
-        }
-
-        if (effect.Op == InstanceHashOp.DeleteFields)
-        {
-            return PlainHashDeleteFieldsAsync(transaction, key, effect);
         }
 
         if (effect.Op == InstanceHashOp.Replace)
@@ -104,22 +104,10 @@ internal sealed partial class MoveScripts
         _ = transaction.HashIncrementAsync(key, KnownFieldNames.VersionKey, 1, Master);
     }
 
-    // A field delete counts on a hash that exists; a hash left with only its count is then removed, as the library removes it.
-    private async Task<bool> PlainHashDeleteFieldsAsync(ITransaction transaction, RedisKey key, InstanceHashEffect effect)
+    // One command, which no write beside it can abort. The count goes with the fields, as the library removes them, so a hash left without fields is gone.
+    private async Task<bool> PlainHashDeleteFieldsAsync(RedisKey key, InstanceHashEffect effect)
     {
-        transaction.AddCondition(Condition.KeyExists(key));
-        CountWrite(transaction, key, effect.Seed);
-        _ = transaction.HashDeleteAsync(key, effect.Args, Master);
-        if (!await transaction.ExecuteAsync(Master).ConfigureAwait(false))
-        {
-            return true;
-        }
-
-        var emptied = _db.CreateTransaction();
-        emptied.AddCondition(Condition.HashLengthEqual(key, 1));
-        emptied.AddCondition(Condition.HashExists(key, KnownFieldNames.VersionKey));
-        _ = emptied.HashDeleteAsync(key, KnownFieldNames.VersionKey, Master);
-        _ = await emptied.ExecuteAsync(Master).ConfigureAwait(false);
+        _ = await _db.HashDeleteAsync(key, [.. effect.Args, KnownFieldNames.VersionKey], Master).ConfigureAwait(false);
         return true;
     }
 }

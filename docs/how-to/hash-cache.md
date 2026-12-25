@@ -143,7 +143,7 @@ To refresh in the background before the TTL runs out, use [rehydration](resilien
 
 ## Removing fields
 
-`RemoveFieldsAsync(key, fields, token)` deletes just those fields with `HDEL`. A long list goes in several commands of `HashFieldBatchSize` fields each. It returns `false` when a command or the event failed. The hash is dropped from the local tier of the writing node and announced as removed, so every node, an older one too, refetches it whole on its next read. A hash left without fields is gone. Reserved `_word_` names are rejected.
+`RemoveFieldsAsync(key, fields, token)` deletes just those fields with `HDEL`. A long list goes in several commands of up to `HashFieldBatchSize` fields each, `_version_` included. It returns `false` when a command or the event failed. The hash is dropped from the local tier of the writing node and announced as removed, so every node, an older one too, refetches it whole on its next read. A hash left without fields is gone. Reserved `_word_` names are rejected.
 
 ## Conditional writes
 
@@ -258,6 +258,7 @@ Before you turn it on:
 
 - The two commands are not atomic. When the connection fails between them, a hash the write created stays without an expiry until the next write gives it one. Use it where a reader repairs or accepts that, for example by writing again when `GetCacheEntryAsync` returns an entry that never expires.
 - The write does not remove the `_tags_` field. Keep the setting off for a hash cache that a router or a key move serves.
+- The write does not remove the `_version_` field either. Keep the setting off where another node has `PeerFieldUpdates` on for the same hashes: a node that misses the event of the merge could keep the old field until its copy expires.
 - A merge into a key that holds another type fails and returns `false`. Its expiry is still sent, as in the transaction.
 
 ## Bundled GET and TTL

@@ -21,26 +21,22 @@ internal sealed partial class RedisHashCache
         return NoteWrittenAfterAsync(redisKey, DeleteFieldsCoreAsync(redisKey, fields, token));
     }
 
-    /// <summary>The write count goes with the last fields: the next write starts another epoch, so no copy that missed the removal is one write behind it, and a hash left without fields is gone.</summary>
+    /// <summary>Every batch takes the write count with its fields: the next write starts another epoch, so no copy that missed the removal, or a part of one that failed, is one write behind it, and a hash left without fields is gone.</summary>
     private async ValueTask<bool> DeleteFieldsCoreAsync(RedisKey redisKey, string[] fields, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var pending = new List<Task<long>>((fields.Length + _fieldBatchSize - 1) / _fieldBatchSize);
-        for (var start = 0; start < fields.Length; start += _fieldBatchSize)
+        var fieldsPerCommand = NamedFieldsPerCommand;
+        var pending = new List<Task<long>>((fields.Length + fieldsPerCommand - 1) / fieldsPerCommand);
+        for (var start = 0; start < fields.Length; start += fieldsPerCommand)
         {
-            var count = Math.Min(_fieldBatchSize, fields.Length - start);
-            var last = start + count == fields.Length;
-            var chunk = new RedisValue[last ? count + 1 : count];
+            var count = Math.Min(fieldsPerCommand, fields.Length - start);
+            var chunk = new RedisValue[count + 1];
             for (var i = 0; i < count; i++)
             {
                 chunk[i] = fields[start + i];
             }
 
-            if (last)
-            {
-                chunk[count] = KnownFieldNames.VersionKey;
-            }
-
+            chunk[count] = KnownFieldNames.VersionKey;
             pending.Add(Database.HashDeleteAsync(redisKey, chunk, CommandFlags.DemandMaster));
         }
 

@@ -45,13 +45,13 @@ public class RedisCacheOptions : ICacheOptions
     public FrameClock FrameClock { get; set; } = FrameClock.Server;
 
     /// <summary>How many fields of one hash a single Redis command carries; a hash call over more is split into commands of this size, so none blocks the server for long.</summary>
-    /// <remarks>Each subset hash read includes the tags field. At a limit of 1, each command carries two fields, the requested field and the tag.</remarks>
+    /// <remarks>Each subset hash read includes the tags field, and each removal of fields the write count. At a limit of 1, each of these commands carries two fields.</remarks>
     public int HashFieldBatchSize { get; set; } = 1000;
 
     /// <summary>Off by default. On, a <see cref="HashCacheSetOption.HashReplace"/> write that carries an expiration goes to Redis as one <c>HSET</c> and one <c>PEXPIRE</c> in a pipeline, with no transaction around them: two commands in place of five.</summary>
     /// <remarks>
     /// The two commands are not atomic. When the connection fails between them, a hash the write created stays without an expiration until the next write gives it one, so turn this on only where a missing expiration is repaired or accepted.
-    /// The write leaves the <c>_tags_</c> field as it is, so keep this off for a hash cache that a router or a key move serves.
+    /// The write leaves the <c>_tags_</c> and <c>_version_</c> fields as they are, so keep this off for a hash cache that a router or a key move serves, and where another node counts the writes of the same hashes (<c>PeerFieldUpdates</c>).
     /// It applies to a write on the Redis hash cache that needs no answer from the server beyond success. A write with <see cref="HashCacheSetOption.KeyReplace"/>, a write with no expiration, a write of more than <see cref="HashFieldBatchSize"/> fields, a fill, a counted write of a layered cache with <c>PeerFieldUpdates</c> and a write the router traces keep the transaction.
     /// </remarks>
     public bool PipelinedHashMerges { get; set; }

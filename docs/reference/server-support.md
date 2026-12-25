@@ -58,7 +58,7 @@ Tested on Azure Managed Redis active geo-replication, West Europe and France Cen
 - The invalidation can arrive before the value. The other region then reloads the old value and keeps it in its local tier until that entry expires. This happened in up to 14% of updates, over Streams and over Pub/Sub.
 - Streams report false missed events after a trim. Each one clears the local tier, which costs reads but serves nothing stale.
 
-Set `RepeatInvalidationAfter` on the InMemoryRedis options to about 1 s, above the replication lag. A node then drops a key's local copy when the invalidation arrives and again after the delay. In 300 rounds with 1 s, no update stayed stale and no concurrent write diverged; without it, 14 of 100 stayed stale. It costs one extra Redis read per remote invalidation. A region that lags longer than the delay can still serve stale values.
+Set `RepeatInvalidationAfter` on the InMemoryRedis options to about 1 s, above the replication lag. A node then drops a key's local copy when the invalidation arrives and again after the delay. In 300 rounds with 1 s, no update stayed stale and no concurrent write diverged; without it, 14 of 100 stayed stale. It costs one extra Redis read per remote invalidation. A region that lags longer than the delay can still serve stale values. The delay also covers `PeerFieldUpdates`, where two regions can give two writes of one hash the same count and a node then applies only one of them. Without `RepeatInvalidationAfter`, set `PeerFieldUpdates` to `false`.
 
 ## How to check your server
 
