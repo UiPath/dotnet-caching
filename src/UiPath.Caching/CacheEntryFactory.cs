@@ -4,8 +4,17 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
 {
     private const int Untracked = -1;
 
+    private readonly bool _extendable;
+
+    public CacheEntryFactory()
+    {
+    }
+
+    /// <summary>With <paramref name="extendable"/>, for a cache with no distributed tier, whose refresh moves the entry in place.</summary>
+    internal CacheEntryFactory(bool extendable) => _extendable = extendable;
+
     public ICacheEntry<T> Create<T>(T value, DateTimeOffset expiration, IDictionary<string, string?>? properties = null) =>
-        new CacheEntry<T>(value, expiration, properties);
+        _extendable ? new ExtendableCacheEntry<T>(value, expiration, properties) : new CacheEntry<T>(value, expiration, properties);
 
     /// <summary>The library's own entry for a value that came out of a frame with a window; a custom factory is never asked for one, since only this entry holds the bounds.</summary>
     internal static ICacheEntry<T> CreateObserved<T>(T value, DateTimeOffset expiration, ObservedBounds observed, IDictionary<string, string?>? properties = null) =>
@@ -64,6 +73,18 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
                 Volatile.Write(ref Read, nowSeconds);
             }
         }
+    }
+
+    /// <summary>The memory cache's entry of an extendable item, held in a struct so it takes no part in record equality.</summary>
+    private struct Held : IEquatable<Held>
+    {
+        public Microsoft.Extensions.Caching.Memory.ICacheEntry? Entry;
+
+        public readonly bool Equals(Held other) => true;
+
+        public override readonly bool Equals(object? obj) => obj is Held;
+
+        public override readonly int GetHashCode() => 0;
     }
 
     internal abstract record LocalEntry : ILocalEntry
@@ -128,6 +149,43 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
 
         public ICacheEntry NewEntry(DateTimeOffset? expiration = null, IDictionary<string, string?>? metadata = null) =>
             new CacheEntry<T>(Value, expiration, metadata ?? (StoredMetadata as EntryValidators));
+    }
+
+    /// <summary>An entry whose lifetime a refresh moves in place.</summary>
+    internal abstract record ExtendableEntry : LocalEntry
+    {
+        // Ticks and not a DateTimeOffset: a reader never sees a torn move, and the entry is no larger than the plain one.
+        private long _expiration;
+        private Held _held;
+
+        private protected ExtendableEntry(DateTimeOffset expiration, IDictionary<string, string?>? metadata)
+            : base(metadata) => _expiration = expiration.UtcTicks;
+
+        public DateTimeOffset Expiration => new(Volatile.Read(ref _expiration), TimeSpan.Zero);
+
+        internal Microsoft.Extensions.Caching.Memory.ICacheEntry? MemoryEntry
+        {
+            get => _held.Entry;
+            set => _held.Entry = value;
+        }
+
+        internal void MoveExpiration(DateTimeOffset expiration) => Volatile.Write(ref _expiration, expiration.UtcTicks);
+    }
+
+    /// <summary>The plain entry of a cache with no distributed tier. Internal for the same exact-type test as <see cref="CacheEntry{T}"/>.</summary>
+    internal sealed record ExtendableCacheEntry<T> : ExtendableEntry, ICacheEntry<T>
+    {
+        public ExtendableCacheEntry(T? value, DateTimeOffset? expiration = null, IDictionary<string, string?>? metadata = null)
+            : base(expiration ?? DateTimeOffset.MaxValue, metadata) => Value = value;
+
+        public T? Value { get; }
+
+        public IDictionary<string, string?>? Metadata => StoredMetadata is EntryValidators validators ? validators.Shown : StoredMetadata;
+
+        object? ICacheEntry.Value => Value;
+
+        public ICacheEntry NewEntry(DateTimeOffset? expiration = null, IDictionary<string, string?>? metadata = null) =>
+            new ExtendableCacheEntry<T>(Value, expiration, metadata ?? (StoredMetadata as EntryValidators));
     }
 
     /// <summary>The entry of <see cref="CreateObserved{T}"/>: the plain entry with the bounds of its judgment, which a rebuild keeps.</summary>

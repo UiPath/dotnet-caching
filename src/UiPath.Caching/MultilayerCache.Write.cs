@@ -498,9 +498,20 @@ internal sealed partial class MultilayerCache
         {
             if (!_sharedInner)
             {
-                // No tier below to extend and a local entry cannot be extended in place, so only the event goes out.
-                await _eventPublisher.CacheRefreshedAsync(cacheEntryOptions, typeof(T)).ConfigureAwait(false);
-                return false;
+                // No tier below to extend: the peers are told, then the held entry is moved in place.
+                var published = await _eventPublisher.CacheRefreshedAsync(cacheEntryOptions, typeof(T)).ConfigureAwait(false);
+                if (!(published && _extendsLocalEntries))
+                {
+                    return false;
+                }
+
+                var extended = _localMemorySetter.TryExtendLocal(cacheEntryOptions, WriteLifetime(policy), out var item);
+                if (item is not null)
+                {
+                    MoveStale(cacheEntryOptions.CacheKey.Name, item, extended);
+                }
+
+                return extended;
             }
 
             // In the key's order first, so a background set issued meanwhile lands after this and keeps its local value.
@@ -519,6 +530,15 @@ internal sealed partial class MultilayerCache
         {
             LogInnerCacheRefreshError(ex, Logged(cacheKey, typeof(T)));
             return false;
+        }
+    }
+
+    // The window of the value kept for fail-safe was set from the old deadline.
+    private void MoveStale(string name, ICacheEntry item, bool extended)
+    {
+        if (StaleOrNull is { } stale && stale.Move(name, item, extended) is { } moved)
+        {
+            stale.Settle(name, moved, item, IsLocalEntry(name, item), custom: false, changed: item is ILocalEntry { TokenChanged: true });
         }
     }
 

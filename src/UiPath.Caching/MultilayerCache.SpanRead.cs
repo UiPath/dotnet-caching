@@ -107,6 +107,12 @@ internal sealed partial class MultilayerCache
             return true;
         }
 
+        if (cached is CacheEntryFactory.ExtendableCacheEntry<T> extendable)
+        {
+            found = extendable;
+            return true;
+        }
+
         found = cached as ICacheEntry<T>;
         return found is not null && Live(found);
     }

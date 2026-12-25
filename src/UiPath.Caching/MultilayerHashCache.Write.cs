@@ -167,9 +167,9 @@ internal sealed partial class MultilayerHashCache
         {
             if (!_sharedInner)
             {
-                // No tier below to extend and a local entry cannot be extended in place, so only the event goes out.
-                await _eventPublisher.CacheRefreshedAsync(cacheEntryOptions, typeof(T)).ConfigureAwait(false);
-                return false;
+                // No tier below to extend: the peers are told, then the held entry is moved in place. New metadata needs a new entry.
+                var published = await _eventPublisher.CacheRefreshedAsync(cacheEntryOptions, typeof(T)).ConfigureAwait(false);
+                return published && _extendsLocalEntries && options.Metadata is null && ExtendLocal(cacheEntryOptions, policy);
             }
 
             return await _background.WriteAsync(
@@ -189,6 +189,15 @@ internal sealed partial class MultilayerHashCache
         {
             LogInnerCacheRefreshError(ex, Logged(cacheEntryOptions, typeof(T)));
             return false;
+        }
+    }
+
+    // Under the key's merge lock, so a merge never reads the hash while its lifetime moves.
+    private bool ExtendLocal(InternalHashCacheEntryOptions options, CachePolicy policy)
+    {
+        lock (MergeLock(options.CacheKey.Name))
+        {
+            return _localMemorySetter.TryExtendLocal(options, WriteLifetime(policy), out _);
         }
     }
 
