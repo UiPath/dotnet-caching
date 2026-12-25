@@ -13,6 +13,9 @@ internal sealed partial class RedisHashCache
         return 0
         """;
 
+    /// <summary>The write count too, counted or not: a merge that fails halfway then leaves no count that a copy without its fields could match.</summary>
+    private static readonly RedisValue[] ClearedByChunk = [KnownFieldNames.TagsKey, KnownFieldNames.VersionKey];
+
     private int _publishRoutedFillScriptRefused;
 
     /// <summary>Throws a transaction's own failure, not the cancellation of what it queued.</summary>
@@ -93,17 +96,11 @@ internal sealed partial class RedisHashCache
                 return false;
             }
 
-            var counted = report is { Counts: true };
-            if (!counted && setOption == HashCacheSetOption.HashReplace)
-            {
-                pending.Add(Database.HashDeleteAsync(target, KnownFieldNames.VersionKey, CommandFlags.DemandMaster));
-            }
-
             await ObserveAllAsync(pending).ConfigureAwait(false);
-            if (counted)
+            if (report is { Counts: true })
             {
                 // Apart from the chunks, which are not atomic as a whole; the write reads as unversioned if the key is already gone.
-                report!.Version = await CountWriteAsync(target).ConfigureAwait(false);
+                report.Version = await CountWriteAsync(target).ConfigureAwait(false);
             }
 
             if (setOption == HashCacheSetOption.KeyReplace)
@@ -327,7 +324,7 @@ internal sealed partial class RedisHashCache
     {
         var transaction = Database.CreateTransaction();
         var written = transaction.HashSetAsync(target, chunk, CommandFlags.DemandMaster);
-        var cleared = setOption == HashCacheSetOption.HashReplace ? transaction.HashDeleteAsync(target, KnownFieldNames.TagsKey, CommandFlags.DemandMaster) : null;
+        var cleared = setOption == HashCacheSetOption.HashReplace ? transaction.HashDeleteAsync(target, ClearedByChunk, CommandFlags.DemandMaster) : null;
         Task lifetime;
         if (expiration != DateTimeOffset.MaxValue)
         {

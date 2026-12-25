@@ -688,7 +688,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     }
 
     [Fact]
-    public async Task RemoveFields_sends_one_HDEL_per_batch_of_fields_with_the_write_count_in_the_last()
+    public async Task RemoveFields_sends_one_HDEL_per_batch_of_fields_with_the_write_count_in_each()
     {
         _redisCacheOptions.HashFieldBatchSize = 3;
         Sut = null;
@@ -701,7 +701,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
             .Where(c => c.GetMethodInfo().Name == nameof(IDatabaseAsync.HashDeleteAsync))
             .Select(c => ((RedisValue[])c.GetArguments()[1]!).Select(f => (string)f!).ToArray())
             .ToArray();
-        removed.Should().BeEquivalentTo([["f0", "f1", "f2"], ["f3", "f4", "f5"], new[] { "f6", KnownFieldNames.VersionKey }], o => o.WithStrictOrdering());
+        removed.Should().BeEquivalentTo([["f0", "f1", KnownFieldNames.VersionKey], ["f2", "f3", KnownFieldNames.VersionKey], ["f4", "f5", KnownFieldNames.VersionKey], new[] { "f6", KnownFieldNames.VersionKey }], o => o.WithStrictOrdering());
         _database.DidNotReceive().CreateTransaction();
     }
 
@@ -737,6 +737,37 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         sets.Select(c => (RedisKey)c.GetArguments()[0]!).Should().OnlyContain(k => k != _redisKey, "a replacement fills a staging key");
         await _database.Received(1).KeyRenameAsync(Arg.Is<RedisKey>(k => k != _redisKey), _redisKey, When.Always, CommandFlags.DemandMaster);
         _database.Received(3).CreateTransaction();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_merge_in_chunks_deletes_the_write_count_in_the_transaction_of_every_chunk(bool counted)
+    {
+        _redisCacheOptions.HashFieldBatchSize = 3;
+        Sut = null;
+        var chunks = new List<ITransaction>();
+        _database.CreateTransaction(Arg.Any<object>()).Returns(_ =>
+        {
+            var chunk = Substitute.For<ITransaction>();
+            chunk.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
+            chunks.Add(chunk);
+            return chunk;
+        });
+        var values = Enumerable.Range(0, 7).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
+
+        var options = new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5), SetOption: HashCacheSetOption.HashReplace);
+
+        var stored = counted
+            ? (await Sut.SetVersionedAsync(_cacheKey, values, options, policy: null, new PeerFieldLimits(2, 1024), testContextAccessor.Current.CancellationToken)).Written
+            : await Sut.SetAsync(_cacheKey, values, options, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        stored.Should().BeTrue();
+        chunks.Should().HaveCount(counted ? 4 : 3, "a counted merge counts once, after its chunks");
+        foreach (var chunk in chunks.Take(3))
+        {
+            await chunk.Received(1).HashDeleteAsync(_redisKey, Arg.Is<RedisValue[]>(f => f.Contains(KnownFieldNames.VersionKey) && f.Contains(KnownFieldNames.TagsKey)), Arg.Any<CommandFlags>());
+        }
     }
 
     [Theory]

@@ -405,19 +405,21 @@ public sealed class PeerFieldUpdateIntegrationTests(RedisContainerFixture fixtur
     }
 
     [Theory]
-    [InlineData(HashCacheSetOption.KeyReplace, 1)]
-    [InlineData(HashCacheSetOption.HashReplace, 2)]
-    public async Task A_chunked_write_counts_once_and_keeps_its_ttl(HashCacheSetOption setOption, long expected)
+    [InlineData(HashCacheSetOption.KeyReplace)]
+    [InlineData(HashCacheSetOption.HashReplace)]
+    public async Task A_chunked_write_counts_once_in_an_epoch_of_its_own_and_keeps_its_ttl(HashCacheSetOption setOption)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         var writer = Node("a", peerFieldUpdates: true, fieldBatch: 4);
         var key = Unique();
         await writer.Hashes.SetAsync<string>(key, Fields(("seed", "0")), TimeSpan.FromMinutes(10), Ct);
+        var before = await Epoch(key);
         var fields = Enumerable.Range(0, 10).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
 
         (await writer.Hashes.SetAsync<string>(key, fields, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(10), SetOption: setOption), Ct)).Should().BeTrue();
 
-        (await Counted(key)).Should().Be(expected);
+        (await Counted(key)).Should().Be(1);
+        (await Epoch(key)).Should().NotBe(before);
         (await writer.Redis.TimeToLiveAsync<string>(key, Ct)).Should().BeGreaterThan(TimeSpan.Zero);
         (await writer.Redis.GetAsync<string>(key, Ct)).Count.Should().Be(setOption == HashCacheSetOption.KeyReplace ? 10 : 11);
     }

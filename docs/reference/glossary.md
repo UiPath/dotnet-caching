@@ -166,4 +166,4 @@ The `ETag` and `LastModified` values that identify the source version of a cache
 
 ### Version / epoch
 
-A hash's version counts its writes, kept in the reserved `_version_` field. The high bits are the epoch, drawn when a write makes the hash. A hash made again after a removal, expiry or eviction has a new epoch, and so has one that lost fields to `RemoveFieldsAsync`.
+A hash's version counts its writes, kept in the reserved `_version_` field. The high bits are the epoch, drawn when a write makes the hash. A hash made again after a removal, expiry or eviction has a new epoch, and so has one that lost fields to `RemoveFieldsAsync` or took a `HashReplace` sent in chunks.

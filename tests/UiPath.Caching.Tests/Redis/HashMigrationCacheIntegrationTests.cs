@@ -516,6 +516,37 @@ public sealed class HashMigrationCacheIntegrationTests(RedisContainerFixture fix
         (await db.KeyTimeToLiveAsync(Find(raw, absent)))!.Value.Should().BeCloseTo(TimeSpan.FromHours(2), TimeSpan.FromMinutes(1));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_chunked_merge_takes_the_write_count_with_each_chunk_so_one_that_ends_halfway_leaves_none(bool scripts)
+    {
+        using var harness = Harness(layered: false);
+        var cache = (RedisHashCache)harness.Hashes();
+        cache.ChunkScriptsEnabled = scripts;
+        await using var raw = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
+        var db = raw.GetDatabase();
+        var key = Key();
+        await cache.SetAsync(key, new Dictionary<string, string?> { ["old"] = "x" }, Replace, null, Ct);
+        var redisKey = Find(raw, key);
+        await db.HashSetAsync(redisKey, KnownFieldNames.VersionKey, 7);
+        var countAfterFirst = true;
+        cache.OnChunk = async index =>
+        {
+            if (index == 1)
+            {
+                countAfterFirst = await db.HashExistsAsync(redisKey, KnownFieldNames.VersionKey);
+                await db.HashSetAsync(redisKey, KnownFieldNames.VersionKey, 9);
+            }
+        };
+        var fields = Enumerable.Range(0, 1100).ToDictionary(i => $"f{i}", i => (string?)"y");
+
+        (await Migration(cache).WriteAsync(key, fields, Replace with { SetOption = HashCacheSetOption.HashReplace }, null, Ct)).Should().Be(StoreOutcome.Committed);
+
+        countAfterFirst.Should().BeFalse();
+        (await db.HashExistsAsync(redisKey, KnownFieldNames.VersionKey)).Should().BeFalse("a write counted between two chunks is not followed by the second");
+    }
+
     [Fact]
     public async Task On_a_layered_cache_a_snapshot_never_reads_the_local_copy()
     {
