@@ -9,6 +9,8 @@ public class MultiplexerTopologyClockTests
     private static readonly DnsEndPoint Master = new("master", 6379);
     private static readonly DateTime ServerTime = new(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan Pause = TimeSpan.FromMilliseconds(50);
+    private static readonly TimeSpan ServerOffset = ServerTime - DateTime.UnixEpoch;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -121,17 +123,80 @@ public class MultiplexerTopologyClockTests
         }
     }
 
-    private static MultiplexerTopology Topology(TimeSource source)
+    [Fact]
+    public async Task A_pause_between_the_first_wall_read_and_the_first_monotonic_read_widens_the_uncertainty()
+    {
+        var clock = new ManualTimeProvider();
+        var topology = Topology(new TimeSource(), clock);
+        clock.AfterNextRead(() => clock.Advance(Pause));
+
+        var reading = await topology.ClockAsync(Master, Ct);
+
+        reading.Should().NotBeNull("no clock stepped");
+        reading.Should().Be(new ClockReading(ServerOffset - (Pause / 2), Pause / 2), "half of the span the pause fell in");
+    }
+
+    [Fact]
+    public async Task A_pause_between_the_last_monotonic_read_and_the_last_wall_read_widens_the_uncertainty()
+    {
+        var clock = new ManualTimeProvider();
+        var source = new TimeSource { OnCall = () => clock.BeforeNextRead(() => clock.Advance(Pause)) };
+        var topology = Topology(source, clock);
+
+        var reading = await topology.ClockAsync(Master, Ct);
+
+        reading.Should().NotBeNull("no clock stepped");
+        reading.Should().Be(new ClockReading(ServerOffset - (Pause / 2), Pause / 2), "half of the span the pause fell in");
+    }
+
+    [Fact]
+    public async Task A_pause_before_the_first_wall_read_widens_the_uncertainty()
+    {
+        var clock = new ManualTimeProvider();
+        var topology = Topology(new TimeSource(), clock);
+        clock.BeforeNextRead(() => clock.Advance(Pause));
+
+        var reading = await topology.ClockAsync(Master, Ct);
+
+        reading.Should().Be(new ClockReading(ServerOffset - (Pause / 2), Pause / 2), "half of the span the pause fell in");
+    }
+
+    [Fact]
+    public async Task A_pause_after_the_last_wall_read_widens_the_uncertainty()
+    {
+        var clock = new ManualTimeProvider();
+        var source = new TimeSource { OnCall = () => clock.AfterNextRead(() => clock.Advance(Pause)) };
+        var topology = Topology(source, clock);
+
+        var reading = await topology.ClockAsync(Master, Ct);
+
+        reading.Should().Be(new ClockReading(ServerOffset + (Pause / 2), Pause / 2), "half of the span the pause fell in");
+    }
+
+    [Fact]
+    public async Task A_wall_clock_that_steps_during_the_server_call_gives_no_reading()
+    {
+        var clock = new ManualTimeProvider();
+        var source = new TimeSource { OnCall = () => clock.JumpWall(TimeSpan.FromHours(1)) };
+        var topology = Topology(source, clock);
+
+        var reading = await topology.ClockAsync(Master, Ct);
+
+        reading.Should().BeNull();
+    }
+
+    private static MultiplexerTopology Topology(TimeSource source, ManualTimeProvider? clock = null)
     {
         var server = Substitute.For<IServer>();
         server.TimeAsync(Arg.Any<CommandFlags>()).Returns(_ =>
         {
             source.Calls++;
+            source.OnCall?.Invoke();
             return source.Next;
         });
         var mux = Substitute.For<IConnectionMultiplexer>();
         mux.GetServer(Arg.Any<EndPoint>(), Arg.Any<object>()).Returns(server);
-        return new MultiplexerTopology(mux, string.Empty, useScripts: true, serverVersion: null, time: new ManualTimeProvider());
+        return new MultiplexerTopology(mux, string.Empty, useScripts: true, serverVersion: null, time: clock ?? new ManualTimeProvider());
     }
 
     private sealed class TimeSource
@@ -139,5 +204,7 @@ public class MultiplexerTopologyClockTests
         public Task<DateTime> Next { get; set; } = Task.FromResult(ServerTime);
 
         public int Calls { get; set; }
+
+        public Action? OnCall { get; init; }
     }
 }

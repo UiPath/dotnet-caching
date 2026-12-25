@@ -225,10 +225,14 @@ internal sealed class MultiplexerTopology(
     private async Task<ClockReading?> MeasureClockAsync(EndPoint master)
     {
         var clock = time ?? TimeProvider.System;
+        // The monotonic clock is read on both sides of each wall read, so a paused thread is not taken for a stepped clock.
+        var opened = clock.GetTimestamp();
         var before = clock.GetUtcNow();
-        var started = clock.GetTimestamp();
+        var sent = clock.GetTimestamp();
         var server = await application.GetServer(master).TimeAsync().ConfigureAwait(false);
-        var elapsed = clock.GetElapsedTime(started);
-        return ClockReading.Measure(before, clock.GetUtcNow(), elapsed, new DateTimeOffset(DateTime.SpecifyKind(server, DateTimeKind.Utc)));
+        var received = clock.GetTimestamp();
+        var after = clock.GetUtcNow();
+        var closed = clock.GetTimestamp();
+        return ClockReading.Measure(before, after, clock.GetElapsedTime(sent, received), clock.GetElapsedTime(opened, closed), new DateTimeOffset(DateTime.SpecifyKind(server, DateTimeKind.Utc)));
     }
 }
