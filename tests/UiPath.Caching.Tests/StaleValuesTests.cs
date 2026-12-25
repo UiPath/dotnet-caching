@@ -521,11 +521,136 @@ public sealed class StaleValuesTests : IDisposable
 
     public void Dispose() => _local.Dispose();
 
+    [Fact]
+    public void A_move_for_another_entry_changes_nothing()
+    {
+        using var store = Store();
+        var kept = Keep(store, Stamped("v", Deadline));
+
+        store.Move(Name, Stamped("v", Deadline.AddHours(1)), extended: true).Should().BeNull();
+
+        store.Find(Name).Should().BeSameAs(kept);
+    }
+
+    [Fact]
+    public void A_move_after_the_kept_value_was_dropped_keeps_nothing()
+    {
+        using var store = Store();
+        var entry = Stamped("v", Deadline);
+        Keep(store, entry);
+        store.Drop(Name);
+        ((ILocalEntry)entry).LocalDeadline = Deadline.AddHours(1);
+
+        store.Move(Name, entry, extended: true).Should().BeNull();
+
+        store.Find(Name).Should().BeNull();
+    }
+
+    [Fact]
+    public void A_move_to_an_unchanged_deadline_changes_nothing()
+    {
+        using var store = Store();
+        var entry = Stamped("v", Deadline);
+        var kept = Keep(store, entry);
+
+        store.Move(Name, entry, extended: true).Should().BeNull();
+
+        store.Find(Name).Should().BeSameAs(kept);
+    }
+
+    [Theory]
+    [InlineData(60)]
+    [InlineData(-30)]
+    public void A_keep_takes_the_window_from_the_deadline_the_entry_reports(int secondsMoved)
+    {
+        using var store = Store();
+        var written = Deadline;
+        var moved = written.AddSeconds(secondsMoved);
+
+        var kept = store.Keep(Name, Topic, Stamped("v", moved), written, Size, Age, store.EpochFor(Topic), store.ChangeFor(Name))!;
+
+        kept.LocalDeadline.Should().Be(moved);
+        kept.Until.Should().Be(moved + Age);
+    }
+
+    [Fact]
+    public void A_move_from_an_unbounded_window_ends_the_stale_age_after_the_new_deadline()
+    {
+        using var store = Store();
+        var entry = Stamped("v", DateTimeOffset.MaxValue);
+        store.Keep(Name, Topic, entry, DateTimeOffset.MaxValue, Size, Age, store.EpochFor(Topic), store.ChangeFor(Name))!.Until.Should().Be(DateTimeOffset.MaxValue);
+        ((ILocalEntry)entry).LocalDeadline = Deadline;
+
+        store.Move(Name, entry, extended: true)!.Until.Should().Be(Deadline + Age);
+    }
+
+    [Fact]
+    public void A_move_for_an_entry_that_was_not_extended_does_not_lengthen_the_window()
+    {
+        using var store = Store();
+        var entry = Stamped("v", Deadline);
+        var kept = Keep(store, entry);
+        ((ILocalEntry)entry).LocalDeadline = Deadline.AddHours(1);
+
+        store.Move(Name, entry, extended: false).Should().BeNull();
+
+        store.Find(Name).Should().BeSameAs(kept);
+    }
+
+    [Fact]
+    public void A_move_for_an_entry_that_was_not_extended_shortens_the_window()
+    {
+        using var store = Store();
+        var entry = Stamped("v", Deadline);
+        Keep(store, entry);
+        var earlier = Deadline.AddSeconds(-30);
+        ((ILocalEntry)entry).LocalDeadline = earlier;
+
+        var moved = store.Move(Name, entry, extended: false)!;
+
+        moved.LocalDeadline.Should().Be(earlier);
+        moved.Until.Should().Be(earlier + Age);
+    }
+
+    [Fact]
+    public void A_move_keeps_the_epoch_of_the_kept_value()
+    {
+        using var store = Store();
+        var entry = Stamped("v", Deadline);
+        var kept = Keep(store, entry)!;
+        ((ITopicWatcherOwner)store).Lost();
+        ((ILocalEntry)entry).LocalDeadline = Deadline.AddHours(1);
+
+        store.Move(Name, entry, extended: true)!.Epoch.Should().Be(kept.Epoch);
+
+        store.Find(Name).Should().BeNull();
+    }
+
+    [Fact]
+    public void A_move_to_a_window_that_has_ended_drops_the_value()
+    {
+        using var store = Store();
+        var entry = Stamped("v", Deadline);
+        Keep(store, entry);
+        ((ILocalEntry)entry).LocalDeadline = _clock.GetUtcNow() - Age;
+
+        store.Move(Name, entry, extended: true).Should().BeNull();
+
+        store.Find(Name).Should().BeNull();
+    }
+
     private static void Leaves(StaleValues store, UiPath.Caching.ICacheEntry entry, EvictionReason reason) => StaleValues.EntryLeft(Name, entry, reason, store);
 
     private static UiPath.Caching.ICacheEntry<string?>? Kept(StaleValues store) => store.TryGet<string>(Name, Age, out _, out var kept) ? kept : null;
 
     private UiPath.Caching.ICacheEntry<string?> Entry(string value) => _entries.Create<string?>(value, Deadline);
+
+    private UiPath.Caching.ICacheEntry Stamped(string value, DateTimeOffset deadline)
+    {
+        UiPath.Caching.ICacheEntry entry = _entries.Create<string?>(value, deadline);
+        ((ILocalEntry)entry).LocalDeadline = deadline;
+        return entry;
+    }
 
     private StaleValue? Keep(StaleValues store, UiPath.Caching.ICacheEntry entry) => store.Keep(Name, Topic, entry, Deadline, Size, Age, store.EpochFor(Topic), store.ChangeFor(Name));
 

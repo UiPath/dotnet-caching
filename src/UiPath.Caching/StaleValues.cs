@@ -63,26 +63,35 @@ internal sealed partial class StaleValues(ITopicProvider topics, Uri? source, Ti
         }
     }
 
-    /// <summary>Keeps <paramref name="entry"/> for the key until <paramref name="localDeadline"/> plus <paramref name="maxStaleAge"/>; null, and the key's value dropped, when its topic is not watched, that is already past, <paramref name="epoch"/> is no longer the store's, or a peer changed a key of its stripe since <paramref name="change"/>.</summary>
+    /// <summary>Keeps <paramref name="entry"/> for the key until its local deadline, which is <paramref name="localDeadline"/> unless the entry reports its own, plus <paramref name="maxStaleAge"/>; null, and the key's value dropped, when its topic is not watched, that is already past, <paramref name="epoch"/> is no longer the store's, or a peer changed a key of its stripe since <paramref name="change"/>.</summary>
     public StaleValue? Keep(string name, TopicKey topic, ICacheEntry entry, DateTimeOffset localDeadline, long size, TimeSpan maxStaleAge, long epoch, long change)
     {
-        var until = maxStaleAge.Ticks > DateTimeOffset.MaxValue.UtcTicks - localDeadline.UtcTicks ? DateTimeOffset.MaxValue : localDeadline + maxStaleAge;
-        if (!Watching(topic) || until <= _clock.GetUtcNow() || epoch != Epoch)
+        if (!Watching(topic) || epoch != Epoch)
         {
             Drop(name);
             return null;
         }
 
-        // The epoch goes with the value: one that moves after this is seen by every read of it.
-        var value = new StaleValue(entry, size, localDeadline, until, epoch);
+        StaleValue value;
         lock (Commit(name))
         {
+            // A refresh may have moved the entry since the write took its deadline, and found nothing kept to move.
+            if (entry is ILocalEntry { LocalDeadline: var stamped } && stamped != DateTimeOffset.MinValue)
+            {
+                localDeadline = stamped;
+            }
+
+            var until = WindowEnd(localDeadline, maxStaleAge);
+
             // Checked in the stripe's lock, which a peer's change takes too: a change heard after the write read the generation is never undone.
-            if (_changes[Stripe(name)] != change)
+            if (until <= _clock.GetUtcNow() || _changes[Stripe(name)] != change)
             {
                 _local.Remove(new KeptKey(name));
                 return null;
             }
+
+            // The epoch goes with the value: one that moves after this is seen by every read of it.
+            value = new StaleValue(entry, size, localDeadline, until, epoch) { MaxStaleAge = maxStaleAge };
 
             // The local entry holds the same payload, so the value takes no size yet; a compaction leaves it alone, since it would free nothing.
             Store(new KeptKey(name), value, 0, CacheItemPriority.NeverRemove);
@@ -112,6 +121,43 @@ internal sealed partial class StaleValues(ITopicProvider topics, Uri? source, Ti
         }
 
         return value;
+    }
+
+    /// <summary>Gives the value kept for <paramref name="entry"/> the window of the entry's current local deadline, only an earlier one unless the entry was <paramref name="extended"/>; null when nothing moved, or the window has ended and the value is dropped.</summary>
+    public StaleValue? Move(string name, ICacheEntry entry, bool extended)
+    {
+        var key = new KeptKey(name);
+        lock (Commit(name))
+        {
+            if (Held(key) is not { Adopted: false } held || !ReferenceEquals(held.Entry, entry))
+            {
+                return null;
+            }
+
+            // Read in the lock, so of two moves the later one sees the later deadline.
+            if (entry is not ILocalEntry { LocalDeadline: var deadline } || deadline == DateTimeOffset.MinValue || deadline == held.LocalDeadline)
+            {
+                return null;
+            }
+
+            // The entry left its key during the refresh: its value must not outlast the window it had.
+            if (!extended && deadline > held.LocalDeadline)
+            {
+                return null;
+            }
+
+            var until = WindowEnd(deadline, held.MaxStaleAge);
+            if (until <= _clock.GetUtcNow())
+            {
+                _local.Remove(key);
+                return null;
+            }
+
+            var moved = new StaleValue(entry, held.Size, deadline, until, held.Epoch) { MaxStaleAge = held.MaxStaleAge };
+            // As a keep stores it: the local entry holds the payload.
+            Store(key, moved, 0, CacheItemPriority.NeverRemove);
+            return moved;
+        }
     }
 
     /// <summary>The value kept for the key, while neither the stale age it was written under nor the caller's <paramref name="maxStaleAge"/> has passed.</summary>
@@ -294,6 +340,9 @@ internal sealed partial class StaleValues(ITopicProvider topics, Uri? source, Ti
 
     private static int Stripe(string name) => (int)((uint)StringComparer.Ordinal.GetHashCode(name) % CommitLocks);
 
+    private static DateTimeOffset WindowEnd(DateTimeOffset deadline, TimeSpan maxStaleAge) =>
+        maxStaleAge.Ticks > DateTimeOffset.MaxValue.UtcTicks - deadline.UtcTicks ? DateTimeOffset.MaxValue : deadline + maxStaleAge;
+
     private Lock Commit(string name) => _commits[Stripe(name)];
 
     /// <summary>What the tier holds for the key, whatever its epoch.</summary>
@@ -339,6 +388,15 @@ internal sealed partial class StaleValues(ITopicProvider topics, Uri? source, Ti
         if (reason == EvictionReason.Replaced)
         {
             return;
+        }
+
+        // A kept value or a caller may hold the item long after; it must not hold the memory cache's dead entry with it.
+        if (entry is CacheEntryFactory.ExtendableEntry extendable)
+        {
+            lock (extendable)
+            {
+                extendable.MemoryEntry = null;
+            }
         }
 
         try

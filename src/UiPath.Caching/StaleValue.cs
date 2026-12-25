@@ -16,6 +16,9 @@ internal sealed class StaleValue(ICacheEntry entry, long size, DateTimeOffset lo
     /// <summary>When the value stopped being fresh: its local deadline, or the logical expiration of a copy adopted from the shared tier.</summary>
     public DateTimeOffset LocalDeadline => localDeadline;
 
+    /// <summary>The stale age a local write kept the value under, which <see cref="Until"/> no longer tells once it is unbounded.</summary>
+    public TimeSpan MaxStaleAge { get; init; }
+
     /// <summary>Whether the value is a copy adopted from the shared tier, with no local entry behind it.</summary>
     public bool Adopted { get; init; }
 

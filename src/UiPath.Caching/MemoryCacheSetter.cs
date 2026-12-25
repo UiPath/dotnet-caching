@@ -54,6 +54,9 @@ internal abstract partial class MemoryCacheSetter(
     /// <summary>Records the local deadline for snapshots on a local-only string cache.</summary>
     internal bool RecordsLocalDeadline { get; init; }
 
+    /// <summary>Hands each extendable item the memory cache's entry that stores it, for <see cref="TryExtendLocal{TOptions}"/>.</summary>
+    internal bool HoldsMemoryEntry { get; init; }
+
     /// <summary>Told when the token of an entry a peer's write refreshes changes, for any reason.</summary>
     internal Action<RefreshMetadataState>? PeerRefreshChanged { get; init; }
 
@@ -123,6 +126,11 @@ internal abstract partial class MemoryCacheSetter(
                     RecordLocalEntry(entry, recorded, deadline);
                 }
 
+                if (HoldsMemoryEntry && item is CacheEntryFactory.ExtendableEntry extendable)
+                {
+                    HandOver(entry, extendable, options.Expiration, deadline);
+                }
+
                 entry.Value = item;
                 commit?.Hold(entry, state);
             }
@@ -187,6 +195,50 @@ internal abstract partial class MemoryCacheSetter(
         return true;
     }
 
+    /// <summary>
+    /// Moves the deadline of the entry the key holds to the one a new store would get, in place, with nothing stored.
+    /// False when the key has no extendable entry, the deadline has passed or the entry left the key meanwhile.
+    /// <paramref name="item"/> is the item of an entry that was moved, also when it then left the key; null when nothing moved.
+    /// </summary>
+    internal bool TryExtendLocal<TOptions>(TOptions options, TimeSpan? maxExpiration, out ICacheEntry? item)
+        where TOptions : ICacheEntryOptions
+    {
+        item = null;
+        if (!memoryCache.TryGetValue(options.CacheKey.Name, out var found) || found is not CacheEntryFactory.ExtendableEntry extendable)
+        {
+            return false;
+        }
+
+        var deadline = GetCacheExpiration(options.Expiration, maxExpiration);
+        if (deadline <= Clock.GetUtcNow())
+        {
+            return false;
+        }
+
+        // Against a second store of the item, so the entry, its deadline and the expiration stay those of one writer.
+        // Callers hold this object and may lock it too, which delays a refresh and the entry's eviction callback, so nothing in here calls out.
+        lock (extendable)
+        {
+            if (extendable.MemoryEntry is not { } held)
+            {
+                return false;
+            }
+
+            held.AbsoluteExpiration = deadline;
+            extendable.MoveExpiration(options.Expiration);
+            if (RecordsLocalDeadline)
+            {
+                ((ILocalEntry)extendable).LocalDeadline = deadline;
+            }
+        }
+
+        // Every extendable entry is a typed one, which is an ICacheEntry.
+        item = (ICacheEntry)extendable;
+
+        // Checked after the move: a write or a removal that landed meanwhile wins.
+        return memoryCache.TryGetValue(options.CacheKey.Name, out var current) && ReferenceEquals(current, extendable);
+    }
+
     internal void RefreshMetadata(object? state)
     {
         if (state is RefreshMetadataState metadataState)
@@ -240,6 +292,28 @@ internal abstract partial class MemoryCacheSetter(
         if (token is IDisposable disposable)
         {
             disposable.Dispose();
+        }
+    }
+
+    private void HandOver(Microsoft.Extensions.Caching.Memory.ICacheEntry entry, CacheEntryFactory.ExtendableEntry item, DateTimeOffset expiration, DateTimeOffset deadline)
+    {
+        // Not yet in the cache on its first store, so no other thread has it.
+        // No path stores one item twice on a cache with no distributed tier today; the locked branch keeps the item consistent if one ever does.
+        if (item.MemoryEntry is null)
+        {
+            item.MemoryEntry = entry;
+            return;
+        }
+
+        lock (item)
+        {
+            item.MemoryEntry = entry;
+            item.MoveExpiration(expiration);
+            // Stamped again: an extension may have run since the first stamp.
+            if (RecordsLocalDeadline)
+            {
+                ((ILocalEntry)item).LocalDeadline = deadline;
+            }
         }
     }
 

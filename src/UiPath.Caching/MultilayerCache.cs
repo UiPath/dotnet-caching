@@ -65,6 +65,7 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
             TokenChanged = (name, entry) => StaleOrNull?.Drop(name, entry),
             DropsOnRefreshEvent = _innerTier.IsShared,
             RecordsLocalDeadline = !_innerTier.IsShared,
+            HoldsMemoryEntry = _extendsLocalEntries,
         };
         _sharedInner = _innerTier.IsShared;
         // Over a tier that is not shared, a token's change rebuilds the entry with the cap its first store gave it, which a move in place would leave at the disconnected one.

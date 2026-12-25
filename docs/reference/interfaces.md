@@ -40,7 +40,7 @@ Namespace: `UiPath.Caching`
 | `TryAddAsync` | `(key, value[, expiration])` | Create the key only if it is absent. See [`TryAddAsync`](#tryaddasync). |
 | `TryFillAsync` | `(key, value, expiration)` | Write without announcing. Returns `FillResult<T>`. |
 | `SetIfChangedAsync` | `(key, value, comparer, expiration)` | Write only when the value differs from the stored one, without announcing an equal write. Returns `ChangeResult<T>`. |
-| `RefreshAsync` | `(key[, expiration])` | Extend the lifetime of an existing key; `InMemory` leaves this node's entry as it is and answers `false`. |
+| `RefreshAsync` | `(key[, expiration])` | Extend the lifetime of an existing key; `InMemory` moves this node's entry in place; it answers `false` when the key has no entry, the event was not published, the entry was replaced or removed meanwhile, the new lifetime, after the local cap, is not in the future, or with a custom `ICacheEntryFactory` or `IMemoryCacheFactory`. |
 
 Notes:
 
@@ -97,7 +97,7 @@ Namespace: `UiPath.Caching`. Implements `IDisposable`.
 | `TryAddAsync<T>` | `(key, value[, expiration], policy)` | Create the key only if it is absent. |
 | `TryFillAsync<T>` | `(key, value, expiration, policy)` | Write without announcing. |
 | `SetIfChangedAsync<T>` | `(key, value, comparer, expiration, policy)` | Write only when the value differs. |
-| `RefreshAsync<T>` | `(key[, expiration], policy)` | Extend the lifetime of an existing key; `InMemory` leaves this node's entry as it is and answers `false`. |
+| `RefreshAsync<T>` | `(key[, expiration], policy)` | Extend the lifetime of an existing key; `InMemory` moves this node's entry in place; it answers `false` when the key has no entry, the event was not published, the entry was replaced or removed meanwhile, the new lifetime, after the local cap, is not in the future, or with a custom `ICacheEntryFactory` or `IMemoryCacheFactory`. |
 
 `GetCacheEntryAsync` returns entry metadata for callers that need more than the value. `ICacheEntry.Found` is `false` for a missing key, and a single-key `GetCacheEntryAsync` that serves an expired fail-safe value returns `Found == true` and `IsStale == true`.
 
@@ -271,7 +271,7 @@ Namespace: `UiPath.Caching`
 | `GetOrAddAsync<TState>` | `(key, state, generator[, expiration])` | The same with a caller state. |
 | `SetAsync` | `(key, values[, expiration])`, `(key, values, options)` | Write fields. `options` is a `HashCacheEntryOptions` with expiration, `Metadata` and `SetOption`. |
 | `SetManyAsync` | `(keyValues[, options])` | Write an enumerable of hashes. Returns the keys that failed. Sealed. |
-| `RefreshAsync` | `(key[, expiration])`, `(key, options)` | Update the TTL, and with `options` the metadata, without touching the fields; `InMemory` leaves this node's entry as it is and answers `false`. |
+| `RefreshAsync` | `(key[, expiration])`, `(key, options)` | Update the TTL, and with `options` the metadata, without touching the fields; `InMemory` moves this node's entry in place but cannot change metadata; it answers `false` when the key has no entry, the event was not published, the entry was replaced or removed meanwhile, the new lifetime, after the local cap, is not in the future, or with a custom `ICacheEntryFactory` or `IMemoryCacheFactory`, and when `options` carry metadata. |
 | `RemoveAsync` | `(key)` | Remove the whole hash. |
 | `RemoveFieldsAsync` | `(key, fields[])` | Remove only the listed fields. Returns `false` when a command or the event failed. Sealed. |
 | `RemoveManyAsync` | `(keys)` | Remove an enumerable of hashes. Returns the keys that failed. Sealed. |

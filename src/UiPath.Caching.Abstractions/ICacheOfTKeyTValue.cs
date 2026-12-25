@@ -58,13 +58,13 @@ public interface ICache<TKey, TValue>
     /// <inheritdoc cref="TryAddAsync(TKey, TValue, CancellationToken)"/>
     ValueTask<bool> TryAddAsync(TKey key, TValue value, DateTimeOffset expiration, CancellationToken token = default);
 
-    /// <summary>Restarts the lifetime of a key. A cache with no distributed tier keeps the old lifetime and answers false.</summary>
+    /// <summary>Restarts the lifetime of a key; false when there is no entry whose lifetime could move.</summary>
     ValueTask<bool> RefreshAsync(TKey key, CancellationToken token = default);
 
-    /// <summary>Gives a key a new lifetime. A cache with no distributed tier keeps the old lifetime and answers false.</summary>
+    /// <summary>Gives a key a new lifetime; false when there is no entry whose lifetime could move.</summary>
     ValueTask<bool> RefreshAsync(TKey key, TimeSpan expiration, CancellationToken token = default);
 
-    /// <summary>Gives a key a new expiry time. A cache with no distributed tier keeps the old expiry time and answers false.</summary>
+    /// <summary>Gives a key a new expiry time; false when there is no entry whose expiry could move.</summary>
     ValueTask<bool> RefreshAsync(TKey key, DateTimeOffset expiration, CancellationToken token = default);
 
     ValueTask<bool> RemoveAsync(TKey key, CancellationToken token = default);

@@ -27,6 +27,9 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private protected readonly BackgroundWrites _background;
     private protected readonly InnerTier _innerTier;
 
+    /// <summary>Whether a refresh moves an entry of the local tier in place: the tier is the only one, and both the entries and the memory cache are the library's own.</summary>
+    private protected readonly bool _extendsLocalEntries;
+
     /// <summary>Drops a key's local entry again a while after a peer's invalidation of it; null when the option is off.</summary>
     private protected readonly RepeatInvalidations? _repeats;
 
@@ -86,7 +89,8 @@ public abstract partial class MultilayerCacheBase : IDisposable
         _memoryOptions = memoryOptions;
         _sourceUri = cacheOptions.SourceUri ?? CacheOptions.MachineUri;
         Telemetry = telemetryProvider;
-        _cacheEntryFactory = _multiLayerCacheOptions.EntryFactory ?? new CacheEntryFactory();
+        _extendsLocalEntries = !_innerTier.IsShared && (_multiLayerCacheOptions.EntryFactory is null or CacheEntryFactory) && memoryCacheFactory is IExtendsInPlace;
+        _cacheEntryFactory = _extendsLocalEntries ? new CacheEntryFactory(extendable: true) : _multiLayerCacheOptions.EntryFactory ?? new CacheEntryFactory();
         _failSafeConfigured = _defaultPolicy.FailSafeEnabled == true || policyFactory.Keys.Any(key => policyFactory.Resolve(key)?.FailSafeEnabled == true);
         _clock = clock;
         _systemClock = ReferenceEquals(clock, TimeProvider.System);
@@ -445,7 +449,8 @@ public abstract partial class MultilayerCacheBase : IDisposable
 
         // A keep of an older write still in flight is refused from here on.
         stale.Advance(name);
-        if (stale.Find(name) is { } kept && !IsLocalEntry(name, kept.Entry))
+        // Looked for again after each drop: a refresh may have moved the value meanwhile, which stores it anew.
+        while (stale.Find(name) is { } kept && !IsLocalEntry(name, kept.Entry))
         {
             stale.Drop(name, kept);
         }

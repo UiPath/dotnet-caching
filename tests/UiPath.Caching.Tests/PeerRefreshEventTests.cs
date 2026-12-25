@@ -192,15 +192,19 @@ public class PeerRefreshEventTests
         var a = peers.Add("a", shared: false);
         var b = peers.Add("b", shared: false);
         (await b.Cache.SetAsync(Key, "v", null, Ct)).Should().BeTrue();
+        (await a.Cache.SetAsync(Key, "v", null, Ct)).Should().BeTrue();
+        a.Published.Clear();
         peers.AutoDeliver = false;
 
-        await a.Cache.RefreshAsync<string>(Key, TimeSpan.FromMinutes(1), null, Ct);
+        (await a.Cache.RefreshAsync<string>(Key, TimeSpan.FromMinutes(1), null, Ct)).Should().BeTrue();
+        a.Local.TryGetValue(Key, out ICacheEntry<string>? own).Should().BeTrue();
         var refreshed = RefreshEvent(a);
         peers.Deliver(b, refreshed);
 
         b.Local.TryGetValue(Key, out ICacheEntry<string>? held).Should().BeTrue();
         held!.Value.Should().Be("v");
         held.Expiration.Should().Be((DateTimeOffset)refreshed.Data!.Properties![KnownFieldNames.ExpirationKey]!);
+        own!.Expiration.Should().Be(held.Expiration);
     }
 
     [Fact]
@@ -236,7 +240,10 @@ public class PeerRefreshEventTests
         (await b.Cache.SetAsync<string>(Key, fields, policy, Ct)).Should().BeTrue();
         cluster.AutoDeliver = false;
 
-        (await a.Cache.RefreshAsync<string>(Key, TimeSpan.FromMinutes(1), policy, Ct)).Should().BeFalse();
+        (await a.Cache.SetAsync<string>(Key, fields, policy, Ct)).Should().BeTrue();
+        a.Published.Clear();
+
+        (await a.Cache.RefreshAsync<string>(Key, TimeSpan.FromMinutes(1), policy, Ct)).Should().BeTrue();
         var refreshed = a.Published.Should().ContainSingle().Subject;
         refreshed.Type.Should().Be(KnownEventTypes.CacheRefreshed);
         cluster.Deliver(b, refreshed);

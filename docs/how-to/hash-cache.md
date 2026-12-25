@@ -365,7 +365,7 @@ await cache.RefreshAsync($"user:{userId}", TimeSpan.FromMinutes(10), token);
 
 The `HashCacheEntryOptions` overload also updates metadata at the same time as the TTL extension, in a single transaction. If the new expiration is in the past, the key is deleted rather than updated.
 
-On `InMemory`, which has no distributed tier, `RefreshAsync` changes neither the TTL nor the metadata of this node's entry and answers `false`. Write the hash again with `SetAsync` to give it a new lifetime.
+On `InMemory`, which has no distributed tier, `RefreshAsync` moves the TTL of this node's entry in place and answers `true`. It answers `false` when the key has no entry, the event was not published, the entry was replaced or removed meanwhile, the new lifetime, after the local cap, is not in the future, or with a custom `ICacheEntryFactory` or `IMemoryCacheFactory`. With `options` that carry metadata it changes nothing and answers `false`: write the hash again with `SetAsync` to change its metadata.
 
 ## Multilayer behaviour
 

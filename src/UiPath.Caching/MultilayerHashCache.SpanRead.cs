@@ -75,7 +75,7 @@ internal sealed partial class MultilayerHashCache
             return LocalProbe.Miss;
         }
 
-        if (cached is not ICacheEntry<IDictionary<string, T?>> found || (found.GetType() != typeof(CacheEntryFactory.CacheEntry<IDictionary<string, T?>>) && Foreign(found)))
+        if (cached is not ICacheEntry<IDictionary<string, T?>> found || (found.GetType() != typeof(CacheEntryFactory.CacheEntry<IDictionary<string, T?>>) && found.GetType() != typeof(CacheEntryFactory.ExtendableCacheEntry<IDictionary<string, T?>>) && Foreign(found)))
 #pragma warning restore S2219
         {
             return LocalProbe.Unavailable;
@@ -123,7 +123,7 @@ internal sealed partial class MultilayerHashCache
             return LocalProbe.Miss;
         }
 
-        if (cached is not ICacheEntry<IDictionary<string, T?>> found || (found.GetType() != typeof(CacheEntryFactory.CacheEntry<IDictionary<string, T?>>) && Foreign(found)))
+        if (cached is not ICacheEntry<IDictionary<string, T?>> found || (found.GetType() != typeof(CacheEntryFactory.CacheEntry<IDictionary<string, T?>>) && found.GetType() != typeof(CacheEntryFactory.ExtendableCacheEntry<IDictionary<string, T?>>) && Foreign(found)))
 #pragma warning restore S2219
         {
             return LocalProbe.Unavailable;
