@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Broadcast;
+using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests;
 
@@ -97,6 +98,29 @@ public class PeerWriteGuardTests
         _current.Subject.OnNext(Event(KnownEventTypes.CacheSet, new Uri("URN:NODE:B")));
 
         Refused(mark).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_node_with_no_source_uri_does_not_count_its_own_event_as_a_peers()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var peers = new CachePeers { NoSourceUri = true, AutoDeliver = false };
+        var node = peers.Add("a");
+        await node.Cache.SetAsync(Key, "old", token: ct);
+        await node.Cache.RemoveAsync<string>(Key, ct);
+        var ownEvent = node.Published[^1];
+
+        await node.Cache.GetOrAddAsync(
+            Key,
+            _ =>
+            {
+                peers.Deliver(node, ownEvent);
+                return Task.FromResult<string?>("new");
+            },
+            token: ct);
+        await node.Settled();
+
+        peers.Store.Values.Should().ContainKey(Key, "the fill is refused only when a peer changed the key while it ran");
     }
 
     [Fact]

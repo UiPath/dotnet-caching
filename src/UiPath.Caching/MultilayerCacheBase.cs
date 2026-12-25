@@ -84,7 +84,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
         CachePolicyFactoryValidator.ValidateAgainstEffectiveDefault(policyFactory, cacheOptions.DistributedLockPollInterval, _defaultPolicy);
         _memoryCache = memoryCacheFactory.Get(memoryOptions);
         _memoryOptions = memoryOptions;
-        _sourceUri = cacheOptions.SourceUri;
+        _sourceUri = cacheOptions.SourceUri ?? CacheOptions.MachineUri;
         Telemetry = telemetryProvider;
         _cacheEntryFactory = _multiLayerCacheOptions.EntryFactory ?? new CacheEntryFactory();
         _failSafeConfigured = _defaultPolicy.FailSafeEnabled == true || policyFactory.Keys.Any(key => policyFactory.Resolve(key)?.FailSafeEnabled == true);
@@ -123,7 +123,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
         if (_innerTier.IsShared && _topicProvider is not NullTopicProvider)
         {
             _peerRefresher = new PeerRefresher(this);
-            _peerWrites = new PeerWriteGuard(_background, _topicProvider, cacheOptions.SourceUri, clock, logger);
+            _peerWrites = new PeerWriteGuard(_background, _topicProvider, _sourceUri, clock, logger);
         }
 
         _distributedLock = distributedLock;

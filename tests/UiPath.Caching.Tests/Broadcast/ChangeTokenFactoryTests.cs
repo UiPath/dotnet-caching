@@ -53,6 +53,18 @@ public class ChangeTokenFactoryTests
         token.HasChanged.Should().BeTrue();
     }
 
+    [Fact]
+    public void A_token_of_a_node_with_no_source_uri_does_not_change_on_its_own_event()
+    {
+        IMaskedChangeTokenFactory sut = Factory(source: null);
+        var token = sut.Create(Key, Topic(), typeof(string), Key, sut.CreateContext(KnownCacheProviderNames.InMemoryRedis, KeyMasker.Off));
+
+        // The event factory stamps the machine URI on such a node's events.
+        ((ChangeToken<byte[]>)token).OnNext(Event(KnownEventTypes.CacheSet, CacheOptions.MachineUri));
+
+        token.HasChanged.Should().BeFalse("the event came from this node");
+    }
+
     [Theory]
     [InlineData(false, true)]
     [InlineData(true, false)]
@@ -88,8 +100,10 @@ public class ChangeTokenFactoryTests
         topic.DidNotReceiveWithAnyArgs().Subscribe(default!);
     }
 
-    private static ChangeTokenFactory<byte[]> Factory() =>
-        new(Options.Create(new CacheOptions { SourceUri = Self }), new SystemJsonByteSerializerProxy(), NullLoggerFactory.Instance, NullTelemetryProvider.Instance);
+    private static ChangeTokenFactory<byte[]> Factory() => Factory(Self);
+
+    private static ChangeTokenFactory<byte[]> Factory(Uri? source) =>
+        new(Options.Create(new CacheOptions { SourceUri = source }), new SystemJsonByteSerializerProxy(), NullLoggerFactory.Instance, NullTelemetryProvider.Instance);
 
     /// <summary>A token made as a custom caller makes one, or as a cache makes its own with the context its tokens share.</summary>
     private static ChangeToken<byte[]> Token(string cacheName, bool sharedContext)
