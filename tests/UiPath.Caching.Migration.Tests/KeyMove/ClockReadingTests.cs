@@ -1,3 +1,4 @@
+using AwesomeAssertions.Execution;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
@@ -48,7 +49,7 @@ public sealed class ClockReadingTests
     {
         var roundTrip = TimeSpan.FromMilliseconds(200);
 
-        var reading = ClockReading.Measure(Sent, Sent + roundTrip, roundTrip, Sent + TimeSpan.FromMilliseconds(100));
+        var reading = ClockReading.Measure(Sent, Sent + roundTrip, roundTrip, roundTrip, Sent + TimeSpan.FromMilliseconds(100));
 
         reading.Should().Be(new ClockReading(TimeSpan.Zero, TimeSpan.FromMilliseconds(100)));
     }
@@ -62,9 +63,63 @@ public sealed class ClockReadingTests
     {
         var roundTrip = TimeSpan.FromMilliseconds(200);
 
-        var reading = ClockReading.Measure(Sent, Sent + roundTrip + TimeSpan.FromMilliseconds(stepMilliseconds), roundTrip, Sent);
+        var reading = ClockReading.Measure(Sent, Sent + roundTrip + TimeSpan.FromMilliseconds(stepMilliseconds), roundTrip, roundTrip, Sent);
 
         reading.Should().BeNull();
+    }
+
+    [Fact]
+    public void A_local_clock_that_moved_between_the_inner_and_outer_spans_gives_a_reading()
+    {
+        var (inner, outer) = (TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(300));
+
+        var reading = ClockReading.Measure(Sent, Sent + TimeSpan.FromMilliseconds(250), inner, outer, Sent + (outer / 2));
+
+        reading.Should().Be(new ClockReading(TimeSpan.FromMilliseconds(50), outer / 2));
+    }
+
+    [Theory]
+    [InlineData(3_600_000)]
+    [InlineData(-3_600_000)]
+    public void A_local_clock_that_moved_far_outside_both_spans_gives_no_reading(int stepMilliseconds)
+    {
+        var (inner, outer) = (TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(300));
+
+        var reading = ClockReading.Measure(Sent, Sent + inner + TimeSpan.FromMilliseconds(stepMilliseconds), inner, outer, Sent);
+
+        reading.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(460, true)]
+    [InlineData(461, false)]
+    [InlineData(40, true)]
+    [InlineData(39, false)]
+    public void A_local_clock_is_refused_only_past_half_the_outer_span_and_the_resolution_outside_both_spans(int wallMilliseconds, bool reads)
+    {
+        var (inner, outer) = (TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(300));
+
+        var reading = ClockReading.Measure(Sent, Sent + TimeSpan.FromMilliseconds(wallMilliseconds), inner, outer, Sent);
+
+        reading.HasValue.Should().Be(reads);
+    }
+
+    [Fact]
+    public void A_backward_step_hidden_by_a_pause_after_the_reply_stays_inside_the_interval()
+    {
+        // The server is 1900 ms ahead; the thread pauses 400 ms after the reply and the node clock steps back 200 ms in that pause.
+        var (inner, outer) = (TimeSpan.FromMilliseconds(2), TimeSpan.FromMilliseconds(402));
+        var server = Sent + TimeSpan.FromMilliseconds(1 + 1900);
+        var offsetAfterStep = TimeSpan.FromMilliseconds(2100);
+
+        var reading = ClockReading.Measure(Sent, Sent + TimeSpan.FromMilliseconds(202), inner, outer, server)!.Value;
+
+        using (new AssertionScope())
+        {
+            (reading.Offset - reading.Uncertainty).Should().BeLessThanOrEqualTo(offsetAfterStep);
+            (reading.Offset + reading.Uncertainty).Should().BeGreaterThanOrEqualTo(offsetAfterStep);
+            reading.Exceeds(Bound).Should().BeTrue();
+        }
     }
 
     [Fact]
@@ -73,7 +128,7 @@ public sealed class ClockReadingTests
         var roundTrip = TimeSpan.FromMilliseconds(400);
         var server = Sent + TimeSpan.FromMilliseconds(200) + TimeSpan.FromMilliseconds(1700);
 
-        var reading = ClockReading.Measure(Sent, Sent + TimeSpan.FromMilliseconds(600), roundTrip, server);
+        var reading = ClockReading.Measure(Sent, Sent + TimeSpan.FromMilliseconds(200), roundTrip, roundTrip, server);
 
         reading!.Value.Uncertainty.Should().Be(TimeSpan.FromMilliseconds(400));
         reading.Value.Exceeds(Bound).Should().BeTrue();
@@ -84,7 +139,7 @@ public sealed class ClockReadingTests
     {
         var roundTrip = TimeSpan.FromMilliseconds(200);
 
-        ClockReading.Measure(Sent, Sent + roundTrip + TimeSpan.FromMilliseconds(100), roundTrip, Sent).Should().NotBeNull();
-        ClockReading.Measure(Sent, Sent + roundTrip - TimeSpan.FromMilliseconds(100), roundTrip, Sent).Should().NotBeNull();
+        ClockReading.Measure(Sent, Sent + roundTrip + TimeSpan.FromMilliseconds(100), roundTrip, roundTrip, Sent).Should().NotBeNull();
+        ClockReading.Measure(Sent, Sent + roundTrip - TimeSpan.FromMilliseconds(100), roundTrip, roundTrip, Sent).Should().NotBeNull();
     }
 }

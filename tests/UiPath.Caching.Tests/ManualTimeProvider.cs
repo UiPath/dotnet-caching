@@ -20,6 +20,7 @@ public sealed partial class ManualTimeProvider(DateTimeOffset start, Action<Time
     private TimeSpan _wallJump;
     private int _created;
     private Action? _afterNextRead;
+    private Action? _beforeNextRead;
     private int _limited;
     private int _readsLeft;
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -90,6 +91,7 @@ public sealed partial class ManualTimeProvider(DateTimeOffset start, Action<Time
 
     public override DateTimeOffset GetUtcNow()
     {
+        Interlocked.Exchange(ref _beforeNextRead, null)?.Invoke();
         DateTimeOffset now;
         lock (_gate)
         {
@@ -102,6 +104,9 @@ public sealed partial class ManualTimeProvider(DateTimeOffset start, Action<Time
 
     /// <summary>Runs <paramref name="action"/> once, right after the next read of the wall clock, which still returns the time before it.</summary>
     public void AfterNextRead(Action action) => Volatile.Write(ref _afterNextRead, action);
+
+    /// <summary>Runs <paramref name="action"/> once, right before the next read of the wall clock, which returns the time after it.</summary>
+    public void BeforeNextRead(Action action) => Volatile.Write(ref _beforeNextRead, action);
 
     /// <summary>Moves the wall clock alone, as a clock correction does; timestamps and timers stay where they are.</summary>
     public void JumpWall(TimeSpan by)
