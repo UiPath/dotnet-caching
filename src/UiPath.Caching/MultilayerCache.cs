@@ -3,7 +3,7 @@ using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching;
 
-internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISpanKeyCache, IResultCache, IMigrationCache, IConditionalRefreshCache, IFrameTier, IPrefixClearCache
+internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISpanKeyCache, IResultCache, IMigrationCache, IConditionalRefreshCache, IFrameTier, IPrefixClearCache, IPositionalReadTier
 {
     private readonly ICache _innerCache;
 

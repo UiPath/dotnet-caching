@@ -36,6 +36,7 @@ public class MockableInterfaceTests
     [InlineData(typeof(ICacheFactory))]
     [InlineData(typeof(ICache))]
     [InlineData(typeof(ICache<>))]
+    [InlineData(typeof(ICache<,>))]
     [InlineData(typeof(IHashCache))]
     [InlineData(typeof(IHashCache<>))]
     [InlineData(typeof(IPolicyDefaults))]

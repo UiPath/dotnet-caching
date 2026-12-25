@@ -360,6 +360,21 @@ The conditional refresh overloads take a single `CacheKey`. They have no batch o
   A longer key rents its buffer from `ArrayPool`. `$"..."` on a variable typed as a concrete class (`Cache<T>`, `HashCache<T>`, `MultilayerCache`) goes through `string` and allocates, so type the variable as the interface. Under C# 12 or older a constant interpolated key (`$"fixed"`) is ambiguous (CS0121); pass a plain string. Visual Studio offers this as a fix on the error. `SetAsync` takes interpolated keys too; a write has to build the
   string the entry is stored under, so it saves your own key string, not the allocation.
 
+## Typed keys
+
+`ICache<TKey, TValue>` takes a key of your own type and formats it with its definition, so the call site builds no key string. Its `GetOrAddAsync` generator receives the key, which replaces the `TState` and interpolated-key shapes above:
+
+| Shape | Generator |
+|---|---|
+| One key, with no expiration, a `TimeSpan` or a `DateTimeOffset` | `Func<TKey, CancellationToken, Task<TValue?>>` |
+| Several keys, with the same three expirations | `Func<TKey[], CancellationToken, Task<KeyValuePair<TKey, TValue?>[]>>` |
+| A value that knows its lifetime (`GetOrAddWithExpirationAsync`) | `Func<TKey, CancellationToken, Task<GeneratedValue<TValue>>>` |
+| Conditional refresh | `Func<TKey, GeneratorContext<TValue>, CancellationToken, Task<GeneratorResult<TValue>>>` |
+
+The typed cache formats a `CacheKey` string on every call for a key that is not already a string, hits included, so a hot path with a composite key should use the [interpolated form](#keys) of `ICache<T>`.
+
+A `static` lambda that needs only the key allocates nothing. A generator that needs a service cannot be `static`, because there is no state overload; keep the delegate in a field to avoid an allocation per call. See [Typed keys](../concepts.md#typed-keys) for how the key is formatted, the batch order and the limits.
+
 ## What runs, and what a test sees
 
 Every shape ends in the same place: `ICache<T>` is `Cache<T>`, which composes the key with its `ICacheKeyStrategy` and

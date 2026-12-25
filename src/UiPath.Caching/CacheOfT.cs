@@ -1,7 +1,7 @@
 namespace UiPath.Caching;
 
 [ExcludeFromCodeCoverage]
-public class Cache<T> : ICache<T>, ISpanKeyCache<T>, IResultCache<T>, IConditionalRefreshCache<T>
+public class Cache<T> : ICache<T>, ISpanKeyCache<T>, IResultCache<T>, IConditionalRefreshCache<T>, IPositionalRead<T>
 {
     private readonly ICache _cache;
     private readonly ISpanKeyCache? _spanCache;
@@ -69,6 +69,14 @@ public class Cache<T> : ICache<T>, ISpanKeyCache<T>, IResultCache<T>, ICondition
 
     public ValueTask<KeyValuePair<CacheKey, T?>[]> GetAsync(CacheKey[] cacheKeys, CancellationToken token = default) =>
         _cache.GetAsync<T>(GetCacheKeys(cacheKeys), policy: Policy, token: token);
+
+    ValueTask<T?[]> IPositionalRead<T>.GetByPositionAsync(CacheKey[] keys, CancellationToken token)
+    {
+        var named = GetCacheKeys(keys);
+        return _cache is IPositionalReadTier tier
+            ? tier.GetByPositionAsync<T>(named, Policy, token)
+            : ByNameAsync(named, _cache.GetAsync<T>(named, Policy, token));
+    }
 
     [OverloadResolutionPriority(1)]
     public ValueTask<T?> GetOrAddAsync(CacheKey cacheKey, Func<CancellationToken, Task<T?>> generator, CancellationToken token = default)
@@ -481,6 +489,25 @@ public class Cache<T> : ICache<T>, ISpanKeyCache<T>, IResultCache<T>, ICondition
 
     private static async ValueTask<IReadOnlyList<CacheKey>> RestoreAsync<TItem>(ValueTask<IReadOnlyList<CacheKey>> pending, ComposedKeys<TItem> composed) =>
         composed.Restore(await pending.ConfigureAwait(false));
+
+    /// <summary>For a cache that answers under the names it is given.</summary>
+    private static async ValueTask<T?[]> ByNameAsync(CacheKey[] keys, ValueTask<KeyValuePair<CacheKey, T?>[]> read)
+    {
+        var answer = await read.ConfigureAwait(false);
+        var found = new Dictionary<CacheKey, T?>(answer.Length);
+        foreach (var pair in answer)
+        {
+            found[pair.Key] = pair.Value;
+        }
+
+        var values = new T?[keys.Length];
+        for (var i = 0; i < keys.Length; i++)
+        {
+            found.TryGetValue(keys[i], out values[i]);
+        }
+
+        return values;
+    }
 
     private ValueTask<IReadOnlyList<CacheKey>> SetMany(IEnumerable<KeyValuePair<CacheKey, T?>> keyValues, Func<Cache<T>, IEnumerable<KeyValuePair<CacheKey, T?>>, CancellationToken, ValueTask<IReadOnlyList<CacheKey>>> set, CancellationToken token)
     {

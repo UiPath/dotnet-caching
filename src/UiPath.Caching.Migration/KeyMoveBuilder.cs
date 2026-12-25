@@ -43,13 +43,10 @@ public sealed class KeyMoveBuilder
 
     /// <summary>Leaves the keys of a cache the factory builds from <paramref name="definition"/> alone on both sides of an instance move: none is copied, deleted or counted.</summary>
     /// <remarks>The keys start with the application's Redis prefix and the definition's key strategy prefix, plain or hash-tagged. Only an instance move takes it.</remarks>
-    public KeyMoveBuilder AddFactoryCache<T>(CacheDefinition<T> definition)
-    {
-        ArgumentNullException.ThrowIfNull(definition);
-        _ = FactoryCacheKeyspace.PrefixOf(definition);
-        _factoryCaches.Add(definition);
-        return this;
-    }
+    public KeyMoveBuilder AddFactoryCache<T>(CacheDefinition<T> definition) => AddFactory(definition);
+
+    /// <inheritdoc cref="AddFactoryCache{T}(CacheDefinition{T})"/>
+    public KeyMoveBuilder AddFactoryCache<TKey, TValue>(CacheDefinition<TKey, TValue> definition) => AddFactory(definition);
 
     /// <summary>The key prefix that starts every state, lease and control key of the move, so two deployments on one server never share them.</summary>
     public KeyMoveBuilder UseLibraryKeyPrefix(string prefix)
@@ -617,6 +614,14 @@ public sealed class KeyMoveBuilder
 
     // A cache of an instance move group, string or hash, attaches its instance client in every state, so a restarted node serves it without a source.
     private static bool AttachesInAnyState(string group, IReadOnlySet<string>? instanceGroups) => instanceGroups?.Contains(group) == true;
+
+    private KeyMoveBuilder AddFactory(CacheDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        _ = FactoryCacheKeyspace.PrefixOf(definition);
+        _factoryCaches.Add(definition);
+        return this;
+    }
 
     // A moving cache must keep clear of the keyspaces of the caches the app uses directly, by its scan patterns.
     private void RefuseExcludedOverlap(List<KeyMoveCache> caches)
