@@ -365,6 +365,8 @@ await cache.RefreshAsync($"user:{userId}", TimeSpan.FromMinutes(10), token);
 
 The `HashCacheEntryOptions` overload also updates metadata at the same time as the TTL extension, in a single transaction. If the new expiration is in the past, the key is deleted rather than updated.
 
+On `InMemory`, which has no distributed tier, `RefreshAsync` changes neither the TTL nor the metadata of this node's entry and answers `false`. Write the hash again with `SetAsync` to give it a new lifetime.
+
 ## Multilayer behaviour
 
 `MultilayerHashCache` wraps `RedisHashCache` with an in-process memory layer.

@@ -78,7 +78,7 @@ A `GetOrAddAsync` miss takes the key's run and runs the generator. Callers that 
 
 The local copy never outlasts a change made while the generator ran. If this node writes or removes the key, or a peer's event for it arrives, before the generator returns, the value reaches its callers but is not kept. When the distributed tier refuses the write, the value is kept locally for `LocalMaxExpirationDisconnected`, so later callers reuse it instead of running the generator again.
 
-A refresh event from another node drops this node's local copy when a distributed tier sits below it. The next read takes the value and its expiration from that tier. On `InMemory`, which has no distributed tier, and in hash caches, the event renews the local copy with the expiration it carries.
+A refresh event from another node drops this node's local copy when a distributed tier sits below it. The next read takes the value and its expiration from that tier. On `InMemory`, which has no distributed tier, and in hash caches, the event renews the local copy with the expiration it carries. On `InMemory`, a `RefreshAsync` call leaves the node's own copy and its expiration as they are, still publishes the event, and answers `false`. Write the value again with `SetAsync` to give it a new lifetime.
 
 With `EntryMetadataEnabled`, a Redis value can have two lifetimes: the logical expiration the caller asked for and, under a policy with `FailSafeDistributedEnabled`, a stale window after it. A read judges the value by its logical expiration. The expired copy stays in Redis only as a fail-safe fallback for a cold node. See [Fail-safe from the Redis copy](how-to/resilience.md#fail-safe-from-the-redis-copy).
 

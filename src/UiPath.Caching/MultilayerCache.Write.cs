@@ -496,6 +496,13 @@ internal sealed partial class MultilayerCache
         LogRefreshingInnerCacheKey(Logged(cacheEntryOptions, typeof(T)), cacheEntryOptions.Expiration);
         try
         {
+            if (!_sharedInner)
+            {
+                // No tier below to extend and a local entry cannot be extended in place, so only the event goes out.
+                await _eventPublisher.CacheRefreshedAsync(cacheEntryOptions, typeof(T)).ConfigureAwait(false);
+                return false;
+            }
+
             // In the key's order first, so a background set issued meanwhile lands after this and keeps its local value.
             return await _background.WriteAsync(
                 cacheEntryOptions.CacheKey.Name,

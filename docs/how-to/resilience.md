@@ -645,7 +645,8 @@ How it behaves:
   size 1, so `SizeLimit` counts entries, not bytes. Without `SizeLimit` nothing caps how many values
   are kept, so each policy that enables fail-safe on a provider with no `SizeLimit` logs one startup
   warning naming it.
-- A kept value is dropped by a removal (`RemoveAsync`, many-key removes, `RefreshAsync`), a write under a
+- A kept value is dropped by a removal (`RemoveAsync`, many-key removes, and `RefreshAsync`
+  over a distributed tier; on `InMemory` a refresh leaves the kept value), a write under a
   policy without fail-safe, a generator answer the cache does not store (such as `null` without
   `CacheNullValues`; a value a write kept while that generator ran stays), any event a peer sends
   for the key (set, remove, refresh, heard even after

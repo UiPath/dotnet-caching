@@ -20,9 +20,9 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
     /// <summary>When off, events wait in <see cref="Node.Published"/> for <see cref="Deliver"/>.</summary>
     public bool AutoDeliver { get; set; } = true;
 
-    public Node Add(string name, bool peerFieldUpdates = true, int maxFields = 16, int maxBytes = 1024, bool monitorsConnection = false, Telemetry.RecordingTelemetryProvider? telemetry = null, TimeSpan? timeout = null, TimeProvider? clock = null, TimeSpan? repeatInvalidationAfter = null)
+    public Node Add(string name, bool peerFieldUpdates = true, int maxFields = 16, int maxBytes = 1024, bool monitorsConnection = false, Telemetry.RecordingTelemetryProvider? telemetry = null, TimeSpan? timeout = null, TimeProvider? clock = null, TimeSpan? repeatInvalidationAfter = null, bool shared = true)
     {
-        var node = new Node(this, name, peerFieldUpdates, maxFields, maxBytes, monitorsConnection, telemetry, timeout, clock ?? defaultClock ?? new ManualTimeProvider(DateTimeOffset.UnixEpoch), repeatInvalidationAfter);
+        var node = new Node(this, name, peerFieldUpdates, maxFields, maxBytes, monitorsConnection, telemetry, timeout, clock ?? defaultClock ?? new ManualTimeProvider(DateTimeOffset.UnixEpoch), repeatInvalidationAfter, shared);
         _nodes.Add(node);
         return node;
     }
@@ -286,7 +286,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
     {
         private readonly Telemetry.RecordingTelemetryProvider _telemetry;
 
-        public Node(PeerCluster cluster, string name, bool peerFieldUpdates, int maxFields, int maxBytes, bool monitorsConnection, Telemetry.RecordingTelemetryProvider? telemetry, TimeSpan? timeout, TimeProvider clock, TimeSpan? repeatInvalidationAfter = null)
+        public Node(PeerCluster cluster, string name, bool peerFieldUpdates, int maxFields, int maxBytes, bool monitorsConnection, Telemetry.RecordingTelemetryProvider? telemetry, TimeSpan? timeout, TimeProvider clock, TimeSpan? repeatInvalidationAfter = null, bool shared = true)
         {
             Name = name;
             _telemetry = telemetry ?? new Telemetry.RecordingTelemetryProvider();
@@ -311,8 +311,8 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             var topics = Substitute.For<ITopicFactory>();
             topics.Get(Arg.Any<string?>()).Returns(provider);
             Cache = RunTables.Track(new MultilayerHashCache(
-                KnownCacheProviderNames.InMemoryRedis,
-                inner,
+                shared ? KnownCacheProviderNames.InMemoryRedis : KnownCacheProviderNames.InMemory,
+                shared ? inner : NullHashCache.Instance,
                 new KeptMemoryCacheFactory(this, clock),
                 tokens,
                 topics,
