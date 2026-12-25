@@ -2308,6 +2308,9 @@ public sealed class InstanceMoveRouterRedisTests(TwoServerFixture fixture) : IAs
             await server.ConfigSetAsync(NotificationsSetting, notifications);
         }
 
+        // The capability probe makes a stream of its own under the stack's prefix; it is gone once the probe has decided.
+        (await BroadcastCapability.For(provider.GetRequiredService<IRedisConnector>()).WaitDecidedAsync(Timeout.InfiniteTimeSpan, Ct)).Should().Be(StreamsState.Supported);
+
         var node = router.KeyMove!.InstanceParts!;
         var gates = node.Gates!;
         var acks = RedisCutoverStore.RecordNames(ScopeTokens.For("imrr" + _id), Group).Last();
