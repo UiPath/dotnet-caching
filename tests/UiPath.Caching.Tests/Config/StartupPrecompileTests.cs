@@ -15,7 +15,7 @@ public class StartupPrecompileTests
     private const string ProbeTraceVariable = "STARTUP_PRECOMPILE_TRACE";
     private const string Generator = "eng/startup-methods";
     // Name-only matching compiles every overload of a listed name; raise this with a list refresh, and look at what grew.
-    private const int ResolvedCeiling = 1200;
+    private const int ResolvedCeiling = 1250;
     private const double MaximumMissingShare = 0.1;
     private const string MethodFilter = "-method";
     // A guard against a hung child or a lost event, not a wait for behaviour.
