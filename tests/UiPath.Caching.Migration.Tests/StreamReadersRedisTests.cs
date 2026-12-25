@@ -344,12 +344,19 @@ public sealed class StreamReadersRedisTests(RedisFixture fixture) : IAsyncLifeti
         setup!.StreamReaders.Should().BeNull();
     }
 
-    [Fact]
+    [Fact(Timeout = 60000)]
     public async Task On_a_server_that_counts_only_deliveries_a_group_that_is_idle_past_the_window_still_counts_while_it_has_nothing_left_to_read()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
         var stream = _run + ":stream:quiet";
         await StreamWithReaderAsync("quiet", "urn:old-build");
+
+        // The server counts idle time in whole milliseconds, so right after the read it can still be zero.
+        while ((await Db.StreamConsumerInfoAsync(stream, "urn:old-build")).Single().IdleTimeInMilliseconds == 0)
+        {
+            TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
+        }
+
         var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
 
         // A window no idle time fits in, so the group is past it without a wait.

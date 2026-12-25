@@ -94,9 +94,10 @@ public class MultiplexerTopologyClockTests
         var pending = new TaskCompletionSource<DateTime>(TaskCreationOptions.RunContinuationsAsynchronously);
         var topology = Topology(new TimeSource { Next = pending.Task });
         var observed = new TaskCompletionSource<AggregateException?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fault = new InvalidOperationException("the abandoned read failed");
         void OnObserved(Task task, AggregateException? exception)
         {
-            if (exception?.InnerException?.Message == "the abandoned read failed")
+            if (ReferenceEquals(exception?.InnerException, fault))
             {
                 observed.TrySetResult(exception);
             }
@@ -110,7 +111,6 @@ public class MultiplexerTopologyClockTests
             await giveUp.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(HangGuard, Ct));
 
-            var fault = new InvalidOperationException("the abandoned read failed");
             pending.SetException(fault);
 
             (await observed.Task.WaitAsync(HangGuard, Ct))!.InnerException.Should().BeSameAs(fault, "the observer took the exception");

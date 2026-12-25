@@ -408,7 +408,9 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         var state = await CopiedAsync(kit);
         var key = Data(kit, RecordSide.Src, kit.LibraryPrefix + "c1:late");
         await kit.RawSrc.StringSetAsync(key, "v1");
-        var node = Node(kit);
+        // A counter of the row's own: the kit's follows every client event on its multiplexers, and a stray one voids the pass.
+        using var changes = new ConnectionChanges(Array.Empty<IConnectionMultiplexer>());
+        var node = Node(kit, changes: changes);
         using var connector = Connector(kit);
         await node.StartAsync(connector, string.Empty, null, null, Ct);
         try
@@ -446,7 +448,9 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         await kit.RawSrc.StringSetAsync(key, "v1");
         await kit.WriteAllowedAsync(keys: ("v1:" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(kit.SrcPrefix + (string)key!)), "v1:"));
         var allowed = (await kit.ReadStateAsync())!;
-        var node = Node(kit);
+        // A counter of the row's own: the kit's follows every client event on its multiplexers, and a stray one voids the pass.
+        using var changes = new ConnectionChanges(Array.Empty<IConnectionMultiplexer>());
+        var node = Node(kit, changes: changes);
         using var connector = Connector(kit);
         await node.StartAsync(connector, string.Empty, null, null, Ct);
         try
@@ -759,7 +763,9 @@ public sealed class InstanceNodeMoverTests(TwoServerFixture fixture)
         var shared = kit.LibraryPrefix + "c1:shared";
         space.OwnersByKey[shared] = ["c1", "c2"];
         await kit.RawSrc.StringSetAsync(Data(kit, RecordSide.Src, kit.LibraryPrefix + "c2:late"), "v1");
-        var node = Node(kit, space: space);
+        // A counter of the row's own: the kit's follows every client event on its multiplexers, and a stray one voids the pass.
+        using var changes = new ConnectionChanges(Array.Empty<IConnectionMultiplexer>());
+        var node = Node(kit, space: space, changes: changes);
         using var connector = Connector(kit);
         await node.StartAsync(connector, string.Empty, null, null, Ct);
         try
