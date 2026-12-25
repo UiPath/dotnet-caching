@@ -68,6 +68,10 @@ internal sealed class NodePlane(KeyMoveNode node, TimeProvider clock, Action<Key
 
     public bool SharesStandardKeys(string cacheId) => node.Versions.SharesStandardKeys(cacheId);
 
+    public bool CanShareStandardKeys(string cacheId) => node.Versions.CanShareStandardKeys(cacheId);
+
+    public bool CanMoveBack(string group, string cacheId, string standardKey) => node.Setup.KeySpace.IsMovable(group, MoveSide.Standard, cacheId, standardKey, timeToLive: null);
+
     // Rules held from before a change of the monitor's view are dropped as the view changes.
     private static RulesMemo Watched(GroupStateMonitor monitor, RulesMemo memo)
     {

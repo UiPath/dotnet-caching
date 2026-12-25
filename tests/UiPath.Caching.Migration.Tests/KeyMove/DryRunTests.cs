@@ -340,6 +340,21 @@ public sealed class DryRunTests(RedisFixture fixture)
         report.Summary().Should().Be("movable=2,duplicate=1,expired=1,null_not_cached=1,short_ttl=1,too_large=1,unmappable=1,unreadable=1");
     }
 
+    // Live versions with no origin share the standard key, so the mover leaves it where it is and the group cannot go back.
+    [Theory]
+    [InlineData(true, DryRunClasses.NoReverse)]
+    [InlineData(false, DryRunClasses.Movable)]
+    public async Task A_reverse_dry_run_counts_the_keys_its_mover_refuses_apart(bool shared, string expected)
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture, noOrigin: true);
+        await kit.SeedStandardAsync(new Dictionary<string, (string, TimeSpan?)> { ["a"] = ("v", null), ["b"] = ("v", null) });
+        kit.Kit.Plane.CanShare = _ => shared;
+
+        var report = await new DryRunner(kit.Kit.Group, kit.Kit.Plane, kit.Space, new Dictionary<string, IMoveTarget> { [kit.Target.CacheId] = kit.Target }, kit.Units, string.Empty, NoLimit.Instance, kit.Kit.Clock, MoverKit.Quick, side: MoveSide.Standard).RunAsync(Ct);
+
+        Counts(report, kit.Kit.Cid).Should().BeEquivalentTo(new Dictionary<string, long> { [expected] = 2 });
+    }
+
     [Fact]
     public async Task Keys_no_cache_claims_or_two_claim_or_no_target_serves_are_counted_under_their_own_ids()
     {

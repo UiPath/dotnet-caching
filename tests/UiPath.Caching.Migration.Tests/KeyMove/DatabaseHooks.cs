@@ -28,6 +28,37 @@ internal static class DatabaseHooks
             return InterceptingProxy.Proceed;
         });
 
+    // Reads that prefer a replica go to the primary, so no result depends on how far a replica is behind. Every database of the connection does the same, and loses each script on the lost key before it runs.
+    public static IDatabase OnPrimary(IDatabase database, Func<string?>? lostKey = null)
+    {
+        var connection = database.Multiplexer;
+        IConnectionMultiplexer primaries = null!;
+        primaries = InterceptingProxy.Wrap(connection, (method, args) =>
+            method.Name == nameof(IConnectionMultiplexer.GetDatabase) ? Of(connection.GetDatabase((int)args[0]!, args[1])) : InterceptingProxy.Proceed);
+        return Of(database);
+
+        IDatabase Of(IDatabase inner) => InterceptingProxy.Wrap(inner, (method, args) =>
+        {
+            if (method.ReturnType == typeof(IConnectionMultiplexer))
+            {
+                return primaries;
+            }
+
+            if (method.ReturnType == typeof(Task<RedisResult>) && lostKey?.Invoke() is { } lost && args.OfType<RedisKey[]>().Any(keys => keys.Contains(lost)))
+            {
+                return LostConnection.LoseAsync<RedisResult>(null);
+            }
+
+            var flags = Array.FindIndex(args, arg => arg is CommandFlags.PreferReplica);
+            if (flags >= 0)
+            {
+                args[flags] = CommandFlags.DemandMaster;
+            }
+
+            return InterceptingProxy.Proceed;
+        });
+    }
+
     public static RedisConnectionException Down() => new(ConnectionFailureType.SocketFailure, CommandFlags.DemandMaster, "down");
 
     private static IDatabase Intercept(IDatabase database, Func<MethodInfo, object?[], object?> sends) =>

@@ -26,4 +26,10 @@ internal interface IKeyMovePlane
     IReadOnlyList<string>? VersionsOf(string cacheId);
 
     bool SharesStandardKeys(string cacheId) => false;
+
+    /// <summary>True when one standard key of the cache can serve several versions, each with an in-place key of its own.</summary>
+    bool CanShareStandardKeys(string cacheId) => false;
+
+    /// <summary>False when the mover leaves the standard key where it is: its in-place key is not the cache's own, or does not read back.</summary>
+    bool CanMoveBack(string group, string cacheId, string standardKey) => true;
 }

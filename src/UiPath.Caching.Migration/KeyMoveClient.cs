@@ -129,6 +129,11 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
     private KeyMovePlan PlanFor(bool write, GroupRules rules)
     {
         var plan = KeyMovePlanning.PlanFor(_p.Plane, _p.Group, _p.CacheId, write, rules);
+        if (KeyMovePlanning.IsReverseWrite(plan.Mode) && _p.KeepsStandard)
+        {
+            return plan with { Mode = KeyMoveMode.ReverseS1 };
+        }
+
         // Preparing must wait for every node to drain idle source Clear before writing outside its lease.
         return _p.SourceLayout is not null && write && (plan.Mode is KeyMoveMode.Preparing or KeyMoveMode.ReverseS1) &&
             plan.Act is not { AllAcknowledged: true }

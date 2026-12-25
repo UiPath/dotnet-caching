@@ -10,11 +10,13 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task An_S3_rev_read_serves_N_and_promotes_it_to_L_in_its_own_format(bool scripts)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task An_S3_rev_read_serves_N_and_promotes_it_to_L_in_its_own_format(bool scripts, bool noOrigin)
     {
-        await using var kit = await CreateAsync(scripts);
+        await using var kit = await CreateAsync(scripts, noOrigin);
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S3", direction: "rev");
         await kit.Db.StringSetAsync(kit.N("k"), "n:v1", TimeSpan.FromMinutes(10));
@@ -85,11 +87,12 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task An_S3_rev_batch_read_promotes_N_hits_and_reads_L_for_misses(bool includeMisses)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task An_S3_rev_batch_read_promotes_N_hits_and_reads_L_for_misses(bool includeMisses, bool noOrigin)
     {
-        await using var kit = await CreateAsync(scripts: true);
+        await using var kit = await CreateAsync(scripts: true, noOrigin);
         string[] hits = ["a", "b", "c"];
         string[] keys = includeMisses ? [.. hits, "in-place", "missing"] : hits;
         await kit.PrepareAsync(keys);
@@ -316,21 +319,6 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
         (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
     }
 
-    [Fact]
-    public async Task An_S3_rev_read_of_a_NoOrigin_cache_serves_N_without_promoting()
-    {
-        await using var kit = await CreateAsync(scripts: true, noOrigin: true);
-        await kit.PrepareAsync("k");
-        await kit.SetStateAsync("S3", direction: "rev");
-        await kit.Db.StringSetAsync(kit.N("k"), "n:v1");
-
-        (await kit.Client.ReadAsync("k", Ct)).Value!.Name.Should().Be("v1");
-
-        (await kit.GetAsync(kit.N("k"))).Should().Be("n:v1");
-        (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
-        (await kit.ExistsAsync(ReverseFence(kit, "k"))).Should().BeFalse();
-    }
-
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -352,11 +340,13 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S3")]
-    [InlineData("S4")]
-    public async Task An_S3_and_S4_rev_fill_creates_L_in_its_own_format_under_the_reverse_fence(string state)
+    [InlineData("S3", false)]
+    [InlineData("S4", false)]
+    [InlineData("S3", true)]
+    [InlineData("S4", true)]
+    public async Task An_S3_and_S4_rev_fill_creates_L_in_its_own_format_under_the_reverse_fence(string state, bool noOrigin)
     {
-        await using var kit = await CreateAsync(scripts: true);
+        await using var kit = await CreateAsync(scripts: true, noOrigin);
         await kit.PrepareAsync("k");
         await kit.SetStateAsync(state, direction: "rev");
 
@@ -368,11 +358,16 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S1", "n:", true)]
-    [InlineData("S3", "l:", false)]
-    public async Task A_reverse_fill_that_loses_writes_nothing_and_returns_the_stored_value(string state, string tag, bool onN)
+    [InlineData("S1", "n:", true, false)]
+    [InlineData("S3", "l:", false, false)]
+    [InlineData("S3", "l:", false, true)]
+    [InlineData("S3", "n:", true, false)]
+    [InlineData("S3", "n:", true, true)]
+    [InlineData("S4", "n:", true, false)]
+    [InlineData("S4", "n:", true, true)]
+    public async Task A_reverse_fill_that_loses_writes_nothing_and_returns_the_stored_value(string state, string tag, bool onN, bool noOrigin)
     {
-        await using var kit = await CreateAsync(scripts: true);
+        await using var kit = await CreateAsync(scripts: true, noOrigin);
         await kit.PrepareAsync("k");
         await kit.SetStateAsync(state, direction: "rev");
         var holder = onN ? kit.N("k") : kit.L("k");
@@ -384,20 +379,40 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
         box.Lost.Should().BeTrue();
         box.Stored!.Name.Should().Be("v0");
         (await kit.GetAsync(holder)).Should().Be(tag + "v0");
+        (await kit.ExistsAsync(onN ? kit.L("k") : kit.N("k"))).Should().BeFalse();
+    }
+
+    // The standard key outranks the in-place one, so a value beside it would be read by nobody and lost with the move.
+    [Theory]
+    [InlineData("S3", false, "n:v0", "Existed")]
+    [InlineData("S3", true, "n:v0", "Existed")]
+    [InlineData("S4", false, "n:v0", "Existed")]
+    [InlineData("S4", true, "n:v0", "Existed")]
+    [InlineData("S3", true, "x:v0", "Unreadable")]
+    [InlineData("S4", true, "x:v0", "Unreadable")]
+    public async Task A_reverse_try_fill_beside_a_standard_value_adds_nothing(string state, bool noOrigin, string stored, string outcome)
+    {
+        await using var kit = await CreateAsync(scripts: true, noOrigin);
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(state, direction: "rev");
+        await kit.Db.StringSetAsync(kit.N("k"), stored);
+
+        var filled = await kit.Client.TryFillAsync("k", new Item("v1"), null, Ct);
+
+        filled.Outcome.ToString().Should().Be(outcome);
+        filled.Existing?.Name.Should().Be("v0");
+        (await kit.GetAsync(kit.N("k"))).Should().Be(stored);
+        (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
     }
 
     [Theory]
-    [InlineData("S1", true)]
-    [InlineData("S1", false)]
-    [InlineData("S3", true)]
-    [InlineData("S3", false)]
-    [InlineData("S4", true)]
-    [InlineData("S4", false)]
-    public async Task Reverse_states_close_fill_and_create_for_a_NoOrigin_cache(string state, bool fill)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Returning_closes_fill_and_create_for_a_NoOrigin_cache(bool fill)
     {
         await using var kit = await CreateAsync(scripts: true, noOrigin: true);
         await kit.PrepareAsync("k");
-        await kit.SetStateAsync(state, direction: "rev");
+        await kit.SetStateAsync("S1", direction: "rev");
 
         Func<Task> write = fill
             ? async () => await kit.Client.FillAsync("k", new Item("v1"), null, null, Ct)
@@ -453,11 +468,13 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S3")]
-    [InlineData("S4")]
-    public async Task An_S3_and_S4_rev_create_writes_L_in_its_own_format(string state)
+    [InlineData("S3", false)]
+    [InlineData("S4", false)]
+    [InlineData("S3", true)]
+    [InlineData("S4", true)]
+    public async Task An_S3_and_S4_rev_create_writes_L_in_its_own_format(string state, bool noOrigin)
     {
-        await using var kit = await CreateAsync(scripts: true);
+        await using var kit = await CreateAsync(scripts: true, noOrigin);
         await kit.PrepareAsync("k");
         await kit.SetStateAsync(state, direction: "rev");
 
@@ -469,15 +486,39 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
         (await kit.ExistsAsync(ReverseFence(kit, "k"))).Should().BeTrue();
     }
 
+    // Reads stop at the cached null, so a value created beside it would be read by nobody.
     [Theory]
-    [InlineData("S1", "N")]
-    [InlineData("S1", "L")]
-    [InlineData("S3", "N")]
-    [InlineData("S3", "L")]
-    [InlineData("S4", "N")]
-    public async Task A_reverse_create_finds_a_value_on_either_side_and_answers_false(string state, string side)
+    [InlineData("S1", false)]
+    [InlineData("S3", false)]
+    [InlineData("S4", false)]
+    [InlineData("S3", true)]
+    [InlineData("S4", true)]
+    public async Task A_reverse_create_beside_a_cached_null_on_N_reports_that_the_key_exists(string state, bool noOrigin)
     {
-        await using var kit = await CreateAsync(scripts: true);
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, noOrigin: noOrigin, standard: new ItemCodec("null:"u8.ToArray()));
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(state, direction: "rev");
+        await kit.Db.StringSetAsync(kit.N("k"), "null:");
+
+        (await kit.Client.TryAddAsync("k", new Item("v1"), null, Ct)).Kind.Should().Be(TryAddKind.Exists);
+
+        (await kit.GetAsync(kit.N("k"))).Should().Be("null:");
+        (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+        (await kit.Client.ReadAsync("k", Ct)).Stops.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("S1", "N", false)]
+    [InlineData("S1", "L", false)]
+    [InlineData("S3", "N", false)]
+    [InlineData("S3", "L", false)]
+    [InlineData("S4", "N", false)]
+    [InlineData("S3", "N", true)]
+    [InlineData("S3", "L", true)]
+    [InlineData("S4", "L", true)]
+    public async Task A_reverse_create_finds_a_value_on_either_side_and_answers_false(string state, string side, bool noOrigin)
+    {
+        await using var kit = await CreateAsync(scripts: true, noOrigin);
         await kit.PrepareAsync("k");
         await kit.SetStateAsync(state, direction: "rev");
         await kit.Db.StringSetAsync(side == "N" ? kit.N("k") : kit.L("k"), (side == "N" ? "n:" : "l:") + "v0");
@@ -488,10 +529,12 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
         result.Existing!.Name.Should().Be("v0");
     }
 
-    [Fact]
-    public async Task An_S3_rev_create_that_finds_a_key_made_after_its_capture_answers_false_and_writes_nothing()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_S3_rev_create_that_finds_a_key_made_after_its_capture_answers_false_and_writes_nothing(bool noOrigin)
     {
-        await using var kit = await CreateAsync(scripts: true);
+        await using var kit = await CreateAsync(scripts: true, noOrigin);
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S3", direction: "rev");
         kit.Schedule.Hook = async (step, _) =>

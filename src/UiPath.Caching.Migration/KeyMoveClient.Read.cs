@@ -195,28 +195,34 @@ internal sealed partial class KeyMoveClient<T>
     }
 
     // The value read is served whatever the promotion ends with; a promotion that does not finish is left to a later read or the mover.
-    private async ValueTask<bool> PromoteReverseAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken)
-    {
-        if (_p.NoOrigin)
-        {
-            return false;
-        }
+    private async ValueTask<bool> PromoteReverseAsync(string key, KeyMovePlan plan, CancellationToken cancellationToken) =>
+        !_p.KeepsStandard && (await MoveBackAsync(key, plan, replaces: false, cancellationToken).ConfigureAwait(false)).Kind == PromotionKind.Promoted;
 
+    // One admitted move of N to L; readmitted tells that the state moved on and the caller plans again.
+    private async ValueTask<PromotionResult<T>> MoveBackAsync(string key, KeyMovePlan plan, bool replaces, CancellationToken cancellationToken)
+    {
         try
         {
-            var (admitted, _) = await AdmitAsync(promotion: true, plan.Act?.Id, cancellationToken).ConfigureAwait(false);
+            if (!_p.CanMoveBack(key))
+            {
+                return PromotionResult<T>.Of(PromotionKind.Unmappable);
+            }
+
+            var (admitted, replan) = await AdmitAsync(promotion: true, plan.Act?.Id, cancellationToken).ConfigureAwait(false);
             using var unit = admitted;
             if (unit is null || Data is not { } data)
             {
-                return false;
+                return new PromotionResult<T>(PromotionKind.Unavailable, Readmitted: replan);
             }
 
             for (var attempt = 0; attempt <= _options.MaxFenceRetries; attempt++)
             {
-                var result = await _reversePromotion.RunAsync(key, null, unit, data, attempt, AlwaysOwned.Instance, cancellationToken).ConfigureAwait(false);
+                var result = replaces
+                    ? await _reversePromotion.RunForReplaceAsync(key, unit, data, attempt, cancellationToken).ConfigureAwait(false)
+                    : await _reversePromotion.RunAsync(key, null, unit, data, attempt, AlwaysOwned.Instance, cancellationToken).ConfigureAwait(false);
                 if (result.Kind != PromotionKind.Restart)
                 {
-                    return result.Kind == PromotionKind.Promoted;
+                    return result;
                 }
             }
         }
@@ -225,7 +231,7 @@ internal sealed partial class KeyMoveClient<T>
             _ = ex;
         }
 
-        return false;
+        return new PromotionResult<T>(PromotionKind.Unavailable);
     }
 
     // N on a replica, N on the master, then L and N on the master again: a replica miss is never a miss before the primary agrees, and forward N is the destination.

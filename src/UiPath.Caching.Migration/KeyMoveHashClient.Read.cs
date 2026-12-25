@@ -135,7 +135,7 @@ internal sealed partial class KeyMoveHashClient<T>
     {
         var snap = await _reads.SnapAsync(_p.Destination, Standard(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false);
         var standard = HashReads<T>.Interpret(snap, _p.Standard, authoritativeNull: true, fields: fields);
-        if (standard.Kind == ReadOutcome.Found && !standard.Uncached && !_p.NoOrigin)
+        if (standard.Kind == ReadOutcome.Found && !standard.Uncached && !_p.KeepsStandard)
         {
             _ = await _reversePromotion.PromoteAsync(key, HashPromotionFlavour.Ensure, cancellationToken).ConfigureAwait(false);
         }

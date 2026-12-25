@@ -5,6 +5,8 @@ namespace UiPath.Caching.Migration;
 
 internal sealed partial class KeyMoveClient<T>
 {
+    private const int MaxMoveBacks = 3;
+
     public ValueTask<WriteResult> SetAsync(string key, T value, DateTimeOffset? deadline, CancellationToken cancellationToken)
     {
         var plan = PlanFor(write: true);
@@ -29,9 +31,9 @@ internal sealed partial class KeyMoveClient<T>
             KeyMoveMode.Copying or KeyMoveMode.Copied => DualWriteSteps(delete),
             KeyMoveMode.Done => StandardWriteSteps(delete, plan.Act is { Swept: true }),
 
-            // Reverse: Src is N and the target is L under GL. In returning L goes first, so a write that stops between its steps never leaves an older L behind a newer N.
+            // Reverse: Src is N and the target is L under GL. returning is the barrier of a cache with no origin. With one, L goes first there, so a write that stops between its steps never leaves an older L behind a newer N.
             KeyMoveMode.ReverseS1 when !_p.NoOrigin => [WriteStep.BumpDel, SourceStep(delete)],
-            KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4 when !_p.NoOrigin => [WriteStep.SrcDel, delete ? WriteStep.BumpDel : WriteStep.BumpSet],
+            KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4 => [WriteStep.SrcDel, delete ? WriteStep.BumpDel : WriteStep.BumpSet],
             _ => null,
         };
     }
@@ -146,6 +148,22 @@ internal sealed partial class KeyMoveClient<T>
         }
 
         var reverse = KeyMovePlanning.IsReverseWrite(plan.Mode);
+        if (reverse && _p.NoOrigin && !delete)
+        {
+            var (moved, again) = await KeepOnlyCopyAsync(key, plan, history, cancellationToken).ConfigureAwait(false);
+            if (again)
+            {
+                return await BuildAgainAsync(run, history.Applied, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!moved)
+            {
+                return Unsent(history.Applied);
+            }
+
+            steps = [WriteStep.BumpSet];
+        }
+
         if (!TryEncodeWrite(writeValue, steps, reverse, absolute, out var sourceBytes, out var targetBytes, out var formatLease))
         {
             return Unsent(history.Applied);
@@ -160,14 +178,7 @@ internal sealed partial class KeyMoveClient<T>
         var (admitted, replan) = await AdmitAsync(promotion: false, plan.Act?.Id, cancellationToken).ConfigureAwait(false);
         if (replan)
         {
-            // The steps above were built under an older state: the whole operation is built again under the one in force.
-            if (AdmissionRerunRefusal(run, history.Applied) is { } exhausted)
-            {
-                return exhausted;
-            }
-
-            await Task.Delay(_options.AdmissionPoll, _p.Clock, cancellationToken).ConfigureAwait(false);
-            return null;
+            return await BuildAgainAsync(run, history.Applied, cancellationToken).ConfigureAwait(false);
         }
 
         if (admitted is null)
@@ -315,6 +326,42 @@ internal sealed partial class KeyMoveClient<T>
         {
             throw Unavailable();
         }
+    }
+
+    // The steps were built under an older state: the whole operation is built again under the one in force.
+    private async ValueTask<WriteResult?> BuildAgainAsync(int run, bool applied, CancellationToken cancellationToken)
+    {
+        if (AdmissionRerunRefusal(run, applied) is { } exhausted)
+        {
+            return exhausted;
+        }
+
+        await Task.Delay(_options.AdmissionPoll, _p.Clock, cancellationToken).ConfigureAwait(false);
+        return null;
+    }
+
+    // N outranks L in copying-back and copied-back. A whole write of a cache with no origin moves N back first, as a merge of a hash does, and then replaces L in one step, so the key is never without a copy.
+    // An N that no read can serve is deleted instead. False when N holds a value that cannot be moved now.
+    private async ValueTask<(bool Moved, bool Again)> KeepOnlyCopyAsync(string key, KeyMovePlan plan, WriteHistory history, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < MaxMoveBacks; attempt++)
+        {
+            var present = await ExistsAsync(Standard(key), SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
+            if (present != true)
+            {
+                return (present == false, false);
+            }
+
+            var result = await MoveBackAsync(key, plan, replaces: true, cancellationToken).ConfigureAwait(false);
+            history.Applied |= result.Cleared;
+            if (result.Readmitted || result.Kind is PromotionKind.TooLarge or PromotionKind.Unmappable)
+            {
+                return (false, result.Readmitted);
+            }
+        }
+
+        // The last move back may have succeeded, and its answer may be what was lost.
+        return (await ExistsAsync(Standard(key), SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false) == false, false);
     }
 
     private WriteResult? AdmissionRerunRefusal(int run, bool applied) => run < _options.MaxReruns ? null : ClosedOrUnknown(applied);
@@ -614,7 +661,7 @@ internal sealed partial class KeyMoveClient<T>
         /// <summary>True only while no attempt of this logical write has been sent.</summary>
         public bool First { get; init; }
 
-        /// <summary>An earlier attempt of this logical write applied its marked set or deleted L.</summary>
+        /// <summary>An earlier attempt of this logical write applied its marked set, or deleted L or an unreadable N.</summary>
         public bool Prior { get; init; }
 
         public WritePermitLease? Lease { get; init; }
@@ -636,7 +683,7 @@ internal sealed partial class KeyMoveClient<T>
 
         public bool Attempted { get; private set; }
 
-        public bool Applied { get; private set; }
+        public bool Applied { get; set; }
 
         /// <summary>The identity a first step was refused under while the gate knew no newer one.</summary>
         public (long Ep, string Id)? RefusedUnder { get; set; }

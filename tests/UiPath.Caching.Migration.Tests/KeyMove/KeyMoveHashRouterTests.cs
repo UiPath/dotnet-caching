@@ -146,10 +146,10 @@ public sealed class KeyMoveHashRouterTests(RedisFixture fixture)
     private static Dictionary<string, Item?> Items(params (string Field, string? Value)[] fields) => KeyMoveHashKit.Items(fields);
 
     // What every member answers on a hash nothing holds. Off and Done hand a refresh without options to the plain client, a stub here that takes every write.
-    // Writes are closed in the switch of a cache with no origin, in every reverse stage of one, and in a reverse switch of any cache.
+    // Writes are closed in the switch and in the returning of a cache with no origin, and in a reverse switch of any cache.
     private static string SurfaceAnswers(string state, string direction, bool noOrigin)
     {
-        var closed = direction == Reverse ? noOrigin || state == KeyMoveStates.Switching : noOrigin && state == KeyMoveStates.Switching;
+        var closed = state == KeyMoveStates.Switching ? direction == Reverse || noOrigin : direction == Reverse && noOrigin && state == KeyMoveStates.Preparing;
         var write = SurfaceResults.Of(!closed);
         var refresh = state switch
         {

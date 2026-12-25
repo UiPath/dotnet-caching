@@ -57,6 +57,9 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
     /// <summary>The one promotion of a hash from L to N, which a mover calls too.</summary>
     internal HashPromotion<T> Promotion => _promotion;
 
+    /// <summary>The one promotion of a hash from N back to L, which a mover calls too.</summary>
+    internal HashPromotion<T> ReversePromotion => _reversePromotion;
+
     internal NegativeHints Hints => _hints;
 
     private long FenceTtlMs => (long)_options.FenceTtl.TotalMilliseconds;
@@ -71,7 +74,11 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
 
     public void Dispose() => _retries.Dispose();
 
-    internal KeyMovePlan PlanFor(bool write) => KeyMovePlanning.PlanFor(_p.Plane, _p.Group, _p.CacheId, write);
+    internal KeyMovePlan PlanFor(bool write)
+    {
+        var plan = KeyMovePlanning.PlanFor(_p.Plane, _p.Group, _p.CacheId, write);
+        return KeyMovePlanning.IsReverseWrite(plan.Mode) && _p.KeepsStandard ? plan with { Mode = KeyMoveMode.ReverseS1 } : plan;
+    }
 
     private static RedisKey Key(string text) => text;
 

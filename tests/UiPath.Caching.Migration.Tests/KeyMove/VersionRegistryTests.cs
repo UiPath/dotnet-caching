@@ -100,6 +100,27 @@ public sealed class VersionRegistryTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_standard_key_can_serve_several_versions_when_compatible_ones_are_registered_when_live_ones_share_it_and_until_the_set_is_read()
+    {
+        var registry = Registry(Cache());
+        registry.CanShareStandardKeys("c").Should().BeTrue("nothing was read yet");
+        registry.CanShareStandardKeys("other").Should().BeFalse("a cache without versions has one key per entry");
+
+        await registry.StampAsync(Db, Names, "g", Ct);
+        await registry.ReadAsync(Db, Names, "g", Ct);
+        registry.CanShareStandardKeys("c").Should().BeFalse();
+
+        await Db.HashSetAsync(Anchors, "v3", "v2");
+        await registry.RecordAsync(Db, Names, "g", null, [Advert("v:c=v3")], NoKeys, Ct);
+        await registry.ReadAsync(Db, Names, "g", Ct);
+        registry.CanShareStandardKeys("c").Should().BeTrue("a newer version uses the key of this one");
+
+        var newer = Registry(Cache() with { Version = "v4", CompatibleWith = ["v2"] });
+        await newer.ReadAsync(Db, Names, "g", Ct);
+        newer.CanShareStandardKeys("c").Should().BeTrue();
+    }
+
+    [Fact]
     public async Task Only_a_duplicate_anchor_among_live_versions_needs_shared_delete_tracking()
     {
         var registry = Registry(Cache());

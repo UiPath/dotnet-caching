@@ -20,6 +20,15 @@ internal sealed partial class KeyMoveHashClient<T>
 
     private static ValueTask DiscardStagingAsync(FillAttempt fill) => HashStaging.DeleteAsync(fill.Data, fill.Staging);
 
+    private static void KeepFillWinner(HashFillBox<T> box, HashRead<T> held)
+    {
+        box.Lost = true;
+        box.CachedEmpty = held.Stops;
+        box.Stored = held.Kind == ReadOutcome.Found ? held.Fields : null;
+        box.StoredExpiration = held.Kind == ReadOutcome.Found ? held.Expiration : null;
+        box.Unreadable = held.Kind == ReadOutcome.Unreadable;
+    }
+
     // A fill publishes a whole hash only over an absent key or a tagged hash. A fill that loses returns the stored hash in the box.
     private async ValueTask<WriteResult> FillManagedAsync(string key, IDictionary<string, T?> fields, HashWriteOptions options, HashFillBox<T>? box, KeyMovePlan plan, CancellationToken cancellationToken)
     {
@@ -51,6 +60,11 @@ internal sealed partial class KeyMoveHashClient<T>
             }
 
             using var unit = admitted ?? throw Unavailable();
+            if (await LosesToStandardAsync(key, plan.Mode, box, cancellationToken).ConfigureAwait(false))
+            {
+                return WriteOutcome.NotSent;
+            }
+
             var (result, rerun) = await FillOnceAsync(key, fields, options.Metadata, expireAt, plan.Mode, unit, box, cancellationToken).ConfigureAwait(false);
             if (!rerun)
             {
@@ -72,6 +86,28 @@ internal sealed partial class KeyMoveHashClient<T>
         }
     }
 
+    // In copying-back and copied-back N outranks L, and nothing writes N again: a fill of L beside an N that reads stop at would be read by nobody, and its move would replace it.
+    private async ValueTask<bool> LosesToStandardAsync(string key, KeyMoveMode mode, HashFillBox<T>? box, CancellationToken cancellationToken)
+    {
+        if (mode is not (KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4))
+        {
+            return false;
+        }
+
+        var held = HashReads<T>.Interpret(await _reads.SnapAsync(_p.Destination, Standard(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
+        if (held.FallsThrough)
+        {
+            return false;
+        }
+
+        if (box is not null && held.Kind != ReadOutcome.Unavailable)
+        {
+            KeepFillWinner(box, held);
+        }
+
+        return true;
+    }
+
     // The absolute expiry of a fill, or none; null when the deadline has already passed.
     private long? FillExpireAt(HashWriteOptions options)
     {
@@ -85,7 +121,7 @@ internal sealed partial class KeyMoveHashClient<T>
 
     private void ThrowIfFillRefused(IDictionary<string, string?>? metadata, KeyMovePlan plan)
     {
-        ThrowIfNoOriginReverseWrite(plan.Mode);
+        ThrowIfNoOriginReturning(plan.Mode);
         if (MetadataRefused(metadata, plan))
         {
             throw Unavailable();
@@ -94,7 +130,7 @@ internal sealed partial class KeyMoveHashClient<T>
 
     private void ThrowIfNoManagedWrite(KeyMoveMode mode)
     {
-        if (mode is KeyMoveMode.Unavailable or KeyMoveMode.Union || (mode == KeyMoveMode.Switching && _p.NoOrigin) || IsNoOriginReverseWrite(mode))
+        if (mode is KeyMoveMode.Unavailable or KeyMoveMode.Union || (mode == KeyMoveMode.Switching && _p.NoOrigin) || IsNoOriginReturning(mode))
         {
             throw Unavailable();
         }
@@ -240,11 +276,7 @@ internal sealed partial class KeyMoveHashClient<T>
         var held = fill.InPlace
             ? HashReads<T>.Interpret(await _reads.SnapAsync(fill.Data, fill.L, replica: false, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false), _p.InPlace)
             : HashReads<T>.Interpret(await _reads.SnapAsync(fill.Data, fill.N, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
-        box.Lost = true;
-        box.CachedEmpty = held.Stops;
-        box.Stored = held.Kind == ReadOutcome.Found ? held.Fields : null;
-        box.StoredExpiration = held.Kind == ReadOutcome.Found ? held.Expiration : null;
-        box.Unreadable = held.Kind == ReadOutcome.Unreadable;
+        KeepFillWinner(box, held);
     }
 
     private readonly record struct FillAttempt(KeyMoveData Data, string L, string N, RedisKey Staging, long ExpireAt, KeyMoveMode Mode, AdmittedUnit Unit)

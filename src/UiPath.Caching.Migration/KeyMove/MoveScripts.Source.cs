@@ -42,15 +42,18 @@ internal sealed partial class MoveScripts
         """;
 
     /// <summary>SRCDEL: deletes a source key under the identity.</summary>
-    public async Task<long> SourceDeleteAsync(RedisKey key, RedisKey control, string id)
+    public async Task<long> SourceDeleteAsync(RedisKey key, RedisKey control, string id, Func<bool>? owned = null)
     {
+        RequireOwnership(owned);
         var reply = await EvaluateAsync(SrcDelScript, [key, control], [id]).ConfigureAwait(false);
         if (reply is not null)
         {
             return (long)reply;
         }
 
-        return await WatchedAsync(async () =>
+        return await WatchedAsync(DeleteAsync, owned).ConfigureAwait(false);
+
+        async Task<long?> DeleteAsync()
         {
             var transaction = _db.CreateTransaction();
             var queued = new List<Task>();
@@ -62,8 +65,26 @@ internal sealed partial class MoveScripts
             }
 
             return await HoldsIdentityAsync(control, id).ConfigureAwait(false) ? null : IdentityMismatch;
-        }).ConfigureAwait(false);
+        }
     }
+
+    /// <summary>The type of a source key that is no <paramref name="expected"/>, for <see cref="SourceDeleteOtherTypeAsync"/>; null when there is nothing it deletes: the key is gone, or a list, a sorted set or a stream.</summary>
+    public async Task<KeyMoveKind?> OtherSourceTypeAsync(RedisKey key, RedisType expected)
+    {
+        var type = await _db.KeyTypeAsync(key, Master).ConfigureAwait(false);
+        return type switch
+        {
+            _ when type == expected => null,
+            RedisType.String => KeyMoveKind.String,
+            RedisType.Hash => KeyMoveKind.Hash,
+            RedisType.Set => KeyMoveKind.Set,
+            _ => null,
+        };
+    }
+
+    /// <summary>Deletes a source key only while it is still of the type it was <paramref name="found"/> with.</summary>
+    public Task<long> SourceDeleteOtherTypeAsync(RedisKey key, RedisKey control, string id, KeyMoveKind found) =>
+        GuardedDeleteAsync(key, control, DeleteGuard.Identity, id, check: new KeyCheck(found, RequireExpiry: false));
 
     /// <summary>SRCSET: writes a source key under the identity; with <paramref name="onlyIfAbsent"/> an existing key is left alone.</summary>
     public async Task<long> SourceSetAsync(RedisKey key, RedisKey control, string id, RedisValue value, long px, bool onlyIfAbsent, SourceLayout? layout = null)

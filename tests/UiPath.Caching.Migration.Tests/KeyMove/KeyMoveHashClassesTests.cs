@@ -33,7 +33,8 @@ public sealed class KeyMoveHashClassesTests(RedisFixture fixture)
         classes.AddHash("a", Binding(new ItemHashCodec(true), new ItemHashCodec(false, true), false));
 
         classes.IsDroppable("a", MoveSide.Standard, 0).Should().BeFalse("L caches nulls, so an empty hash in N moves back");
-        classes.IsDroppable("a", MoveSide.Standard, Cap + 1).Should().BeTrue();
+        classes.IsDroppable("a", MoveSide.Standard, KeyMoveHashSize.StandardCap(Cap)).Should().BeFalse("two of its fields can be the library's own");
+        classes.IsDroppable("a", MoveSide.Standard, KeyMoveHashSize.StandardCap(Cap) + 1).Should().BeTrue();
         classes.IsDroppable("other", MoveSide.InPlace, Cap + 1).Should().BeFalse();
     }
 
@@ -109,6 +110,33 @@ public sealed class KeyMoveHashClassesTests(RedisFixture fixture)
 
             var removed = !await kit.Kit.ExistsAsync(kit.L(key)) && !await kit.Kit.ExistsAsync(kit.N(key));
             classes.IsDroppable(kit.Kit.Cid, MoveSide.InPlace, length).Should().Be(removed, $"a hash of {length} fields");
+        }
+    }
+
+    // The group leaves copying-back once the inventory waits for no standard key, so the mover moves or drops each one it waits for. A hash with no origin stays where it is.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_reverse_mover_leaves_no_standard_hash_of_a_cache_with_an_origin_that_the_inventory_waits_for(bool noOrigin)
+    {
+        const int byteLimit = 40;
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: noOrigin, maxFields: Cap, options: new KeyMoveOptions { MaxValueBytes = byteLimit });
+        var classes = new KeyMoveValueClasses();
+        classes.AddHash(kit.Kit.Cid, new KeyMoveHashBinding<Item>(kit.Parts.InPlace, kit.Parts.Standard, kit.L, kit.N, noOrigin, Cap));
+        await kit.Kit.SetStateAsync(KeyMoveStates.Copying, direction: MoverPasses.Reverse);
+        var mover = new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion);
+        foreach (var (fields, value) in new[] { (Cap, "v"), (Cap + 1, "v"), (Cap + 2, "v"), (Cap + 3, "v"), (1, new string('v', byteLimit)) })
+        {
+            var key = $"{fields}-{value.Length}";
+            await kit.Kit.PrepareAsync(key);
+            await kit.SetAsync(kit.N(key), Enumerable.Range(0, fields).ToDictionary(i => $"f{i}", _ => value));
+            var movable = fields <= Cap && value.Length < byteLimit;
+
+            var moved = await mover.MoveBackAsync(key, kit.Kit.Id, AlwaysOwned.Instance, Ct);
+
+            moved.SkipReason.Should().Be(movable ? null : "too_large");
+            (await kit.Kit.ExistsAsync(kit.L(key))).Should().Be(movable);
+            (await kit.Kit.ExistsAsync(kit.N(key))).Should().Be(!movable && (noOrigin || classes.IsDroppable(kit.Kit.Cid, MoveSide.Standard, fields)), $"a hash of {fields} fields of {value.Length} bytes");
         }
     }
 

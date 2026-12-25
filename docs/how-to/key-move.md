@@ -36,7 +36,9 @@ var status = await operations.GetStatusAsync("orders");
 
 A group the application did not register throws `ArgumentException`. A call before the library starts, or after it stops, throws `InvalidOperationException`. `WaitUntilStartedAsync` completes once the library has started (the router may not yet report the library mode), or at once if it already has, so an app can wait for it and then call without a retry. It ends with `OperationCanceledException` when its token is cancelled or the router begins to stop before a start; a stop's exception carries a cancelled token that is not the caller's, so a `when (token.IsCancellationRequested)` filter on the caller's own token does not match it. After a dispose, a start that came first leaves it complete, and one that did not ends it with `OperationCanceledException`; the other calls then throw `InvalidOperationException`. While every start fails, it throws `InvalidOperationException` after 30 seconds, with the last failure as the inner exception, and the start keeps retrying, so a host logs it and waits again, as the example does, and never lets it stop the host (see [the router](router.md#library-that-fails-to-start)). A bypass flag that is on at start keeps the library from starting while no group has cut over, and the wait lasts until it clears or a group cuts over; a failure from before the flag turned on is not reported. Once a group has cut over the library starts under the flag, so the wait completes, or reports a failed start, while the router is still in bypass. After 30 seconds with no failed attempt, a start that hangs or a flag that is on, the router logs a Warning and the wait goes on.
 
-While a listed group has no state record and the node knows no earlier stage, its writes to the group fail closed and the node raises the `state_missing` alert. `InitializeAsync` reads the new record back before it returns, so writes on that node open at once, and other nodes follow at their next state poll.
+While a listed group has no state record and the node knows no earlier stage, its writes to the group fail closed and the node raises the `state_missing` alert. `InitializeAsync` reads the new record back before it returns, so writes on that node open at once, and other nodes follow at their next state poll. So a group that is listed before its record exists refuses every write until the record is created: create it in the same rollout that lists the group.
+
+A cache whose data exists only in Redis must be registered with no origin (`NoOrigin`). For a cache with an origin, a key move gives up a value that the origin can load again: a read in `Copying` or `Copied` deletes a value that is too large to move, the mover leaves out a key with less life left than `MoveMinTtl` (10 minutes by default), and an overwrite that fails between its two steps can leave no value. In a key move, a write of some fields to a hash in `Copying` moves the whole hash first and keeps every field.
 
 ## Stage flag
 
@@ -404,7 +406,7 @@ In both calls `stream` is the name the alert prints before `held by`. They work 
 | --- | --- | --- |
 | `Off` | Nothing to do. | Nothing was written. |
 | `Preparing`, `Switching` | Set the flag to `off`. | The group returns to `Off`. Nothing was moved. |
-| `Copying`, `Copied` | Set the flag to `off`. If a reverse node gate fails, `force_reverse` is available. | The group steps back with `Reverse` set. It walks `returning`, `copying-back` and `copied-back` while the mover copies the standard keys back. The retirement pass must clear the old markers. At `copied-back`, a complete, unchanged reverse inventory lets the leader sweep the standard keys and return to `Off`. Over two instances, a node at `copied-back` publishes invalidations on the source only, as at `Off`, so the destination's topic streams stop growing and the way back can retire them while the application keeps writing. A node in forward `Copying` or `Copied` takes invalidations from both instances, so a node that falls behind there still hears these writes until it reads the newer state. Source-only publishing starts when the leader stamps the `copied-back` identity (state field `wbSrcOnly`). It does so once every node on either node list either acknowledged `copied-back` or advertises `im_lsb` on every advert it has, the token of a build that takes both instances in forward `Copying` and `Copied`. While a node of an earlier build is listed on either instance and has not acknowledged, or the source node list cannot be read (`src_unread`), the nodes keep publishing on both instances, and the step waits with `way_back.source_only:` and the node names until that node catches up or its advert expires from the node list. The destination's streams are retired only after the stamp, and a retired stream that holds entries or pending deliveries again is retired again before the move returns to `Off`; one made again empty is left alone. A group with no broadcast stream needs no stamp and keeps publishing on both instances. Nodes of an earlier build still publish on the destination under the stamp; a retire that waits on them reports `way_back.source_only:publishing=` and their names. A cache without an origin must accept refill if it still has residue. |
+| `Copying`, `Copied` | Set the flag to `off`. If a reverse node gate fails, `force_reverse` is available. | The group steps back with `Reverse` set. It walks `returning`, `copying-back` and `copied-back` while the mover copies the standard keys back. The retirement pass must clear the old markers. At `copied-back`, a complete, unchanged reverse inventory lets the leader sweep the standard keys and return to `Off`. Over two instances, a node at `copied-back` publishes invalidations on the source only, as at `Off`, so the destination's topic streams stop growing and the way back can retire them while the application keeps writing. A node in forward `Copying` or `Copied` takes invalidations from both instances, so a node that falls behind there still hears these writes until it reads the newer state. Source-only publishing starts when the leader stamps the `copied-back` identity (state field `wbSrcOnly`). It does so once every node on either node list either acknowledged `copied-back` or advertises `im_lsb` on every advert it has, the token of a build that takes both instances in forward `Copying` and `Copied`. While a node of an earlier build is listed on either instance and has not acknowledged, or the source node list cannot be read (`src_unread`), the nodes keep publishing on both instances, and the step waits with `way_back.source_only:` and the node names until that node catches up or its advert expires from the node list. The destination's streams are retired only after the stamp, and a retired stream that holds entries or pending deliveries again is retired again before the move returns to `Off`; one made again empty is left alone. A group with no broadcast stream needs no stamp and keeps publishing on both instances. Nodes of an earlier build still publish on the destination under the stamp; a retire that waits on them reports `way_back.source_only:publishing=` and their names. A cache without an origin must accept refill if it still has residue. Hashes and caches with no origin have [rules of their own](#hashes-and-caches-with-no-origin-on-the-way-back). |
 | `Copied` | Set the flag to `copying`. | The group returns to `Copying`. |
 | `Done`, key move | No step back. Approve `abandon` for caches that accept a refill. | Every cache of the group starts cold on its standard keys. |
 | `Done`, instance move | No exit. Roll back before `Done`; `abandon` is refused. | The group stays at `Done`. |
@@ -419,6 +421,39 @@ During `returning`, a same-slot conditional create on a custom in-place source l
 A step back starts only once a node has shown the lower flag for 60 seconds without a change. A flag that comes back up within that time asks for nothing. A flag raised while a reverse runs waits until the group is `Off` again.
 
 Keep the code that reads the in-place keys deployed throughout the move. Nodes advertise the release floor from the running library and advertise in-place readers from their group registration. Start checks the release floor on every fresh node. Close checks each node’s readiness and waits for every fresh node to advertise the group’s readers.
+
+### Hashes and caches with no origin on the way back
+
+String and hash caches move back, with and without an origin. A cache with no origin takes no write in `returning` and takes writes again from `copying-back` on.
+
+These calls first move a hash that is still on its standard key back whole:
+
+- **A write of some fields or a removal of fields**, in `copying-back`. In `copied-back` it returns false while the standard key still holds the hash.
+- **A refresh**, in `copying-back` and in `copied-back`.
+
+When the hash cannot move back, the call returns false and nothing is sent.
+
+An overwrite in a cache with no origin moves the standard key back in the same way, in both stages too, and then replaces the in-place one in one step, so a read finds the old value or the new one, whatever fails between the steps. It returns false, and stores nothing, while the standard key cannot move back. Delete the key first, which stays possible. These cannot move back:
+
+- a value that is too large for the move
+- a hash of which only some fields can be read
+- a string that the in-place format cannot hold
+- a key that does not map to its in-place key and back
+- a key of a Redis type other than string, hash or set
+- a key under a running `Clear`
+
+A read, a write that moves a key back and the mover apply the same check to the key map. A key whose in-place key belongs to another cache, or does not read back as the same key, stays on its standard key, where reads still serve it. With `ShardKey`, a key that is wrapped whole in a hash tag, such as `{id}`, shares its standard key with `id`, and the mover moves that key back to the in-place key of `id`.
+
+A standard value that no read can serve cannot move back either, so the overwrite deletes it and then writes the new one. If it fails between these two steps, the key holds no value and the call answers `Unknown`.
+
+The mover handles a key that it cannot move back by the origin of its cache:
+
+- **No origin.** The standard key is not deleted. One that is too large or unreadable holds the step at `copying-back`, and one that does not map to its in-place key and back holds it at `copied-back`.
+- **With an origin.** A value that is too large to move back is deleted and loaded again. An unreadable hash holds `copying-back` too.
+
+`uipath.caching.keymove.keys_skipped` counts these keys by `reason`. The dry run reads no hash on the way back, so it counts one that is too large as movable.
+
+A cache with no origin that shares a standard key between versions (`CompatibleWith`) cannot be rolled back: its keys stay on the standard side, its writes stay closed and the step holds at `copying-back` until you delete the keys. The dry run of the way back counts them as `no_reverse`.
 
 ## Controls at a glance
 
@@ -469,7 +504,9 @@ During an instance move:
 - The fill of a miss is refused in Copying and Copied, so the local keep above is what stops the factory from running on every call.
 - While the source instance is down, at most 64 origin loads run at once per node, across the caches of the group. A load over the cap waits for a slot for up to the router's source timeout (`UseSourceTimeout`; by default the source client's timeout with `UseSourceConnection`, at most 30 seconds, else 30 seconds), then runs and counts `uipath.caching.router.origin_over_cap`.
 
-A cache with no origin takes no write in Switching and in the reverse stages: the write returns false at once.
+A cache with no origin takes no write in Switching and in `returning`: the write returns false at once. From `copying-back` on it takes writes again.
+
+The conditional hash writes (`SetFieldsIfFieldEqualsAsync` and `RemoveIfFieldEqualsAsync`) answer `Unavailable` from Preparing until the move is done and swept, and in every reverse stage, and they change nothing, so the caller tries again later.
 
 Alert on `uipath.caching.router.unavailable`, `uipath.caching.router.fill_dropped` and `uipath.caching.router.client_fault`: they are the only sign of a store that cannot answer, now that no call throws.
 

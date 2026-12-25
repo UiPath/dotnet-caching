@@ -7,6 +7,9 @@ internal static class KeyMoveHashSize
     public static DecodeClass Of(long fieldCount, int maxHashFields) =>
         fieldCount > maxHashFields ? DecodeClass.TooLarge : DecodeClass.Ok;
 
+    /// <summary>The most fields a standard hash within the cap can hold: the cap is about the caller's fields, and the library adds its own.</summary>
+    public static int StandardCap(int maxHashFields) => (int)Math.Min(int.MaxValue, (long)maxHashFields + KnownFieldNames.SystemFieldCount);
+
     /// <summary>What a hash of this many fields is to the inventory, which never reads it: an empty one cannot be stored, and one above the cap is too large.</summary>
     public static DecodeClass OfLength(long fieldCount, int maxHashFields) =>
         fieldCount == 0 ? DecodeClass.Null : Of(fieldCount, maxHashFields);

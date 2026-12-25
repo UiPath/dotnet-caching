@@ -273,8 +273,8 @@ internal sealed partial class RoutedHashCache<T> : IRouterParticipant, IHashCach
     // The mover promotes through the client's own promotion, so it helps a marked key the way the client does; another live version's keys go through that version's client.
     private void RegisterMover(MoveTargets movers, KeyMoveHashClient<T> client, VersionClients<IHashPathClient<T>>? others)
     {
-        var versionMovers = others is null ? null : new VersionMovers<KeyMoveHashClient<T>>(v => (KeyMoveHashClient<T>)others.For(v), c => new HashMover<T>(c.Parts, c.Promotion));
-        movers.Add(_registration.Group, new HashMover<T>(client.Parts, client.Promotion) { Versions = versionMovers is null ? null : versionMovers.For });
+        var versionMovers = others is null ? null : new VersionMovers<KeyMoveHashClient<T>>(v => (KeyMoveHashClient<T>)others.For(v), c => new HashMover<T>(c.Parts, c.Promotion, c.ReversePromotion));
+        movers.Add(_registration.Group, new HashMover<T>(client.Parts, client.Promotion, client.ReversePromotion) { Versions = versionMovers is null ? null : versionMovers.For });
     }
 
     private bool Attach(IHashPathClient<T> library, VersionClients<IHashPathClient<T>>? versions, IVersionSweep? sweep)

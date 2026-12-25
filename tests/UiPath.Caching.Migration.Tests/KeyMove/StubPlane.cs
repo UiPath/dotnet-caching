@@ -31,6 +31,11 @@ internal sealed class StubPlane(string registeredGroup, EpochGate gate) : IKeyMo
 
     public Dictionary<string, string[]> Versions { get; } = [with(StringComparer.Ordinal)];
 
+    public Func<string, bool>? CanShare { get; set; }
+
+    /// <summary>The mover's check of a standard key; without one every key moves back.</summary>
+    public Func<string, bool>? MovesBack { get; set; }
+
     public int CatchUps { get; private set; }
 
     public Func<Task>? CatchingUp { get; set; }
@@ -64,4 +69,8 @@ internal sealed class StubPlane(string registeredGroup, EpochGate gate) : IKeyMo
     }
 
     public IReadOnlyList<string>? VersionsOf(string cacheId) => Versions.TryGetValue(cacheId, out var versions) ? versions : null;
+
+    public bool CanShareStandardKeys(string cacheId) => CanShare?.Invoke(cacheId) == true;
+
+    public bool CanMoveBack(string group, string cacheId, string standardKey) => MovesBack?.Invoke(standardKey) != false;
 }

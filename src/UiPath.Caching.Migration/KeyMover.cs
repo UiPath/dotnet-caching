@@ -23,6 +23,8 @@ internal sealed class KeyMover<T> : IMoveTarget
 
     public bool NoOrigin => Parts.NoOrigin;
 
+    public bool MovesBack => !Parts.KeepsStandard;
+
     /// <summary>The target of each other live version; null when the cache's keys carry no version.</summary>
     public Func<string, IMoveTarget>? Versions { get; init; }
 
@@ -39,9 +41,9 @@ internal sealed class KeyMover<T> : IMoveTarget
     public ValueTask<MoveResult> MoveBackAsync(string key, string identity, IMoveOwnership ownership, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return NoOrigin
-            ? ValueTask.FromResult(MoveResult.Skip("no_reverse"))
-            : MoveWithAsync(_reversePromotion, key, new MoverFlavor(TimeSpan.Zero, SkipSupersession.Instance), identity, ownership, cancellationToken);
+        return MovesBack
+            ? MoveWithAsync(_reversePromotion, key, new MoverFlavor(TimeSpan.Zero, SkipSupersession.Instance), identity, ownership, cancellationToken)
+            : ValueTask.FromResult(MoveResult.Skip(MoveResult.NoReverse));
     }
 
     public ValueTask<DryRunProbe> ProbeAsync(string key, TimeSpan minTtl, bool decode, CancellationToken cancellationToken) =>

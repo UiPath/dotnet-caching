@@ -31,10 +31,13 @@ internal static class KeyMovePlanning
     };
 
     /// <summary>True for a read of copying-back under the rules that follow the state: an N hit is promoted to L.</summary>
-    public static bool PromotesReverse(KeyMovePlan plan) =>
-        plan.Mode == KeyMoveMode.Union && plan.Rules.Reads == ReadRule.Follow && plan.Act is { State: KeyMoveStates.Copying, Direction: "rev" };
+    public static bool PromotesReverse(KeyMovePlan plan) => MovesBack(plan) && plan.Act is { State: KeyMoveStates.Copying };
 
-    /// <summary>True for the write modes of the reverse direction, which only the clients that run their forms leave open.</summary>
+    /// <summary>True where N can be moved back to L: in copying-back, and in copied-back for a refresh and for a whole write that must not delete the only copy.</summary>
+    public static bool MovesBack(KeyMovePlan plan) =>
+        plan.Mode == KeyMoveMode.Union && plan.Rules.Reads == ReadRule.Follow && plan.Act is { State: KeyMoveStates.Copying or KeyMoveStates.Copied, Direction: "rev" };
+
+    /// <summary>True for the write modes of the reverse direction.</summary>
     public static bool IsReverseWrite(KeyMoveMode mode) => mode is KeyMoveMode.ReverseS1 or KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4;
 
     private static KeyMoveMode ReverseModeOf(string state) => state switch

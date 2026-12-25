@@ -25,24 +25,30 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
     [Theory]
     [InlineData("S3")]
     [InlineData("S4")]
-    public async Task Standard_reads_continue_while_reverse_movement_is_pending(string committed)
+    public async Task A_read_moves_a_standard_value_back_while_reverse_movement_is_pending(string committed)
     {
         await using var host = await MovingCacheHost.CreateAsync(fixture);
         await DriveToAsync(host, committed);
+        await host.StopMoverAsync();
         await EnterReverseAsync(host);
+        (await host.StandardKeysAsync()).Should().Equal(host.Standard("kept"));
+
         await host.AssertValueAsync("kept", [1]);
 
         await host.ExpectAlertAsync("stage_pending");
-        (await host.StandardKeysAsync()).Should().Equal(host.Standard("kept"));
-        (await host.InPlaceKeysAsync()).Should().BeEmpty();
+        (await host.StandardKeysAsync()).Should().BeEmpty();
+        (await host.InPlaceKeysAsync()).Should().Equal(host.InPlace("kept"));
+        await host.AssertValueAsync("kept", [1]);
     }
 
     [Fact]
     public async Task Writes_keep_working_after_the_reverse_barrier()
     {
-        Assert.Skip("not built yet: the reverse write forms");
         await using var host = await MovingCacheHost.CreateAsync(fixture);
         await DriveToAsync(host, "S3");
+
+        // Without the mover the group stays in copying-back, whatever the leader waits for on the way there.
+        await host.StopMoverAsync();
         await EnterReverseAsync(host);
         await host.WriteAsync("kept", [2]);
         await host.AssertValueAsync("kept", [2]);
@@ -52,7 +58,6 @@ public sealed class KeyMoveRestoreTests(RedisFixture fixture)
     [Fact]
     public async Task The_reverse_mover_returns_untouched_standard_values_to_the_in_place_path()
     {
-        Assert.Skip("not built yet: the reverse mover");
         await using var host = await MovingCacheHost.CreateAsync(fixture);
         await DriveToAsync(host, "S4");
         await EnterReverseAsync(host);

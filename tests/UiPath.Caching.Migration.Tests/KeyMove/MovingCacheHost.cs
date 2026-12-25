@@ -17,6 +17,15 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 {
     public const string Group = "group";
     public const string CacheId = "values";
+    public const string TextsId = "texts";
+    public const string RowsId = "rows";
+    public const string KeptRowsId = "kept-rows";
+
+    /// <summary>A key of the caches beside the string cache whose in-place key is the string cache's own for "kept".</summary>
+    public const string StrayKey = "stray";
+
+    /// <summary>A key of the caches beside the string cache whose in-place key reads back as no key.</summary>
+    public const string OneWayKey = "one-way";
 
     public static readonly TimeSpan MoverPassPause = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(50);
@@ -51,6 +60,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private readonly SwitchableSchedulePoint _moverSchedule = new();
     private readonly ManualTimeProvider _inventoryRetryClock;
     private readonly bool _versioned;
+    private readonly bool _mixed;
     private readonly SegmentVersionFormat _versionFormat;
     private ServiceProvider? _services;
     private string _connection = string.Empty;
@@ -59,9 +69,10 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private int _stage;
     private string? _observedPass;
 
-    private MovingCacheHost(ConnectionMultiplexer redis, ObservedClock clock, bool cluster, bool acceptRefill, TimeSpan clockSkewBound, TimeSpan? clockSkewInterval, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead, bool versioned, KeyMoveLeftoverSettings? leftovers)
+    private MovingCacheHost(ConnectionMultiplexer redis, ObservedClock clock, bool cluster, bool acceptRefill, TimeSpan clockSkewBound, TimeSpan? clockSkewInterval, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead, bool versioned, KeyMoveLeftoverSettings? leftovers, bool mixed)
     {
         _versioned = versioned;
+        _mixed = mixed;
         _driverOptions = _driverOptions with { Leftovers = leftovers ?? _driverOptions.Leftovers };
         _redis = redis;
         Clock = clock;
@@ -104,8 +115,9 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         // A versioned cache writes v2, follows v1, and keeps a version in its set for an hour after it was last seen.
         // Its standard keys carry no version, so every version maps to the one standard key; the router refuses a versioned cache with no such map.
         Registration = versioned ? cache with { Version = "v2", PreviousVersion = "v1", MaxSourceTtl = TimeSpan.FromHours(1), FormatStandardOf = (key, _) => Standard(key) } : cache;
-        _space = new RegisteredKeySpace([Registration], Prefix);
-        _facts = new RegisteredGroupFacts([Registration], claimWired: true);
+        Registrations = mixed ? [Registration, Beside(TextsId, false, KeyMoveKind.String), Beside(RowsId, false, KeyMoveKind.Hash), Beside(KeptRowsId, true, KeyMoveKind.Hash)] : [Registration];
+        _space = new RegisteredKeySpace(Registrations, Prefix);
+        _facts = new RegisteredGroupFacts(Registrations, claimWired: true);
         _claim = new RedisRouterMoveClaim(new ClaimStore(Db, Names.Claim(_name), true, version), _facts);
     }
 
@@ -125,6 +137,12 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     public ICache<List<long>> Cache => _router.Get<List<long>>(CacheId);
 
+    /// <summary>The string cache with an origin of a mixed group.</summary>
+    public ICache<List<long>> Texts => _router.Get<List<long>>(TextsId);
+
+    /// <summary>The Redis key no script of the router reaches in a mixed group: each one is lost before it runs.</summary>
+    public string? LostKey { get; set => Volatile.Write(ref field, value); }
+
     public IReadOnlyList<string>? VersionsAtStart { get; private set; }
 
     public IReadOnlyList<string>? DurableVersions => Node.Versions.Of(CacheId);
@@ -136,6 +154,10 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private string Prefix => _name + ":";
 
     private KeyMoveCache Registration { get; }
+
+    private KeyMoveCache[] Registrations { get; }
+
+    private string[] CacheIds => [.. Registrations.Select(cache => cache.Name)];
 
     private MoveScripts Scripts { get; }
 
@@ -151,7 +173,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     private MoverHostedService Mover => _router.Library!.Started.OfType<MoverHostedService>().Single();
 
-    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null, bool versioned = false, bool failInitialVersionStamp = false, bool applicationAdmin = true, Action<ConfigurationOptions>? configureApplication = null, KeyMoveLeftoverSettings? leftovers = null)
+    public static async Task<MovingCacheHost> CreateAsync(RedisFixture fixture, bool cluster = false, bool acceptRefill = false, Func<IStateTopology, IStateTopology>? wrapInventoryTopology = null, TimeSpan? clockSkewBound = null, TimeSpan? clockSkewInterval = null, Func<EndPoint, CancellationToken, Task<ClockReading?>>? clockRead = null, bool versioned = false, bool failInitialVersionStamp = false, bool applicationAdmin = true, Action<ConfigurationOptions>? configureApplication = null, KeyMoveLeftoverSettings? leftovers = null, bool mixed = false)
     {
         var connection = cluster ? Environment.GetEnvironmentVariable("REDIS_CLUSTER_CONNECTION_STRING") : fixture.ConnectionString;
         var requireCluster = Environment.GetEnvironmentVariable("KEYMOVE_E2E_REQUIRE_CLUSTER") == "1";
@@ -184,7 +206,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             throw;
         }
 
-        var host = new MovingCacheHost(redis, new ObservedClock(await KeyMoveKit.ServerTimeAsync(redis.GetDatabase())), cluster, acceptRefill, clockSkewBound ?? NoSkewCheck, clockSkewInterval, clockRead, versioned, leftovers);
+        var host = new MovingCacheHost(redis, new ObservedClock(await KeyMoveKit.ServerTimeAsync(redis.GetDatabase())), cluster, acceptRefill, clockSkewBound ?? NoSkewCheck, clockSkewInterval, clockRead, versioned, leftovers, mixed);
         try
         {
             // The application connection of the router keeps admin mode off when asked; the test's own connection above is the one that reads the server.
@@ -218,6 +240,31 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     public string InPlace(string key) => _in_place.RedisKey(key);
 
     public string Standard(string key) => Prefix + "standard:{" + key + "}";
+
+    /// <summary>The hash caches of a mixed group: <see cref="RowsId"/> has an origin and <see cref="KeptRowsId"/> has none.</summary>
+    public IHashCache<List<long>> Rows(string cacheId) => _router.GetHash<List<long>>(cacheId);
+
+    /// <summary>What the superseded marker of an in-place key holds, or null when there is none.</summary>
+    public async Task<string?> MarkerOfAsync(string inPlaceKey) =>
+        await Db.HashGetAsync(Names.ControlFor(Group, inPlaceKey), Names.MarkerField(inPlaceKey), CommandFlags.DemandMaster).WaitAsync(Ct);
+
+    /// <summary>Ends the retries of a cache, as the end of its node does.</summary>
+    public Task EndRetriesAsync(string cacheId) =>
+        _router.Find<List<long>>(cacheId)?.StopRetriesAsync() ?? _router.FindHash<List<long>>(cacheId)!.StopRetriesAsync();
+
+    /// <summary>The keys Redis holds for one cache of the group on one side.</summary>
+    public async Task<string[]> KeysOfAsync(string cacheId, MoveSide side)
+    {
+        var cache = Registrations.Single(c => c.Name == cacheId);
+        return await KeysAsync(side == MoveSide.InPlace ? cache.InPlacePattern : cache.StandardPattern);
+    }
+
+    /// <summary>The Redis key of a cache's key on one side.</summary>
+    public string KeyOf(string cacheId, MoveSide side, string key)
+    {
+        var cache = Registrations.Single(c => c.Name == cacheId);
+        return side == MoveSide.InPlace ? cache.FormatInPlace(key) : cache.FormatStandard(key);
+    }
 
     public async Task SeedAsync(string key, List<long> value, DateTimeOffset? deadline = null)
     {
@@ -257,21 +304,23 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         await AdvertiseAsync();
     }
 
-    public async Task<StateRecord> AdvanceAsync(string target, string direction = "fwd")
+    public async Task<StateRecord> AdvanceAsync(string target, string direction = "fwd", int steps = 5)
     {
         await ApplyStateAsync();
         var state = await StateAsync();
         StepOutcome? step = null;
-        for (var i = 0; i < 5 && (state.State != target || state.Direction != direction || !state.Durable || (target == "S3" && state.AllAck != state.Id)); i++)
+        for (var i = 0; i < steps && !HasArrived(state); i++)
         {
             if (state is { State: "S3" } && target == "S4")
             {
                 await WaitForMoverPassAsync(state.Direction);
             }
 
-            step = await StepAsync();
+            step = await StepAsync(HasArrived);
             state = await StateAsync();
         }
+
+        bool HasArrived(StateRecord at) => at.State == target && at.Direction == direction && at.Durable && (target != "S3" || at.AllAck == at.Id);
 
         state.State.Should().Be(target, $"{step?.Plan} {step?.Result} {Diagnostics()}");
         state.Direction.Should().Be(direction);
@@ -286,19 +335,22 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         return state;
     }
 
-    public async Task<StepOutcome?> StepAsync()
+    /// <summary>One step of the leader, which ends as soon as the group <paramref name="hasArrived"/>: with a fast mover the passes after that would take it past the stage.</summary>
+    public async Task<StepOutcome?> StepAsync(Func<StateRecord, bool>? hasArrived = null)
     {
         Clock.Advance(_stateOptions.ReplicaLagMax);
         var step = await StepOnceAsync();
 
         // The leader reads an inventory that ran off its step on the next pass.
-        for (var pass = 0; pass < 3 && step?.Result is null && Driver.InventoryFlights(Group) is var flights && (!flights.IsCompleted || Driver.InventoryUnread(Group)); pass++)
+        for (var pass = 0; pass < 3 && step?.Result is null && !await IsThereAsync() && Driver.InventoryFlights(Group) is var flights && (!flights.IsCompleted || Driver.InventoryUnread(Group)); pass++)
         {
             await CompleteInventoryAsync(Task.WhenAny(flights), _inventoryRetryClock);
             step = await StepOnceAsync();
         }
 
         return step;
+
+        async Task<bool> IsThereAsync() => hasArrived is not null && hasArrived(await StateAsync());
     }
 
     public async Task WaitForPendingRulesAsync(string id)
@@ -325,6 +377,22 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
         var passes = new MoverPasses(Node.ScanUnits!, Db, Names, _space, Runtime.Store.ReadAsync);
         (await passes.FinishedAfterAckAsync(Group, direction, Ct)).Should().BeTrue();
+    }
+
+    /// <summary>Lets the mover pass until one pass had nothing to retry. Under traffic a pass can lose a key to a writer.</summary>
+    public async Task WaitForCleanMoverPassAsync(string direction = "fwd")
+    {
+        _observedPass = (await StateAsync()).Id;
+        await AdvanceMoverPollAsync(Clock);
+        var passes = new MoverPasses(Node.ScanUnits!, Db, Names, _space, Runtime.Store.ReadAsync);
+        var waits = 0;
+        while (!await passes.FinishedAfterAckAsync(Group, direction, Ct))
+        {
+            (waits++).Should().BeLessThan(200, $"a mover pass must finish with nothing to retry, {Diagnostics()}");
+
+            // A pass that comes too early waits for what is left of its pace, which is no whole pause.
+            MoverClock.Advance(await MoverClock.NextTimerAsync(Ct));
+        }
     }
 
     public async Task ExpectAlertAsync(string code, string? gate = null, string? detail = null)
@@ -508,19 +576,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     public async Task<bool> SetAsync(string key, List<long> value, DateTimeOffset? deadline, CancellationToken token)
     {
-        // The server checks marked-write deadlines against UTC; keep fake timers independent of that clock.
-        var serverNow = await KeyMoveKit.ServerTimeAsync(Db);
-        DateTimeOffset? expires;
-        lock (_utcSync)
-        {
-            var offset = serverNow - Clock.Manual.GetUtcNow();
-            if (offset > Clock.UtcOffset)
-            {
-                Clock.UtcOffset = offset;
-            }
-
-            expires = deadline is { } at ? Clock.ToDateTimeOffset(at - serverNow) : null;
-        }
+        var serverNow = await FollowServerTimeAsync();
+        var expires = deadline is { } at ? Clock.ToDateTimeOffset(at - serverNow) : (DateTimeOffset?)null;
 
         var acknowledged = expires is { } until
             ? await Cache.SetAsync(CacheKey.Verbatim(key), value, until, token)
@@ -536,6 +593,22 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         }
 
         return acknowledged;
+    }
+
+    /// <summary>The server checks marked-write deadlines against UTC; keep fake timers independent of that clock.</summary>
+    public async Task<DateTimeOffset> FollowServerTimeAsync()
+    {
+        var serverNow = await KeyMoveKit.ServerTimeAsync(Db);
+        lock (_utcSync)
+        {
+            var offset = serverNow - Clock.Manual.GetUtcNow();
+            if (offset > Clock.UtcOffset)
+            {
+                Clock.UtcOffset = offset;
+            }
+        }
+
+        return serverNow;
     }
 
     public async Task WriteAsync(string key, List<long> value) =>
@@ -649,6 +722,27 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         return await operation;
     }
 
+    private string BesideName(string id) => $"{_name}-{id}";
+
+    private KeyMoveCache Beside(string id, bool noOrigin, KeyMoveKind kind)
+    {
+        var (inPlace, standard) = ($"{(kind == KeyMoveKind.Hash ? "h" : "n")}:{BesideName(id)},c:", $"{Prefix}{id}:{{");
+        return new KeyMoveCache(
+            id,
+            Group,
+            noOrigin,
+            false,
+            false,
+            null,
+            inPlace + "*",
+            key => key switch { StrayKey => InPlace("kept"), OneWayKey => $"{inPlace}{OneWayKey}#", _ => inPlace + key },
+            key => key.EndsWith('#') ? null : Parse(key, inPlace),
+            standard + "*",
+            key => standard + key + "}",
+            key => key.EndsWith('}') ? Parse(key[..^1], standard) : null,
+            Kind: kind);
+    }
+
     private async Task<StepOutcome?> StepOnceAsync()
     {
         (await Node.HoldLeaseAsync(Group)).Should().BeTrue();
@@ -671,10 +765,20 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     private async Task DisposeServicesAsync()
     {
-        if (_router?.Find<List<long>>(CacheId) is { } cache)
+        // A write of unknown outcome settles on the fake clock, which no longer moves.
+        foreach (var id in CacheIds)
         {
-            await cache.StopRetriesAsync();
-            await cache.Pending.FlushAsync();
+            if (_router?.Find<List<long>>(id) is { } cache)
+            {
+                await cache.StopRetriesAsync();
+                await cache.Pending.FlushAsync();
+            }
+
+            if (_router?.FindHash<List<long>>(id) is { } rows)
+            {
+                await rows.StopRetriesAsync();
+                await rows.Pending.FlushAsync();
+            }
         }
 
         await _services!.DisposeAsync();
@@ -684,14 +788,14 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     {
         _connection = connection;
         var state = new KeyMoveSetup(
-            [new GroupRegistration(Group, true, true, [CacheId])],
+            [new GroupRegistration(Group, true, true, CacheIds)],
             new IntFlagStageSource((_, _, _) => ValueTask.FromResult(Volatile.Read(ref _stage))),
             _facts,
             _space,
             _claim,
             Prefix)
         {
-            Caches = [Registration],
+            Caches = Registrations,
             Values = _values,
             State = _stateOptions,
             Driver = _driverOptions,
@@ -734,6 +838,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         }
         services.AddCaching(configuration, builder => builder.AddRedisConnection().AddRedis(options =>
             options.RedisKeyStrategyFactory = PassThroughKeyStrategyFactory.Instance));
+        SendReplicaReadsToThePrimary(services);
         services.AddCachingRouter(
             configuration,
             builder =>
@@ -762,6 +867,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
                     PreviousVersion = _versioned ? "v1" : null,
                     StandardKeyFormat = _versioned ? _versionFormat : null,
                 });
+                AddMixedCaches(builder);
             },
             "RouterCaching");
         _services = services.BuildServiceProvider();
@@ -781,7 +887,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             return;
         }
 
-        (await Runtime.Commands.InitAsync(Group, [CacheId], Ct)).Code.Should().Be(MoveScripts.StateCreated);
+        (await Runtime.Commands.InitAsync(Group, CacheIds, Ct)).Code.Should().Be(MoveScripts.StateCreated);
         if (heldAdvert is not null)
         {
             var key = await heldAdvert.WaitAsync(Ct);
@@ -791,6 +897,31 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         else
         {
             await AdvanceAsync("S0", "none");
+        }
+    }
+
+    private void SendReplicaReadsToThePrimary(IServiceCollection services)
+    {
+        if (!_mixed)
+        {
+            return;
+        }
+
+        var connector = services.Last(service => service.ServiceType == typeof(IRedisConnector)).ImplementationFactory!;
+        services.AddSingleton<IRedisConnector>(provider => new DecoratingConnector((IRedisConnector)connector(provider), database => DatabaseHooks.OnPrimary(database, () => LostKey)));
+    }
+
+    private void AddMixedCaches(RouterBuilder builder)
+    {
+        if (!_mixed)
+        {
+            return;
+        }
+
+        builder.Add(new RouterCacheRegistration<List<long>> { Name = TextsId, Group = Group, Source = new InPlaceSource(_redis, BesideName(TextsId)), RedisKey = key => KeyOf(TextsId, MoveSide.InPlace, key) });
+        foreach (var id in new[] { RowsId, KeptRowsId })
+        {
+            builder.AddHash(new RouterHashCacheRegistration<List<long>> { Name = id, Group = Group, Source = new InPlaceHashSource(_redis, BesideName(id)), RedisKey = key => KeyOf(id, MoveSide.InPlace, key) });
         }
     }
 

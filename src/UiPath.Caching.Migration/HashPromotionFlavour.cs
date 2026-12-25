@@ -8,4 +8,7 @@ internal enum HashPromotionFlavour
 
     /// <summary>A field merge or a mover pass: the caller wants L gone, and gets the status alone.</summary>
     Ensure,
+
+    /// <summary>A write on the way back that replaces the whole hash: as <see cref="Ensure"/>, and an N that no read can serve is deleted.</summary>
+    Replace,
 }
