@@ -89,8 +89,8 @@ public abstract partial class MultilayerCacheBase : IDisposable
         _memoryOptions = memoryOptions;
         _sourceUri = cacheOptions.SourceUri ?? CacheOptions.MachineUri;
         Telemetry = telemetryProvider;
-        _extendsLocalEntries = !_innerTier.IsShared && (_multiLayerCacheOptions.EntryFactory is null or CacheEntryFactory) && memoryCacheFactory is IExtendsInPlace;
-        _cacheEntryFactory = _extendsLocalEntries ? new CacheEntryFactory(extendable: true) : _multiLayerCacheOptions.EntryFactory ?? new CacheEntryFactory();
+        _extendsLocalEntries = ExtendsLocalEntries(_innerTier.IsShared, _multiLayerCacheOptions.EntryFactory, memoryCacheFactory);
+        _cacheEntryFactory = EntryFactory(_extendsLocalEntries, _multiLayerCacheOptions.EntryFactory);
         _failSafeConfigured = _defaultPolicy.FailSafeEnabled == true || policyFactory.Keys.Any(key => policyFactory.Resolve(key)?.FailSafeEnabled == true);
         _clock = clock;
         _systemClock = ReferenceEquals(clock, TimeProvider.System);
@@ -752,6 +752,12 @@ public abstract partial class MultilayerCacheBase : IDisposable
 
         static async ValueTask<(IAsyncDisposable, bool)> ContendedAsync(ValueTask<IAsyncDisposable> lease) => (await lease.ConfigureAwait(false), true);
     }
+
+    private static bool ExtendsLocalEntries(bool shared, ICacheEntryFactory? configured, IMemoryCacheFactory memoryCacheFactory) =>
+        !shared && (configured is null or CacheEntryFactory) && memoryCacheFactory is IExtendsInPlace;
+
+    private static ICacheEntryFactory EntryFactory(bool extendsLocalEntries, ICacheEntryFactory? configured) =>
+        extendsLocalEntries ? new CacheEntryFactory(extendable: true) : configured ?? new CacheEntryFactory();
 
     private static TimeSpan PositiveOrFallback(TimeSpan? value, TimeSpan fallback) =>
         value is { } v && v > TimeSpan.Zero ? v : fallback;
