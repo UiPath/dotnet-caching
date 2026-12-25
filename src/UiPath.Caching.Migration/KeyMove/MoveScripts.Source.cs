@@ -30,7 +30,9 @@ internal sealed partial class MoveScripts
         return 0
         """;
 
-    private const string CmpDelWithTargetScript = "if redis.call('EXISTS', KEYS[3]) == 0 then return 0 end\n" + CmpDelScript;
+    private const string RequireTargetScript = "if redis.call('EXISTS', KEYS[3]) == 0 then return 0 end\n";
+
+    private const string CmpDelWithTargetScript = RequireTargetScript + CmpDelScript;
 
     private const string CmpDelHashScript = """
         if redis.call('HGET', KEYS[2], 'id') ~= ARGV[1] then return -1 end
@@ -40,6 +42,8 @@ internal sealed partial class MoveScripts
         end
         return redis.call('DEL', KEYS[1])
         """;
+
+    private const string CmpDelHashWithTargetScript = RequireTargetScript + CmpDelHashScript;
 
     /// <summary>SRCDEL: deletes a source key under the identity.</summary>
     public async Task<long> SourceDeleteAsync(RedisKey key, RedisKey control, string id, Func<bool>? owned = null)
@@ -172,7 +176,7 @@ internal sealed partial class MoveScripts
     }
 
     /// <summary>CMPDELH: deletes the source hash only while it holds exactly these fields and values; a key of another type reads as changed.</summary>
-    public async Task<long> CompareDeleteHashAsync(RedisKey key, RedisKey control, string id, IReadOnlyList<HashEntry> expected, Func<bool>? owned = null)
+    public async Task<long> CompareDeleteHashAsync(RedisKey key, RedisKey control, string id, IReadOnlyList<HashEntry> expected, Func<bool>? owned = null, RedisKey? requiredTarget = null)
     {
         var args = new RedisValue[2 + (expected.Count * 2)];
         args[0] = id;
@@ -186,13 +190,15 @@ internal sealed partial class MoveScripts
         try
         {
             RequireOwnership(owned);
-            var reply = await EvaluateAsync(CmpDelHashScript, [key, control], args).ConfigureAwait(false);
+            var reply = requiredTarget is { } target
+                ? await EvaluateAsync(CmpDelHashWithTargetScript, [key, control, target], args).ConfigureAwait(false)
+                : await EvaluateAsync(CmpDelHashScript, [key, control], args).ConfigureAwait(false);
             if (reply is not null)
             {
                 return (long)reply;
             }
 
-            return await WatchedAsync(() => TryCompareDeleteHashAsync(key, control, id, expected), owned).ConfigureAwait(false);
+            return await WatchedAsync(() => TryCompareDeleteHashAsync(key, control, id, expected, requiredTarget), owned).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsWrongType(ex))
         {
@@ -255,7 +261,7 @@ internal sealed partial class MoveScripts
             return onlyIfAbsent && await _db.KeyExistsAsync(key, Master).ConfigureAwait(false) ? DestinationExists : null;
         });
 
-    private async Task<long?> TryCompareDeleteHashAsync(RedisKey key, RedisKey control, string id, IReadOnlyList<HashEntry> expected)
+    private async Task<long?> TryCompareDeleteHashAsync(RedisKey key, RedisKey control, string id, IReadOnlyList<HashEntry> expected, RedisKey? requiredTarget)
     {
         var transaction = _db.CreateTransaction();
         var queued = new List<Task>();
@@ -264,6 +270,11 @@ internal sealed partial class MoveScripts
         foreach (var entry in expected)
         {
             transaction.AddCondition(Condition.HashEqual(key, entry.Name, entry.Value));
+        }
+
+        if (requiredTarget is { } required)
+        {
+            transaction.AddCondition(Condition.KeyExists(required));
         }
 
         var deleted = transaction.KeyDeleteAsync(key, Master);
@@ -275,6 +286,11 @@ internal sealed partial class MoveScripts
         if (!await HoldsIdentityAsync(control, id).ConfigureAwait(false))
         {
             return IdentityMismatch;
+        }
+
+        if (requiredTarget is { } remaining && !await _db.KeyExistsAsync(remaining, Master).ConfigureAwait(false))
+        {
+            return 0;
         }
 
         return await HashHoldsAsync(key, expected).ConfigureAwait(false) ? null : 0;

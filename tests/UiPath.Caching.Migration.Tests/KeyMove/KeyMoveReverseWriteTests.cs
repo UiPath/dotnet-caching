@@ -304,6 +304,38 @@ public sealed class KeyMoveReverseWriteTests(RedisFixture fixture)
         (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
     }
 
+    // The value that reads serve stays on L until the write replaces it: a null is copied over it only when reads stop at that null.
+    [Theory]
+    [InlineData("S3", false, true)]
+    [InlineData("S3", false, false)]
+    [InlineData("S4", false, true)]
+    [InlineData("S4", false, false)]
+    [InlineData("S3", true, true)]
+    [InlineData("S4", true, false)]
+    public async Task An_overwrite_beside_a_standard_null_keeps_L_until_its_write_when_reads_go_past_that_null(string state, bool standardNulls, bool scripts)
+    {
+        var nulls = "null:"u8.ToArray();
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, scripts, noOrigin: true, inPlace: new ItemCodec(nulls), standard: new ItemCodec(standardNulls ? nulls : null));
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(state, direction: "rev");
+        await kit.Db.StringSetAsync(kit.N("k"), "null:");
+        await kit.Db.StringSetAsync(kit.L("k"), "beside");
+        (string? InPlace, bool Standard)? before = null;
+        kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step == SchedulePointStep.Bump)
+            {
+                before = (await kit.GetAsync(kit.L("k")), await kit.ExistsAsync(kit.N("k")));
+            }
+        };
+
+        (await kit.Client.SetAsync("k", new Item("v2"), null, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        before.Should().Be((standardNulls ? "null:" : "beside", false));
+        (await kit.GetAsync(kit.L("k"))).Should().Be("v2");
+        (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+    }
+
     [Fact]
     public async Task A_value_the_in_place_format_cannot_hold_is_not_sent()
     {

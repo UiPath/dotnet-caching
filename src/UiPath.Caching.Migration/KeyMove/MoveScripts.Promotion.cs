@@ -8,6 +8,7 @@ internal sealed partial class MoveScripts
     public const long Published = 1;
     public const long DestinationExists = 2;
     public const long StagingMissing = 3;
+    public const long SourceGone = 4;
 
     // ARGV 1 fence life, 2 nonce, 3 id, 4 cid, 5 marker field (empty for a direction that has none). A marker is current when it is bound to the record's binding value.
     private const string CapScript = SmHelpers + """
@@ -32,6 +33,7 @@ internal sealed partial class MoveScripts
         if (not m) or m ~= ARGV[5] or string.sub(m, 1, 6) == 'CLOSED' then return -2 end
         if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
         if ARGV[4] == 'del' then
+          if #KEYS == 4 and redis.call('EXISTS', KEYS[4]) == 0 then return 4 end
           redis.call('SET', KEYS[1], ARGV[8], 'PX', ARGV[9])
           redis.call('DEL', KEYS[2])
           return 1
@@ -186,13 +188,14 @@ internal sealed partial class MoveScripts
         return allowWatchedFallback ? await PublishWatchedAsync(keys, id, value, p, owned).ConfigureAwait(false) : GateRefused;
     }
 
-    /// <summary>Deletes the target and replaces its fence while the captured identity, gate, and fence still hold.</summary>
-    public async Task<long> DeleteCapturedAsync(FencedKeys keys, string id, Publication publication, Func<bool>? owned)
+    /// <summary>Deletes the target and replaces its fence while the captured identity, gate, and fence still hold, and while <paramref name="requiredSource"/> exists when one is given.</summary>
+    public async Task<long> DeleteCapturedAsync(FencedKeys keys, string id, Publication publication, Func<bool>? owned, RedisKey? requiredSource = null)
     {
+        RequireOwnership(owned);
         var p = publication with { OnlyIfAbsent = false };
         var reply = await EvaluateAsync(
             PubScript,
-            [keys.Fence, keys.Data, keys.Control],
+            requiredSource is { } source ? [keys.Fence, keys.Data, keys.Control, source] : [keys.Fence, keys.Data, keys.Control],
             [p.Token, RedisValue.EmptyString, Ttl(NoExpiry), "del", p.GateSeen, id, p.Cid, p.NewNonce, p.FenceTtlMilliseconds, Ttl(NoExpiry)]).ConfigureAwait(false);
         if (reply is not null)
         {
@@ -208,14 +211,23 @@ internal sealed partial class MoveScripts
         {
             var transaction = _db.CreateTransaction();
             AddPublishConditions(transaction, keys, id, p);
+            if (requiredSource is { } required)
+            {
+                transaction.AddCondition(Condition.KeyExists(required));
+            }
+
             List<Task> queued =
             [
                 transaction.StringSetAsync(keys.Fence, p.NewNonce, TimeSpan.FromMilliseconds(p.FenceTtlMilliseconds), When.Always, Master),
                 transaction.KeyDeleteAsync(keys.Data, Master),
             ];
-            return await ExecuteAllAsync(transaction, queued).ConfigureAwait(false)
-                ? Published
-                : await PublishRefusalAsync(keys, id, p).ConfigureAwait(false);
+            if (await ExecuteAllAsync(transaction, queued).ConfigureAwait(false))
+            {
+                return Published;
+            }
+
+            var refusal = await PublishRefusalAsync(keys, id, p).ConfigureAwait(false);
+            return refusal is null && requiredSource is { } missing && !await _db.KeyExistsAsync(missing, Master).ConfigureAwait(false) ? SourceGone : refusal;
         }
 
         return await WatchedAsync(AttemptAsync, owned).ConfigureAwait(false);

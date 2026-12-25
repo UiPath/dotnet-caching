@@ -2229,6 +2229,155 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
     }
 
+    // A null past its fresh life is still the answer of a standard format that stores nulls, so it moves back too.
+    [Theory]
+    [InlineData(false, 60)]
+    [InlineData(false, -1)]
+    [InlineData(true, 60)]
+    [InlineData(true, -1)]
+    public async Task A_framed_null_that_moves_back_replaces_the_source_row_only_when_the_standard_format_stores_nulls(bool standardNulls, int freshSeconds)
+    {
+        await using var kit = await OpenAsync(standard: new FramedItemCache { CachesNulls = standardNulls });
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Copying, direction: "rev");
+        await PutAsync(kit, "k", "beside");
+        await kit.Db.StringSetAsync(kit.N("k"), EntryFrame.Write([], kit.Clock.GetUtcNow().AddSeconds(freshSeconds), TimeSpan.FromHours(1), null), TimeSpan.FromHours(1) + TimeSpan.FromSeconds(freshSeconds));
+
+        var moved = await new KeyMover<Item>(kit.Client.Parts with { SourceCachesNulls = true }).MoveBackAsync("k", kit.Id, AlwaysOwned.Instance, Ct);
+
+        moved.Moved.Should().Be(standardNulls);
+        moved.Drained.Should().Be(!standardNulls);
+        (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        (await new ForeignHash(kit).ReadMoveSnapshotAsync("k", Ct)).Read.Value.Should().Be(standardNulls ? null : new Item("beside"));
+    }
+
+    // Past its fresh life reads go past an unreadable frame, so the row beside it is the value of the key. Before that the frame hides the row, which is then older.
+    [Theory]
+    [InlineData(60, false)]
+    [InlineData(-1, true)]
+    public async Task An_unreadable_frame_that_stays_clears_the_source_row_only_while_it_hides_it(int freshSeconds, bool kept)
+    {
+        await using var kit = await OpenAsync();
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Copying, direction: "rev");
+        await PutAsync(kit, "k", "beside");
+        await kit.Db.StringSetAsync(kit.N("k"), EntryFrame.Write([FramedItemCache.Junk, 1], kit.Clock.GetUtcNow().AddSeconds(freshSeconds), TimeSpan.FromHours(1), null), TimeSpan.FromHours(1) + TimeSpan.FromSeconds(freshSeconds));
+        (await kit.Client.ReadAsync("k", Ct)).Value.Should().Be(kept ? new Item("beside") : null);
+
+        (await new KeyMover<Item>(kit.Client.Parts).MoveBackAsync("k", kit.Id, AlwaysOwned.Instance, Ct)).Should().Be(MoveResult.Skip("unreadable"));
+
+        (await kit.ExistsAsync(kit.N("k"))).Should().BeTrue();
+        (await kit.ExistsAsync(kit.L("k"))).Should().Be(kept);
+    }
+
+    // Reads of copying-back stop at the standard value, also in its stale window, and copied-back would go on to the row that it hid.
+    [Theory]
+    [InlineData("encode_failed", 60, false)]
+    [InlineData("encode_failed", -1, false)]
+    [InlineData("encode_failed", -1, true)]
+    [InlineData("expiring", 60, false)]
+    [InlineData("expiring", -1, false)]
+    [InlineData("null_not_cached", 60, false)]
+    [InlineData("null_not_cached", -1, false)]
+    [InlineData("too_large", 60, false)]
+    [InlineData("too_large", -1, false)]
+    [InlineData("too_large in place", 60, false)]
+    [InlineData("too_large in place", -1, false)]
+    [InlineData("too_large in place", -1, true)]
+    public async Task A_standard_value_that_cannot_move_back_never_ends_as_the_older_source_row(string why, int freshSeconds, bool noOrigin)
+    {
+        await using var kit = await KeyMoveKit.CreateAsync(
+            fixture,
+            noOrigin: noOrigin,
+            options: new KeyMoveOptions { MaxValueBytes = why == "too_large in place" ? 60 : 1024 },
+            interceptDb: db => InterceptingProxy.Wrap(db, (method, args) =>
+                why == "expiring" && method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args.OfType<RedisValue[]>().Any(values => values is [_, _, _, var operation, ..] && operation == "set")
+                    ? Task.FromResult(RedisResult.Create((RedisValue)MoveScripts.PastDeadline))
+                    : InterceptingProxy.Proceed),
+            standard: new LibraryKeyMoveCodec<Item>(new FramedItemCache(), why == "too_large" ? 4 : 1024),
+            sourceLayout: created => new ForeignHash(created) { RefusesValues = why == "encode_failed" });
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Copying, direction: "rev");
+        await PutAsync(kit, "k", "older");
+        await kit.Db.StringSetAsync(kit.N("k"), EntryFrame.Write(why == "null_not_cached" ? [] : "current"u8.ToArray(), kit.Clock.GetUtcNow().AddSeconds(freshSeconds), TimeSpan.FromHours(1), null), TimeSpan.FromHours(1) + TimeSpan.FromSeconds(freshSeconds));
+        var served = freshSeconds < 0 || why == "null_not_cached" ? null : new Item("current");
+        (await kit.Client.ReadAsync("k", Ct)).Value.Should().Be(served);
+
+        (await new KeyMover<Item>(kit.Client.Parts).MoveBackAsync("k", kit.Id, AlwaysOwned.Instance, Ct)).Should().Be(MoveResult.Skip(why.Split(' ')[0]));
+
+        (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+        var left = await kit.ExistsAsync(kit.N("k")) ? served : null;
+        (await kit.Client.ReadAsync("k", Ct)).Value.Should().Be(left);
+        await kit.SetStateAsync(KeyMoveStates.Copied, direction: "rev");
+        (await kit.Client.ReadAsync("k", Ct)).Value.Should().Be(left);
+    }
+
+    // The overwrite takes the standard value away before its own write, so a write that is lost must not leave the row that this value hid.
+    [Theory]
+    [InlineData("null", false, true)]
+    [InlineData("null", false, false)]
+    [InlineData("unreadable", true, true)]
+    [InlineData("unreadable", true, false)]
+    public async Task An_overwrite_that_is_lost_leaves_the_source_row_only_when_reads_went_past_the_standard_value(string standard, bool kept, bool scripts)
+    {
+        var connection = new LostConnection();
+        await using var kit = await KeyMoveKit.CreateAsync(
+            fixture,
+            useScripts: scripts,
+            noOrigin: true,
+            interceptDb: connection.Wrap,
+            standard: new LibraryKeyMoveCodec<Item>(new FramedItemCache(), 1024),
+            sourceLayout: created => new ForeignHash(created));
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Copying, direction: "rev");
+        await PutAsync(kit, "k", "older");
+        await kit.Db.StringSetAsync(kit.N("k"), EntryFrame.Write(standard == "null" ? [] : [FramedItemCache.Junk, 1], kit.Clock.GetUtcNow().AddSeconds(-1), TimeSpan.FromHours(1), null), TimeSpan.FromHours(1) - TimeSpan.FromSeconds(1));
+        var served = kept ? new Item("older") : null;
+        (await kit.Client.ReadAsync("k", Ct)).Value.Should().Be(served);
+        kit.Schedule.Hook = async (_, _) =>
+        {
+            if (!await kit.ExistsAsync(kit.N("k")))
+            {
+                connection.Lose(answerOnly: false);
+            }
+        };
+
+        (await kit.Client.SetAsync("k", new Item("new"), null, Ct)).Outcome.Should().Be(WriteOutcome.Unknown);
+
+        kit.Schedule.Hook = null;
+        connection.Restore();
+        (await kit.Client.ReadAsync("k", Ct)).Value.Should().Be(served);
+        await kit.SetStateAsync(KeyMoveStates.Copied, direction: "rev");
+        (await kit.Client.ReadAsync("k", Ct)).Value.Should().Be(served);
+        (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        (await kit.ExistsAsync(kit.L("k"))).Should().Be(kept);
+    }
+
+    // So a row beside such a value is always the older one.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_fill_and_a_create_store_no_row_beside_a_standard_value_in_its_stale_window_that_cannot_move_back(bool rowBeside)
+    {
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, standard: new LibraryKeyMoveCodec<Item>(new FramedItemCache(), 4), sourceLayout: created => new ForeignHash(created));
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Copying, direction: "rev");
+        if (rowBeside)
+        {
+            await PutAsync(kit, "k", "older");
+        }
+
+        var row = await kit.Db.HashGetAsync(kit.L("k"), "body");
+        await kit.Db.StringSetAsync(kit.N("k"), EntryFrame.Write("current"u8.ToArray(), kit.Clock.GetUtcNow().AddSeconds(-1), TimeSpan.FromHours(1), null), TimeSpan.FromHours(1) - TimeSpan.FromSeconds(1));
+        var stale = (await kit.Client.ReadAsync("k", Ct)).Stale;
+        stale.Should().NotBeNull();
+
+        await kit.Client.FillAsync("k", new Item("newer"), null, new FillBox<Item> { ObservedStale = stale }, Ct);
+        await kit.Client.TryAddAsync("k", new Item("newer"), null, Ct);
+
+        (await kit.Db.HashGetAsync(kit.L("k"), "body")).Should().Be(row);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -2633,6 +2782,8 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
 
         public bool RefuseMoveWrites { get; init; }
 
+        public bool RefusesValues { get; init; }
+
         public bool CanClear => BeforeClear is not null;
 
         public RedisType MoveKeyType { get; init; } = RedisType.Hash;
@@ -2695,8 +2846,8 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         public bool OwnsMoveKey(string redisKey) =>
             redisKey.StartsWith(kit.L(string.Empty), StringComparison.Ordinal) && redisKey != kit.L("reserved");
 
-        public byte[] EncodeMove(Item? value, DateTimeOffset? freshUntil, DateTimeOffset? physicalUntil) =>
-            JsonSerializer.SerializeToUtf8Bytes(new Envelope(value?.Name, freshUntil, physicalUntil));
+        public byte[]? EncodeMove(Item? value, DateTimeOffset? freshUntil, DateTimeOffset? physicalUntil) =>
+            RefusesValues ? null : JsonSerializer.SerializeToUtf8Bytes(new Envelope(value?.Name, freshUntil, physicalUntil));
 
         public async ValueTask<SourceSnapshot<Item>> ReadMoveSnapshotAsync(string key, CancellationToken cancellationToken)
         {

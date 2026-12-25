@@ -6,6 +6,9 @@ internal readonly record struct KeyMoveSnap(ReadOutcome Kind, byte[]? Bytes, lon
     /// <summary>True only for a snap whose value and TTL came from one transaction on the master.</summary>
     public bool Atomic { get; init; }
 
+    /// <summary>The timestamp of the clock just before a promotion sent the read.</summary>
+    public long Sent { get; init; }
+
     public int? SourcePayloadBytes { get; init; }
 
     public int StoredBytes => SourcePayloadBytes ?? Bytes?.Length ?? 0;

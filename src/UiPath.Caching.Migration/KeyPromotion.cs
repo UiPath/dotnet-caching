@@ -149,6 +149,9 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
     // Null for an always-owned caller, so the read-through's operations run exactly as they did.
     internal static Func<bool>? StillHeld(IMoveOwnership ownership) => ReferenceEquals(ownership, AlwaysOwned.Instance) ? null : () => ownership.StillHeld;
 
+    // The life that a read gave a key can be over, counted from just before that read was sent; a key with no expiry never ends by itself.
+    internal static bool CanHaveEnded(TimeProvider clock, long sent, long ttlMs) => ttlMs >= 0 && clock.GetElapsedTime(sent).TotalMilliseconds >= ttlMs;
+
     private static PathRead<T> WithMoveToken(PathRead<T> read, MoveSide side, byte[]? token) =>
         read.Stale is { } stale ? read with { Stale = stale with { MoveSide = side, MoveToken = token } } : read;
 
@@ -258,26 +261,19 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
             return notCaptured;
         }
 
-        var snap = await SourceSnapAsync(run.Key, cancellationToken, run.Mover?.ObserveSourceTtl).ConfigureAwait(false);
+        var sent = _p.Clock.GetTimestamp();
+        var snap = await SourceSnapAsync(run.Key, cancellationToken, run.Mover?.ObserveSourceTtl).ConfigureAwait(false) with { Sent = sent };
         var replied = _p.Clock.GetTimestamp();
         var (served, skipped, life) = await ReadSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
-        var deleteStaleTarget = _reverse && run.Mover is not null && skipped is { Kind: PromotionKind.TooLarge };
-        if (skipped is { } skip && !deleteStaleTarget)
+        if (skipped is { } skip)
         {
-            return run.Replaces && skip.Kind is PromotionKind.Unreadable or PromotionKind.Expired or PromotionKind.NullNotCached
-                ? await ClearSourceAsync(run, capture, snap, cancellationToken).ConfigureAwait(false)
-                : skip;
+            return await SkipAsync(run, capture, snap, skip, cancellationToken).ConfigureAwait(false);
         }
 
         var uncached = served with { Uncached = true };
         if (AbandonReason(run.Data, events, started, replied, life.TtlMs) is { } reason)
         {
             return new PromotionResult<T>(PromotionKind.Abandoned, uncached, Reason: reason);
-        }
-
-        if (deleteStaleTarget)
-        {
-            return await DeleteOlderTargetAsync(run, capture, uncached, cancellationToken).ConfigureAwait(false) ?? PromotionResult<T>.Of(PromotionKind.TooLarge, uncached);
         }
 
         byte[] encoded;
@@ -288,14 +284,14 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            return new PromotionResult<T>(PromotionKind.Abandoned, uncached, Reason: "encode_failed");
+            return await LeaveSourceAsync(run, capture, snap, new PromotionResult<T>(PromotionKind.Abandoned, uncached, Reason: "encode_failed"), cancellationToken).ConfigureAwait(false);
         }
 
         using var format = lease;
         var (drained, unpublished, sentBytes) = await PublishAsync(run, capture, encoded, life.TtlMs, uncached, snap, cancellationToken).ConfigureAwait(false);
         if (unpublished is { } stop)
         {
-            return stop;
+            return stop.Kind == PromotionKind.Expiring ? await LeaveSourceAsync(run, capture, snap, stop, cancellationToken).ConfigureAwait(false) : stop;
         }
 
         var (stopped, unconfirmed) = await DeleteSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
@@ -436,17 +432,16 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
 
         if (IsUnreadableSource(decoded))
         {
-            return (default, await UnreadableSourceAsync(run, snap, cancellationToken).ConfigureAwait(false), default);
+            return (default, await UnreadableSourceAsync(run, snap, cancellationToken).ConfigureAwait(false), life);
         }
 
         // Only forward read-through can drop an oversized value or a null the target cannot store.
         var isNull = decoded.Class == DecodeClass.Null;
-        var canPublishNull = isNull && _target.EncodeNull() is not null;
+        var passedOver = isNull && IsPassedOver(snap);
+        var canPublishNull = isNull && !passedOver && _target.EncodeNull() is not null;
         if (isNull && !canPublishNull)
         {
-            return (default, CanDropFromSource(run, decoded.Class, canPublishNull)
-                ? await DroppedAsync(run, snap, PromotionResult<T>.Of(PromotionKind.SourceAbsent), cancellationToken).ConfigureAwait(false)
-                : PromotionResult<T>.Of(PromotionKind.NullNotCached), life);
+            return (default, await UnpublishedNullAsync(run, snap, passedOver, cancellationToken).ConfigureAwait(false), life);
         }
 
         var served = PromotionRead(snap, decoded, life, validity);
@@ -459,6 +454,23 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
 
         return (served, unmoved, life);
     }
+
+    // L is the value of a key whose N is passed over, so N is only removed. A write that replaces the key clears N itself, and a dry run changes nothing.
+    private async ValueTask<PromotionResult<T>> UnpublishedNullAsync(PromotionRun run, KeyMoveSnap snap, bool passedOver, CancellationToken cancellationToken)
+    {
+        if (passedOver && !run.Replaces && !run.Quiet)
+        {
+            return await DroppedAsync(run, snap, PromotionResult<T>.Of(PromotionKind.Drained, ReadOutcome.Absent), cancellationToken).ConfigureAwait(false);
+        }
+
+        return CanDropFromSource(run, DecodeClass.Null, false)
+            ? await DroppedAsync(run, snap, PromotionResult<T>.Of(PromotionKind.SourceAbsent), cancellationToken).ConfigureAwait(false)
+            : PromotionResult<T>.Of(PromotionKind.NullNotCached);
+    }
+
+    // On the way back reads go past such an N to L. One in its stale window is not passed over: it is what a read is given.
+    private bool IsPassedOver(KeyMoveSnap snap) =>
+        _reverse && Interpret(snap, _source.Codec, authoritativeNull: true, movedSource: _p.SourceLayout is not null) is { FallsThrough: true, Stale: null };
 
     private SourceValidity? ValidityOf(KeyMoveSnap snap, Decoded<T> decoded)
     {
@@ -637,7 +649,7 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
         var oversized = PromotionResult<T>.Of(PromotionKind.TooLarge, read);
         if (_reverse && run.Mover is not null)
         {
-            if (await DeleteOlderTargetAsync(run, capture, read, token).ConfigureAwait(false) is { } stopped)
+            if (HidesTarget(snap) && await DeleteOlderTargetAsync(run, capture, snap, read, token).ConfigureAwait(false) is { } stopped)
             {
                 return stopped;
             }
@@ -696,7 +708,7 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
         }
 
         var read = Interpret(snap, _source.Codec, authoritativeNull: true, movedSource: _p.SourceLayout is not null);
-        if (!read.FallsThrough && await DeleteOlderTargetAsync(run, capture, read, cancellationToken).ConfigureAwait(false) is { } stopped)
+        if (read is not { FallsThrough: true, Stale: null } && await DeleteOlderTargetAsync(run, capture, snap, read, cancellationToken).ConfigureAwait(false) is { } stopped)
         {
             return stopped;
         }
@@ -715,8 +727,26 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
         }
     }
 
+    // Nothing is published for a skip, so the bound on the capture does not apply to it.
+    private ValueTask<PromotionResult<T>> SkipAsync(PromotionRun run, Capture capture, KeyMoveSnap snap, PromotionResult<T> skip, CancellationToken cancellationToken) => skip.Kind switch
+    {
+        PromotionKind.Unreadable or PromotionKind.Expired or PromotionKind.NullNotCached when run.Replaces => ClearSourceAsync(run, capture, snap, cancellationToken),
+        PromotionKind.Unreadable or PromotionKind.NullNotCached or PromotionKind.TooLarge => LeaveSourceAsync(run, capture, snap, skip, cancellationToken),
+        _ => ValueTask.FromResult(skip),
+    };
+
+    // Reads stop at N, so an L beside it is an older copy. When they go on to L, that one is the value of the key.
+    private bool HidesTarget(KeyMoveSnap snap) => snap.Kind == ReadOutcome.Found && !IsPassedOver(snap);
+
+    // The mover leaves N, which ends later by the release sweep or its own TTL. An older L that it hides goes first, or reads would return that one then.
+    private async ValueTask<PromotionResult<T>> LeaveSourceAsync(PromotionRun run, Capture capture, KeyMoveSnap snap, PromotionResult<T> left, CancellationToken cancellationToken) =>
+        _reverse && run.Mover is not null && HidesTarget(snap)
+            ? await DeleteOlderTargetAsync(run, capture, snap, left.Read, cancellationToken).ConfigureAwait(false) ?? left
+            : left;
+
     // Null when the older L is gone under the captured fence; a write that moved the fence keeps its L.
-    private async ValueTask<PromotionResult<T>?> DeleteOlderTargetAsync(PromotionRun run, Capture capture, PathRead<T> uncached, CancellationToken cancellationToken)
+    // L also stays when N is gone, as another node may have moved N back to it. If the life of N can be over, N ended by itself, and a copy of it ends at the same moment, so L goes.
+    private async ValueTask<PromotionResult<T>?> DeleteOlderTargetAsync(PromotionRun run, Capture capture, KeyMoveSnap snap, PathRead<T> uncached, CancellationToken cancellationToken)
     {
         var publication = PublicationOf(capture, MoveScripts.NoExpiry);
         await At(SchedulePointStep.Publish).ConfigureAwait(false);
@@ -725,17 +755,33 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
             return PromotionResult<T>.Of(PromotionKind.OwnershipLost);
         }
 
+        var n = _source.Key(run.Key);
+        RedisKey? required = SharesServer(run) ? (RedisKey?)n : null;
+        var present = required is null ? await ExistsAsync(n, SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false) : true;
+        if (present is null)
+        {
+            return PromotionResult<T>.Of(PromotionKind.Unavailable);
+        }
+
         long deleted;
         try
         {
-            deleted = await run.Data.Scripts.DeleteCapturedAsync(run.Keys, run.Unit.Id, publication, StillHeld(run.Ownership)).ConfigureAwait(false);
+            deleted = present.Value ? await DeleteAsync(required).ConfigureAwait(false) : MoveScripts.SourceGone;
+            if (deleted == MoveScripts.SourceGone && CanHaveEnded(_p.Clock, snap.Sent, snap.TtlMs))
+            {
+                deleted = await DeleteAsync(null).ConfigureAwait(false);
+            }
         }
         catch (OwnershipLostException)
         {
             return PromotionResult<T>.Of(PromotionKind.OwnershipLost);
         }
 
-        return (await PublishOutcomeAsync(run, deleted, uncached, cancellationToken).ConfigureAwait(false)).Stopped;
+        return deleted == MoveScripts.SourceGone
+            ? PromotionResult<T>.Of(PromotionKind.SourceAbsent)
+            : (await PublishOutcomeAsync(run, deleted, uncached, cancellationToken).ConfigureAwait(false)).Stopped;
+
+        Task<long> DeleteAsync(RedisKey? source) => run.Data.Scripts.DeleteCapturedAsync(run.Keys, run.Unit.Id, publication, StillHeld(run.Ownership), source);
     }
 
     private async ValueTask<(bool Drained, PromotionResult<T>? Stopped)> PublishOutcomeAsync(PromotionRun run, long published, PathRead<T> uncached, CancellationToken cancellationToken)
@@ -766,11 +812,14 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
         }
     }
 
+    // One script can check one of the two keys and delete the other.
+    private bool SharesServer(PromotionRun run) => !run.Data.Names.Cluster && ReferenceEquals(_p.Plane.Data, run.Data);
+
     // The source stays as the copy unless the target is there.
     private async ValueTask<(PromotionResult<T>? Stopped, bool Unconfirmed)> DeleteSourceAsync(PromotionRun run, KeyMoveSnap snap, CancellationToken cancellationToken)
     {
-        // The ordinary forward mover keeps both keys in this database. Confirm the target at the instant of deletion.
-        if (run.Mover is not null && !_reverse && _p.Source is null && _p.SourceLayout is null && !run.Data.Names.Cluster && ReferenceEquals(_p.Plane.Data, run.Data))
+        // The ordinary forward mover and every move back keep both keys in this database. Confirm the target at the instant of deletion: on the way back the mover of another node may delete it.
+        if ((_reverse || (run.Mover is not null && _p.Source is null && _p.SourceLayout is null)) && SharesServer(run))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!run.Data.IsConnected())
