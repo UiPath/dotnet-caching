@@ -278,7 +278,7 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         await PutAsync(kit, "k", "previous");
         kit.Schedule.Hook = async (step, _) =>
         {
-            if (step == SchedulePointStep.Bump)
+            if (step == SchedulePointStep.SourceSet)
             {
                 await kit.SetStateAsync(KeyMoveStates.Copying, direction: "rev");
                 acquireThrows = true;
@@ -290,7 +290,8 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
 
         acquireThrows.Should().BeTrue();
         result.Should().Be(WriteOutcome.Unknown);
-        (await kit.ExistsAsync(kit.N("k"))).Should().BeTrue();
+        (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse("the first step applied");
+        (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
         Bus.Published.Should().Be(published + 1);
         var settled = node.Cache.WhenPendingSettledAsync();
         settled.IsCompleted.Should().BeFalse();
@@ -1016,6 +1017,33 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
 
         (await new ForeignHash(kit).GetAsync("k", Ct)).Value.Should().Be(new Item("previous"));
         result.Outcome.Should().Be(WriteOutcome.NotSent);
+    }
+
+    [Fact]
+    public async Task A_timed_set_in_returning_that_expires_before_its_first_step_reports_refusal_and_preserves_storage()
+    {
+        await using var kit = await OpenAsync();
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Preparing, direction: "rev");
+        await PutAsync(kit, "k", "previous");
+        var clock = (ManualTimeProvider)kit.Clock;
+        var life = TimeSpan.FromSeconds(1);
+        var deadline = clock.GetUtcNow() + life;
+        kit.Schedule.Hook = (step, _) =>
+        {
+            if (step == SchedulePointStep.Bump)
+            {
+                clock.Advance(life);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        var result = await kit.Client.SetAsync("k", new Item("latest"), deadline, Ct);
+
+        result.Outcome.Should().Be(WriteOutcome.NotSent);
+        (await new ForeignHash(kit).GetAsync("k", Ct)).Value.Should().Be(new Item("previous"));
+        (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
     }
 
     [Fact]

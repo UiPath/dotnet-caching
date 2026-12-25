@@ -29,8 +29,8 @@ internal sealed partial class KeyMoveClient<T>
             KeyMoveMode.Copying or KeyMoveMode.Copied => DualWriteSteps(delete),
             KeyMoveMode.Done => StandardWriteSteps(delete, plan.Act is { Swept: true }),
 
-            // Reverse: Src is N and the target is L under GL.
-            KeyMoveMode.ReverseS1 when !_p.NoOrigin => [SourceStep(delete), WriteStep.BumpDel],
+            // Reverse: Src is N and the target is L under GL. In returning L goes first, so a write that stops between its steps never leaves an older L behind a newer N.
+            KeyMoveMode.ReverseS1 when !_p.NoOrigin => [WriteStep.BumpDel, SourceStep(delete)],
             KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4 when !_p.NoOrigin => [WriteStep.SrcDel, delete ? WriteStep.BumpDel : WriteStep.BumpSet],
             _ => null,
         };
@@ -69,8 +69,9 @@ internal sealed partial class KeyMoveClient<T>
 
     private static InvalidOperationException MissingWriteValue() => new("A set step requires an encoded value.");
 
-    private static bool ExpiredSet(WriteStep step, long px, bool boundedRetry) =>
-        boundedRetry && px < 1 && step is WriteStep.SrcSet or WriteStep.BumpSet or WriteStep.BumpSetMarked or WriteStep.StandardSet;
+    // A set in returning is judged before it deletes L too, so one whose deadline has passed changes nothing.
+    private static bool ExpiredSet(Form form, WriteStep step, long px) =>
+        form.Deadline is not null && px < 1 && (form.DeletesTargetFirst || step is WriteStep.SrcSet or WriteStep.BumpSet or WriteStep.BumpSetMarked or WriteStep.StandardSet);
 
     private WriteStep[] DualWriteSteps(bool delete)
     {
@@ -99,7 +100,7 @@ internal sealed partial class KeyMoveClient<T>
     private async ValueTask<WriteResult> WriteRunsAsync(string key, T? value, DateTimeOffset? deadline, KeyMovePlan plan, WritePermitLease lease, StandardDeleteSet? standards, CancellationToken cancellationToken)
     {
         _retries.Supersede(key);
-        var (delete, px) = WriteLifetime(value, deadline);
+        var delete = IsDelete(value, deadline);
         var absolute = delete ? null : deadline;
         var writeValue = delete ? null : value;
 
@@ -110,10 +111,10 @@ internal sealed partial class KeyMoveClient<T>
             plan = await SettleWaitAsync(plan, cancellationToken).ConfigureAwait(false);
             if (plan.Mode == KeyMoveMode.Plain)
             {
-                return await WritePlain(key, value, deadline, cancellationToken).ConfigureAwait(false);
+                return await WritePlainAsync(key, value, deadline, history.Applied, cancellationToken).ConfigureAwait(false);
             }
 
-            if (await WriteAttemptAsync(key, writeValue, delete, px, absolute, plan, history, lease, run++, cancellationToken).ConfigureAwait(false) is { } result)
+            if (await WriteAttemptAsync(key, writeValue, delete, absolute, plan, history, lease, run++, cancellationToken).ConfigureAwait(false) is { } result)
             {
                 return _p.SourceLayout is not null && value is not null && delete && result.Outcome == WriteOutcome.Committed
                     ? result with { RemovedValue = true }
@@ -137,7 +138,7 @@ internal sealed partial class KeyMoveClient<T>
     }
 
     // Null when the operation is built again under the state in force.
-    private async ValueTask<WriteResult?> WriteAttemptAsync(string key, T? writeValue, bool delete, long px, DateTimeOffset? absolute, KeyMovePlan plan, WriteHistory history, WritePermitLease lease, int run, CancellationToken cancellationToken)
+    private async ValueTask<WriteResult?> WriteAttemptAsync(string key, T? writeValue, bool delete, DateTimeOffset? absolute, KeyMovePlan plan, WriteHistory history, WritePermitLease lease, int run, CancellationToken cancellationToken)
     {
         if (StepsFor(plan, delete) is not { } steps)
         {
@@ -147,7 +148,7 @@ internal sealed partial class KeyMoveClient<T>
         var reverse = KeyMovePlanning.IsReverseWrite(plan.Mode);
         if (!TryEncodeWrite(writeValue, steps, reverse, absolute, out var sourceBytes, out var targetBytes, out var formatLease))
         {
-            return WriteOutcome.NotSent;
+            return Unsent(history.Applied);
         }
 
         using var format = formatLease;
@@ -185,7 +186,7 @@ internal sealed partial class KeyMoveClient<T>
             return WriteOutcome.Committed;
         }
 
-        var form = new Form(key, steps, sourceBytes, targetBytes, px, unit.Id, MoveScripts.NewNonce(), absolute) { Reverse = reverse, First = !history.Attempted, Prior = history.Applied, Lease = lease, FormatLease = formatLease };
+        var form = new Form(key, steps, sourceBytes, targetBytes, unit.Id, MoveScripts.NewNonce(), absolute) { Reverse = reverse, First = !history.Attempted, Prior = history.Applied, Lease = lease, FormatLease = formatLease };
         return await RunAdmittedWriteAsync(form, unit, history, run, cancellationToken).ConfigureAwait(false);
     }
 
@@ -221,7 +222,21 @@ internal sealed partial class KeyMoveClient<T>
     private WriteStep[] DistinctDeleteSteps(string key, string identity, WriteStep[] steps, StandardDeleteSet standards, ref StandardDeleteSet.Reservation reservation) =>
         steps[^1] == WriteStep.StandardDel && !standards.Include(Standard(key), identity, ref reservation) ? steps[..^1] : steps;
 
-    private ValueTask<WriteResult> WritePlain(string key, T? value, DateTimeOffset? deadline, CancellationToken cancellationToken) =>
+    // After an applied attempt a plain write that was not sent, or that threw, is uncertain.
+    private async ValueTask<WriteResult> WritePlainAsync(string key, T? value, DateTimeOffset? deadline, bool applied, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await SendPlainAsync(key, value, deadline, cancellationToken).ConfigureAwait(false);
+            return applied && result.Outcome == WriteOutcome.NotSent ? Typed(WriteOutcome.Unknown) : result;
+        }
+        catch (Exception ex) when (applied && ex is not OutOfMemoryException && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        {
+            return Typed(WriteOutcome.Unknown);
+        }
+    }
+
+    private ValueTask<WriteResult> SendPlainAsync(string key, T? value, DateTimeOffset? deadline, CancellationToken cancellationToken) =>
         value is null ? _plain.RemoveAsync(key, cancellationToken) : _plain.SetAsync(key, value, deadline, cancellationToken);
 
     private WriteResult? WriteFinished((WriteResult Result, bool Rerun) ran, int run, bool applied)
@@ -260,16 +275,7 @@ internal sealed partial class KeyMoveClient<T>
         return null;
     }
 
-    private (bool Delete, long Px) WriteLifetime(T? value, DateTimeOffset? deadline)
-    {
-        if (value is null || deadline is null)
-        {
-            return (value is null, MoveScripts.NoExpiry);
-        }
-
-        var px = MillisecondsLeft(deadline.Value);
-        return px < 1 ? (true, MoveScripts.NoExpiry) : (false, px);
-    }
+    private bool IsDelete(T? value, DateTimeOffset? deadline) => value is null || (deadline is { } at && MillisecondsLeft(at) < 1);
 
     // Forward, Src is L and the target N; reverse, Src is N and the target L in its own format.
     private bool TryEncodeWrite(T? value, WriteStep[] steps, bool reverse, DateTimeOffset? deadline, out byte[]? sourceBytes, out byte[]? targetBytes, out WriteLease lease)
@@ -325,7 +331,7 @@ internal sealed partial class KeyMoveClient<T>
 
             if (sent.Failed is { } failed)
             {
-                return (i == 0 ? FirstStepFailed(form, failed) : Pending(form, i), false);
+                return (i == 0 ? FirstStepFailed(form, failed) : LaterStepFailed(form, i), false);
             }
 
             if (MarkedSetRefused(form.Steps[i], sent))
@@ -357,10 +363,10 @@ internal sealed partial class KeyMoveClient<T>
             return (default, true);
         }
 
-        // The node does not know the server's identity yet. At the first step nothing applied, so the write runs again once the node has read it.
-        if (step == 0)
+        // The node does not know the server's identity yet. At the first step nothing applied, and in returning only L is gone, so the write runs again once the node has read it.
+        if (step == 0 || form.DeletesTargetFirst)
         {
-            history.Record(form.MarkerValue is not null);
+            history.Record(step != 0 || form.MarkerValue is not null);
             history.RefusedUnder = (unit.Ep, unit.Id);
             return (default, true);
         }
@@ -415,6 +421,9 @@ internal sealed partial class KeyMoveClient<T>
 
     private WriteResult Typed(WriteOutcome failed) => failed == WriteOutcome.Unknown ? WriteResult.UnknownWithin(_p.SettleWithin()) : failed;
 
+    // In returning the later step writes or deletes N, which is in another slot than the fence: a late retry could undo a newer write of another node, so it is not retried.
+    private WriteResult LaterStepFailed(Form form, int step) => form.DeletesTargetFirst ? Typed(WriteOutcome.Unknown) : Pending(form, step);
+
     // A later step that failed: retried with backoff until it succeeds, its write's life has passed, or the node stops. The call reports Unknown while it is pending.
     // A retry runs outside the epoch gate, so the drain of a transition does not wait for it; it is safe because every script checks the identity and the fence.
     private WriteResult Pending(Form form, int step)
@@ -465,8 +474,8 @@ internal sealed partial class KeyMoveClient<T>
             return StepSent.NotSent;
         }
 
-        var px = RetryLifetime(form, retry);
-        if (ExpiredSet(step, px, (retry || _p.SourceLayout is not null) && form.Deadline is not null))
+        var px = LifeLeft(form);
+        if (ExpiredSet(form, step, px))
         {
             return new StepSent(MoveScripts.Superseded);
         }
@@ -524,9 +533,8 @@ internal sealed partial class KeyMoveClient<T>
 
     private string? MarkerFieldOf(KeyMoveData data, string key) => _p.NoOrigin ? data.Names.MarkerField(_p.InPlaceKey(key)) : null;
 
-    // A retry keeps the original deadline.
-    private long RetryLifetime(Form form, bool retry) =>
-        (retry || _p.SourceLayout is not null) && form.Deadline is { } deadline ? MillisecondsLeft(deadline) : form.Px;
+    // Counted at every send: an earlier step, a rerun or a retry takes time.
+    private long LifeLeft(Form form) => form.Deadline is { } deadline ? MillisecondsLeft(deadline) : MoveScripts.NoExpiry;
 
     private FencedKeys Fenced(KeyMoveData data, string n) => new(data.Names.ForwardFence(n), Key(n), ControlOf(data, n));
 
@@ -593,17 +601,20 @@ internal sealed partial class KeyMoveClient<T>
         }
     }
 
-    private sealed record Form(string CallerKey, WriteStep[] Steps, byte[]? SourceBytes, byte[]? TargetBytes, long Px, string Id, string Nonce, DateTimeOffset? Deadline)
+    private sealed record Form(string CallerKey, WriteStep[] Steps, byte[]? SourceBytes, byte[]? TargetBytes, string Id, string Nonce, DateTimeOffset? Deadline)
     {
         /// <summary>Src is N and the target is L under GL.</summary>
         public bool Reverse { get; init; }
+
+        /// <summary>The form of returning: L is deleted under GL before N is written or deleted.</summary>
+        public bool DeletesTargetFirst => Steps[0] == WriteStep.BumpDel;
 
         public string? Observed { get; set; }
 
         /// <summary>True only while no attempt of this logical write has been sent.</summary>
         public bool First { get; init; }
 
-        /// <summary>An earlier attempt of this logical write applied its marked set.</summary>
+        /// <summary>An earlier attempt of this logical write applied its marked set or deleted L.</summary>
         public bool Prior { get; init; }
 
         public WritePermitLease? Lease { get; init; }

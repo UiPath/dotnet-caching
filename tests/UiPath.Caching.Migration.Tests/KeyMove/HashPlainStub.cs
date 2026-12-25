@@ -18,6 +18,15 @@ internal sealed class HashPlainStub : IHashPathClient<Item>
 
     public int Fills { get; private set; }
 
+    /// <summary>The answer of a set and a remove.</summary>
+    public WriteResult NextWrite { get; set; } = WriteOutcome.Committed;
+
+    /// <summary>What a set and a remove throw instead of an answer.</summary>
+    public Exception? WriteFault { get; set; }
+
+    /// <summary>Runs before a set and a remove answer.</summary>
+    public Action? Entered { get; set; }
+
     public TimeSpan? SettleWithin => null;
 
     public ValueTask<HashRead<Item>> ReadAsync(string key, string[]? fields, CancellationToken cancellationToken)
@@ -33,13 +42,13 @@ internal sealed class HashPlainStub : IHashPathClient<Item>
     public ValueTask<WriteResult> SetAsync(string key, IDictionary<string, Item?> fields, HashWriteOptions options, CancellationToken cancellationToken)
     {
         Sets++;
-        return ValueTask.FromResult<WriteResult>(WriteOutcome.Committed);
+        return AnswerAsync();
     }
 
     public ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken)
     {
         Removes++;
-        return ValueTask.FromResult<WriteResult>(WriteOutcome.Committed);
+        return AnswerAsync();
     }
 
     public ValueTask<WriteResult> RemoveFieldsAsync(string key, string[] fields, CancellationToken cancellationToken)
@@ -76,5 +85,11 @@ internal sealed class HashPlainStub : IHashPathClient<Item>
     {
         Fills++;
         return ValueTask.FromResult<WriteResult>(WriteOutcome.Committed);
+    }
+
+    private ValueTask<WriteResult> AnswerAsync()
+    {
+        Entered?.Invoke();
+        return WriteFault is { } fault ? ValueTask.FromException<WriteResult>(fault) : ValueTask.FromResult(NextWrite);
     }
 }

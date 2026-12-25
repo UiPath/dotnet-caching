@@ -18,7 +18,7 @@ internal enum KeyMoveMode
     Copied,
     Done,
 
-    /// <summary>A write in returning: Src is N, then L is deleted under GL.</summary>
+    /// <summary>A write in returning: L is deleted under GL, then N, the Src, is written.</summary>
     ReverseS1,
 
     /// <summary>A write in copying-back: N is deleted, then L is written under GL.</summary>

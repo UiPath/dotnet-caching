@@ -7,6 +7,9 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 [Trait("Category", "Integration")]
 public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
 {
+    private const string Miss = "miss";
+    private const string NextIdentity = "id-next";
+
     private static readonly Dictionary<string, string> Original = new() { ["a"] = "1", ["b"] = "2", ["c"] = "3" };
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -14,7 +17,7 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task S1_rev_replace_writes_N_with_a_version_then_deletes_L_under_the_reverse_fence(bool scripts)
+    public async Task S1_rev_replace_deletes_L_under_the_reverse_fence_then_writes_N_with_a_version(bool scripts)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
         await kit.Kit.PrepareAsync("k");
@@ -25,7 +28,7 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
         var result = await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("x", "9")), Replace(kit.Kit.Clock.ToDateTimeOffset(TimeSpan.FromMinutes(10))), Ct);
 
         result.Outcome.Should().Be(WriteOutcome.Committed);
-        kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.SourceSet, SchedulePointStep.FenceObserve, SchedulePointStep.Bump);
+        kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.Bump, SchedulePointStep.SourceSet);
         (await kit.AllFieldsAsync(kit.N("k"))).Keys.Should().BeEquivalentTo("x", "_version_");
         (await kit.Db.KeyTimeToLiveAsync(kit.N("k")))!.Value.Should().BeGreaterThan(TimeSpan.FromMinutes(9));
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
@@ -60,11 +63,45 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S1", true)]
-    [InlineData("S1", false)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task S1_rev_key_delete_deletes_L_under_the_reverse_fence_then_N(bool scripts)
+    {
+        await using var kit = await ReturningAsync(scripts);
+        await kit.SetAsync(kit.N("k"), Original);
+
+        (await kit.Client.RemoveAsync("k", Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.Bump, SchedulePointStep.SourceDelete);
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+        (await kit.Kit.ExistsAsync(ReverseFence(kit, "k"))).Should().BeTrue();
+    }
+
+    // The second step reaches N in another slot than the fence, so no retry of it could be refused for a newer write.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task S1_rev_hash_call_that_loses_its_second_step_has_deleted_L_and_is_never_retried(bool delete, bool scripts)
+    {
+        await using var kit = await ReturningAsync(scripts);
+        await kit.SetAsync(kit.N("k"), Original);
+
+        await LoseStepAsync(kit, 2, () => delete ? RemoveAsync(kit.Client) : ReplaceAsync(kit.Client, "2"));
+
+        kit.Client.Retries.Count.Should().Be(0);
+        await kit.Client.Retries.RunDueAsync(all: true);
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(Original);
+        (await kit.Db.StringGetAsync(ReverseFence(kit, "k"))).ToString().Should().MatchRegex("^[0-9a-f]{32}$");
+    }
+
+    [Theory]
     [InlineData("S3", true)]
     [InlineData("S4", false)]
-    public async Task A_reverse_key_delete_deletes_N_then_L_under_the_reverse_fence(string state, bool scripts)
+    public async Task S3_and_S4_rev_key_delete_deletes_N_then_L_under_the_reverse_fence(string state, bool scripts)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
         await kit.Kit.PrepareAsync("k");
@@ -232,8 +269,8 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S1")]
     [InlineData("S3")]
+    [InlineData("S4")]
     public async Task A_failed_reverse_key_delete_is_retried_and_a_moved_fence_supersedes_it(string state)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
@@ -438,6 +475,251 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
         meters.Count(RouterTelemetry.KeyMoveMemberRefused, "reason", RouterTelemetry.RefusedHashMetadata).Should().Be(refusals);
     }
 
+    // The replace loses its connection before one of its two steps, and then the life of the new hash ends.
+    [Theory]
+    [InlineData("S1", 1, true)]
+    [InlineData("S1", 1, false)]
+    [InlineData("S1", 2, true)]
+    [InlineData("S1", 2, false)]
+    [InlineData("S3", 1, true)]
+    [InlineData("S3", 1, false)]
+    [InlineData("S3", 2, true)]
+    [InlineData("S3", 2, false)]
+    public async Task No_hash_read_goes_back_after_a_returning_replace_that_failed_when_the_life_of_the_new_hash_ends(string at, int failed, bool scripts)
+    {
+        await using var kit = await ReturningAsync(scripts);
+        var reads = new List<string>();
+        await LoseStepAsync(kit, failed, () => ReplaceAsync(kit.Client, "2"));
+        await kit.Client.Retries.RunDueAsync(all: true);
+        await ReadAsync(kit, reads);
+        await MoveOnAsync(kit, at);
+
+        await kit.Db.KeyDeleteAsync(kit.N("k"));
+        await ReadAsync(kit, reads);
+
+        ExpectNoOlderRead(reads);
+    }
+
+    // The replace loses its second step, and then the key is deleted, by a delete that may lose its own second step.
+    [Theory]
+    [InlineData("S1", false, true)]
+    [InlineData("S1", false, false)]
+    [InlineData("S1", true, true)]
+    [InlineData("S1", true, false)]
+    [InlineData("S3", false, true)]
+    [InlineData("S3", false, false)]
+    [InlineData("S3", true, true)]
+    [InlineData("S3", true, false)]
+    public async Task No_hash_read_goes_back_when_the_key_is_deleted_after_a_returning_replace_that_failed(string at, bool deleteFails, bool scripts)
+    {
+        await using var kit = await ReturningAsync(scripts);
+        var reads = new List<string>();
+        await LoseStepAsync(kit, 2, () => ReplaceAsync(kit.Client, "2"));
+        await kit.Client.Retries.RunDueAsync(all: true);
+        await ReadAsync(kit, reads);
+        await MoveOnAsync(kit, at);
+
+        var steps = 0;
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (IsWriteStep(step) && ++steps == 2)
+            {
+                await ReadAsync(kit, reads);
+                kit.Kit.Connected = !deleteFails;
+            }
+        };
+        var result = await kit.Client.RemoveAsync("k", Ct);
+        Reconnect(kit);
+        await kit.Client.Retries.RunDueAsync(all: true);
+        await ReadAsync(kit, reads);
+
+        result.Outcome.Should().Be(deleteFails ? WriteOutcome.Unknown : WriteOutcome.Committed);
+        ExpectNoOlderRead(reads);
+        reads[^1].Should().Be(Miss);
+    }
+
+    // No failure: the group moves to copying-back between the two steps, and the gate of the node may learn it only from the server's refusal.
+    [Theory]
+    [InlineData(false, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, false, false)]
+    public async Task A_returning_hash_call_runs_again_when_the_group_moves_on_between_its_steps(bool delete, bool known, bool scripts)
+    {
+        await using var kit = await ReturningAsync(scripts);
+        var reads = new List<string>();
+        var steps = 0;
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (!IsWriteStep(step))
+            {
+                return;
+            }
+
+            // A read in copying-back repairs the key, so this one reads only where the older copy could show.
+            if (step is SchedulePointStep.Bump or SchedulePointStep.HashWrite)
+            {
+                await ReadAsync(kit, reads);
+            }
+
+            if (++steps == 2)
+            {
+                await CopyBackAsync(kit, known);
+            }
+        };
+
+        var result = await (delete ? RemoveAsync(kit.Client) : ReplaceAsync(kit.Client, "2"));
+        kit.Kit.Schedule.Hook = null;
+        await ReadAsync(kit, reads);
+
+        result.Outcome.Should().Be(WriteOutcome.Committed);
+        kit.Kit.Plane.CatchUps.Should().Be(known ? 0 : 1);
+        kit.Client.Retries.Count.Should().Be(0);
+        ExpectNoOlderRead(reads);
+        reads[^1].Should().Be(delete ? Miss : "2");
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().Be(!delete);
+    }
+
+    // The node finds no newer state, or a closed one: L is gone and the new hash is nowhere, so the answer is Unknown and never NotSent.
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public async Task A_returning_hash_call_refused_at_its_second_step_is_unknown_while_it_cannot_run_again(bool delete, bool closed, bool scripts)
+    {
+        await using var kit = await ReturningAsync(scripts);
+        await kit.SetAsync(kit.N("k"), Fields("1"));
+        var steps = 0;
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (IsWriteStep(step) && ++steps == 2)
+            {
+                await kit.Kit.AdvanceRecordsAsync("k", kit.Kit.Ep + 1, NextIdentity);
+            }
+        };
+        kit.Kit.Plane.CatchingUp = () =>
+        {
+            if (closed)
+            {
+                kit.Kit.Plane.Rules = kit.Kit.Plane.Rules with { Writes = WriteRule.FailClosed };
+            }
+
+            return Task.CompletedTask;
+        };
+
+        var result = await (delete ? RemoveAsync(kit.Client) : ReplaceAsync(kit.Client, "2"));
+
+        result.Outcome.Should().Be(WriteOutcome.Unknown);
+        kit.Kit.Plane.CatchUps.Should().Be(1);
+        kit.Client.Retries.Count.Should().Be(0);
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(Fields("1"));
+    }
+
+    [Theory]
+    [InlineData("S1", false, true)]
+    [InlineData("S1", false, false)]
+    [InlineData("S1", true, true)]
+    [InlineData("S1", true, false)]
+    [InlineData("S3", false, true)]
+    [InlineData("S3", false, false)]
+    [InlineData("S3", true, true)]
+    [InlineData("S3", true, false)]
+    public async Task A_newer_replace_of_another_node_survives_a_returning_hash_call_that_ended_unknown(string at, bool delete, bool scripts)
+    {
+        await using var kit = await ReturningAsync(scripts);
+        var peer = kit.CreatePeer();
+        await LoseStepAsync(kit, 2, () => delete ? RemoveAsync(kit.Client) : ReplaceAsync(kit.Client, "2"));
+        kit.Client.Retries.Count.Should().Be(0, "a late write of N could replace or remove the newer one");
+        await MoveOnAsync(kit, at);
+        (await ReplaceAsync(peer, "3")).Outcome.Should().Be(WriteOutcome.Committed);
+
+        await kit.Client.Retries.RunDueAsync(all: true);
+
+        (await kit.Client.ReadAsync("k", null, Ct)).Fields!["a"].Should().Be(new Item("3"));
+    }
+
+    // The hash carries an absolute expiry, so a replace whose deadline passes on the way still ends both older copies.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_returning_replace_whose_deadline_passed_before_its_first_step_leaves_no_older_copy(bool scripts)
+    {
+        await using var kit = await ReturningAsync(scripts);
+        await kit.SetAsync(kit.N("k"), Fields("0"));
+        var advanced = false;
+        kit.Kit.Schedule.Hook = (step, _) =>
+        {
+            if (step == SchedulePointStep.Bump && !advanced)
+            {
+                advanced = true;
+                ((ObservedClock)kit.Kit.Clock).Manual.Advance(TimeSpan.FromMinutes(1));
+            }
+
+            return Task.CompletedTask;
+        };
+
+        var result = await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("a", "2")), Replace(kit.Kit.Clock.GetUtcNow().AddMinutes(1)), Ct);
+
+        advanced.Should().BeTrue();
+        result.Outcome.Should().Be(WriteOutcome.Committed);
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+        (await kit.FieldsAsync(kit.N("k"))).Should().NotBeEquivalentTo(Fields("0"));
+    }
+
+    // The group is off when the call sends its first or its second step, and the plain path does not send the write.
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 1)]
+    [InlineData(true, 2)]
+    public async Task A_returning_hash_call_that_ends_on_the_plain_path_is_refused_only_when_nothing_changed(bool delete, int refused)
+    {
+        await using var kit = await ReturningAsync(scripts: true);
+        kit.Plain.NextWrite = WriteOutcome.NotSent;
+        TurnOffAt(kit, refused);
+
+        var result = await (delete ? RemoveAsync(kit.Client) : ReplaceAsync(kit.Client, "2"));
+
+        result.Outcome.Should().Be(refused == 1 ? WriteOutcome.NotSent : WriteOutcome.Unknown);
+        (kit.Plain.Sets + kit.Plain.Removes).Should().Be(1);
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().Be(refused == 1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_returning_hash_call_that_deleted_L_is_unknown_when_the_plain_path_throws(bool delete)
+    {
+        await using var kit = await ReturningAsync(scripts: true);
+        kit.Plain.WriteFault = new NotSupportedException("metadata");
+        TurnOffAt(kit, 2);
+
+        (await (delete ? RemoveAsync(kit.Client) : ReplaceAsync(kit.Client, "2"))).Outcome.Should().Be(WriteOutcome.Unknown);
+    }
+
+    [Fact]
+    public async Task A_returning_hash_call_that_deleted_L_still_throws_the_cancellation_of_its_caller_on_the_plain_path()
+    {
+        await using var kit = await ReturningAsync(scripts: true);
+        using var caller = new CancellationTokenSource();
+        kit.Plain.Entered = caller.Cancel;
+        kit.Plain.WriteFault = new OperationCanceledException(caller.Token);
+        TurnOffAt(kit, 2);
+
+        await FluentActions.Awaiting(async () => await kit.Client.RemoveAsync("k", caller.Token)).Should().ThrowAsync<OperationCanceledException>();
+
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+    }
+
     // The bump of a key delete is lost: the call is unknown and a retry waits for it, over the fence in force before it.
     private static async Task FailAtBumpAsync(KeyMoveHashKit kit, string key)
     {
@@ -458,9 +740,85 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
         kit.Client.Retries.IsPending(key).Should().BeTrue();
     }
 
+    // The move ends before the n-th write step of the call.
+    private static void TurnOffAt(KeyMoveHashKit kit, int nth)
+    {
+        var steps = 0;
+        kit.Kit.Schedule.Hook = (step, _) => IsWriteStep(step) && ++steps == nth ? kit.Kit.SetStateAsync(KeyMoveStates.Off) : Task.CompletedTask;
+    }
+
+    private static bool IsWriteStep(SchedulePointStep step) =>
+        step is SchedulePointStep.SourceSet or SchedulePointStep.SourceDelete or SchedulePointStep.Bump or SchedulePointStep.HashWrite;
+
+    private static async Task<WriteResult> ReplaceAsync(KeyMoveHashClient<Item> client, string value) => await client.SetAsync("k", KeyMoveHashKit.Items(("a", value)), Replace(), Ct);
+
+    private static async Task<WriteResult> RemoveAsync(KeyMoveHashClient<Item> client) => await client.RemoveAsync("k", Ct);
+
+    // The connection is lost before the n-th write step of the call and is back after it.
+    private static async Task LoseStepAsync(KeyMoveHashKit kit, int nth, Func<Task<WriteResult>> call)
+    {
+        var steps = 0;
+        kit.Kit.Schedule.Hook = (step, _) =>
+        {
+            kit.Kit.Connected &= !IsWriteStep(step) || ++steps != nth;
+            return Task.CompletedTask;
+        };
+        (await call()).Outcome.Should().Be(nth == 1 ? WriteOutcome.NotSent : WriteOutcome.Unknown);
+        Reconnect(kit);
+    }
+
+    private static void Reconnect(KeyMoveHashKit kit)
+    {
+        kit.Kit.Schedule.Hook = null;
+        kit.Kit.Connected = true;
+    }
+
+    private static Task MoveOnAsync(KeyMoveHashKit kit, string state) =>
+        state == "S1" ? Task.CompletedTask : kit.Kit.SetStateAsync(state, direction: "rev");
+
+    // The records move to copying-back. The gate of the node moves with them, or the node reads the state only when a script refuses it.
+    private static async Task CopyBackAsync(KeyMoveHashKit kit, bool known)
+    {
+        if (known)
+        {
+            await kit.Kit.SetStateAsync("S3", direction: "rev");
+            return;
+        }
+
+        var next = kit.Kit.Ep + 1;
+        await kit.Kit.AdvanceRecordsAsync("k", next, NextIdentity);
+        kit.Kit.Plane.CatchingUp = () =>
+        {
+            kit.Kit.Learn(next, NextIdentity, "S3", "rev");
+            return Task.CompletedTask;
+        };
+    }
+
+    private static async Task ReadAsync(KeyMoveHashKit kit, List<string> reads)
+    {
+        var read = await kit.Client.ReadAsync("k", null, Ct);
+        reads.Add(read.Kind == ReadOutcome.Found ? read.Fields!["a"]!.Name : Miss);
+    }
+
+    // Once a read returned the new hash, no later read returns the older one. A miss is always allowed.
+    private static void ExpectNoOlderRead(IReadOnlyList<string> reads) =>
+        reads.SkipWhile(read => read != "2").Should().NotContain("1", "the reads were {0}", string.Join(", ", reads));
+
+    private static Dictionary<string, string> Fields(string value) => new() { ["a"] = value };
+
     private static string ReverseFence(KeyMoveHashKit kit, string key) => kit.Kit.Names.ReverseFence(kit.L(key)).ToString();
 
     private static HashWriteOptions Replace(DateTimeOffset? deadline = null) => new(HashCacheSetOption.KeyReplace, deadline);
 
     private static HashWriteOptions Merge() => new(HashCacheSetOption.HashReplace, null);
+
+    // A group in returning, with the hash a=1 on L alone.
+    private async Task<KeyMoveHashKit> ReturningAsync(bool scripts)
+    {
+        var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S1", direction: "rev");
+        await kit.SetAsync(kit.L("k"), Fields("1"));
+        return kit;
+    }
 }
