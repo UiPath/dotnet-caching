@@ -12,7 +12,7 @@ public sealed partial class ChangeTokenFactory<T>(IOptions<CacheOptions> options
 #pragma warning restore IDE1006, SX1309
 
     private readonly ILogger<ChangeTokenFactory<T>> _logger = loggerFactory.CreateLogger<ChangeTokenFactory<T>>();
-    private readonly Uri? _sourceUri = optionsAccessor.Value.SourceUri;
+    private readonly Uri? _sourceUri = optionsAccessor.Value.SourceUri ?? CacheOptions.MachineUri;
     private readonly ICachingTelemetryProvider _telemetryProvider = telemetryProvider;
     private readonly IKeyMaskingPolicy? _keyMaskingPolicy = keyMaskingPolicy;
     private readonly ConcurrentDictionary<string, ChangeToken<T>.Context> _contexts = new(StringComparer.Ordinal);

@@ -147,6 +147,18 @@ public class FailSafePeerTests
     }
 
     [Fact]
+    public async Task A_node_with_no_source_uri_keeps_its_value_over_its_own_events()
+    {
+        using var peers = new CachePeers { NoSourceUri = true };
+        var a = peers.Add("a", clock: _clock, localClock: _clock);
+        (await a.Cache.SetAsync(Key, "mine", FailSafe, Ct)).Should().BeTrue();
+        a.Published.Should().NotBeEmpty("the set was announced and handed back to the node, which ignores it");
+        await ExpireAsync(peers);
+
+        (await a.Cache.GetOrAddAsync(Key, Throwing, FailSafe, Ct)).Should().Be("mine");
+    }
+
+    [Fact]
     public async Task Lost_events_drop_every_kept_value()
     {
         using var peers = new CachePeers();

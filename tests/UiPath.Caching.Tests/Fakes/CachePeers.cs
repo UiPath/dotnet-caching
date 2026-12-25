@@ -52,6 +52,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
     /// <summary>The clock each node's inner tier reports as its observed clock and measures the bounds of expired copies on; plain copies when null.</summary>
     public TimeProvider? StaleClock { get; set; }
 
+    /// <summary>Whether each node has a null <see cref="CacheOptions.SourceUri"/>, read when the node is built.</summary>
+    public bool NoSourceUri { get; set; }
+
     public Node Add(string name, InMemoryRedisCacheOptions? options = null, RecordingTelemetryProvider? telemetry = null, TimeProvider? clock = null, TimeProvider? localClock = null, ICachePolicyFactory? policies = null, Func<IChangeTokenFactory, IChangeTokenFactory>? tokens = null, bool shared = true, ILogger? logger = null)
     {
         clock ??= defaultClock ?? new ManualTimeProvider(localClock?.GetUtcNow() ?? DateTimeOffset.UnixEpoch);
@@ -162,7 +165,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         {
             Name = name;
             _telemetry = telemetry ?? new RecordingTelemetryProvider();
-            var cacheOptions = new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true, SourceUri = new Uri($"urn:node:{name}") };
+            var cacheOptions = new CacheOptions { KeyNamespace = "test", ConnectionMonitorEnabled = true, SourceUri = peers.NoSourceUri ? null : new Uri($"urn:node:{name}") };
             var inner = peers.Scans ? DispatchProxy.Create<IScanningCache, NodeInner>() : DispatchProxy.Create<ICache, NodeInner>();
             Inner = (NodeInner)(object)inner;
             Inner.Store = peers.Store;

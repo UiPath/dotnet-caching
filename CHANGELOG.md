@@ -239,6 +239,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
+- **A node with `CacheOptions.SourceUri` set to null knows its own events.** Change tokens, the peer write guard and the kept fail-safe values compared against null while events carry the machine URI, so a topic that delivers a node's own events back made the node treat them as a peer's.
 - **A removal of hash fields is no longer lost beside another write of the hash.** With `PeerFieldUpdates` on, `RemoveFieldsAsync` sent a transaction that a concurrent write aborts, and returned true while the fields stayed. It is one `HDEL` per batch now, and each batch takes the write count with it. The field removal of an instance move in the stages that write one instance had the same fault and has the same fix.
 - **`PeerFieldUpdates` off leaves no write count.** A `GetOrAddAsync` fill of a layered hash cache added `_version_` whatever the option said. A `HashReplace` or a removal of fields by a node with the option off now deletes the count, so no other node patches a copy that missed the change, and a hash that lost its last field is gone.
 - **A merge in chunks that fails halfway leaves no write count.** Each chunk of a `HashReplace` over `HashFieldBatchSize` fields deletes `_version_` with its write, so no node patches a copy that lacks the chunks that landed.
