@@ -156,20 +156,86 @@ public sealed class MoverReverseTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S3")]
-    [InlineData("S4")]
-    public async Task A_reverse_move_does_not_write_for_a_cache_without_an_origin(string state)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task A_reverse_pass_moves_every_key_of_a_cache_without_an_origin(bool useScripts, bool cluster)
     {
-        await using var kit = await MoverKit.CreateAsync(fixture, noOrigin: true);
+        await using var kit = await MoverKit.CreateAsync(fixture, noOrigin: true, groupMin: Hour, useScripts: useScripts, cluster: cluster);
+        await kit.SeedStandardAsync(new Dictionary<string, (string, TimeSpan?)>
+        {
+            ["endless"] = ("v", null),
+            ["short"] = ("v2", TimeSpan.FromMinutes(1)),
+            ["both"] = ("new", Hour),
+        });
+        await kit.Db.StringSetAsync(kit.Kit.L("both"), "old");
+
+        await kit.RunOnePassAsync(kit.Host(state: () => kit.State(direction: "rev")), "rev");
+
+        foreach (var (key, value) in new[] { ("endless", "v"), ("short", "v2"), ("both", "new") })
+        {
+            (await kit.Kit.GetAsync(kit.Kit.L(key))).Should().Be(value);
+            (await kit.Kit.ExistsAsync(kit.Kit.N(key))).Should().BeFalse();
+        }
+
+        (await kit.Db.KeyTimeToLiveAsync(kit.Kit.L("endless"))).Should().BeNull();
+        (await kit.Db.KeyTimeToLiveAsync(kit.Kit.L("short")))!.Value.Should().BeLessThanOrEqualTo(TimeSpan.FromMinutes(1));
+        (await kit.ProgressAsync()).Should().BeEquivalentTo(new Dictionary<string, long> { ["moved"] = 3 });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_move_back_writes_nothing_once_the_group_is_copied_back(bool noOrigin)
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture, noOrigin: noOrigin);
         await kit.SeedStandardAsync(new Dictionary<string, (string, TimeSpan?)> { ["k"] = ("standard", null) });
-        kit.Kit.ApplyRules(state, direction: "rev");
+        await kit.Kit.SetStateAsync("S4", direction: "rev");
         await kit.Db.StringSetAsync(kit.Kit.L("k"), "in-place");
+        await kit.Kit.AdvanceRecordsAsync("k", kit.Kit.Ep + 1, "newer");
 
         var result = await kit.Target.MoveBackAsync("k", kit.Kit.Id, AlwaysOwned.Instance, Ct);
 
         result.Moved.Should().BeFalse();
         (await kit.Kit.GetAsync(kit.Kit.L("k"))).Should().Be("in-place");
         (await kit.Kit.GetAsync(kit.Kit.N("k"))).Should().Be("standard");
+    }
+
+    [Theory]
+    [InlineData(nameof(SchedulePointStep.Capture), false)]
+    [InlineData(nameof(SchedulePointStep.Capture), true)]
+    [InlineData(nameof(SchedulePointStep.ReadSource), false)]
+    [InlineData(nameof(SchedulePointStep.ReadSource), true)]
+    [InlineData(nameof(SchedulePointStep.Publish), false)]
+    [InlineData(nameof(SchedulePointStep.Publish), true)]
+    [InlineData(nameof(SchedulePointStep.CompareDelete), false)]
+    [InlineData(nameof(SchedulePointStep.CompareDelete), true)]
+    public async Task A_write_of_a_cache_without_an_origin_during_its_move_back_is_what_every_later_read_returns(string step, bool delete)
+    {
+        var schedule = new PausingSchedule(Enum.Parse<SchedulePointStep>(step));
+        await using var kit = await MoverKit.CreateAsync(fixture, noOrigin: true, schedule: schedule);
+        await kit.SeedStandardAsync(new Dictionary<string, (string, TimeSpan?)> { ["k"] = ("standard", null) });
+        await kit.Db.StringSetAsync(kit.Kit.L("k"), "old");
+        var expected = delete ? null : "new";
+
+        var moving = kit.Target.MoveBackAsync("k", kit.Kit.Id, AlwaysOwned.Instance, Ct).AsTask();
+        try
+        {
+            (await Task.WhenAny(schedule.ReachedAsync, moving)).Should().Be(schedule.ReachedAsync, "the move reaches the step");
+            var write = delete ? kit.Kit.Client.RemoveAsync("k", Ct) : kit.Kit.Client.SetAsync("k", new Item("new"), null, Ct);
+            (await write).Outcome.Should().Be(WriteOutcome.Committed);
+            (await kit.Kit.Client.ReadAsync("k", Ct)).Value?.Name.Should().Be(expected);
+        }
+        finally
+        {
+            schedule.Release();
+        }
+
+        _ = await moving;
+
+        (await kit.Kit.Client.ReadAsync("k", Ct)).Value?.Name.Should().Be(expected);
+        (await kit.Kit.GetAsync(kit.Kit.L("k"))).Should().Be(expected);
+        (await kit.Kit.ExistsAsync(kit.Kit.N("k"))).Should().BeFalse();
     }
 
     [Fact]

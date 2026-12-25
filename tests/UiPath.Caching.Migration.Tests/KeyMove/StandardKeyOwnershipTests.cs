@@ -329,7 +329,7 @@ public sealed class StandardKeyOwnershipTests(RedisFixture fixture)
         var setup = BuildHash(kit, format);
         var cache = setup.Caches.Single();
         using var client = new KeyMoveHashClient<Item>(hashes.Client.Parts with { StandardKey = cache.FormatStandard });
-        var mover = new HashMover<Item>(client.Parts, client.Promotion);
+        var mover = new HashMover<Item>(client.Parts, client.Promotion, client.ReversePromotion);
         var foreign = format.Format("foreign", new StandardKeyParts(format.Parts, "3"));
         var stray = format.Format("stray", new StandardKeyParts(format.Parts, "3"));
         var fields = new Dictionary<string, string> { ["field"] = "value" };
@@ -344,19 +344,21 @@ public sealed class StandardKeyOwnershipTests(RedisFixture fixture)
 
         await kit.SetStateAsync("S3", direction: MoverPasses.Reverse);
         await WriteStateAsync(kit, MoverPasses.Reverse);
-        await RunPassAsync(kit, setup, mover, MoverPasses.Reverse, new ThrottledAlerts(null, kit.Clock, TimeSpan.Zero));
-        (await hashes.FieldsAsync(foreign)).Should().BeEquivalentTo(fields);
-        (await kit.Db.KeyExistsAsync(kit.L("foreign"))).Should().BeFalse();
-        setup.KeySpace.OwnersOf(kit.Group, MoveSide.Standard, foreign, KeyMoveKind.Hash).Should().BeEmpty();
-
         var units = new MultiplexerScanUnits(() => kit.Mux);
         var blockedAlerts = new List<KeyMoveAlert>();
-        var dry = await new DryRunner(kit.Group, kit.Plane, setup.KeySpace, new Dictionary<string, IMoveTarget>(), units, "", NoLimit.Instance, kit.Clock, MoverKit.Quick, side: MoveSide.Standard, alert: blockedAlerts.Add).RunAsync(Ct);
+        var dry = await new DryRunner(kit.Group, kit.Plane, setup.KeySpace, new Dictionary<string, IMoveTarget> { [kit.Cid] = mover }, units, "", NoLimit.Instance, kit.Clock, MoverKit.Quick, side: MoveSide.Standard, alert: blockedAlerts.Add).RunAsync(Ct);
         dry.Scanned.Should().Be(3);
         dry.Caches[kit.Cid].Counts[DryRunClasses.Blocked].Should().Be(1, "only the hash with a foreign version blocks the drain");
         dry.Caches[string.Empty].Counts[DryRunClasses.ExpectedUnmapped].Should().Be(1, "a string under a hash cache version is not the cache's key");
-        dry.Caches[kit.Cid].Counts[DryRunClasses.Hash].Should().Be(1);
+        dry.Caches[kit.Cid].Movable.Should().Be(1, "the reverse mover copies the hash back");
         blockedAlerts.Should().ContainSingle().Which.Detail.Should().Contain(foreign);
+
+        await RunPassAsync(kit, setup, mover, MoverPasses.Reverse, new ThrottledAlerts(null, kit.Clock, TimeSpan.Zero));
+        (await hashes.FieldsAsync(kit.L("current"))).Should().BeEquivalentTo(fields);
+        (await kit.Db.KeyExistsAsync(cache.FormatStandard("current"))).Should().BeFalse();
+        (await hashes.FieldsAsync(foreign)).Should().BeEquivalentTo(fields);
+        (await kit.Db.KeyExistsAsync(kit.L("foreign"))).Should().BeFalse();
+        setup.KeySpace.OwnersOf(kit.Group, MoveSide.Standard, foreign, KeyMoveKind.Hash).Should().BeEmpty();
         await CheckHashDrainAsync(kit, setup, foreign);
     }
 
@@ -393,7 +395,6 @@ public sealed class StandardKeyOwnershipTests(RedisFixture fixture)
     {
         var (store, scanner) = ScanServices(kit);
         var inventory = new KeyInventory(scanner, setup.KeySpace, store, kit.Db, "", kit.Clock);
-        await kit.Db.KeyDeleteAsync(setup.Caches.Single().FormatStandard("current"));
 
         var state = (await store.ReadAsync(kit.Group, Ct))!;
         var result = (await inventory.RunAsync(kit.Group, state, Ct))!;

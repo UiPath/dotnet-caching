@@ -37,13 +37,17 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S3", true)]
-    [InlineData("S3", false)]
-    [InlineData("S4", true)]
-    [InlineData("S4", false)]
-    public async Task S3_and_S4_rev_replace_deletes_N_then_writes_L_in_its_own_format(string state, bool scripts)
+    [InlineData("S3", true, false)]
+    [InlineData("S3", false, false)]
+    [InlineData("S4", true, false)]
+    [InlineData("S4", false, false)]
+    [InlineData("S3", true, true)]
+    [InlineData("S3", false, true)]
+    [InlineData("S4", true, true)]
+    [InlineData("S4", false, true)]
+    public async Task S3_and_S4_rev_replace_empties_N_then_writes_L_in_its_own_format(string state, bool scripts, bool noOrigin)
     {
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, direction: "rev");
         await kit.SetAsync(kit.N("k"), Original);
@@ -52,7 +56,10 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
         var result = await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("x", "9")), Replace(kit.Kit.Clock.ToDateTimeOffset(TimeSpan.FromMinutes(10))), Ct);
 
         result.Outcome.Should().Be(WriteOutcome.Committed);
-        kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.SourceDelete, SchedulePointStep.FenceObserve, SchedulePointStep.HashWrite);
+        SchedulePointStep[] expected = noOrigin
+            ? [SchedulePointStep.ProbeSource, SchedulePointStep.Capture, SchedulePointStep.ReadSource, SchedulePointStep.StageHash, SchedulePointStep.Publish, SchedulePointStep.ConfirmDestination, SchedulePointStep.CompareDelete, SchedulePointStep.HashWrite]
+            : [SchedulePointStep.SourceDelete, SchedulePointStep.FenceObserve, SchedulePointStep.HashWrite];
+        kit.Kit.Schedule.Steps.Should().Equal(expected, "the only copy is moved back before it is replaced");
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
         (await kit.AllFieldsAsync(kit.L("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["x"] = "9" }, "the in-place side keeps no system field");
         (await kit.Db.KeyTimeToLiveAsync(kit.L("k")))!.Value.Should().BeGreaterThan(TimeSpan.FromMinutes(9));
@@ -99,11 +106,15 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S3", true)]
-    [InlineData("S4", false)]
-    public async Task S3_and_S4_rev_key_delete_deletes_N_then_L_under_the_reverse_fence(string state, bool scripts)
+    [InlineData("S3", true, false)]
+    [InlineData("S4", false, false)]
+    [InlineData("S3", true, true)]
+    [InlineData("S3", false, true)]
+    [InlineData("S4", true, true)]
+    [InlineData("S4", false, true)]
+    public async Task S3_and_S4_rev_key_delete_deletes_N_then_L_under_the_reverse_fence(string state, bool scripts, bool noOrigin)
     {
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, direction: "rev");
         await kit.SetAsync(kit.N("k"), Original);
@@ -155,25 +166,16 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S1", "replace")]
-    [InlineData("S1", "delete")]
-    [InlineData("S1", "merge")]
-    [InlineData("S1", "fields")]
-    [InlineData("S3", "replace")]
-    [InlineData("S3", "replace with metadata")]
-    [InlineData("S3", "delete")]
-    [InlineData("S3", "merge")]
-    [InlineData("S3", "fields")]
-    [InlineData("S4", "replace")]
-    [InlineData("S4", "replace with metadata")]
-    [InlineData("S4", "delete")]
-    [InlineData("S4", "merge")]
-    [InlineData("S4", "fields")]
-    public async Task Reverse_states_are_closed_for_hash_writes_of_a_NoOrigin_cache(string state, string how)
+    [InlineData("replace")]
+    [InlineData("replace with metadata")]
+    [InlineData("delete")]
+    [InlineData("merge")]
+    [InlineData("fields")]
+    public async Task Returning_is_closed_for_hash_writes_of_a_NoOrigin_cache(string how)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: true);
         await kit.Kit.PrepareAsync("k");
-        await kit.Kit.SetStateAsync(state, direction: "rev");
+        await kit.Kit.SetStateAsync("S1", direction: "rev");
         await kit.SetAsync(kit.L("k"), Original);
         await kit.SetAsync(kit.N("k"), Original);
 
@@ -193,11 +195,13 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S3")]
-    [InlineData("S4")]
-    public async Task Metadata_is_refused_where_a_reverse_write_lands_on_an_in_place_format_that_cannot_hold_it(string state)
+    [InlineData("S3", false)]
+    [InlineData("S4", false)]
+    [InlineData("S3", true)]
+    [InlineData("S4", true)]
+    public async Task Metadata_is_refused_where_a_reverse_write_lands_on_an_in_place_format_that_cannot_hold_it(string state, bool noOrigin)
     {
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: noOrigin);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, direction: "rev");
         await kit.SetAsync(kit.N("k"), Original);
@@ -291,12 +295,15 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S3", true)]
-    [InlineData("S3", false)]
-    [InlineData("S4", true)]
-    public async Task A_reverse_merge_where_N_holds_no_hash_merges_into_L_under_the_reverse_fence(string state, bool scripts)
+    [InlineData("S3", true, false)]
+    [InlineData("S3", false, false)]
+    [InlineData("S4", true, false)]
+    [InlineData("S3", true, true)]
+    [InlineData("S3", false, true)]
+    [InlineData("S4", true, true)]
+    public async Task A_reverse_merge_where_N_holds_no_hash_merges_into_L_under_the_reverse_fence(string state, bool scripts, bool noOrigin)
     {
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, direction: "rev");
         await kit.SetAsync(kit.L("k"), Original);
@@ -310,11 +317,13 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S4", "reverse_residue", "2")]
-    [InlineData("S4", "reverse_residue", "junk:x")]
-    public async Task A_reverse_merge_while_N_holds_the_hash_is_blocked_and_changes_nothing(string state, string reason, string value)
+    [InlineData("S4", "reverse_residue", "2", false)]
+    [InlineData("S4", "reverse_residue", "junk:x", false)]
+    [InlineData("S4", "reverse_residue", "2", true)]
+    [InlineData("S4", "reverse_residue", "junk:x", true)]
+    public async Task A_reverse_merge_while_N_holds_the_hash_is_blocked_and_changes_nothing(string state, string reason, string value, bool noOrigin)
     {
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: noOrigin);
         using var meter = new MeterCollector(kit.Kit.Cid);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, direction: "rev");
@@ -329,31 +338,36 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task S3_rev_field_delete_deletes_the_field_of_N_then_of_L_under_the_reverse_fence(bool scripts)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task S3_rev_field_delete_moves_the_hash_back_then_deletes_the_field_of_L_under_the_reverse_fence(bool scripts, bool noOrigin)
     {
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S3", direction: "rev");
         await kit.SetAsync(kit.N("k"), Original);
-        await kit.SetAsync(kit.L("k"), Original);
+        await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["old"] = "0" });
         await kit.Db.StringSetAsync(ReverseFence(kit, "k"), "before");
 
         (await kit.Client.RemoveFieldsAsync("k", ["a"], Ct)).Outcome.Should().Be(WriteOutcome.Committed);
 
-        kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.SourceDelete, SchedulePointStep.FenceObserve, SchedulePointStep.HashDelete);
-        (await kit.FieldsAsync(kit.N("k"))).Keys.Should().BeEquivalentTo("b", "c");
+        kit.Kit.Schedule.Steps.Should().StartWith(SchedulePointStep.ProbeSource).And.Contain(SchedulePointStep.Publish).And.EndWith(SchedulePointStep.HashDelete);
+        kit.Kit.Schedule.Steps.Should().NotContain(SchedulePointStep.SourceDelete, "a field of N is never deleted on its own");
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
         (await kit.FieldsAsync(kit.L("k"))).Keys.Should().BeEquivalentTo("b", "c");
         (await kit.Db.StringGetAsync(ReverseFence(kit, "k"))).ToString().Should().NotBe("before");
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task S4_rev_field_delete_deletes_the_field_of_L_and_of_N_only_when_N_holds_the_hash(bool residue)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task S4_rev_field_delete_deletes_the_field_of_L_and_is_not_sent_while_N_holds_the_hash(bool residue, bool noOrigin)
     {
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: noOrigin);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S4", direction: "rev");
         await kit.SetAsync(kit.L("k"), Original);
@@ -362,29 +376,31 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
             await kit.SetAsync(kit.N("k"), Original);
         }
 
-        (await kit.Client.RemoveFieldsAsync("k", ["a"], Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        (await kit.Client.RemoveFieldsAsync("k", ["a"], Ct)).Outcome.Should().Be(residue ? WriteOutcome.NotSent : WriteOutcome.Committed);
 
-        (await kit.FieldsAsync(kit.L("k"))).Keys.Should().BeEquivalentTo("b", "c");
         if (residue)
         {
-            kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.ProbeSource, SchedulePointStep.SourceDelete, SchedulePointStep.FenceObserve, SchedulePointStep.HashDelete);
-            (await kit.FieldsAsync(kit.N("k"))).Keys.Should().BeEquivalentTo("b", "c");
+            kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.ProbeSource);
+            (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(Original);
+            (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(Original);
         }
         else
         {
             kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.ProbeSource, SchedulePointStep.HashDelete);
+            (await kit.FieldsAsync(kit.L("k"))).Keys.Should().BeEquivalentTo("b", "c");
         }
     }
 
     [Theory]
-    [InlineData("S1", "N")]
-    [InlineData("S1", "L")]
-    [InlineData("S3", "L")]
-    [InlineData("S4", "L")]
-    [InlineData("S4", "N")]
-    public async Task A_reverse_refresh_extends_the_side_that_holds_the_hash(string state, string side)
+    [InlineData("S1", "N", false)]
+    [InlineData("S1", "L", false)]
+    [InlineData("S3", "L", false)]
+    [InlineData("S4", "L", false)]
+    [InlineData("S3", "L", true)]
+    [InlineData("S4", "L", true)]
+    public async Task A_reverse_refresh_extends_the_side_that_holds_the_hash(string state, string side, bool noOrigin)
     {
-        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: noOrigin);
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(state, direction: "rev");
         var holder = side == "N" ? kit.N("k") : kit.L("k");
@@ -430,17 +446,13 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S1", false)]
-    [InlineData("S1", true)]
-    [InlineData("S3", false)]
-    [InlineData("S3", true)]
-    [InlineData("S4", false)]
-    [InlineData("S4", true)]
-    public async Task A_NoOrigin_refresh_is_closed_in_every_reverse_state(string state, bool withMetadata)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_NoOrigin_refresh_is_closed_in_returning(bool withMetadata)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: true);
         await kit.Kit.PrepareAsync("k");
-        await kit.Kit.SetStateAsync(state, direction: "rev");
+        await kit.Kit.SetStateAsync("S1", direction: "rev");
         var key = kit.L("k");
         var deadline = kit.Kit.Clock.GetUtcNow().AddMinutes(1);
         await kit.SetAsync(key, Original, deadline);
@@ -456,11 +468,11 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
 
     [Theory]
     [InlineData("S1", "rev", 0)]
-    [InlineData("S3", "rev", 0)]
-    [InlineData("S4", "rev", 0)]
+    [InlineData("S3", "rev", 1)]
+    [InlineData("S4", "rev", 1)]
     [InlineData("S1", "fwd", 1)]
     [InlineData("S2", "fwd", 1)]
-    public async Task A_fill_with_metadata_is_refused_in_a_closed_reverse_cache_or_a_forward_format_without_metadata(string state, string direction, int refusals)
+    public async Task A_fill_with_metadata_is_refused_in_a_closed_cache_or_a_format_without_metadata(string state, string direction, int refusals)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: direction == "rev");
         await kit.Kit.PrepareAsync("k");
@@ -717,6 +729,74 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
 
         await FluentActions.Awaiting(async () => await kit.Client.RemoveAsync("k", caller.Token)).Should().ThrowAsync<OperationCanceledException>();
 
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_replace_that_ends_in_a_closed_state_after_its_first_step_answers_unknown()
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S3", direction: "rev");
+        await kit.SetAsync(kit.N("k"), Original);
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step == SchedulePointStep.HashWrite)
+            {
+                kit.Kit.Schedule.Hook = null;
+                await kit.Kit.SetStateAsync("S5", direction: "rev");
+            }
+        };
+
+        (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("x", "9")), Replace(), Ct)).Outcome.Should().Be(WriteOutcome.Unknown, "the standard hash is gone, so the call cannot say that nothing was sent");
+    }
+
+    // The state moves on between the steps, and the connection is lost before the write runs again.
+    [Theory]
+    [InlineData("fwd")]
+    [InlineData("rev")]
+    public async Task A_replace_that_cannot_run_again_after_its_first_step_answers_unknown(string direction)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S3", direction: direction);
+        await kit.SetAsync(direction == "rev" ? kit.N("k") : kit.L("k"), Original);
+        kit.Kit.Schedule.Hook = async (step, nth) =>
+        {
+            if (step == SchedulePointStep.HashWrite)
+            {
+                await kit.Kit.SetStateAsync("S4", direction: direction);
+            }
+
+            kit.Kit.Connected = step != SchedulePointStep.SourceDelete || nth == 1;
+        };
+
+        (await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("x", "9")), Replace(), Ct)).Outcome.Should().Be(WriteOutcome.Unknown, "the old hash is gone, so the call cannot say that nothing was sent");
+    }
+
+    // The standard key serves other live versions as well, and each has an in-place key of its own.
+    [Theory]
+    [InlineData("S3")]
+    [InlineData("S4")]
+    public async Task A_cache_with_no_origin_whose_versions_share_a_standard_key_keeps_it_and_takes_no_write(string state)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: true);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync(state, direction: "rev");
+        await kit.SetAsync(kit.N("k"), Original);
+        kit.Kit.Plane.CanShare = _ => true;
+
+        var set = async () => await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("x", "9")), Replace(), Ct);
+        var remove = async () => await kit.Client.RemoveAsync("k", Ct);
+        var removeFields = async () => await kit.Client.RemoveFieldsAsync("k", ["a"], Ct);
+        var refresh = async () => await kit.Client.RefreshAsync("k", CacheExpiry.At(kit.Kit.Clock.GetUtcNow().AddMinutes(5)), Ct);
+
+        await set.Should().ThrowAsync<CacheUnavailableException>();
+        await remove.Should().ThrowAsync<CacheUnavailableException>();
+        await removeFields.Should().ThrowAsync<CacheUnavailableException>();
+        await refresh.Should().ThrowAsync<CacheUnavailableException>();
+        (await kit.Client.ReadAsync("k", null, Ct)).Fields!.Keys.Should().BeEquivalentTo(Original.Keys);
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(Original);
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
     }
 

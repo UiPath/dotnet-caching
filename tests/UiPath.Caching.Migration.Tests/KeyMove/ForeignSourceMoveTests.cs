@@ -2211,6 +2211,24 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         (await kit.ExistsAsync(kit.N("k"))).Should().Be(!oversized);
     }
 
+    // The inventory judges the standard value by its own bytes, so it would wait for ever for one that only its in-place form makes too large.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_reverse_mover_drops_a_value_that_is_too_large_in_its_in_place_form_only_when_it_has_an_origin(bool noOrigin)
+    {
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, noOrigin: noOrigin, options: new KeyMoveOptions { MaxValueBytes = 12 }, inPlace: new TaggedItemCodec("a-long-in-place-tag:"), sourceLayout: created => new ForeignHash(created));
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Copying, direction: MoverPasses.Reverse);
+        await kit.Db.StringSetAsync(kit.N("k"), "value");
+
+        var moved = await new KeyMover<Item>(kit.Client.Parts, kit.Client.Supersession).MoveBackAsync("k", kit.Id, AlwaysOwned.Instance, Ct);
+
+        moved.SkipReason.Should().Be("too_large");
+        (await kit.ExistsAsync(kit.N("k"))).Should().Be(noOrigin);
+        (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

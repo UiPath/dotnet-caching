@@ -280,7 +280,7 @@ internal sealed partial class KeyMoveClient<T>
                 return await PlainTryAddAsync(key, value, px, deadline, cancellationToken).ConfigureAwait(false);
             }
 
-            // Union and done modes refuse creates. switching and reverse write modes also refuse creates for NoOrigin caches.
+            // Union and done modes refuse creates. switching and returning also refuse creates for NoOrigin caches.
             if (CreateIsClosed(plan.Mode))
             {
                 throw Unavailable();
@@ -389,6 +389,12 @@ internal sealed partial class KeyMoveClient<T>
         if (existing.Kind != ReadOutcome.Absent && !(existing.Kind == ReadOutcome.Unreadable && ChecksReverseSource(plan.Mode)))
         {
             return existing.Kind == ReadOutcome.Found ? TryAddResult<T>.Exists(existing.Value) : TryAddResult<T>.Failed(WriteOutcome.NotSent);
+        }
+
+        // The create of copied-back checks L alone, so a cached null on N, where reads stop, is found here.
+        if (existing.Stops && plan.Mode == KeyMoveMode.ReverseS4)
+        {
+            return TryAddResult<T>.Exists(null);
         }
 
         var (admitted, replan) = await AdmitAsync(promotion: false, plan.Act?.Id, cancellationToken).ConfigureAwait(false);

@@ -134,6 +134,24 @@ public sealed class VersionMoverTests(RedisFixture fixture)
         (await run.Kit.Db.HashGetAsync(run.Kit.Names.Progress(run.Kit.Group), "skipped:dead_version")).IsNull.Should().BeTrue();
     }
 
+    // Each live version has an in-place key of its own, so a move back would give the one value they share to one of them, and the others have no origin to load it from.
+    [Theory]
+    [InlineData("v2")]
+    [InlineData("v4")]
+    public async Task A_reverse_pass_keeps_the_key_that_live_versions_of_a_cache_with_no_origin_share(string leader)
+    {
+        await using var run = await VersionRun.CreateAsync(fixture, direction: "rev", own: leader, noOrigin: true);
+        await run.StampMemberAsync();
+        await run.Kit.Db.StringSetAsync(run.N("b", "v2"), "current");
+
+        await run.PassAsync(MoverPasses.Reverse);
+
+        (await run.Kit.Db.StringGetAsync(run.N("b", "v2"))).ToString().Should().Be("current");
+        (await run.Kit.Db.KeyExistsAsync(run.L("b", "v2"))).Should().BeFalse();
+        (await run.Kit.Db.KeyExistsAsync(run.L("b", "v3"))).Should().BeFalse();
+        (await run.Kit.Db.HashGetAsync(run.Kit.Names.Progress(run.Kit.Group), "skipped:no_reverse")).Should().Be(1);
+    }
+
     [Fact]
     public async Task A_reverse_leader_moves_the_shared_key_through_a_live_member_when_the_anchor_is_dead()
     {
@@ -412,13 +430,16 @@ public sealed class VersionMoverTests(RedisFixture fixture)
         private readonly SegmentVersionFormat _inPlace;
         private readonly RedisStandardKeyFormat _format;
         private readonly string _direction;
+        private readonly bool _noOrigin;
         private Func<Task>? _beforeInspect;
 
-        private VersionRun(KeyMoveKit kit, ManualTimeProvider clock, string direction, string own)
+        private VersionRun(KeyMoveKit kit, ManualTimeProvider clock, string direction, string own, bool noOrigin)
         {
             Kit = kit;
             Clock = clock;
             _direction = direction;
+            _noOrigin = noOrigin;
+            kit.Plane.CanShare = cacheId => Registry.CanShareStandardKeys(cacheId);
             _inPlace = new SegmentVersionFormat(kit.L(string.Empty), ":");
             _format = new RedisStandardKeyFormat(RedisKeyFormat.Colon, kit.Names.LibraryPrefix[..^1], "values", "version");
             Setup = Build(own, own == "v2" ? "v1" : null);
@@ -456,11 +477,11 @@ public sealed class VersionMoverTests(RedisFixture fixture)
 
         public Func<Task>? BeforeInspect { set => _beforeInspect = value; }
 
-        public static async Task<VersionRun> CreateAsync(RedisFixture fixture, string direction = "fwd", string own = "v2")
+        public static async Task<VersionRun> CreateAsync(RedisFixture fixture, string direction = "fwd", string own = "v2", bool noOrigin = false)
         {
             var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
             var kit = await KeyMoveKit.CreateAsync(fixture, clock: clock);
-            var run = new VersionRun(kit, clock, direction, own);
+            var run = new VersionRun(kit, clock, direction, own, noOrigin);
             await run.Store.InitAsync(kit.Group, [kit.Cid], Ct);
             await kit.PrepareAsync("a");
             await kit.SetStateAsync("S3", direction: direction);
@@ -551,6 +572,6 @@ public sealed class VersionMoverTests(RedisFixture fixture)
                     })).BuildKeyMove()!;
 
         private KeyMoveClientParts<Item> PartsOf(string? version) =>
-            new(Kit.Group, Kit.Cid, false, version is null ? Cache.FormatInPlace : key => Cache.InPlaceKeyOf!(key, version), version is null ? Cache.FormatStandard : key => Cache.FormatStandardOf!(key, version), ItemCodec.Instance, ItemCodec.Instance, Kit.Plain, Kit.Plane, Clock, () => TimeSpan.FromSeconds(30));
+            new(Kit.Group, Kit.Cid, _noOrigin, version is null ? Cache.FormatInPlace : key => Cache.InPlaceKeyOf!(key, version), version is null ? Cache.FormatStandard : key => Cache.FormatStandardOf!(key, version), ItemCodec.Instance, ItemCodec.Instance, Kit.Plain, Kit.Plane, Clock, () => TimeSpan.FromSeconds(30));
     }
 }

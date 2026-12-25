@@ -3,9 +3,11 @@ using StackExchange.Redis;
 
 namespace UiPath.Caching.Migration.Tests.Support;
 
-/// <summary>An application's own connector that forwards to another one and says so through <see cref="IRedisConnectorDecorator"/>.</summary>
-internal sealed class DecoratingConnector(IRedisConnector? inner) : IRedisConnector, IRedisConnectorDecorator
+/// <summary>An application's own connector that forwards to another one and says so through <see cref="IRedisConnectorDecorator"/>. It can wrap the database it hands out.</summary>
+internal sealed class DecoratingConnector(IRedisConnector? inner, Func<IDatabase, IDatabase>? wrap = null) : IRedisConnector, IRedisConnectorDecorator
 {
+    private readonly Lazy<IDatabase> _wrapped = new(() => wrap!(inner!.Database));
+
     public event EventHandler? OnConnectionFailed
     {
         add => inner!.OnConnectionFailed += value;
@@ -30,7 +32,7 @@ internal sealed class DecoratingConnector(IRedisConnector? inner) : IRedisConnec
 
     public Version Version => inner!.Version;
 
-    public IDatabase Database => inner!.Database;
+    public IDatabase Database => wrap is null ? inner!.Database : _wrapped.Value;
 
     public ISubscriber Subscriber => inner!.Subscriber;
 

@@ -85,6 +85,11 @@ internal sealed partial class KeyMoveClient<T>
             }
 
             using var unit = admitted ?? throw Unavailable();
+            if (await LosesToStandardAsync(key, plan.Mode, box, cancellationToken).ConfigureAwait(false))
+            {
+                return WriteOutcome.NotSent;
+            }
+
             var (result, rerun) = await FillOnceAsync(key, value, px, deadline, plan.Mode, unit, box, cancellationToken).ConfigureAwait(false);
             if (!rerun)
             {
@@ -99,6 +104,29 @@ internal sealed partial class KeyMoveClient<T>
             plan = next;
             run += 2;
         }
+    }
+
+    // In copying-back and copied-back N outranks L, and nothing writes N again: a fill of L beside an N that reads stop at would be read by nobody, and its move would replace it.
+    private async ValueTask<bool> LosesToStandardAsync(string key, KeyMoveMode mode, FillBox<T>? box, CancellationToken cancellationToken)
+    {
+        if (mode is not (KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4))
+        {
+            return false;
+        }
+
+        var held = Interpret(await SnapAsync(Standard(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
+        if (held.FallsThrough)
+        {
+            return false;
+        }
+
+        if (box is not null && held.Kind != ReadOutcome.Unavailable)
+        {
+            KeepFillWinner(box, held);
+            box.CachedNull |= held.Stops;
+        }
+
+        return true;
     }
 
     private long? FillMilliseconds(DateTimeOffset? deadline)
@@ -228,7 +256,7 @@ internal sealed partial class KeyMoveClient<T>
         mode == KeyMoveMode.Copying && stale is { MoveSide: MoveSide.InPlace, MoveToken: not null } && !_p.Standard.WritesPreciseFrames;
 
     private bool CreateIsClosed(KeyMoveMode mode) => mode is KeyMoveMode.Unavailable or KeyMoveMode.Union ||
-        (_p.NoOrigin && (mode == KeyMoveMode.Switching || KeyMovePlanning.IsReverseWrite(mode)));
+        (_p.NoOrigin && mode is KeyMoveMode.Switching or KeyMoveMode.ReverseS1);
 
     private byte[]? EncodeFill(T value, bool inPlace, DateTimeOffset? deadline, out WriteLease lease)
     {

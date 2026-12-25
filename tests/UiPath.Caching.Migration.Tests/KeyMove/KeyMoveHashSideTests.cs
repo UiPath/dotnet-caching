@@ -181,7 +181,9 @@ public sealed class KeyMoveHashSideTests(RedisFixture fixture)
         var deadline = move.Kit.Clock.GetUtcNow().AddMinutes(10);
 
         (await move.Client.RefreshAsync("k", CacheExpiry.At(deadline), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
-        await RedisFixture.AssertExpiryAsync(db, key, deadline);
+
+        // In copied-back the hash is moved back first.
+        await RedisFixture.AssertExpiryAsync(move.Source, move.Kit.L("k"), deadline);
     }
 
     [Fact]

@@ -97,6 +97,56 @@ public sealed class KeyMoveRouterTests(RedisFixture fixture)
         node.IsLocal("k").Should().BeTrue();
     }
 
+    // A cached null is a stored value: nothing writes the standard key again on the way back, so the null is the answer.
+    [Theory]
+    [InlineData("S3", true)]
+    [InlineData("S3", false)]
+    [InlineData("S4", true)]
+    [InlineData("S4", false)]
+    public async Task A_fill_beside_a_cached_null_of_the_standard_key_returns_the_null_on_the_way_back(string state, bool noOrigin)
+    {
+        var clock = NewClock();
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, noOrigin: noOrigin, clock: clock, standard: new ItemCodec("null:"u8.ToArray()));
+        await using var node = NodeOf(kit, clock, new FakeBus());
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(state, direction: Reverse);
+
+        var got = await node.Cache.GetOrAddAsync(
+            "k",
+            async _ =>
+            {
+                await kit.Db.StringSetAsync(kit.N("k"), "null:");
+                return new Item("generated");
+            },
+            default,
+            Ct);
+        var filled = await ((ICache<Item>)node.Cache).TryFillAsync(CacheKey.Verbatim("k"), new Item("generated"), TimeSpan.FromMinutes(5), Ct);
+
+        got.Should().BeNull();
+        filled.Should().Be(new FillResult<Item>(FillOutcome.Existed, null));
+        (await kit.GetAsync(kit.N("k"))).Should().Be("null:");
+        (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("S3")]
+    [InlineData("S4")]
+    [InlineData("S5")]
+    public async Task A_fill_beside_a_cached_null_of_the_standard_key_fails_on_the_way_forward(string state)
+    {
+        var clock = NewClock();
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, clock: clock, standard: new ItemCodec("null:"u8.ToArray()));
+        await using var node = NodeOf(kit, clock, new FakeBus());
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(state);
+        await kit.Db.StringSetAsync(kit.N("k"), "null:");
+
+        var filled = await ((ICache<Item>)node.Cache).TryFillAsync(CacheKey.Verbatim("k"), new Item("generated"), TimeSpan.FromMinutes(5), Ct);
+
+        filled.Outcome.Should().Be(FillOutcome.Failed);
+        (await kit.GetAsync(kit.N("k"))).Should().Be("null:");
+    }
+
     [Fact]
     public async Task A_fill_that_wins_stores_the_value_and_replaces_the_fence_of_a_promoter_that_captured_earlier()
     {
@@ -252,18 +302,15 @@ public sealed class KeyMoveRouterTests(RedisFixture fixture)
         node.SourceBackend.Clears.Should().Be(1);
     }
 
-    [Theory]
-    [InlineData("S1")]
-    [InlineData("S3")]
-    [InlineData("S4")]
-    public async Task A_closed_reverse_write_never_falls_back_to_the_source(string state)
+    [Fact]
+    public async Task A_closed_reverse_write_never_falls_back_to_the_source()
     {
         var clock = NewClock();
         await using var kit = await KeyMoveKit.CreateAsync(fixture, noOrigin: true, clock: clock);
         var backend = new Dictionary<string, Item>();
         await using var node = TestNode.Create(new FakeBus(), clock, backend, "kmr" + kit.Unique, library: kit.Client);
         await kit.PrepareAsync("k");
-        await kit.SetStateAsync(state, direction: "rev");
+        await kit.SetStateAsync("S1", direction: "rev");
 
         var write = async () => await node.Cache.SetAsync("k", new Item("v"), default, Ct);
         var delete = async () => await node.Cache.RemoveAsync("k", Ct);
@@ -297,11 +344,11 @@ public sealed class KeyMoveRouterTests(RedisFixture fixture)
         TestNode.Create(bus, clock, [], "kmr" + kit.Unique, library: kit.Client, localCap: localCap ?? TimeSpan.FromMinutes(1));
 
     // What every member answers on a key nothing holds. Off is answered by the plain client, a stub here that takes every write.
-    // Writes are closed in the switch of a cache with no origin, in every reverse stage of one, and in a reverse switch of any cache.
+    // Writes are closed in the switch and in the returning of a cache with no origin, and in a reverse switch of any cache.
     private static string SurfaceAnswers(string state, string direction, bool noOrigin)
     {
         var off = state == KeyMoveStates.Off;
-        var closed = direction == Reverse ? noOrigin || state == KeyMoveStates.Switching : noOrigin && state == KeyMoveStates.Switching;
+        var closed = state == KeyMoveStates.Switching ? direction == Reverse || noOrigin : direction == Reverse && noOrigin && state == KeyMoveStates.Preparing;
         var write = SurfaceResults.Of(!closed);
         return string.Join(
             ' ',

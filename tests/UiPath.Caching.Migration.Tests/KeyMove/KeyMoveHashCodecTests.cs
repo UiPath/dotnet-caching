@@ -69,6 +69,19 @@ public sealed class KeyMoveHashCodecTests(RedisFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_field_the_library_counts_its_writes_in_does_not_count_against_the_field_cap()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");
+        var standard = Binding(cacheNulls: false).Standard;
+        var stored = (await StoredAsync(Codec(false), Fields(FieldCap))).Where(field => field.Key != "_version_").Append(new("_version_", "7"u8.ToArray())).ToArray();
+
+        var decoded = standard.DecodeFields(stored);
+
+        decoded.Class.Should().Be(DecodeClass.Ok);
+        decoded.Fields.Should().HaveCount(FieldCap);
+    }
+
+    [Fact]
     public async Task An_unreadable_hash_above_the_field_cap_is_too_large_like_a_readable_one_and_at_the_cap_it_is_unreadable()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Redis at 127.0.0.1:6379) to run.");

@@ -18,7 +18,7 @@ RUN_REDIS_INTEGRATION_TESTS=1 dotnet test --solution UiPath.Caching.slnx
 
 Without `RUN_REDIS_INTEGRATION_TESTS=1` the Redis-backed tests skip and the rest of the suite runs.
 
-Four classes and one test of `UiPath.Caching.Migration.Tests` need a primary with a replica and fail on the single server above: `KeyMoveLifecycleTests`, `KeyMoveRestoreTests`, `KeyMoveStandardLeftoverTests`, `RouterWithoutSourceMoveTests` and `ClockSkewAlertTests.Writes_are_not_refused_while_a_clock_is_past_the_bound`. Start one with `servers=$(eng/keymove-kit.sh up replica) && eval "$servers"`, which also sets the connection strings the tests read. The script runs its containers on the host network, so turn on host networking first on Docker Desktop.
+Five classes and one test of `UiPath.Caching.Migration.Tests` need a primary with a replica and fail on the single server above: `GroupRollbackTests`, `KeyMoveLifecycleTests`, `KeyMoveRestoreTests`, `KeyMoveStandardLeftoverTests`, `RouterWithoutSourceMoveTests` and `ClockSkewAlertTests.Writes_are_not_refused_while_a_clock_is_past_the_bound`. Start one with `servers=$(eng/keymove-kit.sh up replica) && eval "$servers"`, which also sets the connection strings the tests read. The script runs its containers on the host network, so turn on host networking first on Docker Desktop.
 
 ## Pull requests
 

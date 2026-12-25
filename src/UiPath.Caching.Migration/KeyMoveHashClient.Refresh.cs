@@ -44,7 +44,7 @@ internal sealed partial class KeyMoveHashClient<T>
             return await PlainRefreshAsync(key, expiry, metadata, withOptions, cancellationToken).ConfigureAwait(false);
         }
 
-        ThrowIfNoOriginReverseWrite(plan.Mode);
+        ThrowIfNoOriginReturning(plan.Mode);
         if (RefreshMetadataRefused(metadata, plan))
         {
             return WriteOutcome.NotSent;
@@ -143,9 +143,8 @@ internal sealed partial class KeyMoveHashClient<T>
                 case KeyMoveMode.ReverseS1:
                     // The side that holds the key, N first; an extension lost against a concurrent replace is harmless.
                     return Judged(await ExpireEitherAsync(data, n, l, unit, at, null, clearOfN, clearOfL, inPlace).ConfigureAwait(false), unit);
-                case KeyMoveMode.ReverseS4:
-                    return Judged(await ExpireEitherAsync(data, l, n, unit, at, ReverseFence(data, l), clearOfL, clearOfN, inPlace).ConfigureAwait(false), unit);
                 case KeyMoveMode.ReverseS3:
+                case KeyMoveMode.ReverseS4:
                     return await RefreshReverseAsync(key, at, clearOfL, unit, data, cancellationToken).ConfigureAwait(false);
                 default:
                     return await RefreshForwardAsync(key, at, clearOfN, unit, data, cancellationToken).ConfigureAwait(false);
@@ -232,7 +231,9 @@ internal sealed partial class KeyMoveHashClient<T>
             }
         }
 
-        return (WriteOutcome.NotSent, false);
+        return await IsMovedBackAsync(key, cancellationToken).ConfigureAwait(false)
+            ? Judged(await ExpireAsync(data, l, unit, at, ReverseFence(data, l), clear).ConfigureAwait(false), unit)
+            : (WriteOutcome.NotSent, false);
     }
 
     // The first side, then the other when the first holds no hash.

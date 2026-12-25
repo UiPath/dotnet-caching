@@ -20,7 +20,7 @@ public sealed class HashMoverTests(RedisFixture fixture)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, clock: new ManualTimeProvider(Start));
         await Seed(kit, "S3");
-        var target = new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion);
+        var target = new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion);
 
         var result = await target.MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
 
@@ -38,7 +38,7 @@ public sealed class HashMoverTests(RedisFixture fixture)
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync("S3");
 
-        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
+        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
 
         result.Should().Be(MoveResult.Drain);
     }
@@ -49,7 +49,7 @@ public sealed class HashMoverTests(RedisFixture fixture)
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, clock: new ManualTimeProvider(Start), noOrigin: true, maxFields: 2);
         await Seed(kit, "S3");
 
-        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
+        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
 
         result.SkipReason.Should().Be("too_large");
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeTrue();
@@ -62,7 +62,7 @@ public sealed class HashMoverTests(RedisFixture fixture)
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, clock: new ManualTimeProvider(Start), mappable: _ => false);
         await Seed(kit, "S3");
 
-        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
+        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
 
         result.SkipReason.Should().Be("unreadable");
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeTrue();
@@ -75,7 +75,7 @@ public sealed class HashMoverTests(RedisFixture fixture)
         await Seed(kit, "S3");
         kit.Kit.Connected = false;
 
-        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
+        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
 
         result.SkipReason.Should().Be("unavailable");
         kit.Kit.Schedule.Steps.Should().BeEmpty();
@@ -87,7 +87,7 @@ public sealed class HashMoverTests(RedisFixture fixture)
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, clock: new ManualTimeProvider(Start));
         await Seed(kit, "S3");
 
-        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion).MoveAsync("k", TimeSpan.Zero, "older", AlwaysOwned.Instance, null, Ct);
+        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion).MoveAsync("k", TimeSpan.Zero, "older", AlwaysOwned.Instance, null, Ct);
 
         result.SkipReason.Should().Be("identity");
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeTrue();
@@ -100,7 +100,7 @@ public sealed class HashMoverTests(RedisFixture fixture)
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, clock: new ManualTimeProvider(Start));
         await Seed(kit, "S1");
 
-        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
+        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
 
         result.SkipReason.Should().Be("identity");
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeTrue();
@@ -112,7 +112,7 @@ public sealed class HashMoverTests(RedisFixture fixture)
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, clock: new ManualTimeProvider(Start));
         await Seed(kit, "S3");
 
-        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, new Lost(), null, Ct);
+        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, new Lost(), null, Ct);
 
         result.SkipReason.Should().Be(MoveResult.OwnershipLost);
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeTrue();
@@ -538,7 +538,7 @@ public sealed class HashMoverTests(RedisFixture fixture)
             }
         };
 
-        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
+        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
 
         result.SkipReason.Should().Be("changing");
         kit.Kit.Schedule.Steps.Count(s => s == SchedulePointStep.Capture).Should().Be(3);
@@ -551,7 +551,7 @@ public sealed class HashMoverTests(RedisFixture fixture)
         await Seed(kit, "S3");
         await kit.Db.HashSetAsync(kit.Kit.Control("k"), kit.Kit.Field("k"), $"{kit.Kit.Id}|n0");
 
-        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
+        var result = await new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
 
         result.Should().Be(MoveResult.Drain);
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse("the helper of the client deleted the older copy");
@@ -569,7 +569,7 @@ public sealed class HashMoverTests(RedisFixture fixture)
         await kit.Db.HashSetAsync(kit.Kit.Control("k"), kit.Kit.Field("k"), $"{kit.Kit.Id}|n0");
         var promotion = new HashPromotion<Item>(kit.Client.Parts, new HashReads<Item>(kit.Client.Parts), kit.Client.Hints, new Answer(unavailable ? SupersessionAction.Skip : SupersessionAction.Retry));
 
-        var result = await new HashMover<Item>(kit.Client.Parts, promotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
+        var result = await new HashMover<Item>(kit.Client.Parts, promotion, kit.Client.ReversePromotion).MoveAsync("k", TimeSpan.Zero, kit.Kit.Id, AlwaysOwned.Instance, null, Ct);
 
         if (unavailable)
         {
@@ -586,11 +586,12 @@ public sealed class HashMoverTests(RedisFixture fixture)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, clock: new ManualTimeProvider(Start));
 
-        ((Func<object>)(() => new HashMover<Item>(null!, kit.Client.Promotion))).Should().Throw<ArgumentNullException>();
-        ((Func<object>)(() => new HashMover<Item>(kit.Client.Parts, null!))).Should().Throw<ArgumentNullException>();
+        ((Func<object>)(() => new HashMover<Item>(null!, kit.Client.Promotion, kit.Client.ReversePromotion))).Should().Throw<ArgumentNullException>();
+        ((Func<object>)(() => new HashMover<Item>(kit.Client.Parts, null!, kit.Client.ReversePromotion))).Should().Throw<ArgumentNullException>();
+        ((Func<object>)(() => new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, null!))).Should().Throw<ArgumentNullException>();
     }
 
-    private static HashMover<Item> Target(KeyMoveHashKit kit) => new(kit.Client.Parts, kit.Client.Promotion);
+    private static HashMover<Item> Target(KeyMoveHashKit kit) => new(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion);
 
     private static async Task Seed(KeyMoveHashKit kit, string state)
     {

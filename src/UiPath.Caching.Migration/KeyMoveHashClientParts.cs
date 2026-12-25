@@ -19,6 +19,9 @@ internal sealed record KeyMoveHashClientParts<T>(
 {
     public KeyMoveOptions Options { get; init; } = new();
 
+    /// <summary>One standard key can serve several versions that each have an in-place key of their own, and there is no origin to load the others from. A move back would leave the value to one of them, so the keys stay standard and the writes stay closed.</summary>
+    public bool KeepsStandard => NoOrigin && Plane.CanShareStandardKeys(CacheId);
+
     /// <summary>False leaves the retries to the caller of <c>RunDueAsync</c>.</summary>
     public bool RunRetriesInBackground { get; init; } = true;
 
@@ -39,6 +42,9 @@ internal sealed record KeyMoveHashClientParts<T>(
 
     public KeyMoveData? SourceOrShared(KeyMoveData destination) =>
         SourceData is { } source ? source() : destination;
+
+    /// <summary>The check the mover makes before it moves a standard key back; only for a key that is on its standard key now.</summary>
+    public bool CanMoveBack(string key) => Plane.CanMoveBack(Group, CacheId, StandardKey(key));
 
     /// <summary>The parts of another version of the cache: the same steps over that version's L and N.</summary>
     public KeyMoveHashClientParts<T> ForVersion(string version, Func<string, string, string> versionedKey, Func<string, string, string>? standardOf, IHashPathClient<T> plain) =>

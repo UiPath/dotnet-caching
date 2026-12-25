@@ -29,7 +29,7 @@ internal sealed class KeyMoveValueClasses : IValueClassifier
     public void AddHash<T>(string cacheId, KeyMoveHashBinding<T> binding)
         where T : class =>
         _caches[cacheId] = (side, length) => Droppable(
-            KeyMoveHashSize.OfLength(length, binding.MaxHashFields),
+            KeyMoveHashSize.OfLength(length, side == MoveSide.Standard ? KeyMoveHashSize.StandardCap(binding.MaxHashFields) : binding.MaxHashFields),
             binding.NoOrigin,
             (side == MoveSide.Standard ? binding.InPlace : binding.Standard).CachesNulls);
 

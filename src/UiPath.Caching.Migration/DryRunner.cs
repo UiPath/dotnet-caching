@@ -337,14 +337,13 @@ internal sealed class DryRunner
         }
 
         var inventory = run.Of(cacheId);
-        if (_space.KindOf(_group, cacheId) == KeyMoveKind.Hash && (_side == MoveSide.Standard || !_targets.ContainsKey(cacheId)))
+        if (_space.KindOf(_group, cacheId) == KeyMoveKind.Hash && !_targets.ContainsKey(cacheId))
         {
             inventory.Count(DryRunClasses.Hash);
         }
         else if (_side == MoveSide.Standard)
         {
-            var movable = inspection.Map().Movable;
-            inventory.Count(movable ? DryRunClasses.Movable : DryRunClasses.Unmappable);
+            inventory.Count(StandardClass(inspection, cacheId));
         }
         else
         {
@@ -352,6 +351,16 @@ internal sealed class DryRunner
         }
 
         return Task.CompletedTask;
+    }
+
+    private string StandardClass(KeyInspection inspection, string cacheId)
+    {
+        if (_targets.TryGetValue(cacheId, out var target) && !target.MovesBack)
+        {
+            return DryRunClasses.NoReverse;
+        }
+
+        return inspection.Map().Movable ? DryRunClasses.Movable : DryRunClasses.Unmappable;
     }
 
     // The drain refuses to finish while such a key exists, so the report counts it against the cache it blocks and says so.

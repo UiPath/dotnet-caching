@@ -8,6 +8,9 @@ internal interface IMoveTarget
     /// <summary>The cache declares <c>NoOrigin</c>, so <c>MoveMinTtl</c> never applies to it.</summary>
     bool NoOrigin { get; }
 
+    /// <summary>False when <see cref="MoveBackAsync"/> refuses every key of the cache.</summary>
+    bool MovesBack => false;
+
     ValueTask<MoveResult> MoveAsync(string key, TimeSpan minTtl, string identity, IMoveOwnership ownership, Action<long, long>? observeSourceTtl, CancellationToken cancellationToken);
 
     /// <summary>Reads what the mover would find at <paramref name="key"/> and writes nothing: no fence, no publish, no delete, no counter.</summary>
@@ -18,5 +21,5 @@ internal interface IMoveTarget
 
     /// <summary>The reverse move of a key found by a scan of N to L, with no minimum life.</summary>
     ValueTask<MoveResult> MoveBackAsync(string key, string identity, IMoveOwnership ownership, CancellationToken cancellationToken) =>
-        ValueTask.FromResult(MoveResult.Skip("no_reverse"));
+        ValueTask.FromResult(MoveResult.Skip(MoveResult.NoReverse));
 }

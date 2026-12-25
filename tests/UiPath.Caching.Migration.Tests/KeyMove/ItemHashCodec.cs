@@ -41,7 +41,7 @@ internal sealed class ItemHashCodec(bool cachesNulls = false, bool systemFields 
     public DecodedHash<Item> DecodeFields(IReadOnlyCollection<KeyValuePair<string, byte[]>> stored, bool capped = true)
     {
         var length = stored.Count;
-        if (capped && KeyMoveHashSize.Of(length, maxFields) == DecodeClass.TooLarge)
+        if (capped && KeyMoveHashSize.Of(stored.Count(e => e.Key is not ("_version_" or "_metadata_")), maxFields) == DecodeClass.TooLarge)
         {
             return DecodedHash<Item>.Of(DecodeClass.TooLarge, length);
         }

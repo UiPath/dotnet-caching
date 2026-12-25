@@ -99,13 +99,19 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         try
         {
             var plan = KeyMovePlanning.PlanFor(parts.Plane, parts.Group, parts.CacheId, write: false);
-            var promotes = reverse ? KeyMovePlanning.PromotesReverse(plan) : plan.Mode is KeyMoveMode.Copying or KeyMoveMode.Copied;
+            var promotes = reverse ? KeyMovePlanning.MovesBack(plan) : plan.Mode is KeyMoveMode.Copying or KeyMoveMode.Copied;
             if (!promotes || (move is not null && plan.Act?.Id != move.Identity))
             {
                 return HashPromotionResult<T>.Of(HashPromotionStatus.Replan);
             }
 
-            var promotionFlavour = reverse ? HashPromotionFlavour.Ensure : flavour;
+            // The mover checks the key before it comes here.
+            if (reverse && move is null && !parts.CanMoveBack(key))
+            {
+                return HashPromotionResult<T>.Of(HashPromotionStatus.Unreadable);
+            }
+
+            var promotionFlavour = reverse && flavour == HashPromotionFlavour.Read ? HashPromotionFlavour.Ensure : flavour;
             var attempt = 0;
             while (true)
             {
@@ -124,7 +130,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         }
     }
 
-    // N is the authority in reverse, so a reverse run never drops it.
+    // N is the authority in reverse, so only the mover drops one there.
     private bool DropAllowed(KeyMovePlan plan) => !reverse && plan.Mode is KeyMoveMode.Copying or KeyMoveMode.Copied && KeyMoveValueClasses.Droppable(DecodeClass.TooLarge, parts.NoOrigin, false);
 
     private void Count(string counter) => RouterTelemetry.CountMove(counter, parts.CacheId, parts.Group);
@@ -134,7 +140,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         var l = parts.InPlaceKey(key);
         var n = parts.StandardKey(key);
         var identity = plan.Identity;
-        var ensure = flavour == HashPromotionFlavour.Ensure;
+        var ensure = flavour != HashPromotionFlavour.Read;
 
         // A merge has probed L itself. A read goes N on a replica, N on the master, the hint, then the probe, so a genuine miss makes no fence.
         if (!ensure)
@@ -183,7 +189,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
                 return await UnpromotedAsync(key, ensure, fields, cancellationToken).ConfigureAwait(false);
             }
 
-            using var pass = NewPass(key, ensure, plan, attempt, unit, source, destination, (fields, move));
+            using var pass = NewPass(key, flavour, plan, attempt, unit, source, destination, (fields, move));
             return await RunUnitAsync(pass, cancellationToken).ConfigureAwait(false);
         }
     }
@@ -223,7 +229,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         return await ConfirmPublishedAsync(pass, cancellationToken).ConfigureAwait(false);
     }
 
-    private PromotionPass NewPass(string key, bool ensure, KeyMovePlan plan, int attempt, AdmittedUnit unit, KeyMoveData source, KeyMoveData destination, (string[]? Fields, MoveRequest? Move) context)
+    private PromotionPass NewPass(string key, HashPromotionFlavour flavour, KeyMovePlan plan, int attempt, AdmittedUnit unit, KeyMoveData source, KeyMoveData destination, (string[]? Fields, MoveRequest? Move) context)
     {
         var l = parts.InPlaceKey(key);
         var n = parts.StandardKey(key);
@@ -231,7 +237,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         var fence = reverse ? toData.Names.ReverseFence(to) : toData.Names.ForwardFence(to);
         var keys = new FencedKeys(fence, to, toData.Names.ControlFor(parts.Group, to));
         var control = fromData.Names.ControlFor(parts.Group, from);
-        return new PromotionPass(key, from, to, plan, ensure, attempt, unit, fromData, toData, keys, control) { Fields = context.Fields, Move = context.Move };
+        return new PromotionPass(key, from, to, plan, flavour, attempt, unit, fromData, toData, keys, control) { Fields = context.Fields, Move = context.Move };
     }
 
     // The capture, never in parallel with the snapshot of L. The bound counts from before CAP is sent, so a delayed CAP reply counts.
@@ -271,7 +277,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
     {
         var observe = pass.Move?.ObserveSourceTtl;
         var requestedAt = observe is null ? 0 : parts.Clock.GetUtcNow().ToUnixTimeMilliseconds();
-        var snap = await reads.SnapAsync(pass.SourceData, pass.Source, replica: false, SchedulePointStep.ReadSource, cancellationToken, parts.MaxHashFields, propagateFailures: pass.Move is not null, measureCappedTtl: pass.Move is not null).ConfigureAwait(false);
+        var snap = await reads.SnapAsync(pass.SourceData, pass.Source, replica: false, SchedulePointStep.ReadSource, cancellationToken, reverse ? KeyMoveHashSize.StandardCap(parts.MaxHashFields) : parts.MaxHashFields, propagateFailures: pass.Move is not null, measureCappedTtl: pass.Move is not null).ConfigureAwait(false);
         if (snap is { Kind: ReadOutcome.Found, TtlMs: >= 0 })
         {
             observe?.Invoke(snap.TtlMs, requestedAt);
@@ -286,7 +292,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
 
         if (snap.Kind == ReadOutcome.Unreadable)
         {
-            return UnreadableSource(snap, pass.Fields);
+            return await UnreadableSourceAsync(pass, cancellationToken).ConfigureAwait(false);
         }
 
         if (snap.Kind != ReadOutcome.Found)
@@ -305,16 +311,51 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
     private async ValueTask<HashPromotionResult<T>> AbsentSourceAsync(PromotionPass pass, CancellationToken cancellationToken) =>
         pass.Ensure ? Done(ReadOutcome.Absent) : Done(await MissAsync(pass.Key, pass.Target, pass.Plan.Identity, pass.Fields, cancellationToken).ConfigureAwait(false));
 
-    private HashPromotionResult<T> UnreadableSource(HashSnap snap, string[]? fields)
+    private async ValueTask<HashPromotionResult<T>> UnreadableSourceAsync(PromotionPass pass, CancellationToken cancellationToken)
     {
-        var read = HashReads<T>.RecoverFields(snap, parts.InPlace, fields);
-        if (read.Kind == ReadOutcome.Unreadable)
+        var snap = pass.Snap;
+
+        // The way back asks for every field, so its caller knows whether a read could still serve one.
+        var read = reverse
+            ? HashReads<T>.RecoverFields(snap, parts.Standard, snap.Entries?.Select(e => e.Name.ToString()).ToArray())
+            : HashReads<T>.RecoverFields(snap, parts.InPlace, pass.Fields);
+        if (reverse || read.Kind == ReadOutcome.Unreadable)
         {
             Count(RouterTelemetry.KeyMoveUnreadableSource);
         }
 
-        return HashPromotionResult<T>.Of(HashPromotionStatus.Unreadable, read);
+        return pass.Replaces && read.Kind != ReadOutcome.Found
+            ? await ClearSourceAsync(pass, cancellationToken).ConfigureAwait(false)
+            : HashPromotionResult<T>.Of(HashPromotionStatus.Unreadable, read);
     }
+
+    // An older L that N hides goes before N, so no step exposes it; an L that reads go on to is the value of the key and stays.
+    private async ValueTask<HashPromotionResult<T>> ClearSourceAsync(PromotionPass pass, CancellationToken cancellationToken)
+    {
+        if (pass.Snap.Entries is null)
+        {
+            pass.OtherType = await pass.SourceData.Scripts.OtherSourceTypeAsync(pass.Source, RedisType.Hash).ConfigureAwait(false);
+            if (pass.OtherType is null)
+            {
+                // No delete takes N, so L stays too.
+                return HashPromotionResult<T>.Of(HashPromotionStatus.Unreadable);
+            }
+        }
+
+        if (reverse && !IsPassedOver(pass) && await DeleteOlderTargetAsync(pass, cancellationToken).ConfigureAwait(false) is { } stopped)
+        {
+            return stopped;
+        }
+
+        var deleted = await CompareDeleteAsync(pass, cancellationToken, requireDelete: true).ConfigureAwait(false);
+        var result = deleted == true
+            ? await AbsentSourceAsync(pass, cancellationToken).ConfigureAwait(false)
+            : HashPromotionResult<T>.Of(HashPromotionStatus.Changing, pass.Uncached);
+        return result with { Cleared = pass.Replaces && deleted != false };
+    }
+
+    // Reads go past such an N to L.
+    private bool IsPassedOver(PromotionPass pass) => HashReads<T>.Interpret(pass.Snap, parts.Standard, authoritativeNull: true).FallsThrough;
 
     private async ValueTask<HashPromotionResult<T>?> DecodeSourceAsync(PromotionPass pass, CancellationToken cancellationToken)
     {
@@ -323,7 +364,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         pass.Decoded = decoded;
         if (decoded.Class == DecodeClass.Unreadable)
         {
-            return UnreadableSource(snap, pass.Fields);
+            return await UnreadableSourceAsync(pass, cancellationToken).ConfigureAwait(false);
         }
 
         pass.Expiration = snap.TtlMs < 0 ? null : snap.At.AddMilliseconds(snap.TtlMs);
@@ -362,6 +403,12 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
     private async ValueTask<HashPromotionResult<T>?> StageFieldsAsync(PromotionPass pass, CancellationToken cancellationToken)
     {
         var decoded = pass.Decoded;
+        if (reverse && decoded.Class is DecodeClass.Null or DecodeClass.Expired && IsPassedOver(pass))
+        {
+            // L is the value of the key, so N is only removed: the in-place format may store an empty hash, which would replace that value.
+            return await ClearSourceAsync(pass, cancellationToken).ConfigureAwait(false);
+        }
+
         var fields = FieldsForDestination(decoded);
         pass.Served = fields.Count == 0 ? HashRead<T>.Of(ReadOutcome.Absent) : new HashRead<T>(ReadOutcome.Found, new Dictionary<string, T?>(decoded.Fields, StringComparer.Ordinal), pass.Expiration, decoded.Metadata);
         if (!TryEncodeStaged(decoded, fields, out var staged, out pass.FormatLease))
@@ -373,14 +420,9 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         if (staged.Count == 0)
         {
             // An empty N still takes precedence over an older L. Keep N and block a merge into L.
-            if (reverse)
-            {
-                return HashPromotionResult<T>.Of(HashPromotionStatus.NotPromoted, pass.Uncached);
-            }
-
-            return await CompareDeleteAsync(pass, cancellationToken, requireDelete: true).ConfigureAwait(false)
-                ? await AbsentSourceAsync(pass, cancellationToken).ConfigureAwait(false)
-                : HashPromotionResult<T>.Of(HashPromotionStatus.Changing, pass.Uncached);
+            return reverse && pass.Move is null && !pass.Replaces
+                ? HashPromotionResult<T>.Of(HashPromotionStatus.Unreadable, pass.Uncached)
+                : await ClearSourceAsync(pass, cancellationToken).ConfigureAwait(false);
         }
 
         return parts.Mappable?.Invoke(pass.Key) == false ? HashPromotionResult<T>.Of(HashPromotionStatus.Unreadable, pass.Served) : null;
@@ -443,10 +485,9 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
     // The fields are staged in N's slot and renamed over N as they are, so the expiry is the source's px and no version is minted. Null when the staging or the publish failed.
     private async ValueTask<long?> PublishStagedAsync(PromotionPass pass, CancellationToken cancellationToken)
     {
-        var (data, snap, capture) = (pass.TargetData, pass.Snap, pass.Capture);
+        var (data, snap) = (pass.TargetData, pass.Snap);
         var staging = reverse ? data.Names.ReverseStaging(pass.Target, MoveScripts.NewNonce()) : data.Names.ForwardStaging(pass.Target, MoveScripts.NewNonce());
-        var px = snap.TtlMs < 0 ? MoveScripts.NoExpiry : snap.TtlMs;
-        var publication = new Publication(capture.Token!, capture.Gate!, parts.CacheId, MoveScripts.NewNonce(), (long)Options.FenceTtl.TotalMilliseconds, px, px == MoveScripts.NoExpiry ? MoveScripts.NoExpiry : capture.Tcap, !reverse);
+        var publication = PublicationOf(pass, snap.TtlMs < 0 ? MoveScripts.NoExpiry : snap.TtlMs);
         try
         {
             await reads.At(SchedulePointStep.StageHash).ConfigureAwait(false);
@@ -509,46 +550,38 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         }
 
         var found = await reads.ExistsAsync(pass.TargetData, pass.Target, SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false);
-        var gone = found == true && await CompareDeleteAsync(pass, cancellationToken).ConfigureAwait(false);
+        var gone = found == true && await CompareDeleteAsync(pass, cancellationToken).ConfigureAwait(false) == true;
         return HashPromotionResult<T>.Of(gone ? HashPromotionStatus.Complete : HashPromotionStatus.Changing, pass.Served);
     }
 
-    private async ValueTask<bool> CompareDeleteAsync(PromotionPass pass, CancellationToken cancellationToken, bool requireDelete = false)
+    // Null when the delete got no answer.
+    private async ValueTask<bool?> CompareDeleteAsync(PromotionPass pass, CancellationToken cancellationToken, bool requireDelete = false)
     {
         await reads.At(SchedulePointStep.CompareDelete).ConfigureAwait(false);
         await pass.RequireOwnershipAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var deleted = await pass.SourceData.Scripts.CompareDeleteHashAsync(pass.Source, pass.Control, pass.Unit.Id, pass.Snap.Entries!, pass.StillOwned).ConfigureAwait(false);
+            var scripts = pass.SourceData.Scripts;
+            var deleted = pass.OtherType is { } type
+                ? await scripts.SourceDeleteOtherTypeAsync(pass.Source, pass.Control, pass.Unit.Id, type).ConfigureAwait(false)
+                : await scripts.CompareDeleteHashAsync(pass.Source, pass.Control, pass.Unit.Id, pass.Snap.Entries!, pass.StillOwned).ConfigureAwait(false);
             return deleted == 1 || (!requireDelete && await reads.ExistsAsync(pass.SourceData, pass.Source, SchedulePointStep.ProbeSource, cancellationToken, propagateFailures: pass.Move is not null).ConfigureAwait(false) == false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException && !IsMoverFailure(ex, pass.Move))
         {
-            return false;
+            return null;
         }
     }
 
     // Oversized hashes are not promoted. With an origin, delete L unconditionally: comparing exceeds the cap, and L permits only deletes once copying begins. Without an origin, serve the hash in place.
     private async ValueTask<HashPromotionResult<T>> OverCapAsync(PromotionPass pass, HashRead<T>? served, CancellationToken cancellationToken)
     {
-        var dropped = false;
-        if (!pass.Ensure && DropAllowed(pass.Plan))
-        {
-            await reads.At(SchedulePointStep.SourceDelete).ConfigureAwait(false);
-            try
-            {
-                dropped = await pass.SourceData.Scripts.SourceDeleteAsync(pass.Source, pass.Control, pass.Unit.Id).ConfigureAwait(false) >= 0;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
-            {
-                _ = ex;
-            }
-        }
-
         if (pass.Ensure)
         {
-            return HashPromotionResult<T>.Of(HashPromotionStatus.TooLarge);
+            return await KeepOverCapAsync(pass, cancellationToken).ConfigureAwait(false);
         }
+
+        var dropped = DropAllowed(pass.Plan) && await DropSourceAsync(pass, cancellationToken).ConfigureAwait(false);
 
         if (served is { } read)
         {
@@ -560,6 +593,57 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
             ? HashPromotionResult<T>.Of(HashPromotionStatus.TooLarge)
             : HashPromotionResult<T>.Of(HashPromotionStatus.TooLarge, (await reads.ReadUnionAsync(pass.Key, withSource: true, pass.Fields, cancellationToken).ConfigureAwait(false)).Read with { Uncached = true });
     }
+
+    // The oversized standard hash stays until the release sweep, which would expose an older in-place copy, so the mover deletes that one first.
+    // The inventory counts fields and never reads a hash, so it would wait for ever for one whose field count does not show that it is too large. The mover drops that one, and the origin loads it again.
+    private async ValueTask<HashPromotionResult<T>> KeepOverCapAsync(PromotionPass pass, CancellationToken cancellationToken)
+    {
+        if (reverse && pass.Move is not null)
+        {
+            if (await DeleteOlderTargetAsync(pass, cancellationToken).ConfigureAwait(false) is { } stopped)
+            {
+                return stopped;
+            }
+
+            if (!pass.Snap.TooLarge && !parts.NoOrigin)
+            {
+                _ = await DropSourceAsync(pass, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return HashPromotionResult<T>.Of(HashPromotionStatus.TooLarge);
+    }
+
+    private async ValueTask<bool> DropSourceAsync(PromotionPass pass, CancellationToken cancellationToken)
+    {
+        await reads.At(SchedulePointStep.SourceDelete).ConfigureAwait(false);
+        await pass.RequireOwnershipAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await pass.SourceData.Scripts.SourceDeleteAsync(pass.Source, pass.Control, pass.Unit.Id, pass.StillOwned).ConfigureAwait(false) >= 0;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException and not OwnershipLostException)
+        {
+            return false;
+        }
+    }
+
+    // Null when the older L is gone under the captured fence; a write that moved the fence keeps its L.
+    private async ValueTask<HashPromotionResult<T>?> DeleteOlderTargetAsync(PromotionPass pass, CancellationToken cancellationToken)
+    {
+        if (AbandonedPromotion(pass) is { } abandoned)
+        {
+            return abandoned;
+        }
+
+        await reads.At(SchedulePointStep.Publish).ConfigureAwait(false);
+        await pass.RequireOwnershipAsync(cancellationToken).ConfigureAwait(false);
+        var deleted = await pass.TargetData.Scripts.DeleteCapturedAsync(pass.Keys, pass.Unit.Id, PublicationOf(pass, MoveScripts.NoExpiry), pass.StillOwned).ConfigureAwait(false);
+        return await JudgePublishedAsync(pass, deleted, cancellationToken).ConfigureAwait(false);
+    }
+
+    private Publication PublicationOf(PromotionPass pass, long px) =>
+        new(pass.Capture.Token!, pass.Capture.Gate!, parts.CacheId, MoveScripts.NewNonce(), (long)Options.FenceTtl.TotalMilliseconds, px, px == MoveScripts.NoExpiry ? MoveScripts.NoExpiry : pass.Capture.Tcap, !reverse);
 
     private async ValueTask<HashPromotionResult<T>> ExistingAsync(PromotionPass pass, HashRead<T>? uncached, CancellationToken cancellationToken)
     {
@@ -610,7 +694,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
             return unread;
         }
 
-        var deleted = type == RedisType.Hash && await CompareDeleteAsync(pass, cancellationToken).ConfigureAwait(false);
+        var deleted = type == RedisType.Hash && await CompareDeleteAsync(pass, cancellationToken).ConfigureAwait(false) == true;
         return HashPromotionResult<T>.Of(deleted ? HashPromotionStatus.Complete : HashPromotionStatus.Changing, served);
     }
 
@@ -673,7 +757,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         }
     }
 
-    private sealed class PromotionPass(string key, string source, string target, KeyMovePlan plan, bool ensure, int attempt, AdmittedUnit unit, KeyMoveData sourceData, KeyMoveData targetData, FencedKeys keys, RedisKey control) : IDisposable
+    private sealed class PromotionPass(string key, string source, string target, KeyMovePlan plan, HashPromotionFlavour flavour, int attempt, AdmittedUnit unit, KeyMoveData sourceData, KeyMoveData targetData, FencedKeys keys, RedisKey control) : IDisposable
     {
         public WriteLease FormatLease;
 
@@ -690,7 +774,10 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
 
         public KeyMovePlan Plan => plan;
 
-        public bool Ensure => ensure;
+        public bool Ensure => flavour != HashPromotionFlavour.Read;
+
+        /// <summary>The caller replaces the whole hash, so it needs no source that cannot be read.</summary>
+        public bool Replaces => flavour == HashPromotionFlavour.Replace;
 
         public int Attempt => attempt;
 
@@ -713,6 +800,9 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         public Capture Capture { get; set; }
 
         public HashSnap Snap { get; set; }
+
+        /// <summary>The type of a source that is no hash and is to be deleted.</summary>
+        public KeyMoveKind? OtherType { get; set; }
 
         public DecodedHash<T> Decoded { get; set; }
 

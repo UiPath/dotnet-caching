@@ -27,6 +27,9 @@ internal static class KnownFieldNames
     /// <summary>The key a topic-wide event carries: it names no entry.</summary>
     public const string AllKeys = "*";
 
+    /// <summary>How many fields <see cref="IsSystemField(string)"/> knows.</summary>
+    public const int SystemFieldCount = 2;
+
     private static readonly byte[] TagsBytes = Encoding.UTF8.GetBytes(TagsKey);
 
     /// <summary>True for any <c>_word_</c> pattern (length &gt;= 3, starts and ends with <c>'_'</c>).</summary>

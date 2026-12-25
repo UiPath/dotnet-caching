@@ -24,7 +24,7 @@ internal sealed partial class KeyMoveHashClient<T>
             return _p.Plain.SetAsync(key, fields, options, cancellationToken);
         }
 
-        ThrowIfNoOriginReverseWrite(plan.Mode);
+        ThrowIfNoOriginReturning(plan.Mode);
         if (MetadataRefused(options.Metadata, plan))
         {
             return ValueTask.FromResult<WriteResult>(WriteOutcome.NotSent);
@@ -129,8 +129,8 @@ internal sealed partial class KeyMoveHashClient<T>
                 return MovedSteps(plan, kind);
             case KeyMoveMode.ReverseS1 when !_p.NoOrigin:
                 return ReverseSourceSteps(kind);
-            case KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4 when !_p.NoOrigin:
-                return CopyingBackSteps(plan, kind, residue);
+            case KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4:
+                return CopyingBackSteps(kind);
             default:
                 return null;
         }
@@ -181,19 +181,6 @@ internal sealed partial class KeyMoveHashClient<T>
         _ => null,
     };
 
-    // In copying-back and copied-back, delete N first, then write L under GL. Merge only where N holds no hash.
-    private static HashWriteStep[] CopyingBackSteps(KeyMovePlan plan, HashWriteKind kind, bool residue) => kind switch
-    {
-        HashWriteKind.Delete => [HashWriteStep.SrcDel, HashWriteStep.BumpDel],
-        HashWriteKind.Replace => [HashWriteStep.SrcDel, HashWriteStep.DstWrite],
-        HashWriteKind.Merge => [HashWriteStep.DstWrite],
-        _ => plan.Mode == KeyMoveMode.ReverseS4 && !residue ? [HashWriteStep.DstFieldsDel] : [HashWriteStep.SrcFieldsDel, HashWriteStep.DstFieldsDel],
-    };
-
-    private static bool NeedsSourceProbe(WriteRun run) =>
-        !run.Applied && (run.Kind == HashWriteKind.Merge && run.Plan.Mode is KeyMoveMode.Copying or KeyMoveMode.Copied or KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4
-            || run.Kind == HashWriteKind.DeleteFields && run.Plan.Mode is KeyMoveMode.Copied or KeyMoveMode.ReverseS4);
-
     // A write of the standard copy with an earlier step: it is fenced, and so are its retries.
     private static bool IsFencedStandard(Form form) =>
         !form.Reverse && form.Steps.Length > 1 && form.Steps.Any(static s => s is HashWriteStep.StandardWrite or HashWriteStep.StandardFieldsDel or HashWriteStep.StandardDel);
@@ -209,15 +196,34 @@ internal sealed partial class KeyMoveHashClient<T>
         return Turn.Again;
     }
 
-    private bool IsNoOriginReverseWrite(KeyMoveMode mode) => _p.NoOrigin && KeyMovePlanning.IsReverseWrite(mode);
+    // returning is the barrier of a cache with no origin.
+    private bool IsNoOriginReturning(KeyMoveMode mode) => _p.NoOrigin && mode == KeyMoveMode.ReverseS1;
 
-    private void ThrowIfNoOriginReverseWrite(KeyMoveMode mode)
+    private void ThrowIfNoOriginReturning(KeyMoveMode mode)
     {
-        if (IsNoOriginReverseWrite(mode))
+        if (IsNoOriginReturning(mode))
         {
             throw Unavailable();
         }
     }
+
+    // In copying-back and copied-back N outranks L. A write of some fields runs only where N holds no hash: deleting the fields of N could empty it, and an older L would be read.
+    // A replace of a cache with no origin runs there too, so it is one step and never deletes the only copy.
+    private HashWriteStep[] CopyingBackSteps(HashWriteKind kind) => kind switch
+    {
+        HashWriteKind.Delete => [HashWriteStep.SrcDel, HashWriteStep.BumpDel],
+        HashWriteKind.DeleteFields => [HashWriteStep.DstFieldsDel],
+        HashWriteKind.Replace when !_p.NoOrigin => [HashWriteStep.SrcDel, HashWriteStep.DstWrite],
+        _ => [HashWriteStep.DstWrite],
+    };
+
+    private bool NeedsSourceProbe(WriteRun run) => run.Plan.Mode switch
+    {
+        KeyMoveMode.Copying => run.Kind == HashWriteKind.Merge,
+        KeyMoveMode.Copied => run.Kind is HashWriteKind.Merge or HashWriteKind.DeleteFields,
+        KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4 => run.Kind is HashWriteKind.Merge or HashWriteKind.DeleteFields || (run.Kind == HashWriteKind.Replace && _p.NoOrigin),
+        _ => false,
+    };
 
     private HashWriteStep[] CopyingSteps(KeyMovePlan plan, HashWriteKind kind, bool residue) => kind switch
     {
@@ -305,7 +311,7 @@ internal sealed partial class KeyMoveHashClient<T>
             var turn = await WriteTurnAsync(run, cancellationToken).ConfigureAwait(false);
             if (turn.Kind == TurnKind.Done)
             {
-                return turn.Result;
+                return turn.Result.Outcome == WriteOutcome.NotSent && run.Applied ? Typed(WriteOutcome.Unknown) : turn.Result;
             }
 
             if (run.RefusedUnder is not { } refused)
@@ -374,7 +380,7 @@ internal sealed partial class KeyMoveHashClient<T>
             return Turn.Done(await PlainAsync(run, cancellationToken).ConfigureAwait(false));
         }
 
-        if (IsNoOriginReverseWrite(run.Plan.Mode))
+        if (IsNoOriginReturning(run.Plan.Mode))
         {
             return ClosedWrite(run);
         }
@@ -403,7 +409,7 @@ internal sealed partial class KeyMoveHashClient<T>
             return Turn.Proceed;
         }
 
-        var (probeRefusal, replanned, probedResidue) = await ProbeSourceAsync(run.KeyName, run.Kind, run.Plan, cancellationToken).ConfigureAwait(false);
+        var (probeRefusal, replanned, probedResidue) = await ProbeSourceAsync(run, cancellationToken).ConfigureAwait(false);
         if (probeRefusal is { } refused)
         {
             return Turn.Done(refused);
@@ -414,7 +420,7 @@ internal sealed partial class KeyMoveHashClient<T>
             Count(RouterTelemetry.KeyMoveIdentityRerun);
             if (run.Number >= _options.MaxReruns)
             {
-                throw Unavailable();
+                return ClosedWrite(run);
             }
 
             run.Plan = PlanFor(write: true);
@@ -526,7 +532,7 @@ internal sealed partial class KeyMoveHashClient<T>
         }
 
         run.Attempted = true;
-        run.Applied |= form.MarkerValue is not null || form.TargetDeleted;
+        run.Applied |= form.Landed || form.MarkerValue is not null;
         run.RefusedUnder = unit.Refused ? (unit.Ep, unit.Id) : null;
         Count(RouterTelemetry.KeyMoveIdentityRerun);
         if (run.Number >= _options.MaxReruns)
@@ -576,9 +582,10 @@ internal sealed partial class KeyMoveHashClient<T>
         _ => _p.Plain.SetAsync(run.KeyName, run.Fields!, run.Options, cancellationToken),
     };
 
-    // For merges in copying and copied, and field-delete residue checks in copied. A partial N hides unmerged L fields, so merges wait for promotion.
-    private async ValueTask<(WriteResult? Refused, bool Replan, bool Residue)> ProbeSourceAsync(string key, HashWriteKind kind, KeyMovePlan plan, CancellationToken cancellationToken)
+    // For merges in copying and copied, field-delete residue checks in copied, and the writes that wait for N to be moved back. A partial copy hides the fields of the other side that are not in it.
+    private async ValueTask<(WriteResult? Refused, bool Replan, bool Residue)> ProbeSourceAsync(WriteRun run, CancellationToken cancellationToken)
     {
+        var (key, kind, plan) = (run.KeyName, run.Kind, run.Plan);
         var reverse = KeyMovePlanning.IsReverseWrite(plan.Mode);
         var data = reverse ? _p.Destination : _p.Source;
         var present = await _reads.ExistsAsync(data, reverse ? Standard(key) : InPlace(key), SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
@@ -587,18 +594,19 @@ internal sealed partial class KeyMoveHashClient<T>
             return (WriteOutcome.NotSent, false, false);
         }
 
-        if (kind == HashWriteKind.DeleteFields || present == false)
+        if (present == false || (kind == HashWriteKind.DeleteFields && !reverse))
         {
             return (null, false, present == true);
         }
 
-        // N holds the hash: copied-back has no promoter, so merging on L would hide N's fields. copying-back promotes it first.
-        if (plan.Mode == KeyMoveMode.ReverseS4)
+        // N holds the hash and would hide a write of L: in copied-back only a whole write and a refresh move it back.
+        if (plan.Mode == KeyMoveMode.ReverseS4 && kind != HashWriteKind.Replace)
         {
             return (Blocked("reverse_residue"), false, true);
         }
 
         var promotion = reverse ? _reversePromotion : _promotion;
+        var flavour = reverse && kind == HashWriteKind.Replace ? HashPromotionFlavour.Replace : HashPromotionFlavour.Ensure;
 
         if (plan.Mode == KeyMoveMode.Copied)
         {
@@ -608,7 +616,8 @@ internal sealed partial class KeyMoveHashClient<T>
 
         for (var attempt = 0; attempt < MaxEnsureAttempts; attempt++)
         {
-            var promoted = await promotion.PromoteAsync(key, HashPromotionFlavour.Ensure, cancellationToken).ConfigureAwait(false);
+            var promoted = await promotion.PromoteAsync(key, flavour, cancellationToken).ConfigureAwait(false);
+            run.Applied |= promoted.Cleared;
             switch (promoted.Status)
             {
                 case HashPromotionStatus.Complete:
@@ -624,8 +633,17 @@ internal sealed partial class KeyMoveHashClient<T>
             }
         }
 
-        return (Blocked("changing"), false, true);
+        return await AfterLastAttemptAsync(key, reverse, cancellationToken).ConfigureAwait(false);
     }
+
+    private async ValueTask<(WriteResult? Refused, bool Replan, bool Residue)> AfterLastAttemptAsync(string key, bool reverse, CancellationToken cancellationToken) =>
+        reverse && await IsMovedBackAsync(key, cancellationToken).ConfigureAwait(false)
+            ? (null, false, false)
+            : (Blocked("changing"), false, true);
+
+    // The last move back may have succeeded, and its answer may be what was lost.
+    private async ValueTask<bool> IsMovedBackAsync(string key, CancellationToken cancellationToken) =>
+        await _reads.ExistsAsync(_p.Destination, Standard(key), SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false) == false;
 
     private WriteResult Blocked(string reason)
     {
@@ -647,6 +665,8 @@ internal sealed partial class KeyMoveHashClient<T>
             {
                 return stopped;
             }
+
+            form.Landed = true;
         }
 
         await FinishMarkAsync(form).ConfigureAwait(false);
@@ -685,7 +705,6 @@ internal sealed partial class KeyMoveHashClient<T>
     // The identity changed: the whole unit runs again under the new rules, never retried under the old one.
     private (WriteResult Result, bool Rerun) IdentityChanged(Form form, AdmittedUnit unit, int index)
     {
-        form.TargetDeleted = index != 0 && form.DeletesTargetFirst;
         if (unit.Readmit())
         {
             return (default, true);
@@ -861,7 +880,6 @@ internal sealed partial class KeyMoveHashClient<T>
             HashWriteStep.SrcDel => data.Scripts.SourceDeleteAsync(Key(key), control, form.Id),
             HashWriteStep.SrcWrite when form.Reverse => data.Scripts.HashWriteAsync(Key(key), control, form.Id, form.Counting(form.Standard!)),
             HashWriteStep.SrcWrite => data.Scripts.HashWriteAsync(Key(key), control, form.Id, new ControlledHashWrite(form.InPlace!, form.Mode, form.ExpireAt)),
-            HashWriteStep.SrcFieldsDel when form.Reverse => data.Scripts.HashDeleteFieldsAsync(Key(key), control, form.Id, form.Fields(), KnownFieldNames.VersionKey, form.Seed),
             _ => data.Scripts.HashDeleteFieldsAsync(Key(key), control, form.Id, form.Fields()),
         };
     }
@@ -1081,9 +1099,6 @@ internal sealed partial class KeyMoveHashClient<T>
         /// <summary>The form of returning: L is deleted under GL before N is written or deleted.</summary>
         public bool DeletesTargetFirst => Steps[0] == HashWriteStep.BumpDel;
 
-        /// <summary>The form of returning was refused after it deleted L.</summary>
-        public bool TargetDeleted { get; set; }
-
         /// <summary>True only while no attempt of this logical write has been sent.</summary>
         public bool First { get; init; }
 
@@ -1096,6 +1111,9 @@ internal sealed partial class KeyMoveHashClient<T>
 
         /// <summary>The marker this attempt's marked write wrote, as the script answered it.</summary>
         public string? MarkerValue { get; set; }
+
+        /// <summary>A step of the form applied.</summary>
+        public bool Landed { get; set; }
 
         public string? MarkerField { get; set; }
 

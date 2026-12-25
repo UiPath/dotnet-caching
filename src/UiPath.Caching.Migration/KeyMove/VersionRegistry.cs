@@ -38,6 +38,11 @@ internal sealed class VersionRegistry
     public bool SharesStandardKeys(string cacheId) =>
         _read.TryGetValue(cacheId, out var snapshot) && snapshot.HasSharedStandardKeys;
 
+    /// <summary>True for a versioned cache that is registered with compatible versions, whose live versions share a standard key, or whose version set has not been read yet.</summary>
+    public bool CanShareStandardKeys(string cacheId) =>
+        Array.Find(_caches, c => c.Name == cacheId) is { } cache
+        && (cache.CompatibleWith is { Count: > 0 } || !_read.TryGetValue(cacheId, out var snapshot) || snapshot.HasSharedStandardKeys);
+
     /// <summary>A live member using the given standard-key anchor, for a reverse move when the anchor version itself is gone.</summary>
     public string? LiveMemberOf(string cacheId, string anchor) =>
         _read.TryGetValue(cacheId, out var snapshot) && snapshot.LiveByAnchor.TryGetValue(anchor, out var version) ? version : null;

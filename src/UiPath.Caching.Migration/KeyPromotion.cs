@@ -109,20 +109,16 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
         KeyExistence.ExistsAsync(_p.Plane, null, key, _p.Schedule, step, false, cancellationToken);
 
     /// <summary>Promotes <paramref name="key"/> under <paramref name="unit"/>, which the caller admitted and disposes.</summary>
-    public ValueTask<PromotionResult<T>> RunAsync(string key, MoverFlavor? mover, AdmittedUnit unit, KeyMoveData data, int attempt, IMoveOwnership ownership, CancellationToken cancellationToken)
-    {
-        if (!MapsReverseTarget(key))
-        {
-            return ValueTask.FromResult(PromotionResult<T>.Of(PromotionKind.Unmappable));
-        }
+    public ValueTask<PromotionResult<T>> RunAsync(string key, MoverFlavor? mover, AdmittedUnit unit, KeyMoveData data, int attempt, IMoveOwnership ownership, CancellationToken cancellationToken) =>
+        MapsReverseTarget(key)
+            ? RunAsync(NewRun(key, mover, unit, data, attempt, ownership), cancellationToken)
+            : ValueTask.FromResult(PromotionResult<T>.Of(PromotionKind.Unmappable));
 
-        var target = _reverse ? _p.InPlaceKey(key) : _p.StandardKey(key);
-        var fence = _reverse ? data.Names.ReverseFence(target) : data.Names.ForwardFence(target);
-        var run = new PromotionRun(key, target, new FencedKeys(fence, target, data.Names.ControlFor(_p.Group, target)), mover, unit, data, attempt, ownership);
-        return _p.SourceLayout is IClearableKeyMoveSource<T> clearable
-            ? RunWithSourceFenceAsync(clearable, run, cancellationToken)
-            : RunCoreAsync(run, cancellationToken);
-    }
+    /// <summary>The promotion of a write that replaces the whole value: a source that no read can serve is deleted instead.</summary>
+    public ValueTask<PromotionResult<T>> RunForReplaceAsync(string key, AdmittedUnit unit, KeyMoveData data, int attempt, CancellationToken cancellationToken) =>
+        MapsReverseTarget(key)
+            ? RunAsync(NewRun(key, null, unit, data, attempt, AlwaysOwned.Instance) with { Replaces = true }, cancellationToken)
+            : ValueTask.FromResult(PromotionResult<T>.Of(PromotionKind.Unmappable));
 
     /// <summary>Classifies <paramref name="key"/> as the mover would meet it, reading L and asking N whether it holds the key, and writes and counts nothing.</summary>
     public async ValueTask<DryRunProbe> ProbeAsync(string key, MoverFlavor mover, bool decode, CancellationToken cancellationToken)
@@ -222,6 +218,18 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
         decoded.Class == DecodeClass.Unreadable ||
         decoded is { Class: not (DecodeClass.Expired or DecodeClass.Null), Value: null };
 
+    private PromotionRun NewRun(string key, MoverFlavor? mover, AdmittedUnit unit, KeyMoveData data, int attempt, IMoveOwnership ownership)
+    {
+        var target = _reverse ? _p.InPlaceKey(key) : _p.StandardKey(key);
+        var fence = _reverse ? data.Names.ReverseFence(target) : data.Names.ForwardFence(target);
+        return new PromotionRun(key, target, new FencedKeys(fence, target, data.Names.ControlFor(_p.Group, target)), mover, unit, data, attempt, ownership);
+    }
+
+    private ValueTask<PromotionResult<T>> RunAsync(PromotionRun run, CancellationToken cancellationToken) =>
+        _p.SourceLayout is IClearableKeyMoveSource<T> clearable
+            ? RunWithSourceFenceAsync(clearable, run, cancellationToken)
+            : RunCoreAsync(run, cancellationToken);
+
     private async ValueTask<PromotionResult<T>> RunWithSourceFenceAsync(IClearableKeyMoveSource<T> source, PromotionRun run, CancellationToken cancellationToken)
     {
         await using var shared = await SourceMoveWriteAdmission.TryAcquireAsync(source, _p.Clock, _p.SourceTimeout, _p.SettleWithin(), wait: run.Mover is not null, cancellationToken).ConfigureAwait(false);
@@ -256,7 +264,9 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
         var deleteStaleTarget = _reverse && run.Mover is not null && skipped is { Kind: PromotionKind.TooLarge };
         if (skipped is { } skip && !deleteStaleTarget)
         {
-            return skip;
+            return run.Replaces && skip.Kind is PromotionKind.Unreadable or PromotionKind.Expired or PromotionKind.NullNotCached
+                ? await ClearSourceAsync(run, capture, snap, cancellationToken).ConfigureAwait(false)
+                : skip;
         }
 
         var uncached = served with { Uncached = true };
@@ -267,7 +277,7 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
 
         if (deleteStaleTarget)
         {
-            return await DeleteOversizedTargetAsync(run, capture, uncached, cancellationToken).ConfigureAwait(false);
+            return await DeleteOlderTargetAsync(run, capture, uncached, cancellationToken).ConfigureAwait(false) ?? PromotionResult<T>.Of(PromotionKind.TooLarge, uncached);
         }
 
         byte[] encoded;
@@ -627,7 +637,13 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
         var oversized = PromotionResult<T>.Of(PromotionKind.TooLarge, read);
         if (_reverse && run.Mover is not null)
         {
-            return await DeleteOversizedTargetAsync(run, capture, read, token).ConfigureAwait(false);
+            if (await DeleteOlderTargetAsync(run, capture, read, token).ConfigureAwait(false) is { } stopped)
+            {
+                return stopped;
+            }
+
+            // N itself is within the limit and only its in-place form is not, so the inventory would wait for it for ever. The origin loads it again.
+            return _p.NoOrigin ? oversized : await DroppedAsync(run, snap, oversized, token).ConfigureAwait(false);
         }
 
         return CanDropFromSource(run, DecodeClass.TooLarge, false)
@@ -664,8 +680,43 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
         return fresh <= _p.Clock.GetUtcNow() ? (inner, 0) : (inner, Math.Max(0, (long)Math.Floor(left.TotalMilliseconds)));
     }
 
-    // The oversized standard value stays until the release sweep. Its older in-place copy must be gone before the pass can count the skip.
-    private async ValueTask<PromotionResult<T>> DeleteOversizedTargetAsync(PromotionRun run, Capture capture, PathRead<T> uncached, CancellationToken cancellationToken)
+    // N cannot move, and its caller replaces it. An older L that N hides goes first, or a reader would meet it; an L that reads go on to is the value of the key and stays.
+    private async ValueTask<PromotionResult<T>> ClearSourceAsync(PromotionRun run, Capture capture, KeyMoveSnap snap, CancellationToken cancellationToken)
+    {
+        var n = _source.Key(run.Key);
+        KeyMoveKind? otherType = null;
+        if (snap.Kind != ReadOutcome.Found)
+        {
+            otherType = await run.Data.Scripts.OtherSourceTypeAsync(n, RedisType.String).ConfigureAwait(false);
+            if (otherType is null)
+            {
+                // No delete takes N, so L stays too.
+                return PromotionResult<T>.Of(PromotionKind.Unreadable, ReadOutcome.Unreadable);
+            }
+        }
+
+        var read = Interpret(snap, _source.Codec, authoritativeNull: true, movedSource: _p.SourceLayout is not null);
+        if (!read.FallsThrough && await DeleteOlderTargetAsync(run, capture, read, cancellationToken).ConfigureAwait(false) is { } stopped)
+        {
+            return stopped;
+        }
+
+        await At(SchedulePointStep.CompareDelete).ConfigureAwait(false);
+        try
+        {
+            var deleted = otherType is { } type
+                ? await run.Data.Scripts.SourceDeleteOtherTypeAsync(n, run.Data.Names.ControlFor(_p.Group, n), run.Unit.Id, type).ConfigureAwait(false)
+                : await _source.CompareDeleteAsync(run.Key, run.Unit.Id, snap.Bytes ?? []).ConfigureAwait(false);
+            return PromotionResult<T>.Of(PromotionKind.SourceAbsent) with { Cleared = deleted == 1 };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
+        {
+            return PromotionResult<T>.Of(PromotionKind.Unavailable) with { Cleared = true, UnconfirmedDelete = true };
+        }
+    }
+
+    // Null when the older L is gone under the captured fence; a write that moved the fence keeps its L.
+    private async ValueTask<PromotionResult<T>?> DeleteOlderTargetAsync(PromotionRun run, Capture capture, PathRead<T> uncached, CancellationToken cancellationToken)
     {
         var publication = PublicationOf(capture, MoveScripts.NoExpiry);
         await At(SchedulePointStep.Publish).ConfigureAwait(false);
@@ -684,8 +735,7 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
             return PromotionResult<T>.Of(PromotionKind.OwnershipLost);
         }
 
-        var (_, stopped) = await PublishOutcomeAsync(run, deleted, uncached, cancellationToken).ConfigureAwait(false);
-        return stopped ?? PromotionResult<T>.Of(PromotionKind.TooLarge, uncached);
+        return (await PublishOutcomeAsync(run, deleted, uncached, cancellationToken).ConfigureAwait(false)).Stopped;
     }
 
     private async ValueTask<(bool Drained, PromotionResult<T>? Stopped)> PublishOutcomeAsync(PromotionRun run, long published, PathRead<T> uncached, CancellationToken cancellationToken)
@@ -840,5 +890,9 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
 
     private void Count(string counter) => RouterTelemetry.CountMove(counter, _p.CacheId, _p.Group);
 
-    private readonly record struct PromotionRun(string Key, string Target, FencedKeys Keys, MoverFlavor? Mover, AdmittedUnit Unit, KeyMoveData Data, int Attempt, IMoveOwnership Ownership, bool Quiet = false);
+    private readonly record struct PromotionRun(string Key, string Target, FencedKeys Keys, MoverFlavor? Mover, AdmittedUnit Unit, KeyMoveData Data, int Attempt, IMoveOwnership Ownership, bool Quiet = false)
+    {
+        /// <summary>The caller replaces the whole value, so it needs no source that cannot be read.</summary>
+        public bool Replaces { get; init; }
+    }
 }

@@ -53,7 +53,7 @@ internal sealed class LibraryKeyMoveHashCodec<T>(IByteHashCodecCache cache, int 
         var length = stored.Count;
 
         // Above the cap by the field count alone, which is all the inventory knows: the hash is not read, so a hash that cannot be read is dropped like one that can.
-        if (capped && KeyMoveHashSize.Of(length, maxHashFields) == DecodeClass.TooLarge)
+        if (capped && KeyMoveHashSize.Of(stored.Count(e => !KnownFieldNames.IsSystemField(e.Key)), maxHashFields) == DecodeClass.TooLarge)
         {
             return DecodedHash<T>.Of(DecodeClass.TooLarge, length);
         }

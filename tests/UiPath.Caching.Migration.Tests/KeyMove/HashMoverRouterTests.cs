@@ -290,6 +290,21 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
     }
 
     [Theory]
+    [InlineData(true, DryRunClasses.NoReverse)]
+    [InlineData(false, DryRunClasses.Movable)]
+    public async Task A_reverse_hash_dry_run_counts_the_keys_its_mover_refuses_apart(bool shared, string expected)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: true, clock: new ManualTimeProvider(Start));
+        await kit.SetAsync(kit.N("hash"), new Dictionary<string, string> { ["field"] = "value" });
+        kit.Kit.Plane.CanShare = _ => shared;
+        var mover = new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion);
+
+        var report = await new DryRunner(kit.Kit.Group, kit.Kit.Plane, Space(kit), new Dictionary<string, IMoveTarget> { [kit.Kit.Cid] = mover }, new MultiplexerScanUnits(() => kit.Kit.Mux), string.Empty, NoLimit.Instance, kit.Kit.Clock, MoverKit.Quick, side: MoveSide.Standard).RunAsync(Ct);
+
+        report.Caches[kit.Kit.Cid].Counts.Should().BeEquivalentTo(new Dictionary<string, long> { [expected] = 1 });
+    }
+
+    [Theory]
     [InlineData(false, false, true)]
     [InlineData(true, false, false)]
     [InlineData(false, true, false)]
@@ -301,7 +316,7 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
         var fields = unreadable ? new Dictionary<string, string> { ["field"] = "junk:value" } : new Dictionary<string, string> { ["a"] = "value", ["b"] = "value", ["c"] = "value" };
         await kit.SetAsync(kit.L("k"), fields);
         var targets = new MoveTargets();
-        var mover = new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion);
+        var mover = new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion);
         targets.Add(kit.Kit.Group, mover);
         var space = new RegisteredKeySpace([Cache(kit, kit.Kit.Cid, string.Empty, true) with { NoOrigin = noOrigin }], kit.N(string.Empty));
         await RunPassAsync(Host(kit, targets));
@@ -339,7 +354,7 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
         }
 
         var targets = new MoveTargets();
-        targets.Add(kit.Kit.Group, new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion));
+        targets.Add(kit.Kit.Group, new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion));
         await RunPassAsync(Host(kit, targets));
 
         (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(fields);
@@ -358,7 +373,7 @@ public sealed class HashMoverRouterTests(RedisFixture fixture)
         var scalar = Cache(kit, kit.Kit.Cid + "s", "s:", false) with { OwnsInPlace = key => key.StartsWith(kit.L(string.Empty), StringComparison.Ordinal) };
         var space = new RegisteredKeySpace([Cache(kit, kit.Kit.Cid, string.Empty, true), scalar], kit.N(string.Empty));
         var targets = new MoveTargets();
-        targets.Add(kit.Kit.Group, new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion));
+        targets.Add(kit.Kit.Group, new HashMover<Item>(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion));
         var group = kit.Kit.Group;
 
         var before = await ConfirmDrainAsync(kit, space, noOrigin: false);

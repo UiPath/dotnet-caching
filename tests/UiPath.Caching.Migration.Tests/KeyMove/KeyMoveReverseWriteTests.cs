@@ -71,11 +71,15 @@ public sealed class KeyMoveReverseWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S3", true)]
-    [InlineData("S4", false)]
-    public async Task S3_and_S4_rev_delete_deletes_N_then_L_under_the_reverse_fence(string state, bool scripts)
+    [InlineData("S3", true, false)]
+    [InlineData("S4", false, false)]
+    [InlineData("S3", true, true)]
+    [InlineData("S3", false, true)]
+    [InlineData("S4", true, true)]
+    [InlineData("S4", false, true)]
+    public async Task S3_and_S4_rev_delete_deletes_N_then_L_under_the_reverse_fence(string state, bool scripts, bool noOrigin)
     {
-        await using var kit = await CreateAsync(scripts);
+        await using var kit = await CreateAsync(scripts, noOrigin);
         await kit.PrepareAsync("k");
         await kit.SetStateAsync(state, direction: "rev");
         await kit.Db.StringSetAsync(kit.L("k"), "l:v0");
@@ -146,13 +150,17 @@ public sealed class KeyMoveReverseWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S3", true)]
-    [InlineData("S3", false)]
-    [InlineData("S4", true)]
-    [InlineData("S4", false)]
-    public async Task S3_and_S4_rev_delete_N_then_set_L_in_its_own_format_for_a_cache_with_an_origin(string state, bool scripts)
+    [InlineData("S3", true, false)]
+    [InlineData("S3", false, false)]
+    [InlineData("S4", true, false)]
+    [InlineData("S4", false, false)]
+    [InlineData("S3", true, true)]
+    [InlineData("S3", false, true)]
+    [InlineData("S4", true, true)]
+    [InlineData("S4", false, true)]
+    public async Task S3_and_S4_rev_empty_N_then_set_L_in_its_own_format(string state, bool scripts, bool noOrigin)
     {
-        await using var kit = await CreateAsync(scripts);
+        await using var kit = await CreateAsync(scripts, noOrigin);
         await kit.PrepareAsync("k");
         await kit.SetStateAsync(state, direction: "rev");
         await kit.Db.StringSetAsync(kit.N("k"), "n:v0");
@@ -161,7 +169,10 @@ public sealed class KeyMoveReverseWriteTests(RedisFixture fixture)
         var result = await kit.Client.SetAsync("k", new Item("v1"), kit.Clock.ToDateTimeOffset(TimeSpan.FromMinutes(10)), Ct);
 
         result.Outcome.Should().Be(WriteOutcome.Committed);
-        kit.Schedule.Steps.Should().Equal(SchedulePointStep.SourceDelete, SchedulePointStep.FenceObserve, SchedulePointStep.Bump);
+        SchedulePointStep[] expected = noOrigin
+            ? [SchedulePointStep.ProbeSource, SchedulePointStep.Capture, SchedulePointStep.ReadSource, SchedulePointStep.Publish, SchedulePointStep.ConfirmDestination, SchedulePointStep.CompareDelete, SchedulePointStep.ProbeSource, SchedulePointStep.Bump]
+            : [SchedulePointStep.SourceDelete, SchedulePointStep.FenceObserve, SchedulePointStep.Bump];
+        kit.Schedule.Steps.Should().Equal(expected, "the only copy is moved back before it is replaced");
         (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
         (await kit.GetAsync(kit.L("k"))).Should().Be("l:v1");
         (await kit.Db.KeyTimeToLiveAsync(kit.L("k")))!.Value.Should().BeGreaterThan(TimeSpan.FromMinutes(9));
@@ -170,23 +181,15 @@ public sealed class KeyMoveReverseWriteTests(RedisFixture fixture)
     }
 
     [Theory]
-    [InlineData("S1", true, false)]
-    [InlineData("S1", false, false)]
-    [InlineData("S1", true, true)]
-    [InlineData("S1", false, true)]
-    [InlineData("S3", true, false)]
-    [InlineData("S3", false, false)]
-    [InlineData("S3", true, true)]
-    [InlineData("S3", false, true)]
-    [InlineData("S4", true, false)]
-    [InlineData("S4", false, false)]
-    [InlineData("S4", true, true)]
-    [InlineData("S4", false, true)]
-    public async Task Reverse_writes_are_closed_for_a_cache_without_an_origin(string state, bool scripts, bool delete)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Returning_is_closed_for_writes_of_a_cache_without_an_origin(bool scripts, bool delete)
     {
         await using var kit = await CreateAsync(scripts, noOrigin: true);
         await kit.PrepareAsync("k");
-        await kit.SetStateAsync(state, direction: "rev");
+        await kit.SetStateAsync("S1", direction: "rev");
         var fence = ReverseFence(kit, "k");
         await kit.Db.StringSetAsync(kit.L("k"), "l:v0");
         await kit.Db.StringSetAsync(kit.N("k"), "n:v0");
@@ -275,6 +278,30 @@ public sealed class KeyMoveReverseWriteTests(RedisFixture fixture)
         kit.Client.Retries.Count.Should().Be(0);
         (await kit.GetAsync(kit.L("k"))).Should().Be("l:v2");
         (await kit.GetAsync(fence)).Should().Be("newer");
+    }
+
+    // The standard key serves other live versions as well, and each has an in-place key of its own.
+    [Theory]
+    [InlineData("S3")]
+    [InlineData("S4")]
+    public async Task A_cache_with_no_origin_whose_versions_share_a_standard_key_keeps_it_and_takes_no_write(string state)
+    {
+        await using var kit = await CreateAsync(scripts: true, noOrigin: true);
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(state, direction: "rev");
+        await kit.Db.StringSetAsync(kit.N("k"), "n:v0");
+        kit.Plane.CanShare = _ => true;
+
+        var set = async () => await kit.Client.SetAsync("k", new Item("v1"), null, Ct);
+        var remove = async () => await kit.Client.RemoveAsync("k", Ct);
+        var create = async () => await kit.Client.TryAddAsync("new", new Item("v1"), null, Ct);
+
+        await set.Should().ThrowAsync<CacheUnavailableException>();
+        await remove.Should().ThrowAsync<CacheUnavailableException>();
+        await create.Should().ThrowAsync<CacheUnavailableException>();
+        (await kit.Client.ReadAsync("k", Ct)).Value!.Name.Should().Be("v0");
+        (await kit.GetAsync(kit.N("k"))).Should().Be("n:v0");
+        (await kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
     }
 
     [Fact]
