@@ -37,6 +37,7 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
 
     // The clock moves only by Advance and runs ahead of the servers' clocks, so the server clock check is off.
     private const string ClockSkewOff = "-00:00:00.001";
+    private const string OtherClaim = "im:other";
 
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan ServerWait = TimeSpan.FromSeconds(60);
@@ -443,6 +444,24 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         Assert.Fail($"No {kind} mover step in {steps} at {at?.State} {at?.Direction} durable={at?.Durable} move={at?.MoveId}: {string.Join(",", seen.TakeLast(5))} {Diagnostics()}");
     }
 
+    /// <summary>Steps the leader's driver and mover until the sweep marker is stored. The mover's own loop runs beside them and can store it too.</summary>
+    public async Task StepUntilSweptAsync(int steps = 60)
+    {
+        var state = await StateAsync();
+        for (var i = 0; i < steps && state.Swept != state.Id; i++)
+        {
+            await StepUntilAsync(_ => true);
+            while (InstanceGroupMover.GoesOnAtOnce(await LeaderNode.StepMoverAsync(Group, Ct)))
+            {
+                // The next page of the pass.
+            }
+
+            state = await StateAsync();
+        }
+
+        state.Swept.Should().Be(state.Id, Diagnostics());
+    }
+
     /// <summary>Steps the leader's mover to the end of a pass, moving the clock past every timer the steps set, at most <paramref name="timers"/>; returns them in order.</summary>
     public async Task<IReadOnlyList<TimeSpan>> StepMoverPassTimedAsync(int steps = 20, int timers = 50)
     {
@@ -554,6 +573,19 @@ internal sealed class InstanceMoveFleet : IAsyncDisposable
         var (source, sourceKey) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Src);
         var (destination, destinationKey) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Dst);
         return [(await source.HashGetAsync(sourceKey, "im:" + Group)).ToString(), (await destination.HashGetAsync(destinationKey, "imd:" + Group)).ToString()];
+    }
+
+    /// <summary>Opens the source claim of another group of the application, which keeps the replica modes stored until <see cref="CloseOtherClaimAsync"/>.</summary>
+    public async Task OpenOtherClaimAsync()
+    {
+        var (source, key) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Src);
+        (await source.HashSetAsync(key, OtherClaim, $"{ClaimGrammar.Open}|{Guid.NewGuid():N}|{InstanceMoveClaim.Descriptor}|")).Should().BeTrue();
+    }
+
+    public async Task CloseOtherClaimAsync()
+    {
+        var (source, key) = LeaderNode.InstanceParts!.Placement.Claim(RecordSide.Src);
+        (await source.HashDeleteAsync(key, OtherClaim)).Should().BeTrue();
     }
 
     /// <summary>Writes one field on the state record of identity <paramref name="id"/>.</summary>

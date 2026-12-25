@@ -12,12 +12,13 @@ public sealed class InstanceMoveSweepTests(TwoServerFixture fixture)
     private const int Copying = 3;
     private const int Copied = 4;
     private const int Done = 5;
+    private const int ConfirmSteps = 5;
     private const int SweepSteps = 60;
 
     [Fact]
     public async Task A_move_with_no_replica_count_set_confirms_its_sweep()
     {
-        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { UnsetReplicaCount = true });
+        await using var fleet = await InstanceMoveFleet.StartAsync(fixture, new InstanceMoveFleet.FleetOptions { UnsetReplicaCount = true, UnpacedScans = true });
         await fleet.SetFlagAsync(Copying);
         await fleet.StampDryRunAsync();
         foreach (var (stage, flag) in new[] { (KeyMoveStates.Preparing, Copying), (KeyMoveStates.Copying, Copying), (KeyMoveStates.Copied, Copied) })
@@ -28,25 +29,31 @@ public sealed class InstanceMoveSweepTests(TwoServerFixture fixture)
 
         await fleet.SetFlagAsync(Done);
         await fleet.AdvanceAsync(KeyMoveStates.Done);
-        var confirmed = false;
-        var modes = await ReplicaModeKeysAsync(fleet.LibraryPrefix);
-        var judgedByStoredModes = false;
 
         // The sides differ, so a sweep that took the rule of the source would not confirm on a pair with no replica.
-        await StoreSourceModeAsync(modes, TwoServerFixture.Replicas == "0" ? "confirmed" : "unconfirmed");
+        await StoreSourceModeAsync(await ReplicaModeKeysAsync(fleet.LibraryPrefix), TwoServerFixture.Replicas == "0" ? "confirmed" : "unconfirmed");
 
-        // The step that confirms the sweep comes before the one that drops the replica modes.
-        for (var i = 0; i < SweepSteps && !(confirmed && modes.Count == 0); i++)
+        // The upkeep can close the claim before the leader confirms the sweep. The claim of another group keeps the modes until then.
+        await fleet.OpenOtherClaimAsync();
+        await fleet.StepUntilSweptAsync();
+        var steps = 0;
+        do
         {
             await fleet.StepUntilAsync(_ => true);
-            var state = await fleet.StateAsync();
-            confirmed = state.Swept == state.Id && !SweepIsPending();
+        }
+        while (++steps < ConfirmSteps && SweepIsPending());
+
+        SweepIsPending().Should().BeFalse("the sweep of a done move is confirmed: " + fleet.Diagnostics());
+        var modes = await ReplicaModeKeysAsync(fleet.LibraryPrefix);
+        modes.Should().HaveCount(2, "the sweep is confirmed while the modes are stored: " + fleet.Diagnostics());
+
+        await fleet.CloseOtherClaimAsync();
+        for (var i = 0; i < SweepSteps && modes.Count > 0; i++)
+        {
+            await fleet.StepUntilAsync(_ => true);
             modes = await ReplicaModeKeysAsync(fleet.LibraryPrefix);
-            judgedByStoredModes |= confirmed && modes.Count > 0;
         }
 
-        confirmed.Should().BeTrue("the sweep of a done move is confirmed: " + fleet.Diagnostics());
-        judgedByStoredModes.Should().BeTrue("the sweep is confirmed while the modes are stored: " + fleet.Diagnostics());
         modes.Should().BeEmpty(fleet.Diagnostics());
         (await fleet.ClaimsAsync()).Should().OnlyContain(claim => IsClosed(claim), fleet.Diagnostics());
     }
