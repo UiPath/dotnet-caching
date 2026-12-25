@@ -111,6 +111,27 @@ public sealed class FactoryCachePrefixesTests
         act.Should().Throw<ArgumentException>().WithParameterName("definition").WithMessage("*'units'*opaque key layout*");
     }
 
+    [Fact]
+    public void A_typed_definition_is_registered_as_a_factory_cache()
+    {
+        var typed = CacheDefinition.Create<int, Item>("units", KnownCacheProviderNames.Redis, new PrefixCacheKeyStrategy("lc"));
+        var builder = new RouterBuilder().UseKeyMove(new IntFlagStageSource((_, _, _) => ValueTask.FromResult(0)), moves => moves.UseLibraryKeyPrefix("lib:").AddGroup("g1").AddFactoryCache(typed));
+
+        var act = () => builder.BuildKeyMove();
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("AddFactoryCache needs an instance move*");
+    }
+
+    [Fact]
+    public void A_typed_definition_whose_prefix_cannot_be_known_is_refused_when_it_is_added()
+    {
+        var typed = CacheDefinition.Create<int, Item>("units", KnownCacheProviderNames.Redis, new PrefixCacheKeyStrategy("{lc"));
+
+        var act = () => new KeyMoveBuilder().AddFactoryCache(typed);
+
+        act.Should().Throw<ArgumentException>().WithParameterName("definition").WithMessage("*'units'*");
+    }
+
     private static CacheDefinition<Item> Definition(string name, string prefix, string provider) =>
         CacheDefinition.Create<Item>(name, provider, new PrefixCacheKeyStrategy(prefix));
 

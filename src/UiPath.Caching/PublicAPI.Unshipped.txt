@@ -310,3 +310,8 @@ virtual UiPath.Caching.Redis.PrefixRedisKeyStrategy.Layout.get -> UiPath.Caching
 UiPath.Caching.HashCache<T>.SetFieldsIfFieldEqualsAsync(UiPath.Caching.CacheKey cacheKey, string! guardField, T? guardValue, System.Collections.Generic.IDictionary<string!, T?>! fields, UiPath.Caching.HashCacheEntryOptions options, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ConditionalWriteResult>
 UiPath.Caching.HashCache<T>.RemoveIfFieldEqualsAsync(UiPath.Caching.CacheKey cacheKey, string! guardField, T? guardValue, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ConditionalWriteResult>
 UiPath.Caching.Cache<T>.ClearAsync(System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+UiPath.Caching.CacheDefinition<TKey, TValue>
+UiPath.Caching.CacheDefinition<TKey, TValue>.KeyType.get -> System.Type!
+static UiPath.Caching.CacheDefinition.Create<TKey, TValue>(string! name, string! provider, UiPath.Caching.ICacheKeyStrategy! keys, UiPath.Caching.CachePolicy? policy = null, System.Func<TKey, UiPath.Caching.CacheKey>? keyFormat = null) -> UiPath.Caching.CacheDefinition<TKey, TValue>!
+static UiPath.Caching.CacheFactoryExtensions.CreateCacheFrom<TKey, TValue>(this UiPath.Caching.ICacheFactory! factory, UiPath.Caching.CacheDefinition<TKey, TValue>! definition) -> UiPath.Caching.ICache<TKey, TValue>!
+UiPath.Caching.CacheFactoryExtensions.extension(UiPath.Caching.ICacheFactory!).CreateCacheFrom<TKey, TValue>(UiPath.Caching.CacheDefinition<TKey, TValue>! definition) -> UiPath.Caching.ICache<TKey, TValue>!

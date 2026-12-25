@@ -47,6 +47,15 @@ internal sealed partial class MultilayerCache
         return GetInnerAsync<T>(options, policy, token);
     }
 
+    async ValueTask<T?[]> IPositionalReadTier.GetByPositionAsync<T>(CacheKey[] keys, CachePolicy? policy, CancellationToken token)
+        where T : default
+    {
+        NotCacheableException.ThrowIfNotCacheable<T>();
+        var options = Array.ConvertAll(keys, k => _entryBuilder.BuildEntryOptions<T>(k, default, token));
+        var entries = await GetCacheEntriesInnerAsync<T>(options, policy ?? _defaultPolicy, token).ConfigureAwait(false);
+        return Array.ConvertAll(entries, entry => entry.Value.Value);
+    }
+
     [OverloadResolutionPriority(1)]
     public ValueTask<ICacheEntry<T?>> GetCacheEntryAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
     {

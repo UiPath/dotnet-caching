@@ -64,6 +64,12 @@ Do not use it when:
 
 See also: [`ICacheFactory`](#icachefactory), [`ICache`](#icache), [`IHashCache<T>`](#ihashcachet), [Quickstart](../quickstart.md), [Concepts](../concepts.md)
 
+### `ICache<TKey, TValue>`
+
+Namespace: `UiPath.Caching`
+
+`ICache<TKey, TValue>` is a typed view over `ICache<T>` whose keys are values of your own type, formatted by a `CacheDefinition<TKey, TValue>`. The `ICacheFactory` extension method `CreateCacheFrom(definition)` creates it; `AddCaching` does not register it. Its members follow those of [`ICache<T>`](#icachet), except that `TryGetAsync` replaces `GetAsync` and returns `CacheValue<TValue>`, and that some overloads are left out. See [Typed keys](../concepts.md#typed-keys) for the key format, what a miss returns, the batch order and the limits.
+
 ### `ICache`
 
 Namespace: `UiPath.Caching`. Implements `IDisposable`.

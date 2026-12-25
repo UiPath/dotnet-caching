@@ -422,3 +422,51 @@ UiPath.Caching.ConditionalWriteResult.ConditionNotMet = 2 -> UiPath.Caching.Cond
 UiPath.Caching.ConditionalWriteResult.Unavailable = 3 -> UiPath.Caching.ConditionalWriteResult
 UiPath.Caching.ConditionalWriteResult.Unknown = 0 -> UiPath.Caching.ConditionalWriteResult
 UiPath.Caching.ICache<T>.ClearAsync(System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+UiPath.Caching.CacheValue<T>
+UiPath.Caching.CacheValue<T>.CacheValue() -> void
+UiPath.Caching.CacheValue<T>.CacheValue(bool Found, T? Value) -> void
+UiPath.Caching.CacheValue<T>.Deconstruct(out bool Found, out T? Value) -> void
+UiPath.Caching.CacheValue<T>.Equals(UiPath.Caching.CacheValue<T> other) -> bool
+UiPath.Caching.CacheValue<T>.Found.get -> bool
+UiPath.Caching.CacheValue<T>.Found.init -> void
+UiPath.Caching.CacheValue<T>.Value.get -> T?
+UiPath.Caching.CacheValue<T>.Value.init -> void
+UiPath.Caching.ICache<TKey, TValue>
+UiPath.Caching.ICache<TKey, TValue>.ClearAsync(System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+UiPath.Caching.ICache<TKey, TValue>.ContainsAsync(TKey key, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.ICache<TKey, TValue>.ExpireTimeAsync(TKey key, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.DateTimeOffset?>
+UiPath.Caching.ICache<TKey, TValue>.GetOrAddAsync(TKey key, System.Func<TKey, System.Threading.CancellationToken, System.Threading.Tasks.Task<TValue?>!>! generator, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<TValue?>
+UiPath.Caching.ICache<TKey, TValue>.GetOrAddAsync(TKey key, System.Func<TKey, System.Threading.CancellationToken, System.Threading.Tasks.Task<TValue?>!>! generator, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<TValue?>
+UiPath.Caching.ICache<TKey, TValue>.GetOrAddAsync(TKey key, System.Func<TKey, System.Threading.CancellationToken, System.Threading.Tasks.Task<TValue?>!>! generator, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<TValue?>
+UiPath.Caching.ICache<TKey, TValue>.GetOrAddAsync(TKey key, System.Func<TKey, UiPath.Caching.GeneratorContext<TValue>, System.Threading.CancellationToken, System.Threading.Tasks.Task<UiPath.Caching.GeneratorResult<TValue>>!>! generator, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<TValue?>
+UiPath.Caching.ICache<TKey, TValue>.GetOrAddAsync(TKey[]! keys, System.Func<TKey[]!, System.Threading.CancellationToken, System.Threading.Tasks.Task<System.Collections.Generic.KeyValuePair<TKey, TValue?>[]!>!>! generator, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.CacheValue<TValue>[]!>
+UiPath.Caching.ICache<TKey, TValue>.GetOrAddAsync(TKey[]! keys, System.Func<TKey[]!, System.Threading.CancellationToken, System.Threading.Tasks.Task<System.Collections.Generic.KeyValuePair<TKey, TValue?>[]!>!>! generator, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.CacheValue<TValue>[]!>
+UiPath.Caching.ICache<TKey, TValue>.GetOrAddAsync(TKey[]! keys, System.Func<TKey[]!, System.Threading.CancellationToken, System.Threading.Tasks.Task<System.Collections.Generic.KeyValuePair<TKey, TValue?>[]!>!>! generator, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.CacheValue<TValue>[]!>
+UiPath.Caching.ICache<TKey, TValue>.GetOrAddWithExpirationAsync(TKey key, System.Func<TKey, System.Threading.CancellationToken, System.Threading.Tasks.Task<UiPath.Caching.GeneratedValue<TValue>>!>! generator, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<TValue?>
+UiPath.Caching.ICache<TKey, TValue>.Name.get -> string!
+UiPath.Caching.ICache<TKey, TValue>.RefreshAsync(TKey key, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.ICache<TKey, TValue>.RefreshAsync(TKey key, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.ICache<TKey, TValue>.RefreshAsync(TKey key, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.ICache<TKey, TValue>.RemoveAsync(TKey key, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.ICache<TKey, TValue>.RemoveAsync(TKey[]! keys, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.ICache<TKey, TValue>.SetAsync(System.Collections.Generic.KeyValuePair<TKey, TValue>[]! values, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.ICache<TKey, TValue>.SetAsync(System.Collections.Generic.KeyValuePair<TKey, TValue>[]! values, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.ICache<TKey, TValue>.SetAsync(System.Collections.Generic.KeyValuePair<TKey, TValue>[]! values, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.ICache<TKey, TValue>.SetAsync(TKey key, TValue value, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.ICache<TKey, TValue>.SetAsync(TKey key, TValue value, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.ICache<TKey, TValue>.SetAsync(TKey key, TValue value, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.ICache<TKey, TValue>.SetIfChangedAsync(TKey key, TValue value, System.Collections.Generic.IEqualityComparer<TValue>! comparer, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ChangeResult<TValue>>
+UiPath.Caching.ICache<TKey, TValue>.SetIfChangedAsync(TKey key, TValue value, System.Collections.Generic.IEqualityComparer<TValue>! comparer, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.ChangeResult<TValue>>
+UiPath.Caching.ICache<TKey, TValue>.TimeToLiveAsync(TKey key, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.TimeSpan?>
+UiPath.Caching.ICache<TKey, TValue>.TryAddAsync(TKey key, TValue value, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.ICache<TKey, TValue>.TryAddAsync(TKey key, TValue value, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.ICache<TKey, TValue>.TryAddAsync(TKey key, TValue value, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+UiPath.Caching.ICache<TKey, TValue>.TryFillAsync(TKey key, TValue value, System.DateTimeOffset expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.FillResult<TValue>>
+UiPath.Caching.ICache<TKey, TValue>.TryFillAsync(TKey key, TValue value, System.TimeSpan expiration, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.FillResult<TValue>>
+UiPath.Caching.ICache<TKey, TValue>.TryGetAsync(TKey key, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.CacheValue<TValue>>
+UiPath.Caching.ICache<TKey, TValue>.TryGetAsync(TKey[]! keys, System.Threading.CancellationToken token = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<UiPath.Caching.CacheValue<TValue>[]!>
+override UiPath.Caching.CacheValue<T>.GetHashCode() -> int
+static UiPath.Caching.CacheValue<T>.operator !=(UiPath.Caching.CacheValue<T> left, UiPath.Caching.CacheValue<T> right) -> bool
+static UiPath.Caching.CacheValue<T>.operator ==(UiPath.Caching.CacheValue<T> left, UiPath.Caching.CacheValue<T> right) -> bool
+~override UiPath.Caching.CacheValue<T>.Equals(object obj) -> bool
+~override UiPath.Caching.CacheValue<T>.ToString() -> string

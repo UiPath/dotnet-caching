@@ -246,6 +246,36 @@ Both surfaces are cheap to keep alive. `CreateCache()` does no connection poolin
 
 See also: [reference/interfaces.md](reference/interfaces.md), [recipes/factory-extension-methods.md](recipes/factory-extension-methods.md), [recipes/mediatr-pipeline-behavior.md](recipes/mediatr-pipeline-behavior.md).
 
+### Typed keys
+
+`ICache<TKey, TValue>` is the typed surface for a cache whose keys are not `CacheKey` values. Pick it over `ICache<T>` when every caller would otherwise build the key from the same id, or when the values are plain structs such as `bool`, `int` or `DateTime`. You create it from a `CacheDefinition<TKey, TValue>`, and each member forwards to the member of the same family on `ICache<T>`, so lifetimes, single flight, fail-safe and events are unchanged.
+
+```csharp
+public readonly record struct MembershipKey(Guid TenantId, int UserId);
+
+private static readonly CacheDefinition<MembershipKey, bool> Memberships = CacheDefinition.Create<MembershipKey, bool>(
+    "memberships", KnownCacheProviderNames.InMemoryRedis, new PrefixCacheKeyStrategy("memberships"),
+    keyFormat: static key => $"{key.TenantId}:{key.UserId}");
+
+ICache<MembershipKey, bool> memberships = factory.CreateCacheFrom(Memberships);
+CacheValue<bool> read = await memberships.TryGetAsync(new MembershipKey(tenantId, userId), ct);
+```
+
+Every member formats its key with the definition's `keyFormat`. It can be left out for `string`, `int`, `long` and `Guid`, where the key text is what the implicit conversion to `CacheKey` gives, so the typed cache and `ICache<T>` name the same entry under the same key strategy. A `string` is therefore normalized, by default trimmed and lowercased (with `CacheOptions.KeyCasing` set to `Sensitive`, only trimmed); pass `keyFormat: CacheKey.Verbatim` to keep it as given. Every other key type needs a formatter, and `Create` throws `ArgumentException` without one.
+
+`TryGetAsync` returns `CacheValue<TValue>`, and `Found` is true only for a stored value that is not null, so a stored `false` or `0` is found and a miss is not. With `CacheNullValues` on, a stored null still reads as not found. There is no `GetAsync` that returns the bare value, because a plain struct miss would look like the default value. A plain struct is stored as `TValue?`, with the same key and bytes as `ICache<TValue?>` writes, and the key strategy and `CacheDefinition.ValueType` see that type.
+
+Batch reads and batch `GetOrAddAsync` answer in the order of the keys, and a key that appears twice gets its value at both places. The batch generator runs at most once on the calling path, with the missing keys in that order (rehydration can also run it in the background, as in [Batch get-or-add](#batch-get-or-add)); a key it does not return reads as not found and is not cached.
+
+The typed surface has no `CacheKeyHandler` interpolated-key overloads, no `TState` or `TArg` overloads (the generator receives the key), no `GetOrAddResultAsync`, and no `SetManyAsync` or `RemoveManyAsync` (`SetAsync` and `RemoveAsync` take arrays).
+
+Some answers differ by value type and provider:
+
+- For a `ReadOnlyMemory<byte>` value, an empty value reads as a miss, and a generator in a conditional refresh sees no previous value for it.
+- For a plain struct value, a stored null (written through an `ICache<T?>` that shares the key, with `CacheNullValues` on) reads as not found in `TryGetAsync` and in batch answers. It is still a hit, so the single-key `GetOrAddAsync` and `GetOrAddWithExpirationAsync` answer the default value and do not run the generator. `FillResult.Existing` and `ChangeResult.Current` hold the default value too.
+- On the memory provider, a conditional refresh gets a previous value only when fail-safe is enabled, or in a background rehydration.
+- The `Expiration` of a fill or change result is null on every provider that keeps a memory copy (`InMemory` and `InMemoryRedis`). Only the `Redis` provider sets it. See [Quiet fills](how-to/quiet-fills.md).
+
 ### Clearing one cache
 
 `ICache<T>.ClearAsync()` removes what one typed cache holds. It is meant for an administrative action or a rare event, not for a request path: on a Redis-backed provider it scans every Redis primary, so its cost grows with the number of keys in Redis, not with the size of the cache.

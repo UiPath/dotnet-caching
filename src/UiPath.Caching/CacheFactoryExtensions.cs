@@ -22,6 +22,14 @@ public static class CacheFactoryExtensions
             return factory.CreateCache<T>(definition.Provider, definition.KeyStrategy, definition.Policy);
         }
 
+        /// <summary>The cache of <paramref name="definition"/> whose keys are values of <typeparamref name="TKey"/>: its provider, key strategy, policy and key format.</summary>
+        public ICache<TKey, TValue> CreateCacheFrom<TKey, TValue>(CacheDefinition<TKey, TValue> definition)
+        {
+            ArgumentNullException.ThrowIfNull(factory);
+            ArgumentNullException.ThrowIfNull(definition);
+            return definition.Open(factory);
+        }
+
         public IHashCache<T> CreateHashCache<T>(string? providerName = null) =>
             new HashCache<T>(factory.CreateHashCache(providerName));
 

@@ -39,12 +39,12 @@ public class NotCacheableException : Exception
         }
     }
 
+    /// <summary>A value type is cacheable only if its default can stand for "absent"; <see cref="ReadOnlyMemory{T}"/> of bytes qualifies because empty memory already reads as a miss.</summary>
+    internal static bool IsCacheable(Type type) =>
+        !type.IsValueType || Nullable.GetUnderlyingType(type) != null || type == typeof(ReadOnlyMemory<byte>);
+
     [DoesNotReturn]
     private static void Throw(Type type) => throw new NotCacheableException(type);
-
-    /// <summary>A value type is cacheable only if its default can stand for "absent"; <see cref="ReadOnlyMemory{T}"/> of bytes qualifies because empty memory already reads as a miss.</summary>
-    private static bool IsCacheable(Type type) =>
-        !type.IsValueType || Nullable.GetUnderlyingType(type) != null || type == typeof(ReadOnlyMemory<byte>);
 
     /// <summary>Judged once per type: the check runs on every operation, and for a nullable value type it reflects and allocates.</summary>
     private static class Cacheable<T>
