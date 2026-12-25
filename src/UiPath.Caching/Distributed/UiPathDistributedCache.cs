@@ -293,7 +293,7 @@ internal sealed partial class UiPathDistributedCache : IDistributedCache
     private string[] FieldsToRead(bool includeData) =>
         includeData || _slideByRewrite ? EntryFields : MetadataFields;
 
-    /// <summary>Extends the entry's deadline. Memory-backed tiers write it back, because their refresh evicts the local entry and the inner cache cannot restore it.</summary>
+    /// <summary>Extends the entry's deadline. Memory-backed tiers write it back, because their refresh leaves the deadline as it is.</summary>
     private async ValueTask SlideAsync(
         CacheKey cacheKey,
         IDictionary<string, ReadOnlyMemory<byte>> fields,

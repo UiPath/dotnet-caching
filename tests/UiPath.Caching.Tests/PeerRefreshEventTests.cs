@@ -226,6 +226,42 @@ public class PeerRefreshEventTests
     }
 
     [Fact]
+    public async Task On_the_InMemory_provider_a_hash_refresh_renews_a_peers_copy()
+    {
+        var policy = new CachePolicy { LocalExpiration = TimeSpan.FromMinutes(10) };
+        using var cluster = new PeerCluster(new ManualTimeProvider(Start));
+        var a = cluster.Add("a", shared: false);
+        var b = cluster.Add("b", shared: false);
+        var fields = new Dictionary<string, string?> { ["a"] = "1", ["b"] = "2" };
+        (await b.Cache.SetAsync<string>(Key, fields, policy, Ct)).Should().BeTrue();
+        cluster.AutoDeliver = false;
+
+        (await a.Cache.RefreshAsync<string>(Key, TimeSpan.FromMinutes(1), policy, Ct)).Should().BeFalse();
+        var refreshed = a.Published.Should().ContainSingle().Subject;
+        refreshed.Type.Should().Be(KnownEventTypes.CacheRefreshed);
+        cluster.Deliver(b, refreshed);
+
+        b.Local.TryGetValue(Key, out ICacheEntry<IDictionary<string, string?>>? held).Should().BeTrue();
+        held!.Value.Should().BeEquivalentTo(fields);
+        held.Expiration.Should().Be((DateTimeOffset)refreshed.Data!.Properties![KnownFieldNames.ExpirationKey]!);
+    }
+
+    [Fact]
+    public async Task On_the_InMemory_provider_a_refresh_whose_publish_throws_answers_false_and_keeps_the_copy()
+    {
+        using var peers = new CachePeers(new ManualTimeProvider(Start));
+        var a = peers.Add("a", shared: false);
+        (await a.Cache.SetAsync(Key, "v", null, Ct)).Should().BeTrue();
+        a.Local.TryGetValue(Key, out ICacheEntry<string>? written).Should().BeTrue();
+        a.OnPublish = () => throw new InvalidOperationException("down");
+
+        (await a.Cache.RefreshAsync<string>(Key, TimeSpan.FromMinutes(1), null, Ct)).Should().BeFalse();
+
+        a.Local.TryGetValue(Key, out ICacheEntry<string>? held).Should().BeTrue();
+        held.Should().BeSameAs(written);
+    }
+
+    [Fact]
     public async Task A_peer_that_held_validators_loses_them_with_the_entry()
     {
         var policy = new CachePolicy { FailSafeEnabled = true, LocalExpiration = TimeSpan.FromMinutes(10), FailSafeCooldown = TimeSpan.Zero };
