@@ -43,6 +43,8 @@ public sealed partial class RedisConnector : IRedisConnector
     private readonly IClusterTopologyReader _topologyReader;
     private readonly Lazy<Version> _version;
     private readonly Lock _swapLock = new();
+    private readonly Lock _configurationRefreshLock = new();
+    private readonly Dictionary<IConnectionMultiplexer, Task<ClusterRefresh>> _configurationRefreshes = [];
     private readonly Lazy<EndPoint[]> _configuredEndPoints;
 
     // Cancelled on Dispose, and disposed once no connect or reconnect still holds its token: a factory still
@@ -298,6 +300,26 @@ public sealed partial class RedisConnector : IRedisConnector
         }
     }
 
+    /// <summary>Refreshes the cluster configurations; nothing is read anew when the refresh could not run.</summary>
+    internal Task<ClusterRefresh> RefreshClusterConfigurationsAsync(IConnectionMultiplexer multiplexer)
+    {
+        TaskCompletionSource<ClusterRefresh> refresh;
+        lock (_configurationRefreshLock)
+        {
+            // The client answers false to a second reconfiguration, so a caller that arrives during a refresh takes its answer.
+            if (_configurationRefreshes.TryGetValue(multiplexer, out var running))
+            {
+                return running;
+            }
+
+            refresh = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _configurationRefreshes.Add(multiplexer, refresh.Task);
+        }
+
+        _ = RunConfigurationRefreshAsync(multiplexer, refresh);
+        return refresh.Task;
+    }
+
     internal async Task<ClusterMembership> RefreshClusterMembershipAsync(IConnectionMultiplexer multiplexer)
     {
         // A non-initial reconfigure re-handshakes the configured endpoints only, so only their configuration can become current.
@@ -312,12 +334,7 @@ public sealed partial class RedisConnector : IRedisConnector
             return ClusterMembership.Inconclusive;
         }
 
-        // The client's own handshake reads CLUSTER NODES as an internal call, so AllowAdmin does not apply; false means another reconfiguration held the guard.
-        // Quiet on both sides: the client reports this reconfiguration later, on a worker, and taking it for news would loop.
-        QuietTopologyChanges();
-        var refreshed = await multiplexer.ConfigureAsync().ConfigureAwait(false);
-        QuietTopologyChanges();
-        if (!refreshed)
+        if (!await ReconfigureQuietlyAsync(multiplexer).ConfigureAwait(false))
         {
             return ClusterMembership.Inconclusive;
         }
@@ -1133,6 +1150,70 @@ public sealed partial class RedisConnector : IRedisConnector
     {
         var changedAt = Volatile.Read(ref _topologyChangedAt);
         return changedAt == NoTopologyChange ? TimeSpan.Zero : TopologyChangeSettleTime - _clock.GetElapsedTime(changedAt);
+    }
+
+    // Removed before it completes, so no later caller is handed a finished refresh.
+    private async Task RunConfigurationRefreshAsync(IConnectionMultiplexer multiplexer, TaskCompletionSource<ClusterRefresh> refresh)
+    {
+        try
+        {
+            var read = await ReadClusterConfigurationsAsync(multiplexer).ConfigureAwait(false);
+            ForgetConfigurationRefresh(multiplexer);
+            refresh.SetResult(read);
+        }
+        catch (Exception ex)
+        {
+            ForgetConfigurationRefresh(multiplexer);
+            refresh.SetException(ex);
+        }
+    }
+
+    private void ForgetConfigurationRefresh(IConnectionMultiplexer multiplexer)
+    {
+        lock (_configurationRefreshLock)
+        {
+            _configurationRefreshes.Remove(multiplexer);
+        }
+    }
+
+    private async Task<ClusterRefresh> ReadClusterConfigurationsAsync(IConnectionMultiplexer multiplexer)
+    {
+        // Disconnected servers too: one that reconnects without being read again still holds what it had.
+        var held = new Dictionary<EndPoint, object>();
+        foreach (var server in multiplexer.GetServers())
+        {
+            if (_topologyReader.GetConfiguration(server) is { } configuration)
+            {
+                held[server.EndPoint] = configuration;
+            }
+        }
+
+        var instances = held.Values.ToHashSet(ReferenceEqualityComparer.Instance);
+        var quietUntil = Volatile.Read(ref _ownRefreshQuietUntil);
+        if (!await ReconfigureQuietlyAsync(multiplexer).ConfigureAwait(false))
+        {
+            // Nothing was reconfigured here, and the client's next change may be the one that holds the guard.
+            Volatile.Write(ref _ownRefreshQuietUntil, quietUntil);
+            return new([], held);
+        }
+
+        // A landed re-read installs a new instance, so a server still holding the one it had was not read again.
+        var read = multiplexer.GetServers()
+            .Where(static server => server.IsConnected)
+            .Select(_topologyReader.GetConfiguration)
+            .OfType<object>()
+            .Where(configuration => !instances.Contains(configuration));
+        return new([.. read], held);
+    }
+
+    // The client's own handshake reads CLUSTER NODES as an internal call, so AllowAdmin does not apply; false means another reconfiguration held the guard.
+    // Quiet on both sides: the client reports this reconfiguration later, on a worker, and taking it for news would loop.
+    private async Task<bool> ReconfigureQuietlyAsync(IConnectionMultiplexer multiplexer)
+    {
+        QuietTopologyChanges();
+        var refreshed = await multiplexer.ConfigureAsync().ConfigureAwait(false);
+        QuietTopologyChanges();
+        return refreshed;
     }
 
     private void QuietTopologyChanges() =>

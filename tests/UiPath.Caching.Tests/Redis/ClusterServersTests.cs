@@ -180,6 +180,59 @@ public class ClusterServersTests
         ClusterServers.SlotMaps([standalone], new Reader([])).Should().BeEmpty();
     }
 
+    [Fact]
+    public void A_refreshed_map_that_holds_every_slot_counts_although_a_cached_one_does_not()
+    {
+        var stale = Server(ShardA);
+        var reader = new Reader(new() { [stale] = [ShardB] });
+        object fresh = new[] { ShardA };
+
+        ClusterServers.HoldEverySlot([stale], ClusterServers.SlotMaps([stale], reader)!).Should().BeFalse();
+        ClusterServers.RefreshedMapsHoldEverySlot([stale], [fresh], reader).Should().BeTrue();
+    }
+
+    [Fact]
+    public void No_refreshed_map_holds_nothing() =>
+        ClusterServers.RefreshedMapsHoldEverySlot([Server(ShardA)], [], new Reader([])).Should().BeFalse();
+
+    [Fact]
+    public void Every_refreshed_map_has_to_hold_every_slot()
+    {
+        object held = new[] { ShardA };
+        object notHeld = new[] { ShardB };
+
+        ClusterServers.RefreshedMapsHoldEverySlot([Server(ShardA)], [held, notHeld], new Reader([])).Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_read_configuration_counts_only_while_a_connected_server_holds_that_instance()
+    {
+        var connected = Server(ShardA);
+        var disconnected = Server(ShardB, connected: false);
+        EndPoint[] read = [ShardA];
+        EndPoint[] readWhileDown = [ShardB];
+        var reader = new Reader(new() { [connected] = read, [disconnected] = readWhileDown });
+        Dictionary<EndPoint, object> held = [];
+
+        ClusterServers.StillAsRefreshed([connected, disconnected], new([read], held), reader).Should().BeTrue();
+        ClusterServers.StillAsRefreshed([connected, disconnected], new([read, readWhileDown], held), reader).Should().BeFalse();
+        ClusterServers.StillAsRefreshed([connected, disconnected], new([read, new[] { ShardA }], held), reader).Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_cluster_server_may_hold_only_what_was_read_or_what_it_held_before()
+    {
+        var server = Server(ShardA);
+        var standalone = Server(ShardB, ServerType.Standalone);
+        EndPoint[] installed = [ShardA];
+        var reader = new Reader(new() { [server] = installed, [standalone] = [ShardB] });
+        object other = new[] { ShardA };
+
+        ClusterServers.StillAsRefreshed([server, standalone], new([], new Dictionary<EndPoint, object> { [ShardA] = installed }), reader).Should().BeTrue();
+        ClusterServers.StillAsRefreshed([server], new([], new Dictionary<EndPoint, object> { [ShardA] = other, [ShardB] = installed }), reader).Should().BeFalse();
+        ClusterServers.StillAsRefreshed([server], new([], new Dictionary<EndPoint, object>()), reader).Should().BeFalse();
+    }
+
     private static IServer Server(EndPoint endpoint, ServerType type = ServerType.Cluster, bool connected = true, bool replica = false)
     {
         var server = Substitute.For<IServer>();

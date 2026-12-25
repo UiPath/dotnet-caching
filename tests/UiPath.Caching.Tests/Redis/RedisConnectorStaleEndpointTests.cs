@@ -636,6 +636,161 @@ public class RedisConnectorStaleEndpointTests
         RedisConnector.FormatEndPoint(Seed).Should().Be("redis.example.net:10000");
     }
 
+    [Fact]
+    public async Task A_configuration_refresh_returns_only_what_it_read_anew_from_connected_servers()
+    {
+        var h = new Harness();
+        var kept = new object();
+        var reread = new object();
+        var joining = new object();
+        var down = new object();
+        var joined = Substitute.For<IServer>();
+        joined.EndPoint.Returns(new IPEndPoint(IPAddress.Loopback, 8504));
+        joined.IsConnected.Returns(true);
+        var unchanged = Substitute.For<IServer>();
+        unchanged.EndPoint.Returns(new IPEndPoint(IPAddress.Loopback, 8505));
+        unchanged.IsConnected.Returns(true);
+        var back = Substitute.For<IServer>();
+        back.EndPoint.Returns(new IPEndPoint(IPAddress.Loopback, 8506));
+        List<IServer> servers = [h.LiveServer, unchanged, h.RetiredServer, back];
+        h.Multiplexer.GetServers().Returns(_ => [.. servers]);
+        h.Topology.PerServer = new() { [h.LiveServer] = new object(), [unchanged] = kept, [h.RetiredServer] = new object(), [back] = new object() };
+        var before = h.Topology.PerServer.ToDictionary(static held => held.Key.EndPoint, static held => held.Value);
+        h.Multiplexer.ConfigureAsync(Arg.Any<TextWriter?>()).Returns(_ =>
+        {
+            servers.Add(joined);
+            back.IsConnected.Returns(true);
+            h.Topology.PerServer[h.LiveServer] = reread;
+            h.Topology.PerServer[joined] = joining;
+            h.Topology.PerServer[h.RetiredServer] = down;
+            return Task.FromResult(true);
+        });
+
+        var fresh = await h.Connector.RefreshClusterConfigurationsAsync(h.Multiplexer);
+
+        fresh.Read.Should().Equal(reread, joining);
+        fresh.Held.Should().BeEquivalentTo(before, static options => options.ComparingByValue<object>());
+        h.Connector.Dispose();
+    }
+
+    [Fact]
+    public async Task A_configuration_refresh_that_could_not_run_returns_nothing()
+    {
+        var h = new Harness();
+        h.Multiplexer.ConfigureAsync(Arg.Any<TextWriter?>()).Returns(async _ =>
+        {
+            await h.Topology.Refreshed();
+            return false;
+        });
+
+        (await h.Connector.RefreshClusterConfigurationsAsync(h.Multiplexer)).Read.Should().BeEmpty();
+
+        h.Connector.Dispose();
+    }
+
+    [Fact]
+    public async Task A_configuration_refresh_leaves_the_scans_count_of_missing_configurations_alone()
+    {
+        var h = new Harness(clusterConfigurationKnown: false);
+
+        (await h.Connector.RefreshClusterMembershipAsync(h.Multiplexer)).Conclusive.Should().BeFalse();
+        await h.Connector.RefreshClusterConfigurationsAsync(h.Multiplexer);
+        (await h.Connector.RefreshClusterMembershipAsync(h.Multiplexer)).Conclusive.Should().BeFalse();
+        await h.Connector.RefreshClusterConfigurationsAsync(h.Multiplexer);
+        (await h.Connector.RefreshClusterMembershipAsync(h.Multiplexer)).Conclusive.Should().BeTrue();
+
+        h.Connector.Dispose();
+    }
+
+    [Fact]
+    public async Task A_configuration_refresh_is_not_taken_for_a_topology_change()
+    {
+        var h = new Harness(timerDriven: true); // the change handler is only attached with stale endpoint detection on
+        await h.Connector.ConnectAsync(TestContext.Current.CancellationToken);
+        var idle = h.Connector.TopologyScan;
+        var during = idle;
+        h.Multiplexer.ConfigureAsync(Arg.Any<TextWriter?>()).Returns(_ =>
+        {
+            h.RaiseConfigurationChanged();
+            during = h.Connector.TopologyScan;
+            h.Clock.Advance(TimeSpan.FromMinutes(1)); // past the quiet period the refresh opened before it started
+            return h.Topology.Refreshed();
+        });
+
+        await h.Connector.RefreshClusterConfigurationsAsync(h.Multiplexer);
+        h.RaiseConfigurationChanged();
+
+        during.Should().BeSameAs(idle);
+        h.Connector.TopologyScan.Should().BeSameAs(idle);
+        h.Connector.Dispose();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_finished_configuration_refresh_is_not_handed_out_again(bool failed)
+    {
+        var h = new Harness();
+        if (failed)
+        {
+            h.Multiplexer.ConfigureAsync(Arg.Any<TextWriter?>()).Returns(Task.FromException<bool>(new ObjectDisposedException("multiplexer")));
+        }
+
+        for (var i = 0; i < 2; i++)
+        {
+            var refresh = async () => await h.Connector.RefreshClusterConfigurationsAsync(h.Multiplexer);
+            if (failed)
+            {
+                await refresh.Should().ThrowAsync<ObjectDisposedException>();
+            }
+            else
+            {
+                await refresh();
+            }
+        }
+
+        await h.Multiplexer.Received(2).ConfigureAsync(Arg.Any<TextWriter?>());
+        h.Connector.Dispose();
+    }
+
+    [Fact]
+    public async Task A_running_configuration_refresh_is_not_shared_across_multiplexers()
+    {
+        var h = new Harness();
+        var pending = new TaskCompletionSource<bool>();
+        h.Multiplexer.ConfigureAsync(Arg.Any<TextWriter?>()).Returns(pending.Task);
+        h.Replacement.ConfigureAsync(Arg.Any<TextWriter?>()).Returns(pending.Task);
+
+        var first = h.Connector.RefreshClusterConfigurationsAsync(h.Multiplexer);
+        var second = h.Connector.RefreshClusterConfigurationsAsync(h.Replacement);
+        pending.SetResult(true);
+        await Task.WhenAll(first, second);
+
+        await h.Replacement.Received(1).ConfigureAsync(Arg.Any<TextWriter?>());
+        h.Connector.Dispose();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_configuration_refresh_that_could_not_run_leaves_the_quiet_period_as_it_was(bool alreadyQuiet)
+    {
+        var h = new Harness(timerDriven: true); // the change handler is only attached with stale endpoint detection on
+        await h.Connector.ConnectAsync(TestContext.Current.CancellationToken);
+        if (alreadyQuiet)
+        {
+            await h.Connector.RefreshClusterConfigurationsAsync(h.Multiplexer);
+        }
+
+        var idle = h.Connector.TopologyScan;
+        h.Multiplexer.ConfigureAsync(Arg.Any<TextWriter?>()).Returns(Task.FromResult(false));
+        await h.Connector.RefreshClusterConfigurationsAsync(h.Multiplexer);
+        h.RaiseConfigurationChanged();
+
+        ReferenceEquals(h.Connector.TopologyScan, idle).Should().Be(alreadyQuiet);
+        h.Connector.Dispose();
+    }
+
     private sealed class AdvancingTimeProvider : TimeProvider
     {
         private readonly List<FakeTimer> _timers = [];
@@ -726,8 +881,17 @@ public class RedisConnectorStaleEndpointTests
         public HashSet<EndPoint>? Members { get; set; }
         public bool RefreshLands { get; set; } = true;
         public int Reads { get; private set; }
+        public Dictionary<IServer, object>? PerServer { get; set; }
 
-        public object? GetConfiguration(IServer server) => Members is null ? null : _configuration;
+        public object? GetConfiguration(IServer server)
+        {
+            if (PerServer is not null)
+            {
+                return PerServer.GetValueOrDefault(server);
+            }
+
+            return Members is null ? null : _configuration;
+        }
 
         public IReadOnlyList<SlotRangeOwner> GetSlotRanges(object configuration) => [];
 
