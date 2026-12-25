@@ -209,12 +209,12 @@ internal sealed partial class BroadcastCapability
     private static partial void LogProbeKeyNotDeleted(ILogger logger, Exception ex, string key);
 
     /// <summary>The reason a server that keeps the consumer groups of a deleted stream (Kvrocks) goes to Pub/Sub, found by reading a group after a DEL and an XADD; <c>null</c> for a server that answers NOGROUP, as Redis does, or refuses nothing here.</summary>
-    private static async Task<string?> FindQuirkAsync(IDatabase database, RedisKey probeKey, CancellationToken stopToken)
+    private static async Task<string?> FindQuirkAsync(IDatabase database, RedisKey probeKey, StreamsProbeSettings settings, CancellationToken stopToken)
     {
         try
         {
             await database.KeyDeleteAsync(probeKey, CommandFlags.DemandMaster).WaitAsync(stopToken).ConfigureAwait(false);
-            await database.StreamAddAsync(probeKey, "f", "1", flags: CommandFlags.DemandMaster).WaitAsync(stopToken).ConfigureAwait(false);
+            await ThenExpireAsync(database.StreamAddAsync(probeKey, "f", "1", flags: CommandFlags.DemandMaster), database, probeKey, settings).WaitAsync(stopToken).ConfigureAwait(false);
             await database.StreamReadGroupAsync(probeKey, ProbeGroup, ProbeConsumer, StreamPosition.NewMessages, count: 1, flags: CommandFlags.DemandMaster).WaitAsync(stopToken).ConfigureAwait(false);
             return "the server keeps the consumer groups of a deleted stream, so lost events would go unreported";
         }
@@ -240,7 +240,21 @@ internal sealed partial class BroadcastCapability
         }
     }
 
-    // So a node that dies mid-probe leaves nothing behind; the server that cannot do it is still probed.
+    // Sends the expiry right behind the command that makes the stream, before its reply, so a node that dies mid-probe leaves nothing behind.
+    private static async Task ThenExpireAsync(Task making, IDatabase database, RedisKey probeKey, StreamsProbeSettings settings)
+    {
+        var expiring = ExpireProbeKeyAsync(database, probeKey, settings);
+        try
+        {
+            await making.ConfigureAwait(false);
+        }
+        finally
+        {
+            await expiring.ConfigureAwait(false);
+        }
+    }
+
+    // The server that cannot give the key an expiry is still probed.
     private static async Task ExpireProbeKeyAsync(IDatabase database, RedisKey probeKey, StreamsProbeSettings settings)
     {
         try
@@ -294,7 +308,7 @@ internal sealed partial class BroadcastCapability
         var database = _connector.Database;
         try
         {
-            await database.StreamCreateConsumerGroupAsync(probeKey, ProbeGroup, StreamPosition.NewMessages, createStream: true, CommandFlags.DemandMaster).ConfigureAwait(false);
+            await ThenExpireAsync(database.StreamCreateConsumerGroupAsync(probeKey, ProbeGroup, StreamPosition.NewMessages, createStream: true, CommandFlags.DemandMaster), database, probeKey, settings).ConfigureAwait(false);
         }
         catch (RedisServerException ex) when (RedisUtils.IsGroupExists(ex))
         {
@@ -311,10 +325,9 @@ internal sealed partial class BroadcastCapability
         string? quirk = null;
         try
         {
-            await ExpireProbeKeyAsync(database, probeKey, settings).ConfigureAwait(false);
             if (!settings.UseOnQuirkServers)
             {
-                quirk = await FindQuirkAsync(database, probeKey, stopToken).ConfigureAwait(false);
+                quirk = await FindQuirkAsync(database, probeKey, settings, stopToken).ConfigureAwait(false);
             }
         }
         finally
