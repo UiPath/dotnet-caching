@@ -69,7 +69,7 @@ public sealed class SharedTopicObserverTests : IDisposable
             return true;
         },
         PeerRefreshChanged = _changed.Add,
-        TokenChanged = (name, entry) =>
+        TokenChanged = (name, entry, _) =>
         {
             lock (_dropped)
             {

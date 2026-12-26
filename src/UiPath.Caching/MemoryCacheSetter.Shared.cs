@@ -366,7 +366,7 @@ internal abstract partial class MemoryCacheSetter
                 // Marked first, so a fail-safe keep that runs after this sees it, whatever the eviction tells later.
                 ((ILocalEntry)item).MarkTokenChanged();
                 Evict(sharing, name, item);
-                TokenChanged?.Invoke(name, (ICacheEntry)item);
+                TokenChanged?.Invoke(name, (ICacheEntry)item, false);
                 return true;
             default:
                 return false;
@@ -445,7 +445,7 @@ internal abstract partial class MemoryCacheSetter
         }
 
         (item as ILocalEntry)?.MarkTokenChanged();
-        TokenChanged?.Invoke(key.Name, item);
+        TokenChanged?.Invoke(key.Name, item, false);
     }
 
     /// <summary>Removes the key only while it holds <paramref name="item"/>. Every store of the cache commits under the same lock, so a newer entry is never removed in its place.</summary>
