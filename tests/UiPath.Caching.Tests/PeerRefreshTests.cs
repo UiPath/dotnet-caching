@@ -526,11 +526,15 @@ public class PeerRefreshTests
         DroppedReasons(telemetry).Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task An_event_on_the_replaced_token_drops_the_refreshed_copy()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_event_on_the_replaced_token_drops_the_refreshed_copy(bool custom)
     {
         using var peers = new CachePeers(Clock);
-        var (a, b) = await HoldingOld(peers);
+        var entries = new MixedCacheEntryFactory();
+        var (a, b) = await HoldingOld(peers, new InMemoryRedisCacheOptions { EntryFactory = entries });
+        entries.Custom = custom;
         var oldToken = b.Subscribers[^1];
         await a.Cache.SetAsync(Key, "new", null, Ct);
         await b.Settled();
