@@ -58,6 +58,8 @@ public abstract partial class MultilayerCacheBase : IDisposable
     private readonly Uri? _sourceUri;
     private readonly bool _failSafeConfigured;
     private StaleValues? _stale;
+    // The last number given to an entry that another was built over or kept in place of.
+    private long _replacements;
     private bool _disposed;
 
     protected MultilayerCacheBase(
@@ -128,6 +130,12 @@ public abstract partial class MultilayerCacheBase : IDisposable
         {
             _peerRefresher = new PeerRefresher(this);
             _peerWrites = new PeerWriteGuard(_background, _topicProvider, _sourceUri, clock, logger);
+        }
+
+        // From the start, so no write is out of turn when a peer's event removes an entry by its key: nothing would bring that write back.
+        if (!_innerTier.IsShared && !_extendsLocalEntries && _topicProvider is not NullTopicProvider)
+        {
+            _background.Track();
         }
 
         _distributedLock = distributedLock;
@@ -362,9 +370,12 @@ public abstract partial class MultilayerCacheBase : IDisposable
     /// <summary>Taken before an inner read of the key whose value may be kept locally; peers' writes on <paramref name="topic"/> after it refuse the fill.</summary>
     private protected long MarkInnerRead(string key, TopicKey topic)
     {
-        _peerWrites?.Watch(topic);
+        WatchPeerWrites(topic);
         return _background.Mark(key);
     }
+
+    /// <summary>Called before a write goes to the inner tier: a peer's change heard while it is in flight refuses its local keep.</summary>
+    private protected void WatchPeerWrites(TopicKey topic) => _peerWrites?.Watch(topic);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Fail-safe returned the last value of {CacheKey} after a generator {Reason}.")]
     private protected partial void LogFailSafeServed(Exception? ex, LoggedKey cacheKey, string reason);
@@ -418,9 +429,23 @@ public abstract partial class MultilayerCacheBase : IDisposable
         _background.Apply(key, (Cache: this, Key: key), static s =>
         {
             s.Cache.RemovingLocal(s.Key);
+            if (!s.Cache._innerTier.IsShared)
+            {
+                // A peer's refresh that is rebuilding the entry must not put it back.
+                s.Cache._background.NoteChange(s.Key);
+            }
+
             s.Cache.RemoveEntry(s.Key);
             return true;
         });
+
+    /// <summary>In the key's local turn, in place of keeping a write that a peer's change may have replaced: the next read takes the key from the inner tier.</summary>
+    private protected bool DropOverheard(string key)
+    {
+        RemovingLocal(key);
+        RemoveEntry(key);
+        return true;
+    }
 
     /// <summary>Runs in the key's local turn, before <see cref="RemoveLocal"/> takes its entry.</summary>
     private protected virtual void RemovingLocal(string name)

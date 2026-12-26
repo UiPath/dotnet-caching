@@ -211,8 +211,14 @@ internal sealed partial class MultilayerCache
 
     /// <summary>The turn is released before the events.</summary>
     private ValueTask<(bool[] Written, bool[] Kept, CacheEntryOptions[] ToAnnounce, int[] AnnounceIndex, int AnnounceCount, bool Cancelled)> WriteChunkAsync<T, TWriter>(CacheEntryValue<T>[] entries, int entryCount, DateTimeOffset expiration, CachePolicy policy, bool announce, TWriter call, CancellationToken token)
-        where TWriter : struct, IInnerWriter =>
-        _background.WriteAsync(
+        where TWriter : struct, IInnerWriter
+    {
+        for (var i = 0; i < entryCount; i++)
+        {
+            WatchPeerWrites(entries[i].CacheEntry.TopicKey);
+        }
+
+        return _background.WriteAsync(
             entries.Take(entryCount).Select(e => e.CacheEntry.CacheKey.Name),
             (Cache: this, Entries: entries, Count: entryCount, Expiration: expiration, Policy: policy, Announce: announce, Call: call, Token: token),
             null,
@@ -225,6 +231,7 @@ internal sealed partial class MultilayerCache
                 s.Token),
             static (s, issued, keeper) => s.Cache.KeepChunk(s.Entries, s.Count, issued, s.Policy, s.Announce, keeper, s.Token),
             token);
+    }
 
     private (bool[] Written, bool[] Kept, CacheEntryOptions[] ToAnnounce, int[] AnnounceIndex, int AnnounceCount, bool Cancelled) KeepChunk<T>(CacheEntryValue<T>[] entries, int entryCount, Issued issued, CachePolicy policy, bool announce, BackgroundWrites.Keeper keeper, CancellationToken token)
     {
@@ -252,7 +259,7 @@ internal sealed partial class MultilayerCache
                 continue;
             }
 
-            kept[i] = KeepAfterInnerWrite(true, false, policy, (Cache: this, Options: entries[i].CacheEntry, entries[i].Value, Keeper: keeper, Policy: policy), static (s, max) => s.Keeper.Local(s.Options.CacheKey.Name, (s, max), static x => x.s.Cache.MemorySet(x.s.Options, x.s.Value, x.max, null, x.s.Policy)), token);
+            kept[i] = KeepAfterInnerWrite(true, false, policy, (Cache: this, Options: entries[i].CacheEntry, entries[i].Value, Keeper: keeper, Policy: policy), static (s, max) => s.Keeper.Local(s.Options.CacheKey.Name, (s, max), static x => x.s.Cache.KeepUnlessOverheard(x.s.Keeper, x.s.Options, x.s.Value, x.max, x.s.Policy)), token);
             if (announce)
             {
                 announceIndex[announceCount] = i;

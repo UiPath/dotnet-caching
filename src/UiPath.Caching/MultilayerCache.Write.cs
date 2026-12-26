@@ -267,6 +267,7 @@ internal sealed partial class MultilayerCache
         }
 
         // Released before the event, so a slow one does not hold the key's background writes.
+        WatchPeerWrites(options.TopicKey);
         var added = await _background.WriteAsync(
             options.CacheKey.Name,
             (Cache: this, Options: options, Value: value, Policy: policy, Max: localMaxExpiration, Call: call),
@@ -712,6 +713,11 @@ internal sealed partial class MultilayerCache
                 return (false, Array.TrueForAll(cacheEntries, e => ApplyLocal(e.CacheEntry.CacheKey.Name, (Cache: this, Entry: e, Max: policy.LocalExpirationDisconnected ?? _multiLayerCacheOptions.LocalMaxExpirationDisconnected, Policy: policy), static s => s.Cache.MemorySet(s.Entry.CacheEntry, s.Entry.Value, s.Max, failSafe: s.Policy))));
             }
 
+            foreach (var entry in cacheEntries)
+            {
+                WatchPeerWrites(entry.CacheEntry.TopicKey);
+            }
+
             return await _background.WriteAsync(
                 cacheEntries.Select(c => c.CacheEntry.CacheKey.Name),
                 (Cache: this, Entries: cacheEntries, Pairs: cacheKeyValuePairs, Policy: policy, KeepRefused: keepRefused, Call: call, Token: token),
@@ -726,7 +732,7 @@ internal sealed partial class MultilayerCache
                         s.Cache.RemoveLocal(s.Entries);
                     }
 
-                    return (set, s.Cache.KeepEachAfterInnerWrite(set, s.KeepRefused, s.Policy, (s.Cache, s.Entries, Keeper: keeper, s.Policy), s.Entries.Length, static (x, i, max) => x.Keeper.Local(x.Entries[i].CacheEntry.CacheKey.Name, (x.Cache, e: x.Entries[i], max, x.Policy), static y => y.Cache.MemorySet(y.e.CacheEntry, y.e.Value, y.max, null, y.Policy)), s.Token));
+                    return (set, s.Cache.KeepEachAfterInnerWrite(set, s.KeepRefused, s.Policy, (s.Cache, s.Entries, Keeper: keeper, s.Policy), s.Entries.Length, static (x, i, max) => x.Keeper.Local(x.Entries[i].CacheEntry.CacheKey.Name, (x.Cache, e: x.Entries[i], max, x.Policy, x.Keeper), static y => y.Cache.KeepUnlessOverheard(y.Keeper, y.e.CacheEntry, y.e.Value, y.max, y.Policy)), s.Token));
                 },
                 token).ConfigureAwait(false);
         }
@@ -779,6 +785,10 @@ internal sealed partial class MultilayerCache
             LogInnerCacheSetKeysError(ex, Logged(cacheEntries.Select(o => o.CacheEntry).ToArray(), typeof(T)));
         }
     }
+
+    /// <summary>The local keep of a written value, in the key's local turn: a value a peer may have replaced since its write began is dropped instead.</summary>
+    private bool KeepUnlessOverheard<T>(BackgroundWrites.Keeper keeper, CacheEntryOptions options, T? value, TimeSpan? maxExpiration, CachePolicy policy, ICacheEntry<T?>? item = null) =>
+        keeper.Overheard(options.CacheKey.Name) ? DropOverheard(options.CacheKey.Name) : MemorySet(options, value, maxExpiration, item, policy);
 
     /// <summary>Stores the entry locally; with a <paramref name="commit"/> that holds the entry's first store, as a background write's promotion has, it moves that store's deadline instead of storing again.</summary>
     private bool MemorySet<T>(CacheEntryOptions options, T value, TimeSpan? maxExpiration, ICacheEntry<T>? item = null, CachePolicy? policy = null, bool read = true, CachePolicy? failSafe = null, bool inTurn = false, LocalCommit? commit = null)

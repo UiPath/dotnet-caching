@@ -95,7 +95,15 @@ internal sealed partial class MultilayerCache : IAsyncDisposable
     private void PromoteDetached<T>(CacheEntryOptions options, T? value, CachePolicy policy, ICacheEntry<T?> entry, LocalCommit? commit)
     {
         ApplyLocal(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Policy: policy, Entry: entry, Commit: commit), static s =>
-            s.Cache.IsLocalEntry(s.Options.CacheKey.Name, s.Entry) && s.Cache.MemorySet(s.Options, s.Value, s.Cache.ConnectedLifetime(s.Policy), s.Entry, s.Policy, commit: s.Commit));
+            s.Cache.IsLocalEntry(s.Options.CacheKey.Name, s.Entry)
+            && s.Cache.Promoted(s.Options.CacheKey.Name, s.Entry, s.Entry, s.Cache.MemorySet(s.Options, s.Value, s.Cache.ConnectedLifetime(s.Policy), s.Entry, s.Policy, commit: s.Commit)));
+    }
+
+    /// <summary>The token of <paramref name="entry"/> changed: its fail-safe value goes, and the entry too when a promotion stored it again under a new token meanwhile, or the stored value that took its place.</summary>
+    private void DropStoredAgain(string name, ICacheEntry entry, bool renewed)
+    {
+        StaleOrNull?.Drop(name, entry);
+        DropBuiltOver(name, entry);
     }
 
     /// <summary>Where the first store of a background write leaves its memory-cache entry for the promotion; null where the promotion stores again.</summary>

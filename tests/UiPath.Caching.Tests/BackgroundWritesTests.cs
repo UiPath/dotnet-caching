@@ -937,6 +937,26 @@ public class BackgroundWritesTests
         log.Should().Equal("not kept");
     }
 
+    [Fact]
+    public void A_callback_inside_the_key_s_own_local_turn_finds_the_turn_taken()
+    {
+        var writes = Create();
+        writes.Track();
+        bool? ran = true;
+        var mark = 0L;
+
+        writes.Exclusive("k", 0, _ =>
+        {
+            ran = writes.TryExclusive("k", 0, static _ => true);
+            mark = writes.MarkInTurn("k");
+            return true;
+        });
+
+        ran.Should().BeNull();
+        mark.Should().Be(BackgroundWrites.Untracked);
+        writes.TryExclusive("k", 0, static _ => true).Should().BeTrue();
+    }
+
     private static BackgroundWrites Create(int limit = 8, TimeSpan? drainTimeout = null, TimeProvider? clock = null) =>
         new(limit, drainTimeout ?? TimeSpan.FromSeconds(5), "c", NullLogger.Instance, Substitute.For<ICachingTelemetryProvider>(), clock ?? new ManualTimeProvider());
 

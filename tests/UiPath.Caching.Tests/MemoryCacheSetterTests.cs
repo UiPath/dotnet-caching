@@ -279,7 +279,7 @@ public class MemoryCacheSetterTests : IAsyncLifetime
         var setter = new CountingSetter(tokens, _topicProvider, _memoryCache, _moving, _options, _telemetryProvider)
         {
             DropsOnRefreshEvent = true,
-            TokenChanged = (_, entry) => changed.Add(entry),
+            TokenChanged = (_, entry, _) => changed.Add(entry),
             RepeatInvalidation = repeated.Add,
             Invalidations = invalidations,
         };
@@ -442,7 +442,7 @@ public class MemoryCacheSetterTests : IAsyncLifetime
         var setter = new CountingSetter(_changeTokenFactory, _topicProvider, _memoryCache, _clock, _options, _telemetryProvider)
         {
             DropsOnRefreshEvent = drops,
-            TokenChanged = changed is null ? null : (name, _) => changed.Add(name),
+            TokenChanged = changed is null ? null : (name, _, _) => changed.Add(name),
             PeerRefreshChanged = peerChanged is null ? null : peerChanged.Add,
             Invalidations = invalidations,
         };

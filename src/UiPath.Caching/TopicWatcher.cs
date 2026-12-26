@@ -27,7 +27,8 @@ internal sealed class TopicWatcher(ITopicWatcherOwner owner, TopicKey topic) : I
 
     public void Attach(IDisposable subscription)
     {
-        Volatile.Write(ref _subscription, subscription);
+        // A full fence, as in End: one of the two sees the other's write.
+        Interlocked.Exchange(ref _subscription, subscription);
         if (Volatile.Read(ref _ended) != 0)
         {
             Interlocked.Exchange(ref _subscription, null)?.Dispose();

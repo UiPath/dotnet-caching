@@ -45,7 +45,6 @@ public class CacheEntryFactoryTests
             : new CacheEntryFactory().Create("v", expiration));
         const long refresh = 42;
 
-        entry.ReplacedBy = refresh;
         entry.LocalDeadline = DateTimeOffset.MaxValue;
         entry.LocalDeadline.Should().Be(DateTimeOffset.MaxValue);
         entry.ReplacedBy.Should().Be(ILocalEntry.NoRefresh);
@@ -54,9 +53,28 @@ public class CacheEntryFactoryTests
         entry.ReplacedBy.Should().Be(refresh);
         entry.LocalDeadline.Should().Be(DateTimeOffset.MinValue);
 
-        entry.LocalDeadline = DateTimeOffset.MinValue;
+        entry.LocalDeadline = DateTimeOffset.MaxValue;
+        entry.ReplacedBy.Should().Be(refresh, "a deadline does not hide what was built over the entry");
         entry.LocalDeadline.Should().Be(DateTimeOffset.MinValue);
-        entry.ReplacedBy.Should().Be(ILocalEntry.NoRefresh);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_entry_is_numbered_once_and_a_deadline_does_not_stand_in_the_way(bool deadline)
+    {
+        var entry = new CacheEntryFactory().Create("v", DateTimeOffset.UnixEpoch).Should().BeAssignableTo<ILocalEntry>().Subject;
+        if (deadline)
+        {
+            entry.LocalDeadline = DateTimeOffset.MaxValue;
+        }
+
+        var numbers = 6L;
+        entry.NumberReplacement(ref numbers);
+        entry.NumberReplacement(ref numbers);
+
+        entry.ReplacedBy.Should().Be(7);
+        numbers.Should().Be(7);
     }
 
     [Fact]

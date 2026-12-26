@@ -15,7 +15,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
     // It already holds the token's keys and type and is never locked by the setter.
     private readonly ITokenIdentity _gate;
 
-    // The topic when the token takes itself off it, which saves the subscription object of every local entry. The subscription for any other topic. Null once released.
+    // The topic when the token takes itself off it, which saves the subscription object of every local entry. The subscription for any other topic. Gone once released.
     private object? _unsubscriber;
 
     // A local entry registers two callbacks, its setter's and then its memory cache's: both are held here, so the token makes no list for them.
@@ -48,6 +48,9 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
     private Func<object?, bool>? _peerRefresh;
 
     private object? _peerRefreshState;
+
+    // Released before anything changed it.
+    private bool _leftUnchanged;
 
     // Set once the refresh hook took a peer's write: the entry stays, and a refresh event must not rebuild it.
     private bool _refreshPending;
@@ -96,6 +99,10 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
 
     public bool ActiveChangeCallbacks => true;
 
+    bool IPeerAwareToken.Released => ReferenceEquals(Volatile.Read(ref _unsubscriber), Gone);
+
+    bool IPeerAwareToken.LeftUnchanged => Volatile.Read(ref _leftUnchanged);
+
     public DateTimeOffset? Expiration => _notification?.Expiration;
 
     public IDictionary<string, string?>? Metadata => _notification?.Metadata;
@@ -110,6 +117,9 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
     }
 
     string? ITopicObserver<ICacheEvent>.Key => _gate.Key;
+
+    // In place of the subscription once the token is released: null means it is still subscribing.
+    private static object Gone => NullCacheChangeToken.Instance;
 
     // Read from the topic, which the token holds anyway, and not kept in a field of its own.
     private TopicKey Topic => _sourceTopic.TopicKey;
@@ -223,7 +233,7 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
     public void Dispose()
     {
         // Taken once, as a subscription removes its observer once. The topic is tested first, since a topic is disposable too.
-        switch (Interlocked.Exchange(ref _unsubscriber, null))
+        switch (Interlocked.Exchange(ref _unsubscriber, Gone))
         {
             case IDetachableTopic<ICacheEvent> detachable:
                 detachable.Detach(this);
@@ -297,7 +307,12 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
                     late(_invalidatingState, _eventsLost);
                 }
 
-                HasChanged = true;
+                if (!HasChanged)
+                {
+                    Volatile.Write(ref _leftUnchanged, ReferenceEquals(Volatile.Read(ref _unsubscriber), Gone));
+                    HasChanged = true;
+                }
+
                 // A write that carried fields and was not applied is a removal to this copy, as every write was before fields were carried.
                 // A pending token drops a refresh event too: it would rebuild the pre-write value with a fresh expiry.
                 if (data?.Properties != null && !pending && !_expired && !CarriesWriteFields(data.Properties))

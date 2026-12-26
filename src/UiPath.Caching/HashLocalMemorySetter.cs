@@ -21,8 +21,11 @@ internal sealed class HashLocalMemorySetter(
     protected override bool TryApplyPeerUpdate(RefreshMetadataState metadataState, PeerUpdate update) =>
         PeerApply?.Invoke(metadataState, update) ?? false;
 
-    protected override void Renewed(ICacheEntry held, ICacheEntry renewed) =>
+    protected override void Renewed(ICacheEntry held, ICacheEntry renewed)
+    {
+        base.Renewed(held, renewed);
         HashVersions.Carry(held, renewed);
+    }
 
     protected override ICacheEntryOptions CreateEntry(RefreshMetadataState metadataState, CancellationToken cancellationToken)
     {

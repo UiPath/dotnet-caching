@@ -62,7 +62,10 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
             PeerRefresh = _peerRefresher is { } refresher ? refresher.TryEnqueue : null,
             PeerRefreshChanged = _peerRefresher is { } changed ? changed.TokenChanged : null,
             // A keep that lands while a peer's event is dispatched is heard by the entry's token, not by the store.
-            TokenChanged = (name, entry) => StaleOrNull?.Drop(name, entry),
+            TokenChanged = DropStoredAgain,
+            Linked = LinkBuilt,
+            Turns = _innerTier.IsShared ? null : _background,
+            OnlyTier = !_innerTier.IsShared,
             DropsOnRefreshEvent = _innerTier.IsShared,
             RecordsLocalDeadline = !_innerTier.IsShared,
             HoldsMemoryEntry = _extendsLocalEntries,

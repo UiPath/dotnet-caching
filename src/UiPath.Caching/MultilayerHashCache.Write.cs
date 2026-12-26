@@ -257,6 +257,10 @@ internal sealed partial class MultilayerHashCache
         }
     }
 
+    /// <summary>The local keep of written fields, in the key's local turn: a whole hash a peer may have replaced since its write began is dropped instead. Fields are merged either way, over a held hash that the peer's change updated, marked or dropped.</summary>
+    private bool KeepUnlessOverheard<T>(BackgroundWrites.Keeper keeper, InternalHashCacheEntryOptions options, IDictionary<string, T?> value, TimeSpan? maxExpiration, CachePolicy policy) =>
+        !options.Partial && keeper.Overheard(options.CacheKey.Name) ? DropOverheard(options.CacheKey.Name) : MemorySet(options, value, maxExpiration, policy: policy);
+
     private bool MemorySet<T>(InternalHashCacheEntryOptions options, IDictionary<string, T?> value, TimeSpan? maxExpiration, bool keepWhenAbsent = false, CachePolicy? policy = null, bool read = true)
     {
         if (!options.Partial)
@@ -267,15 +271,20 @@ internal sealed partial class MultilayerHashCache
         // Read, merged and written as one, so two merges of one hash do not each drop the other's fields.
         lock (MergeLock(options.CacheKey.Name))
         {
-            if (TryMergeLocal(ref options, value, out var merged))
+            if (TryMergeLocal(ref options, value, out var merged, out var held))
             {
-                return MemorySet(options, CreateEntry(merged, options), maxExpiration, policy, read);
+                var entry = CreateEntry(merged, options);
+                LinkBuilt(held, entry);
+                var kept = MemorySet(options, entry, maxExpiration, policy, read);
+                if (MergeStands(options.CacheKey.Name, held!))
+                {
+                    return kept;
+                }
             }
-
-            // Nothing held here to merge into: the fields alone are not the hash, so the next read takes it whole from the inner tier, unless there is none.
-            options.Version = 0;
-            if (keepWhenAbsent || OnlyTier)
+            else if (keepWhenAbsent || OnlyTier)
             {
+                // Nothing held here to merge into: the fields alone are not the hash, so the next read takes it whole from the inner tier, unless there is none.
+                options.Version = 0;
                 return MemorySet(options, CreateEntry(value, options), maxExpiration, read: read);
             }
         }

@@ -117,7 +117,7 @@ internal sealed partial class MultilayerCache
         {
             try
             {
-                keeper.Local(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Max: max, Policy: policy), static x => x.Cache.MemorySet(x.Options, x.Value, x.Max, null, x.Policy));
+                keeper.Local(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Max: max, Policy: policy, Keeper: keeper), static x => x.Cache.KeepUnlessOverheard(x.Keeper, x.Options, x.Value, x.Max, x.Policy));
             }
             catch (Exception ex)
             {

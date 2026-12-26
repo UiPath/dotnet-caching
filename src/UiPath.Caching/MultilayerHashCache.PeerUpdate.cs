@@ -59,10 +59,47 @@ internal sealed partial class MultilayerHashCache
         HashVersions.Stamp<T>(merged, update.Version, version.LocalDeadline, ahead);
         Track(merged, held is not ILocalEntry { IsTracked: false });
         InheritRead(held, merged);
+        LinkBuilt(held, merged);
         return _localMemorySetter.Set(options, merged, typeof(T), remaining, state.Refresh);
     }
 
-    private protected override void RemovingLocal(string name) => MarkDropped(name);
+    private protected override void RemovingLocal(string name)
+    {
+        if (_versioned is not null)
+        {
+            MarkDropped(name);
+        }
+    }
+
+    private protected override void Dropping(object held) => _awaitingRefresh.AddOrUpdate(held, held);
+
+    /// <summary>The token of <paramref name="changed"/> changed. A merge over it may lack the change, and no token of its own is told: it goes too.</summary>
+    private void DropReplacement(string name, object changed, bool renewed)
+    {
+        // Without a shared tier a peer's refresh only renews the hash, which leaves a merge over it as good as it was.
+        if (renewed && OnlyTier)
+        {
+            return;
+        }
+
+        // Pairs with MergeStands: either the drop sees the merge written, or the merge sees its hash marked.
+        Dropping(changed);
+        DropBuiltOver(name, changed);
+    }
+
+    /// <summary>Under the key's merge lock, after a merge over <paramref name="over"/> was written. False when that hash was dropped meanwhile: the merge is marked too, for the caller to drop outside the lock.</summary>
+    private bool MergeStands(string name, object over)
+    {
+        // Pairs with MarkDropped and DropReplacement: either this sees the hash marked, or the drop sees the merge written.
+        Interlocked.MemoryBarrier();
+        if (!_awaitingRefresh.TryGetValue(over, out _))
+        {
+            return true;
+        }
+
+        MarkDropped(name);
+        return false;
+    }
 
     private bool TryApplyPeerUpdate(RefreshMetadataState state, PeerUpdate update)
     {
@@ -76,15 +113,10 @@ internal sealed partial class MultilayerHashCache
                 if (_memoryCache.TryGetValue(name, out object? current) && current is not null && !_awaitingRefresh.TryGetValue(current, out _)
                     && HashVersions.TryGet(current, out var version) && version.Apply(this, state, current, update))
                 {
-                    // Pairs with MarkDropped: either this sees the copy marked, or the drop sees the merge written.
-                    Interlocked.MemoryBarrier();
-                    if (!_awaitingRefresh.TryGetValue(current, out _))
+                    if (MergeStands(name, current))
                     {
                         return true;
                     }
-
-                    // This node dropped the copy while the update was merged over it: the merge is marked too, and goes below.
-                    MarkDropped(name);
                 }
                 else
                 {
@@ -170,11 +202,6 @@ internal sealed partial class MultilayerHashCache
     /// <summary>Marks the copy this node is about to drop, so a peer's update that read it before it went does not put it back with its fields merged in.</summary>
     private void MarkDropped(string name)
     {
-        if (_versioned is null)
-        {
-            return;
-        }
-
         // Read again after marking: an update that wrote before it saw the mark left its merge here.
         while (_memoryCache.TryGetValue(name, out object? held) && held is not null && !_awaitingRefresh.TryGetValue(held, out _))
         {
@@ -187,9 +214,9 @@ internal sealed partial class MultilayerHashCache
     private Lock MergeLock(string name) => _mergeLocks[(int)((uint)StringComparer.Ordinal.GetHashCode(name) % (uint)_mergeLocks.Length)];
 
     /// <summary>False when the local tier holds no hash to merge over, or holds one newer than the write.</summary>
-    private bool TryMergeLocal<T>(ref InternalHashCacheEntryOptions options, IDictionary<string, T?> fields, [MaybeNullWhen(false)] out IDictionary<string, T?> merged)
+    private bool TryMergeLocal<T>(ref InternalHashCacheEntryOptions options, IDictionary<string, T?> fields, [MaybeNullWhen(false)] out IDictionary<string, T?> merged, out ICacheEntry<IDictionary<string, T?>>? held)
     {
-        if (!_memoryCache.TryGetValue(options.CacheKey.Name, out ICacheEntry<IDictionary<string, T?>>? held) || held is null || !held.Found || held.Value is null
+        if (!_memoryCache.TryGetValue(options.CacheKey.Name, out held) || held is null || !held.Found || held.Value is null
             || Foreign(held) || _awaitingRefresh.TryGetValue(held, out _))
         {
             merged = null;

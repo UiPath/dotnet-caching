@@ -5,7 +5,7 @@ namespace UiPath.Caching;
 /// <summary>Moves the stripe of every key a peer changes, so a fill from an inner read begun before the change is refused, held key or not.</summary>
 internal sealed partial class PeerWriteGuard(BackgroundWrites background, ITopicProvider topics, Uri? source, TimeProvider clock, ILogger logger) : IDisposable, ITopicWatcherOwner
 {
-    /// <summary>How long a topic that could not be watched waits before a read tries again.</summary>
+    /// <summary>How long a topic that could not be watched waits before a read or a write tries again.</summary>
     internal static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(30);
 
     private readonly ILogger _logger = logger;
@@ -15,7 +15,7 @@ internal sealed partial class PeerWriteGuard(BackgroundWrites background, ITopic
     private readonly Lock _gate = new();
     private bool _disposed;
 
-    /// <summary>Hears the topic from now on, before a read's mark: a peer's write the read may miss is heard after it.</summary>
+    /// <summary>Hears the topic from now on, before a read's mark: a peer's write the read may miss is heard after it. Only the caller that attaches the topic waits for that; until it is done, nothing is kept for any topic.</summary>
     public void Watch(TopicKey topic)
     {
         if (_watched.TryGetValue(topic, out var watcher) && watcher.Covers(clock, RetryDelay))
@@ -23,6 +23,8 @@ internal sealed partial class PeerWriteGuard(BackgroundWrites background, ITopic
             return;
         }
 
+        TopicWatcher next;
+        bool failedBefore;
         lock (_gate)
         {
             if (_disposed || (_watched.TryGetValue(topic, out watcher) && watcher.Covers(clock, RetryDelay)))
@@ -31,26 +33,34 @@ internal sealed partial class PeerWriteGuard(BackgroundWrites background, ITopic
             }
 
             background.Track();
-            var failedBefore = watcher?.Failed == true;
-            var next = new TopicWatcher(this, topic);
+            failedBefore = watcher?.Failed == true;
+            next = new TopicWatcher(this, topic);
+            // Told before the watcher is seen, so an operation that finds it here knows it may not hear yet.
+            background.Attaching();
             // Before the subscription: a topic that completes while it subscribes removes this one.
             _watched[topic] = next;
-            try
+        }
+
+        // Outside the gate: a slow topic must not hold back the first write of another.
+        try
+        {
+            next.Attach(topics.Create(topic).Subscribe(next));
+        }
+        catch (Exception ex)
+        {
+            next.Fail(clock.GetTimestamp());
+            if (failedBefore)
             {
-                next.Attach(topics.Create(topic).Subscribe(next));
+                LogWatchStillFailing(ex, topic);
             }
-            catch (Exception ex)
+            else
             {
-                next.Fail(clock.GetTimestamp());
-                if (failedBefore)
-                {
-                    LogWatchStillFailing(ex, topic);
-                }
-                else
-                {
-                    LogWatchFailed(ex, topic);
-                }
+                LogWatchFailed(ex, topic);
             }
+        }
+        finally
+        {
+            background.Attached();
         }
     }
 
@@ -110,7 +120,7 @@ internal sealed partial class PeerWriteGuard(BackgroundWrites background, ITopic
     private static bool ChangesMetadata(ICacheEvent value) =>
         Is(value.Type, KnownEventTypes.CacheRefreshed) && value.Data?.Properties?.ContainsKey(KnownFieldNames.MetadataKey) == true;
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not watch topic {Topic} for peers' writes; a read racing one may keep the older value until it expires locally. Tried again on a read after the retry delay.")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not watch topic {Topic} for peers' writes; a read racing one may keep the older value until it expires locally. Tried again on a read or a write after the retry delay.")]
     private partial void LogWatchFailed(Exception ex, TopicKey topic);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Could not watch topic {Topic} for peers' writes again.")]
