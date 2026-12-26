@@ -105,13 +105,11 @@ public class PeerWriteInFlightTests
     [InlineData(true, false, false)]
     [InlineData(true, false, true)]
     [InlineData(false, true, false)]
-    [InlineData(true, true, false)]
-    [InlineData(true, true, true)]
+    [InlineData(false, true, true)]
     public async Task A_background_write_promoted_while_a_peer_s_write_is_delivered_or_lost_does_not_stay(bool committing, bool shares, bool lost)
     {
-        using var c = new CachePeers(Clock) { AutoDeliver = false, StoresAgain = true, ListableLocal = shares };
-        var hook = new StoreHook();
-        var (node, other) = (c.Add("a", hook.Options), c.Add("b"));
+        using var c = new CachePeers(Clock) { AutoDeliver = false, StoresAgain = !shares, ListableLocal = shares };
+        var (node, other) = (c.Add("a"), c.Add("b"));
         var held = new TaskCompletionSource();
         node.Inner.AfterWrite = held.Task;
         await node.Cache.SetAsync(Key, "earlier", new CachePolicy { BackgroundDistributedWrite = true, RefreshLocalOnPeerWrite = false }, Ct);
@@ -122,14 +120,13 @@ public class PeerWriteInFlightTests
         var told = 0;
         if (committing)
         {
-            node.BeforeCommit = shares ? null : _ => Deliver();
-            hook.BeforeCommit = shares ? Deliver : null;
+            // Where the entries share one observer the promotion moves the entry in place, so it has no commit; the sweep over the clock tells there at each step of it.
+            node.BeforeCommit = _ => Deliver();
         }
 
         held.SetResult();
         await node.Settled();
         node.BeforeCommit = null;
-        hook.BeforeCommit = null;
         told.Should().Be(committing ? 1 : 0);
         if (!committing)
         {

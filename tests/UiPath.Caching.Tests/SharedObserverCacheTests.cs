@@ -355,6 +355,21 @@ public class SharedObserverCacheTests
         Tokens(b.Subscribers).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Only_a_cache_over_the_library_s_own_memory_cache_factory_shares(bool custom)
+    {
+        // A factory of its own may return a cache of the same type that hands the tokens of the entries it reads to the entry being made.
+        using var peers = new CachePeers(_clock) { ListableLocal = true, StoresAgain = custom };
+        var a = peers.Add("a", clock: _clock, localClock: _clock);
+
+        await a.Cache.SetAsync(Key, "v", Plain, Ct);
+
+        a.Local.Should().BeOfType<MemoryCache>();
+        a.TookTokens.Should().Be(custom);
+    }
+
     [Fact]
     public async Task A_write_that_returns_after_the_guard_and_before_the_observer_heard_a_peers_write_leaves_no_older_copy()
     {

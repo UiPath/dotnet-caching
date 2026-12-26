@@ -5,6 +5,7 @@ using NSubstitute.Extensions;
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Policies;
+using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Tests.Broadcast;
 
@@ -783,6 +784,78 @@ public class RedisStreamsTopicTests(ITestContextAccessor testContextAccessor) : 
         await _invalidated.Task.WaitAsync(testContextAccessor.Current.CancellationToken);
 
         _subject.Received(1).Invalidate(MissedEventsReason.Lost);
+    }
+
+    [Fact]
+    public async Task An_entry_stored_between_the_loss_of_the_group_and_a_group_made_past_a_peer_s_event_does_not_stay()
+    {
+        var lose = false;
+        var (reads, lost, creates) = (0, 0, 0);
+        _database.StreamReadGroupAsync((RedisKey)"stream", "group", "consumer", ">", 1)
+            .ReturnsForAnyArgs(StreamReads.NewOnly(_ =>
+            {
+                Interlocked.Increment(ref reads);
+                return Volatile.Read(ref lose) && Interlocked.Increment(ref lost) <= 2
+                    ? Task.FromException<StreamEntry[]>(new RedisException("NOGROUP No such key or consumer group"))
+                    : Task.FromResult(Array.Empty<StreamEntry>());
+            }));
+        _database.StreamCreateConsumerGroupAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<RedisValue?>(), Arg.Any<bool>(), Arg.Any<CommandFlags>())
+            .ReturnsForAnyArgs(_ => Interlocked.Increment(ref creates) == 1
+                ? Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "down"))
+                : Task.FromResult(true));
+        _redisStreamsTopicOptions.PollInterval = TimeSpan.FromMilliseconds(20);
+        _redisStreamsTopicOptions.NotifyEnabled = false;
+        var subject = new KeyedSubject<ICacheEvent>(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        _fixture.Inject<Func<IEventSubject<ICacheEvent>>>(() => subject);
+        var token = testContextAccessor.Current.CancellationToken;
+        _ = Sut;
+        await ReadsAfterAsync(() => Volatile.Read(ref reads));
+        var options = new InMemoryRedisCacheOptions();
+        var telemetry = Substitute.For<ICachingTelemetryProvider>();
+        var logging = Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance;
+        using var local = new MemoryCacheFactory(_clock, logging).Get(options);
+        var topics = Substitute.For<ITopicProvider>();
+        topics.Create(Arg.Any<TopicKey>()).Returns(Sut);
+        var setter = new LocalMemorySetter(
+            "cache",
+            new ChangeTokenFactory<byte[]>(Options.Create(_cacheOptions), new SystemJsonByteSerializerProxy(), logging, telemetry),
+            topics,
+            local,
+            logging.CreateLogger("cache"),
+            _clock,
+            options,
+            options,
+            telemetry)
+        {
+            DropsOnRefreshEvent = true,
+            OwnMemoryCache = true,
+        };
+        Store("warm");
+        // Joined after the cache's observer, so told after it.
+        var watcher = new UnplacedObserver();
+        using var watching = ((IDetachableTopic<ICacheEvent>)Sut).SubscribeAfterKeys(watcher);
+        await ReadsAfterAsync(() => Volatile.Read(ref reads));
+
+        Volatile.Write(ref lose, true);
+        await PollAsync();
+        await watcher.Told.WaitAsync(token);
+        local.TryGetValue("warm", out _).Should().BeFalse("the loss of the group is told once");
+        Store("k");
+        while (Volatile.Read(ref creates) < 2)
+        {
+            await PollAsync();
+        }
+
+        await ReadsAfterAsync(() => Volatile.Read(ref reads));
+
+        local.TryGetValue("k", out _).Should().BeFalse("the group was made past what a peer may have added since");
+
+        void Store(string key)
+        {
+            var expiration = _clock.GetUtcNow().AddHours(1);
+            var stored = new CacheEntryOptions { CacheKey = key, TopicKey = new TopicKey("t"), Expiration = expiration };
+            setter.Set(stored, new CacheEntryFactory().Create("v", expiration), typeof(string), null).Should().BeTrue();
+        }
     }
 
     [Fact]

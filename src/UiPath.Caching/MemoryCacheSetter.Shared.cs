@@ -89,8 +89,8 @@ internal abstract partial class MemoryCacheSetter
 
         // Where a token of the entry's own would join the topic, and before the topic's observer joins it when this store is its first: an event or a loss told from here on moves what is read here.
         var generation = sharing.Generation(hash);
-        var losses = sharing.Losses;
-        share ??= Subscribe(sharing, topic);
+        var losses = share?.Losses ?? 0;
+        share ??= Subscribe(sharing, topic, out losses);
         if (share is null)
         {
             return null;
@@ -132,7 +132,7 @@ internal abstract partial class MemoryCacheSetter
         lock (sharing.Lock(hash))
         {
             // Checked and committed in one step, under the lock the observer moves the generation under: the entry is never in the cache with an event before it that it has not met.
-            moved = sharing.Moved(hash, generation);
+            moved = sharing.Moved(hash, generation) || share.Losses != losses;
             if (moved)
             {
                 // What the key held leaves with it, as the memory cache takes it out for an entry whose token changed before the commit.
@@ -146,8 +146,8 @@ internal abstract partial class MemoryCacheSetter
             // Committed when disposed, and only once its value is set.
             entry.Dispose();
 
-            // No other thread moves the stripe while this one holds its lock. Read again all the same, for an event told on this thread from inside the commit: the lock lets its own thread in.
-            if (!moved && sharing.Moved(hash, generation))
+            // An event of another thread waits for the lock before it looks the key up, and a loss before it walks the keys. Read again all the same, for one told on this thread from inside the commit: the lock lets its own thread in.
+            if (!moved && (sharing.Moved(hash, generation) || share.Losses != losses))
             {
                 moved = true;
                 memoryCache.Remove(name);
@@ -156,7 +156,7 @@ internal abstract partial class MemoryCacheSetter
 
         if (moved)
         {
-            Missed(key, item, sharing.Losses != losses);
+            Missed(key, item, share.Losses != losses);
         }
 
         // After the commit, not before: a write that began before a reader counted, and committed after the reader missed it, must still move the count.
@@ -193,13 +193,14 @@ internal abstract partial class MemoryCacheSetter
                 return started;
             }
 
-            // The observer walks the memory cache's keys after a loss, and takes an entry out itself: only the library's own memory cache is known to list its keys and to need no token for that.
+            // The observer walks the memory cache's keys after a loss, and takes an entry out itself: only the library's own memory cache is known to list its keys, to need no token for that, and to hand no entry's token to an entry made from it.
             if (DropsOnRefreshEvent
+                && OwnMemoryCache
                 && memoryCache.GetType() == typeof(MemoryCache)
                 && changeTokenFactory is IMaskedChangeTokenFactory masked
                 && (_tokenContext ??= masked.CreateContext(cacheName, _masker, ignoreSubscriptionGaps)) is ITokenContext { TakesEveryType: true } context)
             {
-                var sharing = new Sharing(masked, context, _tokenContext);
+                var sharing = new Sharing(this, masked, context, _tokenContext);
                 context.Changed = identity => Hide(sharing, identity);
                 Volatile.Write(ref _sharing, sharing);
                 return sharing;
@@ -210,9 +211,10 @@ internal abstract partial class MemoryCacheSetter
         }
     }
 
-    /// <summary>The topic's observer, made and joined to the topic by the first store under it; null when the topic cannot have one.</summary>
-    private TopicShare? Subscribe(Sharing sharing, ITopic<ICacheEvent> topic)
+    /// <summary>The topic's observer, made and joined to the topic by the first store under it; null when the topic cannot have one. A loss told while it joins is after <paramref name="losses"/>.</summary>
+    private TopicShare? Subscribe(Sharing sharing, ITopic<ICacheEvent> topic, out long losses)
     {
+        losses = 0;
         // One at a time: a store never gets an observer that has not joined its topic yet.
         lock (_shareGate)
         {
@@ -224,10 +226,11 @@ internal abstract partial class MemoryCacheSetter
             if (sharing.Shares.TryGetValue(topic, out var share))
             {
                 Volatile.Write(ref _lastShare, share);
+                losses = share.Losses;
                 return share.Refused ? null : share;
             }
 
-            share = new TopicShare(this, sharing, topic);
+            share = new TopicShare(sharing, topic);
             // Before it joins: a topic that completes while the observer joins removes it.
             sharing.Shares[topic] = share;
             IDisposable? subscription;
@@ -315,8 +318,9 @@ internal abstract partial class MemoryCacheSetter
             return;
         }
 
-        // Before the walk: a store in flight that the walk does not meet finds its stripe moved.
-        sharing.MoveAll();
+        // Before the walk: a store in flight that the walk does not meet finds the count moved.
+        share.CountLoss();
+        sharing.AwaitCommits();
 
         // Told while it joined its topic: no entry is registered with it yet.
         if (!share.InUse)
@@ -464,15 +468,16 @@ internal abstract partial class MemoryCacheSetter
     private partial void LogSharedLoss(TopicKey topic, int count);
 
     /// <summary>What the stores and the topic observers of one cache share.</summary>
-    private sealed class Sharing(IMaskedChangeTokenFactory factory, ITokenContext context, object tokenContext)
+    private sealed class Sharing(MemoryCacheSetter setter, IMaskedChangeTokenFactory factory, ITokenContext context, object tokenContext)
     {
-        // Moved by one for an event of another node for a key of the stripe, and every one of them by two for a loss.
+        // Moved by one for an event of another node for a key of the stripe.
         private readonly long[] _generations = new long[GenerationStripes];
 
         // The hash of the key of the event that moved the stripe last.
         private readonly int[] _movedBy = new int[GenerationStripes];
         private readonly Lock[] _locks = NewLocks();
-        private long _losses;
+
+        public MemoryCacheSetter Setter { get; } = setter;
 
         public IMaskedChangeTokenFactory Factory { get; } = factory;
 
@@ -482,8 +487,6 @@ internal abstract partial class MemoryCacheSetter
         public object TokenContext { get; } = tokenContext;
 
         public ConcurrentDictionary<ITopic<ICacheEvent>, TopicShare> Shares { get; } = new(ReferenceEqualityComparer.Instance);
-
-        public long Losses => Interlocked.Read(ref _losses);
 
         /// <summary>The lock of the key's stripe: a store commits under it, and the observer moves the stripe and takes an entry out under it.</summary>
         public Lock Lock(int hash) => _locks[(uint)hash % CommitLocks];
@@ -502,7 +505,7 @@ internal abstract partial class MemoryCacheSetter
         }
 
         /// <summary>
-        /// Under the stripe's lock: whether an event that may be for the key, or a loss, was told since <paramref name="since"/> was read.
+        /// Under the stripe's lock: whether an event that may be for the key was told since <paramref name="since"/> was read.
         /// One event for a key with another hash is not: without this a store would be dropped for an event of any key of its stripe.
         /// </summary>
         public bool Moved(int hash, long since)
@@ -512,18 +515,14 @@ internal abstract partial class MemoryCacheSetter
             return now != since && !(now == since + 1 && _movedBy[stripe] != hash);
         }
 
-        /// <summary>A loss: counted first, so a store that finds its stripe moved by it finds the count moved too.</summary>
-        public void MoveAll()
+        /// <summary>Waits for the stores that checked the count of losses before it moved: each is committed, or finds the count moved.</summary>
+        public void AwaitCommits()
         {
-            Interlocked.Increment(ref _losses);
-            for (var held = 0; held < CommitLocks; held++)
+            foreach (var held in _locks)
             {
-                lock (_locks[held])
+                lock (held)
                 {
-                    for (var stripe = held; stripe < GenerationStripes; stripe += CommitLocks)
-                    {
-                        Interlocked.Add(ref _generations[stripe], 2);
-                    }
+                    // Nothing to do under it: a store checks and commits while it holds the lock.
                 }
             }
         }
@@ -541,10 +540,14 @@ internal abstract partial class MemoryCacheSetter
     }
 
     /// <summary>The cache's one observer of a topic. It has no place on the topic, so the library's subject tells it after the observers that have one.</summary>
-    private sealed class TopicShare(MemoryCacheSetter setter, Sharing sharing, ITopic<ICacheEvent> topic) : IObserver<ICacheEvent>, IMissedEventsObserver
+    private sealed class TopicShare(Sharing sharing, ITopic<ICacheEvent> topic) : IObserver<ICacheEvent>, IMissedEventsObserver
     {
         // The registrations handed out last. A cache stores few kinds of entries, so its entries share a handful of them.
         private readonly SharedRegistration?[] _recent = new SharedRegistration?[4];
+
+        // The way to the cache; null once ended, since an entry that a caller keeps points here.
+        private Sharing? _sharing = sharing;
+        private long _losses;
         private IDisposable? _subscription;
         private int _next;
         private volatile bool _ended;
@@ -555,11 +558,16 @@ internal abstract partial class MemoryCacheSetter
 
         public bool Ended => _ended;
 
+        /// <summary>How many times events of the topic were lost.</summary>
+        public long Losses => Interlocked.Read(ref _losses);
+
         /// <summary>The topic could not take the observer.</summary>
         public bool Refused => _refused;
 
         /// <summary>An entry may be registered with the observer.</summary>
         public bool InUse => _inUse;
+
+        public void CountLoss() => Interlocked.Increment(ref _losses);
 
         public void Refuse() => _refused = true;
 
@@ -575,6 +583,7 @@ internal abstract partial class MemoryCacheSetter
         public void End()
         {
             _ended = true;
+            Volatile.Write(ref _sharing, null);
             Interlocked.Exchange(ref _subscription, null)?.Dispose();
         }
 
@@ -608,13 +617,31 @@ internal abstract partial class MemoryCacheSetter
             return created;
         }
 
-        public void OnNext(ICacheEvent value) => setter.Heard(this, sharing, value);
+        public void OnNext(ICacheEvent value)
+        {
+            if (Volatile.Read(ref _sharing) is { } sharing)
+            {
+                sharing.Setter.Heard(this, sharing, value);
+            }
+        }
 
-        public void OnEventsMissed(MissedEventsReason reason) => setter.Lost(this, sharing, reason);
+        public void OnEventsMissed(MissedEventsReason reason)
+        {
+            if (Volatile.Read(ref _sharing) is { } sharing)
+            {
+                sharing.Setter.Lost(this, sharing, reason);
+            }
+        }
 
-        public void OnError(Exception error) => setter.Lost(this, sharing, MissedEventsReason.Lost);
+        public void OnError(Exception error) => OnEventsMissed(MissedEventsReason.Lost);
 
-        public void OnCompleted() => setter.Completed(this, sharing);
+        public void OnCompleted()
+        {
+            if (Volatile.Read(ref _sharing) is { } sharing)
+            {
+                sharing.Setter.Completed(this, sharing);
+            }
+        }
     }
 
     /// <summary>What an entry with no token of its own points to: its topic's observer, and what an event needs to make the entry's state.</summary>

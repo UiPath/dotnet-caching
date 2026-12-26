@@ -14,7 +14,9 @@ internal static class EntrySizeHarness
 {
     private const int Warm = 512;
     private const int HitRounds = 5;
-    private const string KeyNamespace = "entrysize";
+
+    // Of this process alone, since the keys are removed by it and another run may share the server; always as long, since the entries retain their keys.
+    private static readonly string KeyNamespace = $"es{Guid.NewGuid():N}"[..9];
     private static readonly EntrySample Shared = new("tenant-7f3a", "https://service.internal.example:8443/api/v2", 3);
 
     public static async Task RunAsync(string endpoint, int entries, string shapes, string fills, int runs)

@@ -51,6 +51,9 @@ internal abstract partial class MemoryCacheSetter(
     /// <summary>On a layered string cache with a shared tier: an event never rebuilds the entry it changes.</summary>
     internal bool DropsOnRefreshEvent { get; init; }
 
+    /// <summary>The library's own factory made the memory cache; one of another factory may track linked entries, whose tokens an entry made from them needs.</summary>
+    internal bool OwnMemoryCache { get; init; }
+
     /// <summary>Records the local deadline for snapshots on a local-only string cache.</summary>
     internal bool RecordsLocalDeadline { get; init; }
 

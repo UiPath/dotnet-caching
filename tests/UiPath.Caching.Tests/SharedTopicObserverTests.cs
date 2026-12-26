@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Telemetry;
@@ -43,41 +44,7 @@ public sealed class SharedTopicObserverTests : IDisposable
         });
     }
 
-    private LocalMemorySetter Sut => field ??= new LocalMemorySetter(
-        KnownCacheProviderNames.InMemoryRedis,
-        new ChangeTokenFactory<byte[]>(Options.Create(new CacheOptions { SourceUri = Self }), new SystemJsonByteSerializerProxy(), NullLoggerFactory.Instance, Substitute.For<ICachingTelemetryProvider>()),
-        _topics,
-        _local,
-        NullLogger.Instance,
-        _clock,
-        _options,
-        _options,
-        Substitute.For<ICachingTelemetryProvider>(),
-        ignoreSubscriptionGaps: _keepsOverGaps)
-    {
-        Invalidations = _tier,
-        RepeatInvalidation = name =>
-        {
-            lock (_repeated)
-            {
-                _repeated.Add(name);
-            }
-        },
-        PeerRefresh = held =>
-        {
-            _handed.Add(held);
-            return true;
-        },
-        PeerRefreshChanged = _changed.Add,
-        TokenChanged = (name, entry, _) =>
-        {
-            lock (_dropped)
-            {
-                _dropped.Add((name, entry));
-            }
-        },
-        DropsOnRefreshEvent = true,
-    };
+    private LocalMemorySetter Sut => field ??= Setter();
 
     public void Dispose()
     {
@@ -132,8 +99,10 @@ public sealed class SharedTopicObserverTests : IDisposable
         ((ILocalEntry)entry).TokenChanged.Should().BeTrue();
     }
 
-    [Fact]
-    public async Task A_store_that_an_event_overtook_never_puts_its_value_under_the_key()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_store_that_an_event_overtook_never_puts_its_value_under_the_key(bool lost)
     {
         Store("warm", "w");
 
@@ -146,7 +115,17 @@ public sealed class SharedTopicObserverTests : IDisposable
             prior.RegisterPostEvictionCallback((_, _, reason, _) => left.TrySetResult(reason));
         }
 
-        _sizes.Measuring = () => _topic.Subject.OnNext(Removal("k"));
+        _sizes.Measuring = () =>
+        {
+            if (lost)
+            {
+                _topic.Subject.Invalidate(MissedEventsReason.Lost);
+            }
+            else
+            {
+                _topic.Subject.OnNext(Removal("k"));
+            }
+        };
 
         Store("k", "old");
 
@@ -168,8 +147,10 @@ public sealed class SharedTopicObserverTests : IDisposable
         Read("k").Should().Be("new");
     }
 
-    [Fact]
-    public async Task An_event_told_while_the_entry_is_committed_waits_for_the_commit_and_takes_the_entry_out()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_event_told_while_the_entry_is_committed_waits_for_the_commit_and_takes_the_entry_out(bool lost)
     {
         Store("warm", "w");
         var cancellation = TestContext.Current.CancellationToken;
@@ -187,7 +168,14 @@ public sealed class SharedTopicObserverTests : IDisposable
                 {
                     teller = Thread.CurrentThread;
                     probe.SetResult();
-                    _topic.Subject.OnNext(Removal("k"));
+                    if (lost)
+                    {
+                        _topic.Subject.Invalidate(MissedEventsReason.Lost);
+                    }
+                    else
+                    {
+                        _topic.Subject.OnNext(Removal("k"));
+                    }
                 },
                 cancellation,
                 TaskCreationOptions.LongRunning,
@@ -207,7 +195,7 @@ public sealed class SharedTopicObserverTests : IDisposable
         Store("k", "old");
         await told!.WaitAsync(cancellation);
 
-        waited.Should().BeTrue("the observer moves the generation under the lock the commit holds");
+        waited.Should().BeTrue("the observer passes the lock the commit holds before it is done, or a reader could be served the entry after that");
         Read("k").Should().BeNull();
     }
 
@@ -328,6 +316,50 @@ public sealed class SharedTopicObserverTests : IDisposable
     }
 
     [Fact]
+    public void Events_lost_on_one_topic_leave_a_store_in_flight_on_another()
+    {
+        Store("warm", "w", _other.TopicKey);
+        _sizes.Measuring = () => _other.Subject.Invalidate(MissedEventsReason.Lost);
+
+        Store("k", "v");
+
+        Read("warm").Should().BeNull();
+        Read("k").Should().Be("v");
+        _dropped.Should().ContainSingle().Which.Name.Should().Be("warm");
+    }
+
+    [Fact]
+    public void Events_lost_before_a_store_began_do_not_drop_it()
+    {
+        Store("warm", "w");
+        _topic.Subject.Invalidate(MissedEventsReason.Lost);
+
+        // The other topic's observer is the last one used, so the store looks its own up.
+        Store("other", "o", _other.TopicKey);
+        Store("k", "v");
+        Store("next", "n");
+
+        Read("k").Should().Be("v");
+        Read("next").Should().Be("n");
+        _topic.Sharing.Should().ContainSingle();
+    }
+
+    [Fact]
+    public void Events_lost_on_the_storing_thread_from_inside_the_commit_leave_no_entry()
+    {
+        Store("warm", "w");
+        _sizes.Measuring = () => _clock.Reading = () => _topic.Subject.Invalidate(MissedEventsReason.Lost);
+
+        var entry = Store("k", "v");
+
+        _clock.Reading.Should().BeNull();
+        Read("k").Should().BeNull();
+        Read("warm").Should().BeNull();
+        _dropped.Should().Contain(("k", entry));
+        _tier.Received().InvalidatedAll();
+    }
+
+    [Fact]
     public void Lost_events_told_before_the_entry_is_committed_leave_no_entry()
     {
         Store("warm", "w");
@@ -367,6 +399,8 @@ public sealed class SharedTopicObserverTests : IDisposable
 
         Read("k").Should().BeNull();
         _topic.Sharing.Should().ContainSingle();
+        _tier.Received(1).InvalidatedAll();
+        _tier.DidNotReceiveWithAnyArgs().Invalidated(default);
 
         Store("k", "new");
         Read("k").Should().Be("new");
@@ -386,6 +420,21 @@ public sealed class SharedTopicObserverTests : IDisposable
         Store("later", "l");
         _topic.Tokens.Should().Be(1);
         _topic.Sharing.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void An_entry_kept_after_the_cache_ended_its_observers_does_not_keep_the_cache()
+    {
+        var (entry, setter) = StoredAndEnded();
+
+        for (var i = 0; i < 10 && setter.IsAlive; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        setter.IsAlive.Should().BeFalse();
+        entry.Value.Should().Be("v");
     }
 
     [Fact]
@@ -752,6 +801,55 @@ public sealed class SharedTopicObserverTests : IDisposable
         var entry = Entry(value);
         Sut.Set(OptionsOf(key, topic), entry, typeof(string), null, refresh).Should().BeTrue();
         return entry;
+    }
+
+    private LocalMemorySetter Setter() => new(
+        KnownCacheProviderNames.InMemoryRedis,
+        new ChangeTokenFactory<byte[]>(Options.Create(new CacheOptions { SourceUri = Self }), new SystemJsonByteSerializerProxy(), NullLoggerFactory.Instance, Substitute.For<ICachingTelemetryProvider>()),
+        _topics,
+        _local,
+        NullLogger.Instance,
+        _clock,
+        _options,
+        _options,
+        Substitute.For<ICachingTelemetryProvider>(),
+        ignoreSubscriptionGaps: _keepsOverGaps)
+    {
+        Invalidations = _tier,
+        RepeatInvalidation = name =>
+        {
+            lock (_repeated)
+            {
+                _repeated.Add(name);
+            }
+        },
+        PeerRefresh = held =>
+        {
+            _handed.Add(held);
+            return true;
+        },
+        PeerRefreshChanged = _changed.Add,
+        TokenChanged = (name, entry, _) =>
+        {
+            lock (_dropped)
+            {
+                _dropped.Add((name, entry));
+            }
+        },
+        DropsOnRefreshEvent = true,
+        OwnMemoryCache = true,
+    };
+
+    /// <summary>What a caller that keeps an entry holds once the cache is gone; a method of its own, so no local of the test keeps the setter.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private (ICacheEntry Entry, WeakReference Setter) StoredAndEnded()
+    {
+        var setter = Setter();
+        var entry = Entry("v");
+        setter.Set(OptionsOf("k"), entry, typeof(string), null).Should().BeTrue();
+        _topic.Tokens.Should().Be(0);
+        setter.EndSharing();
+        return (entry, new WeakReference(setter));
     }
 
     private string? Read(string key) => _local.TryGetValue(key, out var held) ? (string?)((ICacheEntry)held!).Value : null;

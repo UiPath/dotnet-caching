@@ -226,21 +226,15 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
         await _missed.Task.WaitAsync(TestContext.Current.CancellationToken);
         _stream.Calls(Op.CreateGroup).Should().Be(2);
 
-        // After the loss was reported nothing local can be stale: the pending read and a plain one follow, and the group is in use again.
+        // The pending read, then the new group's first read: it takes its position from the server, however recent the last check.
         var pending = _stream.Hold(Op.Read);
-        var plain = _stream.Hold(Op.Read);
+        var checking = _stream.Hold(Op.Read);
         waiter.Signal();
         await Reached(pending);
         pending.Release();
-        await Reached(plain);
-        plain.Release();
-        _stream.Calls(Op.Groups).Should().Be(1);
-
-        // The new group's first checked read takes its position from the server, however recent the last check.
-        var checking = _stream.Hold(Op.Read);
-        waiter.Signal();
         await Reached(checking);
         checking.Release();
+        await checking.Completed.WaitAsync(TestContext.Current.CancellationToken);
 
         _stream.Calls(Op.Groups).Should().Be(2);
     }
@@ -431,6 +425,40 @@ public sealed class RedisStreamSubjectWriterStreamTests : IDisposable
         reading.Release();
 
         await _missed.Task.WaitAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Entries_trimmed_before_the_first_read_of_a_group_made_again_are_reported_to_one_that_joined_before()
+    {
+        using var sut = Create();
+        (await WaitUntil(() => _stream.HasGroup)).Should().BeTrue();
+        var acknowledging = _stream.Hold(Op.Acknowledge);
+        Add("a");
+        await Reached(acknowledging);
+        sut.MarkSubscribed();
+        acknowledging.Release();
+
+        _stream.DropGroup();
+        _defaultWaiter?.Signal();
+        await _missed.Task.WaitAsync(TestContext.Current.CancellationToken);
+        (await WaitUntil(() => _stream.HasGroup)).Should().BeTrue();
+
+        // The group made again has read nothing: 2-0 goes before its first read. The one subscriber has not joined again.
+        var reading = _stream.Hold(Op.Read);
+        _defaultWaiter?.Signal();
+        await Reached(reading);
+        Add("b");
+        Add("c");
+        _stream.Trim(2);
+        reading.Release();
+        (await WaitUntil(() => _stream.AcknowledgedCount == 2)).Should().BeTrue();
+        // A read after it: the one that acknowledged is done with its check.
+        var next = _stream.Hold(Op.Read);
+        _defaultWaiter?.Signal();
+        await Reached(next);
+        next.Release();
+
+        Volatile.Read(ref _missedCount).Should().Be(2);
     }
 
     [Fact]

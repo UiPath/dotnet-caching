@@ -59,8 +59,8 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
     private volatile bool _subscribed;
     // The group exists as far as this process knows (made or found by the reader), until a read proves it gone.
     private volatile bool _groupExists;
-    // The clock timestamp of the first subscriber that joined while no group was known, 0 for none: a group then made
-    // at the head skipped what was added since.
+    // The clock timestamp of the first subscriber that joined while no group was known, or of the loss of the group under
+    // one that had joined, 0 for none: a group then made at the head skipped what was added since.
     private long _unanchoredAt;
     // _inUse, and the recoveries seen, when the read in flight was issued.
     private bool _readInUse;
@@ -181,6 +181,8 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
         var mark = Volatile.Read(ref _losses);
         _subscribed = true;
         _inUse = true;
+        // Pairs with ForgetGroup: either it sees the subscriber, or this sees the group gone.
+        Interlocked.MemoryBarrier();
         if (!_groupExists)
         {
             // The exchange fences the instant ahead of the second look; the reader publishes the group before it takes the
@@ -728,6 +730,14 @@ internal sealed partial class RedisStreamSubjectWriter<T> : IDisposable
         _position = RedisValue.Null;
         // The recreated group's position comes from its first check.
         _checkedAt = null;
+
+        // A subscriber may join once for all it stores, also for what it stores after this, so it counts as one that joins now.
+        Interlocked.MemoryBarrier();
+        if (_subscribed)
+        {
+            _inUse = true;
+            Interlocked.CompareExchange(ref _unanchoredAt, Math.Max(1, _clock.GetTimestamp()), 0);
+        }
     }
 
     private Task BackoffAsync()
