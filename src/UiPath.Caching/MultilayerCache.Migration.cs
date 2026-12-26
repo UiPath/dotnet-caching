@@ -237,6 +237,7 @@ internal sealed partial class MultilayerCache
     {
         try
         {
+            WatchPeerWrites(options.TopicKey);
             var (written, _, counted) = await _background.WriteAsync(
                 options.CacheKey.Name,
                 (Cache: this, Shape: new CacheShape<T>(this), Options: options, Value: value, Policy: policy, Sink: sink, Call: call),

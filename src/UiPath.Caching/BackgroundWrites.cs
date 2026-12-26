@@ -17,6 +17,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     // Keys share counters by stripe; locks are shared by more stripes than counters are, so a cache with many stripes keeps few locks.
     private const int Stripes = 8192;
     private const int StripeLocks = 1024;
+    private const long NotAttached = long.MinValue;
 
     private readonly Lock _gate = new();
     // Exact per key where a stripe's count is shared.
@@ -33,6 +34,11 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     private long[] _changes = [];
     // Unordered writes in flight per stripe: the inner tier may change under a read until each ends.
     private int[] _writing = [];
+    // The number of the last change of a peer heard per stripe, and the last number given: a write in flight compares its stripe's with the number it began at.
+    private long[] _heard = [];
+    private long _lastHeard;
+    // Topics being attached. Not counted per topic: while there is one, no key of any topic is kept, since a peer's change can pass unheard.
+    private int _attaching;
     private Lock[] _stripes = [];
     private volatile bool _counting;
     // The write order, from the first background write on.
@@ -173,7 +179,16 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     /// <summary>A peer's change of the key.</summary>
     public void Heard(string key)
     {
-        Touch(key);
+        if (_counting)
+        {
+            var stripe = Stripe(key);
+            lock (StripeLock(stripe))
+            {
+                Interlocked.Increment(ref _changes[stripe]);
+                Volatile.Write(ref _heard[stripe], Interlocked.Increment(ref _lastHeard));
+            }
+        }
+
         NoteChange(key);
     }
 
@@ -183,6 +198,11 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         TouchAll();
         NoteChangeAll();
     }
+
+    /// <summary>A topic is about to be attached: what a write or a read begun before <see cref="Attached"/> finds is not kept, whatever its topic.</summary>
+    public void Attaching() => Interlocked.Increment(ref _attaching);
+
+    public void Attached() => Interlocked.Decrement(ref _attaching);
 
     /// <summary>Counts a fill refused because the key changed while its generator ran.</summary>
     public void FillSuperseded() => FillRefused(_refusedSuperseded);
@@ -200,6 +220,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             return EnterUnordered(key, null);
         }
 
+        var began = Began();
         var mine = new Awaited();
         Task? previous;
         lock (_gate)
@@ -207,7 +228,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             previous = EnterLocked(key, mine);
         }
 
-        return new Turn(this, key, null, mine, previous ?? Task.CompletedTask);
+        return new Turn(this, key, mine, previous ?? Task.CompletedTask, began);
     }
 
     public Turn Enter(IEnumerable<string> keys, bool fill = false)
@@ -235,6 +256,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             NoteChanges(all);
         }
 
+        var began = Began();
         var mine = new Awaited();
         List<Task>? pending = null;
         lock (_gate)
@@ -248,7 +270,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             }
         }
 
-        return new Turn(this, null, all, mine, pending is null ? Task.CompletedTask : Task.WhenAll(pending));
+        return new Turn(this, all, mine, pending is null ? Task.CompletedTask : Task.WhenAll(pending), began);
     }
 
     /// <summary>Writes to the inner tier after the background writes issued before, then keeps locally in that order; <paramref name="before"/> runs first, in the turn. Exceptions leave through the caller.</summary>
@@ -284,7 +306,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     public void Drain() => DrainAsync().GetAwaiter().GetResult();
 
     /// <summary>Taken before an inner read whose value <see cref="Fill{TState}(string, long, TState, Func{TState, bool})"/> may keep locally.</summary>
-    public long Mark(string key) => _counting ? Volatile.Read(ref _changes[Stripe(key)]) : Untracked;
+    public long Mark(string key) => _counting && Volatile.Read(ref _attaching) == 0 ? Volatile.Read(ref _changes[Stripe(key)]) : Untracked;
 
     /// <summary>Null, and nothing kept, when the key or one sharing its stripe changed since <paramref name="mark"/>, or a write of the key is in flight; otherwise what <paramref name="set"/> returned.</summary>
     public bool? Fill<TState>(string key, long mark, TState state, Func<TState, bool> set) => FillCore(key, mark, state, set, advance: false);
@@ -296,6 +318,35 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         {
             notKept(state);
         }
+    }
+
+    /// <summary>As <c>Fill</c>, for a token's callback, which may hold a lock that the key's local turn waits for: null, and nothing kept, when the turn is taken.</summary>
+    public bool? TryFill<TState>(string key, long mark, TState state, Func<TState, bool> set)
+    {
+        if (!_counting)
+        {
+            return set(state);
+        }
+
+        TelemetryTags<string>? refused = _refusedInFlight;
+        if (TryEnterTurn(key, out var turn))
+        {
+            try
+            {
+                refused = Refusal(key, mark);
+                if (refused is null)
+                {
+                    return set(state);
+                }
+            }
+            finally
+            {
+                turn.Exit();
+            }
+        }
+
+        FillRefused(refused.Value);
+        return null;
     }
 
     /// <summary>As <c>Fill</c>, and the kept value counts as a change of the key.</summary>
@@ -313,6 +364,24 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         lock (StripeLock(stripe))
         {
             return Volatile.Read(ref _writing[stripe]) != 0 || (_active && InTails(key));
+        }
+    }
+
+    /// <summary>As <see cref="Mark"/>, in the key's local turn: what the key holds after it is older than any change that moves the mark. No mark while a local change of the key runs, since a token's callback may hold a lock the change waits for.</summary>
+    public long MarkInTurn(string key)
+    {
+        if (!_counting || !TryEnterTurn(key, out var turn))
+        {
+            return Untracked;
+        }
+
+        try
+        {
+            return _changes[Stripe(key)];
+        }
+        finally
+        {
+            turn.Exit();
         }
     }
 
@@ -367,6 +436,29 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         }
     }
 
+    /// <summary>As <see cref="Exclusive"/>, for a token's callback, which must not wait for the turn: null, and nothing run, when the turn is taken.</summary>
+    public bool? TryExclusive<TState>(string key, TState state, Func<TState, bool> step)
+    {
+        if (!_counting)
+        {
+            return step(state);
+        }
+
+        if (!TryEnterTurn(key, out var turn))
+        {
+            return null;
+        }
+
+        try
+        {
+            return step(state);
+        }
+        finally
+        {
+            turn.Exit();
+        }
+    }
+
     /// <summary>A peer's change of the key: a fill from a read begun before it is refused.</summary>
     public void Touch(string key)
     {
@@ -382,7 +474,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         }
     }
 
-    /// <summary>Changes a peer made that were not heard: every fill from a read begun before is refused.</summary>
+    /// <summary>Changes a peer made that were not heard: every fill from a read begun before is refused, and every keep of a write begun before.</summary>
     public void TouchAll()
     {
         if (!_counting)
@@ -394,9 +486,12 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         {
             lock (_stripes[held])
             {
+                // Taken here, as a single change's is, so a stripe's number never goes down.
+                var number = Interlocked.Increment(ref _lastHeard);
                 for (var stripe = held; stripe < Stripes; stripe += StripeLocks)
                 {
                     Interlocked.Increment(ref _changes[stripe]);
+                    Volatile.Write(ref _heard[stripe], number);
                 }
             }
         }
@@ -616,6 +711,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             return default;
         }
 
+        var began = Began();
         if (key is not null)
         {
             Interlocked.Increment(ref _writing[Stripe(key)]);
@@ -628,7 +724,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             }
         }
 
-        return new Turn(this, key, keys, null, Task.CompletedTask);
+        return new Turn(this, (object?)key ?? keys, null, Task.CompletedTask, began);
     }
 
     private void LeaveUnordered(string? key, string[]? keys)
@@ -665,7 +761,20 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         }
     }
 
+    // Read in the key's local turn, which a peer's change takes too: one heard later finds the token of what is kept.
+    private bool HeardSince(string key, long began) => _counting && Volatile.Read(ref _heard[Stripe(key)]) > began;
+
+    // Below every number while a topic is not attached yet, so nothing the write brings is kept.
+    private long Began() => Volatile.Read(ref _attaching) == 0 ? Volatile.Read(ref _lastHeard) : NotAttached;
+
     private Lock StripeLock(int stripe) => _stripes[stripe % StripeLocks];
+
+    // Taken by this thread counts as taken: the callback of a token told while its entry is stored runs inside the store.
+    private bool TryEnterTurn(string key, out Lock turn)
+    {
+        turn = StripeLock(Stripe(key));
+        return !turn.IsHeldByCurrentThread && turn.TryEnter();
+    }
 
     private bool InTails(string key)
     {
@@ -706,31 +815,12 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             return set(state);
         }
 
-        // Read before counting began: its order is not known.
-        if (mark == Untracked)
-        {
-            FillRefused(_refusedUntracked);
-            return null;
-        }
-
         var stripe = Stripe(key);
-        TelemetryTags<string> refused;
+        TelemetryTags<string>? refused;
         lock (StripeLock(stripe))
         {
-            if (Volatile.Read(ref _changes[stripe]) != mark)
-            {
-                refused = _refusedChanged;
-            }
-            else if (Volatile.Read(ref _writing[stripe]) != 0)
-            {
-                refused = _refusedInFlight;
-            }
-            else if (_active && InTails(key))
-            {
-                // The inner tier may change under a read while a write is in flight; its end moves the count.
-                refused = _refusedInFlight;
-            }
-            else
+            refused = Refusal(key, mark);
+            if (refused is null)
             {
                 if (advance)
                 {
@@ -741,7 +831,31 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
             }
         }
 
-        FillRefused(refused);
+        FillRefused(refused.Value);
+        return null;
+    }
+
+    // In the key's local turn: why a fill of a read marked before it is not kept, null when it is.
+    private TelemetryTags<string>? Refusal(string key, long mark)
+    {
+        // Read before counting began, or before its topic was attached: its order is not known.
+        if (mark == Untracked)
+        {
+            return _refusedUntracked;
+        }
+
+        var stripe = Stripe(key);
+        if (Volatile.Read(ref _changes[stripe]) != mark)
+        {
+            return _refusedChanged;
+        }
+
+        if (Volatile.Read(ref _writing[stripe]) != 0 || (_active && InTails(key)))
+        {
+            // The inner tier may change under a read while a write is in flight; its end moves the count.
+            return _refusedInFlight;
+        }
+
         return null;
     }
 
@@ -758,6 +872,7 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         {
             _changes = new long[Stripes];
             _writing = new int[Stripes];
+            _heard = new long[Stripes];
             _stripes = [.. Enumerable.Range(0, StripeLocks).Select(static _ => new Lock())];
             _counting = true;
         }
@@ -1101,28 +1216,39 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     [LoggerMessage(Level = LogLevel.Information, Message = "A background write in {Cache} was cancelled by the drain; its key stays local only.")]
     private partial void LogWriteCancelledByDrain(string cache);
 
-    internal readonly struct Turn(BackgroundWrites? owner, string? key, string[]? keys, Awaited? mine, Task previous) : IDisposable
+    /// <param name="owner">None for a write no local turn follows.</param>
+    /// <param name="keys">The key, or an array of them: one field, since every write in flight holds the turn.</param>
+    /// <param name="mine">The write's place in the order; none while writes are only counted.</param>
+    /// <param name="previous">The writes issued before it.</param>
+    /// <param name="began">The number of the last change of a peer heard as the write began.</param>
+    internal readonly struct Turn(BackgroundWrites? owner, object? keys, Awaited? mine, Task previous, long began) : IDisposable
     {
         public Task Previous => previous ?? Task.CompletedTask;
 
-        public Keeper Keeper => new(owner, mine);
+        public Keeper Keeper => new(owner, mine, began);
 
         public void Dispose()
         {
             if (mine is not null)
             {
-                owner?.Leave(key, keys, mine);
+                owner?.Leave(keys as string, keys as string[], mine);
             }
             else
             {
-                owner?.LeaveUnordered(key, keys);
+                owner?.LeaveUnordered(keys as string, keys as string[]);
             }
         }
     }
 
     /// <summary>What a write's callbacks keep locally and report through; valid only inside them.</summary>
-    internal readonly struct Keeper(BackgroundWrites? owner, Awaited? mine)
+    internal readonly struct Keeper(BackgroundWrites? owner, Awaited? mine, long began)
     {
+        /// <summary>Whether the write began while a topic was not attached yet, so a peer's change of the key may have passed unheard.</summary>
+        public bool Unheard => began == NotAttached;
+
+        /// <summary>Whether a peer's change of the key, or of one sharing its stripe, was heard since the write began: it may have replaced the write, and its event is spent. Asked inside <see cref="Local"/>.</summary>
+        public bool Overheard(string of) => owner?.HeardSince(of, began) == true;
+
         /// <summary>Skipped, and counted as kept, when a background write of the key was issued after this one; <paramref name="whenSuperseded"/> then runs instead, under the same exclusion as a keep.</summary>
         public bool Local<TState>(string of, TState state, Func<TState, bool> set, Func<TState, bool>? whenSuperseded = null, long version = 0)
         {

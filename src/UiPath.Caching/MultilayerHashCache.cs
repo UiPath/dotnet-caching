@@ -60,7 +60,10 @@ internal sealed partial class MultilayerHashCache : MultilayerCacheBase, IHashCa
             RepeatInvalidation = _repeats is { } repeats ? repeats.Schedule : null,
             PeerApply = _versioned is null ? null : TryApplyPeerUpdate,
             PeerRefresh = _peerRefresher is null ? null : HandToRefresh,
-            PeerRefreshChanged = _peerRefresher is { } changed ? changed.TokenChanged : null,
+            TokenChanged = DropReplacement,
+            Linked = LinkBuilt,
+            OnlyTier = OnlyTier,
+            Turns = _background,
             HoldsMemoryEntry = _extendsLocalEntries,
         };
     }

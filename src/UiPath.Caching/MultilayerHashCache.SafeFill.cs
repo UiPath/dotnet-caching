@@ -116,10 +116,10 @@ internal sealed partial class MultilayerHashCache
         options.Version = version;
         keeper.Local(
             options.CacheKey.Name,
-            (Cache: this, Options: options, Values: values, Max: max, Policy: policy, Fill: fill),
+            (Cache: this, Options: options, Values: values, Max: max, Policy: policy, Fill: fill, keeper.Unheard),
             static s =>
             {
-                if (!s.Cache._background.FillIntact(s.Options.CacheKey.Name, s.Fill))
+                if (s.Unheard || !s.Cache._background.FillIntact(s.Options.CacheKey.Name, s.Fill))
                 {
                     s.Cache._background.FillSuperseded();
                     return false;
@@ -200,10 +200,11 @@ internal sealed partial class MultilayerHashCache
 
         try
         {
-            // The key may have changed while the write waited in the queue.
+            // The key may have changed while the write waited in the queue, or before the hash was kept ahead of it: that change told the kept copy nothing.
             if (!_background.FillIntact(options.CacheKey.Name, fill))
             {
                 _background.FillSuperseded();
+                DropLocal(options.CacheKey.Name, local.Entry!);
                 Returned(options.CacheKey.Name, local.Pending, 0);
                 return false;
             }
@@ -214,7 +215,7 @@ internal sealed partial class MultilayerHashCache
             if (counted.Existed)
             {
                 // The stored hash is not the one kept ahead of the write: dropped, so the next read takes it from the inner tier.
-                ApplyLocal(options.CacheKey.Name, (Cache: this, options.CacheKey.Name, local.Entry), static s => s.Entry is not null && s.Cache.IsLocalEntry(s.Name, s.Entry) && s.Cache.RemoveHeld(s.Name));
+                DropLocal(options.CacheKey.Name, local.Entry!);
                 return true;
             }
 
@@ -231,11 +232,5 @@ internal sealed partial class MultilayerHashCache
             LogInnerCacheSetError(ex, Logged(options, typeof(T)));
             return false;
         }
-    }
-
-    private bool RemoveHeld(string name)
-    {
-        RemoveEntry(name);
-        return true;
     }
 }

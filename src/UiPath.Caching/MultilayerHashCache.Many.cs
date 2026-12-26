@@ -232,8 +232,14 @@ internal sealed partial class MultilayerHashCache
     }
 
     /// <summary>The turn is released before the events.</summary>
-    private ValueTask<(bool[] Written, bool[] Kept, InternalHashCacheEntryOptions[] ToAnnounce, int[] AnnounceIndex, int AnnounceCount, bool Cancelled)> WriteChunkAsync<T>((InternalHashCacheEntryOptions Options, IDictionary<string, T?> Values)[] entries, int entryCount, CachePolicy policy, bool announce, CancellationToken token) =>
-        _background.WriteAsync(
+    private ValueTask<(bool[] Written, bool[] Kept, InternalHashCacheEntryOptions[] ToAnnounce, int[] AnnounceIndex, int AnnounceCount, bool Cancelled)> WriteChunkAsync<T>((InternalHashCacheEntryOptions Options, IDictionary<string, T?> Values)[] entries, int entryCount, CachePolicy policy, bool announce, CancellationToken token)
+    {
+        for (var i = 0; i < entryCount; i++)
+        {
+            WatchPeerWrites(entries[i].Options.TopicKey);
+        }
+
+        return _background.WriteAsync(
             entries.Take(entryCount).Select(e => e.Options.CacheKey.Name),
             (Cache: this, Entries: entries, Count: entryCount, Policy: policy, Announce: announce, Token: token),
             null,
@@ -246,6 +252,7 @@ internal sealed partial class MultilayerHashCache
                 s.Token),
             static (s, issued, keeper) => s.Cache.KeepChunk(s.Entries, s.Count, issued, s.Policy, s.Announce, keeper, s.Token),
             token);
+    }
 
     private (bool[] Written, bool[] Kept, InternalHashCacheEntryOptions[] ToAnnounce, int[] AnnounceIndex, int AnnounceCount, bool Cancelled) KeepChunk<T>((InternalHashCacheEntryOptions Options, IDictionary<string, T?> Values)[] entries, int entryCount, Issued issued, CachePolicy policy, bool announce, BackgroundWrites.Keeper keeper, CancellationToken token)
     {
@@ -273,7 +280,7 @@ internal sealed partial class MultilayerHashCache
                 continue;
             }
 
-            kept[i] = KeepAfterInnerWrite(true, false, policy, (Cache: this, entries[i].Options, entries[i].Values, Keeper: keeper, Policy: policy), static (s, max) => s.Keeper.Local(s.Options.CacheKey.Name, (s, max), static x => x.s.Cache.MemorySet(x.s.Options, x.s.Values, x.max, policy: x.s.Policy), static x => x.s.Cache.DropSuperseded(x.s.Options.CacheKey.Name), s.Options.Version), token);
+            kept[i] = KeepAfterInnerWrite(true, false, policy, (Cache: this, entries[i].Options, entries[i].Values, Keeper: keeper, Policy: policy), static (s, max) => s.Keeper.Local(s.Options.CacheKey.Name, (s, max), static x => x.s.Cache.KeepUnlessOverheard(x.s.Keeper, x.s.Options, x.s.Values, x.max, x.s.Policy), static x => x.s.Cache.DropSuperseded(x.s.Options.CacheKey.Name), s.Options.Version), token);
             if (announce)
             {
                 announceIndex[announceCount] = i;

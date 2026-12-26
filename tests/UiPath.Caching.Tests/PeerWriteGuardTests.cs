@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Reflection;
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Broadcast;
@@ -191,6 +193,86 @@ public class PeerWriteGuardTests
 
         _writes.FillIntact(Key, held).Should().BeTrue();
     }
+
+    [Fact]
+    public void A_topic_that_is_slow_to_attach_holds_back_neither_another_topic_nor_a_second_caller_of_its_own()
+    {
+        using var guard = Guard();
+        var (slow, quick) = (new FakeTopic(), new FakeTopic());
+        _topics.Create(Topic).Returns(slow);
+        _topics.Create(new TopicKey("quick")).Returns(quick);
+        slow.Subscribing = () =>
+        {
+            var others = new Thread(() =>
+            {
+                guard.Watch(new TopicKey("quick"));
+                guard.Watch(Topic);
+            }) { IsBackground = true };
+            others.Start();
+            others.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("nobody waits for another topic's attachment");
+            _writes.Mark(Key).Should().Be(BackgroundWrites.Untracked, "one topic is still not heard");
+        };
+
+        guard.Watch(Topic);
+
+        slow.Subscribing.Should().BeNull();
+        slow.Subscribes.Should().Be(1);
+        quick.Subscribes.Should().Be(1);
+        _writes.Mark(Key).Should().NotBe(BackgroundWrites.Untracked);
+    }
+
+    [Fact]
+    public void Two_first_callers_of_a_topic_subscribe_once()
+    {
+        using var guard = Guard();
+        var gate = (Lock)typeof(PeerWriteGuard).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(guard)!;
+        var callers = Enumerable.Range(0, 2).Select(_ => new Thread(() => guard.Watch(Topic)) { IsBackground = true }).ToList();
+        lock (gate)
+        {
+            callers.ForEach(caller => caller.Start());
+            SpinUntilWaiting(callers);
+        }
+
+        callers.TrueForAll(caller => caller.Join(TimeSpan.FromSeconds(10))).Should().BeTrue();
+        _current.Subscribes.Should().Be(1);
+    }
+
+    [Fact]
+    public void Disposing_while_a_topic_is_attached_leaves_no_subscription()
+    {
+        var guard = Guard();
+        _current.Subscribing = () =>
+        {
+            var disposer = new Thread(guard.Dispose) { IsBackground = true };
+            disposer.Start();
+            disposer.Join(TimeSpan.FromSeconds(10)).Should().BeTrue("the disposal does not wait for the attachment");
+        };
+
+        guard.Watch(Topic);
+
+        _current.Subscribing.Should().BeNull();
+        _current.Ended.Should().Be(1);
+        guard.Watch(Topic);
+        _current.Subscribes.Should().Be(1);
+    }
+
+    [Fact]
+    public void Nothing_is_kept_from_before_a_caller_can_find_the_topic_watched()
+    {
+        using var guard = Guard();
+        guard.Watch(new TopicKey("first"));
+        var marks = new List<long>();
+        var field = typeof(PeerWriteGuard).GetField("_watched", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        field.SetValue(guard, new ConcurrentDictionary<TopicKey, TopicWatcher>(new Looks(() => marks.Add(_writes.Mark(Key)))));
+        var seen = 0;
+        _current.Subscribing = () => seen = marks.Count;
+
+        guard.Watch(Topic);
+
+        marks[0].Should().NotBe(BackgroundWrites.Untracked);
+        marks[seen - 1].Should().Be(BackgroundWrites.Untracked, "the watcher was added last before the subscription");
+    }
+
     private static TestCacheEvent Event(string type, Uri? source = null, bool metadata = false) => new()
     {
         Id = Guid.NewGuid().ToString(),
@@ -201,6 +283,14 @@ public class PeerWriteGuardTests
             Properties = metadata ? new Dictionary<string, object?> { [KnownFieldNames.MetadataKey] = null } : new Dictionary<string, object?> { [KnownFieldNames.ExpirationKey] = Clock.GetUtcNow() },
         },
     };
+
+    private static void SpinUntilWaiting(List<Thread> threads)
+    {
+        for (var look = 0; look < 5_000_000 && !threads.TrueForAll(thread => (thread.ThreadState & ThreadState.WaitSleepJoin) != 0); look++)
+        {
+            Thread.Yield();
+        }
+    }
 
     private PeerWriteGuard Guard() => new(_writes, _topics, new Uri("urn:node:b"), _clock, NullLogger.Instance);
 
@@ -217,9 +307,26 @@ public class PeerWriteGuardTests
         public void Advance(TimeSpan by) => _ticks += by.Ticks;
     }
 
+    private sealed class Looks(Action look) : IEqualityComparer<TopicKey>
+    {
+        public bool Equals(TopicKey x, TopicKey y) => x == y;
+
+        public int GetHashCode(TopicKey obj)
+        {
+            look();
+            return obj.GetHashCode();
+        }
+    }
+
     private sealed class FakeTopic : ITopic<ICacheEvent>
     {
         private int _subscribes;
+        private int _ended;
+
+        /// <summary>Runs once, on the subscribing thread, before the next observer is subscribed.</summary>
+        public Action? Subscribing { get; set; }
+
+        public int Ended => Volatile.Read(ref _ended);
 
         public KeyedSubject<ICacheEvent> Subject { get; } = new(NullLogger.Instance);
 
@@ -234,13 +341,28 @@ public class PeerWriteGuardTests
         public IDisposable Subscribe(IObserver<ICacheEvent> observer)
         {
             Interlocked.Increment(ref _subscribes);
-            return Throws ? throw new InvalidOperationException("subscribe failed") : Subject.Subscribe(observer);
+            if (Subscribing is { } subscribing)
+            {
+                Subscribing = null;
+                subscribing();
+            }
+
+            return Throws ? throw new InvalidOperationException("subscribe failed") : new Subscription(this, Subject.Subscribe(observer));
         }
 
         public ValueTask<bool> PublishAsync(ICacheEvent @event, CancellationToken token = default) => new(true);
 
         public void Dispose()
         {
+        }
+
+        private sealed class Subscription(FakeTopic topic, IDisposable inner) : IDisposable
+        {
+            public void Dispose()
+            {
+                Interlocked.Increment(ref topic._ended);
+                inner.Dispose();
+            }
         }
     }
 }

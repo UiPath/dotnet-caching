@@ -752,7 +752,8 @@ redis	UiPath.Caching.Broadcast.DefaultTopicKeyStrategy+<>c	<GetTopicKey>b__
 redis	UiPath.Caching.CacheKey	Normalize
 redis	UiPath.Caching.TypeExtensions	GetCacheFriendlyTypeName	.cctor
 redis	UiPath.Caching.CacheEntryOptions	set_CacheKey	set_CallerKey	set_TopicKey	set_Token	set_Expiration
-UiPath.Caching.MemoryCacheSetter	set_TokenChanged
+UiPath.Caching.MemoryCacheSetter	set_TokenChanged	set_Linked
+UiPath.Caching.MemoryCacheSetter	set_Turns	set_OnlyTier
 redis	UiPath.Caching.StaleCopy	Wanted
 redis	UiPath.Caching.CacheEntryOptions	get_CacheKey	get_Token
 UiPath.Caching.MemoryCacheSetter	set_DropsOnRefreshEvent
@@ -763,11 +764,12 @@ UiPath.Caching.DefaultCacheEntrySizeProvider	.ctor
 redis	UiPath.Caching.InFlightKey	Ticks	GetHashCode
 UiPath.Caching.MultilayerCache	StartReplay
 redis	UiPath.Caching.CacheEntryOptions	get_TopicKey
-redis	UiPath.Caching.MultilayerCacheBase	MarkInnerRead
+redis	UiPath.Caching.MultilayerCacheBase	MarkInnerRead	WatchPeerWrites
 redis	UiPath.Caching.PeerWriteGuard	Watch
 redis	UiPath.Caching.Broadcast.TopicKey	GetHashCode	get_IsNull
 redis	UiPath.Caching.BackgroundWrites	Track	CountLocked
 redis	UiPath.Caching.BackgroundWrites+<>c	.cctor	.ctor	<CountLocked>b__
+redis	UiPath.Caching.BackgroundWrites	Attaching	Attached
 UiPath.Caching.Broadcast.NullTopicFactory	Get
 redis	UiPath.Caching.TopicWatcher	.ctor
 redis	UiPath.Caching.Broadcast.Redis.RedisTopicProviderBase	Create

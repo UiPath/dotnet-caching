@@ -37,6 +37,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
     /// <summary>Whether each node's local tier is the library's own memory cache, which lists its keys, with none of the hooks here; read when the node is built.</summary>
     public bool ListableLocal { get; set; }
 
+    /// <summary>Whether each node's local tier cannot move a deadline in place, so a promotion stores its entry again; read when the node is built.</summary>
+    public bool StoresAgain { get; set; }
+
     /// <summary>Whether each node's inner tier lists the store's keys by their start, read when the node is built.</summary>
     public bool Scans { get; set; }
 
@@ -189,7 +192,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             Cache = RunTables.Track(new MultilayerCache(
                 shared ? KnownCacheProviderNames.InMemoryRedis : KnownCacheProviderNames.InMemory,
                 shared ? inner : NullCache.Instance,
-                peers.ListableLocal ? new PlainMemoryCacheFactory(this, localClock) : new KeptMemoryCacheFactory(this, localClock),
+                LocalFactory(peers, localClock),
                 tokens,
                 topics,
                 events,
@@ -228,11 +231,17 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         /// <summary>Every observer that ended its subscription, in order.</summary>
         public List<IObserver<ICacheEvent>> Unsubscribed { get; } = [];
 
+        /// <summary>Runs once, on the subscribing thread, before the next observer is subscribed to the node's topic.</summary>
+        public Action? BeforeSubscribe { get; set; }
+
         /// <summary>The node's local tier.</summary>
         public IMemoryCache Local { get; private set; } = null!;
 
         /// <summary>When set, removing a key from the local tier throws.</summary>
         public bool RemoveThrows { get; set; }
+
+        /// <summary>Runs once, before the next key leaves the local tier by a removal.</summary>
+        public Action? BeforeRemove { get; set; }
 
         /// <summary>Runs on the writing thread before an entry of the local tier commits, with its key, after the cache wired its token.</summary>
         public Action<string>? BeforeCommit { get; set; }
@@ -284,6 +293,16 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             Subject.Dispose();
         }
 
+        private IMemoryCacheFactory LocalFactory(CachePeers peers, TimeProvider clock)
+        {
+            if (peers.ListableLocal)
+            {
+                return new PlainMemoryCacheFactory(this, clock);
+            }
+
+            return peers.StoresAgain ? new StoringMemoryCacheFactory(this, clock) : new KeptMemoryCacheFactory(this, clock);
+        }
+
         private void OnEvicted()
         {
             lock (_evictionWaiters)
@@ -295,6 +314,13 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         // Its entries hand a moved deadline to the memory cache's own, so a promotion moves it in place as with the library's factory.
         private sealed class KeptMemoryCacheFactory(Node node, TimeProvider clock) : IMemoryCacheFactory, IExtendsInPlace
+        {
+            private readonly MemoryCacheFactory _inner = new(clock, NullLoggerFactory.Instance);
+
+            public IMemoryCache Get(IMemoryCacheOptions memoryOptions) => node.Local = new HookedMemoryCache(node, _inner.Get(memoryOptions));
+        }
+
+        private sealed class StoringMemoryCacheFactory(Node node, TimeProvider clock) : IMemoryCacheFactory
         {
             private readonly MemoryCacheFactory _inner = new(clock, NullLoggerFactory.Instance);
 
@@ -317,6 +343,12 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                 if (node.RemoveThrows)
                 {
                     throw new InvalidOperationException("remove failed");
+                }
+
+                if (node.BeforeRemove is { } before)
+                {
+                    node.BeforeRemove = null;
+                    before();
                 }
 
                 inner.Remove(key);
@@ -410,6 +442,12 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
             public IDisposable Subscribe(IObserver<ICacheEvent> observer)
             {
+                if (node.BeforeSubscribe is { } before)
+                {
+                    node.BeforeSubscribe = null;
+                    before();
+                }
+
                 lock (node.Subscribers)
                 {
                     node.Subscribers.Add(observer);
@@ -624,7 +662,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         /// <summary>When set, a conditional write runs it before it compares.</summary>
         public Func<Task>? BeforeStampedWrite { get; set; }
 
-        /// <summary>When set, a single-key write reaches the store and then waits for it before it answers.</summary>
+        /// <summary>When set, a write reaches the store and then waits for it before it answers.</summary>
         public Task? AfterWrite { get; set; }
 
         /// <summary>When set, the reply to a compare-and-set for strings.</summary>
@@ -853,6 +891,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             {
                 Store.Values[cacheKey.Name] = value;
                 Store.Changes.Pulse();
+                await (AfterWrite ?? Task.CompletedTask);
             }
 
             return MigrationOutcome;
@@ -929,7 +968,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                         return FillOne.MakeGenericMethod(targetMethod.GetGenericArguments()).Invoke(this, [args![0], args[1]]);
                     case nameof(ICache.SetAsync):
                         WriteMany.MakeGenericMethod(targetMethod.GetGenericArguments()).Invoke(null, [Store, args[0]]);
-                        return new ValueTask<bool>(true);
+                        return AfterWrite is { } written ? new ValueTask<bool>(written.ContinueWith(static _ => true, TaskScheduler.Default)) : new ValueTask<bool>(true);
+                    case nameof(ICache.TryAddAsync):
+                        return new ValueTask<bool>(AddAsync(((CacheKey)args![0]!).Name, args[1]));
                     case nameof(ICache.RefreshAsync) when OnRefresh is { } refresh && args![1] is DateTimeOffset expiration:
                         return new ValueTask<bool>(refresh((CacheKey)args[0]!, expiration));
                     case nameof(ICache.RemoveAsync) when args![0] is CacheKey key:
@@ -954,6 +995,13 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                 store.Values[key.Name] = value;
                 store.Changes.Pulse();
             }
+        }
+
+        private async Task<bool> AddAsync(string key, object? value)
+        {
+            var added = Store.Values.TryAdd(key, value);
+            await (AfterWrite ?? Task.CompletedTask);
+            return added;
         }
 
         private void Record(string call, CachePolicy? policy)

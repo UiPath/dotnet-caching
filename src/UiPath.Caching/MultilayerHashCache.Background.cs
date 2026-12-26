@@ -42,10 +42,16 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
         options.Pending = local.Pending;
         lock (MergeLock(options.CacheKey.Name))
         {
-            if (TryMergeLocal(ref options, values, out var merged) || OnlyTier)
+            var merges = TryMergeLocal(ref options, values, out var merged, out var held);
+            if (merges || OnlyTier)
             {
                 local.Entry = CreateEntry(merged ?? values, options);
-                return MemorySet(options, local.Entry, DisconnectedLifetime(policy), merged is null ? null : policy, commit: local.Commit);
+                LinkBuilt(merges ? held : null, local.Entry);
+                var kept = MemorySet(options, local.Entry, DisconnectedLifetime(policy), merges ? policy : null, commit: local.Commit);
+                if (!merges || MergeStands(options.CacheKey.Name, held!))
+                {
+                    return kept;
+                }
             }
         }
 
@@ -140,7 +146,7 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
     private void PromoteDetached<T>(InternalHashCacheEntryOptions options, CachePolicy policy, LocalEntry<T> local)
     {
         ApplyLocal(options.CacheKey.Name, (Cache: this, Options: options, Policy: policy, local.Entry, local.Commit), static s =>
-            s.Entry is not null && s.Cache.PromoteLocal(s.Options, s.Entry, s.Cache.ConnectedLifetime(s.Policy), s.Policy, s.Commit));
+            s.Entry is not null && s.Cache.Promoted(s.Options.CacheKey.Name, s.Entry, s.Entry, s.Cache.PromoteLocal(s.Options, s.Entry, s.Cache.ConnectedLifetime(s.Policy), s.Policy, s.Commit)));
     }
 
     // The entry is still the held one, and a peer's update waits, for as long as the lock is held.

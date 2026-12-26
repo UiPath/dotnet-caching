@@ -20,9 +20,12 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
     /// <summary>When off, events wait in <see cref="Node.Published"/> for <see cref="Deliver"/>.</summary>
     public bool AutoDeliver { get; set; } = true;
 
-    public Node Add(string name, bool peerFieldUpdates = true, int maxFields = 16, int maxBytes = 1024, bool monitorsConnection = false, Telemetry.RecordingTelemetryProvider? telemetry = null, TimeSpan? timeout = null, TimeProvider? clock = null, TimeSpan? repeatInvalidationAfter = null, bool shared = true)
+    /// <summary>Whether each node's local tier cannot move a deadline in place, so a promotion stores its entry again; read when the node is built.</summary>
+    public bool StoresAgain { get; set; }
+
+    public Node Add(string name, bool peerFieldUpdates = true, int maxFields = 16, int maxBytes = 1024, bool monitorsConnection = false, Telemetry.RecordingTelemetryProvider? telemetry = null, TimeSpan? timeout = null, TimeProvider? clock = null, TimeSpan? repeatInvalidationAfter = null, bool shared = true, ICacheEntryFactory? entries = null)
     {
-        var node = new Node(this, name, peerFieldUpdates, maxFields, maxBytes, monitorsConnection, telemetry, timeout, clock ?? defaultClock ?? new ManualTimeProvider(DateTimeOffset.UnixEpoch), repeatInvalidationAfter, shared);
+        var node = new Node(this, name, peerFieldUpdates, maxFields, maxBytes, monitorsConnection, telemetry, timeout, clock ?? defaultClock ?? new ManualTimeProvider(DateTimeOffset.UnixEpoch), repeatInvalidationAfter, shared, entries);
         _nodes.Add(node);
         return node;
     }
@@ -286,11 +289,11 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
     {
         private readonly Telemetry.RecordingTelemetryProvider _telemetry;
 
-        public Node(PeerCluster cluster, string name, bool peerFieldUpdates, int maxFields, int maxBytes, bool monitorsConnection, Telemetry.RecordingTelemetryProvider? telemetry, TimeSpan? timeout, TimeProvider clock, TimeSpan? repeatInvalidationAfter = null, bool shared = true)
+        public Node(PeerCluster cluster, string name, bool peerFieldUpdates, int maxFields, int maxBytes, bool monitorsConnection, Telemetry.RecordingTelemetryProvider? telemetry, TimeSpan? timeout, TimeProvider clock, TimeSpan? repeatInvalidationAfter = null, bool shared = true, ICacheEntryFactory? entries = null)
         {
             Name = name;
             _telemetry = telemetry ?? new Telemetry.RecordingTelemetryProvider();
-            var options = new InMemoryRedisCacheOptions { PeerFieldUpdates = peerFieldUpdates, PeerFieldUpdateMaxFields = maxFields, PeerFieldUpdateMaxBytes = maxBytes, ClearLocalOnReconnect = monitorsConnection ? false : null, RepeatInvalidationAfter = repeatInvalidationAfter };
+            var options = new InMemoryRedisCacheOptions { EntryFactory = entries, PeerFieldUpdates = peerFieldUpdates, PeerFieldUpdateMaxFields = maxFields, PeerFieldUpdateMaxBytes = maxBytes, ClearLocalOnReconnect = monitorsConnection ? false : null, RepeatInvalidationAfter = repeatInvalidationAfter };
             if (timeout is { } bound)
             {
                 options.Timeout = bound;
@@ -313,7 +316,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             Cache = RunTables.Track(new MultilayerHashCache(
                 shared ? KnownCacheProviderNames.InMemoryRedis : KnownCacheProviderNames.InMemory,
                 shared ? inner : NullHashCache.Instance,
-                new KeptMemoryCacheFactory(this, clock),
+                cluster.StoresAgain ? new StoringMemoryCacheFactory(this, clock) : new KeptMemoryCacheFactory(this, clock),
                 tokens,
                 topics,
                 events,
@@ -340,6 +343,18 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
         public List<IObserver<ICacheEvent>> Subscribers { get; } = [];
 
         public List<IObserver<ICacheEvent>> Unsubscribed { get; } = [];
+
+        /// <summary>Runs once, on the writing thread, as the token of the next local entry subscribes: before that entry commits.</summary>
+        public Action? Subscribing { get; set; }
+
+        /// <summary>Runs once, on the subscribing thread, before the next observer is subscribed to the node's topic.</summary>
+        public Action? BeforeSubscribe { get; set; }
+
+        /// <summary>Runs once, on the reading thread, after the next lookup in the local tier that finds its key.</summary>
+        public Action? AfterLookup { get; set; }
+
+        /// <summary>Runs once, before the next key leaves the local tier by a removal.</summary>
+        public Action? BeforeRemove { get; set; }
 
         public int InnerReads => Inner.Reads;
 
@@ -371,7 +386,44 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
         {
             private readonly MemoryCacheFactory _inner = new(clock, NullLoggerFactory.Instance);
 
-            public IMemoryCache Get(IMemoryCacheOptions memoryOptions) => node.Local = _inner.Get(memoryOptions);
+            public IMemoryCache Get(IMemoryCacheOptions memoryOptions) => node.Local = new HookedMemoryCache(node, _inner.Get(memoryOptions));
+        }
+
+        private sealed class StoringMemoryCacheFactory(Node node, TimeProvider clock) : IMemoryCacheFactory
+        {
+            private readonly MemoryCacheFactory _inner = new(clock, NullLoggerFactory.Instance);
+
+            public IMemoryCache Get(IMemoryCacheOptions memoryOptions) => node.Local = new HookedMemoryCache(node, _inner.Get(memoryOptions));
+        }
+
+        private sealed class HookedMemoryCache(Node node, IMemoryCache inner) : IMemoryCache
+        {
+            public Microsoft.Extensions.Caching.Memory.ICacheEntry CreateEntry(object key) => inner.CreateEntry(key);
+
+            public void Remove(object key)
+            {
+                if (node.BeforeRemove is { } before)
+                {
+                    node.BeforeRemove = null;
+                    before();
+                }
+
+                inner.Remove(key);
+            }
+
+            public bool TryGetValue(object key, out object? value)
+            {
+                var found = inner.TryGetValue(key, out value);
+                if (found && node.AfterLookup is { } after)
+                {
+                    node.AfterLookup = null;
+                    after();
+                }
+
+                return found;
+            }
+
+            public void Dispose() => inner.Dispose();
         }
 
         private sealed class NodeTopic(Node node, PeerCluster cluster) : ITopic<ICacheEvent>
@@ -382,12 +434,25 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
 
             public IDisposable Subscribe(IObserver<ICacheEvent> observer)
             {
+                if (node.BeforeSubscribe is { } before)
+                {
+                    node.BeforeSubscribe = null;
+                    before();
+                }
+
                 lock (node.Subscribers)
                 {
                     node.Subscribers.Add(observer);
                 }
 
-                return new RecordedSubscription(node, observer, node.Subject.Subscribe(observer));
+                var subscription = new RecordedSubscription(node, observer, node.Subject.Subscribe(observer));
+                if (node.Subscribing is { } subscribing)
+                {
+                    node.Subscribing = null;
+                    subscribing();
+                }
+
+                return subscription;
             }
 
             public ValueTask<bool> PublishAsync(ICacheEvent @event, CancellationToken token = default) => cluster.Publish(node, @event);
@@ -483,7 +548,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             }
         }
 
-        /// <summary>When set, a counted write waits for the task it returns, if any, after it reached the store and before it answers.</summary>
+        /// <summary>When set, a write waits for the task it returns, if any, after it reached the store and before it answers.</summary>
         public Func<IDictionary<string, string?>, Task?>? AfterWrite { get; set; }
 
         /// <summary>When set, a counted write does not reach the store and answers that it was not written.</summary>
@@ -620,7 +685,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
                 case nameof(IHashCache.SetAsync):
                     Interlocked.Increment(ref _plainWrites);
                     Store.WriteUncounted(((CacheKey)args![0]!).Name, (IDictionary<string, string?>)args[1]!, args.OfType<HashCacheEntryOptions>().Single());
-                    return new ValueTask<bool>(true);
+                    return AfterWrite?.Invoke((IDictionary<string, string?>)args[1]!) is { } after ? new ValueTask<bool>(after.ContinueWith(static _ => true, TaskScheduler.Default)) : new ValueTask<bool>(true);
                 default:
                     throw new NotSupportedException(targetMethod.Name);
             }

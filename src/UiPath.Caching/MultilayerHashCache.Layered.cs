@@ -64,7 +64,7 @@ internal sealed partial class MultilayerHashCache
         public bool KeepWritten(BackgroundWrites.Keeper keeper, InternalHashCacheEntryOptions options, IDictionary<string, T?> value, TimeSpan? maxExpiration, ICacheEntry<IDictionary<string, T?>>? entry, long version, CachePolicy policy)
         {
             options.Version = version;
-            return keeper.Local(options.CacheKey.Name, (Cache: cache, Options: options, Value: value, Max: maxExpiration, Policy: policy), static s => s.Cache.MemorySet(s.Options, s.Value, s.Max, policy: s.Policy, read: true), static s => s.Cache.DropSuperseded(s.Options.CacheKey.Name), options.Version);
+            return keeper.Local(options.CacheKey.Name, (Cache: cache, Options: options, Value: value, Max: maxExpiration, Policy: policy, Keeper: keeper), static s => s.Cache.KeepUnlessOverheard(s.Keeper, s.Options, s.Value, s.Max, s.Policy), static s => s.Cache.DropSuperseded(s.Options.CacheKey.Name), options.Version);
         }
 
         public bool Written(InnerWrite write) => write.Written;

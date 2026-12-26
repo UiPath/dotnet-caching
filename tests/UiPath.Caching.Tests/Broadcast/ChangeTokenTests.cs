@@ -998,6 +998,40 @@ public sealed class ChangeTokenTests : IAsyncLifetime
         handed.Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_token_says_whether_it_was_released_before_anything_changed_it(bool released)
+    {
+        if (released)
+        {
+            Sut.Dispose();
+        }
+
+        ((IMissedEventsObserver)Sut).OnEventsMissed(MissedEventsReason.Lost);
+        Sut.Dispose();
+        ((IMissedEventsObserver)Sut).OnEventsMissed(MissedEventsReason.Lost);
+
+        ((IPeerAwareToken)Sut).Released.Should().BeTrue();
+        ((IPeerAwareToken)Sut).LeftUnchanged.Should().Be(released);
+    }
+
+    [Fact]
+    public void A_token_told_while_it_subscribes_was_not_released()
+    {
+        var topic = Substitute.For<ITopic<ICacheEvent>>();
+        topic.Subscribe(Arg.Any<IObserver<ICacheEvent>>()).Returns(call =>
+        {
+            ((IMissedEventsObserver)call.Arg<IObserver<ICacheEvent>>()).OnEventsMissed(MissedEventsReason.Lost);
+            return Substitute.For<IDisposable>();
+        });
+
+        var token = (IPeerAwareToken)new ChangeToken<byte[]>(_key, topic, _source, _serializer, _fixture.Freeze<ILogger<ChangeToken<byte[]>>>(), _telemetryProvider, _acceptedEvents);
+
+        token.Released.Should().BeFalse();
+        token.LeftUnchanged.Should().BeFalse();
+    }
+
     [Fact]
     public void Two_tokens_built_from_one_event_do_not_share_metadata()
     {

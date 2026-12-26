@@ -28,7 +28,7 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
         public long Replaces;
 
         // Local-only entries can report a deadline and shared-tier entries can link a refresh.
-        // The negative UTC ticks of a deadline and the positive refresh sequence share this slot.
+        // The negative UTC ticks of a deadline and the positive replacement number share this slot; a local-only entry is numbered once its token expired it.
         private long _replacementOrDeadline;
 
         public long ReplacedBy
@@ -40,7 +40,7 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
         public DateTimeOffset LocalDeadline
         {
             get => Volatile.Read(ref _replacementOrDeadline) is var stamp and < 0 ? new DateTimeOffset(-stamp, TimeSpan.Zero) : DateTimeOffset.MinValue;
-            set => Volatile.Write(ref _replacementOrDeadline, -value.UtcTicks);
+            set => Stamp(-value.UtcTicks);
         }
 
         public bool IsTracked => Volatile.Read(ref Read) != Untracked;
@@ -52,6 +52,14 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
         public override readonly bool Equals(object? obj) => obj is Marks;
 
         public override readonly int GetHashCode() => 0;
+
+        public void NumberReplacement(ref long numbers)
+        {
+            if (ReplacedBy == ILocalEntry.NoRefresh)
+            {
+                Stamp(Interlocked.Increment(ref numbers));
+            }
+        }
 
         public void Track(bool tracked)
         {
@@ -71,6 +79,22 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
             if (last != nowSeconds && last != Untracked)
             {
                 Volatile.Write(ref Read, nowSeconds);
+            }
+        }
+
+        // Over a deadline or nothing, never over a number: what was built over the entry is found by it.
+        private void Stamp(long stamp)
+        {
+            var held = Volatile.Read(ref _replacementOrDeadline);
+            while (held <= ILocalEntry.NoRefresh)
+            {
+                var found = Interlocked.CompareExchange(ref _replacementOrDeadline, stamp, held);
+                if (found == held)
+                {
+                    return;
+                }
+
+                held = found;
             }
         }
     }
@@ -123,6 +147,8 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
         private protected IDictionary<string, string?>? StoredMetadata { get; }
 
         void ILocalEntry.MarkTokenChanged() => Volatile.Write(ref _marks.TokenChanged, 1);
+
+        void ILocalEntry.NumberReplacement(ref long numbers) => _marks.NumberReplacement(ref numbers);
 
         void ILocalEntry.Track(bool tracked) => _marks.Track(tracked);
 

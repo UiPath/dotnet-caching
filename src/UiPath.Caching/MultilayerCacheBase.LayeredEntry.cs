@@ -154,6 +154,7 @@ public abstract partial class MultilayerCacheBase
                     return (false, cache.ApplyLocal(options.CacheKey.Name, (Shape: shape, Options: options, Value: value, Max: policy.LocalExpirationDisconnected ?? cache._multiLayerCacheOptions.LocalMaxExpirationDisconnected, Entry: entry, Policy: policy), static s => s.Shape.KeepWhileDisconnected(s.Options, s.Value, s.Max, s.Entry, s.Policy)), default);
                 }
 
+                cache.WatchPeerWrites(options.TopicKey);
                 return await cache._background.WriteAsync(
                     options.CacheKey.Name,
                     (Cache: cache, Shape: shape, Options: options, Value: value, Entry: entry, Policy: policy, KeepRefused: keepRefused),

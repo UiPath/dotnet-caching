@@ -178,10 +178,10 @@ internal sealed partial class MultilayerCache
     private void KeepIfIntact<T>(BackgroundWrites.Keeper keeper, FillArgs<T> s, CacheEntryOptions options, T? value, ICacheEntry<T?>? entry, TimeSpan? max) =>
         keeper.Local(
             options.CacheKey.Name,
-            (Cache: this, Options: options, Value: value, Entry: entry, Max: max, s.Policy, s.Fill),
+            (Cache: this, Options: options, Value: value, Entry: entry, Max: max, s.Policy, s.Fill, keeper.Unheard),
             static x =>
             {
-                if (!x.Cache._background.FillIntact(x.Options.CacheKey.Name, x.Fill))
+                if (x.Unheard || !x.Cache._background.FillIntact(x.Options.CacheKey.Name, x.Fill))
                 {
                     x.Cache._background.FillSuperseded();
                     return false;
@@ -343,10 +343,11 @@ internal sealed partial class MultilayerCache
     {
         try
         {
-            // The key may have changed while the write waited in the queue.
+            // The key may have changed while the write waited in the queue, or before the value was kept ahead of it: that change told the kept copy nothing.
             if (!_background.FillIntact(options.CacheKey.Name, fill))
             {
                 _background.FillSuperseded();
+                DropLocal(options.CacheKey.Name, entry);
                 return false;
             }
 
@@ -361,7 +362,7 @@ internal sealed partial class MultilayerCache
                 case FillOutcome.Removed:
                     // The generator ran across a removal: the value this node kept ahead of the write goes too.
                     _background.FillSuperseded();
-                    ApplyLocal(options.CacheKey.Name, (Cache: this, options.CacheKey.Name, Kept: entry), static s => s.Cache.IsLocalEntry(s.Name, s.Kept) && s.Cache.RemoveHeld(s.Name));
+                    DropLocal(options.CacheKey.Name, entry);
                     return false;
                 default:
                     return false;
@@ -389,19 +390,15 @@ internal sealed partial class MultilayerCache
         // Once the tier may have met a windowed frame, the stored value's deadline may be one no bound comes with: the generated value only goes.
         if (filled.Expiration is not { } deadline || deadline <= _clock.GetUtcNow() || _innerTier.MayHaveMetWindowedFrame)
         {
-            ApplyLocal(name, (Cache: this, Name: name, Kept: kept), static s => s.Cache.IsLocalEntry(s.Name, s.Kept) && s.Cache.RemoveHeld(s.Name));
+            DropLocal(name, kept);
             return;
         }
 
         var stored = _cacheEntryFactory.Create<T?>(filled.Existing, deadline);
+        LinkBuilt(kept, stored);
         ApplyLocal(name, (Cache: this, Options: options with { Expiration = deadline }, Value: filled.Existing, Policy: policy, Kept: kept, Stored: stored), static s =>
-            s.Cache.IsLocalEntry(s.Options.CacheKey.Name, s.Kept) && s.Cache.MemorySet(s.Options, s.Value, s.Cache.ReadLifetime(s.Policy), s.Stored, s.Policy, read: true));
-    }
-
-    private bool RemoveHeld(string name)
-    {
-        RemoveEntry(name);
-        return true;
+            s.Cache.IsLocalEntry(s.Options.CacheKey.Name, s.Kept)
+            && s.Cache.Promoted(s.Options.CacheKey.Name, s.Kept, s.Stored, s.Cache.MemorySet(s.Options, s.Value, s.Cache.ReadLifetime(s.Policy), s.Stored, s.Policy, read: true)));
     }
 
     private readonly record struct FillArgs<T>(MultilayerCache Cache, CacheEntryOptions Options, T? Value, CachePolicy Policy, ICacheEntry<T?>? Entry, long Fill);

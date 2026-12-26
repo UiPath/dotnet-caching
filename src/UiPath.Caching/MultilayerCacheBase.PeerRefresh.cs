@@ -66,6 +66,103 @@ public abstract partial class MultilayerCacheBase
         }
     }
 
+    /// <summary>After <paramref name="stored"/> was stored under a new token in place of <paramref name="entry"/>, or is that entry stored again: drops it when the earlier token changed meanwhile.</summary>
+    private protected bool Promoted(string name, object entry, object stored, bool kept)
+    {
+        // Pairs with the token's callback: either this sees the change, or the callback finds what was stored.
+        Interlocked.MemoryBarrier();
+        if (entry is not ILocalEntry { TokenChanged: true })
+        {
+            return kept;
+        }
+
+        EvictLocal(name, stored);
+        return false;
+    }
+
+    /// <summary>The token of <paramref name="changed"/> changed: what the key holds goes when it is that entry, stored again, or was built over it, directly or through others, since no token of its own is told. A whole write or a read that replaced it stays.</summary>
+    // Runs in the token's callback, so it takes neither the stripe lock nor the merge lock.
+    private protected void DropBuiltOver(string name, object changed)
+    {
+        // Pairs with the store of what was built: either this finds it, or the store sees the change.
+        Interlocked.MemoryBarrier();
+        try
+        {
+            while (_memoryCache.TryGetValue(name, out object? later) && later is not null && BuiltOver(later, changed) && Expire(name, later))
+            {
+                // Looked at again: what was built over it meanwhile goes too.
+            }
+        }
+        catch (ObjectDisposedException) when (Disposed)
+        {
+            // The cache was disposed meanwhile.
+        }
+    }
+
+    private protected virtual void Dropping(object held)
+    {
+    }
+
+    /// <summary>Links <paramref name="to"/>, made from what <paramref name="from"/> holds, to it and to all it was made over; before <paramref name="to"/> is stored.</summary>
+    private protected void LinkBuilt(object? from, object? to)
+    {
+        if (from is not ILocalEntry over || to is not ILocalEntry)
+        {
+            return;
+        }
+
+        if (over.Replaces != ILocalEntry.NoRefresh)
+        {
+            over.ReplacedBy = over.Replaces;
+        }
+        else
+        {
+            over.NumberReplacement(ref _replacements);
+        }
+
+        LinkRefresh(from, to);
+    }
+
+    // Without a shared tier nothing brings a dropped value back, so an entry that cannot be linked is only dropped over one.
+    private bool BuiltOver(object later, object changed) =>
+        ReferenceEquals(later, changed)
+        || (later is ILocalEntry copy && changed is ILocalEntry over
+            ? copy.Replaces != ILocalEntry.NoRefresh && copy.Replaces == over.ReplacedBy
+            : _innerTier.IsShared);
+
+    /// <summary>Removes <paramref name="held"/>, and without a shared tier nothing that replaces it meanwhile: a write lost there is lost for good. False when it stays, since the key's local turn is taken.</summary>
+    private bool Expire(string name, object held)
+    {
+        if (_innerTier.IsShared)
+        {
+            MarkDropping(held);
+            EvictLocal(name, held);
+            return true;
+        }
+
+        if (held is CacheEntryFactory.ExtendableEntry { MemoryEntry: { } entry })
+        {
+            MarkDropping(held);
+            entry.AbsoluteExpiration = DateTimeOffset.UnixEpoch;
+            return true;
+        }
+
+        return _background.TryExclusive(name, (Cache: this, Name: name, Held: held), static s =>
+        {
+            s.Cache.MarkDropping(s.Held);
+            s.Cache.EvictLocal(s.Name, s.Held);
+            return true;
+        }) is not null;
+    }
+
+    // Its own token has not changed, but one that stores it again or builds over it must find it dropped.
+    private void MarkDropping(object held)
+    {
+        (held as ILocalEntry)?.MarkTokenChanged();
+        Dropping(held);
+        Interlocked.MemoryBarrier();
+    }
+
     /// <summary>Whether no local hit has read the entry within the policy's local expiration, or the cache's default when the policy sets none.</summary>
     private bool IsIdle(ILocalEntry entry, CachePolicy? policy)
     {
@@ -134,7 +231,6 @@ public abstract partial class MultilayerCacheBase
         private bool _disposed;
         private int _pending;
         // Numbers the kept refreshes: a replaced entry and the copy kept in its place carry the same number, so an event that reaches only the replaced entry's token finds the copy, and neither references the other.
-        private long _refreshes;
         private long _started;
         private long _kept;
         private long _discarded;
@@ -608,7 +704,7 @@ public abstract partial class MultilayerCacheBase
             // Numbered before the keep: the copy carries the number before any thread can see it installed.
             if (held.CacheEntity is ILocalEntry replaced)
             {
-                replaced.ReplacedBy = Interlocked.Increment(ref _refreshes);
+                replaced.NumberReplacement(ref cache._replacements);
             }
 
             switch (held.Refresh!.Value.Reader.Keep(cache, held, read, mark, out var installed))

@@ -60,8 +60,17 @@ internal abstract partial class MemoryCacheSetter(
     /// <summary>Told when the token of an entry a peer's write refreshes changes, for any reason.</summary>
     internal Action<RefreshMetadataState>? PeerRefreshChanged { get; init; }
 
-    /// <summary>Told, with the key and the entry, when an entry's token changes, before anything refreshes it.</summary>
-    internal Action<string, ICacheEntry>? TokenChanged { get; init; }
+    /// <summary>Told, with the key and the entry, when an entry's token changes, before anything refreshes it; the flag is true for a peer's refresh that rebuilds the entry.</summary>
+    internal Action<string, ICacheEntry, bool>? TokenChanged { get; init; }
+
+    /// <summary>Told the entry a peer's refresh changed and the one built from it, before that one is stored.</summary>
+    internal Action<ICacheEntry, ICacheEntry>? Linked { get; init; }
+
+    /// <summary>The key's local turns, for a cache whose writes may land while a peer's refresh rebuilds its entry.</summary>
+    internal BackgroundWrites? Turns { get; init; }
+
+    /// <summary>On a cache with no shared tier: nothing brings a value back, so a rebuild gives way only to a change of its own key.</summary>
+    internal bool OnlyTier { get; init; }
 
     protected TimeProvider Clock { get; } = clock;
 
@@ -230,6 +239,14 @@ internal abstract partial class MemoryCacheSetter(
             {
                 ((ILocalEntry)extendable).LocalDeadline = deadline;
             }
+
+            // Pairs with a token's callback, which marks the entry and then expires it: either this sees the mark, or its deadline comes first.
+            Interlocked.MemoryBarrier();
+            if (((ILocalEntry)extendable).TokenChanged)
+            {
+                held.AbsoluteExpiration = DateTimeOffset.UnixEpoch;
+                return false;
+            }
         }
 
         // Every extendable entry is a typed one, which is an ICacheEntry.
@@ -243,15 +260,28 @@ internal abstract partial class MemoryCacheSetter(
     {
         if (state is RefreshMetadataState metadataState)
         {
-            // First, so a fail-safe keep that runs after the token fired sees it, whatever its eviction tells later.
-            (metadataState.CacheEntity as ILocalEntry)?.MarkTokenChanged();
-            TokenChanged?.Invoke(metadataState.CacheKey.Name, metadataState.CacheEntity);
-            if (metadataState.Refresh is not null)
+            if (Turns is null || !OnlyTier || !Renews(metadataState.Token))
             {
-                PeerRefreshChanged?.Invoke(metadataState);
+                RefreshOver(metadataState);
+                return;
             }
 
-            RefreshMetadata(metadataState);
+            // Exact where a stripe's count is shared: a neighbour's change must not cost the value.
+            var name = metadataState.CacheKey.Name;
+            var watch = Turns.BeginFill(name);
+            try
+            {
+                Turns.Track();
+                Changed(metadataState, renews: true);
+                if (metadataState.Token is not IPeerAwareToken { LeftUnchanged: true })
+                {
+                    RefreshMetadata(metadataState, watch);
+                }
+            }
+            finally
+            {
+                Turns.EndFill(name, watch);
+            }
         }
     }
 
@@ -260,9 +290,7 @@ internal abstract partial class MemoryCacheSetter(
     /// <summary>True when the entry was updated in place of being dropped; a cache that cannot apply a peer's update drops.</summary>
     protected virtual bool TryApplyPeerUpdate(RefreshMetadataState metadataState, PeerUpdate update) => false;
 
-    protected virtual void Renewed(ICacheEntry held, ICacheEntry renewed)
-    {
-    }
+    protected virtual void Renewed(ICacheEntry held, ICacheEntry renewed) => Linked?.Invoke(held, renewed);
 
     private static void PostEviction(object key, object? value, EvictionReason reason, object? state) =>
         Release(state);
@@ -375,10 +403,37 @@ internal abstract partial class MemoryCacheSetter(
     private bool RefreshOnPeerWrite(object? state) =>
         state is RefreshMetadataState { Refresh: not null } held && PeerRefresh?.Invoke(held) == true;
 
+    // Over a shared tier the copy is dropped, as on a removal: the next read takes the tier's own expiration.
+    private bool Renews(ICacheChangeToken token) => !DropsOnRefreshEvent && (token.MetadataHasChanged || token.Expiration is not null);
+
+    private void Changed(RefreshMetadataState state, bool renews)
+    {
+        // First, so a fail-safe keep that runs after the token fired sees it, whatever its eviction tells later.
+        (state.CacheEntity as ILocalEntry)?.MarkTokenChanged();
+        TokenChanged?.Invoke(state.CacheKey.Name, state.CacheEntity, renews);
+        if (state.Refresh is not null)
+        {
+            PeerRefreshChanged?.Invoke(state);
+        }
+    }
+
+    private void RefreshOver(RefreshMetadataState state)
+    {
+        var renews = Renews(state.Token);
+        // Before anything looks the key up, which would expire the entry and release its token; the mark first, so a change after the check refuses the rebuild.
+        var mark = renews && Turns is not null ? Turns.MarkInTurn(state.CacheKey.Name) : BackgroundWrites.Untracked;
+        var left = renews && state.Token is IPeerAwareToken { Released: true };
+        Changed(state, renews);
+        if (!left)
+        {
+            RefreshMetadata(state, mark);
+        }
+    }
+
     private ITopic<ICacheEvent> TopicForCustomFactory(ITopic<ICacheEvent> topic) =>
         ignoreSubscriptionGaps ? _gapFiltered.GetValue(topic, static t => new GapFilteringTopic(t)) : topic;
 
-    private void RefreshMetadata(RefreshMetadataState metadataState)
+    private void RefreshMetadata(RefreshMetadataState metadataState, long mark)
     {
         var token = metadataState.Token;
         // A custom factory's token cannot report before it changes: reported late rather than not at all.
@@ -387,8 +442,7 @@ internal abstract partial class MemoryCacheSetter(
             Invalidations?.Invalidated(metadataState.CacheKey);
         }
 
-        // Over a shared tier the copy is dropped, as on a removal: the next read takes the tier's own expiration.
-        if (DropsOnRefreshEvent || (!token.MetadataHasChanged && token.Expiration == null))
+        if (!Renews(token))
         {
             return;
         }
@@ -411,7 +465,7 @@ internal abstract partial class MemoryCacheSetter(
             }
 
             Renewed(metadataState.CacheEntity, newEntry);
-            set = Set(options, newEntry, metadataState.EntryType, metadataState.MaxExpiration, metadataState.Refresh);
+            set = Rebuild(options, newEntry, metadataState, mark);
 
         }
         catch (Exception ex)
@@ -422,15 +476,61 @@ internal abstract partial class MemoryCacheSetter(
         {
             if (!set)
             {
-                telemetryProvider.TryTrackEvent(EventRefreshMetadataFailed,
-                [
-                    new(PropCacheKey, metadataState.CacheKey),
-                    new(PropTopicKey, metadataState.TopicKey),
-                    new(PropTransportId, token.TransportId ?? string.Empty),
-                ]);
+                RefreshFailed(metadataState);
             }
         }
 
+    }
+
+    private void RefreshFailed(RefreshMetadataState held) =>
+        telemetryProvider.TryTrackEvent(EventRefreshMetadataFailed,
+        [
+            new(PropCacheKey, held.CacheKey),
+            new(PropTopicKey, held.TopicKey),
+            new(PropTransportId, held.Token.TransportId ?? string.Empty),
+        ]);
+
+    // A key this node wrote or removed since the mark, or is writing, is left to that write: only a rebuild that failed answers false. Never waits for the key's local turn, since the token's callback may hold a lock the turn waits for.
+    private bool Rebuild(ICacheEntryOptions options, ICacheEntry renewed, RefreshMetadataState held, long mark)
+    {
+        var name = held.CacheKey.Name;
+        if (Turns is null)
+        {
+            return Set(options, renewed, held.EntryType, held.MaxExpiration, held.Refresh);
+        }
+
+        if (!OnlyTier)
+        {
+            return Turns.TryFill(name, mark, this, setter => setter.Set(options, renewed, held.EntryType, held.MaxExpiration, held.Refresh)) != false;
+        }
+
+        // Not left for later when the turn is taken: until it is stored, nothing here holds the value or hears of the key.
+        return Turns.TryExclusive(name, this, setter => setter.StoreRenewed(options, renewed, held, mark))
+            ?? Set(options, renewed, held.EntryType, held.MaxExpiration, held.Refresh);
+    }
+
+    /// <summary>In the key's local turn, where nothing else has the value: stores the rebuilt entry unless the key was written or removed since the event, or holds another entry. False only when the store failed.</summary>
+    private bool StoreRenewed(ICacheEntryOptions options, ICacheEntry renewed, RefreshMetadataState held, long watch)
+    {
+        var name = held.CacheKey.Name;
+        if (!Turns!.FillIntact(name, watch) || memoryCache.TryGetValue(name, out _))
+        {
+            return true;
+        }
+
+        if (!Set(options, renewed, held.EntryType, held.MaxExpiration, held.Refresh))
+        {
+            return false;
+        }
+
+        // Pairs with the token's next change: either this sees it, or its callback finds the rebuilt entry.
+        Interlocked.MemoryBarrier();
+        if (!Renews(held.Token))
+        {
+            memoryCache.Remove(name);
+        }
+
+        return true;
     }
 
     private DateTimeOffset GetCacheExpiration(DateTimeOffset expiration, TimeSpan? maxExpiration)

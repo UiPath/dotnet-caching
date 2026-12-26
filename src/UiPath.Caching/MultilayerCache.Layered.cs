@@ -154,7 +154,7 @@ internal sealed partial class MultilayerCache
             cache.MemorySet(options, value, maxExpiration, entry, read: true, failSafe: policy);
 
         public bool KeepWritten(BackgroundWrites.Keeper keeper, CacheEntryOptions options, T? value, TimeSpan? maxExpiration, ICacheEntry<T?>? entry, long version, CachePolicy policy) =>
-            keeper.Local(options.CacheKey.Name, (Cache: cache, Options: options, Value: value, Max: maxExpiration, Entry: entry, Policy: policy), static s => s.Cache.MemorySet(s.Options, s.Value, s.Max, s.Entry, s.Policy, read: true));
+            keeper.Local(options.CacheKey.Name, (Cache: cache, Options: options, Value: value, Max: maxExpiration, Entry: entry, Policy: policy, Keeper: keeper), static s => s.Cache.KeepUnlessOverheard(s.Keeper, s.Options, s.Value, s.Max, s.Policy, s.Entry));
 
         public bool Written(bool write) => write;
 
