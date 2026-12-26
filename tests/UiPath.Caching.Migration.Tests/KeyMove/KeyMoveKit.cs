@@ -165,6 +165,7 @@ internal sealed class KeyMoveKit : IAsyncDisposable
         Id = state.Id;
         Gate.Switch(Group, Ep, Id);
         ApplyRules(state.State, state.NPop, swept, state.Direction);
+        Plane.Rules = Plane.Rules with { Acting = Plane.Rules.Acting! with { Run = ActedState.From(state).Run } };
     }
 
     // The node reads the identity the records already hold: the gate and the rules follow it.
@@ -176,16 +177,8 @@ internal sealed class KeyMoveKit : IAsyncDisposable
         ApplyRules(state, direction: direction);
     }
 
-    public void ApplyRules(string state, int nPop = 1, bool swept = false, string direction = "fwd")
-    {
-        // A move starts forward, turns back, or copies again from copied.
-        if (Plane.Rules.Acting is not { MoveId: { } move } last || last.Direction != direction || (direction == "fwd" && (last.State, state) is ("S4", "S3")))
-        {
-            move = Ep;
-        }
-
-        Plane.Rules = new GroupRules(true, ReadRule.Follow, WriteRule.Follow, new ActedState(state, direction, Ep, Id, nPop, swept) { AllAcknowledged = true, MoveId = move }, null, false, true, [], new HashSet<string> { Cid });
-    }
+    public void ApplyRules(string state, int nPop = 1, bool swept = false, string direction = "fwd") =>
+        Plane.Rules = new GroupRules(true, ReadRule.Follow, WriteRule.Follow, new ActedState(state, direction, Ep, Id, nPop, swept) { AllAcknowledged = true, Run = RunOf(state, direction) }, null, false, true, [], new HashSet<string> { Cid });
 
     // The control records of a key's two sides, as a transition leaves them.
     public async Task PrepareAsync(params string[] keys)
@@ -272,6 +265,19 @@ internal sealed class KeyMoveKit : IAsyncDisposable
     {
         var db = intercept(data.Db);
         return data with { Db = db, Scripts = new MoveScripts(db, useScripts, version) };
+    }
+
+    // The start makes a run, the stages up to returning keep it, and copying-back ends it.
+    private string? RunOf(string state, string direction)
+    {
+        if (direction == "rev")
+        {
+            return state == "S1" ? Plane.Rules.Acting?.Run : null;
+        }
+
+        // Only a recovery goes back to switching.
+        var recovered = state == "S2" && Plane.Rules.Acting is { State: "S3" or "S4" or "S5" };
+        return Plane.Rules.Acting is { Direction: "fwd", Run: { } run } && state != "S1" && !recovered ? run : $"run{Ep}";
     }
 
     private ControlRecord Record(long ep, string id) => new(ep, id, "S3", "fwd", "1", "S0", "none", "0", "0", "id0", [(Cid, MoveScripts.NewNonce()), .. Others.Select(o => (o, MoveScripts.NewNonce()))]) { Limit = _limit ?? ControlRecord.FixedFields + 1 + 1024, BindingField = Fg is null && Rg is null ? string.Empty : "fg", ForwardGeneration = Fg ?? string.Empty, RetiringGeneration = Rg ?? string.Empty };

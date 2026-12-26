@@ -54,7 +54,7 @@ internal sealed partial class KeyMoveHashClient<T>
             return await _p.Plain.SetFieldsIfAsync(key, guardField, guardValue, fields, options, cancellationToken).ConfigureAwait(false);
         }
 
-        if (!RunsOnStandardCopy(plan))
+        if (!KeyMovePlanning.RunsOnStandardCopy(plan))
         {
             return ConditionUnavailable();
         }
@@ -84,7 +84,7 @@ internal sealed partial class KeyMoveHashClient<T>
             return await _p.Plain.RemoveIfAsync(key, guardField, guardValue, cancellationToken).ConfigureAwait(false);
         }
 
-        return RunsOnStandardCopy(plan)
+        return KeyMovePlanning.RunsOnStandardCopy(plan)
             ? await StandardIfAsync(key, guardField, guardValue, null, default, plan, cancellationToken).ConfigureAwait(false)
             : ConditionUnavailable();
     }
@@ -151,8 +151,6 @@ internal sealed partial class KeyMoveHashClient<T>
 
     // A first step that failed changed nothing, unless an earlier attempt of this write applied its marked set.
     private static WriteOutcome FirstStepFailure(Form form, WriteOutcome failed) => form.Prior ? WriteOutcome.Unknown : failed;
-
-    private static bool RunsOnStandardCopy(KeyMovePlan plan) => plan.Mode == KeyMoveMode.Done && plan.Act is { Swept: true };
 
     private static WriteResult ConditionUnavailable() => new(WriteOutcome.NotSent) { ConditionUnavailable = true };
 

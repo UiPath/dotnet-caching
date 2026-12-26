@@ -38,6 +38,7 @@ public sealed class KeyMoveInterleavingTests(RedisFixture fixture) : IClassFixtu
         new("S5 write against read with residue", "S5", false, "v0", "v00", c => [c.Read(), c.Write("v1")]),
         new("S1 write against read", "S1", false, "v0", null, c => [c.Read(), c.Write("v1")]),
         new("two promoters against a write", "S3", false, "v0", null, c => [c.Read(), c.Read(), c.Write("v1")], 150, true),
+        new("promotion against a fill that asks for L first", "S3", false, "v0", null, c => [c.Read(), c.Fill("fv", readKnown: false)]),
     ];
 
     public static TheoryData<int, string, bool> Cases()

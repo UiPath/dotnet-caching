@@ -25,6 +25,9 @@ internal interface IPathClient<T>
     /// <summary>The cache has no origin: a value lives in the store alone, so one the store did not take is kept nowhere.</summary>
     bool NoOrigin => false;
 
+    /// <summary>The run of the move that a fill compares with the one it lands in: the same run means that no write went to the in-place key after this was asked. Null when one may have.</summary>
+    string? QuietRun => null;
+
     ValueTask<PathRead<T>> ReadAsync(string key, CancellationToken cancellationToken);
 
     ValueTask<WriteResult> SetAsync(string key, T value, DateTimeOffset? deadline, CancellationToken cancellationToken);

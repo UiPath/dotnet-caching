@@ -19,6 +19,9 @@ internal interface IHashPathClient<T>
     /// <summary>The group's keys are moving: the client runs key move forms.</summary>
     bool Moving => false;
 
+    /// <summary>The run of the move that a fill compares with the one it lands in: the same run means that no write went to the in-place key after this was asked. Null when one may have.</summary>
+    string? QuietRun => null;
+
     ValueTask<HashRead<T>> ReadAsync(string key, string[]? fields, CancellationToken cancellationToken);
 
     /// <summary>Whether the key is present; null when the client cannot say.</summary>

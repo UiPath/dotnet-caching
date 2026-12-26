@@ -40,6 +40,41 @@ internal static class KeyMovePlanning
     /// <summary>True for the write modes of the reverse direction.</summary>
     public static bool IsReverseWrite(KeyMoveMode mode) => mode is KeyMoveMode.ReverseS1 or KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4;
 
+    /// <summary>The run of a move in which no write stores an in-place value any more, or the identity of the stage where the state names no run; null where such a write may still land. Two calls that give the same answer had no such write between them.</summary>
+    public static string? QuietRun(GroupRules rules, string cacheId)
+    {
+        if (!rules.Relevant || !rules.IsManaged(cacheId))
+        {
+            return null;
+        }
+
+        return rules.Acting switch
+        {
+            { Direction: "fwd", State: KeyMoveStates.Copying or KeyMoveStates.Copied or KeyMoveStates.Done } act => act.Run ?? act.Id,
+            { Direction: "rev", State: KeyMoveStates.Preparing } act => act.Run ?? act.Id,
+            _ => null,
+        };
+    }
+
+    /// <summary>True in done once the sweep has deleted every in-place key.</summary>
+    public static bool RunsOnStandardCopy(KeyMovePlan plan) => plan.Mode == KeyMoveMode.Done && plan.Act is { Swept: true };
+
+    /// <summary>True for a write that lands on the standard key while an in-place key may still be behind it.</summary>
+    public static bool LandsBesideSource(KeyMovePlan plan) =>
+        plan.Mode is KeyMoveMode.Copying or KeyMoveMode.Copied or KeyMoveMode.ReverseS1 || (plan.Mode == KeyMoveMode.Done && !RunsOnStandardCopy(plan));
+
+    /// <summary>True for a fill that may land beside an in-place value written after its read: that read, made at <paramref name="readIn"/>, was not in the run the fill lands in, or nobody knows.</summary>
+    public static bool MayHideSource(KeyMovePlan plan, string? readIn, string cacheId) =>
+        LandsBesideSource(plan) && (readIn is null || readIn != QuietRun(plan.Rules, cacheId));
+
+    /// <summary>True when a read under these rules that passed over the standard key goes on to the in-place one: where it reads both, and in copying where there is no standard key.</summary>
+    public static bool ReadsOnToSource(IKeyMovePlane plane, string group, string cacheId, GroupRules rules, bool standardExists) => ReadMode(plane, group, cacheId, rules) switch
+    {
+        KeyMoveMode.Union => true,
+        KeyMoveMode.Copying => !standardExists,
+        _ => false,
+    };
+
     private static KeyMoveMode ReverseModeOf(string state) => state switch
     {
         KeyMoveStates.Preparing => KeyMoveMode.ReverseS1,

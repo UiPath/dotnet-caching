@@ -16,6 +16,8 @@ internal sealed class HashPlainStub : IHashPathClient<Item>
 
     public int Refreshes { get; private set; }
 
+    public WriteOutcome Refreshed { get; set; } = WriteOutcome.Committed;
+
     public int Fills { get; private set; }
 
     /// <summary>The answer of a set and a remove.</summary>
@@ -72,13 +74,13 @@ internal sealed class HashPlainStub : IHashPathClient<Item>
     public ValueTask<WriteResult> RefreshAsync(string key, CacheExpiry expiry, CancellationToken cancellationToken)
     {
         Refreshes++;
-        return ValueTask.FromResult<WriteResult>(WriteOutcome.Committed);
+        return ValueTask.FromResult<WriteResult>(Refreshed);
     }
 
     public ValueTask<WriteResult> RefreshAsync(string key, CacheExpiry expiry, IDictionary<string, string?>? metadata, CancellationToken cancellationToken)
     {
         Refreshes++;
-        return ValueTask.FromResult<WriteResult>(WriteOutcome.Committed);
+        return ValueTask.FromResult<WriteResult>(Refreshed);
     }
 
     public ValueTask<WriteResult> FillAsync(string key, IDictionary<string, Item?> fields, HashWriteOptions options, HashFillBox<Item>? stored, CancellationToken cancellationToken)

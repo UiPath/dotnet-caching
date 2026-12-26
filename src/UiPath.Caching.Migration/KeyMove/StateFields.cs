@@ -104,4 +104,7 @@ internal static class StateFields
     public const string Rg = "rg";
     public const string PrevFg = "pfg";
     public const string PrevRg = "prg";
+
+    /// <summary>The identity that the last recovery of the state gave it. No transition removes it: a recovery can go back to a stage whose writes store in-place values, and it keeps the generation.</summary>
+    public const string RecoveredAs = "recId";
 }

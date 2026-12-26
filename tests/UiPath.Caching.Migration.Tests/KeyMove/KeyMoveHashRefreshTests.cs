@@ -428,7 +428,7 @@ public sealed class KeyMoveHashRefreshTests(RedisFixture fixture)
             await kit.Db.KeyDeleteAsync(kit.N("k"));
         };
 
-        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(between == "fails" ? WriteOutcome.Unknown : WriteOutcome.NotSent);
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Unknown);
 
         kit.Kit.Schedule.Hook = null;
         await ExpectAfterStandardEndsAsync(kit);
@@ -548,7 +548,7 @@ public sealed class KeyMoveHashRefreshTests(RedisFixture fixture)
             await kit.Db.KeyDeleteAsync(kit.N("k"));
         };
 
-        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(between == "fails" ? WriteOutcome.Unknown : WriteOutcome.NotSent);
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Unknown);
 
         kit.Kit.Schedule.Hook = null;
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().Be(between == "fails");
@@ -830,6 +830,125 @@ public sealed class KeyMoveHashRefreshTests(RedisFixture fixture)
         await ExpectAfterStandardEndsAsync(kit);
     }
 
+    // Where an origin can load N again, the first field answers whether a read stops at it.
+    [Theory]
+    [InlineData("S3", "fwd", false)]
+    [InlineData("S4", "fwd", false)]
+    [InlineData("S5", "fwd", false)]
+    [InlineData("S1", "rev", false)]
+    [InlineData("S3", "fwd", true)]
+    [InlineData("S4", "fwd", true)]
+    public async Task A_refresh_beside_L_reads_all_of_N_only_with_no_origin(string state, string direction, bool noOrigin)
+    {
+        CallCountingDatabase? calls = null;
+        await using var kit = await BothSidesAsync(state, direction, scripts: true, noOrigin, interceptDb: db => CallCountingDatabase.Over(db, out calls));
+        await kit.SetAsync(kit.N("k"), Enumerable.Range(0, 2000).ToDictionary(i => $"f{i}", i => $"{i}"));
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        calls!.Of(nameof(IDatabase.CreateTransaction)).Should().Be(noOrigin ? 1 : 0);
+        calls.Of(nameof(IDatabase.HashScanAsync)).Should().Be(noOrigin ? 0 : 1);
+        await ExpectAfterStandardEndsAsync(kit);
+    }
+
+    [Theory]
+    [InlineData("S3", "fwd", true)]
+    [InlineData("S3", "fwd", false)]
+    [InlineData("S1", "rev", true)]
+    [InlineData("S1", "rev", false)]
+    public async Task A_refresh_whose_L_ends_before_its_delete_still_reaches_N(string state, string direction, bool scripts)
+    {
+        await using var kit = await BothSidesAsync(state, direction, scripts);
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step is SchedulePointStep.SourceDelete or SchedulePointStep.Bump)
+            {
+                await kit.Db.KeyDeleteAsync(kit.L("k"));
+            }
+        };
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k")))!.Value.Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+    }
+
+    // Reads go past a system field alone, so it does not answer for the fields behind it.
+    [Theory]
+    [InlineData("S3", "fwd")]
+    [InlineData("S1", "rev")]
+    public async Task A_refresh_beside_L_looks_past_the_system_fields_of_N(string state, string direction)
+    {
+        await using var kit = await BothSidesAsync(state, direction, scripts: true);
+        await kit.Db.KeyDeleteAsync(kit.N("k"));
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["_version_"] = "5" });
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["a"] = "2" });
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        await ExpectAfterStandardEndsAsync(kit);
+    }
+
+    // The server may allow the whole read and not the scan.
+    [Theory]
+    [InlineData("S3", "fwd")]
+    [InlineData("S4", "fwd")]
+    [InlineData("S5", "fwd")]
+    [InlineData("S1", "rev")]
+    public async Task A_refresh_beside_L_reads_all_of_N_for_a_user_that_may_not_scan(string state, string direction)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 and REDIS_CONNECTION_STRING to run.");
+        await using var limited = await NoScriptConnection.CreateAsync(fixture.ConnectionString!, denied: "-hscan");
+        await using var kit = await BothSidesAsync(state, direction, scripts: true, interceptDb: db => limited.Connection.GetDatabase(db.Database));
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        await ExpectAfterStandardEndsAsync(kit);
+    }
+
+    // No other failure of the scan says that a whole read would do better.
+    [Theory]
+    [InlineData("unknown", 1)]
+    [InlineData("disabled", 1)]
+    [InlineData("lost", 0)]
+    [InlineData("loading", 0)]
+    public async Task A_refresh_beside_L_reads_all_of_N_only_where_the_scan_is_refused(string failure, int wholeReads)
+    {
+        CallCountingDatabase? calls = null;
+        await using var kit = await BothSidesAsync("S3", "fwd", scripts: true, interceptDb: db => InterceptingProxy.Wrap(CallCountingDatabase.Over(db, out calls), (method, _) => method.Name == nameof(IDatabase.HashScanAsync)
+            ? throw Failure(failure)
+            : InterceptingProxy.Proceed));
+
+        var refreshed = await kit.Client.RefreshAsync("k", Hours(1), Ct);
+
+        refreshed.Outcome.Should().Be(wholeReads == 1 ? WriteOutcome.Committed : WriteOutcome.NotSent);
+        calls!.Of(nameof(IDatabase.CreateTransaction)).Should().Be(wholeReads);
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().Be(wholeReads == 0);
+    }
+
+    // The type and the delete are one step: another program that puts a key of its own at L meanwhile keeps it.
+    [Theory]
+    [InlineData("S3", "fwd", true)]
+    [InlineData("S3", "fwd", false)]
+    [InlineData("S5", "fwd", true)]
+    [InlineData("S1", "rev", true)]
+    [InlineData("S1", "rev", false)]
+    public async Task A_refresh_never_deletes_an_L_that_is_no_hash_any_more(string state, string direction, bool scripts)
+    {
+        await using var kit = await BothSidesAsync(state, direction, scripts);
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step is SchedulePointStep.SourceDelete or SchedulePointStep.Bump)
+            {
+                await kit.Db.StringSetAsync(kit.L("k"), "text");
+            }
+        };
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await kit.Kit.GetAsync(kit.L("k"))).Should().Be("text");
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k")))!.Value.Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+    }
+
     // In a cluster each side has its own record, and the one of L can be ahead.
     [Theory]
     [InlineData("S3", "fwd", true)]
@@ -861,6 +980,79 @@ public sealed class KeyMoveHashRefreshTests(RedisFixture fixture)
 
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
         (await kit.Db.KeyTimeToLiveAsync(kit.N("k")))!.Value.Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task A_refresh_that_deleted_L_keeps_its_budget_of_reruns(int reruns)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, options: new KeyMoveOptions { MaxReruns = reruns });
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S3");
+        await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["a"] = "1" });
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["a"] = "2" });
+        var runs = 0;
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step == SchedulePointStep.HashExpire)
+            {
+                await kit.Kit.SetStateAsync(++runs % 2 == 0 ? "S3" : "S4");
+            }
+        };
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Unknown);
+
+        runs.Should().Be(reruns + 1);
+    }
+
+    [Fact]
+    public async Task A_refresh_whose_L_and_N_end_before_its_steps_is_not_sent()
+    {
+        await using var kit = await BothSidesAsync("S3", "fwd", scripts: true);
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step == SchedulePointStep.SourceDelete)
+            {
+                await kit.Db.KeyDeleteAsync([kit.L("k"), kit.N("k")]);
+            }
+        };
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+    }
+
+    // N ends between the delete of L and the expiry, under the same identity or with the next stage.
+    [Theory]
+    [InlineData("S5", null, false)]
+    [InlineData("S5", null, true)]
+    [InlineData("S3", "S4", false)]
+    [InlineData("S4", "S5", false)]
+    [InlineData("S3", "closed", false)]
+    public async Task A_refresh_that_deleted_L_and_then_finds_no_N_is_unknown(string state, string? next, bool withOptions)
+    {
+        await using var kit = await BothSidesAsync(state, "fwd", scripts: true);
+        var expired = false;
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step == SchedulePointStep.HashExpire && !expired)
+            {
+                expired = true;
+                await kit.Db.KeyDeleteAsync(kit.N("k"));
+                if (next is not null)
+                {
+                    await kit.Kit.SetStateAsync(next == "closed" ? "S4" : next);
+                    kit.Kit.Plane.Rules = kit.Kit.Plane.Rules with { Writes = next == "closed" ? WriteRule.FailClosed : WriteRule.Follow };
+                }
+            }
+        };
+
+        kit.Plain.Refreshed = WriteOutcome.NotSent;
+        var refreshed = withOptions ? await kit.Client.RefreshAsync("k", Hours(1), null, Ct) : await kit.Client.RefreshAsync("k", Hours(1), Ct);
+
+        expired.Should().Be(!withOptions);
+        refreshed.Outcome.Should().Be(WriteOutcome.Unknown);
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
     }
 
     [Fact]
@@ -895,6 +1087,14 @@ public sealed class KeyMoveHashRefreshTests(RedisFixture fixture)
             (await kit.Db.KeyTimeToLiveAsync(side))!.Value.Should().BeGreaterThan(TimeSpan.FromHours(2));
         }
     }
+
+    private static Exception Failure(string failure) => failure switch
+    {
+        "unknown" => new RedisServerException(RedisErrorKind.None, CommandFlags.None, "ERR unknown command 'HSCAN', with args beginning with: 'k'"),
+        "disabled" => new RedisCommandException("This operation has been disabled in the command-map and cannot be used: HSCAN"),
+        "loading" => new RedisServerException(RedisErrorKind.None, CommandFlags.None, "LOADING Redis is loading the dataset in memory"),
+        _ => new RedisConnectionException(ConnectionFailureType.SocketClosed, CommandFlags.None, "The connection is gone."),
+    };
 
     private static async Task ExpectAfterStandardEndsAsync(KeyMoveHashKit kit)
     {
