@@ -86,6 +86,50 @@ public sealed class KeyMoveReversePromotionTests(RedisFixture fixture)
         kit.Schedule.Steps.Should().Equal(SchedulePointStep.ReadDestinationOnMaster);
     }
 
+    // N turns into a null between the read and its promotion. Reads go past it unless the standard format stores nulls.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task An_S3_rev_promotion_that_meets_a_null_replaces_L_only_when_reads_stop_at_that_null(bool standardNulls, bool scripts)
+    {
+        var nulls = "null:"u8.ToArray();
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, scripts, noOrigin: true, inPlace: new ItemCodec(nulls), standard: new ItemCodec(standardNulls ? nulls : null));
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync("S3", direction: "rev");
+        await kit.Db.StringSetAsync(kit.N("k"), "current");
+        await kit.Db.StringSetAsync(kit.L("k"), "beside");
+        kit.Schedule.Hook = (step, _) => step == SchedulePointStep.ReadSource ? kit.Db.StringSetAsync(kit.N("k"), "null:") : Task.CompletedTask;
+
+        (await kit.Client.ReadAsync("k", Ct)).Value!.Name.Should().Be("current");
+        kit.Schedule.Reset();
+
+        (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        (await kit.GetAsync(kit.L("k"))).Should().Be(standardNulls ? "null:" : "beside");
+        (await kit.Client.ReadAsync("k", Ct)).Value?.Name.Should().Be(standardNulls ? null : "beside");
+    }
+
+    [Fact]
+    public async Task A_probe_of_a_standard_null_that_reads_go_past_deletes_nothing()
+    {
+        var inPlace = new ItemCodec("null:"u8.ToArray());
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, noOrigin: true, inPlace: inPlace);
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync("S3", direction: "rev");
+        await kit.Db.StringSetAsync(kit.N("k"), "null:");
+        await kit.Db.StringSetAsync(kit.L("k"), "beside");
+        var standard = new InPlaceMoveSide<Item>(kit.Plane, kit.Group, kit.N, ItemCodec.Instance, null, kit.Clock);
+        var target = new InPlaceMoveSide<Item>(kit.Plane, kit.Group, kit.L, inPlace, null, kit.Clock);
+        var promotion = new KeyPromotion<Item>(kit.Client.Parts, standard, reverse: true, reverseTarget: target);
+
+        var probe = await promotion.ProbeAsync("k", new MoverFlavor(TimeSpan.Zero, SkipSupersession.Instance), decode: true, Ct);
+
+        probe.Class.Should().Be(DryRunClasses.NullNotCached);
+        (await kit.GetAsync(kit.N("k"))).Should().Be("null:");
+        (await kit.GetAsync(kit.L("k"))).Should().Be("beside");
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]

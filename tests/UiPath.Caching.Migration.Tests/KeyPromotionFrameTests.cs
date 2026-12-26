@@ -123,6 +123,26 @@ public sealed class KeyPromotionFrameTests(RedisFixture fixture)
         (await kit.Db.KeyTimeToLiveAsync(target))!.Value.Should().BeCloseTo(TimeSpan.FromMinutes(1), Slack);
     }
 
+    // The standard format stores no nulls, so reads go past the framed one. After its fresh life it ends with its key, as every expired frame does.
+    [Theory]
+    [InlineData(60, false)]
+    [InlineData(-1, true)]
+    public async Task A_framed_null_that_reads_go_past_never_replaces_the_in_place_value(int freshSeconds, bool expired)
+    {
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, noOrigin: true, inPlace: FramedItemCache.Codec(), standard: new LibraryKeyMoveCodec<Item>(new FramedItemCache { CachesNulls = false }, 1024 * 1024));
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync("S3", direction: "rev");
+        await kit.Db.StringSetAsync(kit.L("k"), "beside");
+        await kit.Db.StringSetAsync(kit.N("k"), EntryFrame.Write([], kit.Clock.GetUtcNow().AddSeconds(freshSeconds), TimeSpan.FromHours(1), null), TimeSpan.FromHours(1) + TimeSpan.FromSeconds(freshSeconds));
+
+        var moved = await new KeyMover<Item>(kit.Client.Parts).MoveBackAsync("k", kit.Id, AlwaysOwned.Instance, Ct);
+
+        moved.Should().Be(expired ? MoveResult.Skip("expired") : MoveResult.Drain);
+        (await kit.GetAsync(kit.L("k"))).Should().Be("beside");
+        (await kit.ExistsAsync(kit.N("k"))).Should().Be(expired);
+        (await kit.Client.ReadAsync("k", Ct)).Value.Should().Be(new Item("beside"));
+    }
+
     [Fact]
     public async Task A_batch_read_takes_the_logical_life()
     {

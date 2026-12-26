@@ -7,7 +7,7 @@ internal sealed class FramedItemCache : IByteCodecCache
 {
     public const byte Junk = 0xFF;
 
-    public bool CachesNulls => true;
+    public bool CachesNulls { get; init; } = true;
 
     public bool WritesPreciseFrames { get; set; } = true;
 

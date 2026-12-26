@@ -13,7 +13,7 @@ internal sealed class MoverKit : IAsyncDisposable
     private readonly string _nTail;
     private readonly Dictionary<MoverHost, (MoverOptions Options, ObservedClock Poll)> _hosts = [];
 
-    private MoverKit(KeyMoveKit kit, bool twoOwners, bool hashCache, bool noOrigin, TimeSpan? groupMin, TimeSpan? cacheMin, string? excluded, ISupersessionHandler? supersession, Func<MoverKit, IMoveSide<Item>>? source, ISchedulePoint? schedule, KeyMoveOptions? moveOptions, IKeyMoveCodec<Item>? standardCodec, TimeSpan? maxSourceTtl)
+    private MoverKit(KeyMoveKit kit, bool twoOwners, bool hashCache, bool noOrigin, TimeSpan? groupMin, TimeSpan? cacheMin, string? excluded, ISupersessionHandler? supersession, Func<MoverKit, IMoveSide<Item>>? source, ISchedulePoint? schedule, KeyMoveOptions? moveOptions, IKeyMoveCodec<Item>? standardCodec, TimeSpan? maxSourceTtl, IKeyMoveCodec<Item>? inPlaceCodec)
     {
         Kit = kit;
         _lPrefix = kit.L(string.Empty);
@@ -33,7 +33,7 @@ internal sealed class MoverKit : IAsyncDisposable
         }
 
         Space = new RegisteredKeySpace(caches, _nHead, null, excluded is null ? null : [excluded], groupMin is { } g ? new Dictionary<string, TimeSpan> { [kit.Group] = g } : null);
-        var parts = new KeyMoveClientParts<Item>(kit.Group, kit.Cid, noOrigin, kit.L, kit.N, ItemCodec.Instance, standardCodec ?? ItemCodec.Instance, kit.Plain, kit.Plane, kit.Clock, () => TimeSpan.FromSeconds(30))
+        var parts = new KeyMoveClientParts<Item>(kit.Group, kit.Cid, noOrigin, kit.L, kit.N, inPlaceCodec ?? ItemCodec.Instance, standardCodec ?? ItemCodec.Instance, kit.Plain, kit.Plane, kit.Clock, () => TimeSpan.FromSeconds(30))
         {
             Options = moveOptions ?? new KeyMoveOptions(),
             Source = source?.Invoke(this),
@@ -74,12 +74,13 @@ internal sealed class MoverKit : IAsyncDisposable
         KeyMoveOptions? moveOptions = null,
         IKeyMoveCodec<Item>? standardCodec = null,
         bool useScripts = true,
-        TimeSpan? maxSourceTtl = null)
+        TimeSpan? maxSourceTtl = null,
+        IKeyMoveCodec<Item>? inPlaceCodec = null)
     {
-        var kit = await KeyMoveKit.CreateAsync(fixture, useScripts: useScripts, noOrigin: noOrigin, cluster: cluster, interceptDb: interceptDb, database: database, clock: clock);
+        var kit = await KeyMoveKit.CreateAsync(fixture, useScripts: useScripts, noOrigin: noOrigin, cluster: cluster, interceptDb: interceptDb, database: database, clock: clock, inPlace: inPlaceCodec, standard: standardCodec);
         try
         {
-            var made = new MoverKit(kit, twoOwners, hashCache, noOrigin, groupMin, cacheMin, excluded?.Replace("{U}", kit.Unique, StringComparison.Ordinal), supersession, source, schedule, moveOptions, standardCodec, maxSourceTtl);
+            var made = new MoverKit(kit, twoOwners, hashCache, noOrigin, groupMin, cacheMin, excluded?.Replace("{U}", kit.Unique, StringComparison.Ordinal), supersession, source, schedule, moveOptions, standardCodec, maxSourceTtl, inPlaceCodec);
             return made;
         }
         catch

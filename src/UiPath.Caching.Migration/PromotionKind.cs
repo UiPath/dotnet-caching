@@ -6,7 +6,7 @@ internal enum PromotionKind
     /// <summary>Published, and L was deleted when N was confirmed.</summary>
     Promoted,
 
-    /// <summary>The mover found N already published: L was deleted against its exact bytes so it drains, and nothing was published.</summary>
+    /// <summary>The mover found N already published: L was deleted against its exact bytes so it drains, and nothing was published. On the way back also an N with a null that reads go past.</summary>
     Drained,
 
     /// <summary>The snapshot found no L.</summary>

@@ -36,6 +36,39 @@ public sealed class KeyMoveReverseHashWriteTests(RedisFixture fixture)
         (await kit.Kit.FenceAsync("k")).Should().BeNull("a reverse write never replaces the forward fence");
     }
 
+    // No read can ask for a field whose name is not UTF-8 or for a system field, so such fields alone do not keep the hash of a cache with no origin.
+    [Theory]
+    [InlineData("S3", "raw name", true)]
+    [InlineData("S3", "raw name", false)]
+    [InlineData("S4", "raw name", true)]
+    [InlineData("S4", "raw name", false)]
+    [InlineData("S3", "system field", true)]
+    [InlineData("S3", "system field", false)]
+    [InlineData("S4", "system field", true)]
+    [InlineData("S3", "one field", true)]
+    [InlineData("S4", "one field", true)]
+    public async Task S3_and_S4_rev_replace_of_an_unreadable_hash_is_refused_only_while_a_read_can_serve_a_field(string state, string held, bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin: true);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync(state, direction: "rev");
+        var served = held == "one field";
+        await kit.Db.HashSetAsync(kit.N("k"), held == "system field" ? [new("_metadata_", "junk")] : [new(new byte[] { 0xFF }, "junk:1"), new("_version_", "5")]);
+        if (served)
+        {
+            await kit.SetAsync(kit.N("k"), Fields("1"));
+        }
+
+        await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["old"] = "0" });
+
+        var result = await kit.Client.SetAsync("k", KeyMoveHashKit.Items(("x", "9")), Replace(), Ct);
+
+        result.Outcome.Should().Be(served ? WriteOutcome.NotSent : WriteOutcome.Committed);
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().Be(served);
+        (await kit.AllFieldsAsync(kit.L("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { [served ? "old" : "x"] = served ? "0" : "9" });
+        (await kit.Client.ReadAsync("k", [served ? "a" : "x"], Ct)).Fields!.Values.Single()!.Name.Should().Be(served ? "1" : "9");
+    }
+
     [Theory]
     [InlineData("S3", true, false)]
     [InlineData("S3", false, false)]

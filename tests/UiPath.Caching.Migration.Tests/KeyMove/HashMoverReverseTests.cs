@@ -10,6 +10,7 @@ namespace UiPath.Caching.Migration.Tests.KeyMove;
 public sealed class HashMoverReverseTests(RedisFixture fixture)
 {
     private static readonly Dictionary<string, string> Original = new() { ["a"] = "1", ["b"] = "2", ["c"] = "3" };
+    private static readonly TimeSpan Minute = TimeSpan.FromMinutes(1);
 
     private static readonly SchedulePointStep[] MoveSteps =
     [
@@ -217,6 +218,222 @@ public sealed class HashMoverReverseTests(RedisFixture fixture)
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
     }
 
+    // The hash stays on its standard key until that key ends. Reads must not go on to the older in-place hash that it hid.
+    [Theory]
+    [InlineData("b", "junk:x", "unreadable", true)]
+    [InlineData("b", "junk:x", "unreadable", false)]
+    [InlineData("_tags_", "", "unreadable", true)]
+    [InlineData("_own_", "4", "abandoned", true)]
+    [InlineData("_own_", "4", "abandoned", false)]
+    public async Task A_standard_hash_that_cannot_move_back_never_ends_as_the_older_in_place_one(string field, string stored, string reason, bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin: true, inPlace: new ItemHashCodec(rejectReserved: true));
+        await StartAsync(kit);
+        var held = new Dictionary<string, string>(Original) { [field] = stored };
+        await kit.SetAsync(kit.N("k"), held);
+        await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["old"] = "0" });
+
+        (await MoveBackAsync(kit)).Should().Be(MoveResult.Skip(reason));
+
+        (await kit.AllFieldsAsync(kit.N("k"))).Should().BeEquivalentTo(held);
+        (await kit.Client.ReadAsync("k", null, Ct)).FallsThrough.Should().BeFalse("a read stops at the standard key while it is there");
+
+        await kit.Db.KeyExpireAsync(kit.N("k"), TimeSpan.Zero);
+
+        await ExpectReadAsync(kit, []);
+    }
+
+    // The server refuses the publish because the life of N is over, and no later pass finds N. A lost connection or a slow staging is what makes a publish that late.
+    [Theory]
+    [InlineData("in time")]
+    [InlineData("gone")]
+    [InlineData("reconnected")]
+    [InlineData("slow")]
+    public async Task A_standard_hash_whose_life_ends_before_its_publish_never_ends_as_the_older_in_place_one(string publish)
+    {
+        var before = () => Task.CompletedTask;
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: true, interceptDb: db => PastDeadline(db, () => before()));
+        before = () =>
+        {
+            switch (publish)
+            {
+                case "gone":
+                    return EndStandardAfterAsync(kit, Minute);
+                case "reconnected":
+                    kit.Kit.ConnectionEvent();
+                    break;
+                case "slow":
+                    kit.Kit.Time.Manual.Advance(TimeSpan.FromSeconds(21));
+                    break;
+            }
+
+            return Task.CompletedTask;
+        };
+        await StartAsync(kit);
+        await kit.SetAsync(kit.N("k"), Original, Minute);
+        await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["old"] = "0" });
+
+        (await MoveBackAsync(kit)).Should().Be(MoveResult.Skip("abandoned"));
+
+        await kit.Db.KeyExpireAsync(kit.N("k"), TimeSpan.Zero);
+
+        await ExpectReadAsync(kit, []);
+    }
+
+    // The deadline of a publish counts from its capture, so it can pass before the life of N does. A copy that another node made lives until then.
+    [Fact]
+    public async Task A_publish_past_its_deadline_leaves_the_copy_of_another_node_that_has_life_left()
+    {
+        var before = () => Task.CompletedTask;
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: true, interceptDb: db => PastDeadline(db, () => before()));
+        before = () => EndStandardAfterAsync(kit, TimeSpan.FromSeconds(59));
+        await StartAsync(kit);
+        await kit.SetAsync(kit.N("k"), Original, Minute);
+        await kit.SetAsync(kit.L("k"), Original);
+
+        (await MoveBackAsync(kit)).Should().Be(MoveResult.Drain, "the mover finds that the standard hash is gone");
+
+        await ExpectReadAsync(kit, Original);
+    }
+
+    // The hash ends by its own TTL between its read and the delete of the older copy, and no later pass finds it. The time that the read took counts too.
+    [Theory]
+    [InlineData("d", "4", "too_large", true, false)]
+    [InlineData("d", "4", "too_large", false, false)]
+    [InlineData("b", "junk:x", "unreadable", true, false)]
+    [InlineData("b", "junk:x", "unreadable", false, false)]
+    [InlineData("d", "4", "too_large", true, true)]
+    [InlineData("b", "junk:x", "unreadable", false, true)]
+    public async Task A_standard_hash_that_ends_after_its_read_never_ends_as_the_older_in_place_one(string field, string stored, string reason, bool scripts, bool cluster)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin: true, cluster, maxFields: 3);
+        await StartAsync(kit);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string>(Original) { [field] = stored }, Minute);
+        await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["old"] = "0" });
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step == SchedulePointStep.ReadSource)
+            {
+                kit.Kit.Time.Manual.Advance(TimeSpan.FromSeconds(10));
+            }
+            else if (step == SchedulePointStep.Publish)
+            {
+                await EndStandardAfterAsync(kit, TimeSpan.FromSeconds(50));
+            }
+        };
+
+        (await MoveBackAsync(kit)).Should().Be(MoveResult.Skip(reason));
+
+        kit.Kit.Schedule.Hook = null;
+        await ExpectReadAsync(kit, []);
+    }
+
+    // It did not end by itself, so another node moved it and L is that copy.
+    [Theory]
+    [InlineData(60, 59, true, false)]
+    [InlineData(60, 59, false, false)]
+    [InlineData(60, 59, true, true)]
+    [InlineData(null, 3600, true, false)]
+    [InlineData(null, 3600, false, false)]
+    public async Task A_standard_hash_that_is_gone_before_its_life_is_over_leaves_the_copy_in_L(int? lifeSeconds, int elapsedSeconds, bool scripts, bool cluster)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin: true, cluster);
+        await StartAsync(kit);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string>(Original) { ["b"] = "junk:x" }, lifeSeconds is { } life ? TimeSpan.FromSeconds(life) : null);
+        await kit.SetAsync(kit.L("k"), Original);
+        OnFirst(kit, SchedulePointStep.Publish, () => EndStandardAfterAsync(kit, TimeSpan.FromSeconds(elapsedSeconds)));
+
+        (await MoveBackAsync(kit)).Should().Be(MoveResult.Drain, "the mover finds that the standard hash is gone");
+
+        await ExpectReadAsync(kit, Original);
+    }
+
+    // The bound on the capture guards a publish, and these two are never published.
+    [Theory]
+    [InlineData("b", "junk:x", "unreadable")]
+    [InlineData("d", "4", "too_large")]
+    public async Task A_slow_read_of_a_standard_hash_that_cannot_move_back_keeps_its_skip_reason(string field, string stored, string reason)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: true, maxFields: 3);
+        await StartAsync(kit);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string>(Original) { [field] = stored });
+        await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["old"] = "0" });
+        OnFirst(kit, SchedulePointStep.ReadSource, () =>
+        {
+            kit.Kit.Time.Manual.Advance(TimeSpan.FromMilliseconds(600));
+            return Task.CompletedTask;
+        });
+
+        (await MoveBackAsync(kit)).Should().Be(MoveResult.Skip(reason));
+
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeTrue();
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+    }
+
+    // One node moves the hash back while the mover of another, whose in-place format refuses one of its fields, clears the older copy. Neither delete may take the last copy.
+    [Theory]
+    [InlineData(nameof(SchedulePointStep.ConfirmDestination), false, true)]
+    [InlineData(nameof(SchedulePointStep.CompareDelete), false, true)]
+    [InlineData(nameof(SchedulePointStep.CompareDelete), false, false)]
+    [InlineData(nameof(SchedulePointStep.CompareDelete), true, true)]
+    [InlineData(nameof(SchedulePointStep.CompareDelete), true, false)]
+    public async Task A_hash_is_kept_when_a_mover_that_cannot_write_it_clears_the_copy_that_another_node_just_moved_back(string step, bool byMover, bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin: true);
+        await StartAsync(kit);
+        var held = new Dictionary<string, string>(Original) { ["_own_"] = "4" };
+        await kit.SetAsync(kit.N("k"), held);
+        using var refusing = PeerThatCannotWrite(kit, NoSchedulePoint.Instance);
+        MoveResult? other = null;
+        OnFirst(kit, Enum.Parse<SchedulePointStep>(step), async () => other = await Target(refusing).MoveBackAsync("k", kit.Kit.Id, AlwaysOwned.Instance, Ct));
+
+        if (byMover)
+        {
+            (await MoveBackAsync(kit)).Moved.Should().BeTrue();
+        }
+        else
+        {
+            await ExpectReadAsync(kit, held);
+        }
+
+        other.Should().Be(MoveResult.Skip("abandoned"));
+        await ExpectReadAsync(kit, held);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task A_mover_that_cannot_write_a_hash_leaves_the_copy_in_L_once_another_node_has_moved_it_back(bool scripts, bool cluster)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin: true, cluster);
+        await StartAsync(kit);
+        var held = new Dictionary<string, string>(Original) { ["_own_"] = "4" };
+        await kit.SetAsync(kit.N("k"), held);
+        var pause = new PausingSchedule(SchedulePointStep.Publish);
+        using var refusing = PeerThatCannotWrite(kit, pause);
+        Task<MoveResult>? other = null;
+        OnFirst(kit, SchedulePointStep.ConfirmDestination, async () =>
+        {
+            other = Target(refusing).MoveBackAsync("k", kit.Kit.Id, AlwaysOwned.Instance, Ct).AsTask();
+            await Task.WhenAny(pause.ReachedAsync, other);
+        });
+
+        try
+        {
+            (await MoveBackAsync(kit)).Moved.Should().BeTrue();
+            (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        }
+        finally
+        {
+            pause.Release();
+        }
+
+        (await other!).Should().Be(MoveResult.Drain, "the mover finds that the standard hash is gone");
+        (await kit.AllFieldsAsync(kit.L("k"))).Should().BeEquivalentTo(held);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -364,7 +581,12 @@ public sealed class HashMoverReverseTests(RedisFixture fixture)
 
     private static string ReverseFence(KeyMoveHashKit kit) => kit.Kit.Names.ReverseFence(kit.L("k")).ToString();
 
-    private static HashMover<Item> Target(KeyMoveHashKit kit) => new(kit.Client.Parts, kit.Client.Promotion, kit.Client.ReversePromotion);
+    private static HashMover<Item> Target(KeyMoveHashKit kit) => Target(kit.Client);
+
+    private static HashMover<Item> Target(KeyMoveHashClient<Item> client) => new(client.Parts, client.Promotion, client.ReversePromotion);
+
+    private static KeyMoveHashClient<Item> PeerThatCannotWrite(KeyMoveHashKit kit, ISchedulePoint schedule) =>
+        new(kit.Parts with { InPlace = new ItemHashCodec(rejectReserved: true), Schedule = schedule });
 
     private static ValueTask<MoveResult> MoveBackAsync(KeyMoveHashKit kit) => Target(kit).MoveBackAsync("k", kit.Kit.Id, AlwaysOwned.Instance, Ct);
 
@@ -372,6 +594,27 @@ public sealed class HashMoverReverseTests(RedisFixture fixture)
     {
         await kit.Kit.PrepareAsync("k");
         await kit.Kit.SetStateAsync(KeyMoveStates.Copying, direction: MoverPasses.Reverse);
+    }
+
+    private static async Task EndStandardAfterAsync(KeyMoveHashKit kit, TimeSpan elapsed)
+    {
+        kit.Kit.Time.Manual.Advance(elapsed);
+        await kit.Db.KeyDeleteAsync(kit.N("k"));
+    }
+
+    // The server answers that the publish is past its deadline.
+    private static IDatabase PastDeadline(IDatabase database, Func<Task> before)
+    {
+        return InterceptingProxy.Wrap(database, (method, args) =>
+            method.Name == nameof(IDatabase.ScriptEvaluateAsync) && args.OfType<RedisValue[]>().Any(values => values is [_, _, var operation, ..] && operation == "set")
+                ? RefuseAsync()
+                : InterceptingProxy.Proceed);
+
+        async Task<RedisResult> RefuseAsync()
+        {
+            await before();
+            return RedisResult.Create((RedisValue)MoveScripts.PastDeadline);
+        }
     }
 
     // Runs once, at the mover's first visit of the step: the write inside visits the same steps.

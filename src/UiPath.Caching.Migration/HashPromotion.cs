@@ -277,6 +277,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
     {
         var observe = pass.Move?.ObserveSourceTtl;
         var requestedAt = observe is null ? 0 : parts.Clock.GetUtcNow().ToUnixTimeMilliseconds();
+        pass.Sent = parts.Clock.GetTimestamp();
         var snap = await reads.SnapAsync(pass.SourceData, pass.Source, replica: false, SchedulePointStep.ReadSource, cancellationToken, reverse ? KeyMoveHashSize.StandardCap(parts.MaxHashFields) : parts.MaxHashFields, propagateFailures: pass.Move is not null, measureCappedTtl: pass.Move is not null).ConfigureAwait(false);
         if (snap is { Kind: ReadOutcome.Found, TtlMs: >= 0 })
         {
@@ -315,7 +316,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
     {
         var snap = pass.Snap;
 
-        // The way back asks for every field, so its caller knows whether a read could still serve one.
+        // The way back asks for every field, so its caller knows whether a read could still serve one. No read can ask for a name that is not UTF-8, so a hash of such names alone comes back with no field.
         var read = reverse
             ? HashReads<T>.RecoverFields(snap, parts.Standard, snap.Entries?.Select(e => e.Name.ToString()).ToArray())
             : HashReads<T>.RecoverFields(snap, parts.InPlace, pass.Fields);
@@ -324,10 +325,16 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
             Count(RouterTelemetry.KeyMoveUnreadableSource);
         }
 
-        return pass.Replaces && read.Kind != ReadOutcome.Found
+        return pass.Replaces && read.Fields is not { Count: > 0 }
             ? await ClearSourceAsync(pass, cancellationToken).ConfigureAwait(false)
-            : HashPromotionResult<T>.Of(HashPromotionStatus.Unreadable, read);
+            : await LeaveSourceAsync(pass, HashPromotionResult<T>.Of(HashPromotionStatus.Unreadable, read), cancellationToken).ConfigureAwait(false);
     }
+
+    // The mover leaves N, which ends later by the release sweep or its own TTL. An older L that it hides goes first, or reads would return that one then.
+    private async ValueTask<HashPromotionResult<T>> LeaveSourceAsync(PromotionPass pass, HashPromotionResult<T> left, CancellationToken cancellationToken) =>
+        reverse && pass.Move is not null && pass.Snap.Entries is not null
+            ? await DeleteOlderTargetAsync(pass, cancellationToken).ConfigureAwait(false) ?? left
+            : left;
 
     // An older L that N hides goes before N, so no step exposes it; an L that reads go on to is the value of the key and stays.
     private async ValueTask<HashPromotionResult<T>> ClearSourceAsync(PromotionPass pass, CancellationToken cancellationToken)
@@ -342,7 +349,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
             }
         }
 
-        if (reverse && !IsPassedOver(pass) && await DeleteOlderTargetAsync(pass, cancellationToken).ConfigureAwait(false) is { } stopped)
+        if (reverse && !IsPassedOver(pass) && (AbandonedPromotion(pass) ?? await DeleteOlderTargetAsync(pass, cancellationToken).ConfigureAwait(false)) is { } stopped)
         {
             return stopped;
         }
@@ -413,7 +420,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         pass.Served = fields.Count == 0 ? HashRead<T>.Of(ReadOutcome.Absent) : new HashRead<T>(ReadOutcome.Found, new Dictionary<string, T?>(decoded.Fields, StringComparer.Ordinal), pass.Expiration, decoded.Metadata);
         if (!TryEncodeStaged(decoded, fields, out var staged, out pass.FormatLease))
         {
-            return HashPromotionResult<T>.Of(HashPromotionStatus.NotPromoted, pass.Uncached);
+            return await LeaveSourceAsync(pass, HashPromotionResult<T>.Of(HashPromotionStatus.NotPromoted, pass.Uncached), cancellationToken).ConfigureAwait(false);
         }
 
         pass.Staged = staged;
@@ -479,7 +486,8 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
             pass.Move?.Published(pass.Staged);
         }
 
-        return await JudgePublishedAsync(pass, published, cancellationToken).ConfigureAwait(false);
+        var judged = await JudgePublishedAsync(pass, published, cancellationToken).ConfigureAwait(false);
+        return published == MoveScripts.PastDeadline && judged is { } expiring ? await LeaveSourceAsync(pass, expiring, cancellationToken).ConfigureAwait(false) : judged;
     }
 
     // The fields are staged in N's slot and renamed over N as they are, so the expiry is the source's px and no version is minted. Null when the staging or the publish failed.
@@ -562,9 +570,12 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         try
         {
             var scripts = pass.SourceData.Scripts;
+
+            // A move back relies on its copy, which the mover of another node may delete.
+            RedisKey? target = reverse && !requireDelete && pass.SharesServer ? (RedisKey?)pass.Target : null;
             var deleted = pass.OtherType is { } type
                 ? await scripts.SourceDeleteOtherTypeAsync(pass.Source, pass.Control, pass.Unit.Id, type).ConfigureAwait(false)
-                : await scripts.CompareDeleteHashAsync(pass.Source, pass.Control, pass.Unit.Id, pass.Snap.Entries!, pass.StillOwned).ConfigureAwait(false);
+                : await scripts.CompareDeleteHashAsync(pass.Source, pass.Control, pass.Unit.Id, pass.Snap.Entries!, pass.StillOwned, target).ConfigureAwait(false);
             return deleted == 1 || (!requireDelete && await reads.ExistsAsync(pass.SourceData, pass.Source, SchedulePointStep.ProbeSource, cancellationToken, propagateFailures: pass.Move is not null).ConfigureAwait(false) == false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException && !IsMoverFailure(ex, pass.Move))
@@ -629,17 +640,30 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
     }
 
     // Null when the older L is gone under the captured fence; a write that moved the fence keeps its L.
+    // L also stays when N is gone, as another node may have moved N back to it. If the life of N can be over, N ended by itself, and a copy of it ends at the same moment, so L goes.
     private async ValueTask<HashPromotionResult<T>?> DeleteOlderTargetAsync(PromotionPass pass, CancellationToken cancellationToken)
     {
-        if (AbandonedPromotion(pass) is { } abandoned)
-        {
-            return abandoned;
-        }
-
         await reads.At(SchedulePointStep.Publish).ConfigureAwait(false);
         await pass.RequireOwnershipAsync(cancellationToken).ConfigureAwait(false);
-        var deleted = await pass.TargetData.Scripts.DeleteCapturedAsync(pass.Keys, pass.Unit.Id, PublicationOf(pass, MoveScripts.NoExpiry), pass.StillOwned).ConfigureAwait(false);
-        return await JudgePublishedAsync(pass, deleted, cancellationToken).ConfigureAwait(false);
+        var publication = PublicationOf(pass, MoveScripts.NoExpiry);
+        RedisKey? required = pass.SharesServer ? (RedisKey?)pass.Source : null;
+        var present = required is null ? await reads.ExistsAsync(pass.SourceData, pass.Source, SchedulePointStep.ProbeSource, cancellationToken, propagateFailures: pass.Move is not null).ConfigureAwait(false) : true;
+        if (present is null)
+        {
+            return HashPromotionResult<T>.Of(HashPromotionStatus.Unavailable, ReadOutcome.Unavailable);
+        }
+
+        var deleted = present.Value ? await DeleteAsync(required).ConfigureAwait(false) : MoveScripts.SourceGone;
+        if (deleted == MoveScripts.SourceGone && KeyPromotion<T>.CanHaveEnded(parts.Clock, pass.Sent, pass.Snap.TtlMs))
+        {
+            deleted = await DeleteAsync(null).ConfigureAwait(false);
+        }
+
+        return deleted == MoveScripts.SourceGone
+            ? await AbsentSourceAsync(pass, cancellationToken).ConfigureAwait(false)
+            : await JudgePublishedAsync(pass, deleted, cancellationToken).ConfigureAwait(false);
+
+        Task<long> DeleteAsync(RedisKey? source) => pass.TargetData.Scripts.DeleteCapturedAsync(pass.Keys, pass.Unit.Id, publication, pass.StillOwned, source);
     }
 
     private Publication PublicationOf(PromotionPass pass, long px) =>
@@ -793,6 +817,9 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
 
         public KeyMoveData TargetData => targetData;
 
+        /// <summary>One script can check one of the two keys and delete the other.</summary>
+        public bool SharesServer => ReferenceEquals(sourceData, targetData) && !targetData.Names.Cluster;
+
         public FencedKeys Keys => keys;
 
         public RedisKey Control => control;
@@ -813,6 +840,9 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         public IReadOnlyList<KeyValuePair<string, byte[]>> Staged { get; set; } = [];
 
         public long Started { get; set; }
+
+        /// <summary>Just before the read of the source was sent.</summary>
+        public long Sent { get; set; }
 
         public long Replied { get; set; }
 
