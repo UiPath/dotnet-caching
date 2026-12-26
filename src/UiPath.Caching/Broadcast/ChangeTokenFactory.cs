@@ -33,8 +33,8 @@ public sealed partial class ChangeTokenFactory<T>(IOptions<CacheOptions> options
     object IMaskedChangeTokenFactory.CreateContext(string cacheName, KeyMasker masker, bool ignoreSubscriptionGaps) =>
         CreateContext(cacheName, masker, ignoreSubscriptionGaps);
 
-    ICacheChangeToken IMaskedChangeTokenFactory.Create(string token, ITopic<ICacheEvent> topic, Type entryType, CacheKey callerKey, object context, RefreshMetadataState? state) =>
-        CreateCore(token, topic, entryType, callerKey, context as ChangeToken<T>.Context ?? throw WrongContext(context), state);
+    ICacheChangeToken IMaskedChangeTokenFactory.Create(string token, ITopic<ICacheEvent> topic, Type entryType, CacheKey callerKey, object context, RefreshMetadataState? state, bool detached) =>
+        CreateCore(token, topic, entryType, callerKey, context as ChangeToken<T>.Context ?? throw WrongContext(context), state, detached);
 
     private static ArgumentException WrongContext(object? context) =>
         new($"The context must be the {typeof(ChangeToken<T>.Context)} that CreateContext of this factory returned, not {context?.GetType().ToString() ?? "null"}.", nameof(context));
@@ -45,14 +45,14 @@ public sealed partial class ChangeTokenFactory<T>(IOptions<CacheOptions> options
         return new(masker, _sourceUri, _serializer, TokenLogger, _telemetryProvider, acceptedEvents, ignoreSubscriptionGaps);
     }
 
-    private ChangeToken<T> CreateCore(string token, ITopic<ICacheEvent> topic, Type entryType, CacheKey callerKey, ChangeToken<T>.Context context, RefreshMetadataState? state = null)
+    private ChangeToken<T> CreateCore(string token, ITopic<ICacheEvent> topic, Type entryType, CacheKey callerKey, ChangeToken<T>.Context context, RefreshMetadataState? state = null, bool detached = false)
     {
         if (_logger.IsEnabled(LogLevel.Trace))
         {
             LogCreateChangeToken(topic.TopicKey, LoggedKey.For(context.Masker, callerKey, token, entryType), _sourceUri);
         }
 
-        return new ChangeToken<T>(token, topic, context, entryType, callerKey, state);
+        return new ChangeToken<T>(token, topic, context, entryType, callerKey, state, detached);
     }
 
     [LoggerMessage(Level = LogLevel.Trace, Message = "Create change token. topic {TopicKey} token {Token} source {SourceUri}")]

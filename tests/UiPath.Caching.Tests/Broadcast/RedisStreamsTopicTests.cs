@@ -93,6 +93,93 @@ public class RedisStreamsTopicTests(ITestContextAccessor testContextAccessor) : 
     }
 
     [Fact]
+    public void A_subject_from_outside_the_library_takes_no_observer_after_the_keys()
+    {
+        ((IDetachableTopic<ICacheEvent>)Sut).SubscribeAfterKeys(new UnplacedObserver()).Should().BeNull();
+
+        _subject.DidNotReceive().Subscribe(Arg.Any<IObserver<ICacheEvent>>());
+    }
+
+    [Fact]
+    public void An_observer_after_the_keys_hears_every_event_until_it_leaves()
+    {
+        // The reader finds nothing in the stream, so the subject is told only what the test tells it.
+        _database.StreamReadGroupAsync((RedisKey)"stream", "group", "consumer", ">", 1)
+            .ReturnsForAnyArgs(Task.FromResult(Array.Empty<StreamEntry>()));
+        var subject = new KeyedSubject<ICacheEvent>(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        _fixture.Inject<Func<IEventSubject<ICacheEvent>>>(() => subject);
+        IDetachableTopic<ICacheEvent> detachable = Sut;
+        var observer = new UnplacedObserver();
+
+        var subscription = detachable.SubscribeAfterKeys(observer);
+        subject.OnNext(new TestCacheEvent { Id = "1", Source = new Uri("urn:test"), Data = new CacheEventData("k") });
+        subject.OnNext(new TestCacheEvent { Id = "2", Source = new Uri("urn:test"), Data = new CacheEventData("other") });
+        subscription!.Dispose();
+        subject.OnNext(new TestCacheEvent { Id = "3", Source = new Uri("urn:test"), Data = new CacheEventData("k") });
+
+        observer.Events.Should().Be(2);
+        detachable.SubscribeAfterKeys(new AttachedObserver("k")).Should().BeNull("an observer with a place joins as one");
+    }
+
+    [Fact]
+    public async Task An_observer_after_the_keys_that_joins_while_a_loss_is_reported_is_told_itself()
+    {
+        var lose = false;
+        var lost = 0;
+        var reads = 0;
+        // As in the test below: only reads of new entries count, and the loss is decided before the count.
+        _database.StreamReadGroupAsync((RedisKey)"stream", "group", "consumer", ">", 1)
+            .ReturnsForAnyArgs(call =>
+            {
+                if (call.ArgAt<RedisValue?>(3) != StreamConstants.UndeliveredMessages)
+                {
+                    return Task.FromResult(Array.Empty<StreamEntry>());
+                }
+
+                var failing = Volatile.Read(ref lose);
+                Interlocked.Increment(ref reads);
+                return failing && Interlocked.Increment(ref lost) == 1
+                    ? Task.FromException<StreamEntry[]>(new RedisException("NOGROUP No such key or consumer group"))
+                    : Task.FromResult(Array.Empty<StreamEntry>());
+            });
+        _redisStreamsTopicOptions.PollInterval = TimeSpan.FromMilliseconds(20);
+        _redisStreamsTopicOptions.NotifyEnabled = false;
+        var subject = new KeyedSubject<ICacheEvent>(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        _fixture.Inject<Func<IEventSubject<ICacheEvent>>>(() => subject);
+        using var joining = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var token = testContextAccessor.Current.CancellationToken;
+        IDetachableTopic<ICacheEvent> detachable = Sut;
+        var late = new UnplacedObserver();
+        // The subject compares the observers it holds with the one that joins, so this one holds the late one in the middle of its join.
+        var joined = new UnplacedObserver(other =>
+        {
+            if (ReferenceEquals(other, late))
+            {
+                joining.Set();
+                release.Wait(token);
+            }
+        });
+        using var first = detachable.SubscribeAfterKeys(joined);
+
+        var subscribing = Task.Run(() => detachable.SubscribeAfterKeys(late), token);
+        joining.Wait(token);
+        // A read issued before the observers joined may answer after them. The loss comes to a read issued after.
+        await ReadsAfterAsync(() => Volatile.Read(ref reads));
+        Volatile.Write(ref lose, true);
+        await PollAsync();
+        await joined.Told.WaitAsync(token);
+
+        release.Set();
+        using var second = await subscribing;
+
+        using var scope = new AwesomeAssertions.Execution.AssertionScope();
+        second.Should().NotBeNull();
+        joined.Losses.Should().Be(1);
+        late.Losses.Should().Be(1, "a loss reported while it joined expired the others before it, so it is told itself");
+    }
+
+    [Fact]
     public void An_attached_observer_hears_its_key_until_it_detaches()
     {
         var subject = new KeyedSubject<ICacheEvent>(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
@@ -1317,6 +1404,48 @@ public class RedisStreamsTopicTests(ITestContextAccessor testContextAccessor) : 
                 trimMode: Arg.Any<StreamTrimMode>(),
                 flags: Arg.Any<CommandFlags>())
             .Returns("1-0");
+    }
+
+    /// <summary>An observer with no place on the topic. <paramref name="compared"/> runs when the subject compares it with another observer, which it does as that one joins.</summary>
+    private sealed class UnplacedObserver(Action<object?>? compared = null) : IObserver<ICacheEvent>, IMissedEventsObserver
+    {
+        private readonly TaskCompletionSource _told = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _losses;
+
+        public int Events { get; private set; }
+
+        public int Losses => Volatile.Read(ref _losses);
+
+        /// <summary>Completes when the observer is told of missed events.</summary>
+        public Task Told => _told.Task;
+
+        public override bool Equals(object? obj)
+        {
+            compared?.Invoke(obj);
+            return ReferenceEquals(this, obj);
+        }
+
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
+
+        public void OnEventsMissed(MissedEventsReason reason)
+        {
+            if (reason == MissedEventsReason.Lost)
+            {
+                Interlocked.Increment(ref _losses);
+            }
+
+            _told.TrySetResult();
+        }
+
+        public void OnNext(ICacheEvent value) => Events++;
+
+        public void OnError(Exception error)
+        {
+        }
+
+        public void OnCompleted()
+        {
+        }
     }
 
     private sealed class AttachedObserver(string key, Action? joining = null) : ITopicObserver<ICacheEvent>, IMissedEventsObserver

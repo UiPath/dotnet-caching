@@ -23,8 +23,9 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
     private struct Marks : IEquatable<Marks>
     {
         public int Read;
-        // Beside Read, in the slot its padding leaves: after the longs it would grow every entry by 8 bytes.
-        public int TokenChanged;
+        // Beside Read, in the slot its padding leaves: after the longs they would grow every entry by 8 bytes.
+        public short OffsetMinutes;
+        public bool TokenChanged;
         public long Replaces;
 
         // Local-only entries can report a deadline and shared-tier entries can link a refresh.
@@ -99,6 +100,18 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
         }
     }
 
+    /// <summary>What the entry is registered with on its topic, held in a struct so it takes no part in record equality.</summary>
+    private struct Registered : IEquatable<Registered>
+    {
+        public object? With;
+
+        public readonly bool Equals(Registered other) => true;
+
+        public override readonly bool Equals(object? obj) => obj is Registered;
+
+        public override readonly int GetHashCode() => 0;
+    }
+
     /// <summary>The memory cache's entry of an extendable item, held in a struct so it takes no part in record equality.</summary>
     private struct Held : IEquatable<Held>
     {
@@ -142,39 +155,76 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
             set => _marks.LocalDeadline = value;
         }
 
-        bool ILocalEntry.TokenChanged => Volatile.Read(ref _marks.TokenChanged) == 1;
+        bool ILocalEntry.TokenChanged => Volatile.Read(ref _marks.TokenChanged);
+
+        /// <summary>What a cache with one observer on a topic for all its entries keeps of this one; null when it keeps nothing, and always on an entry kind with no room for it.</summary>
+        internal virtual object? Registration => null;
+
+        /// <summary>Whether the entry kind has room for a registration.</summary>
+        internal virtual bool Registers => false;
 
         private protected IDictionary<string, string?>? StoredMetadata { get; }
 
-        void ILocalEntry.MarkTokenChanged() => Volatile.Write(ref _marks.TokenChanged, 1);
+        void ILocalEntry.MarkTokenChanged() => Volatile.Write(ref _marks.TokenChanged, true);
 
         void ILocalEntry.NumberReplacement(ref long numbers) => _marks.NumberReplacement(ref numbers);
 
         void ILocalEntry.Track(bool tracked) => _marks.Track(tracked);
 
         void ILocalEntry.MarkRead(int nowSeconds) => _marks.MarkRead(nowSeconds);
+
+        /// <summary>Puts <paramref name="registration"/> in place of <paramref name="expected"/>, which is null on the first store of the entry. False, with nothing changed, when the entry holds something else or its kind has no room.</summary>
+        internal virtual bool TryRegister(object registration, object? expected) => false;
+
+        /// <summary>The UTC ticks of <paramref name="expiration"/>, with its offset kept beside the marks: the two take 8 bytes of the entry, a DateTimeOffset takes 16.</summary>
+        private protected long Pack(DateTimeOffset expiration)
+        {
+            _marks.OffsetMinutes = (short)(expiration.Offset.Ticks / TimeSpan.TicksPerMinute);
+            return expiration.UtcTicks;
+        }
+
+        /// <summary>The expiration that <see cref="Pack"/> took apart, with the offset it was given.</summary>
+        private protected DateTimeOffset Unpack(long utcTicks) =>
+            _marks.OffsetMinutes is var minutes and not 0
+                ? new DateTimeOffset(utcTicks + (minutes * TimeSpan.TicksPerMinute), new TimeSpan(minutes * TimeSpan.TicksPerMinute))
+                : new DateTimeOffset(utcTicks, TimeSpan.Zero);
     }
 
     /// <summary>The plain entry. Internal so a lookup can test its exact type, which is never an observed entry, and skip the class test of <see cref="ObservedEntry"/>.</summary>
     internal sealed record CacheEntry<T> : LocalEntry, ICacheEntry<T>
     {
+        // Packed, which leaves room for the registration in an entry of the same size.
+        private long _expiration;
+        private Registered _registered;
+
         public CacheEntry(T? value, DateTimeOffset? expiration = null, IDictionary<string, string?>? metadata = null)
             : base(metadata)
         {
             Value = value;
-            Expiration = expiration ?? DateTimeOffset.MaxValue;
+            _expiration = Pack(expiration ?? DateTimeOffset.MaxValue);
         }
 
         public T? Value { get; private set; }
 
-        public DateTimeOffset Expiration { get; private set; }
+        public DateTimeOffset Expiration
+        {
+            get => Unpack(_expiration);
+            private set => _expiration = Pack(value);
+        }
 
         public IDictionary<string, string?>? Metadata => StoredMetadata is EntryValidators validators ? validators.Shown : StoredMetadata;
 
         object? ICacheEntry.Value => Value;
 
+        internal override object? Registration => Volatile.Read(ref _registered.With);
+
+        internal override bool Registers => true;
+
         public ICacheEntry NewEntry(DateTimeOffset? expiration = null, IDictionary<string, string?>? metadata = null) =>
             new CacheEntry<T>(Value, expiration, metadata ?? (StoredMetadata as EntryValidators));
+
+        internal override bool TryRegister(object registration, object? expected) =>
+            ReferenceEquals(Interlocked.CompareExchange(ref _registered.With, registration, expected), expected);
     }
 
     /// <summary>An entry whose lifetime a refresh moves in place.</summary>
