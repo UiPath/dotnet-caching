@@ -1,5 +1,6 @@
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
+using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -390,6 +391,478 @@ public sealed class KeyMoveHashRefreshTests(RedisFixture fixture)
         await refresh.Should().ThrowAsync<CacheUnavailableException>();
     }
 
+    // Reads go on to L once N ends, so an L that holds older fields must be gone by then.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task In_returning_a_refresh_of_N_leaves_no_older_L_behind_it(bool scripts)
+    {
+        await using var kit = await ReturningAsync(scripts);
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k")))!.Value.Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+        await ExpectAfterStandardEndsAsync(kit);
+    }
+
+    [Theory]
+    [InlineData("ends", true)]
+    [InlineData("ends", false)]
+    [InlineData("fails", true)]
+    [InlineData("fails", false)]
+    public async Task A_refresh_in_returning_that_does_not_reach_N_leaves_a_miss_and_never_the_older_L(string between, bool scripts)
+    {
+        await using var kit = await ReturningAsync(scripts);
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step != SchedulePointStep.HashExpire)
+            {
+                return;
+            }
+
+            if (between == "fails")
+            {
+                throw new TimeoutException("The command was not sent.");
+            }
+
+            await kit.Db.KeyDeleteAsync(kit.N("k"));
+        };
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(between == "fails" ? WriteOutcome.Unknown : WriteOutcome.NotSent);
+
+        kit.Kit.Schedule.Hook = null;
+        await ExpectAfterStandardEndsAsync(kit);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_refresh_in_returning_that_meets_the_next_stage_between_its_steps_keeps_the_hash_of_N(bool scripts)
+    {
+        await using var kit = await ReturningAsync(scripts);
+        var moved = false;
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step == SchedulePointStep.HashExpire && !moved)
+            {
+                moved = true;
+                await kit.Kit.SetStateAsync("S3", direction: "rev");
+            }
+        };
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "2" });
+        (await kit.Db.KeyTimeToLiveAsync(kit.L("k")))!.Value.Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+    }
+
+    // Reads go past a hash of system fields alone, so L is the hash of the key there too.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task In_returning_a_refresh_lands_on_the_L_that_reads_serve(bool passedOver, bool scripts)
+    {
+        await using var kit = await ReturningAsync(scripts);
+        await kit.Db.KeyDeleteAsync(kit.N("k"));
+        if (passedOver)
+        {
+            await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["_version_"] = "5" });
+        }
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await kit.Db.KeyTimeToLiveAsync(kit.L("k")))!.Value.Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+        (await kit.Client.ReadAsync("k", null, Ct)).Fields!["a"]!.Name.Should().Be("1");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task In_returning_a_refresh_of_N_alone_replaces_no_fence_of_L(bool scripts)
+    {
+        await using var kit = await ReturningAsync(scripts);
+        await kit.Db.KeyDeleteAsync(kit.L("k"));
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k")))!.Value.Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+        (await kit.Kit.ExistsAsync(kit.Kit.Names.ReverseFence(kit.L("k")).ToString())).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("S3", true, false)]
+    [InlineData("S3", true, true)]
+    [InlineData("S3", false, false)]
+    [InlineData("S3", false, true)]
+    [InlineData("S4", true, false)]
+    [InlineData("S4", true, true)]
+    [InlineData("S4", false, false)]
+    [InlineData("S4", false, true)]
+    public async Task In_copying_and_copied_a_refresh_of_N_leaves_no_older_L_behind_it(string state, bool scripts, bool noOrigin)
+    {
+        await using var kit = await BothSidesAsync(state, "fwd", scripts, noOrigin);
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.ProbeSource, SchedulePointStep.ReadDestinationOnMaster, SchedulePointStep.SourceDelete, SchedulePointStep.HashExpire);
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k")))!.Value.Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "2" });
+        await ExpectAfterStandardEndsAsync(kit);
+    }
+
+    [Theory]
+    [InlineData("ends", "S3", true, false)]
+    [InlineData("ends", "S3", true, true)]
+    [InlineData("ends", "S3", false, false)]
+    [InlineData("ends", "S3", false, true)]
+    [InlineData("ends", "S4", true, false)]
+    [InlineData("ends", "S4", true, true)]
+    [InlineData("ends", "S4", false, false)]
+    [InlineData("ends", "S4", false, true)]
+    [InlineData("fails", "S3", true, false)]
+    [InlineData("fails", "S3", true, true)]
+    [InlineData("fails", "S3", false, false)]
+    [InlineData("fails", "S3", false, true)]
+    [InlineData("fails", "S4", true, false)]
+    [InlineData("fails", "S4", true, true)]
+    [InlineData("fails", "S4", false, false)]
+    [InlineData("fails", "S4", false, true)]
+    public async Task A_refresh_in_copying_and_copied_that_does_not_reach_N_never_leaves_the_older_L(string between, string state, bool scripts, bool noOrigin)
+    {
+        await using var kit = await BothSidesAsync(state, "fwd", scripts, noOrigin);
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step != SchedulePointStep.HashExpire)
+            {
+                return;
+            }
+
+            if (between == "fails")
+            {
+                throw new TimeoutException("The command was not sent.");
+            }
+
+            await kit.Db.KeyDeleteAsync(kit.N("k"));
+        };
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(between == "fails" ? WriteOutcome.Unknown : WriteOutcome.NotSent);
+
+        kit.Kit.Schedule.Hook = null;
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().Be(between == "fails");
+        await ExpectAfterStandardEndsAsync(kit);
+    }
+
+    [Theory]
+    [InlineData("SourceDelete", "S3", true, false)]
+    [InlineData("SourceDelete", "S3", true, true)]
+    [InlineData("SourceDelete", "S3", false, false)]
+    [InlineData("SourceDelete", "S3", false, true)]
+    [InlineData("SourceDelete", "S4", true, false)]
+    [InlineData("SourceDelete", "S4", true, true)]
+    [InlineData("SourceDelete", "S4", false, false)]
+    [InlineData("SourceDelete", "S4", false, true)]
+    [InlineData("HashExpire", "S3", true, false)]
+    [InlineData("HashExpire", "S3", true, true)]
+    [InlineData("HashExpire", "S3", false, false)]
+    [InlineData("HashExpire", "S3", false, true)]
+    [InlineData("HashExpire", "S4", true, false)]
+    [InlineData("HashExpire", "S4", true, true)]
+    [InlineData("HashExpire", "S4", false, false)]
+    [InlineData("HashExpire", "S4", false, true)]
+    public async Task A_refresh_in_copying_and_copied_that_meets_the_next_stage_runs_again_and_keeps_the_hash_of_N(string before, string state, bool scripts, bool noOrigin)
+    {
+        await using var kit = await BothSidesAsync(state, "fwd", scripts, noOrigin);
+        var moved = false;
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step.ToString() == before && !moved)
+            {
+                moved = true;
+                await kit.Kit.SetStateAsync(state == "S3" ? "S4" : "S3");
+            }
+        };
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        moved.Should().BeTrue();
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "2" });
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k")))!.Value.Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+        await ExpectAfterStandardEndsAsync(kit);
+    }
+
+    [Theory]
+    [InlineData("S3", true, false)]
+    [InlineData("S3", true, true)]
+    [InlineData("S3", false, false)]
+    [InlineData("S3", false, true)]
+    [InlineData("S4", true, false)]
+    [InlineData("S4", true, true)]
+    [InlineData("S4", false, false)]
+    [InlineData("S4", false, true)]
+    public async Task In_copying_and_copied_a_refresh_of_N_alone_only_asks_for_L_first(string state, bool scripts, bool noOrigin)
+    {
+        await using var kit = await BothSidesAsync(state, "fwd", scripts, noOrigin);
+        await kit.Db.KeyDeleteAsync(kit.L("k"));
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.ProbeSource, SchedulePointStep.HashExpire);
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k")))!.Value.Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task In_copied_a_refresh_sends_no_other_command_for_a_cache_with_no_residue(bool scripts)
+    {
+        await using var kit = await BothSidesAsync("S4", "fwd", scripts);
+        await kit.Db.KeyDeleteAsync(kit.L("k"));
+        kit.Kit.Plane.Residue = false;
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.HashExpire);
+    }
+
+    [Theory]
+    [InlineData("S3", true, false)]
+    [InlineData("S3", true, true)]
+    [InlineData("S3", false, false)]
+    [InlineData("S3", false, true)]
+    [InlineData("S4", true, false)]
+    [InlineData("S4", true, true)]
+    [InlineData("S4", false, false)]
+    [InlineData("S4", false, true)]
+    public async Task In_copying_and_copied_a_refresh_deletes_no_L_that_only_it_holds(string state, bool scripts, bool noOrigin)
+    {
+        await using var kit = await BothSidesAsync(state, "fwd", scripts, noOrigin);
+        await kit.Db.KeyDeleteAsync(kit.N("k"));
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(state == "S3" ? WriteOutcome.Committed : WriteOutcome.NotSent);
+
+        kit.Kit.Schedule.Steps.Should().NotContain(SchedulePointStep.SourceDelete);
+        var held = state == "S3" ? kit.N("k") : kit.L("k");
+        (await kit.FieldsAsync(held)).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "1" });
+        (await kit.Db.KeyTimeToLiveAsync(held))!.Value.Should().BeCloseTo(TimeSpan.FromHours(state == "S3" ? 1 : 3), TimeSpan.FromMinutes(1));
+        (await kit.Kit.ExistsAsync(state == "S3" ? kit.L("k") : kit.N("k"))).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("S3", true, false)]
+    [InlineData("S3", true, true)]
+    [InlineData("S3", false, false)]
+    [InlineData("S3", false, true)]
+    [InlineData("S4", true, false)]
+    [InlineData("S4", true, true)]
+    [InlineData("S4", false, false)]
+    [InlineData("S4", false, true)]
+    public async Task In_copying_and_copied_a_refresh_past_N_is_not_sent_and_changes_neither_side(string state, bool scripts, bool noOrigin)
+    {
+        await using var kit = await BothSidesAsync(state, "fwd", scripts, noOrigin);
+        await kit.Db.KeyDeleteAsync(kit.N("k"));
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["_version_"] = "5" }, TimeSpan.FromHours(3));
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+
+        kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.ProbeSource, SchedulePointStep.ReadDestinationOnMaster);
+        await ExpectUnchangedAsync(kit);
+    }
+
+    // A node one stage behind still reads L once N ends.
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    public async Task In_done_before_the_sweep_a_refresh_of_N_leaves_no_older_L(bool expiryOnly, bool noOrigin, bool scripts)
+    {
+        await using var kit = await BothSidesAsync("S5", "fwd", scripts, noOrigin);
+
+        (await RefreshAsync(kit, expiryOnly)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        List<SchedulePointStep> steps = [SchedulePointStep.ProbeSource, SchedulePointStep.ReadDestinationOnMaster, SchedulePointStep.SourceDelete];
+        kit.Kit.Schedule.Steps.Should().Equal(expiryOnly ? [.. steps, SchedulePointStep.HashExpire] : steps);
+        kit.Plain.Refreshes.Should().Be(expiryOnly ? 0 : 1);
+        kit.Kit.ApplyRules("S4");
+        await ExpectAfterStandardEndsAsync(kit);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task In_done_after_the_sweep_a_refresh_does_not_ask_for_L(bool expiryOnly)
+    {
+        await using var kit = await BothSidesAsync("S5", "fwd", scripts: true);
+        await kit.Db.KeyDeleteAsync(kit.L("k"));
+        kit.Kit.ApplyRules("S5", swept: true);
+
+        (await RefreshAsync(kit, expiryOnly)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        kit.Kit.Schedule.Steps.Should().Equal(expiryOnly ? [SchedulePointStep.HashExpire] : []);
+        kit.Plain.Refreshes.Should().Be(expiryOnly ? 0 : 1);
+    }
+
+    [Theory]
+    [InlineData("S3", "fwd", false, true)]
+    [InlineData("S3", "fwd", false, false)]
+    [InlineData("S3", "fwd", true, true)]
+    [InlineData("S3", "fwd", true, false)]
+    [InlineData("S4", "fwd", false, true)]
+    [InlineData("S4", "fwd", false, false)]
+    [InlineData("S4", "fwd", true, true)]
+    [InlineData("S4", "fwd", true, false)]
+    [InlineData("S5", "fwd", false, true)]
+    [InlineData("S5", "fwd", false, false)]
+    [InlineData("S5", "fwd", true, true)]
+    [InlineData("S5", "fwd", true, false)]
+    [InlineData("S1", "rev", false, true)]
+    [InlineData("S1", "rev", false, false)]
+    public async Task A_refresh_beside_an_N_of_another_type_is_not_sent_and_changes_neither_side(string state, string direction, bool noOrigin, bool scripts)
+    {
+        await using var kit = await BothSidesAsync(state, direction, scripts, noOrigin);
+        await kit.Db.KeyDeleteAsync(kit.N("k"));
+        await kit.Db.StringSetAsync(kit.N("k"), "text", TimeSpan.FromHours(3));
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+
+        await ExpectUnchangedAsync(kit);
+    }
+
+    // With no origin L may be the only copy that this node can read.
+    [Theory]
+    [InlineData("S3", "fwd", false, true)]
+    [InlineData("S3", "fwd", false, false)]
+    [InlineData("S3", "fwd", true, true)]
+    [InlineData("S3", "fwd", true, false)]
+    [InlineData("S4", "fwd", false, true)]
+    [InlineData("S4", "fwd", false, false)]
+    [InlineData("S4", "fwd", true, true)]
+    [InlineData("S4", "fwd", true, false)]
+    [InlineData("S5", "fwd", false, true)]
+    [InlineData("S5", "fwd", false, false)]
+    [InlineData("S5", "fwd", true, true)]
+    [InlineData("S5", "fwd", true, false)]
+    [InlineData("S1", "rev", false, true)]
+    [InlineData("S1", "rev", false, false)]
+    public async Task A_refresh_beside_an_N_that_does_not_decode_deletes_L_only_where_an_origin_can_load_it_again(string state, string direction, bool noOrigin, bool scripts)
+    {
+        await using var kit = await BothSidesAsync(state, direction, scripts, noOrigin);
+        await kit.Db.HashSetAsync(kit.N("k"), "a", "junk:x");
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k")))!.Value.Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().Be(noOrigin);
+        if (noOrigin)
+        {
+            (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "1" });
+            (await kit.Db.KeyTimeToLiveAsync(kit.L("k")))!.Value.Should().BeGreaterThan(TimeSpan.FromHours(2));
+        }
+    }
+
+    // No read of the hash returns anything from such an L.
+    [Theory]
+    [InlineData("S3", "fwd", false, true)]
+    [InlineData("S3", "fwd", true, true)]
+    [InlineData("S4", "fwd", false, true)]
+    [InlineData("S4", "fwd", true, true)]
+    [InlineData("S5", "fwd", false, true)]
+    [InlineData("S1", "rev", false, true)]
+    [InlineData("S3", "fwd", false, false)]
+    [InlineData("S4", "fwd", false, false)]
+    [InlineData("S5", "fwd", false, false)]
+    [InlineData("S1", "rev", false, false)]
+    public async Task A_refresh_beside_an_L_of_another_type_leaves_it_as_it_is(string state, string direction, bool noOrigin, bool standard)
+    {
+        await using var kit = await BothSidesAsync(state, direction, scripts: true, noOrigin);
+        await kit.Db.KeyDeleteAsync(kit.L("k"));
+        await kit.Db.StringSetAsync(kit.L("k"), "text", TimeSpan.FromHours(3));
+        if (!standard)
+        {
+            await kit.Db.KeyDeleteAsync(kit.N("k"));
+        }
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(standard ? WriteOutcome.Committed : WriteOutcome.NotSent);
+
+        kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.ProbeSource, SchedulePointStep.HashExpire);
+        (await kit.Kit.GetAsync(kit.L("k"))).Should().Be("text");
+        (await kit.Db.KeyTimeToLiveAsync(kit.L("k")))!.Value.Should().BeGreaterThan(TimeSpan.FromHours(2));
+        if (standard)
+        {
+            (await kit.Db.KeyTimeToLiveAsync(kit.N("k")))!.Value.Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+        }
+    }
+
+    [Theory]
+    [InlineData("S3")]
+    [InlineData("S4")]
+    public async Task A_refresh_of_an_N_that_does_not_decode_and_stands_alone_is_done_with_no_origin(string state)
+    {
+        await using var kit = await BothSidesAsync(state, "fwd", scripts: true, noOrigin: true);
+        await kit.Db.KeyDeleteAsync(kit.L("k"));
+        await kit.Db.HashSetAsync(kit.N("k"), "a", "junk:x");
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k")))!.Value.Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+    }
+
+    // A cached empty hash is the answer of a read, so the L behind it is older.
+    [Theory]
+    [InlineData("S3", "fwd")]
+    [InlineData("S4", "fwd")]
+    [InlineData("S1", "rev")]
+    public async Task A_refresh_of_a_cached_empty_N_leaves_no_older_L(string state, string direction)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, standardNulls: true);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync(state, direction: direction);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["_version_"] = "5" }, TimeSpan.FromHours(3));
+        await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["a"] = "1" }, TimeSpan.FromHours(3));
+        (await kit.Client.ReadAsync("k", null, Ct)).Stops.Should().BeTrue();
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        await ExpectAfterStandardEndsAsync(kit);
+    }
+
+    // In a cluster each side has its own record, and the one of L can be ahead.
+    [Theory]
+    [InlineData("S3", "fwd", true)]
+    [InlineData("S3", "fwd", false)]
+    [InlineData("S4", "fwd", true)]
+    [InlineData("S1", "rev", true)]
+    [InlineData("S5", "fwd", true)]
+    public async Task A_refresh_refused_at_the_delete_of_L_does_not_reach_N(string state, string direction, bool scripts)
+    {
+        await using var kit = await BothSidesAsync(state, direction, scripts, cluster: true);
+        await kit.Db.HashSetAsync(kit.Kit.Names.ControlFor(kit.Kit.Group, kit.L("k")), "id", "ahead");
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+
+        await ExpectUnchangedAsync(kit);
+        kit.Kit.Schedule.Steps.Should().NotContain(SchedulePointStep.HashExpire);
+    }
+
+    [Theory]
+    [InlineData("S3", "fwd")]
+    [InlineData("S4", "fwd")]
+    [InlineData("S1", "rev")]
+    public async Task A_refresh_beside_L_looks_at_N_on_the_master_and_not_on_a_replica_that_is_behind(string state, string direction)
+    {
+        await using var kit = await BothSidesAsync(state, direction, scripts: true, interceptDb: db => InterceptingProxy.Wrap(db, (method, args) =>
+            method.Name == nameof(IDatabase.HashGetAllAsync) && args.Contains(CommandFlags.PreferReplica) ? Task.FromResult<HashEntry[]>([]) : InterceptingProxy.Proceed));
+
+        (await kit.Client.RefreshAsync("k", Hours(1), Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k")))!.Value.Should().BeCloseTo(TimeSpan.FromHours(1), TimeSpan.FromMinutes(1));
+    }
+
     [Fact]
     public async Task The_expiry_and_the_presence_of_a_hash_are_read_from_the_side_that_holds_it_with_no_promotion()
     {
@@ -410,4 +883,36 @@ public sealed class KeyMoveHashRefreshTests(RedisFixture fixture)
     }
 
     private static CacheExpiry Hours(int hours) => CacheExpiry.After(TimeSpan.FromHours(hours));
+
+    private static ValueTask<WriteResult> RefreshAsync(KeyMoveHashKit kit, bool expiryOnly) =>
+        expiryOnly ? kit.Client.RefreshAsync("k", Hours(1), Ct) : kit.Client.RefreshAsync("k", Hours(1), null, Ct);
+
+    private static async Task ExpectUnchangedAsync(KeyMoveHashKit kit)
+    {
+        (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "1" });
+        foreach (var side in new[] { kit.L("k"), kit.N("k") })
+        {
+            (await kit.Db.KeyTimeToLiveAsync(side))!.Value.Should().BeGreaterThan(TimeSpan.FromHours(2));
+        }
+    }
+
+    private static async Task ExpectAfterStandardEndsAsync(KeyMoveHashKit kit)
+    {
+        await kit.Db.KeyDeleteAsync(kit.N("k"));
+        (await kit.Client.ReadAsync("k", null, Ct)).Kind.Should().Be(ReadOutcome.Absent);
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+    }
+
+    private Task<KeyMoveHashKit> ReturningAsync(bool scripts) => BothSidesAsync("S1", "rev", scripts);
+
+    // a=2 on N and the older a=1 on L.
+    private async Task<KeyMoveHashKit> BothSidesAsync(string state, string direction, bool scripts, bool noOrigin = false, bool cluster = false, Func<IDatabase, IDatabase>? interceptDb = null)
+    {
+        var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin, cluster, interceptDb: interceptDb);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync(state, direction: direction);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["a"] = "2" }, TimeSpan.FromHours(3));
+        await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["a"] = "1" }, TimeSpan.FromHours(3));
+        return kit;
+    }
 }

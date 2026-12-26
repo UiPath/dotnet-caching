@@ -4,6 +4,9 @@ namespace UiPath.Caching.Migration;
 internal sealed class HashFillBox<T>
     where T : class
 {
+    /// <summary>The read before the fill found an in-place hash that does not decode, which a read of single fields may still serve once the filled hash ends.</summary>
+    public bool ObservedUnreadable { get; init; }
+
     /// <summary>The fill lost to what the key holds, whatever that is: a hash, a cached empty hash or unreadable data.</summary>
     public bool Lost { get; set; }
 

@@ -11,6 +11,7 @@ public sealed class HashMoverReverseTests(RedisFixture fixture)
 {
     private static readonly Dictionary<string, string> Original = new() { ["a"] = "1", ["b"] = "2", ["c"] = "3" };
     private static readonly TimeSpan Minute = TimeSpan.FromMinutes(1);
+    private static readonly Dictionary<string, string> TooMany = Enumerable.Range(0, 8).ToDictionary(i => $"f{i}", i => $"{i}");
 
     private static readonly SchedulePointStep[] MoveSteps =
     [
@@ -349,6 +350,106 @@ public sealed class HashMoverReverseTests(RedisFixture fixture)
     }
 
     // The bound on the capture guards a publish, and these two are never published.
+    // The life of the hash is over right after its fields are counted. A count and a life from two commands would tell of a hash that never ends.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_too_large_standard_hash_that_ends_after_its_fields_are_counted_never_ends_as_the_older_in_place_one(bool scripts)
+    {
+        var end = () => Task.CompletedTask;
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin: true, maxFields: 3, interceptDb: db => InterceptingProxy.Wrap(db, (method, args) => method.Name == nameof(IDatabase.HashLengthAsync) ? CountAsync(db, (RedisKey)args[0]!) : InterceptingProxy.Proceed));
+        await StartAsync(kit);
+        await kit.SetAsync(kit.N("k"), TooMany, Minute);
+        await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["old"] = "0" });
+        end = () => EndStandardAfterAsync(kit, Minute);
+        OnFirst(kit, SchedulePointStep.Publish, () => end());
+
+        (await MoveBackAsync(kit)).Should().Be(MoveResult.Skip("too_large"));
+
+        kit.Kit.Schedule.Hook = null;
+        await ExpectReadAsync(kit, []);
+
+        async Task<long> CountAsync(IDatabase db, RedisKey key)
+        {
+            var count = await db.HashLengthAsync(key, CommandFlags.DemandMaster);
+            await end();
+            end = () => Task.CompletedTask;
+            return count;
+        }
+    }
+
+    // What ends a hash before the mover reads it is not known, so L can be the copy that another node made. The same holds for one that has no life to end by.
+    [Theory]
+    [InlineData(nameof(SchedulePointStep.ReadSource), 60, true)]
+    [InlineData(nameof(SchedulePointStep.ReadSource), 60, false)]
+    [InlineData(nameof(SchedulePointStep.Publish), null, true)]
+    [InlineData(nameof(SchedulePointStep.Publish), null, false)]
+    public async Task A_too_large_standard_hash_that_another_node_removed_leaves_the_copy_in_L(string step, int? lifeSeconds, bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin: true, maxFields: 3);
+        await StartAsync(kit);
+        await kit.SetAsync(kit.N("k"), TooMany, lifeSeconds is { } life ? TimeSpan.FromSeconds(life) : null);
+        await kit.SetAsync(kit.L("k"), Original);
+        OnFirst(kit, Enum.Parse<SchedulePointStep>(step), () => EndStandardAfterAsync(kit, Minute));
+
+        (await MoveBackAsync(kit)).Should().Be(MoveResult.Drain);
+
+        await ExpectReadAsync(kit, Original);
+    }
+
+    // Only the time since the read of N was sent counts against the life that the read gave.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_slow_capture_is_not_taken_from_the_life_of_a_standard_hash(bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin: true);
+        await StartAsync(kit);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string>(Original) { ["b"] = "junk:x" }, Minute);
+        await kit.SetAsync(kit.L("k"), Original);
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step == SchedulePointStep.Capture)
+            {
+                kit.Kit.Time.Manual.Advance(TimeSpan.FromMinutes(2));
+            }
+            else if (step == SchedulePointStep.Publish)
+            {
+                await kit.Db.KeyDeleteAsync(kit.N("k"));
+            }
+        };
+
+        (await MoveBackAsync(kit)).Should().Be(MoveResult.Drain, "the mover finds that the standard hash is gone");
+
+        kit.Kit.Schedule.Hook = null;
+        await ExpectReadAsync(kit, Original);
+    }
+
+    // Another node removes the copy before the delete of N, which then does nothing.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task A_move_back_whose_copy_is_gone_before_the_delete_of_N_counts_only_when_a_later_attempt_moves_the_hash(bool standardGone, bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin: true);
+        await StartAsync(kit);
+        await kit.SetAsync(kit.N("k"), Original);
+        OnFirst(kit, SchedulePointStep.CompareDelete, async () =>
+        {
+            await kit.Db.KeyDeleteAsync(kit.L("k"));
+            if (standardGone)
+            {
+                await kit.Db.KeyDeleteAsync(kit.N("k"));
+            }
+        });
+
+        (await MoveBackAsync(kit)).Moved.Should().Be(!standardGone);
+
+        await ExpectReadAsync(kit, standardGone ? [] : Original);
+    }
+
     [Theory]
     [InlineData("b", "junk:x", "unreadable")]
     [InlineData("d", "4", "too_large")]

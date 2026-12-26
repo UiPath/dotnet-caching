@@ -6,7 +6,7 @@ namespace UiPath.Caching.Migration;
 internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, Action<string> exhausted, bool background = true, Action<string>? dropped = null) : IDisposable
 {
     private readonly Lock _gate = new();
-    private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<Slot, Entry> _entries = new();
     private readonly Dictionary<string, KeyGroup> _groups = [with(StringComparer.Ordinal)];
     private readonly CancellationTokenSource _stop = new();
     private TaskCompletionSource? _idle;
@@ -32,7 +32,7 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
         }
     }
 
-    public bool IsPending(string key) => _entries.ContainsKey(key);
+    public bool IsPending(string key) => _entries.ContainsKey(new Slot(key, DeletesSource: false)) || _entries.ContainsKey(new Slot(key, DeletesSource: true));
 
     /// <summary>Completes when every attempt of the key has returned or been dropped, including one a newer write superseded while it ran; null when none is outstanding.</summary>
     public Task? SettledAsync(string key)
@@ -43,9 +43,10 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
         }
     }
 
-    public void Add(string key, DateTimeOffset giveUpAt, Func<CancellationToken, Task<bool>> attempt, WriteLease lease = default)
+    /// <summary>Adds a retry in place of the one that waits for the key. A delete of the older copy waits beside it, and no write ends it.</summary>
+    public void Add(string key, DateTimeOffset giveUpAt, Func<CancellationToken, Task<bool>> attempt, WriteLease lease = default, bool deletesSource = false)
     {
-        var entry = new Entry(key, clock.After(giveUpAt - clock.GetUtcNow()), attempt, options.RetryInitial, clock.GetTimestamp() + Ticks(options.RetryInitial)) { Lease = lease };
+        var entry = new Entry(new Slot(key, deletesSource), clock.After(giveUpAt - clock.GetUtcNow()), attempt, options.RetryInitial, clock.GetTimestamp() + Ticks(options.RetryInitial)) { Lease = lease };
         switch (Register(entry))
         {
             case Registration.Stopped:
@@ -60,31 +61,21 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
     }
 
     /// <summary>A newer write of the key on this node does every step again, so the old trailing step must not run after it; one already in flight runs to its end.</summary>
-    public void Supersede(string key)
-    {
-        lock (_gate)
-        {
-            if (_entries.TryRemove(key, out var entry))
-            {
-                Retire(entry);
-            }
-        }
-    }
+    public void Supersede(string key) => Remove(new Slot(key, DeletesSource: false));
 
     public void Clear()
     {
-        foreach (var key in _entries.Keys)
+        foreach (var slot in _entries.Keys)
         {
-            Supersede(key);
+            Remove(slot);
         }
     }
 
     /// <summary>One attempt for every entry that is due, or past its life; tests call it directly.</summary>
     public async Task RunDueAsync(bool all = false)
     {
-        foreach (var pair in _entries.ToArray())
+        foreach (var entry in _entries.Values)
         {
-            var entry = pair.Value;
             if (!TryBeginAttempt(entry, all, out var token))
             {
                 continue;
@@ -101,7 +92,7 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
             }
             finally
             {
-                Finish(pair.Key, entry, done);
+                Finish(entry, done);
             }
         }
     }
@@ -124,6 +115,17 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
     }
 
     public void Dispose() => Stop();
+
+    private void Remove(Slot slot)
+    {
+        lock (_gate)
+        {
+            if (_entries.TryRemove(slot, out var entry))
+            {
+                Retire(entry);
+            }
+        }
+    }
 
     private bool TryBeginStop(out Task loop, out Task attempts, out TaskCompletionSource shutdown)
     {
@@ -175,14 +177,14 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
 
     private void DropWaiting()
     {
-        foreach (var key in _entries.Keys)
+        foreach (var slot in _entries.Keys)
         {
             lock (_gate)
             {
-                if (_entries.TryGetValue(key, out var entry) && !entry.Active && _entries.TryRemove(key, out _))
+                if (_entries.TryGetValue(slot, out var entry) && !entry.Active && _entries.TryRemove(slot, out _))
                 {
                     Retire(entry);
-                    Drop(key);
+                    Drop(entry.Key);
                 }
             }
         }
@@ -198,13 +200,13 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
                 return Registration.Stopped;
             }
 
-            _entries.TryGetValue(entry.Key, out var replaced);
+            _entries.TryGetValue(entry.Slot, out var replaced);
             if (replaced is null && _entries.Count >= options.RetryCapacity)
             {
                 return Registration.Full;
             }
 
-            _entries[entry.Key] = entry;
+            _entries[entry.Slot] = entry;
             Enter(entry);
             if (replaced is not null)
             {
@@ -253,7 +255,7 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
     {
         lock (_gate)
         {
-            if (!entry.Active && _entries.TryRemove(new KeyValuePair<string, Entry>(entry.Key, entry)))
+            if (!entry.Active && _entries.TryRemove(new KeyValuePair<Slot, Entry>(entry.Slot, entry)))
             {
                 Retire(entry);
                 Exhaust(entry.Key);
@@ -302,7 +304,7 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
         }
     }
 
-    private void Finish(string key, Entry entry, bool done)
+    private void Finish(Entry entry, bool done)
     {
         lock (_gate)
         {
@@ -310,12 +312,12 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
             _active--;
             if (done || _shutdown is not null || entry.Removed)
             {
-                _entries.TryRemove(new KeyValuePair<string, Entry>(key, entry));
+                _entries.TryRemove(new KeyValuePair<Slot, Entry>(entry.Slot, entry));
                 entry.Removed = true;
                 Leave(entry);
                 if (!done && _shutdown is not null)
                 {
-                    Drop(key);
+                    Drop(entry.Key);
                 }
             }
             else
@@ -383,6 +385,9 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
         }
     }
 
+    /// <summary>What waits: the later steps of a write of the key, or the delete of its older copy.</summary>
+    private readonly record struct Slot(string Key, bool DeletesSource);
+
     private sealed class KeyGroup
     {
         public int Outstanding { get; set; }
@@ -390,9 +395,11 @@ internal sealed class MoveRetrySet(TimeProvider clock, KeyMoveOptions options, A
         public TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class Entry(string key, long giveUpAt, Func<CancellationToken, Task<bool>> attempt, TimeSpan backoff, long due)
+    private sealed class Entry(Slot slot, long giveUpAt, Func<CancellationToken, Task<bool>> attempt, TimeSpan backoff, long due)
     {
-        public string Key { get; } = key;
+        public Slot Slot { get; } = slot;
+
+        public string Key => Slot.Key;
 
         public KeyGroup? Group { get; set; }
 

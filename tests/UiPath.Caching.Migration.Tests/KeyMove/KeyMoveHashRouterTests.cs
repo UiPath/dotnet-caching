@@ -75,6 +75,83 @@ public sealed class KeyMoveHashRouterTests(RedisFixture fixture)
         (await kit.FieldsAsync(kit.N("raced"))).Keys.Should().BeEquivalentTo("w");
     }
 
+    // The whole read of a hash with one field that does not decode is a miss, but a read of its other fields is not, so the fill must not leave it behind N.
+    [Theory]
+    [InlineData("S3", "fwd", false, true)]
+    [InlineData("S3", "fwd", false, false)]
+    [InlineData("S4", "fwd", false, true)]
+    [InlineData("S4", "fwd", false, false)]
+    [InlineData("S1", Reverse, false, true)]
+    [InlineData("S1", Reverse, false, false)]
+    [InlineData("S3", "fwd", true, true)]
+    [InlineData("S3", "fwd", true, false)]
+    [InlineData("S4", "fwd", true, true)]
+    public async Task A_fill_over_a_hash_that_can_be_read_only_in_part_leaves_no_older_field(string state, string direction, bool noOrigin, bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin);
+        await using var node = HashTestNode.Create(kit.Kit.Time.Manual, "kmh" + kit.Kit.Unique, library: kit.Client);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync(state, direction: direction);
+        await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["a"] = "1", ["b"] = "junk:x" });
+
+        var made = await node.Surface.GetOrAddAsync("k", _ => Task.FromResult<IDictionary<string, Item?>>(Items(("a", "2"))), Life, Ct);
+
+        made["a"]!.Name.Should().Be("2");
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "2" });
+        await kit.Db.KeyDeleteAsync(kit.N("k"));
+        (await kit.Client.ReadAsync("k", ["a"], Ct)).Kind.Should().Be(ReadOutcome.Absent);
+    }
+
+    [Theory]
+    [InlineData("S3", "fwd", false, false)]
+    [InlineData("S4", "fwd", false, false)]
+    [InlineData("S1", Reverse, false, false)]
+    [InlineData("S3", "fwd", true, false)]
+    [InlineData("S4", "fwd", true, false)]
+    [InlineData("S3", "fwd", false, true)]
+    [InlineData("S4", "fwd", false, true)]
+    [InlineData("S1", Reverse, false, true)]
+    [InlineData("S3", "fwd", true, true)]
+    [InlineData("S4", "fwd", true, true)]
+    public async Task A_fill_after_a_miss_or_beside_an_L_of_another_type_sends_no_delete(string state, string direction, bool noOrigin, bool otherType)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, noOrigin: noOrigin);
+        await using var node = HashTestNode.Create(kit.Kit.Time.Manual, "kmh" + kit.Kit.Unique, library: kit.Client);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync(state, direction: direction);
+        if (otherType)
+        {
+            await kit.Db.StringSetAsync(kit.L("k"), "text");
+        }
+
+        await node.Surface.GetOrAddAsync("k", _ => Task.FromResult<IDictionary<string, Item?>>(Items(("a", "2"))), Life, Ct);
+
+        kit.Kit.Schedule.Steps.SkipWhile(static step => step != SchedulePointStep.StageHash).Should().Equal(SchedulePointStep.StageHash, SchedulePointStep.Fill);
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "2" });
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().Be(otherType);
+    }
+
+    // The fill loses to such an N, so it has nothing to put in the place of L.
+    [Theory]
+    [InlineData("S3", "fwd")]
+    [InlineData("S4", "fwd")]
+    [InlineData("S1", Reverse)]
+    public async Task A_fill_after_a_hash_of_N_that_does_not_decode_keeps_L(string state, string direction)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await using var node = HashTestNode.Create(kit.Kit.Time.Manual, "kmh" + kit.Kit.Unique, library: kit.Client);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync(state, direction: direction);
+        await kit.SetAsync(kit.N("k"), new Dictionary<string, string> { ["a"] = "junk:x" });
+        await kit.SetAsync(kit.L("k"), new Dictionary<string, string> { ["a"] = "1" });
+
+        await node.Surface.GetOrAddAsync("k", _ => Task.FromResult<IDictionary<string, Item?>>(Items(("a", "2"))), Life, Ct);
+
+        kit.Kit.Schedule.Steps.Should().Contain(SchedulePointStep.Fill).And.NotContain(SchedulePointStep.SourceDelete).And.NotContain(SchedulePointStep.Bump);
+        (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "1" });
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "junk:x" });
+    }
+
     [Fact]
     public async Task A_write_with_metadata_is_refused_where_the_in_place_format_has_no_field_for_it_and_the_hash_is_not_touched()
     {

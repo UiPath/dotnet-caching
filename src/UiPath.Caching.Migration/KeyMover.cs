@@ -97,7 +97,7 @@ internal sealed class KeyMover<T> : IMoveTarget
             {
                 attempt++;
             }
-            else if (result.Kind == PromotionKind.SupersededRetry && !retried)
+            else if (result.Kind is PromotionKind.SupersededRetry or PromotionKind.Refused && !retried)
             {
                 retried = true;
             }

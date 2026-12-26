@@ -392,6 +392,96 @@ public sealed class MoverReverseTests(RedisFixture fixture)
         (await kit.GetAsync(kit.L("k"))).Should().Be("current");
     }
 
+    // Another node removes the copy before the delete of N, so N stays and the key has not moved.
+    [Theory]
+    [InlineData(nameof(SchedulePointStep.CompareDelete), true, false)]
+    [InlineData(nameof(SchedulePointStep.CompareDelete), false, false)]
+    [InlineData(nameof(SchedulePointStep.ConfirmDestination), true, true)]
+    [InlineData(nameof(SchedulePointStep.ConfirmDestination), false, true)]
+    public async Task A_move_back_whose_copy_is_gone_before_the_delete_of_N_is_not_counted_as_moved(string step, bool useScripts, bool cluster)
+    {
+        await using var kit = await StartWithStandardAsync(useScripts, cluster);
+        kit.Schedule.Hook = (at, _) => at.ToString() == step ? kit.Db.KeyDeleteAsync(kit.L("k")) : Task.CompletedTask;
+        var mover = new KeyMover<Item>(kit.Client.Parts);
+
+        (await mover.MoveBackAsync("k", kit.Id, AlwaysOwned.Instance, Ct)).Should().Be(MoveResult.Skip("refused"));
+        (await kit.GetAsync(kit.N("k"))).Should().Be("current");
+
+        kit.Schedule.Hook = null;
+        (await mover.MoveBackAsync("k", kit.Id, AlwaysOwned.Instance, Ct)).Moved.Should().BeTrue();
+        (await kit.GetAsync(kit.L("k"))).Should().Be("current");
+        (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task A_move_back_whose_copy_was_gone_once_tries_again(bool bothSides, bool useScripts)
+    {
+        await using var kit = await StartWithStandardAsync(useScripts);
+        List<RedisKey> gone = [kit.L("k")];
+        if (bothSides)
+        {
+            gone.Add(kit.N("k"));
+        }
+
+        kit.Schedule.Hook = (at, nth) => at == SchedulePointStep.CompareDelete && nth == 1 ? kit.Db.KeyDeleteAsync([.. gone]) : Task.CompletedTask;
+
+        var result = await new KeyMover<Item>(kit.Client.Parts).MoveBackAsync("k", kit.Id, AlwaysOwned.Instance, Ct);
+
+        result.Moved.Should().Be(!bothSides);
+        result.Should().NotBe(MoveResult.Skip("refused"));
+        (await kit.GetAsync(kit.L("k"))).Should().Be(bothSides ? null : "current");
+        (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_forward_move_whose_copy_is_gone_before_the_delete_of_L_still_counts_as_moved(bool useScripts)
+    {
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, useScripts);
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync("S3");
+        await kit.Db.StringSetAsync(kit.L("k"), "current");
+        kit.Schedule.Hook = (at, _) => at == SchedulePointStep.CompareDelete ? kit.Db.KeyDeleteAsync(kit.N("k")) : Task.CompletedTask;
+
+        (await new KeyMover<Item>(kit.Client.Parts).MoveAsync("k", TimeSpan.Zero, kit.Id, AlwaysOwned.Instance, null, Ct)).Moved.Should().BeTrue();
+
+        (await kit.GetAsync(kit.L("k"))).Should().Be("current");
+    }
+
+    // Only the time since the read of N was sent counts against the life that the read gave.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_slow_capture_is_not_taken_from_the_life_of_a_standard_value(bool useScripts)
+    {
+        await using var kit = await StartWithStandardAsync(useScripts);
+        await kit.Db.StringSetAsync(kit.N("k"), "current", Minute);
+        await kit.Db.StringSetAsync(kit.L("k"), "current");
+        var schedule = new RecordingSchedule
+        {
+            Hook = async (step, _) =>
+            {
+                if (step == SchedulePointStep.Capture)
+                {
+                    kit.Time.Manual.Advance(TimeSpan.FromMinutes(2));
+                }
+                else if (step == SchedulePointStep.Publish)
+                {
+                    await kit.Db.KeyDeleteAsync(kit.N("k"));
+                }
+            },
+        };
+
+        (await MoverThatCannotRead(kit, schedule).MoveBackAsync("k", kit.Id, AlwaysOwned.Instance, Ct)).Should().Be(MoveResult.Skip("duplicate"));
+
+        (await kit.GetAsync(kit.L("k"))).Should().Be("current");
+    }
+
     // The bound on the capture guards a publish. A key that cannot move is not read faster by the next pass, so it must not hold the step.
     [Theory]
     [InlineData("junk:current", "unreadable")]

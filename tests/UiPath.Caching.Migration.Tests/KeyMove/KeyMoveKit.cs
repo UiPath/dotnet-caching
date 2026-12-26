@@ -176,8 +176,16 @@ internal sealed class KeyMoveKit : IAsyncDisposable
         ApplyRules(state, direction: direction);
     }
 
-    public void ApplyRules(string state, int nPop = 1, bool swept = false, string direction = "fwd") =>
-        Plane.Rules = new GroupRules(true, ReadRule.Follow, WriteRule.Follow, new ActedState(state, direction, Ep, Id, nPop, swept) { AllAcknowledged = true }, null, false, true, [], new HashSet<string> { Cid });
+    public void ApplyRules(string state, int nPop = 1, bool swept = false, string direction = "fwd")
+    {
+        // A move starts forward, turns back, or copies again from copied.
+        if (Plane.Rules.Acting is not { MoveId: { } move } last || last.Direction != direction || (direction == "fwd" && (last.State, state) is ("S4", "S3")))
+        {
+            move = Ep;
+        }
+
+        Plane.Rules = new GroupRules(true, ReadRule.Follow, WriteRule.Follow, new ActedState(state, direction, Ep, Id, nPop, swept) { AllAcknowledged = true, MoveId = move }, null, false, true, [], new HashSet<string> { Cid });
+    }
 
     // The control records of a key's two sides, as a transition leaves them.
     public async Task PrepareAsync(params string[] keys)

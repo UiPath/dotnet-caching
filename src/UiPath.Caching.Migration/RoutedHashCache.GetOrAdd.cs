@@ -107,7 +107,7 @@ internal sealed partial class RoutedHashCache<T>
             }
 
             HashFields.ValidateForWrite(made);
-            var box = _library.KeepsStoredOnFill ? new HashFillBox<T>() : null;
+            var box = _library.KeepsStoredOnFill ? new HashFillBox<T> { ObservedUnreadable = existing.InPlaceUnreadable } : null;
             try
             {
                 await FillAsync(key, made, expiry, existing.Write, (generation, epoch), box, cancellationToken).ConfigureAwait(false);

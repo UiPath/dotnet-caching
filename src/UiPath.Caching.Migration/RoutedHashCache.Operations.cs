@@ -5,7 +5,7 @@ internal sealed partial class RoutedHashCache<T>
     private delegate ValueTask<WriteResult> Command(IHashPathClient<T> client, CancellationToken token);
 
     private static Loaded Unanswered(HashRead<T> read, string[]? fields, Route route) =>
-        new(fields is null ? HashRead<T>.Of(ReadOutcome.Absent) : read, route);
+        new(fields is null ? HashRead<T>.Of(ReadOutcome.Absent) : read, route, InPlaceUnreadable: read.InPlaceUnreadable);
 
     private static Loaded WithoutAnswer(Route route) => new(HashRead<T>.Of(ReadOutcome.Unavailable), route, NoAnswer: true);
 

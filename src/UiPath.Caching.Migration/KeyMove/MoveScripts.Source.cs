@@ -30,7 +30,7 @@ internal sealed partial class MoveScripts
         return 0
         """;
 
-    private const string RequireTargetScript = "if redis.call('EXISTS', KEYS[3]) == 0 then return 0 end\n";
+    private const string RequireTargetScript = "if redis.call('EXISTS', KEYS[3]) == 0 then return 5 end\n";
 
     private const string CmpDelWithTargetScript = RequireTargetScript + CmpDelScript;
 
@@ -230,7 +230,7 @@ internal sealed partial class MoveScripts
 
         if (requiredTarget is { } remaining && !await _db.KeyExistsAsync(remaining, Master).ConfigureAwait(false))
         {
-            return 0;
+            return TargetGone;
         }
 
         return await _db.StringGetAsync(key, Master).ConfigureAwait(false) == expected ? null : 0;
@@ -290,7 +290,7 @@ internal sealed partial class MoveScripts
 
         if (requiredTarget is { } remaining && !await _db.KeyExistsAsync(remaining, Master).ConfigureAwait(false))
         {
-            return 0;
+            return TargetGone;
         }
 
         return await HashHoldsAsync(key, expected).ConfigureAwait(false) ? null : 0;
