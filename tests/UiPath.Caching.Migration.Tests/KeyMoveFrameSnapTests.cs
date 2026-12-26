@@ -455,7 +455,8 @@ public sealed class KeyMoveFrameSnapTests(RedisFixture fixture)
         await using var node = TestNode.Create(new FakeBus(), rig.Clock, [], "frs" + rig.Prefix, library: rig.Path(wrapper));
         if (framed)
         {
-            await rig.StoreFrameAsync("k", "v", TimeSpan.FromHours(1), Window + TimeSpan.FromSeconds(1));
+            // The key has minutes more than the window, so the frame stays fresh however long the reads take on the server's clock.
+            await rig.StoreFrameAsync("k", "v", TimeSpan.FromHours(1), Window + TimeSpan.FromMinutes(10));
         }
         else
         {
@@ -472,7 +473,7 @@ public sealed class KeyMoveFrameSnapTests(RedisFixture fixture)
 
         if (framed)
         {
-            // The wall clock steps back and 5 s pass; the key has 5 s less on the server, whose clock did not step.
+            // The wall clock steps back and 5 s pass; on the server, whose clock did not step, the key now has less than the window left.
             rig.Clock.StepUtc(TimeSpan.FromSeconds(-10));
             rig.Clock.Advance(TimeSpan.FromSeconds(5));
             await rig.ExpireAsync("k", Window - TimeSpan.FromSeconds(4));
@@ -494,7 +495,7 @@ public sealed class KeyMoveFrameSnapTests(RedisFixture fixture)
         var reader = rig.Layered;
         var library = rig.InMemory;
         await using var node = TestNode.Create(new FakeBus(), rig.Clock, [], "frs" + rig.Prefix, library: rig.Path(library));
-        await rig.StoreFrameAsync("k", "v", TimeSpan.FromMinutes(10), Window + TimeSpan.FromSeconds(10));
+        await rig.StoreFrameAsync("k", "v", TimeSpan.FromHours(1), Window + TimeSpan.FromMinutes(10));
         var key = CacheKey.Verbatim(rig.RedisKey("k"));
         if (asked)
         {
@@ -529,7 +530,7 @@ public sealed class KeyMoveFrameSnapTests(RedisFixture fixture)
         FrameTiers.MayHaveMet(library).Should().BeTrue();
 
         // The monotonic clock passes the fresh bound: the library cache refuses the entry, and the read misses.
-        rig.Clock.Advance(TimeSpan.FromSeconds(11));
+        rig.Clock.Advance(TimeSpan.FromMinutes(10) + TimeSpan.FromSeconds(1));
         (await node.Cache.TryGetAsync("k", Ct)).Should().BeNull();
     }
 
