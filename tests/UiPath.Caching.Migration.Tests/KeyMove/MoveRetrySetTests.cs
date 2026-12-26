@@ -6,6 +6,23 @@ public sealed class MoveRetrySetTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
+    public void A_write_with_nothing_waiting_allocates_nothing()
+    {
+        using var set = new MoveRetrySet(new ManualTimeProvider(DateTimeOffset.UnixEpoch), new KeyMoveOptions(), static _ => { }, background: false);
+        set.Supersede("k");
+        set.IsPending("k").Should().BeFalse();
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 100; i++)
+        {
+            set.Supersede("k");
+            _ = set.IsPending("k");
+        }
+
+        (GC.GetAllocatedBytesForCurrentThread() - before).Should().Be(0);
+    }
+
+    [Fact]
     public async Task A_callback_that_throws_on_exhaustion_does_not_end_the_retries()
     {
         var options = new KeyMoveOptions { RetryInitial = TimeSpan.FromMilliseconds(10), RetryMax = TimeSpan.FromMilliseconds(10) };

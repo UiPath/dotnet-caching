@@ -254,15 +254,21 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
         }
     }
 
-    [Fact]
-    public async Task A_forward_refresh_that_cannot_probe_L_is_not_sent()
+    [Theory]
+    [InlineData("L")]
+    [InlineData("N")]
+    public async Task A_forward_refresh_that_cannot_read_a_side_is_not_sent_and_changes_neither(string side)
     {
-        await using var kit = await StagedAsync();
+        var failing = false;
+        await using var kit = await StagedAsync(interceptDb: db => InterceptingProxy.Wrap(db, (method, _) =>
+            failing && method.Name == nameof(IDatabase.KeyTypeAsync) ? Task.FromException<RedisType>(new TimeoutException("The probe got no answer.")) : InterceptingProxy.Proceed));
+        await kit.SetAsync(kit.N("k"), Original);
         kit.Kit.Schedule.Hook = (step, _) =>
         {
-            if (step == SchedulePointStep.HashExpire)
+            if (step == SchedulePointStep.ProbeSource)
             {
-                kit.Kit.Connected = false;
+                failing = side == "L";
+                kit.Kit.Connected = side == "L";
             }
 
             return Task.CompletedTask;
@@ -270,8 +276,12 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
 
         (await kit.Client.RefreshAsync("k", CacheExpiry.After(TimeSpan.FromHours(1)), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
 
+        failing = false;
         kit.Kit.Connected = true;
+        kit.Kit.Schedule.Steps.Should().Equal(SchedulePointStep.ProbeSource);
+        (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(Original);
         (await kit.Db.KeyTimeToLiveAsync(kit.L("k"))).Should().BeNull("L is never extended");
+        (await kit.Db.KeyTimeToLiveAsync(kit.N("k"))).Should().BeNull();
     }
 
     [Fact]

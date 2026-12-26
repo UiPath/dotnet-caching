@@ -833,11 +833,15 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
 
         if (await ExistsAsync(run.Target, SchedulePointStep.ConfirmDestination, cancellationToken).ConfigureAwait(false) != true)
         {
-            return default;
+            return UndeletedSource();
         }
 
         return await DropSourceAsync(run, snap, cancellationToken).ConfigureAwait(false);
     }
+
+    // On the way back N may still hold the value when its copy is gone, so the key does not count as moved.
+    private (PromotionResult<T>? Stopped, bool Unconfirmed) UndeletedSource() =>
+        (_reverse ? PromotionResult<T>.Of(PromotionKind.Refused) : null, false);
 
     // Compare against the exact bytes read and keep admission while an unconfirmed delete can still land.
     private async ValueTask<(PromotionResult<T>? Stopped, bool Unconfirmed)> DropSourceAsync(PromotionRun run, KeyMoveSnap snap, CancellationToken cancellationToken, RedisKey? requiredTarget = null)
@@ -854,7 +858,11 @@ internal sealed class KeyPromotion<T>(KeyMoveClientParts<T> parts, IMoveSide<T> 
             if (requiredTarget is { } target)
             {
                 var key = _source.Key(run.Key);
-                _ = await run.Data.Scripts.CompareDeleteStringAsync(key, run.Data.Names.ControlFor(_p.Group, key), run.Unit.Id, snap.Bytes ?? [], owned, target).ConfigureAwait(false);
+                var deleted = await run.Data.Scripts.CompareDeleteStringAsync(key, run.Data.Names.ControlFor(_p.Group, key), run.Unit.Id, snap.Bytes ?? [], owned, target).ConfigureAwait(false);
+                if (deleted == MoveScripts.TargetGone)
+                {
+                    return UndeletedSource();
+                }
             }
             else
             {

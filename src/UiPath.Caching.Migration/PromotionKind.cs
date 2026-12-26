@@ -63,7 +63,7 @@ internal enum PromotionKind
     /// <summary>The conservative deadline had passed (<c>promotion_expiring</c>).</summary>
     Expiring,
 
-    /// <summary>The publish refused for another reason.</summary>
+    /// <summary>The publish refused for another reason, or on the way back the delete of N found no copy in L.</summary>
     Refused,
 
     /// <summary>The capture met a live supersession marker and the handler said to skip.</summary>

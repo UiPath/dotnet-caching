@@ -319,7 +319,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
         // The way back asks for every field, so its caller knows whether a read could still serve one. No read can ask for a name that is not UTF-8, so a hash of such names alone comes back with no field.
         var read = reverse
             ? HashReads<T>.RecoverFields(snap, parts.Standard, snap.Entries?.Select(e => e.Name.ToString()).ToArray())
-            : HashReads<T>.RecoverFields(snap, parts.InPlace, pass.Fields);
+            : HashReads<T>.RecoverFields(snap, parts.InPlace, pass.Fields).OfInPlace(snap);
         if (reverse || read.Kind == ReadOutcome.Unreadable)
         {
             Count(RouterTelemetry.KeyMoveUnreadableSource);
@@ -576,7 +576,7 @@ internal sealed class HashPromotion<T>(KeyMoveHashClientParts<T> parts, HashRead
             var deleted = pass.OtherType is { } type
                 ? await scripts.SourceDeleteOtherTypeAsync(pass.Source, pass.Control, pass.Unit.Id, type).ConfigureAwait(false)
                 : await scripts.CompareDeleteHashAsync(pass.Source, pass.Control, pass.Unit.Id, pass.Snap.Entries!, pass.StillOwned, target).ConfigureAwait(false);
-            return deleted == 1 || (!requireDelete && await reads.ExistsAsync(pass.SourceData, pass.Source, SchedulePointStep.ProbeSource, cancellationToken, propagateFailures: pass.Move is not null).ConfigureAwait(false) == false);
+            return deleted == 1 || (deleted != MoveScripts.TargetGone && !requireDelete && await reads.ExistsAsync(pass.SourceData, pass.Source, SchedulePointStep.ProbeSource, cancellationToken, propagateFailures: pass.Move is not null).ConfigureAwait(false) == false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException && !IsMoverFailure(ex, pass.Move))
         {

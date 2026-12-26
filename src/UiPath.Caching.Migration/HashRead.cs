@@ -7,10 +7,16 @@ internal readonly record struct HashRead<T>(ReadOutcome Kind, IDictionary<string
     /// <summary>A miss that is the answer: the hash is cached empty, so a union read stops there and never falls back to an older hash.</summary>
     public bool Stops { get; init; }
 
+    /// <summary>What does not decode is an in-place hash, and not the standard one that hides it or a value of another type.</summary>
+    public bool InPlaceUnreadable { get; init; }
+
     /// <summary>A miss that a union read may still answer from the next side.</summary>
     public bool FallsThrough => Kind == ReadOutcome.Absent && !Stops;
 
     public static HashRead<T> Of(ReadOutcome kind) => new(kind, null, null);
+
+    /// <summary>The same read, as one of the in-place hash in <paramref name="snap"/>.</summary>
+    public HashRead<T> OfInPlace(HashSnap snap) => this with { InPlaceUnreadable = Kind == ReadOutcome.Unreadable && snap.Kind == ReadOutcome.Found };
 
     /// <summary>The fields asked for that the hash holds, with the rest of the read as it is; a read that found nothing stays as it was.</summary>
     public HashRead<T> Only(IReadOnlyCollection<string> fields)

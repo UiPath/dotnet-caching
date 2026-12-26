@@ -136,6 +136,26 @@ internal sealed class HashReads<T>(KeyMoveHashClientParts<T> parts)
     public ValueTask<bool?> ExistsAsync(KeyMoveData? data, string key, SchedulePointStep step, CancellationToken cancellationToken, bool propagateFailures = false) =>
         KeyExistence.ExistsAsync(null, data, key, parts.Schedule, step, propagateFailures, cancellationToken);
 
+    /// <summary>The type of a key on its primary, <see cref="RedisType.None"/> when it is absent; null when there is no answer.</summary>
+    public async ValueTask<RedisType?> TypeAsync(KeyMoveData? data, string key, SchedulePointStep step, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (data is null || !data.IsConnected())
+        {
+            return null;
+        }
+
+        await At(step).ConfigureAwait(false);
+        try
+        {
+            return await data.Db.KeyTypeAsync(key, Master).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
     /// <summary>N on a replica, N on the master, then L and N on the master again: a replica miss is never a miss before the primary agrees, and forward N is the destination.</summary>
     public async ValueTask<HashReadStep<T>> ReadUnionAsync(string key, bool withSource, string[]? fields, CancellationToken cancellationToken)
     {
@@ -152,10 +172,11 @@ internal sealed class HashReads<T>(KeyMoveHashClientParts<T> parts)
             return HashReadStep<T>.Of(master);
         }
 
-        var source = Interpret(await SnapAsync(parts.Source, parts.InPlaceKey(key), replica: false, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false), parts.InPlace, fields: fields);
+        var snap = await SnapAsync(parts.Source, parts.InPlaceKey(key), replica: false, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false);
+        var source = Interpret(snap, parts.InPlace, fields: fields);
         if (source.Kind != ReadOutcome.Absent)
         {
-            return HashReadStep<T>.Of(source);
+            return HashReadStep<T>.Of(source.OfInPlace(snap));
         }
 
         return HashReadStep<T>.Of(Interpret(await SnapAsync(parts.Destination, n, replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), parts.Standard, authoritativeNull: true, fields: fields));
@@ -177,21 +198,34 @@ internal sealed class HashReads<T>(KeyMoveHashClientParts<T> parts)
         }
     }
 
-    // A hash with no field is absent, and one above the cap is reported without being read; null when the hash is to be read.
+    // A hash with no field is absent, and one above the cap is reported without being read, with the life it had when its fields were counted; null when the hash is to be read.
     private static async ValueTask<HashSnap?> CheckCapAsync(KeyMoveData data, string key, int most, bool measureTtl)
     {
-        var length = await data.Db.HashLengthAsync(key, Master).ConfigureAwait(false);
+        long length;
+        TimeSpan? life = null;
+        if (measureTtl)
+        {
+            var transaction = data.Db.CreateTransaction();
+            var counted = transaction.HashLengthAsync(key, Master);
+            var left = transaction.KeyTimeToLiveAsync(key, Master);
+            if (!await transaction.ExecuteAsync(Master).ConfigureAwait(false))
+            {
+                return HashSnap.Of(ReadOutcome.Unavailable);
+            }
+
+            length = await counted.ConfigureAwait(false);
+            life = await left.ConfigureAwait(false);
+        }
+        else
+        {
+            length = await data.Db.HashLengthAsync(key, Master).ConfigureAwait(false);
+        }
+
         if (length == 0)
         {
             return HashSnap.Of(ReadOutcome.Absent);
         }
 
-        if (length <= most)
-        {
-            return null;
-        }
-
-        var ttl = measureTtl ? TtlMilliseconds(await data.Db.KeyTimeToLiveAsync(key, Master).ConfigureAwait(false)) : -1;
-        return new HashSnap(ReadOutcome.Found, null, ttl, default, length, TooLarge: true);
+        return length <= most ? null : new HashSnap(ReadOutcome.Found, null, TtlMilliseconds(life), default, length, TooLarge: true);
     }
 }

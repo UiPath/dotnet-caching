@@ -1270,6 +1270,26 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         (await new ForeignHash(kit).ReadEnvelopeAsync("k")).Should().Be((fresh, physical));
     }
 
+    // The delete of N needs the row, so N stays when another node removed the row first, and the read keeps what it found there.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_reverse_read_keeps_its_stale_value_when_the_row_it_moved_is_gone_before_the_delete_of_N(bool gone)
+    {
+        await using var kit = await OpenAsync();
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Copying, direction: "rev");
+        await kit.Db.StringSetAsync(kit.N("k"), FramedItemCache.Windowed("current", kit.Clock.GetUtcNow().AddSeconds(-1), TimeSpan.FromHours(1)), TimeSpan.FromMinutes(59));
+        kit.Schedule.Hook = (step, _) => gone && step == SchedulePointStep.CompareDelete ? kit.Db.KeyDeleteAsync(kit.L("k")) : Task.CompletedTask;
+
+        var read = await kit.Client.ReadAsync("k", Ct);
+
+        read.Stale.Should().NotBeNull();
+        read.Stale!.Value.Should().Be(new Item("current"));
+        (await kit.ExistsAsync(kit.N("k"))).Should().Be(gone);
+        (await kit.ExistsAsync(kit.L("k"))).Should().Be(!gone);
+    }
+
     [Fact]
     public async Task Closing_the_frame_gate_before_publish_copies_only_the_fresh_life()
     {

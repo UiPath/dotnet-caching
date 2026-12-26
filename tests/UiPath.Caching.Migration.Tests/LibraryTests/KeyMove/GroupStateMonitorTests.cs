@@ -29,6 +29,17 @@ public class GroupStateMonitorTests
     }
 
     [Fact]
+    public async Task The_acting_state_carries_the_move_of_the_record()
+    {
+        var monitor = Monitor(listed: true);
+        _reader.State = FakeStateReader.Record("S1", 5) with { MoveId = 4 };
+
+        await monitor.StepAsync(Group, CancellationToken.None);
+
+        monitor.RulesFor(Group).Acting!.MoveId.Should().Be(4);
+    }
+
+    [Fact]
     public async Task A_failed_read_is_never_absent_the_group_fails_writes_closed_from_the_first_admission_and_is_read_again_in_two_seconds()
     {
         var monitor = Monitor(listed: true);

@@ -146,7 +146,7 @@ internal sealed partial class KeyMoveHashClient<T>
         }
 
         var inPlace = await _reads.SnapAsync(_p.Source, InPlace(key), replica: false, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false);
-        return HashReadStep<T>.Of(HashReads<T>.Interpret(inPlace, _p.InPlace, fields: fields));
+        return HashReadStep<T>.Of(HashReads<T>.Interpret(inPlace, _p.InPlace, fields: fields).OfInPlace(inPlace));
     }
 
     // preparing and switching read only L before promotion starts. A NoOrigin miss reads the identity first because promotion may have moved the key.
@@ -155,7 +155,7 @@ internal sealed partial class KeyMoveHashClient<T>
         var data = _p.Source;
         var l = InPlace(key);
         var snap = await _reads.SnapAsync(data, l, replica: false, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false);
-        var read = HashReads<T>.Interpret(snap, _p.InPlace, fields: fields);
+        var read = HashReads<T>.Interpret(snap, _p.InPlace, fields: fields).OfInPlace(snap);
         if (read.Kind != ReadOutcome.Absent || !_p.NoOrigin || data is null)
         {
             return HashReadStep<T>.Of(read);

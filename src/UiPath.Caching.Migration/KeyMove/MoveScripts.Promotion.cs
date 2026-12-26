@@ -9,6 +9,7 @@ internal sealed partial class MoveScripts
     public const long DestinationExists = 2;
     public const long StagingMissing = 3;
     public const long SourceGone = 4;
+    public const long TargetGone = 5;
 
     // ARGV 1 fence life, 2 nonce, 3 id, 4 cid, 5 marker field (empty for a direction that has none). A marker is current when it is bound to the record's binding value.
     private const string CapScript = SmHelpers + """
