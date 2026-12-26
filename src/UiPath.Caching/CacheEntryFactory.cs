@@ -194,7 +194,7 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
     internal sealed record CacheEntry<T> : LocalEntry, ICacheEntry<T>
     {
         // Packed, which leaves room for the registration in an entry of the same size.
-        private long _expiration;
+        private readonly long _expiration;
         private Registered _registered;
 
         public CacheEntry(T? value, DateTimeOffset? expiration = null, IDictionary<string, string?>? metadata = null)
@@ -206,11 +206,7 @@ public sealed class CacheEntryFactory : ICacheEntryFactory
 
         public T? Value { get; private set; }
 
-        public DateTimeOffset Expiration
-        {
-            get => Unpack(_expiration);
-            private set => _expiration = Pack(value);
-        }
+        public DateTimeOffset Expiration => Unpack(_expiration);
 
         public IDictionary<string, string?>? Metadata => StoredMetadata is EntryValidators validators ? validators.Shown : StoredMetadata;
 

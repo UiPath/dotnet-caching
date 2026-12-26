@@ -329,32 +329,12 @@ internal abstract partial class MemoryCacheSetter
         {
             foreach (var key in ((MemoryCache)memoryCache).Keys)
             {
-                if (key is not string name || !memoryCache.TryGetValue(name, out var value) || value is not CacheEntryFactory.LocalEntry item)
+                if (key is string name
+                    && memoryCache.TryGetValue(name, out var value)
+                    && value is CacheEntryFactory.LocalEntry item
+                    && Expired(share, sharing, name, item, reason, first: expired == 0))
                 {
-                    continue;
-                }
-
-                switch (item.Registration)
-                {
-                    case SharedEntryState held when ReferenceEquals(held.Registration.Share, share):
-                        if (held.State.Token is IMissedEventsObserver token)
-                        {
-                            token.OnEventsMissed(reason);
-                            expired++;
-                        }
-
-                        break;
-                    case SharedRegistration registration when ReferenceEquals(registration.Share, share):
-                        if (expired++ == 0)
-                        {
-                            Invalidations?.InvalidatedAll();
-                        }
-
-                        // Marked first, so a fail-safe keep that runs after this sees it, whatever the eviction tells later.
-                        ((ILocalEntry)item).MarkTokenChanged();
-                        Evict(sharing, name, item);
-                        TokenChanged?.Invoke(name, (ICacheEntry)item);
-                        break;
+                    expired++;
                 }
             }
         }
@@ -366,6 +346,30 @@ internal abstract partial class MemoryCacheSetter
         if (expired > 0)
         {
             LogSharedLoss(share.Topic.TopicKey, expired);
+        }
+    }
+
+    /// <summary>Whether the entry is registered with the observer; the loss then expired it.</summary>
+    private bool Expired(TopicShare share, Sharing sharing, string name, CacheEntryFactory.LocalEntry item, MissedEventsReason reason, bool first)
+    {
+        switch (item.Registration)
+        {
+            case SharedEntryState { State.Token: IMissedEventsObserver token } held when ReferenceEquals(held.Registration.Share, share):
+                token.OnEventsMissed(reason);
+                return true;
+            case SharedRegistration registration when ReferenceEquals(registration.Share, share):
+                if (first)
+                {
+                    Invalidations?.InvalidatedAll();
+                }
+
+                // Marked first, so a fail-safe keep that runs after this sees it, whatever the eviction tells later.
+                ((ILocalEntry)item).MarkTokenChanged();
+                Evict(sharing, name, item);
+                TokenChanged?.Invoke(name, (ICacheEntry)item);
+                return true;
+            default:
+                return false;
         }
     }
 
@@ -591,9 +595,9 @@ internal abstract partial class MemoryCacheSetter
                 return new SharedRegistration(this, topicKey, entryType, refresh, key.Casing, callerKey);
             }
 
-            foreach (var recent in _recent)
+            for (var i = 0; i < _recent.Length; i++)
             {
-                if (recent is not null && recent.Is(topicKey, entryType, refresh, key.Casing))
+                if (_recent[i] is { } recent && recent.Is(topicKey, entryType, refresh, key.Casing))
                 {
                     return recent;
                 }
