@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Caching.Memory;
 using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests;
@@ -292,6 +293,101 @@ public class SharedObserverCacheTests
 
         var act = async () => await a.Cache.GetOrAddAsync(Key, Throwing, FailSafe, Ct);
         await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_write_that_replaced_the_copy_a_peers_write_refreshes_stays_until_the_next_event(bool removed)
+    {
+        using var peers = Peers();
+        var (a, b) = await Holding(peers, Refreshing, "old");
+        var before = b.Inner.SingleReads;
+        var gate = new TaskCompletionSource();
+        b.Inner.Hold = gate.Task;
+        await a.Cache.SetAsync(Key, "peer", Refreshing, Ct);
+        await b.Inner.Changes.WaitUntil(() => b.Inner.SingleReads == before + 1);
+
+        await b.Cache.SetAsync(Key, "own", Refreshing, Ct);
+        if (removed)
+        {
+            await a.Cache.RemoveAsync<string>(Key, Ct);
+        }
+
+        b.Inner.Hold = null;
+        gate.SetResult();
+        await b.Settled();
+
+        b.Local.TryGetValue(Key, out ICacheEntry<string?>? held).Should().Be(!removed);
+        held?.Value.Should().Be("own");
+        (await b.Cache.GetAsync<string>(Key, Refreshing, Ct)).Should().Be(removed ? null : "own");
+        Tokens(b.Subscribers).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Lost_events_told_while_a_refresh_reads_leave_no_copy_of_what_it_read(bool read)
+    {
+        using var peers = Peers();
+        var (a, b) = await Holding(peers, Refreshing, "old");
+        var before = b.Inner.SingleReads;
+        var gate = new TaskCompletionSource();
+        if (read)
+        {
+            b.Inner.AfterNextRead = gate.Task;
+        }
+        else
+        {
+            b.Inner.Hold = gate.Task;
+        }
+
+        await a.Cache.SetAsync(Key, "peer", Refreshing, Ct);
+        await b.Inner.Changes.WaitUntil(() => b.Inner.SingleReads == before + 1);
+
+        // A write whose event is among the lost ones.
+        peers.Store.WriteQuietly(Key, "unheard");
+        b.Subject.Invalidate(MissedEventsReason.Lost);
+        gate.SetResult();
+        await b.Settled();
+
+        (await b.Cache.GetAsync<string>(Key, Refreshing, Ct)).Should().Be("unheard");
+        Tokens(b.Subscribers).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_write_that_returns_after_the_guard_and_before_the_observer_heard_a_peers_write_leaves_no_older_copy()
+    {
+        using var peers = new CachePeers(_clock) { ListableLocal = true, AutoDeliver = false };
+        var a = peers.Add("a", clock: _clock, localClock: _clock);
+        var b = peers.Add("b", clock: _clock, localClock: _clock);
+        await b.Cache.SetAsync(Key, "older", Plain, Ct);
+        var held = new TaskCompletionSource();
+        b.Inner.AfterWrite = held.Task;
+        var write = b.Cache.SetAsync(Key, "own", Plain, Ct).AsTask();
+        await a.Cache.SetAsync(Key, "peer", Plain, Ct);
+
+        peers.Deliver(b.Subscribers.Single(o => o is TopicWatcher), a.Published[^1]);
+        held.SetResult();
+        await write;
+        b.Local.TryGetValue(Key, out _).Should().BeFalse("the guard refused the write, and what the key held goes with it");
+        peers.Deliver(Unplaced(b.Subscribers).Should().ContainSingle().Subject, a.Published[^1]);
+
+        (await b.Cache.GetAsync<string>(Key, Plain, Ct)).Should().Be("peer");
+        Tokens(b.Subscribers).Should().BeEmpty();
+    }
+
+    /// <summary>A merge of fields is built over the held hash, and only a token of its own tells that hash of a change: the hash cache never shares the observer.</summary>
+    [Fact]
+    public async Task A_hash_takes_a_token_of_its_own_where_a_string_takes_none()
+    {
+        using var cluster = new PeerCluster(_clock) { ListableLocal = true };
+        var node = cluster.Add("a");
+
+        await node.Cache.SetAsync<string>(Key, new Dictionary<string, string?> { ["f"] = "1" }, Plain, Ct);
+
+        Tokens(node.Subscribers).Should().ContainSingle();
+        Unplaced(node.Subscribers).Should().BeEmpty();
     }
 
     private static Task<string?> Throwing(CancellationToken token) => Task.FromException<string?>(new InvalidOperationException("down"));

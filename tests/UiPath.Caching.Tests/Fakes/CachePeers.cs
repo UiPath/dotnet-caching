@@ -234,6 +234,18 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         /// <summary>Runs once, on the subscribing thread, before the next observer is subscribed to the node's topic.</summary>
         public Action? BeforeSubscribe { get; set; }
 
+        /// <summary>Whether any entry took a change token of its own: none does while one observer hears the topic for all of them.</summary>
+        public bool TookTokens
+        {
+            get
+            {
+                lock (Subscribers)
+                {
+                    return Subscribers.Exists(observer => observer is ICacheChangeToken);
+                }
+            }
+        }
+
         /// <summary>The node's local tier.</summary>
         public IMemoryCache Local { get; private set; } = null!;
 
@@ -297,7 +309,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         {
             if (peers.ListableLocal)
             {
-                return new PlainMemoryCacheFactory(this, clock);
+                return peers.StoresAgain ? new PlainStoringMemoryCacheFactory(this, clock) : new PlainMemoryCacheFactory(this, clock);
             }
 
             return peers.StoresAgain ? new StoringMemoryCacheFactory(this, clock) : new KeptMemoryCacheFactory(this, clock);
@@ -329,6 +341,13 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         // As the library's own factory, whose caches move a deadline in place.
         private sealed class PlainMemoryCacheFactory(Node node, TimeProvider clock) : IMemoryCacheFactory, IExtendsInPlace
+        {
+            private readonly MemoryCacheFactory _inner = new(clock, NullLoggerFactory.Instance);
+
+            public IMemoryCache Get(IMemoryCacheOptions memoryOptions) => node.Local = _inner.Get(memoryOptions);
+        }
+
+        private sealed class PlainStoringMemoryCacheFactory(Node node, TimeProvider clock) : IMemoryCacheFactory
         {
             private readonly MemoryCacheFactory _inner = new(clock, NullLoggerFactory.Instance);
 
@@ -444,12 +463,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
             public IDisposable Subscribe(IObserver<ICacheEvent> observer)
             {
-                if (node.BeforeSubscribe is { } before)
-                {
-                    node.BeforeSubscribe = null;
-                    before();
-                }
-
+                Subscribing();
                 lock (node.Subscribers)
                 {
                     node.Subscribers.Add(observer);
@@ -472,6 +486,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                     return null;
                 }
 
+                Subscribing();
                 lock (node.Subscribers)
                 {
                     node.Subscribers.Add(observer);
@@ -484,6 +499,15 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
             public void Dispose()
             {
+            }
+
+            private void Subscribing()
+            {
+                if (node.BeforeSubscribe is { } before)
+                {
+                    node.BeforeSubscribe = null;
+                    before();
+                }
             }
         }
 
