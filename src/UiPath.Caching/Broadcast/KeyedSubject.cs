@@ -16,6 +16,9 @@ internal sealed partial class KeyedSubject<T>(ILogger logger, TimeSpan? slowObse
     // Replaced whole under the keyed lock, so a dispatch reads it without allocating.
     private volatile IObserver<T>[] _firstObservers = [];
 
+    // Told after the observers of the event's key and before the observers with no place: one of them stands in for the keyed observers of many keys.
+    private volatile IObserver<T>[] _afterKeyObservers = [];
+
     public IDisposable Subscribe(IObserver<T> observer) =>
         Add(observer, out var key) ? new Subscription(this, key, observer) : Disposable.Empty;
 
@@ -46,6 +49,11 @@ internal sealed partial class KeyedSubject<T>(ILogger logger, TimeSpan? slowObse
             {
                 SafeOnNext(observer, value);
             }
+        }
+
+        foreach (var after in _afterKeyObservers)
+        {
+            SafeOnNext(after, value);
         }
 
         foreach (var kvp in _broadcastObservers)
@@ -79,6 +87,11 @@ internal sealed partial class KeyedSubject<T>(ILogger logger, TimeSpan? slowObse
             CompleteIfRemoved(null, first);
         }
 
+        foreach (var after in _afterKeyObservers)
+        {
+            CompleteIfRemoved(null, after);
+        }
+
         foreach (var kvp in _broadcastObservers)
         {
             CompleteIfRemoved(null, kvp.Key);
@@ -95,6 +108,29 @@ internal sealed partial class KeyedSubject<T>(ILogger logger, TimeSpan? slowObse
 
     /// <summary>Removes an observer that <see cref="Attach"/> added. Removing one that already left does nothing.</summary>
     internal void Detach(ITopicObserver<T> observer) => TryRemove(observer.Key, observer);
+
+    /// <summary>
+    /// Subscribes an observer that stands in for the keyed observers of many keys. It is told every event and every loss where they are:
+    /// after the observers with a place and the observers of the event's key, and before the observers with no place.
+    /// </summary>
+    internal IDisposable SubscribeAfterKeys(IObserver<T> observer)
+    {
+        if (_completed)
+        {
+            SafeOnCompleted(observer);
+            return Disposable.Empty;
+        }
+
+        lock (_keyedLock)
+        {
+            if (Array.IndexOf(_afterKeyObservers, observer) < 0)
+            {
+                _afterKeyObservers = [.. _afterKeyObservers, observer];
+            }
+        }
+
+        return CompletedMeanwhile(null, observer) ? Disposable.Empty : new Subscription(this, null, observer);
+    }
 
     private static object Append(object current, IObserver<T> added)
     {
@@ -126,6 +162,11 @@ internal sealed partial class KeyedSubject<T>(ILogger logger, TimeSpan? slowObse
             {
                 Tell(observer, reason, invalidation, carried);
             }
+        }
+
+        foreach (var after in _afterKeyObservers)
+        {
+            Tell(after, reason, invalidation, carried);
         }
 
         foreach (var kvp in _broadcastObservers)
@@ -262,7 +303,7 @@ internal sealed partial class KeyedSubject<T>(ILogger logger, TimeSpan? slowObse
     {
         if (key is null)
         {
-            return observer is ITopicObserver<T> ? TryRemoveFirst(observer) : _broadcastObservers.TryRemove(observer, out _);
+            return observer is ITopicObserver<T> ? TryRemoveFirst(observer) : _broadcastObservers.TryRemove(observer, out _) || TryRemoveAfterKeys(observer);
         }
 
         lock (_keyedLock)
@@ -316,6 +357,27 @@ internal sealed partial class KeyedSubject<T>(ILogger logger, TimeSpan? slowObse
             }
 
             _firstObservers = [.. current[..index], .. current[(index + 1)..]];
+            return true;
+        }
+    }
+
+    private bool TryRemoveAfterKeys(IObserver<T> observer)
+    {
+        if (_afterKeyObservers.Length == 0)
+        {
+            return false;
+        }
+
+        lock (_keyedLock)
+        {
+            var current = _afterKeyObservers;
+            var index = Array.IndexOf(current, observer);
+            if (index < 0)
+            {
+                return false;
+            }
+
+            _afterKeyObservers = [.. current[..index], .. current[(index + 1)..]];
             return true;
         }
     }

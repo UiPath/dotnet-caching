@@ -51,6 +51,9 @@ internal abstract partial class MemoryCacheSetter(
     /// <summary>On a layered string cache with a shared tier: an event never rebuilds the entry it changes.</summary>
     internal bool DropsOnRefreshEvent { get; init; }
 
+    /// <summary>The library's own factory made the memory cache; one of another factory may track linked entries, whose tokens an entry made from them needs.</summary>
+    internal bool OwnMemoryCache { get; init; }
+
     /// <summary>Records the local deadline for snapshots on a local-only string cache.</summary>
     internal bool RecordsLocalDeadline { get; init; }
 
@@ -93,6 +96,13 @@ internal abstract partial class MemoryCacheSetter(
         try
         {
             var topic = topicProvider.Create(options.TopicKey);
+
+            // Over a shared tier an event never rebuilds the entry it changes, so the entry needs no token of its own until an event reaches it.
+            if (DropsOnRefreshEvent && item is CacheEntryFactory.LocalEntry local && SetShared(options, item, local, entryType, maxExpiration, refresh, topic, kept, commit, out deadline, out size) is { } shared)
+            {
+                return shared;
+            }
+
             RefreshMetadataState? state = null;
             if (changeTokenFactory is IMaskedChangeTokenFactory masked)
             {
@@ -115,7 +125,8 @@ internal abstract partial class MemoryCacheSetter(
 
             // Filled in place rather than through MemoryCacheEntryOptions, which is copied into the entry and discarded.
             // The entry is committed when disposed, and only once its value is set, so a throw before that stores nothing.
-            using (var entry = memoryCache.CreateEntry(options.CacheKey.Name))
+            var entry = memoryCache.CreateEntry(options.CacheKey.Name);
+            try
             {
                 entry.AbsoluteExpiration = deadline = GetCacheExpiration(options.Expiration, maxExpiration);
                 if (wired)
@@ -142,6 +153,10 @@ internal abstract partial class MemoryCacheSetter(
 
                 entry.Value = item;
                 commit?.Hold(entry, state);
+            }
+            finally
+            {
+                Commit(entry, options.CacheKey.Name);
             }
 
             // The cache detaches, and so disposes, the token of an entry it replaces or removes. An entry that lost the commit to a concurrent write, or expired on insert, is released only by its eviction callback on the thread pool, and a rewritten key piles those up while the pool is busy: released here instead.

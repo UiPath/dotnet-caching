@@ -234,6 +234,18 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         /// <summary>Runs once, on the subscribing thread, before the next observer is subscribed to the node's topic.</summary>
         public Action? BeforeSubscribe { get; set; }
 
+        /// <summary>Whether any entry took a change token of its own: none does while one observer hears the topic for all of them.</summary>
+        public bool TookTokens
+        {
+            get
+            {
+                lock (Subscribers)
+                {
+                    return Subscribers.Exists(observer => observer is ICacheChangeToken);
+                }
+            }
+        }
+
         /// <summary>The node's local tier.</summary>
         public IMemoryCache Local { get; private set; } = null!;
 
@@ -297,7 +309,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         {
             if (peers.ListableLocal)
             {
-                return new PlainMemoryCacheFactory(this, clock);
+                return peers.StoresAgain ? new PlainStoringMemoryCacheFactory(this, clock) : new PlainMemoryCacheFactory(this, clock);
             }
 
             return peers.StoresAgain ? new StoringMemoryCacheFactory(this, clock) : new KeptMemoryCacheFactory(this, clock);
@@ -327,7 +339,15 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             public IMemoryCache Get(IMemoryCacheOptions memoryOptions) => node.Local = new HookedMemoryCache(node, _inner.Get(memoryOptions));
         }
 
-        private sealed class PlainMemoryCacheFactory(Node node, TimeProvider clock) : IMemoryCacheFactory
+        // As the library's own factory, whose caches move a deadline in place.
+        private sealed class PlainMemoryCacheFactory(Node node, TimeProvider clock) : IMemoryCacheFactory, IExtendsInPlace
+        {
+            private readonly MemoryCacheFactory _inner = new(clock, NullLoggerFactory.Instance);
+
+            public IMemoryCache Get(IMemoryCacheOptions memoryOptions) => node.Local = _inner.Get(memoryOptions);
+        }
+
+        private sealed class PlainStoringMemoryCacheFactory(Node node, TimeProvider clock) : IMemoryCacheFactory
         {
             private readonly MemoryCacheFactory _inner = new(clock, NullLoggerFactory.Instance);
 
@@ -434,7 +454,8 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             }
         }
 
-        private sealed class NodeTopic(Node node, CachePeers peers) : ITopic<ICacheEvent>
+        // Over the library's own subject, so it tells its observers in the order the built-in topics promise: a node whose local tier is the library's memory cache keeps one observer for all its entries, as it does over those topics.
+        private sealed class NodeTopic(Node node, CachePeers peers) : ITopic<ICacheEvent>, IDetachableTopic<ICacheEvent>
         {
             public TopicKey TopicKey { get; } = new("topic");
 
@@ -442,12 +463,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
             public IDisposable Subscribe(IObserver<ICacheEvent> observer)
             {
-                if (node.BeforeSubscribe is { } before)
-                {
-                    node.BeforeSubscribe = null;
-                    before();
-                }
-
+                Subscribing();
                 lock (node.Subscribers)
                 {
                     node.Subscribers.Add(observer);
@@ -456,10 +472,42 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                 return new Recorded(node, observer, node.Subject.Subscribe(observer));
             }
 
+            // A token subscribes, so the tests see it join and leave.
+            public bool TryAttach(ITopicObserver<ICacheEvent> observer) => false;
+
+            public void Detach(ITopicObserver<ICacheEvent> observer)
+            {
+            }
+
+            public IDisposable? SubscribeAfterKeys(IObserver<ICacheEvent> observer)
+            {
+                if (observer is ITopicObserver<ICacheEvent>)
+                {
+                    return null;
+                }
+
+                Subscribing();
+                lock (node.Subscribers)
+                {
+                    node.Subscribers.Add(observer);
+                }
+
+                return new Recorded(node, observer, node.Subject.SubscribeAfterKeys(observer));
+            }
+
             public ValueTask<bool> PublishAsync(ICacheEvent @event, CancellationToken token = default) => peers.Publish(node, @event);
 
             public void Dispose()
             {
+            }
+
+            private void Subscribing()
+            {
+                if (node.BeforeSubscribe is { } before)
+                {
+                    node.BeforeSubscribe = null;
+                    before();
+                }
             }
         }
 

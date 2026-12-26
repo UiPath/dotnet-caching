@@ -23,6 +23,9 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
     /// <summary>Whether each node's local tier cannot move a deadline in place, so a promotion stores its entry again; read when the node is built.</summary>
     public bool StoresAgain { get; set; }
 
+    /// <summary>Whether each node's local tier is the library's own memory cache, with none of the hooks here; read when the node is built.</summary>
+    public bool ListableLocal { get; set; }
+
     public Node Add(string name, bool peerFieldUpdates = true, int maxFields = 16, int maxBytes = 1024, bool monitorsConnection = false, Telemetry.RecordingTelemetryProvider? telemetry = null, TimeSpan? timeout = null, TimeProvider? clock = null, TimeSpan? repeatInvalidationAfter = null, bool shared = true, ICacheEntryFactory? entries = null)
     {
         var node = new Node(this, name, peerFieldUpdates, maxFields, maxBytes, monitorsConnection, telemetry, timeout, clock ?? defaultClock ?? new ManualTimeProvider(DateTimeOffset.UnixEpoch), repeatInvalidationAfter, shared, entries);
@@ -316,7 +319,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             Cache = RunTables.Track(new MultilayerHashCache(
                 shared ? KnownCacheProviderNames.InMemoryRedis : KnownCacheProviderNames.InMemory,
                 shared ? inner : NullHashCache.Instance,
-                cluster.StoresAgain ? new StoringMemoryCacheFactory(this, clock) : new KeptMemoryCacheFactory(this, clock),
+                LocalFactory(cluster, clock),
                 tokens,
                 topics,
                 events,
@@ -382,6 +385,16 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             Subject.Dispose();
         }
 
+        private IMemoryCacheFactory LocalFactory(PeerCluster cluster, TimeProvider clock)
+        {
+            if (cluster.ListableLocal)
+            {
+                return new PlainMemoryCacheFactory(this, clock);
+            }
+
+            return cluster.StoresAgain ? new StoringMemoryCacheFactory(this, clock) : new KeptMemoryCacheFactory(this, clock);
+        }
+
         private sealed class KeptMemoryCacheFactory(Node node, TimeProvider clock) : IMemoryCacheFactory, IExtendsInPlace
         {
             private readonly MemoryCacheFactory _inner = new(clock, NullLoggerFactory.Instance);
@@ -394,6 +407,13 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             private readonly MemoryCacheFactory _inner = new(clock, NullLoggerFactory.Instance);
 
             public IMemoryCache Get(IMemoryCacheOptions memoryOptions) => node.Local = new HookedMemoryCache(node, _inner.Get(memoryOptions));
+        }
+
+        private sealed class PlainMemoryCacheFactory(Node node, TimeProvider clock) : IMemoryCacheFactory, IExtendsInPlace
+        {
+            private readonly MemoryCacheFactory _inner = new(clock, NullLoggerFactory.Instance);
+
+            public IMemoryCache Get(IMemoryCacheOptions memoryOptions) => node.Local = _inner.Get(memoryOptions);
         }
 
         private sealed class HookedMemoryCache(Node node, IMemoryCache inner) : IMemoryCache
@@ -426,7 +446,8 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             public void Dispose() => inner.Dispose();
         }
 
-        private sealed class NodeTopic(Node node, PeerCluster cluster) : ITopic<ICacheEvent>
+        // Takes one observer for all the entries of a cache, as the built-in topics do.
+        private sealed class NodeTopic(Node node, PeerCluster cluster) : ITopic<ICacheEvent>, IDetachableTopic<ICacheEvent>
         {
             public TopicKey TopicKey { get; } = new("topic");
 
@@ -453,6 +474,23 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
                 }
 
                 return subscription;
+            }
+
+            // A token subscribes, so the tests see it join and leave.
+            public bool TryAttach(ITopicObserver<ICacheEvent> observer) => false;
+
+            public void Detach(ITopicObserver<ICacheEvent> observer)
+            {
+            }
+
+            public IDisposable? SubscribeAfterKeys(IObserver<ICacheEvent> observer)
+            {
+                lock (node.Subscribers)
+                {
+                    node.Subscribers.Add(observer);
+                }
+
+                return new RecordedSubscription(node, observer, node.Subject.SubscribeAfterKeys(observer));
             }
 
             public ValueTask<bool> PublishAsync(ICacheEvent @event, CancellationToken token = default) => cluster.Publish(node, @event);

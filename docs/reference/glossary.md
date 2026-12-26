@@ -24,7 +24,7 @@ Per-cache-instance settings, resolved at `ICache<T>` construction by name (defau
 
 ### Change token
 
-The per-entry mechanism that drops one local entry when an invalidation arrives for its key, or when events were missed.
+The mechanism that drops one local entry when an invalidation arrives for its key, or when events were missed. A layered string cache keeps one observer on a topic for all its entries and finds the entry of an event by its key; an entry gets a token of its own when its first event arrives. Entries of the other kinds carry their token from the store on.
 
 ### Cooldown
 

@@ -250,6 +250,45 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         Volatile.Read(ref missed).Should().Be(1, "the group is not read again in between");
     }
 
+    [Theory]
+    [InlineData(true, "other", 2)]
+    [InlineData(true, "own", 1)]
+    [InlineData(false, "other", 1)]
+    public async Task A_group_lost_before_its_first_entry_and_made_again_at_the_head_reports_what_it_skipped_to_one_that_joined_before(bool joined, string skipped, int losses)
+    {
+        // The group goes, the first create fails, and the group is made at the head after another node added an entry. The one subscriber never joins again.
+        ScriptsUnavailable();
+        var (reads, creates, missed) = (0, 0, 0);
+        _database.StreamReadGroupAsync(_context.Topic, _context.ConsumerGroup, _context.ConsumerName, ">", _context.PollBatchSize)
+            .ReturnsForAnyArgs(StreamReads.NewOnly(_ => Interlocked.Increment(ref reads) is 2 or 3
+                ? Task.FromException<StreamEntry[]>(new RedisException("NOGROUP No such key or consumer group"))
+                : Task.FromResult(Array.Empty<StreamEntry>())));
+        HeadAt(NowMs);
+        _database.ExecuteAsync("XGROUP", Arg.Any<object[]>())
+            .Returns(_ => Interlocked.Increment(ref creates) == 1
+                ? Task.FromException<RedisResult>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "down"))
+                : Task.FromResult(RedisResult.Create((RedisValue)"OK")));
+        SkippedEntries(skipped);
+
+        using var sut = CreateSut(Channel.CreateUnbounded<ICacheEvent>().Writer, _logger, onMessagesMissed: () => Interlocked.Increment(ref missed));
+        await ReaderWaitsAsync();
+        if (joined)
+        {
+            sut.MarkSubscribed();
+        }
+
+        (await PollUntilAsync(() => Volatile.Read(ref creates) == 1 && Volatile.Read(ref missed) == 1)).Should().BeTrue("the loss of the group is reported when it is found");
+        (await PollUntilAsync(() => Volatile.Read(ref reads) >= 4)).Should().BeTrue("the reader made the group and read again");
+        Volatile.Read(ref creates).Should().Be(2);
+        if (!joined)
+        {
+            sut.MarkSubscribed();
+        }
+
+        (await PollUntilAsync(() => Volatile.Read(ref reads) >= 5)).Should().BeTrue();
+        Volatile.Read(ref missed).Should().Be(losses);
+    }
+
     [Fact]
     public async Task A_read_skipped_for_refused_scripts_is_read_again_at_once_and_tells_the_waiter_nothing()
     {
@@ -703,10 +742,9 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
         waiter.Signal();
         (await WaitUntil(() => _database.ReceivedCalls().Any(c => c.GetMethodInfo().Name == nameof(IDatabase.StreamCreateConsumerGroupAsync)))).Should().BeTrue("the wake read met NOGROUP");
         waiter.Signal();
-        (await WaitUntil(() => Volatile.Read(ref reads) == 2)).Should().BeTrue("the loss was reported, so the recreated group's first read is plain");
-        waiter.Signal();
 
         (await WaitUntil(() => checks.Count == 3)).Should().BeTrue();
+        Volatile.Read(ref reads).Should().Be(1, "what the subscriber stored since the loss relies on the recreated group, so its first read is checked");
         checks.Should().Equal([1, 0, 1], "the recreated group's position comes from the server, however recent the last check was");
     }
 
@@ -1041,10 +1079,12 @@ public class RedisStreamSubjectWriterTests : IAsyncLifetime
             .ReturnsForAnyArgs(StreamReads.NewOnly(_ => Interlocked.Increment(ref reads) is 2 or 3
                 ? Task.FromException<StreamEntry[]>(new RedisException("NOGROUP No such key or consumer group"))
                 : Task.FromResult(Array.Empty<StreamEntry>())));
-        _database.StreamCreateConsumerGroupAsync(_context.Topic, _context.ConsumerGroup, Arg.Any<RedisValue?>())
-            .ReturnsForAnyArgs(_ => Interlocked.Increment(ref creates) == 1
-                ? Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "down"))
-                : Task.FromResult(true));
+        // The newest entry is older than the loss, so the group made at the head skips nothing.
+        HeadAt(NowMs - 60_000, serverMs: NowMs);
+        _database.ExecuteAsync("XGROUP", Arg.Any<object[]>())
+            .Returns(_ => Interlocked.Increment(ref creates) == 1
+                ? Task.FromException<RedisResult>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "down"))
+                : Task.FromResult(RedisResult.Create((RedisValue)"OK")));
 
         using var sut = CreateSut(Channel.CreateUnbounded<ICacheEvent>().Writer, _logger, onMessagesMissed: () => Interlocked.Increment(ref missed));
         sut.MarkSubscribed();

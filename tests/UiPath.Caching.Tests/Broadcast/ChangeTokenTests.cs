@@ -1124,6 +1124,8 @@ public sealed class ChangeTokenTests : IAsyncLifetime
 
         public void Detach(ITopicObserver<ICacheEvent> observer) => Detached.Add(observer);
 
+        public IDisposable? SubscribeAfterKeys(IObserver<ICacheEvent> observer) => null;
+
         public ValueTask<bool> PublishAsync(ICacheEvent @event, CancellationToken token = default) => new(true);
 
         public void Dispose() => Disposed = true;

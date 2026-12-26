@@ -301,6 +301,31 @@ public class StreamsFallbackTopicTests : IDisposable
     }
 
     [Fact]
+    public void An_observer_after_the_keys_is_told_between_the_keyed_and_the_broadcast_ones_until_it_leaves()
+    {
+        var sut = Create();
+        IDetachableTopic<ICacheEvent> detachable = sut;
+        List<string> order = [];
+        sut.Subscribe(new Observer(order, "broadcast"));
+        var after = new Observer(order, "after");
+        var subscription = detachable.SubscribeAfterKeys(after);
+        sut.Subscribe(new KeyedObserver("k", order, "keyed"));
+        sut.Subscribe(new FirstObserver(order, "first"));
+        after.Missed.Clear();
+
+        _streams.Subscribers.Single().OnNext(Event("k"));
+        ((IMissedEventsObserver)_streams.Subscribers.Single()).OnEventsMissed(MissedEventsReason.Lost);
+        subscription!.Dispose();
+        _streams.Subscribers.Single().OnNext(Event("k"));
+
+        order.Should().Equal("first", "keyed", "after", "broadcast", "first", "keyed", "broadcast");
+        after.Missed.Should().Equal(MissedEventsReason.Lost);
+        detachable.SubscribeAfterKeys(new KeyedObserver("k")).Should().BeNull("an observer with a place joins as one");
+        sut.Dispose();
+        FluentActions.Invoking(() => detachable.SubscribeAfterKeys(new Observer())).Should().Throw<ObjectDisposedException>("a disposed topic takes no observer, as Subscribe does not");
+    }
+
+    [Fact]
     public void First_and_keyed_observers_are_told_before_the_broadcast_ones()
     {
         var sut = Create();

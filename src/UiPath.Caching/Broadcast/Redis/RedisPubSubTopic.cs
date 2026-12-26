@@ -131,6 +131,20 @@ public sealed partial class RedisPubSubTopic<T> : ITopic<T>, ITopicSubscriptionS
 
     void IDetachableTopic<T>.Detach(ITopicObserver<T> observer) => (_subject as KeyedSubject<T>)?.Detach(observer);
 
+    IDisposable? IDetachableTopic<T>.SubscribeAfterKeys(IObserver<T> observer)
+    {
+        // A subject from outside the library tells its observers in its own order.
+        if (_subject is not KeyedSubject<T> keyed || observer is ITopicObserver<T>)
+        {
+            return null;
+        }
+
+        var mark = _subscriber.MarkSubscribed();
+        var subscription = keyed.SubscribeAfterKeys(observer);
+        TellActivatedSince(mark, observer);
+        return subscription;
+    }
+
     [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<bool> PublishAsync(T @event, CancellationToken token = default)
     {

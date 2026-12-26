@@ -755,6 +755,97 @@ public class KeyedSubjectTests
     }
 
     [Fact]
+    public void An_observer_after_the_keys_hears_every_event_after_the_key_s_observers_and_before_the_broadcast_ones()
+    {
+        var order = new List<string>();
+        _sut.Subscribe(new OrderObserver("broadcast", order));
+        _sut.SubscribeAfterKeys(new OrderObserver("after", order));
+        _sut.Subscribe(new KeyedOrderObserver("keyed", order, "key1"));
+        _sut.Subscribe(new FirstObserver(order));
+        _sut.Subscribe(new OrderObserver("late", order));
+
+        _sut.OnNext(CreateEvent("key1"));
+        order.Should().StartWith(["first", "keyed", "after"]).And.HaveCount(5);
+        order.Clear();
+        _sut.OnNext(CreateEvent("key2"));
+        order.Should().StartWith(["first", "after"]).And.HaveCount(4);
+        order.Clear();
+        _sut.OnNext(CreateEvent(null));
+
+        order.Should().StartWith(["first", "after"]).And.HaveCount(4);
+    }
+
+    [Fact]
+    public void An_observer_after_the_keys_hears_a_loss_and_a_topic_invalidation_after_the_key_s_observers()
+    {
+        var order = new List<string>();
+        _sut.Subscribe(new OrderObserver("broadcast", order));
+        _sut.SubscribeAfterKeys(new OrderObserver("after", order));
+        _sut.Subscribe(new KeyedOrderObserver("keyed", order, "key1"));
+        _sut.Subscribe(new FirstObserver(order));
+
+        _sut.Invalidate(MissedEventsReason.Lost);
+        _sut.OnNext(CreateInvalidation());
+
+        order.Should().Equal("first-missed", "keyed-missed", "after-missed", "broadcast-missed", "first-missed", "keyed-missed", "after-missed", "broadcast-missed");
+    }
+
+    [Fact]
+    public void An_observer_after_the_keys_is_subscribed_once_and_leaves_with_its_subscription()
+    {
+        var order = new List<string>();
+        var after = new OrderObserver("after", order);
+        var subscription = _sut.SubscribeAfterKeys(after);
+        using var again = _sut.SubscribeAfterKeys(after);
+        using var other = _sut.SubscribeAfterKeys(new OrderObserver("other", order));
+
+        _sut.OnNext(CreateEvent("key1"));
+        order.Should().Equal("after", "other");
+        subscription.Dispose();
+        subscription.Dispose();
+        _sut.OnNext(CreateEvent("key1"));
+        _sut.OnCompleted();
+
+        order.Should().Equal("after", "other", "other");
+        after.Completions.Should().Be(0);
+    }
+
+    [Fact]
+    public void An_observer_after_the_keys_is_completed_once_with_the_subject_or_as_it_joins_a_completed_one()
+    {
+        var order = new List<string>();
+        var after = new OrderObserver("after", order);
+        var subscription = _sut.SubscribeAfterKeys(after);
+
+        _sut.OnCompleted();
+        _sut.OnCompleted();
+        subscription.Dispose();
+        var late = new OrderObserver("late", order);
+        using var joined = _sut.SubscribeAfterKeys(late);
+        _sut.OnNext(CreateEvent("key1"));
+
+        after.Completions.Should().Be(1);
+        late.Completions.Should().Be(1);
+        order.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void An_observer_after_the_keys_that_throws_does_not_stop_the_broadcast_observers()
+    {
+        var broadcast = new TestBroadcastObserver();
+        _sut.SubscribeAfterKeys(new ThrowingBroadcastObserver());
+        _sut.Subscribe(broadcast);
+
+        _sut.OnNext(CreateEvent("key1"));
+        _sut.Invalidate(MissedEventsReason.Lost);
+        _sut.OnCompleted();
+
+        broadcast.Events.Should().ContainSingle();
+        broadcast.Invalidations.Should().Be(1);
+        broadcast.Completed.Should().BeTrue();
+    }
+
+    [Fact]
     public void A_completed_subject_delivers_no_invalidation()
     {
         var order = new List<string>();

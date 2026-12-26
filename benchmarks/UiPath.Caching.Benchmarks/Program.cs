@@ -96,6 +96,11 @@ public static class Program
             await MemoryMissHarness.RunAsync();
             return;
         }
+        if (args.Length > 0 && args[0] == "entrysize")
+        {
+            await EntrySizeHarness.RunAsync(args.Length > 1 ? args[1] : "127.0.0.1:6379", IntArg(args, 2, 20000), args.Length > 3 ? args[3] : "plain,broadcast,failsafe", args.Length > 4 ? args[4] : "generate,read", IntArg(args, 5, 3));
+            return;
+        }
         if (args.Length > 0 && args[0] == "failsafe-writes")
         {
             FailSafeWriteHarness.Run(IntArg(args, 1, 32), IntArg(args, 2, 8_000_000));

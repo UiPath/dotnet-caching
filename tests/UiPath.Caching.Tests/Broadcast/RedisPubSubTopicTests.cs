@@ -287,6 +287,40 @@ public class RedisPubSubTopicTests(ITestContextAccessor testContextAccessor) : I
     }
 
     [Fact]
+    public async Task A_restored_connection_expires_an_observer_after_the_keys_until_it_leaves()
+    {
+        var sut = await Sut();
+        await WaitForSubscribeAsync();
+        IDetachableTopic<ICacheEvent> detachable = sut;
+        var left = new UnplacedEntry();
+        var kept = new UnplacedEntry();
+        var leaving = detachable.SubscribeAfterKeys(left);
+        using var staying = detachable.SubscribeAfterKeys(kept);
+        staying.Should().NotBeNull();
+        leaving!.Dispose();
+
+        _redisConnector.OnConnectionFailed += Raise.Event<EventHandler>(_redisConnector, EventArgs.Empty);
+        _redisConnector.OnConnectionRestored += Raise.Event<EventHandler>(_redisConnector, EventArgs.Empty);
+
+        await kept.Missed.Task.WaitAsync(testContextAccessor.Current.CancellationToken);
+
+        left.Missed.Task.IsCompleted.Should().BeFalse("it left before the connection came back");
+        detachable.SubscribeAfterKeys(new KeptEntry()).Should().BeNull("an observer with a place joins as one");
+    }
+
+    [Fact]
+    public async Task A_subject_from_outside_the_library_takes_no_observer_after_the_keys()
+    {
+        var subject = new HeldSubject();
+        _fixture.Inject<Func<IEventSubject<ICacheEvent>>>(() => subject);
+        var sut = await Sut();
+
+        ((IDetachableTopic<ICacheEvent>)sut).SubscribeAfterKeys(new UnplacedEntry()).Should().BeNull();
+
+        subject.Joining.IsSet.Should().BeFalse("the topic did not subscribe the observer either");
+    }
+
+    [Fact]
     public async Task A_subject_from_outside_the_library_attaches_no_observer()
     {
         var subject = new HeldSubject();
@@ -452,6 +486,25 @@ public class RedisPubSubTopicTests(ITestContextAccessor testContextAccessor) : I
         }
 
         public void Dispose() => _inner.Dispose();
+    }
+
+    private sealed class UnplacedEntry : IObserver<ICacheEvent>, IMissedEventsObserver
+    {
+        public TaskCompletionSource Missed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void OnNext(ICacheEvent value)
+        {
+        }
+
+        public void OnError(Exception error)
+        {
+        }
+
+        public void OnCompleted()
+        {
+        }
+
+        public void OnEventsMissed(MissedEventsReason reason) => Missed.TrySetResult();
     }
 
     private sealed class KeptEntry : ITopicObserver<ICacheEvent>, IMissedEventsObserver
