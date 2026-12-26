@@ -7,6 +7,16 @@ internal sealed partial class MoveScripts
         return redis.call('DEL', KEYS[1])
         """;
 
+    // ARGV 1 id, 2 nonce, 3 fence life. The type is read in the script that deletes, and a key of another type keeps its fence.
+    private const string BumpDelHashScript = """
+        if redis.call('HGET', KEYS[3], 'id') ~= ARGV[1] then return -1 end
+        local kind = redis.call('TYPE', KEYS[2])
+        if type(kind) == 'table' then kind = kind.ok end
+        if kind ~= 'hash' and kind ~= 'none' then return -21 end
+        redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
+        return redis.call('DEL', KEYS[2])
+        """;
+
     private const string SrcSetScript = """
         if redis.call('HGET', KEYS[2], 'id') ~= ARGV[1] then return -1 end
         if ARGV[4] == 'nx' and redis.call('EXISTS', KEYS[1]) == 1 then return 2 end
@@ -70,6 +80,20 @@ internal sealed partial class MoveScripts
 
             return await HoldsIdentityAsync(control, id).ConfigureAwait(false) ? null : IdentityMismatch;
         }
+    }
+
+    /// <summary>SRCDEL of a source key that must still be a hash: another type is left, with the reply <see cref="WrongKind"/>.</summary>
+    public async Task<long> SourceDeleteHashAsync(RedisKey key, RedisKey control, string id)
+    {
+        var reply = await EvaluateAsync(GuardedDeleteScript, [key, control], [ModeName(DeleteGuard.Identity), id, RedisValue.EmptyString, "hash", "0"]).ConfigureAwait(false);
+        return reply is not null ? (long)reply : await WatchedAsync(() => TryDeleteHashAsync(key, control, id, null)).ConfigureAwait(false);
+    }
+
+    /// <summary>BUMP del of a key that must still be a hash: another type is left with its fence, with the reply <see cref="WrongKind"/>.</summary>
+    public async Task<long> BumpDeleteHashAsync(FencedKeys keys, string id, string nonce, long fenceTtlMilliseconds)
+    {
+        var reply = await EvaluateAsync(BumpDelHashScript, [keys.Fence, keys.Data, keys.Control], [id, nonce, fenceTtlMilliseconds]).ConfigureAwait(false);
+        return reply is not null ? (long)reply : await WatchedAsync(() => TryDeleteHashAsync(keys.Data, keys.Control, id, new FenceBump(keys.Fence, nonce, fenceTtlMilliseconds))).ConfigureAwait(false);
     }
 
     /// <summary>The type of a source key that is no <paramref name="expected"/>, for <see cref="SourceDeleteOtherTypeAsync"/>; null when there is nothing it deletes: the key is gone, or a list, a sorted set or a stream.</summary>
@@ -205,6 +229,47 @@ internal sealed partial class MoveScripts
             // The script checks the identity before it touches the key; so does this.
             return await HoldsIdentityAsync(control, id).ConfigureAwait(false) ? 0 : IdentityMismatch;
         }
+    }
+
+    private async Task<long?> TryDeleteHashAsync(RedisKey key, RedisKey control, string id, FenceBump? fence)
+    {
+        var transaction = _db.CreateTransaction();
+        var queued = new List<Task>();
+        transaction.AddCondition(Condition.HashEqual(control, "id", id));
+
+        // The length read has no answer for a key of another type, and it watches the key until EXEC.
+        transaction.AddCondition(Condition.HashLengthGreaterThan(key, 0));
+        if (fence is { } bump)
+        {
+            queued.Add(transaction.StringSetAsync(bump.Fence, bump.Nonce, TimeSpan.FromMilliseconds(bump.TtlMilliseconds), When.Always, Master));
+        }
+
+        var deleted = transaction.KeyDeleteAsync(key, Master);
+        if (await ExecuteAllAsync(transaction, queued).ConfigureAwait(false))
+        {
+            return await deleted.ConfigureAwait(false) ? 1 : 0;
+        }
+
+        if (!await HoldsIdentityAsync(control, id).ConfigureAwait(false))
+        {
+            return IdentityMismatch;
+        }
+
+        return await _db.KeyTypeAsync(key, Master).ConfigureAwait(false) switch
+        {
+            RedisType.None => fence is { } absent && !await FenceAbsentAsync(key, control, id, absent).ConfigureAwait(false) ? null : 0,
+            RedisType.Hash => null,
+            _ => WrongKind,
+        };
+    }
+
+    // An absent key gets the fence too, as in the script.
+    private Task<bool> FenceAbsentAsync(RedisKey key, RedisKey control, string id, FenceBump bump)
+    {
+        var transaction = _db.CreateTransaction();
+        transaction.AddCondition(Condition.HashEqual(control, "id", id));
+        transaction.AddCondition(Condition.KeyNotExists(key));
+        return ExecuteAllAsync(transaction, [transaction.StringSetAsync(bump.Fence, bump.Nonce, TimeSpan.FromMilliseconds(bump.TtlMilliseconds), When.Always, Master)]);
     }
 
     private async Task<long?> CompareDeleteAttemptAsync(RedisKey key, RedisKey control, string id, RedisValue expected, RedisKey? requiredTarget)

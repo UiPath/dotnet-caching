@@ -4,7 +4,12 @@ namespace UiPath.Caching.Migration;
 internal sealed class FillBox<T>
     where T : class
 {
+    private DateTimeOffset _storedExpiration;
+
     public SourceStaleCandidate<T>? ObservedStale { get; init; }
+
+    /// <summary>The <c>QuietRun</c> of the client from before the read that missed; null when nobody knows it.</summary>
+    public string? ReadIn { get; init; }
 
     /// <summary>The fill lost to what the key holds, whatever that is: a value, a cached null or unreadable bytes. A lost fill is never sent to the other path.</summary>
     public bool Lost { get; set; }
@@ -24,5 +29,9 @@ internal sealed class FillBox<T>
     public bool Uncached { get; set; }
 
     /// <summary>When the stored value expires, as the winner's own read reported it; null for none.</summary>
-    public DateTimeOffset? StoredExpiration { get; set; }
+    public DateTimeOffset? StoredExpiration
+    {
+        get => _storedExpiration == default ? null : _storedExpiration;
+        set => _storedExpiration = value.GetValueOrDefault();
+    }
 }

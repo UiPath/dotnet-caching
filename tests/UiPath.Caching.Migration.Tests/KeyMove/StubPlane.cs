@@ -43,7 +43,20 @@ internal sealed class StubPlane(string registeredGroup, EpochGate gate) : IKeyMo
     /// <summary>The reuse window of the last catch-up.</summary>
     public TimeSpan? Reuse { get; private set; }
 
-    public GroupRules RulesFor(string group) => Rules;
+    /// <summary>Runs once, right after the next look at the rules.</summary>
+    public Action? RulesRead { get; set; }
+
+    public GroupRules RulesFor(string group)
+    {
+        var rules = Rules;
+        if (RulesRead is { } read)
+        {
+            RulesRead = null;
+            read();
+        }
+
+        return rules;
+    }
 
     public async Task CatchUpAsync(string group, TimeSpan reuse, CancellationToken cancellationToken)
     {

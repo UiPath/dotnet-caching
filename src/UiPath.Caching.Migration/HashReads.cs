@@ -9,6 +9,8 @@ internal sealed class HashReads<T>(KeyMoveHashClientParts<T> parts)
 {
     private const CommandFlags Master = CommandFlags.DemandMaster;
 
+    private const int DecidingPage = 10;
+
     /// <summary>A hash that is cached empty on the standard side is the answer when that side caches nulls; on the in-place side it is a miss. A read never applies the caps of a promotion.</summary>
     public static HashRead<T> Interpret(HashSnap snap, IKeyMoveHashCodec<T> codec, bool authoritativeNull = false, string[]? fields = null)
     {
@@ -128,6 +130,45 @@ internal sealed class HashReads<T>(KeyMoveHashClientParts<T> parts)
             return HashSnap.Of(ReadOutcome.Unreadable);
         }
         catch (Exception ex) when (!propagateFailures && (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
+        {
+            return HashSnap.Of(ReadOutcome.Unavailable);
+        }
+    }
+
+    /// <summary>A hash that holds only the first field a whole read stops at, or the last one where it passes them all; it tells what reads make of the key without the whole hash or its life.</summary>
+    public async ValueTask<HashSnap> DecidingFieldAsync(KeyMoveData? data, string key, IKeyMoveHashCodec<T> codec, SchedulePointStep step, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (data is null || !data.IsConnected())
+        {
+            return HashSnap.Of(ReadOutcome.Unavailable);
+        }
+
+        await At(step).ConfigureAwait(false);
+        try
+        {
+            var snap = HashSnap.Of(ReadOutcome.Absent);
+            await foreach (var entry in data.Db.HashScanAsync(key, pageSize: DecidingPage, flags: Master).WithCancellation(cancellationToken).ConfigureAwait(false))
+            {
+                snap = new HashSnap(ReadOutcome.Found, [entry], -1, default, 1);
+                if (!Interpret(snap, codec, authoritativeNull: true).FallsThrough)
+                {
+                    break;
+                }
+            }
+
+            return snap;
+        }
+        catch (RedisServerException ex) when (ex.Message.Contains("WRONGTYPE", StringComparison.OrdinalIgnoreCase))
+        {
+            return HashSnap.Of(ReadOutcome.Unreadable);
+        }
+        catch (Exception ex) when (RedisUtils.IsPermissionError(ex) || RedisUtils.IsUnsupportedCommand(ex))
+        {
+            // The whole read needs other commands, which the server may allow.
+            return await SnapAsync(data, key, replica: false, step, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             return HashSnap.Of(ReadOutcome.Unavailable);
         }

@@ -8,12 +8,23 @@ internal sealed record ActedState(string State, string Direction, long Ep, strin
     /// <summary>The reads of the state the node had made when it evaluated the rules this identity came from; 0 when not stamped.</summary>
     public long Reads { get; init; }
 
-    /// <summary>The move of this identity, new each time the group starts to move or turns back; null where only a control record was read.</summary>
-    public long? MoveId { get; init; }
+    /// <summary>The forward run of the move, the same from its start until copying-back begins or a recovery rebuilds the state; null where the state holds none or only a control record was read.</summary>
+    public string? Run { get; init; }
 
     public static ActedState From(StateRecord record) => new(record.State, record.Direction, record.Ep, record.Id, record.NPop, record.Swept == record.Id)
     {
         AllAcknowledged = record.AllAck == record.Id,
-        MoveId = record.MoveId,
+        Run = RunOf(record),
     };
+
+    private static string? RunOf(StateRecord record)
+    {
+        var run = record.Direction == "rev" ? record.RetiringGeneration : record.ForwardGeneration;
+        if (run.Length == 0)
+        {
+            return null;
+        }
+
+        return record.Field(StateFields.RecoveredAs) is { Length: > 0 } recovery ? $"{run}/{recovery}" : run;
+    }
 }

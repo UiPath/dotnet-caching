@@ -647,6 +647,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         {
             var generation = state.Generation;
             var mark = _core.Tier.Capture(local, _epoch);
+            var readIn = _library.QuietRun;
             var existing = await ReadAsync(key, local, route, mark, pointRead: false, cancellationToken).ConfigureAwait(false);
             if (existing.Found)
             {
@@ -658,7 +659,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             using var origin = made ? default : await OriginAdmission.EnterAsync(Client(existing.Write), _core, _registration.Name, _registration.Group, cancellationToken).ConfigureAwait(false);
             T? value;
             var storage = GeneratedStorage.Both;
-            var guard = new FillGuard(generation, mark.Epoch);
+            var guard = new FillGuard(generation, mark.Epoch, readIn);
             if (existing.Stale is { } candidate && MayServeSourceStale)
             {
                 var load = new SourceFactoryRead(local, state, mark, guard, existing.Write, candidate);
@@ -714,7 +715,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         }
 
         // The key's lock and the write fence protect the fill guard through the send.
-        var box = _library.KeepsStoredOnFill || _inPlaceSource is not null ? new FillBox<T> { ObservedStale = existing.Stale } : null;
+        var box = _library.KeepsStoredOnFill || _inPlaceSource is not null ? new FillBox<T> { ObservedStale = existing.Stale, ReadIn = loaded.Guard.ReadIn } : null;
         var sent = await FillAsync(loaded.Key, value, expiry, route, loaded.Guard, box, cancellationToken).ConfigureAwait(false);
         if (_inPlaceSource is not null && box is { GuardRejected: true })
         {
@@ -1421,7 +1422,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         _core.LogPublishFailed(_registration.Name);
     }
 
-    private readonly record struct FillGuard(long Generation, long Epoch);
+    private readonly record struct FillGuard(long Generation, long Epoch, string? ReadIn = null);
 
     private readonly record struct LoadedKey(string Key, LocalKey Local, KeyState State, FillMark Mark, FillGuard Guard);
 

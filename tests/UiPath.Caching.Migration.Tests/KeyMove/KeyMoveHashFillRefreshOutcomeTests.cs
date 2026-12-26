@@ -20,7 +20,7 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
         await using var kit = await StagedAsync(options: new KeyMoveOptions { AdmissionPoll = TimeSpan.FromMilliseconds(5), MaxReruns = 2 });
         await kit.Kit.MoveGateAsync();
 
-        var refused = kit.Client.FillAsync("k", Items(), Fill(), null, Ct).AsTask();
+        var refused = kit.Client.FillAsync("k", Items(), Fill(), Box(kit), Ct).AsTask();
         await kit.Kit.Time.AdvanceNextTimerWhileRunningAsync(refused, Ct);
         await kit.Kit.Time.AdvanceNextTimerWhileRunningAsync(refused, Ct);
         await Assert.ThrowsAsync<CacheUnavailableException>(() => refused);
@@ -34,7 +34,7 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
         await using var kit = await StagedAsync(options: new KeyMoveOptions { AdmissionPoll = TimeSpan.FromMilliseconds(20), MaxReruns = 100 });
         await kit.Kit.MoveGateAsync();
 
-        var fill = kit.Client.FillAsync("k", Items(), Fill(), null, Ct).AsTask();
+        var fill = kit.Client.FillAsync("k", Items(), Fill(), Box(kit), Ct).AsTask();
         var admission = await kit.Kit.Time.NextTimerWhileRunningAsync(fill, Ct);
         fill.IsCompleted.Should().BeFalse("the fill waits for the rules to follow the gate");
         kit.Kit.ApplyRules("S3");
@@ -49,9 +49,9 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
     {
         await using var kit = await StagedAsync();
 
-        (await kit.Client.FillAsync("k", Items(), Fill(kit.Kit.Clock.ToDateTimeOffset(TimeSpan.FromMinutes(-1))), null, Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+        (await kit.Client.FillAsync("k", Items(), Fill(kit.Kit.Clock.ToDateTimeOffset(TimeSpan.FromMinutes(-1))), Box(kit), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
         kit.Kit.Connected = false;
-        (await kit.Client.FillAsync("k", Items(), Fill(), null, Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+        (await kit.Client.FillAsync("k", Items(), Fill(), Box(kit), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
 
         kit.Kit.Connected = true;
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
@@ -62,7 +62,7 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
     {
         await using var kit = await StagedAsync(standard: new FaultyEncoder());
 
-        (await kit.Client.FillAsync("k", Items(), Fill(), null, Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+        (await kit.Client.FillAsync("k", Items(), Fill(), Box(kit), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
 
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
         (await StagingKeysAsync(kit)).Should().BeEmpty();
@@ -73,7 +73,7 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
     {
         await using var kit = await StagedAsync(interceptDb: db => InterceptingProxy.Wrap(db, ShortStaging));
 
-        (await kit.Client.FillAsync("k", Items(), Fill(), null, Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+        (await kit.Client.FillAsync("k", Items(), Fill(), Box(kit), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
 
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
         (await StagingKeysAsync(kit)).Should().BeEmpty();
@@ -90,7 +90,7 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
             return Task.CompletedTask;
         };
 
-        var result = await kit.Client.FillAsync("k", Items(), Fill(), null, Ct);
+        var result = await kit.Client.FillAsync("k", Items(), Fill(), Box(kit), Ct);
 
         freezer!.Frozen = false;
         result.Outcome.Should().Be(WriteOutcome.Unknown);
@@ -112,13 +112,13 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
             return Task.CompletedTask;
         };
 
-        (await kit.Client.FillAsync("k", Items(), Fill(clock.GetUtcNow().AddMinutes(1)), null, Ct)).Outcome.Should().Be(WriteOutcome.NotSent, "the client judges the deadline itself");
+        (await kit.Client.FillAsync("k", Items(), Fill(clock.GetUtcNow().AddMinutes(1)), Box(kit), Ct)).Outcome.Should().Be(WriteOutcome.NotSent, "the client judges the deadline itself");
 
         await using var late = await StagedAsync();
         var behind = late.Kit.Time;
         behind.UtcOffset = TimeSpan.FromSeconds(-2);
 
-        (await late.Client.FillAsync("k", Items(), Fill(behind.ToDateTimeOffset(TimeSpan.FromSeconds(1))), null, Ct)).Outcome.Should().Be(WriteOutcome.NotSent, "the script refuses a fill whose deadline has passed");
+        (await late.Client.FillAsync("k", Items(), Fill(behind.ToDateTimeOffset(TimeSpan.FromSeconds(1))), Box(kit), Ct)).Outcome.Should().Be(WriteOutcome.NotSent, "the script refuses a fill whose deadline has passed");
         (await late.Kit.ExistsAsync(late.N("k"))).Should().BeFalse();
         (await StagingKeysAsync(late)).Should().BeEmpty();
     }
@@ -145,7 +145,7 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
             }
         };
 
-        var result = await kit.Client.FillAsync("k", Items(), Fill(), null, Ct);
+        var result = await kit.Client.FillAsync("k", Items(), Fill(), Box(kit), Ct);
 
         result.Outcome.Should().Be(WriteOutcome.Committed);
         kit.Plain.Fills.Should().Be(unmanaged ? 1 : 0);
@@ -165,7 +165,7 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
             }
         };
 
-        (await kit.Client.FillAsync("k", Items(), Fill(), null, Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+        (await kit.Client.FillAsync("k", Items(), Fill(), Box(kit), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
         (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
         (await StagingKeysAsync(kit)).Should().BeEmpty();
     }
@@ -219,7 +219,7 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
     [InlineData("again")]
     [InlineData("exhausted")]
     [InlineData("unmanaged")]
-    public async Task A_refresh_refused_by_a_new_identity_runs_again_ends_not_sent_when_the_reruns_are_used_up_and_goes_plain_when_unmanaged(string ending)
+    public async Task A_refresh_refused_by_a_new_identity_runs_again_ends_unknown_when_the_reruns_are_used_up_after_the_delete_of_L_and_goes_plain_when_unmanaged(string ending)
     {
         await using var kit = await StagedAsync(options: new KeyMoveOptions { MaxReruns = ending == "exhausted" ? 0 : 3 });
         await kit.SetAsync(kit.N("k"), Original, TimeSpan.FromMinutes(1));
@@ -241,7 +241,7 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
 
         var result = await kit.Client.RefreshAsync("k", CacheExpiry.After(TimeSpan.FromHours(1)), Ct);
 
-        result.Outcome.Should().Be(ending == "exhausted" ? WriteOutcome.NotSent : WriteOutcome.Committed);
+        result.Outcome.Should().Be(ending == "exhausted" ? WriteOutcome.Unknown : WriteOutcome.Committed);
         kit.Plain.Refreshes.Should().Be(ending == "unmanaged" ? 1 : 0);
         var left = (await kit.Db.KeyTimeToLiveAsync(kit.N("k")))!.Value;
         if (ending == "again")
@@ -393,6 +393,9 @@ public sealed class KeyMoveHashFillRefreshOutcomeTests(RedisFixture fixture)
         method.Name == nameof(IDatabase.HashLengthAsync) && args[0] is RedisKey key && key.ToString().Contains(":stg:", StringComparison.Ordinal) ? Task.FromResult(0L) : InterceptingProxy.Proceed;
 
     private static Dictionary<string, Item?> Items() => KeyMoveHashKit.Items([.. Original.Select(e => (e.Key, (string?)e.Value))]);
+
+    // The read was in the run of the fill, so the L beside it is no newer hash.
+    private static HashFillBox<Item> Box(KeyMoveHashKit kit) => new() { ReadIn = kit.Client.QuietRun };
 
     private static HashWriteOptions Fill(DateTimeOffset? deadline = null) => new(HashCacheSetOption.KeyReplace, deadline);
 
