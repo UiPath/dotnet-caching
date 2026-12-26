@@ -72,26 +72,13 @@ internal abstract partial class MemoryCacheSetter
             return null;
         }
 
-        var share = Volatile.Read(ref _lastShare);
-        if (share is not null && !ReferenceEquals(share.Topic, topic))
-        {
-            share = null;
-        }
-
-        if (share is { Refused: true })
-        {
-            return null;
-        }
-
         var key = options.CacheKey;
         var name = key.Name;
         var hash = Hash(name);
 
         // Where a token of the entry's own would join the topic, and before the topic's observer joins it when this store is its first: an event or a loss told from here on moves what is read here.
         var generation = sharing.Generation(hash);
-        var losses = share?.Losses ?? 0;
-        share ??= Subscribe(sharing, topic, out losses);
-        if (share is null)
+        if (ShareOf(sharing, topic, out var losses) is not { } share)
         {
             return null;
         }
@@ -209,6 +196,18 @@ internal abstract partial class MemoryCacheSetter
             _sharingOff = true;
             return null;
         }
+    }
+
+    /// <summary>The topic's observer, the one used last when it is the topic's; null when the topic cannot have one. A loss told from here on is after <paramref name="losses"/>.</summary>
+    private TopicShare? ShareOf(Sharing sharing, ITopic<ICacheEvent> topic, out long losses)
+    {
+        if (Volatile.Read(ref _lastShare) is { } last && ReferenceEquals(last.Topic, topic))
+        {
+            losses = last.Losses;
+            return last.Refused ? null : last;
+        }
+
+        return Subscribe(sharing, topic, out losses);
     }
 
     /// <summary>The topic's observer, made and joined to the topic by the first store under it; null when the topic cannot have one. A loss told while the store waits here, or while the observer joins, is after <paramref name="losses"/>.</summary>
@@ -547,13 +546,13 @@ internal abstract partial class MemoryCacheSetter
     }
 
     /// <summary>The cache's one observer of a topic. It has no place on the topic, so the library's subject tells it after the observers that have one.</summary>
-    private sealed class TopicShare(Sharing sharing, ITopic<ICacheEvent> topic) : IObserver<ICacheEvent>, IMissedEventsObserver
+    private sealed class TopicShare(Sharing owner, ITopic<ICacheEvent> topic) : IObserver<ICacheEvent>, IMissedEventsObserver
     {
         // The registrations handed out last. A cache stores few kinds of entries, so its entries share a handful of them.
         private readonly SharedRegistration?[] _recent = new SharedRegistration?[4];
 
         // The way to the cache; null once ended, since an entry that a caller keeps points here.
-        private Sharing? _sharing = sharing;
+        private Sharing? _sharing = owner;
         private long _losses;
         private IDisposable? _subscription;
         private int _next;
