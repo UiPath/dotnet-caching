@@ -212,6 +212,64 @@ public class PeerTokenCallbackTests
         (await ReadAsync(node)).Should().BeEquivalentTo(c.Redis.Fields());
     }
 
+    [Theory]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, true, false, true)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, false, false, true)]
+    [InlineData(false, true, false, true)]
+    public async Task A_merge_goes_with_the_first_hash_when_an_entry_factory_mixes_its_own_entries_with_built_in_ones(bool shared, params bool[] custom)
+    {
+        using var c = new PeerCluster(_clock) { AutoDeliver = false };
+        var entries = new MixedCacheEntryFactory();
+        var (node, other) = (c.Add("a", peerFieldUpdates: false, shared: shared, entries: entries), c.Add("b", peerFieldUpdates: false, shared: shared));
+        entries.Custom = custom[0];
+        await SetAsync(node, Whole, ("a", "1"));
+        var observers = node.Subscribers.ToArray();
+        var removal = await PublishAsync(other, Told.Removal);
+        foreach (var own in custom[1..])
+        {
+            entries.Custom = own;
+            await SetAsync(node, Merge, ("n", "1"));
+            node.Local.TryGetValue(removal.Key!, out var held).Should().BeTrue();
+            (held is not ILocalEntry).Should().Be(own);
+        }
+
+        Tell(observers, Told.Removal, removal);
+
+        (await ReadAsync(node)).Should().BeEquivalentTo(shared ? c.Redis.Fields() : Fields());
+    }
+
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]
+    public async Task A_merge_over_a_refreshed_copy_goes_with_the_replaced_hash_when_an_entry_factory_mixes_its_entries(params bool[] custom)
+    {
+        using var c = new PeerCluster(_clock) { AutoDeliver = false };
+        var entries = new MixedCacheEntryFactory { Custom = custom[0] };
+        var (node, other) = (c.Add("a", peerFieldUpdates: false, entries: entries), c.Add("b", peerFieldUpdates: false));
+        (await node.Cache.SetAsync<string>(Key, Fields(("a", "1")), Whole, Refreshing, Ct)).Should().BeTrue();
+        await node.Cache.GetAsync<string>(Key, Refreshing, Ct);
+        var observers = node.Subscribers.ToArray();
+        await SetAsync(other, Merge, ("m", "1"));
+        entries.Custom = custom[1];
+        c.Deliver(node, other.Published[^1]);
+        await node.Settled(1);
+        node.Local.TryGetValue(other.Published[^1].Key!, out var refreshed).Should().BeTrue();
+        (refreshed is not ILocalEntry).Should().Be(custom[1]);
+        entries.Custom = custom[2];
+        (await node.Cache.SetAsync<string>(Key, Fields(("n", "1")), Merge, Refreshing, Ct)).Should().BeTrue();
+        await SetAsync(other, Merge, ("m", "2"));
+
+        Tell(observers, Told.Write, other.Published[^1]);
+        await node.Settled();
+
+        (await ReadAsync(node)).Should().BeEquivalentTo(c.Redis.Fields());
+    }
+
     [Fact]
     public async Task A_merge_over_a_refreshed_copy_goes_with_the_copy_the_refresh_replaced()
     {
@@ -533,19 +591,84 @@ public class PeerTokenCallbackTests
         (await ReadAsync(node)).Should().BeEquivalentTo(c.Redis.Fields());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_write_of_a_custom_entry_factory_outlives_a_removal_told_to_the_hash_it_replaced(bool shared)
+    {
+        using var c = new PeerCluster(_clock) { AutoDeliver = false };
+        var (node, other) = (c.Add("a", shared: shared, entries: new TestCacheEntryFactory()), c.Add("b", shared: shared));
+        await SetAsync(node, Whole, ("a", "1"));
+        var removal = await PublishAsync(other, Told.Removal);
+        var observers = node.Subscribers.ToArray();
+        await SetAsync(node, Merge, ("n", "1"));
+        await SetAsync(node, Whole, ("r", "1"));
+        await SetAsync(node, Merge, ("n", "2"));
+        // As when the last two were accepted while Redis was away: only the local copy has them.
+        c.Redis.Remove(removal.Key!).Should().Be(shared);
+
+        Tell(observers, Told.Removal, removal);
+
+        (await ReadAsync(node)).Should().BeEquivalentTo(Fields(("r", "1"), ("n", "2")));
+    }
+
     [Fact]
-    public async Task Without_a_distributed_tier_a_write_of_a_custom_entry_factory_outlives_a_removal_told_to_the_hash_it_replaced()
+    public async Task Without_a_distributed_tier_a_merge_of_a_custom_entry_factory_goes_with_the_hash_it_replaced()
     {
         using var c = new PeerCluster(_clock) { AutoDeliver = false };
         var (node, other) = (c.Add("a", shared: false, entries: new TestCacheEntryFactory()), c.Add("b", shared: false));
         await SetAsync(node, Whole, ("a", "1"));
         var removal = await PublishAsync(other, Told.Removal);
         var observers = node.Subscribers.ToArray();
-        await SetAsync(node, Whole, ("r", "1"));
+        await SetAsync(node, Merge, ("n", "1"));
+        await SetAsync(node, Merge, ("n", "2"));
 
         Tell(observers, Told.Removal, removal);
 
-        (await ReadAsync(node)).Should().BeEquivalentTo(Fields(("r", "1")));
+        (await ReadAsync(node)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Without_a_distributed_tier_a_merge_committing_over_a_merge_that_a_removal_drops_leaves_nothing()
+    {
+        using var c = new PeerCluster(_clock) { AutoDeliver = false };
+        var (node, other) = (c.Add("a", shared: false), c.Add("b", shared: false));
+        await SetAsync(node, Whole, ("a", "1"));
+        var removal = await PublishAsync(other, Told.Removal);
+        var observers = node.Subscribers.ToArray();
+        await SetAsync(node, Merge, ("n", "1"));
+        node.Subscribing = () => Tell(observers, Told.Removal, removal);
+
+        await SetAsync(node, Merge, ("n", "2"));
+
+        node.Subscribing.Should().BeNull();
+        (await ReadAsync(node)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Without_a_distributed_tier_a_removal_drops_a_rebuilt_string_on_a_clock_before_1970()
+    {
+        using var c = new CachePeers(new ManualTimeProvider(new DateTimeOffset(1960, 1, 1, 0, 0, 0, TimeSpan.Zero))) { AutoDeliver = false };
+        var (node, other) = (c.Add("a", shared: false), c.Add("b", shared: false));
+        var (observers, removal) = await RebuiltAsync(c, node, other);
+
+        Started(() => Tell(observers, Told.Removal, removal)).Join(Bound).Should().BeTrue("the drop ends");
+
+        (await node.Cache.GetAsync<string>(Key, Ct)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Without_a_distributed_tier_a_custom_memory_cache_that_throws_does_not_break_the_token_s_callback()
+    {
+        using var c = new CachePeers(_clock) { AutoDeliver = false, StoresAgain = true };
+        var logger = new RecordedLogger();
+        var (node, other) = (c.Add("a", shared: false, logger: logger), c.Add("b", shared: false));
+        var (observers, removal) = await RebuiltAsync(c, node, other);
+        node.RemoveThrows = true;
+
+        FluentActions.Invoking(() => Tell(observers, Told.Removal, removal)).Should().NotThrow();
+
+        logger.Records.Should().ContainSingle(r => r.Level == Microsoft.Extensions.Logging.LogLevel.Warning && r.Message.StartsWith("Unable to drop the local copy"));
     }
 
     [Theory]

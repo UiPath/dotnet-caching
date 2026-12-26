@@ -63,6 +63,7 @@ public class PeerWriteGuardTests
         }
 
         _current.Subscribes.Should().Be(1);
+        _writes.Mark(Key).Should().NotBe(BackgroundWrites.Untracked, "a failed attachment has ended too");
         _current.Throws = false;
         _clock.Advance(PeerWriteGuard.RetryDelay);
         guard.Watch(Topic);

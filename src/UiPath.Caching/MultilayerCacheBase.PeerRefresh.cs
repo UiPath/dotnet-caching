@@ -11,6 +11,9 @@ public abstract partial class MultilayerCacheBase
     /// <summary>Refreshes held entries on a peer's write; null when no shared tier or no broadcast tells this node of one.</summary>
     private protected readonly PeerRefresher? _peerRefresher;
 
+    // An empty entry of the library for each entry of a custom type that was linked, which has no field for the numbers.
+    private readonly ConditionalWeakTable<object, ILocalEntry> _links = [];
+
     /// <summary>Tests hold the refresher before each drain.</summary>
     internal Task? PeerRefreshHold
     {
@@ -93,9 +96,13 @@ public abstract partial class MultilayerCacheBase
                 // Looked at again: what was built over it meanwhile goes too.
             }
         }
-        catch (ObjectDisposedException) when (Disposed)
+        catch (Exception) when (Disposed)
         {
             // The cache was disposed meanwhile.
+        }
+        catch (Exception ex)
+        {
+            LogDropFailed(ex, LoggedKey.Composed(_masker, name));
         }
     }
 
@@ -106,11 +113,12 @@ public abstract partial class MultilayerCacheBase
     /// <summary>Links <paramref name="to"/>, made from what <paramref name="from"/> holds, to it and to all it was made over; before <paramref name="to"/> is stored.</summary>
     private protected void LinkBuilt(object? from, object? to)
     {
-        if (from is not ILocalEntry over || to is not ILocalEntry)
+        if (from is null || to is null)
         {
             return;
         }
 
+        var over = Links(from);
         if (over.Replaces != ILocalEntry.NoRefresh)
         {
             over.ReplacedBy = over.Replaces;
@@ -120,15 +128,16 @@ public abstract partial class MultilayerCacheBase
             over.NumberReplacement(ref _replacements);
         }
 
-        LinkRefresh(from, to);
+        LinkRefresh(over, Links(to));
     }
 
-    // Without a shared tier nothing brings a dropped value back, so an entry that cannot be linked is only dropped over one.
+    /// <summary>Where <paramref name="entry"/> keeps the numbers that link it: itself, unless a custom factory made it with a type of its own.</summary>
+    private protected ILocalEntry Links(object entry) =>
+        entry as ILocalEntry ?? _links.GetValue(entry, static _ => (ILocalEntry)new CacheEntryFactory().Create<object?>(null, default));
+
     private bool BuiltOver(object later, object changed) =>
         ReferenceEquals(later, changed)
-        || (later is ILocalEntry copy && changed is ILocalEntry over
-            ? copy.Replaces != ILocalEntry.NoRefresh && copy.Replaces == over.ReplacedBy
-            : _innerTier.IsShared);
+        || (Links(later) is { Replaces: not ILocalEntry.NoRefresh and var number } && number == Links(changed).ReplacedBy);
 
     /// <summary>Removes <paramref name="held"/>, and without a shared tier nothing that replaces it meanwhile: a write lost there is lost for good. False when it stays, since the key's local turn is taken.</summary>
     private bool Expire(string name, object held)
@@ -143,7 +152,7 @@ public abstract partial class MultilayerCacheBase
         if (held is CacheEntryFactory.ExtendableEntry { MemoryEntry: { } entry })
         {
             MarkDropping(held);
-            entry.AbsoluteExpiration = DateTimeOffset.UnixEpoch;
+            entry.AbsoluteExpiration = DateTimeOffset.MinValue;
             return true;
         }
 
@@ -154,6 +163,9 @@ public abstract partial class MultilayerCacheBase
             return true;
         }) is not null;
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Unable to drop the local copy of {CacheKey} built over one that a peer's event changed")]
+    private partial void LogDropFailed(Exception ex, LoggedKey cacheKey);
 
     // Its own token has not changed, but one that stores it again or builds over it must find it dropped.
     private void MarkDropping(object held)

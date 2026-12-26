@@ -244,7 +244,7 @@ internal abstract partial class MemoryCacheSetter(
             Interlocked.MemoryBarrier();
             if (((ILocalEntry)extendable).TokenChanged)
             {
-                held.AbsoluteExpiration = DateTimeOffset.UnixEpoch;
+                held.AbsoluteExpiration = DateTimeOffset.MinValue;
                 return false;
             }
         }
