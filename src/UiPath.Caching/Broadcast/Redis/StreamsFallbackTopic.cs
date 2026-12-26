@@ -104,6 +104,18 @@ internal sealed partial class StreamsFallbackTopic : ITopic<ICacheEvent>, ITopic
 
     void IDetachableTopic<ICacheEvent>.Detach(ITopicObserver<ICacheEvent> observer) => (_subject as KeyedSubject<ICacheEvent>)?.Detach(observer);
 
+    IDisposable? IDetachableTopic<ICacheEvent>.SubscribeAfterKeys(IObserver<ICacheEvent> observer)
+    {
+        // A subject of another kind tells its observers in its own order.
+        if (_subject is not KeyedSubject<ICacheEvent> keyed || observer is ITopicObserver<ICacheEvent>)
+        {
+            return null;
+        }
+
+        this.ThrowIfDisposed(Volatile.Read(ref _state).Mode == Mode.Disposed);
+        return keyed.SubscribeAfterKeys(observer);
+    }
+
     public async ValueTask<bool> PublishAsync(ICacheEvent @event, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();

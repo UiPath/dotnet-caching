@@ -103,11 +103,13 @@ public class PeerWriteGuardTests
         Refused(mark).Should().BeFalse();
     }
 
-    [Fact]
-    public async Task A_node_with_no_source_uri_does_not_count_its_own_event_as_a_peers()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_node_with_no_source_uri_does_not_count_its_own_event_as_a_peers(bool shares)
     {
         var ct = TestContext.Current.CancellationToken;
-        using var peers = new CachePeers { NoSourceUri = true, AutoDeliver = false };
+        using var peers = new CachePeers { NoSourceUri = true, AutoDeliver = false, ListableLocal = shares };
         var node = peers.Add("a");
         await node.Cache.SetAsync(Key, "old", token: ct);
         await node.Cache.RemoveAsync<string>(Key, ct);

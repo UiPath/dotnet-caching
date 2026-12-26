@@ -15,7 +15,10 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
     // It already holds the token's keys and type and is never locked by the setter.
     private readonly ITokenIdentity _gate;
 
-    // The topic when the token takes itself off it, which saves the subscription object of every local entry. The subscription for any other topic. Gone once released.
+    // Set for a token that did not join its topic: no memory cache holds it, so none stops serving its entry when it changes.
+    private readonly bool _detached;
+
+    // The topic when the token takes itself off it, which saves the subscription object of every local entry. The subscription for any other topic. Gone once released, and null in a token that never joined.
     private object? _unsubscriber;
 
     // A local entry registers two callbacks, its setter's and then its memory cache's: both are held here, so the token makes no list for them.
@@ -83,12 +86,21 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
     {
     }
 
-    /// <summary>For the tokens a cache makes for its entries, which share one <paramref name="shared"/>.</summary>
-    internal ChangeToken(string key, ITopic<ICacheEvent> topic, Context shared, Type? entryType, CacheKey callerKey, RefreshMetadataState? state = null)
+    /// <summary>
+    /// For the tokens a cache makes for its entries, which share one <paramref name="shared"/>.
+    /// With <paramref name="detached"/> the token does not join the topic: the cache's own observer of the topic hands it the events of its key.
+    /// </summary>
+    internal ChangeToken(string key, ITopic<ICacheEvent> topic, Context shared, Type? entryType, CacheKey callerKey, RefreshMetadataState? state = null, bool detached = false)
     {
         _shared = shared;
         _gate = (ITokenIdentity?)state ?? new StandaloneIdentity(key, entryType, callerKey);
         _sourceTopic = topic;
+        if (detached)
+        {
+            _detached = true;
+            return;
+        }
+
         LogWaitingForMessage(shared.Logger, Logged(), Topic);
         _unsubscriber = topic is IDetachableTopic<ICacheEvent> detachable && detachable.TryAttach(this) ? detachable : topic.Subscribe(this);
     }
@@ -313,6 +325,12 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
                     HasChanged = true;
                 }
 
+                if (_detached)
+                {
+                    // Where a memory cache that held the token would stop serving its entry.
+                    _shared.Changed?.Invoke(_gate);
+                }
+
                 // A write that carried fields and was not applied is a removal to this copy, as every write was before fields were carried.
                 // A pending token drops a refresh event too: it would rebuild the pre-write value with a fresh expiry.
                 if (data?.Properties != null && !pending && !_expired && !CarriesWriteFields(data.Properties))
@@ -514,8 +532,13 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
         ILogger logger,
         ICachingTelemetryProvider telemetryProvider,
         ISet<string>? acceptedEvents,
-        bool ignoreSubscriptionGaps)
+        bool ignoreSubscriptionGaps) : ITokenContext
     {
+        private readonly string? _sourceText = Text(source);
+
+        // The text of the last sender that was not this node, so its next event is not compared again.
+        private string? _foreignText;
+
         public KeyMasker Masker { get; } = masker;
 
         public Uri? Source { get; } = source;
@@ -531,6 +554,61 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
 
         /// <summary>Set for a cache that turned ClearLocalOnReconnect off: it keeps entries over a subscription gap, but not over a known loss.</summary>
         public bool IgnoreSubscriptionGaps { get; } = ignoreSubscriptionGaps;
+
+        /// <summary>Told the identity of a token that did not join its topic, as the token changes and under the token's lock.</summary>
+        public Action<object>? Changed { get; set; }
+
+        bool ITokenContext.TakesEveryType => AcceptedEvents is null;
+
+        bool ITokenContext.TellsIgnored => Logger.IsEnabled(LogLevel.Debug) || TelemetryProvider.IsListening();
+
+        /// <summary>Decides as a token does. The same text is the same source, and any other text is compared the token's way once per sender in a row.</summary>
+        bool ITokenContext.IsOwn(ICacheEvent cacheEvent)
+        {
+            var sender = cacheEvent.Source;
+            var text = Text(sender);
+            if (string.Equals(text, _sourceText, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if (string.Equals(text, Volatile.Read(ref _foreignText), StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (Uri.Compare(Source, sender, UriComponents.AbsoluteUri, UriFormat.SafeUnescaped, StringComparison.InvariantCultureIgnoreCase) == 0)
+            {
+                return true;
+            }
+
+            Volatile.Write(ref _foreignText, text);
+            return false;
+        }
+
+        /// <summary>What the token of a held entry logs and counts for an event of its own node.</summary>
+        void ITokenContext.Ignored(ICacheEvent cacheEvent, ITopic<ICacheEvent> topic, Type? entryType)
+        {
+            var topicKey = topic.TopicKey;
+            LogEventIgnored(Logger, topicKey, cacheEvent.Id, cacheEvent.Source);
+            if (cacheEvent.Data?.Key is { } key)
+            {
+                LogEventIgnoredWithKey(Logger, LoggedKey.Composed(Masker, key, entryType), topicKey, cacheEvent.Id, cacheEvent.Source);
+            }
+            else
+            {
+                LogEventIgnored(Logger, topicKey, cacheEvent.Id, cacheEvent.Source);
+            }
+
+            TelemetryProvider.TrackTopicReadMetric(topicKey, cacheEvent.TransportId, topic.Transport);
+        }
+
+        private static string? Text(Uri? uri) => uri switch
+        {
+            null => null,
+            { IsAbsoluteUri: true } => uri.AbsoluteUri,
+            _ => uri.OriginalString,
+        };
     }
 
     // Per-token, but only after its first event or loss. Later notifications share the same lock.

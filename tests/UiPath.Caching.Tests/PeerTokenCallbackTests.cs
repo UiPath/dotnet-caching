@@ -734,12 +734,13 @@ public class PeerTokenCallbackTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_background_fill_that_a_peer_s_change_overtook_before_its_copy_was_stored_leaves_none(bool hash)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task A_background_fill_that_a_peer_s_change_overtook_before_its_copy_was_stored_leaves_none(bool hash, bool shares)
     {
         using var hashes = new PeerCluster(_clock);
-        using var strings = new CachePeers(_clock);
+        using var strings = new CachePeers(_clock) { ListableLocal = shares };
         if (hash)
         {
             var (node, other) = (hashes.Add("a"), hashes.Add("b"));
@@ -761,6 +762,7 @@ public class PeerTokenCallbackTests
 
             node.BeforeSubscribe.Should().BeNull();
             (await node.Cache.GetAsync<string>(Key, Ct)).Should().Be(strings.Store.Values.IsEmpty ? null : "mine");
+            node.TookTokens.Should().Be(!shares);
         }
     }
 
@@ -868,26 +870,19 @@ public class PeerTokenCallbackTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_stored_value_swapped_in_for_a_generated_one_goes_with_a_peer_s_write_told_to_the_generated_one(bool committing)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task A_stored_value_swapped_in_for_a_generated_one_goes_with_a_peer_s_write_told_to_the_generated_one(bool committing, bool shares)
     {
-        using var c = new CachePeers(_clock) { AutoDeliver = false };
-        var (node, other) = (c.Add("a"), c.Add("b"));
+        using var c = new CachePeers(_clock) { AutoDeliver = false, ListableLocal = shares };
+        var hook = new StoreHook();
+        var (node, other) = (c.Add("a", shares ? hook.Options : null), c.Add("b"));
         var commits = 0;
         IObserver<ICacheEvent>[] generated = [];
-        node.BeforeCommit = _ =>
-        {
-            if (++commits == 2)
-            {
-                generated = [.. node.Subscribers];
-                other.Cache.SetAsync(Key, "later", Ct).AsTask().GetAwaiter().GetResult();
-                if (committing)
-                {
-                    TellGenerated();
-                }
-            }
-        };
+        node.BeforeCommit = _ => Committing();
+        hook.BeforeCommit = Committing;
 
         // The stored value is a write this node was not told of.
         await node.Cache.GetOrAddAsync<string>(Key, GenerateBesideAWriteAsync, Background, Ct);
@@ -899,6 +894,20 @@ public class PeerTokenCallbackTests
 
         commits.Should().Be(2);
         (await node.Cache.GetAsync<string>(Key, Ct)).Should().Be("later");
+        node.TookTokens.Should().Be(!shares);
+
+        void Committing()
+        {
+            if (++commits == 2)
+            {
+                generated = [.. node.Subscribers];
+                other.Cache.SetAsync(Key, "later", Ct).AsTask().GetAwaiter().GetResult();
+                if (committing)
+                {
+                    TellGenerated();
+                }
+            }
+        }
 
         async Task<string?> GenerateBesideAWriteAsync(CancellationToken token)
         {
@@ -908,6 +917,48 @@ public class PeerTokenCallbackTests
 
         // The swapped entry's own token subscribed before its commit: a dispatch that took its observers earlier does not reach it.
         void TellGenerated() => c.Deliver(generated.First(o => o is not TopicWatcher), other.Published[^1]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_stored_value_swapped_in_after_the_event_found_the_generated_one_goes_with_it(bool shares)
+    {
+        using var c = new CachePeers(_clock) { AutoDeliver = false, ListableLocal = shares };
+        var (node, other) = (c.Add("a"), c.Add("b"));
+        using var filling = new ManualResetEventSlim();
+        using var found = new ManualResetEventSlim();
+        var (held, swapped) = (false, false);
+        node.Inner.DuringFill = _ =>
+        {
+            filling.Set();
+            held = found.Wait(Bound, Ct);
+        };
+        // The write runs on the caller's thread until it first waits.
+        var caller = Started(() => node.Cache.GetOrAddAsync<string>(Key, GenerateBesideAWriteAsync, Background, Ct).AsTask().GetAwaiter().GetResult());
+        filling.Wait(Bound, Ct).Should().BeTrue();
+        var told = new ReadEvent(other.Published[^1], () =>
+        {
+            found.Set();
+            caller.Join(Bound).Should().BeTrue();
+            node.Settled().GetAwaiter().GetResult();
+            swapped = node.Cache.GetAsync<string>(Key, Ct).AsTask().GetAwaiter().GetResult() == "stored";
+            // An event names no value, so the one of the first write stands for the one of this write too.
+            c.Store.WriteQuietly(Key, "later");
+        });
+
+        node.Subscribers.First(o => o is not TopicWatcher).OnNext(told);
+
+        held.Should().BeTrue();
+        swapped.Should().BeTrue();
+        (await node.Cache.GetAsync<string>(Key, Ct)).Should().Be("later");
+        node.TookTokens.Should().Be(!shares);
+
+        async Task<string?> GenerateBesideAWriteAsync(CancellationToken token)
+        {
+            await other.Cache.SetAsync(Key, "stored", token);
+            return "generated";
+        }
     }
 
     [Fact]
@@ -936,12 +987,15 @@ public class PeerTokenCallbackTests
     }
 
     [Theory]
-    [InlineData("write")]
-    [InlineData("read")]
-    [InlineData("generated")]
-    public async Task A_string_taken_while_the_node_still_starts_to_listen_is_not_kept(string taken)
+    [InlineData("write", false)]
+    [InlineData("read", false)]
+    [InlineData("generated", false)]
+    [InlineData("write", true)]
+    [InlineData("read", true)]
+    [InlineData("generated", true)]
+    public async Task A_string_taken_while_the_node_still_starts_to_listen_is_not_kept(string taken, bool shares)
     {
-        using var c = new CachePeers(_clock);
+        using var c = new CachePeers(_clock) { ListableLocal = shares };
         var (node, other) = (c.Add("a"), c.Add("b"));
         if (taken != "generated")
         {
@@ -975,6 +1029,7 @@ public class PeerTokenCallbackTests
         await node.Settled();
 
         (await node.Cache.GetAsync<string>(Key, Ct)).Should().Be("later");
+        node.TookTokens.Should().Be(!shares);
     }
 
     [Theory]
@@ -1019,13 +1074,16 @@ public class PeerTokenCallbackTests
         FluentActions.Invoking(() => Tell(observers, told, change)).Should().NotThrow();
     }
 
-    [Fact]
-    public async Task A_change_told_after_the_string_cache_was_disposed_throws_nothing()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_change_told_after_the_string_cache_was_disposed_throws_nothing(bool shares)
     {
-        using var c = new CachePeers(_clock) { AutoDeliver = false };
+        using var c = new CachePeers(_clock) { AutoDeliver = false, ListableLocal = shares };
         var (node, other) = (c.Add("a"), c.Add("b"));
         await node.Cache.SetAsync(Key, "old", Ct);
         await other.Cache.SetAsync(Key, "new", Ct);
+        node.TookTokens.Should().Be(!shares);
         var observers = node.Subscribers.ToArray();
         await node.Cache.DisposeAsync();
 
@@ -1164,4 +1222,33 @@ public class PeerTokenCallbackTests
 
     private static string KeyOfLock(int number) =>
         Enumerable.Range(0, 200_000).Select(i => $"k{i}").First(k => BackgroundWrites.Stripe(k) % 1024 == number);
+
+    /// <summary>Runs a step inside the token the event is told to: the token reads the transport's id once it took the event and before it changes.</summary>
+    private sealed class ReadEvent(ICacheEvent inner, Action read) : ICacheEvent
+    {
+        private Action? _read = read;
+
+        public CacheEventData? Data => inner.Data;
+
+        public string? Id => inner.Id;
+
+        public string? TransportId
+        {
+            get
+            {
+                Interlocked.Exchange(ref _read, null)?.Invoke();
+                return inner.TransportId;
+            }
+        }
+
+        public string? Type => inner.Type;
+
+        public Uri? Source => inner.Source;
+
+        public string? Key => inner.Key;
+
+        public bool IsValid() => inner.IsValid();
+
+        public void AttachTransportId(string? transportId) => inner.AttachTransportId(transportId);
+    }
 }

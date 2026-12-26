@@ -33,6 +33,12 @@ internal sealed partial class MultilayerCache
 
     protected override void Dispose(bool disposing)
     {
+        if (disposing)
+        {
+            // Before the memory cache goes: an event told later finds no observer of this cache to look a key up.
+            _localMemorySetter.EndSharing();
+        }
+
         base.Dispose(disposing);
         if (!disposing)
         {

@@ -67,6 +67,7 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
             Turns = _innerTier.IsShared ? null : _background,
             OnlyTier = !_innerTier.IsShared,
             DropsOnRefreshEvent = _innerTier.IsShared,
+            OwnMemoryCache = memoryCacheFactory is IExtendsInPlace,
             RecordsLocalDeadline = !_innerTier.IsShared,
             HoldsMemoryEntry = _extendsLocalEntries,
         };
