@@ -17,6 +17,9 @@ internal sealed class OrderedTopic(string name = "topic") : ITopic<ICacheEvent>,
     /// <summary>When set, an observer is told a loss as it joins, as a topic tells one that joins while a loss is reported.</summary>
     public bool LosesWhileJoining { get; set; }
 
+    /// <summary>Runs as the observer of all the entries joins, before the topic has it.</summary>
+    public Action? Joining { get; set; }
+
     /// <summary>When set, the topic refuses the observer of all the entries, as one with a subject of another kind does.</summary>
     public bool Unordered { get; set; }
 
@@ -73,6 +76,7 @@ internal sealed class OrderedTopic(string name = "topic") : ITopic<ICacheEvent>,
             return null;
         }
 
+        Joining?.Invoke();
         lock (_joined)
         {
             _joined.Add(observer);

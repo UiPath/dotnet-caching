@@ -211,10 +211,12 @@ internal abstract partial class MemoryCacheSetter
         }
     }
 
-    /// <summary>The topic's observer, made and joined to the topic by the first store under it; null when the topic cannot have one. A loss told while it joins is after <paramref name="losses"/>.</summary>
+    /// <summary>The topic's observer, made and joined to the topic by the first store under it; null when the topic cannot have one. A loss told while the store waits here, or while the observer joins, is after <paramref name="losses"/>.</summary>
     private TopicShare? Subscribe(Sharing sharing, ITopic<ICacheEvent> topic, out long losses)
     {
-        losses = 0;
+        // Before the wait: a loss that ends during it has walked the keys without this store's.
+        losses = sharing.Shares.TryGetValue(topic, out var known) ? known.Losses : 0;
+
         // One at a time: a store never gets an observer that has not joined its topic yet.
         lock (_shareGate)
         {
@@ -223,10 +225,15 @@ internal abstract partial class MemoryCacheSetter
                 return null;
             }
 
-            if (sharing.Shares.TryGetValue(topic, out var share))
+            if (!sharing.Shares.TryGetValue(topic, out var share) || !ReferenceEquals(share, known))
+            {
+                // One made since then: every loss it counts was told during the wait.
+                losses = 0;
+            }
+
+            if (share is not null)
             {
                 Volatile.Write(ref _lastShare, share);
-                losses = share.Losses;
                 return share.Refused ? null : share;
             }
 

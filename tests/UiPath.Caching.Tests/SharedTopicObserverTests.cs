@@ -345,6 +345,44 @@ public sealed class SharedTopicObserverTests : IDisposable
     }
 
     [Fact]
+    public async Task Events_lost_while_a_store_waits_for_the_cache_to_join_another_topic_leave_no_entry()
+    {
+        using var joining = new OrderedTopic("joining");
+        Store("warm", "w");
+
+        // The other topic's observer is the last one used, so the store looks its own up.
+        Store("other", "o", _other.TopicKey);
+        var cancellation = TestContext.Current.CancellationToken;
+        Thread? storer = null;
+        Task? stored = null;
+        var waited = false;
+        _current = joining;
+        joining.Joining = () =>
+        {
+            _current = _topic;
+            _beforeStore = () => Volatile.Write(ref storer, Thread.CurrentThread);
+            stored = Task.Factory.StartNew(() => Store("k", "old"), cancellation, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+            // No clock decides it: this thread gives up the processor until the store waits for the join, or is done.
+            while (!stored.IsCompleted && ((Volatile.Read(ref storer)?.ThreadState ?? ThreadState.Unstarted) & ThreadState.WaitSleepJoin) == 0)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                Thread.Yield();
+            }
+
+            waited = !stored.IsCompleted;
+            _topic.Subject.Invalidate(MissedEventsReason.Lost);
+        };
+
+        Store("joined", "j");
+        await stored!.WaitAsync(cancellation);
+
+        waited.Should().BeTrue();
+        Read("k").Should().BeNull();
+        Read("joined").Should().Be("j");
+    }
+
+    [Fact]
     public void Events_lost_on_the_storing_thread_from_inside_the_commit_leave_no_entry()
     {
         Store("warm", "w");
