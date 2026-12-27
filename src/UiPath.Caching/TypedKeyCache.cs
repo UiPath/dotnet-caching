@@ -35,13 +35,7 @@ internal sealed class TypedKeyCache<TKey, TValue, TStored, TConvert>(ICache<TSto
             return new([]);
         }
 
-        var read = reader.GetByPositionAsync(Format(keys), token);
-        if (read.IsCompletedSuccessfully)
-        {
-            return new(Answers(read.Result));
-        }
-
-        return AnswerAsync(read);
+        return reader.GetByPositionAsync<Answer, CacheValue<TValue>>(Format(keys), token);
     }
 
     public ValueTask<bool> ContainsAsync(TKey key, CancellationToken token = default) =>
@@ -169,9 +163,6 @@ internal sealed class TypedKeyCache<TKey, TValue, TStored, TConvert>(ICache<TSto
     private static async ValueTask<CacheValue<TValue>> AnswerAsync(ValueTask<TStored?> read) =>
         TConvert.FromStored(await read.ConfigureAwait(false));
 
-    private static async ValueTask<CacheValue<TValue>[]> AnswerAsync(ValueTask<TStored?[]> read) =>
-        Answers(await read.ConfigureAwait(false));
-
     private static ValueTask<CacheValue<TValue>[]> AnswerAsync(ValueTask<KeyValuePair<int, TStored?>[]> read, int count)
     {
         if (read.IsCompletedSuccessfully)
@@ -183,17 +174,6 @@ internal sealed class TypedKeyCache<TKey, TValue, TStored, TConvert>(ICache<TSto
 
         static async ValueTask<CacheValue<TValue>[]> Awaited(ValueTask<KeyValuePair<int, TStored?>[]> pending, int count) =>
             Answers(await pending.ConfigureAwait(false), count);
-    }
-
-    private static CacheValue<TValue>[] Answers(TStored?[] stored)
-    {
-        var values = new CacheValue<TValue>[stored.Length];
-        for (var i = 0; i < stored.Length; i++)
-        {
-            values[i] = TConvert.FromStored(stored[i]);
-        }
-
-        return values;
     }
 
     /// <summary>The answer by the position each entry carries as its state.</summary>
@@ -285,4 +265,9 @@ internal sealed class TypedKeyCache<TKey, TValue, TStored, TConvert>(ICache<TSto
         TKey[] Keys,
         KeyValuePair<CacheKey, int>[] Entries,
         Func<TKey[], CancellationToken, Task<KeyValuePair<TKey, TValue?>[]>> Generator);
+
+    private readonly struct Answer : IValueShape<TStored, CacheValue<TValue>>
+    {
+        public static CacheValue<TValue> Of(CacheKey key, TStored? value) => TConvert.FromStored(value);
+    }
 }

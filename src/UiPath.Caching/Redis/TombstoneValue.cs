@@ -12,6 +12,7 @@ internal static class TombstoneValue
     /// <summary>The longest a tombstone can be: the header, the digits of the largest grace, the separator and the nonce.</summary>
     public const int MaxLength = 1 + 19 + 1 + NonceLength;
 
+    private const int MinLength = 1 + 1 + 1 + NonceLength;
     private const byte Separator = (byte)':';
     private const int NonceLength = 16;
     private const int StampDigits = 12;
@@ -61,7 +62,8 @@ internal static class TombstoneValue
     public static bool TryRead(RedisValue value, out long graceMilliseconds)
     {
         graceMilliseconds = 0;
-        if (value.IsNull || value.Length() < 2)
+        // By length first: the bytes of a short reply are a copy.
+        if (value.IsNull || value.Length() < MinLength)
         {
             return false;
         }

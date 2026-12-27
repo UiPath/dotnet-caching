@@ -75,8 +75,7 @@ public sealed class TypedKeyCacheAllocationTests : IDisposable
 
         var innerReadBytes = await LeastBytes(async () =>
         {
-            await ((IPositionalRead<bool?>)inner).GetByPositionAsync([Format(keys[0]), Format(keys[1])], Ct);
-            return new CacheValue<bool>[keys.Length];
+            return await ((IPositionalRead<bool?>)inner).GetByPositionAsync<Flag, CacheValue<bool>>([Format(keys[0]), Format(keys[1])], Ct);
         });
         var innerAddBytes = await LeastBytes(async () =>
         {
@@ -107,6 +106,11 @@ public sealed class TypedKeyCacheAllocationTests : IDisposable
     {
         var keys = new PrefixCacheKeyStrategy("flags");
         return (Factory.CreateCacheFrom(CacheDefinition.Create<Member, bool>("flags", Provider, keys, keyFormat: Format)), Factory.CreateCache<bool?>(Provider, keys));
+    }
+
+    private readonly struct Flag : IValueShape<bool?, CacheValue<bool>>
+    {
+        public static CacheValue<bool> Of(CacheKey key, bool? value) => new(value is not null, value ?? false);
     }
 
     private readonly record struct Member(int Tenant, int User);

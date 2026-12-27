@@ -33,13 +33,13 @@ internal sealed partial class RedisCache
     public ValueTask<KeyValuePair<CacheKey, T?>[]> GetAsync<T>(CacheKey[] cacheKeys, CachePolicy? policy, CancellationToken token = default)
     {
         NotCacheableException.ThrowIfNotCacheable<T>();
-        var format = FormatFor(policy, forWrite: false);
-        if (FrameFor(policy) is { Window.Ticks: > 0 } frame)
-        {
-            return format.Sniff ? GetAsyncInternal<T, FramedFormat<ValueFormat>>(cacheKeys, new(format, frame), token) : GetAsyncInternal<T, FramedFormat<PlainFormat>>(cacheKeys, new(default, frame), token);
-        }
+        return ReadValuesAsync<T, NamedValue<T>, KeyValuePair<CacheKey, T?>>(cacheKeys, policy, token);
+    }
 
-        return format.Sniff ? GetAsyncInternal<T, ValueFormat>(cacheKeys, format, token) : GetAsyncInternal<T, PlainFormat>(cacheKeys, default, token);
+    ValueTask<TItem[]> IPositionalReadTier.GetByPositionAsync<T, TShape, TItem>(CacheKey[] keys, CachePolicy? policy, CancellationToken token)
+    {
+        NotCacheableException.ThrowIfNotCacheable<T>();
+        return ReadValuesAsync<T, TShape, TItem>(keys, policy, token);
     }
 
     public ValueTask<ICacheEntry<T?>> GetCacheEntryAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
@@ -269,8 +269,17 @@ internal sealed partial class RedisCache
         }
     }
 
-    private static KeyValuePair<CacheKey, T?>[] GetDefaultValues<T>(CacheKey[] keys) =>
-        [.. keys.Select(k => new KeyValuePair<CacheKey, T?>(k, default))];
+    private static TItem[] MissingValues<T, TShape, TItem>(CacheKey[] keys)
+        where TShape : struct, IValueShape<T, TItem>
+    {
+        var items = new TItem[keys.Length];
+        for (var i = 0; i < keys.Length; i++)
+        {
+            items[i] = TShape.Of(keys[i], default);
+        }
+
+        return items;
+    }
 
     /// <summary>Tri-state read: <c>IsNull</c> is a miss; <c>Length == 0</c> is a cached-null hit (only honored when <c>CacheNullValues</c> is on); non-empty is deserialized. A legacy round-trip to <c>default(T)</c> is also a miss when the option is off. A frame is judged by <paramref name="life"/>: null, then a tombstone, then the frame, then the inner value.</summary>
     private (bool Found, T? Value, int Unreadable) InterpretReadResult<T, TFormat>(RedisKey key, RedisValue value, KeyLife life, TFormat format, out bool undecoded, out FrameRead frame, bool offerRewrite = true, bool quiet = false)
@@ -588,8 +597,27 @@ internal sealed partial class RedisCache
         return ret;
     }
 
-    private async ValueTask<KeyValuePair<CacheKey, T?>[]> GetAsyncInternal<T, TFormat>(CacheKey[] keys, TFormat format, CancellationToken token)
+    private ValueTask<TItem[]> ReadValuesAsync<T, TShape, TItem>(CacheKey[] keys, CachePolicy? policy, CancellationToken token)
+        where TShape : struct, IValueShape<T, TItem>
+    {
+        var format = FormatFor(policy, forWrite: false);
+        if (FrameFor(policy) is { Window.Ticks: > 0 } frame)
+        {
+            return format.Sniff
+                ? GetAsyncInternal<T, FramedFormat<ValueFormat>, TShape, TItem>(keys, new(format, frame), token)
+                : GetAsyncInternal<T, FramedFormat<PlainFormat>, TShape, TItem>(keys, new(default, frame), token);
+        }
+
+        return format.Sniff
+            ? GetAsyncInternal<T, ValueFormat, TShape, TItem>(keys, format, token)
+            : GetAsyncInternal<T, PlainFormat, TShape, TItem>(keys, default, token);
+    }
+
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S2436:Types and methods should not have too many generic parameters", Justification = "The struct format and result shape keep the shared Redis read free of boxing and virtual dispatch.")]
+    private async ValueTask<TItem[]> GetAsyncInternal<T, TFormat, TShape, TItem>(CacheKey[] keys, TFormat format, CancellationToken token)
         where TFormat : struct, IValueFormat
+        where TShape : struct, IValueShape<T, TItem>
     {
         token.ThrowIfCancellationRequested();
         if (keys.Length == 0)
@@ -597,11 +625,11 @@ internal sealed partial class RedisCache
             return [];
         }
 
-        KeyValuePair<CacheKey, T?>[] retValues;
-        var redisKeys = Array.ConvertAll(keys, k => ToRedisKey(k, token));
+        TItem[] retValues;
+        var redisKeys = ToRedisKeys(keys, token);
         if (!IsConnected)
         {
-            return GetDefaultValues<T>(keys);
+            return MissingValues<T, TShape, TItem>(keys);
         }
         var operation = StartOperation<T>(nameof(GetAsyncInternal));
         var reads = operation.IsEnabled ? InitReads(redisKeys) : null;
@@ -609,25 +637,31 @@ internal sealed partial class RedisCache
         try
         {
             await EnsureConnectedAsync(_read, token).ConfigureAwait(false);
-            var groups = SlotGroups(redisKeys, _logger);
+            retValues = MissingValues<T, TShape, TItem>(keys);
+            List<int>? again = null;
             // Under a format with a window no MGET is sent: every key goes to the judged read.
-            var groupValues = await PerSlotAsync(
-                format.Frame.Window > TimeSpan.Zero ? [] : groups,
-                (Self: this, Keys: redisKeys, Token: token),
-                static (s, group) => s.Self._read.ExecuteAsync(static (r, token) =>
+            if (format.Frame.Window > TimeSpan.Zero)
+            {
+                again = [.. Enumerable.Range(0, keys.Length)];
+            }
+            else if (GroupsOfSlots(redisKeys, _logger) is { } groups)
+            {
+                var groupValues = await PerSlotAsync(
+                    groups,
+                    (Self: this, Keys: redisKeys, Token: token),
+                    static (s, group) => s.Self.ReadSlotAsync(Pick(s.Keys, group), s.Token),
+                    [],
+                    LogRedisCacheException).ConfigureAwait(false);
+                for (var g = 0; g < groups.Length; g++)
                 {
-                    token.ThrowIfCancellationRequested();
-                    return r.Self.Database.StringGetAsync(r.Keys, r.Self.ReadFlagsFor(r.Keys)).AsValueTask();
-                },
-                (s.Self, Keys: Pick(s.Keys, group)),
-                [],
-                s.Token),
-                [],
-                LogRedisCacheException).ConfigureAwait(false);
-            retValues = GetDefaultValues<T>(keys);
-            List<int>? again = format.Frame.Window > TimeSpan.Zero
-                ? [.. Enumerable.Range(0, keys.Length)]
-                : RecordValueGroups(keys, redisKeys, groups, groupValues, reads, retValues, format, ref unreadableKeys);
+                    RecordValues<T, TFormat, TShape, TItem>(keys, redisKeys, groups[g], groupValues[g], reads, retValues, format, ref unreadableKeys, ref again);
+                }
+            }
+            else
+            {
+                var values = await ReadSlotAsync(redisKeys, token).ConfigureAwait(false);
+                RecordValues<T, TFormat, TShape, TItem>(keys, redisKeys, null, values, reads, retValues, format, ref unreadableKeys, ref again);
+            }
 
             if (again is not null)
             {
@@ -639,7 +673,7 @@ internal sealed partial class RedisCache
                     var i = positions[k];
                     var (found, obj) = InterpretBatchRead<T, TFormat>(redisKeys[i], judged[k], KeyLife.Judged, format, ref unreadableKeys, out _);
                     reads?[i].Hit = found;
-                    retValues[i] = new KeyValuePair<CacheKey, T?>(keys[i], obj);
+                    retValues[i] = TShape.Of(keys[i], obj);
                 }
             }
 
@@ -654,7 +688,7 @@ internal sealed partial class RedisCache
         {
             operation.Stop();
             LogRedisCacheException(ex);
-            retValues = GetDefaultValues<T>(keys);
+            retValues = MissingValues<T, TShape, TItem>(keys);
             if (reads is not null)
             {
                 reads = InitReads(redisKeys);
@@ -676,33 +710,41 @@ internal sealed partial class RedisCache
         return retValues;
     }
 
-    private List<int>? RecordValueGroups<T, TFormat>(CacheKey[] keys, RedisKey[] redisKeys, int[][] groups, RedisValue[][] groupValues, (RedisKey Key, bool Hit)[]? reads, KeyValuePair<CacheKey, T?>[] retValues, TFormat format, ref List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys)
-        where TFormat : struct, IValueFormat
-    {
-        List<int>? again = null;
-        for (var g = 0; g < groups.Length; g++)
-        {
-            var (group, values) = (groups[g], groupValues[g]);
-            // A slot whose read answered nothing reads as misses; the others keep their values.
-            if (values.Length != group.Length)
+    /// <summary>One MGET of keys that share a slot.</summary>
+    private ValueTask<RedisValue[]> ReadSlotAsync(RedisKey[] redisKeys, CancellationToken token) =>
+        _read.ExecuteAsync(
+            static (r, token) =>
             {
-                continue;
-            }
+                token.ThrowIfCancellationRequested();
+                return r.Self.Database.StringGetAsync(r.Keys, r.Self.ReadFlagsFor(r.Keys)).AsValueTask();
+            },
+            (Self: this, Keys: redisKeys),
+            [],
+            token);
 
-            for (var j = 0; j < group.Length; j++)
-            {
-                var i = group[j];
-                var (found, obj) = InterpretBatchRead<T, TFormat>(redisKeys[i], values[j], KeyLife.Unknown, format, ref unreadableKeys, out var frame);
-                reads?[i].Hit = found;
-                retValues[i] = new KeyValuePair<CacheKey, T?>(keys[i], obj);
-                if (frame.ReadAgain)
-                {
-                    (again ??= []).Add(i);
-                }
-            }
+    /// <summary>Records what one slot answered for the keys at <paramref name="group"/>, or for every key when it is null.</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S2436:Types and methods should not have too many generic parameters", Justification = "The struct format and result shape keep the shared Redis read free of boxing and virtual dispatch.")]
+    private void RecordValues<T, TFormat, TShape, TItem>(CacheKey[] keys, RedisKey[] redisKeys, int[]? group, RedisValue[] values, (RedisKey Key, bool Hit)[]? reads, TItem[] retValues, TFormat format, ref List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys, ref List<int>? again)
+        where TFormat : struct, IValueFormat
+        where TShape : struct, IValueShape<T, TItem>
+    {
+        // A slot whose read answered nothing reads as misses; the others keep their values.
+        if (values.Length != (group?.Length ?? keys.Length))
+        {
+            return;
         }
 
-        return again;
+        for (var j = 0; j < values.Length; j++)
+        {
+            var i = group is null ? j : group[j];
+            var (found, obj) = InterpretBatchRead<T, TFormat>(redisKeys[i], values[j], KeyLife.Unknown, format, ref unreadableKeys, out var frame);
+            reads?[i].Hit = found;
+            retValues[i] = TShape.Of(keys[i], obj);
+            if (frame.ReadAgain)
+            {
+                (again ??= []).Add(i);
+            }
+        }
     }
 
     private ValueTask<ICacheEntry<T?>> GetCacheEntryInternalAsync<T, TFormat>(CacheKey cacheKey, TFormat format, CancellationToken token, string methodName = nameof(GetCacheEntryInternalAsync))

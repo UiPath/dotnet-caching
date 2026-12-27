@@ -60,6 +60,11 @@ internal sealed partial class RedisCache
             where TFormat : struct, IValueFormat => cache.GetCacheEntryOrStaleAsync<T, TFormat>(cacheKey, format, readOnly: true, token);
     }
 
+    private readonly struct NamedValue<T> : IValueShape<T, KeyValuePair<CacheKey, T?>>
+    {
+        public static KeyValuePair<CacheKey, T?> Of(CacheKey key, T? value) => new(key, value);
+    }
+
     private readonly struct EntryShape<T> : IReadShape<T, ICacheEntry<T?>>
     {
         public static bool DeferTelemetry => false;

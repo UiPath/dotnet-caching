@@ -70,12 +70,19 @@ public class Cache<T> : ICache<T>, ISpanKeyCache<T>, IResultCache<T>, ICondition
     public ValueTask<KeyValuePair<CacheKey, T?>[]> GetAsync(CacheKey[] cacheKeys, CancellationToken token = default) =>
         _cache.GetAsync<T>(GetCacheKeys(cacheKeys), policy: Policy, token: token);
 
-    ValueTask<T?[]> IPositionalRead<T>.GetByPositionAsync(CacheKey[] keys, CancellationToken token)
+    ValueTask<TItem[]> IPositionalRead<T>.GetByPositionAsync<TShape, TItem>(CacheKey[] keys, CancellationToken token)
     {
-        var named = GetCacheKeys(keys);
+        if (_cacheKeyStrategy is not DefaultCacheKeyStrategy)
+        {
+            for (var i = 0; i < keys.Length; i++)
+            {
+                keys[i] = GetCacheKey(keys[i]);
+            }
+        }
+
         return _cache is IPositionalReadTier tier
-            ? tier.GetByPositionAsync<T>(named, Policy, token)
-            : ByNameAsync(named, _cache.GetAsync<T>(named, Policy, token));
+            ? tier.GetByPositionAsync<T, TShape, TItem>(keys, Policy, token)
+            : ByNameAsync<TShape, TItem>(keys, _cache.GetAsync<T>(keys, Policy, token));
     }
 
     [OverloadResolutionPriority(1)]
@@ -491,7 +498,8 @@ public class Cache<T> : ICache<T>, ISpanKeyCache<T>, IResultCache<T>, ICondition
         composed.Restore(await pending.ConfigureAwait(false));
 
     /// <summary>For a cache that answers under the names it is given.</summary>
-    private static async ValueTask<T?[]> ByNameAsync(CacheKey[] keys, ValueTask<KeyValuePair<CacheKey, T?>[]> read)
+    private static async ValueTask<TItem[]> ByNameAsync<TShape, TItem>(CacheKey[] keys, ValueTask<KeyValuePair<CacheKey, T?>[]> read)
+        where TShape : struct, IValueShape<T, TItem>
     {
         var answer = await read.ConfigureAwait(false);
         var found = new Dictionary<CacheKey, T?>(answer.Length);
@@ -500,10 +508,11 @@ public class Cache<T> : ICache<T>, ISpanKeyCache<T>, IResultCache<T>, ICondition
             found[pair.Key] = pair.Value;
         }
 
-        var values = new T?[keys.Length];
+        var values = new TItem[keys.Length];
         for (var i = 0; i < keys.Length; i++)
         {
-            found.TryGetValue(keys[i], out values[i]);
+            found.TryGetValue(keys[i], out var value);
+            values[i] = TShape.Of(keys[i], value);
         }
 
         return values;

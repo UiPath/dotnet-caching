@@ -8,6 +8,9 @@ namespace UiPath.Caching.Redis;
 
 public abstract class RedisCacheBase : IConnectionState, IDisposable
 {
+    /// <summary>A key whose slot tells only whether the server is a cluster.</summary>
+    private static readonly RedisKey AnyKey = "k";
+
     private static readonly AsyncLocal<bool> MasterDemanded = new();
     private static int Demands;
 
@@ -415,15 +418,25 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
         LoggedKey.Composed(_masker, composed, valueType);
 
     /// <summary>The positions of <paramref name="redisKeys"/> by Redis Cluster slot; inside the command's try, since it resolves the connection.</summary>
-    private protected int[][] SlotGroups(RedisKey[] redisKeys, ILogger logger)
+    private protected int[][] SlotGroups(RedisKey[] redisKeys, ILogger logger) =>
+        GroupsOfSlots(redisKeys, logger) ?? [[.. Enumerable.Range(0, redisKeys.Length)]];
+
+    /// <summary><see cref="SlotGroups"/>, or null when one slot holds every key.</summary>
+    private protected int[][]? GroupsOfSlots(RedisKey[] redisKeys, ILogger logger)
     {
         if (redisKeys.Length < 2)
         {
-            return [[.. Enumerable.Range(0, redisKeys.Length)]];
+            return null;
         }
 
         var database = Database;
         var multiplexer = database.Multiplexer;
+        if (multiplexer.GetHashSlot(AnyKey) < 0)
+        {
+            // Not a cluster: no key has a slot, whatever its prefix.
+            return null;
+        }
+
         // Outside the pipeline's latency cap, so this never waits on the probe.
         var prefix = _connectorPrefix.GetKey(database, _keyPrefix, _keyPrefixKey, logger);
         var first = multiplexer.GetHashSlot(WithConnectorPrefix(prefix, redisKeys[0]));
@@ -449,7 +462,7 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
             group.Add(i);
         }
 
-        return groups is null ? [Enumerable.Range(0, redisKeys.Length).ToArray()] : [.. groups.Values.Select(g => g.ToArray())];
+        return groups is null ? null : [.. groups.Values.Select(g => g.ToArray())];
     }
 
     /// <summary>Whether Redis Cluster would keep the two keys on one slot, with the connector's prefix on both.</summary>
