@@ -53,8 +53,37 @@ public class RedisFirstConnectIntegrationTests(RedisContainerFixture fixture)
         }
     }
 
-    private ServiceProvider BuildProvider(IRedisConnector connector) =>
+    [Fact]
+    public async Task A_write_waits_for_a_first_connect_slower_than_the_attempt_timeout()
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
+        var options = Options.Create(new RedisConnectionOptions { ConnectionString = fixture.ConnectionString, EnableHangDetection = false });
+        var gated = new GatedFactory(new ConnectionMultiplexerFactory(options, NullRedisProfiler.Instance));
+        using var connector = new RedisConnector(NullTelemetryProvider.Instance, new RedisConfigurationOptionsProvider(NullLoggerFactory.Instance, options), gated, options);
+        var clock = new ManualTimeProvider(fixture.TimeOrigin);
+        using var provider = BuildProvider(connector, clock);
+        var cache = provider.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
+        var key = $"it-{Guid.NewGuid():N}";
+
+        try
+        {
+            var write = cache.SetAsync(key, "stored", TimeSpan.FromMinutes(1), null, Ct).AsTask();
+            write.IsCompleted.Should().BeFalse("the connect is held");
+            clock.Advance(TimeSpan.FromMilliseconds(1500));
+            gated.Open();
+
+            (await write).Should().BeTrue();
+            (await cache.GetAsync<string>(key, policy: null, token: Ct)).Should().Be("stored");
+        }
+        finally
+        {
+            gated.Open();
+        }
+    }
+
+    private ServiceProvider BuildProvider(IRedisConnector connector, TimeProvider? clock = null) =>
         new ServiceCollection()
+            .AddSingleton(clock ?? Fakes.RealClock.Instance)
             .AddSingleton<IRedisConnector>(connector)
             .AddCaching(
                 b =>

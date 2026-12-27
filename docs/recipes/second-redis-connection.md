@@ -84,7 +84,8 @@ services.AddNamedCaching("SecondaryRedis", configuration, chain,
 | `Connections:Redis` | Replaced, key by key, by `Connections:{name}`. |
 | Logging, telemetry, clock, key masking, `JsonSerializerOptions` | Forwarded from the application container. One meter and one activity source report both stacks; everything the stack sends through `ICachingTelemetryProvider` carries a `CachingStack` property with its name. |
 | Redis profiler | Per stack, so each connection's dependencies name its own server. A session the application opens on its `IRedisProfiler` is opened on the stack's too. |
-| Resilience pipelines, CloudEvents, Entra authentication, a custom `IConnectionMultiplexerFactory` | Per stack: add them to the chain or through `configureServices`. |
+| Resilience | The application's settings, on a pipeline of the stack's own. The application's own `IResiliencePipelineProvider`, or the Polly package's, is shared as it is, circuits included. The stack's own section or chain wins. The router's stacks always run the built-in pipeline. See [Named caching stacks](../how-to/resilience.md#named-caching-stacks). |
+| CloudEvents, Entra authentication, a custom `IConnectionMultiplexerFactory` | Per stack: add them to the chain or through `configureServices`. |
 | `IDistributedCache` | `AddDistributedCache(...)` in the chain, then `.Expose<IDistributedCache>()`. |
 | Health check | A second `RedisHealthCheck` over the keyed connector, per [redis-health-check.md](redis-health-check.md). |
 

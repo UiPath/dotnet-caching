@@ -479,7 +479,7 @@ Pass a section name to any of the three to bind from elsewhere. `appsettings.all
 | Property | Type | Default | Scope | Notes |
 |---|---|---|---|---|
 | `Enabled` | `bool` | `true` | Per-provider | Enables the Redis set cache. |
-| `ResilienceKeyName` | `string?` | `null` | Per-provider | Name of the resilience pipeline applied to destructive reads (`SPOP`), resolved via `IResiliencePipelineProvider`; `null` or empty runs them with no pipeline. The built-in `read` pipeline is refused: it abandons a call at its timeout, and an abandoned `SPOP` loses what it popped. |
+| `ResilienceKeyName` | `string?` | `null` | Per-provider | Name of the resilience pipeline applied to destructive reads (`SPOP`), resolved via `IResiliencePipelineProvider`; `null` or empty runs them with no pipeline. `write` of the Polly package repeats a pop after any failure, so do not use it here; the built-in `write` repeats only a pop that never ran. The `read` pipeline is refused: it abandons a call at its timeout, and an abandoned `SPOP` loses what it popped. |
 
 Lifetimes and the connection come from `RedisCacheOptions` (`DefaultExpiration`, `ConnectionMonitorEnabled`, …), which `AddRedis` binds (`Caching:Redis` by default) whatever section `AddQueueRedis` is given.
 
@@ -567,18 +567,24 @@ Backing-tier caveats: `InMemoryRedis` carries a stale-read window until backplan
 
 ---
 
-## Caching:ResiliencePolicies (ResiliencePoliciesOptions)
+## Caching:ResiliencePolicies (ResilienceOptions, ResiliencePoliciesOptions)
+
+The built-in pipeline binds this section to `ResilienceOptions`; with `AddResilienceStrategies` the `UiPath.Caching.Polly` package binds it to `ResiliencePoliciesOptions`. Property names and defaults are the same.
 
 | Property | Type | Default | Scope | Notes |
 |---|---|---|---|---|
-| `Enabled` | `bool` | `true` | App-wide | Enables the Polly circuit-breaker and retry policies for Redis operations. |
-| `DurationOfBreak` | `TimeSpan` | `00:00:10` | App-wide | How long the circuit stays open after tripping. |
+| `Enabled` | `bool` | `true` | App-wide | Enables the timeout, retry and circuit breaker around Redis operations. On with no package; `false` turns them off. |
+| `DurationOfBreak` | `TimeSpan` | `00:00:10` | App-wide | How long the circuit stays open after tripping. Between 500 ms and 1 day; zero or less turns the breaker off. |
 | `ExceptionsAllowedBeforeBreaking` | `int` | `200` | App-wide | Minimum number of calls in the 30 s sampling window before the circuit can open; it opens when 10% or more of them fail. |
-| `RequestTimeout` | `TimeSpan?` | `00:00:01` | App-wide | Per-operation timeout enforced by the Polly pipeline, as a cap on latency: the read pipeline returns at the timeout, while write and custom pipelines are not cut short. |
+| `RequestTimeout` | `TimeSpan?` | `00:00:01` | App-wide | Timeout of each attempt, as a cap on latency: the read pipeline returns at the timeout, while write and custom pipelines are not cut short. With the built-in pipeline a write also waits for the first connection past the timeout. Between 10 ms and 1 day; zero or less sets none. |
 | `DisruptionRequestTimeout` | `TimeSpan?` | `null` | Per-pipeline | Replaces `RequestTimeout` while an announced maintenance window is open, so a window the client is deliberately relaxing timeouts for is not cut short by the app's own cap. `null` takes the tier's own suggestion, which for Redis is its effective `MaintenanceRelaxedTimeout`. |
-| `RetryCount` | `int?` | `1` | App-wide | Number of immediate retries before propagating a failure. |
-| `TelemetryEnabled` | `bool` | `true` | App-wide | Emit circuit-breaker state-change events via the telemetry provider. |
-| `RethrowCircuitBreakerExceptions` | `bool` | `false` | App-wide | `true` = rethrow `BrokenCircuitException` to the caller instead of swallowing it. |
+| `RetryCount` | `int?` | `1` | App-wide | Number of retries before propagating a failure; the first follows at once. The built-in pipeline repeats a write only when it never ran, or after a lost connection when the write leaves the same value twice; the Polly package repeats it after any failure. See [Retries and non-idempotent operations](../how-to/resilience.md#retries-and-non-idempotent-operations). |
+| `TelemetryEnabled` | `bool` | `true` | App-wide | Emit retry, timeout, circuit and fallback events via the telemetry provider. |
+| `RethrowCircuitBreakerExceptions` | `bool` | `false` | App-wide | `true` = the pipeline throws `CircuitOpenException` (`BrokenCircuitException` with the Polly package) while the circuit is open, instead of answering with the default value. The caches catch it like any failed Redis call and return an empty result. |
+
+An open write circuit drops the write of a value: it answers `false` and is not sent later. The built-in pipeline still sends deletes, and the Polly package drops them too, which leaves the old value until its TTL. See [What happens when the circuit is open](../how-to/resilience.md#what-happens-when-the-circuit-is-open).
+
+A named caching stack takes the application's resolved values, those set in code included, under its own section and code. See [Named caching stacks](../how-to/resilience.md#named-caching-stacks).
 
 `RequestTimeout`: the strategy is cooperative. On this library's Redis paths the client takes no cancellation token, so the read pipeline races the callback against the timeout and returns at the timeout, leaving the call to finish underneath. Write and custom pipelines do not, since a write can carry memory the caller reclaims on return and a custom pipeline can guard a destructive read such as `SPOP`. There the timeout bounds nothing.
 

@@ -218,6 +218,10 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
     protected internal ValueTask<TResult> NoteWrittenAfterAsync<TResult>(RedisKey key, ValueTask<TResult> write) =>
         RecentTouches is null ? write : NoteAfterAsync(key, write);
 
+    /// <summary>The form of the write pipeline <paramref name="write"/> for a removal: the built-in one then sends it on an open circuit too, since a removal that is not sent leaves the old value until its TTL. Any other pipeline is returned as it is.</summary>
+    protected static IResiliencePipeline RemovalPipeline(IResiliencePipeline write) =>
+        DefaultResiliencePipeline.ForRemovals(write, repeatable: false);
+
     /// <summary>Validates a caller-supplied duration.</summary>
     protected static TimeSpan CallerDuration(TimeSpan expiration, [CallerArgumentExpression(nameof(expiration))] string? paramName = null) =>
         CacheExpiration.ThrowIfNotPositive(expiration, paramName);
@@ -350,20 +354,20 @@ public abstract class RedisCacheBase : IConnectionState, IDisposable
             return ValueTask.CompletedTask;
         }
 
-        // The pipeline may give up before it awaits this wait, so its fault is observed here.
-        var pending = connect.AsTask();
-        pending.Forget();
-        return WaitAsync(pipeline, pending, token);
+        // The pipeline may give up before it awaits a wait, so the fault of this one is observed here.
+        connect.AsTask().Forget();
+        return WaitAsync(_redis, pipeline, token);
 
-        static async ValueTask WaitAsync(IResiliencePipeline pipeline, Task pending, CancellationToken token)
+        static async ValueTask WaitAsync(IRedisConnector redis, IResiliencePipeline pipeline, CancellationToken token)
         {
             var connected = await pipeline.ExecuteAsync(
-                static async (wait, _) =>
+                static async (s, _) =>
                 {
-                    await wait.ConfigureAwait(false);
+                    // Asked on each attempt: a wait that failed stays failed, and the connector starts another.
+                    await s.Redis.ConnectAsync(s.Caller).ConfigureAwait(false);
                     return true;
                 },
-                pending,
+                (Redis: redis, Caller: token),
                 false,
                 token).ConfigureAwait(false);
             if (!connected)

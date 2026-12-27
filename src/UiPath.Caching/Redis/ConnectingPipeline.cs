@@ -3,6 +3,7 @@ using UiPath.Caching.Policies;
 namespace UiPath.Caching.Redis;
 
 /// <summary>Runs each command once the connector has connected, waiting for the first connect asynchronously inside the pipeline instead of letting <see cref="IRedisConnector.Database"/> block the thread on it.</summary>
+/// <remarks>The wait and the command see the attempt's token, so a call that the pipeline gave up is never sent later. The built-in write pipelines bound no attempt: their writes wait as long as the caller.</remarks>
 internal sealed class ConnectingPipeline(IRedisConnector redis, IResiliencePipeline inner) : IResiliencePipeline
 {
     public ValueTask<TResult> ExecuteAsync<TResult>(Func<CancellationToken, ValueTask<TResult>> callback, TResult defaultValue, CancellationToken cancellationToken = default) =>
@@ -59,7 +60,7 @@ internal sealed class ConnectingPipeline(IRedisConnector redis, IResiliencePipel
         }
         catch (Exception ex)
         {
-            failure = ex;
+            failure = NeverSent(ex);
             return false;
         }
     }
@@ -99,13 +100,31 @@ internal sealed class ConnectingPipeline(IRedisConnector redis, IResiliencePipel
 
     private static async ValueTask<TResult> ConnectThenRunAsync<TResult>(ValueTask connect, Func<CancellationToken, ValueTask<TResult>> callback, CancellationToken token)
     {
-        await connect.ConfigureAwait(false);
+        await ConnectedAsync(connect).ConfigureAwait(false);
         return await callback(token).ConfigureAwait(false);
     }
 
     private static async ValueTask<TResult> ConnectThenRunAsync<TResult, TState>(ValueTask connect, Func<TState, CancellationToken, ValueTask<TResult>> callback, TState state, CancellationToken token)
     {
-        await connect.ConfigureAwait(false);
+        await ConnectedAsync(connect).ConfigureAwait(false);
         return await callback(state, token).ConfigureAwait(false);
     }
+
+    private static async ValueTask ConnectedAsync(ValueTask connect)
+    {
+        try
+        {
+            await connect.ConfigureAwait(false);
+        }
+        catch (RedisConnectionException ex) when (ex.CommandStatus != CommandStatus.WaitingToBeSent)
+        {
+            throw NeverSent(ex);
+        }
+    }
+
+    /// <summary>The failure of a connect ends the call before its command starts. A lost connection is restated as one whose command was never sent, so a pipeline that repeats only what never ran can repeat it.</summary>
+    private static Exception NeverSent(Exception failure) =>
+        failure is RedisConnectionException { CommandStatus: not CommandStatus.WaitingToBeSent } lost
+            ? new RedisConnectionException(lost.FailureType, CommandFlags.None, lost.Message, lost, CommandStatus.WaitingToBeSent)
+            : failure;
 }

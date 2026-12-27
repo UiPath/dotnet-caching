@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Internal;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json;
 using NSubstitute.ExceptionExtensions;
 using StackExchange.Redis;
@@ -2923,6 +2924,245 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         return ValueTask.CompletedTask;
     }
 
+    [Theory]
+    [InlineData("merge", 1)]
+    [InlineData("replace", 2)]
+    [InlineData("fill", 1)]
+    [InlineData("refresh with metadata", 1)]
+    [InlineData("refresh with metadata over cached nulls", 1)]
+    [InlineData("refresh without metadata", 1)]
+    [InlineData("refresh without metadata over cached nulls", 1)]
+    [InlineData("refresh", 2)]
+    [InlineData("set metadata", 1)]
+    [InlineData("set metadata over cached nulls", 1)]
+    [InlineData("clear metadata", 1)]
+    [InlineData("clear metadata over cached nulls", 1)]
+    [InlineData("remove an unreadable hash", 1)]
+    [InlineData("renew past its expiry", 1)]
+    [InlineData("renew the expiry alone past it", 1)]
+    public async Task A_hash_write_is_sent_again_after_a_lost_connection_only_when_it_leaves_the_same_hash(string write, int sent)
+    {
+        var token = testContextAccessor.Current.CancellationToken;
+        var commits = 0;
+        _pipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new DefaultResiliencePipelineProvider(new ResilienceOptions(), _time, NullLoggerFactory.Instance, _telemetry, disruptionState: null).Get(ResiliencePipelineNames.Write));
+        _database.CreateTransaction().Returns(_ =>
+        {
+            var transaction = Substitute.For<ITransaction>();
+            transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(_ =>
+            {
+                commits++;
+                return LostReply();
+            });
+            return transaction;
+        });
+        _database.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(_ =>
+        {
+            commits++;
+            return LostReply();
+        });
+        _database.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
+        _database.HashSetAsync(Arg.Any<RedisKey>(), KnownFieldNames.MetadataKey, Arg.Any<RedisValue>(), Arg.Any<When>(), Arg.Any<CommandFlags>()).Returns(_ =>
+        {
+            commits++;
+            return LostReply();
+        });
+        _database.HashDeleteAsync(Arg.Any<RedisKey>(), KnownFieldNames.MetadataKey, Arg.Any<CommandFlags>()).Returns(_ =>
+        {
+            commits++;
+            return LostReply();
+        });
+        _database.HashGetAllAsync(_redisKey, Arg.Any<CommandFlags>()).Returns([new HashEntry("a", "\"1\""), new HashEntry(KnownFieldNames.TagsKey, "t")]);
+        var values = new Dictionary<string, string?> { ["a"] = "1" };
+        var life = TimeSpan.FromMinutes(5);
+        _redisCacheOptions.CacheNullValues = write.EndsWith("over cached nulls", StringComparison.Ordinal);
+
+        try
+        {
+            switch (write)
+            {
+                case "merge":
+                    await Sut.SetAsync(_cacheKey, values, new HashCacheEntryOptions(TimeToLive: life, SetOption: HashCacheSetOption.HashReplace), policy: null, token: token);
+                    break;
+                case "replace":
+                    await Sut.SetAsync(_cacheKey, values, new HashCacheEntryOptions(TimeToLive: life, SetOption: HashCacheSetOption.KeyReplace), policy: null, token: token);
+                    break;
+                case "fill":
+                    await Sut.FillVersionedAsync(_cacheKey, values, new HashCacheEntryOptions(ExpireTime: Now.AddMinutes(5)), policy: null, new PeerFieldLimits(2, 1024), counted: true, token);
+                    break;
+                case "refresh with metadata":
+                case "refresh with metadata over cached nulls":
+                    await Sut.RefreshAsync<string>(_cacheKey, new HashCacheEntryOptions(TimeToLive: life, Metadata: new Dictionary<string, string?> { ["m"] = "1" }), policy: null, token);
+                    break;
+                case "refresh without metadata":
+                case "refresh without metadata over cached nulls":
+                    await Sut.RefreshAsync<string>(_cacheKey, new HashCacheEntryOptions(TimeToLive: life), policy: null, token);
+                    break;
+                case "set metadata":
+                case "set metadata over cached nulls":
+                    await Sut.SetMetadataAsync<string>(_cacheKey, new Dictionary<string, string?> { ["m"] = "1" }, token);
+                    break;
+                case "clear metadata":
+                case "clear metadata over cached nulls":
+                    await Sut.SetMetadataAsync<string>(_cacheKey, new Dictionary<string, string?>(), token);
+                    break;
+                case "renew past its expiry":
+                    await ((IMigrationHashCache)Sut).RenewAsync<string>(_cacheKey, new HashCacheEntryOptions(ExpireTime: Now.AddMinutes(-1)), policy: null, token);
+                    break;
+                case "renew the expiry alone past it":
+                    await ((IMigrationHashCache)Sut).RenewExpiryAsync<string>(_cacheKey, new HashCacheEntryOptions(ExpireTime: Now.AddMinutes(-1)), policy: null, token);
+                    break;
+                case "remove an unreadable hash":
+                    await Sut.RemoveIfUnreadableAsync<string>(_cacheKey, policy: null, token);
+                    break;
+                default:
+                    await Sut.RefreshAsync<string>(_cacheKey, life, policy: null, token);
+                    break;
+            }
+        }
+        catch (RedisConnectionException)
+        {
+            // Whether the failure reaches the caller is not what this test checks.
+        }
+
+        commits.Should().Be(sent);
+    }
+
+    [Theory]
+    [InlineData(false, 3)]
+    [InlineData(true, 6)]
+    public async Task A_merge_in_chunks_is_sent_again_only_when_no_chunk_landed(bool everyChunkRefused, int sent)
+    {
+        _redisCacheOptions.HashFieldBatchSize = 3;
+        UseBuiltInPipeline();
+        var commits = 0;
+        _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(_ => ++commits == 1 && !everyChunkRefused ? Task.FromResult(true) : Task.FromException<bool>(OutOfMemory()));
+        var values = Enumerable.Range(0, 7).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
+
+        var stored = await Sut.SetAsync(_cacheKey, values, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5), SetOption: HashCacheSetOption.HashReplace), policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        stored.Should().BeFalse();
+        commits.Should().Be(sent);
+    }
+
+    [Fact]
+    public async Task A_merge_in_chunks_whose_transactions_ran_is_not_sent_again_when_a_command_in_them_was_refused()
+    {
+        _redisCacheOptions.HashFieldBatchSize = 3;
+        UseBuiltInPipeline();
+        var commits = 0;
+        _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(_ =>
+        {
+            commits++;
+            return Task.FromResult(true);
+        });
+        _transaction.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(_ => Task.FromException<bool>(OutOfMemory()));
+        var values = Enumerable.Range(0, 7).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
+
+        var stored = await Sut.SetAsync(_cacheKey, values, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5), SetOption: HashCacheSetOption.HashReplace), policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        stored.Should().BeFalse();
+        commits.Should().Be(3, "each chunk stored its fields");
+    }
+
+    [Theory]
+    [InlineData(1, 2)]
+    [InlineData(0, 2)]
+    public async Task A_traced_merge_in_chunks_is_not_sent_again_once_a_chunk_landed(int landed, int sent)
+    {
+        _redisCacheOptions.HashFieldBatchSize = 3;
+        UseBuiltInPipeline();
+        var chunks = 0;
+        _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(_ => ++chunks <= landed ? Task.FromResult(RedisResult.Create((RedisValue)1)) : Task.FromException<RedisResult>(OutOfMemory()));
+        var values = Enumerable.Range(0, 7).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
+
+        var outcome = await ((IMigrationHashCache)Sut).WriteAsync(_cacheKey, values, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5), SetOption: HashCacheSetOption.HashReplace), policy: null, testContextAccessor.Current.CancellationToken);
+
+        outcome.Should().Be(StoreOutcome.Unknown);
+        chunks.Should().Be(sent);
+    }
+
+    [Theory]
+    [InlineData("the expiry was refused", 1)]
+    [InlineData("the fields may have run and the expiry was not sent", 1)]
+    [InlineData("both were refused", 2)]
+    [InlineData("the fields were refused and the hash has the new expiry", 1)]
+    [InlineData("the fields were refused and the hash may have the new expiry", 1)]
+    [InlineData("the fields were refused and there is no hash", 2)]
+    public async Task A_pipelined_merge_is_sent_again_only_when_it_changed_nothing(string failure, int sent)
+    {
+        _redisCacheOptions.PipelinedHashMerges = true;
+        UseBuiltInPipeline();
+        var batch = Substitute.For<IBatch>();
+        _database.CreateBatch(Arg.Any<object>()).Returns(batch);
+        batch.HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>()).Returns(_ => failure switch
+        {
+            "the expiry was refused" => Task.CompletedTask,
+            "the fields may have run and the expiry was not sent" => LostReply(),
+            _ => Task.FromException(OutOfMemory()),
+        });
+        batch.KeyExpireAsync(Arg.Any<RedisKey>(), Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>()).Returns(_ => failure switch
+        {
+            "the fields were refused and the hash has the new expiry" => Task.FromResult(true),
+            "the fields were refused and the hash may have the new expiry" => LostReply(),
+            "the fields were refused and there is no hash" => Task.FromResult(false),
+            _ => Task.FromException<bool>(OutOfMemory()),
+        });
+
+        var stored = await Sut.SetAsync(_cacheKey, new Dictionary<string, string?> { ["a"] = "1" }, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5), SetOption: HashCacheSetOption.HashReplace), policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        stored.Should().BeFalse();
+        await batch.Received(sent).HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>());
+    }
+
+    [Fact]
+    public async Task A_traced_merge_the_pipeline_gave_up_reads_the_type_of_the_key_once()
+    {
+        _pipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new RefusingResiliencePipeline());
+        _database.KeyTypeAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(RedisType.Hash);
+
+        var outcome = await ((IMigrationHashCache)Sut).WriteAsync(_cacheKey, new Dictionary<string, string?> { ["a"] = "1" }, new HashCacheEntryOptions(TimeToLive: TimeSpan.FromMinutes(5), SetOption: HashCacheSetOption.HashReplace), policy: null, testContextAccessor.Current.CancellationToken);
+
+        outcome.Should().Be(StoreOutcome.NotSent);
+        await _database.Received(1).KeyTypeAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
+    }
+
+    [Theory]
+    [InlineData("write")]
+    [InlineData("fill")]
+    [InlineData("refresh")]
+    public async Task A_hash_write_the_pipeline_gave_up_answers_false_and_logs_nothing(string path)
+    {
+        var token = testContextAccessor.Current.CancellationToken;
+        _pipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new RefusingResiliencePipeline());
+        var values = new Dictionary<string, string?> { ["a"] = "1" };
+
+        if (path == "fill")
+        {
+            var filled = await Sut.FillVersionedAsync(_cacheKey, values, new HashCacheEntryOptions(ExpireTime: Now.AddMinutes(5)), policy: null, new PeerFieldLimits(2, 1024), counted: true, token);
+
+            filled.Written.Should().BeFalse();
+            filled.Existed.Should().BeFalse("nothing was sent, so nothing was found held");
+        }
+        else
+        {
+            (await WriteOrRefreshAsync(path)).Should().BeFalse();
+        }
+
+        _logger.ReceivedCalls().Should().NotContain(static c => c.GetMethodInfo().Name == nameof(ILogger.Log));
+    }
+
+    [Fact]
+    public async Task A_hash_read_the_pipeline_gave_up_is_a_miss_that_logs_nothing()
+    {
+        _pipelineProvider.Get(ResiliencePipelineNames.Read).Returns(new RefusingResiliencePipeline());
+
+        var entry = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, testContextAccessor.Current.CancellationToken);
+
+        entry.Found.Should().BeFalse();
+        _logger.ReceivedCalls().Should().NotContain(static c => c.GetMethodInfo().Name == nameof(ILogger.Log));
+    }
+
     public ValueTask InitializeAsync()
     {
         // A TTL under 1 ms is not sent, and AutoFixture's TimeSpan is a few ticks.
@@ -2990,6 +3230,11 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
 
     private static Task<bool> LostReply() =>
         Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost", null, CommandStatus.Sent));
+
+    private static RedisServerException OutOfMemory() => new(RedisErrorKind.None, CommandFlags.None, "OOM command not allowed when used memory > 'maxmemory'.");
+
+    private void UseBuiltInPipeline() =>
+        _pipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new DefaultResiliencePipelineProvider(new ResilienceOptions(), _time, NullLoggerFactory.Instance, _telemetry, disruptionState: null).Get(ResiliencePipelineNames.Write));
 
     private async Task CancelHashCallMidFlightAsync<T>(TaskCompletionSource<T> pending, Func<CancellationToken, Task> call)
     {

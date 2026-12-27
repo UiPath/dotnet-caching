@@ -26,7 +26,8 @@ internal sealed partial class RedisCache
                 return RewriteTally.Of(RewriteOutcome.Held);
             }
 
-            var applied = await _write.ExecuteAsync(static async (s, token) =>
+            // By compare-and-set: a second run would report the first one's change as another node's.
+            var applied = await _atMostOnceWrite.ExecuteAsync(static async (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 return (bool?)await FormatRewriteScripts.RewriteStringAsync(s.Self.Database, s.Key, s.Original, s.Payload, s.Self.RewriteScriptsOn, s.Self._rewriteScriptRefused).ConfigureAwait(false);
@@ -120,7 +121,7 @@ internal sealed partial class RedisCache
         var operation = StartOperation<T>(nameof(RemoveAsync));
         try
         {
-            outcome = await _write.ExecuteAsync(static async (s, token) =>
+            outcome = await _atMostOnceRemove.ExecuteAsync(static async (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 var transaction = s.Self.Database.CreateTransaction(asyncState: null);

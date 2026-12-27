@@ -317,3 +317,26 @@ UiPath.Caching.CacheDefinition<TKey, TValue>.KeyType.get -> System.Type!
 static UiPath.Caching.CacheDefinition.Create<TKey, TValue>(string! name, string! provider, UiPath.Caching.ICacheKeyStrategy! keys, UiPath.Caching.CachePolicy? policy = null, System.Func<TKey, UiPath.Caching.CacheKey>? keyFormat = null) -> UiPath.Caching.CacheDefinition<TKey, TValue>!
 static UiPath.Caching.CacheFactoryExtensions.CreateCacheFrom<TKey, TValue>(this UiPath.Caching.ICacheFactory! factory, UiPath.Caching.CacheDefinition<TKey, TValue>! definition) -> UiPath.Caching.ICache<TKey, TValue>!
 UiPath.Caching.CacheFactoryExtensions.extension(UiPath.Caching.ICacheFactory!).CreateCacheFrom<TKey, TValue>(UiPath.Caching.CacheDefinition<TKey, TValue>! definition) -> UiPath.Caching.ICache<TKey, TValue>!
+UiPath.Caching.Policies.CircuitOpenException
+UiPath.Caching.Policies.CircuitOpenException.CircuitOpenException() -> void
+UiPath.Caching.Policies.CircuitOpenException.CircuitOpenException(string? message) -> void
+UiPath.Caching.Policies.CircuitOpenException.CircuitOpenException(string? message, System.Exception? innerException) -> void
+UiPath.Caching.Policies.ResilienceOptions
+UiPath.Caching.Policies.ResilienceOptions.ResilienceOptions() -> void
+UiPath.Caching.Policies.ResilienceOptions.DisruptionRequestTimeout.get -> System.TimeSpan?
+UiPath.Caching.Policies.ResilienceOptions.DisruptionRequestTimeout.set -> void
+UiPath.Caching.Policies.ResilienceOptions.DurationOfBreak.get -> System.TimeSpan
+UiPath.Caching.Policies.ResilienceOptions.DurationOfBreak.set -> void
+UiPath.Caching.Policies.ResilienceOptions.Enabled.get -> bool
+UiPath.Caching.Policies.ResilienceOptions.Enabled.set -> void
+UiPath.Caching.Policies.ResilienceOptions.ExceptionsAllowedBeforeBreaking.get -> int
+UiPath.Caching.Policies.ResilienceOptions.ExceptionsAllowedBeforeBreaking.set -> void
+UiPath.Caching.Policies.ResilienceOptions.RequestTimeout.get -> System.TimeSpan?
+UiPath.Caching.Policies.ResilienceOptions.RequestTimeout.set -> void
+UiPath.Caching.Policies.ResilienceOptions.RethrowCircuitBreakerExceptions.get -> bool
+UiPath.Caching.Policies.ResilienceOptions.RethrowCircuitBreakerExceptions.set -> void
+UiPath.Caching.Policies.ResilienceOptions.RetryCount.get -> int?
+UiPath.Caching.Policies.ResilienceOptions.RetryCount.set -> void
+UiPath.Caching.Policies.ResilienceOptions.TelemetryEnabled.get -> bool
+UiPath.Caching.Policies.ResilienceOptions.TelemetryEnabled.set -> void
+static UiPath.Caching.Redis.RedisCacheBase.RemovalPipeline(UiPath.Caching.Policies.IResiliencePipeline! write) -> UiPath.Caching.Policies.IResiliencePipeline!

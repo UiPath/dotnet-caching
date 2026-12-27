@@ -1,7 +1,6 @@
-using System.Runtime.CompilerServices;
 using System.Threading.Tasks.Sources;
 
-namespace UiPath.Caching.Polly;
+namespace UiPath.Caching.Policies;
 
 /// <summary>Races a pending read against a cancellation token without allocating a <see cref="Task"/> wrapper, leaving an abandoned read running and observing any late fault.</summary>
 internal sealed class CancellationRace<TResult> : IValueTaskSource<TResult>

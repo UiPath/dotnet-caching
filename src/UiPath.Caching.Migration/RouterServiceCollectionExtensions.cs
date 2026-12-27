@@ -6,6 +6,7 @@ using UiPath.Caching.Config;
 using UiPath.Caching.FeatureFlags;
 using UiPath.Caching.Migration.KeyMove;
 using UiPath.Caching.Negotiation;
+using UiPath.Caching.Policies;
 using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Migration;
@@ -1038,6 +1039,9 @@ public static partial class RouterServiceCollectionExtensions
 
     private static void ConfigureLibraryServices(IServiceCollection stack, RouterBuilder builder, CutoverFormatGate? gate)
     {
+        // Settings of its own keep the stack on the built-in pipeline, which then runs the application's settings. Without them it would share a provider
+        // the application registered, and one that repeats a write after a client timeout can undo what another node wrote since.
+        stack.Configure<ResilienceOptions>(static _ => { });
         if (builder.Envelope is { } envelope)
         {
             AddEnvelope(stack, envelope);

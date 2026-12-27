@@ -29,6 +29,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
         LogFailure = LogRedisSetCacheException;
         ReadPipeline = resiliencePipelineProvider.Get(ResiliencePipelineNames.Read);
         WritePipeline = resiliencePipelineProvider.Get(ResiliencePipelineNames.Write);
+        RemovePipeline = RemovalPipeline(WritePipeline);
         if (string.Equals(setCacheOptions.ResilienceKeyName, ResiliencePipelineNames.Read, StringComparison.Ordinal))
         {
             throw new InvalidOperationException(
@@ -54,6 +55,8 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
     internal IResiliencePipeline ReadPipeline { get; }
 
     internal IResiliencePipeline WritePipeline { get; }
+
+    internal IResiliencePipeline RemovePipeline { get; }
 
     internal IResiliencePipeline PopPipeline { get; }
 
@@ -227,7 +230,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
         var redisKey = ToRedisKey(cacheKey, token);
         NoteWritten(redisKey);
         var value = Serializer.Serialize(item);
-        return NoteWrittenAfterAsync(redisKey, RunAsync(WritePipeline, StartOperation<T>(), static (s, token) => s.Self.Database.SetRemoveAsync(s.Key, s.Value, CommandFlags.DemandMaster).AsValueTask(), (Self: this, Key: redisKey, Value: value), false, static removed => removed, LogFailure, token));
+        return NoteWrittenAfterAsync(redisKey, RunAsync(RemovePipeline, StartOperation<T>(), static (s, token) => s.Self.Database.SetRemoveAsync(s.Key, s.Value, CommandFlags.DemandMaster).AsValueTask(), (Self: this, Key: redisKey, Value: value), false, static removed => removed, LogFailure, token));
     }
 
     public ValueTask<long> RemoveItemsAsync<T>(CacheKey cacheKey, IEnumerable<T> items, CancellationToken token = default)
@@ -242,7 +245,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
             return ValueTask.FromResult(0L);
         }
 
-        return NoteWrittenAfterAsync(redisKey, RunAsync(WritePipeline, StartOperation<T>(), static (s, token) => s.Self.Database.SetRemoveAsync(s.Key, s.Values, CommandFlags.DemandMaster).AsValueTask(), (Self: this, Key: redisKey, Values: values), 0L, static removed => removed > 0, LogFailure, token));
+        return NoteWrittenAfterAsync(redisKey, RunAsync(RemovePipeline, StartOperation<T>(), static (s, token) => s.Self.Database.SetRemoveAsync(s.Key, s.Values, CommandFlags.DemandMaster).AsValueTask(), (Self: this, Key: redisKey, Values: values), 0L, static removed => removed > 0, LogFailure, token));
     }
 
     public ValueTask<bool> RemoveAsync<T>(CacheKey cacheKey, CancellationToken token = default)
@@ -250,7 +253,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
         NotCacheableException.ThrowIfNotCacheable<T>();
         var redisKey = ToRedisKey(cacheKey, token);
         NoteWritten(redisKey);
-        return NoteWrittenAfterAsync(redisKey, RunAsync(WritePipeline, StartOperation<T>(), static (s, token) => s.Self.Database.KeyDeleteAsync(s.Key, CommandFlags.DemandMaster).AsValueTask(), (Self: this, Key: redisKey), false, static removed => removed, LogFailure, token));
+        return NoteWrittenAfterAsync(redisKey, RunAsync(RemovePipeline, StartOperation<T>(), static (s, token) => s.Self.Database.KeyDeleteAsync(s.Key, CommandFlags.DemandMaster).AsValueTask(), (Self: this, Key: redisKey), false, static removed => removed, LogFailure, token));
     }
 
     public ValueTask<bool> ContainsAsync<T>(CacheKey cacheKey, CancellationToken token = default)
@@ -280,6 +283,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
     private static ValueTask<bool> AddOnceAsync(SetAdd add, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        add.Ran = true;
         add.Added = null;
         var expires = add.Expiration != DateTimeOffset.MaxValue;
         var left = expires ? add.Expiration - add.Cache.Clock.GetUtcNow() : TimeSpan.Zero;
@@ -319,7 +323,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
 
         if (expiration < now)
         {
-            _ = await NoteWrittenAfterAsync(redisKey, WritePipeline.ExecuteAsync(static (s, token) =>
+            _ = await NoteWrittenAfterAsync(redisKey, RemovePipeline.ExecuteAsync(static (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 return s.Self.Database.KeyDeleteAsync(s.Key, CommandFlags.DemandMaster).AsValueTask();
@@ -340,8 +344,9 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
             {
                 ret = await add.Added!.ConfigureAwait(false);
             }
-            else if (!add.Lapsed)
+            else if (add.Ran && !add.Lapsed)
             {
+                // Not for a call the pipeline gave up, as an open breaker does: no transaction was sent.
                 LogRedisTransactionFailed();
             }
             operation.Stop();
@@ -412,5 +417,8 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
 
         /// <summary>The attempt that ran last sent nothing: the life left was under 1 ms.</summary>
         public bool Lapsed { get; set; }
+
+        /// <summary>An attempt started. False after the call, the pipeline gave it up without one.</summary>
+        public bool Ran { get; set; }
     }
 }

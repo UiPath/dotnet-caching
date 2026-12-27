@@ -314,7 +314,7 @@ internal sealed partial class RedisCache
                 // Scripts off: one plain NX, which a win answers as a write does. Null is a command the pipeline gave up on, which is not a loss.
                 var plain = !RewriteScriptsOn;
                 bool? won = plain
-                    ? await _write.ExecuteAsync(
+                    ? await _atMostOnceWrite.ExecuteAsync(
                         [AsyncMethodBuilder(typeof(Pooled<>))] static async ValueTask<bool?> (s, token) =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -362,7 +362,7 @@ internal sealed partial class RedisCache
         where TFormat : struct, IValueFormat
         where TDeadline : struct, IWriteDeadline
     {
-        var raw = await _write.ExecuteAsync(static (s, token) => FillAfterAsync(s.Self, s.Key, s.Serialized, s.Deadline, s.Lost, s.Fence, token),
+        var raw = await _atMostOnceWrite.ExecuteAsync(static (s, token) => FillAfterAsync(s.Self, s.Key, s.Serialized, s.Deadline, s.Lost, s.Fence, token),
         (Self: this, Key: redisKey, Serialized: serialized, Deadline: deadline, Lost: lost, Fence: fence),
         null,
         token).ConfigureAwait(false);
@@ -454,7 +454,7 @@ internal sealed partial class RedisCache
         where TFormat : struct, IValueFormat
         where TDeadline : struct, IWriteDeadline
     {
-        var settled = await _write.ExecuteAsync(static (s, token) =>
+        var settled = await _atMostOnceWrite.ExecuteAsync(static (s, token) =>
         {
             token.ThrowIfCancellationRequested();
             return SettleExpiredFrameAsync(s.Self, s.Key, new FillRaw(false, s.Expired, DateTimeOffset.MinValue, IsExpiredFrame: true), s.Serialized, s.Deadline);
@@ -648,7 +648,7 @@ internal sealed partial class RedisCache
         }
 
         // An unreadable stored value is replaced like a different one, which is the only way it ever heals.
-        var written = await _write.ExecuteAsync(static async (s, token) =>
+        var written = await _atMostOnceWrite.ExecuteAsync(static async (s, token) =>
         {
             token.ThrowIfCancellationRequested();
             if (s.Deadline.Send(s.Self, s.Serialized) is not { } send)

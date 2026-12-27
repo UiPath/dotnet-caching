@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Hosting;
 using UiPath.Caching.Broadcast.Redis;
+using UiPath.Caching.Policies;
 using UiPath.Caching.Serialization;
 using UiPath.Caching.Telemetry;
 
@@ -84,6 +85,8 @@ internal sealed class NamedCachingContainer : IDisposable
             },
             options => section.Bind(options));
 
+        ForwardResilience(services, root);
+
         // Left in, it would publish a casing the check below is about to refuse, for other threads to read meanwhile.
         RemoveKeyCasingSeeder(services);
 
@@ -133,7 +136,7 @@ internal sealed class NamedCachingContainer : IDisposable
             $"Named caching stack '{name}' is to use the application's Redis connector, and the application's container has none. Call AddRedisConnection there, or use AddNamedCaching for a connection of its own."));
         Forward<IRedisProfiler>(services, root);
         Forward<IRedisPlannedMaintenance>(services, root);
-        Forward<UiPath.Caching.Policies.IDisruptionState>(services, root);
+        Forward<IDisruptionState>(services, root);
     }
 
     /// <summary>Both sections are bound in order, so a key the stack leaves unset keeps the primary connection's value.</summary>
@@ -257,6 +260,37 @@ internal sealed class NamedCachingContainer : IDisposable
         {
             services.AddSingleton(new ValueSerializerRegistration(name, ids, _ => serializer, Forwarded: true));
         }
+    }
+
+    /// <summary>Gives the stack the application's resilience unless its chain registered a provider. The application's settings lie under the stack's own section and code, and the stack builds its own pipeline from them, so its circuits and its disruption state follow its own connection. A provider the application registered itself is shared as it is, unless the stack has settings of its own.</summary>
+    private static void ForwardResilience(ServiceCollection services, IServiceProvider root)
+    {
+        var provider = services.LastOrDefault(static d => d.ServiceType == typeof(IResiliencePipelineProvider) && !d.IsKeyedService);
+        if (provider is null || !DefaultResiliencePipelineProvider.IsDefault(provider))
+        {
+            return;
+        }
+
+        var section = services.First(static d => d.ImplementationInstance is ResilienceSection);
+        var own = (ResilienceSection)section.ImplementationInstance!;
+
+        // The application's section is already in its settings, under what its code changed.
+        if (root.GetServices<IConfigureOptions<ResilienceOptions>>().OfType<ResilienceSection>().Any(own.IsSameAs))
+        {
+            services.Remove(section);
+        }
+
+        var hasOwnSettings = services.Any(d => (d.ServiceType == typeof(IConfigureOptions<ResilienceOptions>) || d.ServiceType == typeof(IPostConfigureOptions<ResilienceOptions>))
+            && !(ReferenceEquals(d, section) && own.IsEmpty));
+        if (!hasOwnSettings && root.GetService<IResiliencePipelineProvider>() is { } application and not DefaultResiliencePipelineProvider)
+        {
+            services.Replace(ServiceDescriptor.Singleton(application));
+            return;
+        }
+
+        var settings = root.GetRequiredService<IOptions<ResilienceOptions>>();
+        services.Insert(0, ServiceDescriptor.Singleton<IConfigureOptions<ResilienceOptions>>(
+            new ConfigureOptions<ResilienceOptions>(options => settings.Value.CopyTo(options))));
     }
 
     private static void Forward<TService>(IServiceCollection services, IServiceProvider root)

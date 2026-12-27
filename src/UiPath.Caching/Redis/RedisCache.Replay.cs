@@ -184,7 +184,7 @@ internal sealed partial class RedisCache : IReplayTier
         NoteWritten(redisKey);
         try
         {
-            var reply = await _write.ExecuteAsync(static async (s, token) =>
+            var reply = await (operation == RemoveOperation ? _remove : _write).ExecuteAsync(static async (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 var ttl = s.Deadline is { } d ? s.Self.ReplayTtlNow(s.Bytes, d.At, d.Anchor) : s.Ttl;

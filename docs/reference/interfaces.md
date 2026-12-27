@@ -170,7 +170,7 @@ if (cacheFactory.CreateCache(KnownCacheProviderNames.Redis).Name != KnownCachePr
 }
 ```
 
-Retries are safe for this write, so the `NX` command stays on the shared `Write` pipeline. That pipeline retries on exceptions only, never on a `false` reply. In the one ambiguous case the retry changes nothing: if attempt 1 creates the key and its reply is lost, the retry is refused by that key and reports `false`, as the un-retried exception would have. Where the first attempt never reached Redis, the retry recovers the correct `true`.
+Retries are safe for this write, so the `NX` command stays on the shared `Write` pipeline. That pipeline retries on exceptions only, never on a `false` reply, and the built-in one not after a client timeout. In the one ambiguous case the retry changes nothing: if attempt 1 creates the key and its reply is lost, the retry is refused by that key and reports `false`, as the un-retried exception would have. Where the first attempt never reached Redis, the retry recovers the correct `true`.
 
 ### `ICacheEntry`
 

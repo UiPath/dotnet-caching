@@ -21,6 +21,7 @@ internal sealed partial class RedisHashCache
             token).ConfigureAwait(false);
             if (keyExists)
             {
+                // Not repeated once it may have run: that would undo the metadata a peer wrote since or, after a peer's removal, leave a hash of the metadata alone, with no TTL.
                 if (metadata.Count > 0)
                 {
                     var (metadataValue, payload) = SerializeFieldValue(metadata, writer);
@@ -33,7 +34,7 @@ internal sealed partial class RedisHashCache
                     {
                         if (CachesNulls)
                         {
-                            ret = await _write.ExecuteAsync(static async (s, token) =>
+                            ret = await _atMostOnceWrite.ExecuteAsync(static async (s, token) =>
                             {
                                 token.ThrowIfCancellationRequested();
                                 var transaction = s.Self.Database.CreateTransaction();
@@ -47,7 +48,7 @@ internal sealed partial class RedisHashCache
                         }
                         else
                         {
-                            ret = await _write.ExecuteAsync(static async (s, token) =>
+                            ret = await _atMostOnceWrite.ExecuteAsync(static async (s, token) =>
                             {
                                 token.ThrowIfCancellationRequested();
                                 await s.Self.Database.HashSetAsync(s.Key, KnownFieldNames.MetadataKey, s.MetadataValue, When.Always, CommandFlags.DemandMaster).ConfigureAwait(false);
@@ -61,7 +62,7 @@ internal sealed partial class RedisHashCache
                 }
                 else if (CachesNulls)
                 {
-                    ret = await _write.ExecuteAsync(static async (s, token) =>
+                    ret = await _atMostOnceWrite.ExecuteAsync(static async (s, token) =>
                     {
                         token.ThrowIfCancellationRequested();
                         var transaction = s.Self.Database.CreateTransaction();
@@ -75,7 +76,7 @@ internal sealed partial class RedisHashCache
                 }
                 else
                 {
-                   ret = await _write.ExecuteAsync(static (s, token) =>
+                   ret = await _atMostOnceRemove.ExecuteAsync(static (s, token) =>
                    {
                        token.ThrowIfCancellationRequested();
                        return s.Self.Database.HashDeleteAsync(s.Key, KnownFieldNames.MetadataKey, CommandFlags.DemandMaster).AsValueTask();
@@ -118,7 +119,7 @@ internal sealed partial class RedisHashCache
         var dropped = false;
         try
         {
-            dropped = await _write.ExecuteAsync(static async (s, token) =>
+            dropped = await _atMostOnceRemove.ExecuteAsync(static async (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 await s.Self.Database.HashDeleteAsync(s.Key, KnownFieldNames.MetadataKey, CommandFlags.DemandMaster).ConfigureAwait(false);

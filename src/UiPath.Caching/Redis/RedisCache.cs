@@ -39,7 +39,17 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
 
     private readonly IResiliencePipeline _read;
 
+    /// <summary>The write pipeline for a command that leaves the same value when it runs twice, which it may repeat after a lost connection: a SET, a delete, an expiry.</summary>
     private readonly IResiliencePipeline _write;
+
+    /// <summary>The write pipeline for a command that applies only while the key is as expected: a fill, an add, a compare-and-set. It never repeats a command that may have run: a second run would answer for the first one's change, or bring back a value a peer removed since.</summary>
+    private readonly IResiliencePipeline _atMostOnceWrite;
+
+    /// <summary><see cref="_write"/> for a removal, which an open circuit does not stop: one that is not sent leaves the old value until its TTL.</summary>
+    private readonly IResiliencePipeline _remove;
+
+    /// <summary><see cref="_remove"/> for a removal that depends on what the key holds, so it must not run twice.</summary>
+    private readonly IResiliencePipeline _atMostOnceRemove;
 
     private readonly IRedisKeyStrategy _redisKeyStrategy;
 
@@ -118,7 +128,11 @@ internal sealed partial class RedisCache : RedisCacheBase, ICache, ISharedTier, 
 
         _formats = new ValueFormatResolver(serializer, ValueSerializerRegistry.Empty, DefaultPolicy, classifyHeadersWithNoRegistry: !_removeUnreadable);
         _read = new ConnectingPipeline(redis, resiliencePipelineProvider.Get(ResiliencePipelineNames.Read));
-        _write = new ConnectingPipeline(redis, resiliencePipelineProvider.Get(ResiliencePipelineNames.Write));
+        var write = resiliencePipelineProvider.Get(ResiliencePipelineNames.Write);
+        _write = new ConnectingPipeline(redis, DefaultResiliencePipeline.ForRepeatableWrites(write));
+        _atMostOnceWrite = new ConnectingPipeline(redis, DefaultResiliencePipeline.ForAtMostOnceWrites(write));
+        _remove = new ConnectingPipeline(redis, DefaultResiliencePipeline.ForRemovals(write, repeatable: true));
+        _atMostOnceRemove = new ConnectingPipeline(redis, DefaultResiliencePipeline.ForRemovals(write, repeatable: false));
         _largeValueThreshold = cacheOptions.LargeValueThreshold;
         _redisKeyStrategy = RedisKeyStrategies.Resolve(redisCacheOptions, cacheOptions, GetType());
         _cacheEntryFactory = redisCacheOptions.EntryFactory ?? new CacheEntryFactory();

@@ -34,17 +34,18 @@ internal sealed class SendTrace
         MarkAnswered(false);
     }
 
+    /// <summary>A command whose answer says whether it applied. It is started inside the accounting, so a start that throws is judged as a failed send is.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
-    public async ValueTask<bool> AcknowledgeAsync(Task<bool> pending)
+    public async ValueTask<bool> AcknowledgeAsync<TState>(TState state, Func<TState, Task<bool>> start)
     {
         bool result;
         try
         {
-            result = await pending.ConfigureAwait(false);
+            result = await start(state).ConfigureAwait(false);
         }
-        catch (RedisConnectionException ex) when (NeverWritten(ex))
+        catch (Exception ex) when (RedisUtils.NeverRan(ex))
         {
-            // The client never wrote the command: this attempt was not sent after all, so it cannot leave the outcome unknown.
+            // The client never wrote the command or the server refused it: this attempt was not sent after all, so it cannot leave the outcome unknown.
             Interlocked.Decrement(ref _sent);
             throw;
         }
@@ -53,7 +54,7 @@ internal sealed class SendTrace
         return result;
     }
 
-    /// <summary>A script whose reply says whether it applied, as <paramref name="held"/>. The command is started inside the accounting, so a start that throws is judged as a failed send is. What proves the script never ran (a refused EVAL, or a command never written to a socket) is a send that did not happen after all and is thrown for the caller's retry; any other failure leaves the send unanswered, so the outcome stays unknown.</summary>
+    /// <summary>A script whose reply says whether it applied, as <paramref name="held"/>. What proves the script never ran (a refused EVAL, or a command never written to a socket) is a send that did not happen after all and is thrown for the caller's retry; any other failure leaves the send unanswered, so the outcome stays unknown.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
     public async ValueTask<bool> AcknowledgeScriptAsync<TState>(TState state, Func<TState, Task<RedisResult>> start, long held)
     {
@@ -62,7 +63,7 @@ internal sealed class SendTrace
         {
             reply = await start(state).ConfigureAwait(false);
         }
-        catch (Exception ex) when (RedisUtils.ScriptNeverRan(ex) || NeverWritten(ex))
+        catch (Exception ex) when (RedisUtils.NeverRan(ex))
         {
             Interlocked.Decrement(ref _sent);
             throw;
@@ -75,13 +76,13 @@ internal sealed class SendTrace
 
     /// <summary>A command whose answer only says that it ran, as a delete's does whether or not the key existed: any answer commits.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
-    public async ValueTask<bool> AcknowledgeRanAsync(Task pending)
+    public async ValueTask<bool> AcknowledgeRanAsync<TState>(TState state, Func<TState, Task> start)
     {
         try
         {
-            await pending.ConfigureAwait(false);
+            await start(state).ConfigureAwait(false);
         }
-        catch (RedisConnectionException ex) when (NeverWritten(ex))
+        catch (Exception ex) when (RedisUtils.NeverRan(ex))
         {
             Interlocked.Decrement(ref _sent);
             throw;

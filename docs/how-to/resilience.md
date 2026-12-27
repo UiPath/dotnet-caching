@@ -1,9 +1,9 @@
 # Resilience
 
 Every reliability knob the library ships. Local single-flight is on by default for the
-`InMemoryRedis` and `InMemory` providers (`LocalSingleFlightEnabled = true`). Everything else on this page
-is opt-in via `CachePolicy` or explicit builder extensions: distributed lock, rehydration, fail-safe,
-jitter, named policies and Polly resilience. If you are hitting Redis under load, single-flight and
+`InMemoryRedis` and `InMemory` providers (`LocalSingleFlightEnabled = true`), and so are the timeout, retry
+and circuit breaker around Redis calls. Everything else on this page is opt-in via `CachePolicy` or explicit
+builder extensions: distributed lock, rehydration, fail-safe, jitter and named policies. If you are hitting Redis under load, single-flight and
 rehydration will move latency more than any other change.
 
 ## Stampede protection
@@ -291,41 +291,150 @@ In this example both `Order` and `Catalog` inherit the same distributed-lock set
 `DefaultCachePolicy.Lock`. `Order` adds rehydration; `Catalog` adds jitter. Neither
 redeclares `LocalExpiration` or `FactoryTimeout`, so those also inherit.
 
-## Polly resilience
+## Timeout, retry and circuit breaker
 
-`.AddResilienceStrategies()` adds the standard `Read` and `Write` Polly pipelines around the Redis operations of the cache providers.
+`AddCaching` puts a `read` and a `write` pipeline around the Redis operations of the cache providers. Each
+attempt has a timeout, a failed attempt is retried where that is safe (see
+[Retries and non-idempotent operations](#retries-and-non-idempotent-operations)), and a circuit breaker stops calling a Redis that fails.
 A local-tier hit returns before any pipeline runs.
-Destructive pops in `UiPath.Caching.Queue` use their own pipeline instead (see below). Configure
-via `ResiliencePoliciesOptions`:
+Destructive pops in `UiPath.Caching.Queue` use their own pipeline instead (see below). Three
+implementations exist, and the application uses exactly one:
+
+| Implementation | When it is used |
+|---|---|
+| Built in | By default, with no package and no call. A call that succeeds at once allocates nothing. |
+| `UiPath.Caching.Polly` | When the builder calls `.AddResilienceStrategies()`. Needed for named pipelines and for a Polly strategy chain you change. |
+| Your own | When you register an `IResiliencePipelineProvider`, before or after `AddCaching`. After it, use `AddSingleton` or `Replace`: `TryAddSingleton` finds the built-in one already registered and adds nothing. The library adds nothing around your provider. |
+
+The built-in one and the Polly package read the same `Caching:ResiliencePolicies` section, with the same
+defaults. The options type is `ResilienceOptions` for the built-in one and `ResiliencePoliciesOptions` for the package:
 
 | Property | Default | Notes |
 |---|---|---|
-| `Enabled` | `true` | Master switch for the Polly pipeline. |
+| `Enabled` | `true` | Master switch. `false` runs each call with no timeout, retry or breaker. |
 | `DurationOfBreak` | `10s` | Circuit-breaker open duration. |
 | `ExceptionsAllowedBeforeBreaking` | `200` | Minimum calls in the 30 s sampling window before the breaker can trip at a 10% failure rate. |
-| `RequestTimeout` | `1s` | Per-op timeout (wraps the SE.Redis call). |
-| `RetryCount` | `1` | Retries before failing the op. |
-| `TelemetryEnabled` | `true` | Emit Polly events on `ICachingTelemetryProvider`. |
-| `RethrowCircuitBreakerExceptions` | `false` | When `true`, callers see `BrokenCircuitException` instead of getting `null`. |
+| `RequestTimeout` | `1s` | Timeout of each attempt of a read. A write is not cut short: it ends with the reply or with the client's own timeout. |
+| `RetryCount` | `1` | Retries before failing the op. The built-in pipeline repeats a write only in the cases below. |
+| `TelemetryEnabled` | `true` | Emit an event on `ICachingTelemetryProvider` for each retry, timeout, circuit change and fallback. |
+| `RethrowCircuitBreakerExceptions` | `false` | When `true`, the pipeline throws `CircuitOpenException` (`BrokenCircuitException` with the Polly package) while the circuit is open instead of answering with the default value. The caches catch it like any failed Redis call, so it reaches only code that runs the pipeline itself. |
+
+A `RequestTimeout` above zero has to be between 10 ms and 1 day, and the `DurationOfBreak` of a breaker that is on
+between 500 ms and 1 day. The built-in pipeline refuses other values with an `OptionsValidationException` when the
+provider is first resolved. The Polly package throws a `ValidationException` when it builds a pipeline.
 
 See [reference/settings.md](../reference/settings.md) for the full reference.
 
+### Changing the settings from code
+
+A value set in code wins over the section and the defaults, wherever the call stands:
+
+```csharp
+builder.Services.Configure<ResilienceOptions>(o => o.RetryCount = 3);   // built in
+```
+
+`ResilienceOptions` is in `UiPath.Caching.Policies`. With the Polly package, pass the callback to
+`AddResilienceStrategies(o => ...)` instead.
+
+### Named caching stacks
+
+A [named stack](../recipes/second-redis-connection.md) takes the application's resolved `ResilienceOptions`, so a value
+set in code, `Enabled = false` included, reaches it. The stack builds its own pipeline from them, so an outage of one Redis does
+not open the circuits of the other. The stack's own `ResiliencePolicies` section, when it reads another section than the
+application, and `Configure<ResilienceOptions>` in its chain win over the application's values.
+
+When the application registers its own `IResiliencePipelineProvider` or calls `AddResilienceStrategies`, the stack uses that same
+provider instance, circuits included. For circuits of its own, call `AddResilienceStrategies` or register a provider in the stack's
+chain, or give the stack settings of its own.
+
+The stacks of the [router](router.md) are different: they always run the built-in pipeline, with the application's `ResilienceOptions`,
+also when the application registers a provider or uses the Polly package. They read the same `ResiliencePolicies` section as the
+package, but not the values passed to `AddResilienceStrategies(o => ...)`: set those with `Configure<ResilienceOptions>` too. The router needs its rule that a write is not
+repeated after a client timeout: such a repeat could undo what another node stored since.
+
+### Turning it off
+
+Set `Enabled` to `false`, in configuration or in code. Every call then goes straight to the Redis client:
+
+```jsonc
+"Caching": { "ResiliencePolicies": { "Enabled": false } }
+```
+
+```csharp
+builder.Services.Configure<ResilienceOptions>(o => o.Enabled = false);
+```
+
+Before 4.0.0 an application without the Polly package had no pipeline. From 4.0.0 on it gets a 1 s timeout per
+attempt of a read, 1 retry and a circuit breaker.
+
+### Built in or Polly
+
+Both answer a read the same way: the same attempts, delays, time limit, breaker decisions and fallback. They differ in these points:
+
+- The built-in pipeline repeats a write only when that is safe, as the next section says. The `write` pipeline of the Polly package
+  repeats a write after any failure, a client timeout included.
+- A read that reaches `RequestTimeout` throws `TimeoutException` from the built-in pipeline and
+  `TimeoutRejectedException` from Polly.
+- An open circuit does not stop a delete or a topic event in the built-in pipeline. Polly drops them like any other write.
+- An open circuit with `RethrowCircuitBreakerExceptions` throws `CircuitOpenException` from the built-in
+  pipeline and `BrokenCircuitException` from Polly. The inner exception of the first is the last failure counted.
+- The built-in pipeline reports the events `uipath.caching.resilience.retried`, `timed_out`, `circuit_opened`,
+  `circuit_half_opened`, `circuit_closed` and `fallback`, with a `pipeline` tag. Polly reports its own events.
+- `fallback` has a metric `count`, the calls the open circuit answered with the default value. The built-in pipeline reports the
+  first such call at once and the others together when the circuit closes or opens again, in the log and as an event. Polly
+  logs each one.
+- The built-in provider knows only `read` and `write`. Any other name gets no pipeline.
+- A write of a cache or a hash cache starts no timer in the built-in pipeline, and its commands see the caller's token
+  alone. Polly cancels the token of a write at `RequestTimeout`, which ends a write of several commands between two of them.
+  A write that starts before the first connection to Redis is up therefore waits as long as its caller in the built-in pipeline, and
+  fails at `RequestTimeout` with Polly.
+- The built-in pipeline starts the timer of an attempt and listens to the caller's token once the callback has returned a
+  call that is still running. A callback that blocks its thread before it returns is not cut short. Polly does both before it
+  calls the callback.
+- After a break, only the test call closes or reopens the circuit of the built-in pipeline. With Polly, a call that started
+  before the circuit opened does so too when it ends.
+- The built-in pipeline keeps one circuit for each result type and fallback value, for up to 32 fallback values of a type.
+  The values past that share one circuit, so pass the same fallback value on every call.
+
 ### Retries and non-idempotent operations
 
-`RetryCount` defaults to `1`. The retry strategy handles every exception except the per-attempt
-`RequestTimeout` (`TimeoutRejectedException`), whose command is still in flight, and a cancellation the
-caller asked for. For idempotent commands this is safe:
-replaying `SADD`/`SREM`/`DEL`/`EXPIRE` converges to the same end state (only the returned
-count may differ). A replayed `SET` converges only until another writer interleaves, so the write of a
-miss fill is `SET NX`, and a replay of it cannot overwrite what another node stored since.
-Retry is not safe for destructive-read commands like `SPOP` (and any other
-command that removes what it returns). If the server executed the pop but the response was lost to a timeout or a
-connection drop, a retry pops a different set of members and the first batch is gone forever.
-That is silent data loss.
+`RetryCount` defaults to `1`. A read is retried after any failure except the per-attempt `RequestTimeout`, whose
+command is still in flight, and a cancellation the caller asked for.
 
-Such operations therefore do not go through the retrying `Write` pipeline. The set cache
-resolves a configurable pipeline via `IResiliencePipelineProvider.Get(RedisSetCacheOptions.ResilienceKeyName)`.
-Register your own pipeline for that name and point the set cache at it. The built-in `read` pipeline is refused, since it
+A write whose reply never came may have run. Sending it again later can overwrite a value another node stored in between, or
+add an item a consumer already popped. The built-in pipeline therefore decides by what is known of the failed attempt:
+
+| What happened | Writes the built-in pipeline repeats |
+|---|---|
+| The command never ran: it was not sent, or the server refused it (`LOADING`, `READONLY`, `OOM`, a missing permission) | Every write |
+| The client timed out after it sent the command | None. The connection is alive and the server most likely runs the command. |
+| The connection was lost after the command may have been sent | Only writes that leave the same value when they run twice |
+
+The writes in the last row are `SET`, deletes, expiry changes, a hash write that replaces the whole key, and the slot
+transactions of the many-key calls, which hold only `SET` and `DEL`. Without the repeat, a lost delete would leave the old value until its
+TTL. The repeat still has a small risk: a `SET` sent again after a lost connection can overwrite what another node stored
+in between.
+
+The first repeat follows at once, and with `FailFastBacklogPolicy` (the default) a command sent before the client has reconnected
+fails instead of waiting. With one retry, a write that lost its connection can therefore still fail and be lost.
+
+These are never repeated once they may have run: `SADD`, `SREM`, `SPOP` and the delete of a set cache's key, the entries of a stream topic and the
+messages of a Pub/Sub topic, and every write whose answer depends on what the key held: `SET NX` and fills
+(`TryAddAsync`, `TryFillAsync`, the write after a `GetOrAddAsync` miss), compare-and-set and compare-and-delete scripts
+(`SetIfChangedAsync`), a hash write that merges fields, the fill of a hash, a change of a hash's metadata, by a refresh or on its own, conditional
+hash writes, hash writes that count a version, as those of the `InMemoryRedis` hash cache do, and the rewrite of a stored value into
+another format. A merge whose fields landed in part, because a later chunk or its expiry was refused, is not repeated either. A repeat of one of
+these would answer for the first attempt's own write: a fill would report the key as held by another node. Such a call fails, returns its empty or default result, and logs the exception. A lost broadcast
+leaves a peer's local copy in place until its `LocalExpiration`.
+
+With the Polly package, `write` repeats all of these after any failure. Set `RetryCount` to `0` for `write` there if a
+repeated write is worse than a lost one.
+
+`SPOP` returns what it removes, so a repeat after a lost reply pops other members, and the first ones are gone.
+The set cache resolves a separate pipeline for its pops via `IResiliencePipelineProvider.Get(RedisSetCacheOptions.ResilienceKeyName)`.
+Register your own pipeline for that name, with the Polly package or a provider of your own, and point the set cache at it.
+Do not point it at the `write` pipeline of the Polly package, which repeats a pop after any failure. The built-in `write`
+repeats a pop only when it never ran. The `read` pipeline is refused, since it
 abandons a call at its timeout and an abandoned `SPOP` loses what it popped:
 
 ```csharp
@@ -344,7 +453,7 @@ operations continue to use the predefined `Read` and `Write` pipelines.
 
 ### Registering your own pipelines
 
-`AddResiliencePipeline(name, configure)` registers a named pipeline built from its own
+Named pipelines need the `UiPath.Caching.Polly` package. `AddResiliencePipeline(name, configure)` registers a named pipeline built from its own
 `ResiliencePoliciesOptions`. The `name` is the scope you pass to `IResiliencePipelineProvider.Get(name)`.
 `AddResilienceStrategies` predefines `ResiliencePipelineNames.Read` and `ResiliencePipelineNames.Write`
 from the base configuration; you can add new names or retune the built-ins (named options compose, so
@@ -361,7 +470,8 @@ builder
     });
 ```
 
-Only registered names resolve to a real pipeline. `Get` on any other name is a no-op. To take full
+Only registered names resolve to a real pipeline. `Get` on any other name is a no-op. `Enabled = false` on
+`AddResilienceStrategies` turns off `read` and `write` only: a pipeline of another name has its own `Enabled`. To take full
 control of the Polly strategy chain (beyond what `ResiliencePoliciesOptions` exposes), subclass
 `ResiliencePipelineFactory`, override `Create` or `GetBuilder`, and register your subclass as the
 `ResiliencePipelineFactory` service after `AddResilienceStrategies`. The provider resolves the
@@ -393,22 +503,32 @@ per process during a long outage.
 
 ### What happens when the circuit is open
 
-When the circuit is open and `RethrowCircuitBreakerExceptions` is `false` (the default),
-every Redis operation returns `null`, or the equivalent empty result for the operation type,
+When the circuit is open, every Redis read returns `null`, or the equivalent empty result for the operation type,
 as if it were a cache miss. The local tier still serves its hits, because a local hit returns before
 any Redis call. For everything else, the caller's `GetOrAddAsync` factory runs against the source of
 truth for the duration of the open period.
+
+Values are not written either: `SetAsync` returns `false`, and nothing sends the value again later. The value Redis held before
+stays there, and reads return it once the circuit closes, until its TTL ends or a later write replaces it.
+
+Deletes are still sent with the built-in pipeline, since one that is not sent leaves the old value until its TTL. This covers `RemoveAsync`
+of string, hash and set caches, `RemoveIfFieldEqualsAsync`, the removal of hash fields, hash metadata and set items, the removal of a value the cache cannot read, and a write
+that ends as a delete, such as `SetAsync` of a null with `CacheNullValues` off or a hash write past its deadline. A many-key write that also deletes a key is sent whole for that key's slot. A delete sent while Redis is down
+waits for the client and can still fail. The events of a stream or Pub/Sub topic are sent too, since other nodes drop their local copies by them. Where an old value is not acceptable, check the result of the string
+cache's `RemoveAsync`: `false` means the delete was not confirmed.
+
+The Polly package and a provider of your own apply their own rules to a delete. The Polly package drops it while the circuit is open.
 
 Your service keeps functioning at the cost of elevated source-of-truth load. The
 distributed tier stops absorbing traffic until the breaker resets after `DurationOfBreak`. Once
 the breaker enters half-open and a probe succeeds, normal caching resumes.
 
-Set `RethrowCircuitBreakerExceptions: true` when you want callers to observe
-`BrokenCircuitException` explicitly, for example to degrade gracefully to a simplified
-response, surface a 503, or short-circuit a batch operation that would be pointless without
-cache support.
+`RethrowCircuitBreakerExceptions: true` makes the pipeline throw `CircuitOpenException` (`BrokenCircuitException` with the Polly
+package) instead of answering with the default value. The caches treat it like any failed Redis call: they log it and return the empty
+result, so callers of a cache do not see it. It is for code that gets a pipeline from `IResiliencePipelineProvider` and runs its own
+commands through it.
 
-### Enablement example
+### Settings example
 
 ```jsonc
 "Caching": {
@@ -883,7 +1003,7 @@ Use this table to pick the right knob for a given problem.
 | Foreground callers occasionally block while waiting for a slow generator | Rehydration | `RehydrateEnabled: true` + `Rehydrate.Threshold` |
 | An expired key's generator fails or is slow, and the last value is better than an error or a wait | Fail-safe | `FailSafeEnabled: true`, `FailSafeTimeout` |
 | All keys written in a batch expire at the same time, causing periodic spikes | Jitter | `JitterMaxDuration` |
-| Redis goes slow or unavailable and callers queue up waiting | Polly circuit-breaker | `AddResilienceStrategies()` + `ExceptionsAllowedBeforeBreaking` |
+| Redis goes slow or unavailable and callers queue up waiting | Circuit breaker | On by default; tune `ExceptionsAllowedBeforeBreaking` |
 | Some caches need different TTLs or rehydrate settings than others | Named policies | `Policies["MyApp.Models.Order"]` |
 | Need per-call TTL overrides without a separate cache instance | Per-call expiration | `expiration:` argument on `GetOrAddAsync` / `SetAsync` |
 | `It was not possible to connect to the redis server(s) <ip:port>` logged every few seconds after a cluster patch | Stale endpoint detection | `EnableStaleEndpointDetection: true` (default), `StaleEndpointThreshold` |

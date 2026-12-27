@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.Config;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Broadcast;
+using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Telemetry;
 
 namespace UiPath.Caching.Tests.Redis;
@@ -141,7 +142,7 @@ public sealed class PeerRefreshIntegrationTests(RedisContainerFixture fixture) :
     private async Task<ICache> NodeAsync(string source, ICachingTelemetryProvider? telemetry = null)
     {
         var clock = new ManualTimeProvider(fixture.TimeOrigin);
-        var services = new ServiceCollection().AddSingleton<TimeProvider>(clock);
+        var services = new ServiceCollection().AddSingleton<TimeProvider>(clock).WithoutResilience();
         if (telemetry is not null)
         {
             services.AddSingleton(telemetry);

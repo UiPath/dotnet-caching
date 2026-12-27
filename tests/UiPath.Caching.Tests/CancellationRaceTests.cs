@@ -1,5 +1,5 @@
 using System.Threading.Tasks.Sources;
-using UiPath.Caching.Polly;
+using UiPath.Caching.Policies;
 
 namespace UiPath.Caching.Tests;
 

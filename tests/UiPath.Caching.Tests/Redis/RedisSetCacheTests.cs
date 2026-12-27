@@ -136,6 +136,17 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
     }
 
     [Fact]
+    public async Task An_add_the_pipeline_gave_up_returns_false_and_logs_nothing()
+    {
+        _pipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new RefusingResiliencePipeline());
+
+        var actual = await Sut.AddAsync(_cacheKey, _fixture.Create<TestDto>(), policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        actual.Should().BeFalse();
+        _logger.ReceivedCalls().Should().NotContain(c => c.GetMethodInfo().Name == "Log");
+    }
+
+    [Fact]
     public async Task Add_single_redis_exception_returns_false()
     {
         var item = _fixture.Create<TestDto>();

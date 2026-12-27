@@ -54,7 +54,7 @@ internal sealed partial class RedisCache
             var added = false;
             try
             {
-                added = await _write.ExecuteAsync(static (s, token) =>
+                added = await _atMostOnceWrite.ExecuteAsync(static (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
                     return s.Self.SendCreateOnceAsync(s.Key, s.Serialized, s.Life, s.Trace);
@@ -131,8 +131,8 @@ internal sealed partial class RedisCache
 
         trace.MarkSent();
         return _readsTombstones
-            ? trace.AcknowledgeAsync(AddOverTombstoneAsync(key, serialized, left).AsTask())
-            : trace.AcknowledgeAsync(Database.StringSetAsync(key, serialized, left, When.NotExists, CommandFlags.DemandMaster));
+            ? trace.AcknowledgeAsync((Self: this, Key: key, Value: serialized, Left: left), static c => c.Self.AddOverTombstoneAsync(c.Key, c.Value, c.Left).AsTask())
+            : trace.AcknowledgeAsync((Self: this, Key: key, Value: serialized, Left: left), static c => c.Self.Database.StringSetAsync(c.Key, c.Value, c.Left, When.NotExists, CommandFlags.DemandMaster));
     }
 
     [AsyncMethodBuilder(typeof(Pooled<>))]
@@ -205,8 +205,7 @@ internal sealed partial class RedisCache
                 }
                 else
                 {
-                    await SendDeleteAsync<T>(redisKey, trace, token).ConfigureAwait(false);
-                    ret = true;
+                    ret = await SendDeleteAsync<T>(redisKey, trace, token).ConfigureAwait(false);
                 }
             }
             else
@@ -255,12 +254,12 @@ internal sealed partial class RedisCache
         }
 
         trace.MarkSent();
-        return trace.AcknowledgeAsync(Database.StringSetAsync(key, value, left, When.Always, CommandFlags.DemandMaster));
+        return trace.AcknowledgeAsync((Self: this, Key: key, Value: value, Left: left), static c => c.Self.Database.StringSetAsync(c.Key, c.Value, c.Left, When.Always, CommandFlags.DemandMaster));
     }
 
     /// <summary>The delete of <c>RemoveAsync</c>, with the trace owned by this one command through every retry.</summary>
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    private async ValueTask SendDeleteAsync<T>(RedisKey redisKey, SendTrace trace, CancellationToken token)
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<bool> SendDeleteAsync<T>(RedisKey redisKey, SendTrace trace, CancellationToken token)
     {
         var ret = false;
         token.ThrowIfCancellationRequested();
@@ -268,11 +267,11 @@ internal sealed partial class RedisCache
         var operation = StartOperation<T>();
         try
         {
-            ret = await _write.ExecuteAsync(static (s, token) =>
+            ret = await _remove.ExecuteAsync(static (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 s.Trace.MarkSent();
-                return s.Trace.AcknowledgeRanAsync(s.Self.RemoveKeyAsync(s.Key));
+                return s.Trace.AcknowledgeRanAsync((s.Self, s.Key), static c => c.Self.RemoveKeyAsync(c.Key));
             },
             (Self: this, Key: redisKey, Trace: trace),
             default,
@@ -294,5 +293,7 @@ internal sealed partial class RedisCache
             NoteWritten(redisKey);
             operation.Track(ret);
         }
+
+        return ret;
     }
 }

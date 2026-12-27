@@ -15,7 +15,7 @@ public sealed class SendTraceTests
         var trace = new SendTrace();
         trace.MarkSent();
 
-        var act = async () => await trace.AcknowledgeAsync(Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, message, null, status)));
+        var act = async () => await trace.AcknowledgeAsync(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, message, null, status), static failure => Task.FromException<bool>(failure));
 
         await act.Should().ThrowAsync<RedisConnectionException>();
         trace.Outcome().Should().Be(expected);
@@ -26,10 +26,10 @@ public sealed class SendTraceTests
     {
         var trace = new SendTrace();
         trace.MarkSent();
-        var first = async () => await trace.AcknowledgeAsync(Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.SocketClosed, CommandFlags.None, "SocketClosed", null, CommandStatus.Sent)));
+        var first = async () => await trace.AcknowledgeAsync(new RedisConnectionException(ConnectionFailureType.SocketClosed, CommandFlags.None, "SocketClosed", null, CommandStatus.Sent), static failure => Task.FromException<bool>(failure));
         await first.Should().ThrowAsync<RedisConnectionException>();
         trace.MarkSent();
-        var retry = async () => await trace.AcknowledgeAsync(Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.UnableToConnect, CommandFlags.None, "No connection is active/available to service this operation", null, CommandStatus.WaitingToBeSent)));
+        var retry = async () => await trace.AcknowledgeAsync(new RedisConnectionException(ConnectionFailureType.UnableToConnect, CommandFlags.None, "No connection is active/available to service this operation", null, CommandStatus.WaitingToBeSent), static failure => Task.FromException<bool>(failure));
         await retry.Should().ThrowAsync<RedisConnectionException>();
 
         trace.Outcome().Should().Be(StoreOutcome.Unknown, "the first attempt may still land");

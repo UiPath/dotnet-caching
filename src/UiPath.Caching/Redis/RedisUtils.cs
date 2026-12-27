@@ -27,6 +27,9 @@ internal static class RedisUtils
     /// <summary>Error codes of a server that cannot serve a command right now (loading, busy with a script, failing over, cluster down), as opposed to refusing it.</summary>
     private static readonly string[] TransientErrorCodes = ["LOADING", "BUSY", "MASTERDOWN", "TRYAGAIN", "CLUSTERDOWN"];
 
+    /// <summary>Error codes of a server that refuses a write before it runs: a replica, no memory, no persistence, too few replicas, no login, or a transaction it discarded.</summary>
+    private static readonly string[] RefusalCodes = ["READONLY", "OOM", "MISCONF", "NOREPLICAS", "NOAUTH", "EXECABORT"];
+
     internal static bool SupportsExpireTime(Version version) => version >= ExpireTimeVersion;
 
     internal static bool IsDenied(Exception ex) =>
@@ -50,10 +53,7 @@ internal static class RedisUtils
             return false;
         }
 
-        var message = ex.Message;
-        var end = message.IndexOf(' ', StringComparison.Ordinal);
-        var code = end < 0 ? message : message[..end];
-        return !Array.Exists(TransientErrorCodes, c => code.Equals(c, StringComparison.OrdinalIgnoreCase));
+        return !HasCode(ex.Message, TransientErrorCodes);
     }
 
     /// <summary>A group that already exists, matched by its BUSYGROUP code since servers reword the text after it.</summary>
@@ -85,6 +85,13 @@ internal static class RedisUtils
         ex is RedisCommandException
         || (ex is RedisServerException && (EvalRefused.IsMatch(ex.Message) || EvalUnknown.IsMatch(ex.Message)));
 
+    /// <summary>Whether the command whose failure is <paramref name="ex"/> provably never ran: it never reached a socket, the client refused it, or the server refused it before it changed anything.</summary>
+    internal static bool NeverRan(Exception ex) =>
+        ex is ObjectDisposedException || SendTrace.NeverWritten(ex) || ScriptNeverRan(ex) || RefusedBeforeRunning(ex);
+
+    /// <summary>The failure of a write in several steps after one of them landed or may have. A refusal is restated as a plain failure that carries it, so a pipeline does not take the refused step for the whole write and send all of it again.</summary>
+    internal static Exception AppliedInPart(Exception ex) => NeverRan(ex) ? new RedisException(ex.Message, ex) : ex;
+
     /// <summary>A script refused for good (ACL, scripting off, a command a script may not run), not one that is busy or a server that is loading.</summary>
     internal static bool RefusesScript(Exception ex) =>
         IsPermissionError(ex)
@@ -111,5 +118,19 @@ internal static class RedisUtils
     {
         await transaction.ExecuteAsync(CommandFlags.DemandMaster).ConfigureAwait(false);
         return false;
+    }
+
+    /// <summary>A reply that refuses the whole command. The same code can come from a command inside a script, after others that applied; such a reply names the script.</summary>
+    private static bool RefusedBeforeRunning(Exception ex) =>
+        ex is RedisServerException
+        && !ex.Message.Contains("@user_script", StringComparison.Ordinal)
+        && (IsServerRefusal(ex) || HasCode(ex.Message, TransientErrorCodes) || HasCode(ex.Message, RefusalCodes));
+
+    /// <summary>Whether the first word of <paramref name="message"/> is one of <paramref name="codes"/>.</summary>
+    private static bool HasCode(string message, string[] codes)
+    {
+        var end = message.IndexOf(' ', StringComparison.Ordinal);
+        var code = end < 0 ? message : message[..end];
+        return Array.Exists(codes, c => code.Equals(c, StringComparison.OrdinalIgnoreCase));
     }
 }

@@ -99,7 +99,8 @@ internal sealed partial class RedisHashCache
                 }
 
                 var batch = fields.GetRange(start, size);
-                var count = await _write.ExecuteAsync(static async (s, token) =>
+                // By compare-and-set: a second run would report the first one's changes as another node's.
+                var count = await _atMostOnceWrite.ExecuteAsync(static async (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
                     return (int?)await FormatRewriteScripts.RewriteHashFieldsAsync(s.Self.Database, s.Key, s.Batch, s.Self.RewriteScriptsOn, s.Self._rewriteScriptRefused).ConfigureAwait(false);

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching;
+using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Redis;
 
@@ -452,7 +453,8 @@ public sealed class HashMigrationCacheIntegrationTests(RedisContainerFixture fix
     [InlineData(false, "between")]
     public async Task A_string_met_by_a_chunked_merge_is_refused_with_its_contents_and_lifetime_untouched_and_the_outcome_says_whether_a_chunk_landed(bool scripts, string when)
     {
-        using var harness = Harness(layered: false);
+        // A refused chunk fails the write, which the pipeline would send again.
+        using var harness = Harness(layered: false, resilience: false);
         var cache = (RedisHashCache)harness.Hashes();
         cache.ChunkScriptsEnabled = scripts;
         var migration = Migration(cache);
@@ -623,11 +625,11 @@ public sealed class HashMigrationCacheIntegrationTests(RedisContainerFixture fix
         (await db.KeyTimeToLiveAsync(keys.Library) is null).Should().Be(expiry == "persistent");
     }
 
-    private MigrateOnReadHarness Harness(bool layered, bool cacheNulls = false)
+    private MigrateOnReadHarness Harness(bool layered, bool cacheNulls = false, bool resilience = true)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         using var raw = ConnectionMultiplexer.Connect(fixture.ConnectionString);
         _time ??= new(new DateTimeOffset(DateTime.SpecifyKind(raw.GetServer(raw.GetEndPoints()[0]).Time(), DateTimeKind.Utc)));
-        return MigrateOnReadHarness.Build(fixture.ConnectionString, FormatNegotiationMode.Force, $"hm{Guid.NewGuid():N}"[..10], layered, cacheNulls: cacheNulls, clock: Time);
+        return MigrateOnReadHarness.Build(fixture.ConnectionString, FormatNegotiationMode.Force, $"hm{Guid.NewGuid():N}"[..10], layered, cacheNulls: cacheNulls, configure: b => _ = resilience ? b.Services : b.Services.WithoutResilience(), clock: Time);
     }
 }

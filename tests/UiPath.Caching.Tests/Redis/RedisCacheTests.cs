@@ -2079,6 +2079,16 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
     }
 
     [Fact]
+    public async Task A_null_written_without_cached_nulls_answers_false_when_the_pipeline_gives_its_removal_up()
+    {
+        var token = testContextAccessor.Current.CancellationToken;
+        _cacheOptions.CacheNullValues = false;
+        _resiliencePipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new RefusingPipeline());
+
+        (await Sut.SetAsync<string>(_cacheKey, null, TimeSpan.FromMinutes(1), policy: null, token)).Should().BeFalse("the old value is still there");
+    }
+
+    [Fact]
     public async Task A_write_whose_life_runs_out_before_its_send_sends_nothing()
     {
         var token = testContextAccessor.Current.CancellationToken;
@@ -2603,6 +2613,26 @@ public class RedisCacheTests(ITestContextAccessor testContextAccessor) : IAsyncL
         (await entries).Should().OnlyContain(kv => !kv.Value.Found);
         (await set).Should().BeFalse();
         (await removed).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("set")]
+    [InlineData("remove")]
+    public async Task A_write_the_applications_pipeline_gave_up_during_the_first_connect_is_never_sent(string write)
+    {
+        var token = testContextAccessor.Current.CancellationToken;
+        var connected = new TaskCompletionSource();
+        ValueTaskStubs.Returns(_connector.ConnectAsync(Arg.Any<CancellationToken>()), _ => new ValueTask(connected.Task));
+        _resiliencePipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new GivingUpPipeline(TimeSpan.FromSeconds(1), _time));
+
+        var given = write == "set"
+            ? Sut.SetAsync<string>(_cacheKey, "a", TimeSpan.FromMinutes(1), policy: null, token).AsTask()
+            : Sut.RemoveAsync<string>(_cacheKey, token).AsTask();
+        (await given).Should().BeFalse();
+        _database.ClearReceivedCalls();
+        connected.SetResult();
+
+        _database.ReceivedCalls().Select(call => call.GetMethodInfo().Name).Should().BeEmpty("the caller was told that the write failed, and its buffer is in use again");
     }
 
     [Fact]
