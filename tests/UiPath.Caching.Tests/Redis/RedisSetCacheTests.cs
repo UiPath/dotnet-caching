@@ -493,6 +493,64 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
         actual.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("add")]
+    [InlineData("add many")]
+    [InlineData("pop")]
+    [InlineData("pop count")]
+    [InlineData("members")]
+    public async Task A_call_cancelled_while_its_command_runs_throws(string call)
+    {
+        using var cancelSource = CancellationTokenSource.CreateLinkedTokenSource(testContextAccessor.Current.CancellationToken);
+        var token = cancelSource.Token;
+        Task<T> CancelledByTheCaller<T>()
+        {
+            cancelSource.Cancel();
+            return Task.FromCanceled<T>(token);
+        }
+
+        _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(_ => CancelledByTheCaller<bool>());
+        _database.SetPopAsync(_redisKey, CommandFlags.DemandMaster).Returns(_ => CancelledByTheCaller<RedisValue>());
+        _database.SetPopAsync(_redisKey, Arg.Any<long>(), CommandFlags.DemandMaster).Returns(_ => CancelledByTheCaller<RedisValue[]>());
+        _database.SetMembersAsync(_redisKey, CommandFlags.PreferMaster).Returns(_ => CancelledByTheCaller<RedisValue[]>());
+        var item = _fixture.Create<TestDto>();
+        Func<Task> act = call switch
+        {
+            "add" => async () => await Sut.AddAsync(_cacheKey, item, policy: null, token: token),
+            "add many" => async () => await Sut.AddAsync(_cacheKey, [item, _fixture.Create<TestDto>()], policy: null, token: token),
+            "pop" => async () => await Sut.PopAsync<TestDto>(_cacheKey, policy: null, token: token),
+            "pop count" => async () => await Sut.PopAsync<TestDto>(_cacheKey, 2, policy: null, token: token),
+            "members" => async () => await Sut.MembersAsync<TestDto>(_cacheKey, policy: null, token: token),
+            _ => throw new ArgumentOutOfRangeException(nameof(call)),
+        };
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Theory]
+    [InlineData("pop")]
+    [InlineData("pop count")]
+    [InlineData("members")]
+    public async Task A_value_the_serializer_refuses_is_logged_and_answers_nothing(string call)
+    {
+        RedisValue refused = "not json";
+        _database.SetPopAsync(_redisKey, CommandFlags.DemandMaster).Returns(refused);
+        _database.SetPopAsync(_redisKey, Arg.Any<long>(), CommandFlags.DemandMaster).Returns([refused]);
+        _database.SetMembersAsync(_redisKey, CommandFlags.PreferMaster).Returns([refused]);
+        var token = testContextAccessor.Current.CancellationToken;
+
+        var answered = call switch
+        {
+            "pop" => await Sut.PopAsync<TestDto>(_cacheKey, policy: null, token: token) is null ? 0 : 1,
+            "pop count" => (await Sut.PopAsync<TestDto>(_cacheKey, 2, policy: null, token: token)).Count,
+            "members" => (await Sut.MembersAsync<TestDto>(_cacheKey, policy: null, token: token)).Count,
+            _ => throw new ArgumentOutOfRangeException(nameof(call)),
+        };
+
+        answered.Should().Be(0);
+        _logger.ReceivedCalls().Should().Contain(c => c.GetMethodInfo().Name == "Log" && (LogLevel)c.GetArguments()[0]! == LogLevel.Warning);
+    }
+
     [Fact]
     public async Task ContainsItem_works()
     {
