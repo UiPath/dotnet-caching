@@ -355,6 +355,33 @@ public sealed class DryRunTests(RedisFixture fixture)
         Counts(report, kit.Kit.Cid).Should().BeEquivalentTo(new Dictionary<string, long> { [expected] = 2 });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_key_only_caches_of_other_groups_own_is_left_out_of_the_report(bool standard)
+    {
+        await using var kit = await MoverKit.CreateAsync(fixture);
+        var keys = new Dictionary<string, (string Value, TimeSpan? Ttl)> { ["a1"] = ("v", null), ["b1"] = ("v", null), ["b2"] = ("v", null), ["s1"] = ("v", null) };
+        await (standard ? kit.SeedStandardAsync(keys) : kit.SeedAsync(keys));
+        static bool Mine(string key) => key.EndsWith("a1", StringComparison.Ordinal) || key.EndsWith("s1", StringComparison.Ordinal);
+        static bool Theirs(string key) => key.EndsWith("b1", StringComparison.Ordinal) || key.EndsWith("b2", StringComparison.Ordinal) || key.EndsWith("s1", StringComparison.Ordinal);
+        static bool AlsoTheirs(string key) => key.EndsWith("b2", StringComparison.Ordinal);
+        var mine = CacheOf(kit) with { OwnsInPlace = Mine, OwnsStandard = Mine };
+        var theirs = mine with { Name = kit.Kit.Cid + "x", Group = kit.Kit.Group + "x", OwnsInPlace = Theirs, OwnsStandard = Theirs };
+        var third = theirs with { Name = kit.Kit.Cid + "y", Group = kit.Kit.Group + "y", OwnsInPlace = AlsoTheirs, OwnsStandard = AlsoTheirs };
+        var space = new RegisteredKeySpace([mine, theirs, third], kit.Kit.N(string.Empty));
+        var alerts = new List<KeyMoveAlert>();
+
+        var report = await Runner(kit, space: space, alert: alerts.Add, side: standard ? MoveSide.Standard : MoveSide.InPlace).RunAsync(Ct);
+
+        report.Scanned.Should().Be(2);
+        report.Caches.Keys.Should().BeEquivalentTo(mine.Name, mine.Name + "+" + theirs.Name);
+        Counts(report, mine.Name).Should().BeEquivalentTo(new Dictionary<string, long> { [DryRunClasses.Movable] = 1 });
+        Counts(report, mine.Name + "+" + theirs.Name).Should().BeEquivalentTo(new Dictionary<string, long> { [DryRunClasses.Ambiguous] = 1 });
+        new DryRunStamp(kit.Kit.Clock.GetUtcNow(), 0, report.Summary()).Unsettled.Should().Be("ambiguous=1");
+        alerts.Should().NotContain(a => a.Detail.Contains("b1") || a.Detail.Contains("b2"));
+    }
+
     [Fact]
     public async Task Keys_no_cache_claims_or_two_claim_or_no_target_serves_are_counted_under_their_own_ids()
     {
@@ -1212,7 +1239,7 @@ public sealed class DryRunTests(RedisFixture fixture)
         await run;
     }
 
-    private static DryRunner Runner(MoverKit kit, IMoveRate? rate = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, IScanUnits? units = null, MoverOptions? moverOptions = null, IGroupKeySpace? space = null, IReadOnlyDictionary<string, IMoveTarget>? targets = null, Action<KeyMoveAlert>? alert = null, bool distinctKeys = false) =>
+    private static DryRunner Runner(MoverKit kit, IMoveRate? rate = null, DryRunOptions? options = null, KeyMoveMoverOptions? rates = null, IScanUnits? units = null, MoverOptions? moverOptions = null, IGroupKeySpace? space = null, IReadOnlyDictionary<string, IMoveTarget>? targets = null, Action<KeyMoveAlert>? alert = null, bool distinctKeys = false, MoveSide side = MoveSide.InPlace) =>
         new(
             kit.Kit.Group,
             kit.Kit.Plane,
@@ -1225,6 +1252,7 @@ public sealed class DryRunTests(RedisFixture fixture)
             moverOptions ?? MoverKit.Quick,
             options,
             rates,
+            side,
             alert: alert,
             distinctKeys: distinctKeys);
 
