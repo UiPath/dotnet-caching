@@ -13,6 +13,9 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
 
     /// <summary>Times <c>HashFieldBatchSize</c>: the field count above which a hash is read by pages.</summary>
     private const int PagedReadFactor = 10;
+
+    /// <summary>A power of two. Keys that share a mark cost a small hash the script and nothing else.</summary>
+    private const int LargeHashMarks = 1024;
     private const int SerializerFailed = int.MaxValue;
 
     // Not Name, which both Redis caches share: the serializer metrics tell a hash from a string.
@@ -46,7 +49,11 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
     private readonly bool _auditLargeValues;
     private readonly int _fieldBatchSize;
     private readonly bool _pipelinedMerges;
+    private readonly long _pagedReadLimit;
     private readonly RedisValue[] _pagedReadLimitArg;
+
+    /// <summary>By the hash of the key: a read there met a hash above the limit, so the next one asks the script, which hands a large hash over by pages.</summary>
+    private readonly bool[] _largeHashes = new bool[LargeHashMarks];
     private ValueFormatResolver _formats;
 
     public RedisHashCache(
@@ -81,7 +88,8 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
         CachesNulls = redisCacheOptions.CacheNullValues;
         _fieldBatchSize = Math.Max(1, redisCacheOptions.HashFieldBatchSize);
         _pipelinedMerges = redisCacheOptions.PipelinedHashMerges;
-        _pagedReadLimitArg = [(long)_fieldBatchSize * PagedReadFactor];
+        _pagedReadLimit = (long)_fieldBatchSize * PagedReadFactor;
+        _pagedReadLimitArg = [_pagedReadLimit];
         _auditLargeValues = _cacheOptions.AuditEnabled && _cacheOptions.LargeValueThreshold > 0;
     }
 

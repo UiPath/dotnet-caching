@@ -74,11 +74,13 @@ public class StartupWarmUpRedisTests(RedisContainerFixture fixture)
 
         warmUp.Should().ContainSingle().Which.Should().StartWith("The start-up warm-up ran 4 paths", string.Join(" | ", warmUp));
         var connector = provider.GetRequiredService<IRedisConnector>();
-        var commandsPerRead = connector.Version >= new Version(7, 0) ? 1 : 2;
+
+        // Two reads of a string, one script each where scripts run, and two of a hash, a PTTL and an HGETALL each.
+        var atMost = (2 * (connector.Version >= new Version(7, 0) ? 1 : 2)) + (2 * 2);
         var commands = profiler.Session.FinishProfiling().Select(c => c.Command).ToList();
         var listed = string.Join(" | ", commands);
         commands.Should().OnlyContain(c => Reads.Contains(c), listed);
-        commands.Where(c => c != "PING").Should().NotBeEmpty(listed).And.HaveCountLessThanOrEqualTo(4 * commandsPerRead, listed);
+        commands.Where(c => c != "PING").Should().NotBeEmpty(listed).And.HaveCountLessThanOrEqualTo(atMost, listed);
         var server = connector.Database.Multiplexer.GetServers()[0];
         server.Keys(pattern: "*" + StartupWarmUp.KeyPrefix + "*").Should().BeEmpty();
         topics.Subscribed.Should().BePositive("the Redis read watches its topic for peers' writes, as an app's read does");

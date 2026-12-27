@@ -260,7 +260,7 @@ public class RedisReadScriptIntegrationTests(RedisContainerFixture fixture)
     }
 
     [Fact]
-    public async Task A_hash_read_with_the_default_options_uses_the_script_on_redis_7_and_the_pair_before()
+    public async Task A_hash_read_with_the_default_options_sends_a_pttl_and_an_hgetall_and_no_script()
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
         using var mux = await ConnectionMultiplexer.ConnectAsync(fixture.ConnectionString);
@@ -280,19 +280,10 @@ public class RedisReadScriptIntegrationTests(RedisContainerFixture fixture)
 
         entry.Value.Should().BeEquivalentTo(fields);
         Count(calls, "multi").Should().Be(0);
-        if (fixture.ServerVersion.Major >= 7 && fixture.SupportsEvalRo)
-        {
-            (Count(calls, "evalsha_ro") + Count(calls, "eval_ro")).Should().Be(1);
-            Count(calls, "hgetall").Should().Be(0);
-            Count(calls, "pttl").Should().Be(0);
-        }
-        else
-        {
-            Count(calls, "hgetall").Should().Be(1);
-            Count(calls, "pttl").Should().Be(1);
-            Count(calls, "evalsha_ro").Should().Be(0);
-            Count(calls, "eval_ro").Should().Be(0);
-        }
+        Count(calls, "hgetall").Should().Be(1);
+        Count(calls, "pttl").Should().Be(1);
+        Count(calls, "evalsha_ro").Should().Be(0);
+        Count(calls, "eval_ro").Should().Be(0);
     }
 
     [Fact]

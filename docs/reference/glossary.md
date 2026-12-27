@@ -12,7 +12,7 @@ A field on `RedisStreamsTopicOptions` or `RedisPubSubTopicOptions` whose per-top
 
 ### Bundled GET+TTL
 
-A read of the value and its TTL in one round trip. On Redis 7 and later it is one read-only script (`EVAL_RO`) while `ReadScriptsEnabled` is on, the default. Otherwise it is a pair of commands sent together, and the pair is not atomic. It is implemented on `ICache.GetCacheEntryAsync<T>` and `IHashCache.GetCacheEntryAsync<T>`. It routes by `ReadFrom` (the primary by default, a replica with `Replica`) through the flag on each command.
+A read of the value and its TTL in one round trip. For a string on Redis 7 and later it is one read-only script (`EVAL_RO`) while `ReadScriptsEnabled` is on, the default. Otherwise, and for a hash, it is a pair of commands sent together, and the pair is not atomic. It is implemented on `ICache.GetCacheEntryAsync<T>` and `IHashCache.GetCacheEntryAsync<T>`. It routes by `ReadFrom` (the primary by default, a replica with `Replica`) through the flag on each command.
 
 ### CacheKey
 

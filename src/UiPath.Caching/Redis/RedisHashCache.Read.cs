@@ -149,9 +149,27 @@ internal sealed partial class RedisHashCache
     private ValueTask<(HashEntry[] Entries, DateTimeOffset? Expiration)> ParseReplyAsync(RedisKey redisKey, RedisResult reply)
     {
         var parts = ((RedisResult[]?)reply)!;
-        return parts[0].Resp2Type != ResultType.Integer
-            ? new ValueTask<(HashEntry[] Entries, DateTimeOffset? Expiration)>(ReadReply(reply))
-            : ParsePagedReplyAsync(redisKey, parts);
+        if (parts[0].Resp2Type == ResultType.Integer)
+        {
+            return ParsePagedReplyAsync(redisKey, parts);
+        }
+
+        var read = ReadReply(reply);
+        NoteSize(redisKey, read.Entries.Length);
+        return new ValueTask<(HashEntry[] Entries, DateTimeOffset? Expiration)>(read);
+    }
+
+    /// <summary>Whether the last read of this key, or of one that shares its mark, met a hash above the limit.</summary>
+    private ref bool LargeHashMark(RedisKey redisKey) => ref _largeHashes[redisKey.GetHashCode() & (LargeHashMarks - 1)];
+
+    private void NoteSize(RedisKey redisKey, int fields)
+    {
+        ref var mark = ref LargeHashMark(redisKey);
+        var large = fields > _pagedReadLimit;
+        if (mark != large)
+        {
+            mark = large;
+        }
     }
 
     private async ValueTask<(HashEntry[] Entries, DateTimeOffset? Expiration)> ParsePagedReplyAsync(RedisKey redisKey, RedisResult[] parts)
@@ -173,16 +191,18 @@ internal sealed partial class RedisHashCache
         return (fields.Select(f => new HashEntry(f.Key, f.Value)).ToArray(), expiration);
     }
 
-    /// <summary>One HGETALL, or where scripts run, the script that pages a large hash.</summary>
+    /// <summary>One HGETALL, or for a hash that was large, where scripts run, the script that pages it.</summary>
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<HashEntry[]> ReadAllEntriesAsync(RedisKey redisKey)
     {
-        if (await TryReadScriptAsync(ReadWithExpirationScript, [redisKey], _logReadScriptUnavailable, _pagedReadLimitArg).ConfigureAwait(false) is { } reply)
+        if (LargeHashMark(redisKey) && await TryReadScriptAsync(ReadWithExpirationScript, [redisKey], _logReadScriptUnavailable, _pagedReadLimitArg).ConfigureAwait(false) is { } reply)
         {
             return (await ParseReplyAsync(redisKey, reply).ConfigureAwait(false)).Entries;
         }
 
-        return await Database.HashGetAllAsync(redisKey, ReadFlagsFor(redisKey)).ConfigureAwait(false);
+        var entries = await Database.HashGetAllAsync(redisKey, ReadFlagsFor(redisKey)).ConfigureAwait(false);
+        NoteSize(redisKey, entries.Length);
+        return entries;
     }
 
     private ValueTask<RedisValue[]> HashGetFieldsAsync(RedisKey redisKey, string[] fields)

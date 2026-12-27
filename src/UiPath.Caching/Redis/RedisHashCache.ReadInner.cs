@@ -21,21 +21,23 @@ internal sealed partial class RedisHashCache
             return true;
         }
 
-        if (await self.TryReadScriptAsync(ReadWithExpirationScript, [key], self._logReadScriptUnavailable, self._pagedReadLimitArg).ConfigureAwait(false) is { } reply)
+        if (self.LargeHashMark(key) && await self.TryReadScriptAsync(ReadWithExpirationScript, [key], self._logReadScriptUnavailable, self._pagedReadLimitArg).ConfigureAwait(false) is { } reply)
         {
             var (scriptEntries, scriptExpiration) = await self.ParseReplyAsync(key, reply).ConfigureAwait(false);
             read.TrySet(scriptEntries, scriptExpiration);
             return true;
         }
 
-        // An HGETALL with a PTTL in one round trip. Not atomic: a key that expires between them reads as fields without a TTL.
+        // A PTTL with an HGETALL in one round trip: a script costs the server a second copy of every field. Not atomic, so the PTTL goes
+        // first: a key that expires between them is a miss, and one that is written between them has more time left than was read.
         var flags = self.ReadFlagsFor(key);
-        var hashEntriesTask = self.Database.HashGetAllAsync(key, flags);
         var expireTimeToLiveTask = self.Database.KeyTimeToLiveAsync(key, flags);
+        var hashEntriesTask = self.Database.HashGetAllAsync(key, flags);
         try
         {
-            var entries = await hashEntriesTask.ConfigureAwait(false);
             var expiration = self.Clock.ToDateTimeOffset(await expireTimeToLiveTask.ConfigureAwait(false));
+            var entries = await hashEntriesTask.ConfigureAwait(false);
+            self.NoteSize(key, entries.Length);
             read.TrySet(entries, expiration);
         }
         catch

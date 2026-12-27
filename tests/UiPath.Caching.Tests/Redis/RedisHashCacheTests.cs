@@ -661,12 +661,8 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
             .ToArray();
         _database.KeyExistsAsync(_redisKey, CommandFlags.PreferMaster)
             .Returns(ci => true);
-        _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Is<RedisKey[]?>(k => k != null && k.Length == 1 && k[0] == _redisKey), Arg.Any<RedisValue[]?>(), CommandFlags.PreferMaster)
-            .Returns(RedisResult.Create(
-            [
-                RedisResult.Create([.. entries.SelectMany(e => new[] { e.Name, e.Value })]),
-                RedisResult.Create((RedisValue)expireTime.ToUnixTimeMilliseconds()),
-            ]));
+        _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster).Returns(entries);
+        _database.KeyTimeToLiveAsync(_redisKey, CommandFlags.PreferMaster).Returns((TimeSpan?)TimeSpan.FromSeconds(1));
         var actual = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
         actual.Value.Should().BeEquivalentTo(expected);
         actual.Expiration.Should().BeCloseTo(expireTime, TimeSpan.FromMilliseconds(1));
@@ -677,6 +673,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     public async Task Get_cache_entry_keeps_the_read_script_when_the_acl_refuses_only_the_key_v7()
     {
         _version = new(7, 0);
+        await MeetALargeHashAsync();
         _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), Arg.Any<CommandFlags>())
             .ThrowsAsync(new RedisServerException(RedisErrorKind.None, CommandFlags.None, "NOPERM No permissions to access a key"));
 
@@ -1225,8 +1222,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     public async Task A_hash_too_large_for_one_read_is_read_by_pages()
     {
         _version = new(7, 0);
-        _redisCacheOptions.HashFieldBatchSize = 2;
-        Sut = null;
+        await MeetALargeHashAsync();
         var expireTime = Now.AddSeconds(30);
         _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), CommandFlags.PreferMaster)
             .Returns(RedisResult.Create([RedisResult.Create((RedisValue)500L, ResultType.Integer), RedisResult.Create((RedisValue)expireTime.ToUnixTimeMilliseconds(), ResultType.Integer)]));
@@ -1246,20 +1242,35 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     public async Task Get_cache_entry_is_one_read_with_no_separate_existence_probe()
     {
         _version = new(7, 0);
-        var expireTime = Now.AddSeconds(1);
-        var entries = new[] { new HashEntry("f", JsonConvert.SerializeObject("v")) };
-        _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), CommandFlags.PreferMaster)
-            .Returns(RedisResult.Create(
-            [
-                RedisResult.Create([.. entries.SelectMany(e => new[] { e.Name, e.Value })]),
-                RedisResult.Create((RedisValue)expireTime.ToUnixTimeMilliseconds()),
-            ]));
+        _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster).Returns([new HashEntry("f", JsonConvert.SerializeObject("v"))]);
+        _database.KeyTimeToLiveAsync(_redisKey, CommandFlags.PreferMaster).Returns((TimeSpan?)TimeSpan.FromSeconds(1));
 
         var actual = await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
 
         actual.Value.Should().ContainKey("f");
         await _database.DidNotReceive().KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>());
-        await _database.ReceivedWithAnyArgs(1).ScriptEvaluateReadOnlyAsync(default(string)!, default, default, default);
+        _database.ReceivedCalls().Select(c => c.GetMethodInfo().Name).Where(n => n.EndsWith("Async", StringComparison.Ordinal))
+            .Should().Equal([nameof(IDatabaseAsync.KeyTimeToLiveAsync), nameof(IDatabaseAsync.HashGetAllAsync)], "a key that expires between the two is then a miss, not a hash without a TTL");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_hash_is_read_with_the_script_only_while_its_last_read_was_large(bool entry)
+    {
+        _version = new(7, 0);
+        await MeetALargeHashAsync();
+        _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), CommandFlags.PreferMaster)
+            .Returns(RedisResult.Create([RedisResult.Create([(RedisValue)"f", JsonConvert.SerializeObject("script")]), RedisResult.Create((RedisValue)(-1L))]));
+        _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster).Returns([new HashEntry("f", JsonConvert.SerializeObject("pair"))]);
+
+        (await ReadAsync()).Should().Be("script", "the last read was large");
+        (await ReadAsync()).Should().Be("pair", "the hash is small again");
+        (await ReadAsync()).Should().Be("pair");
+
+        async Task<string?> ReadAsync() => entry
+            ? (await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken)).Value!["f"]
+            : (await Sut.GetAsync<string>(_cacheKey, policy: null, testContextAccessor.Current.CancellationToken))["f"];
     }
 
     [Theory]
@@ -2135,7 +2146,7 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
     public async Task A_paged_hash_read_misses_when_a_page_contains_the_tags_field()
     {
         _version = new(7, 0);
-        _redisCacheOptions.HashFieldBatchSize = 2;
+        await MeetALargeHashAsync();
         _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]?>(), Arg.Any<RedisValue[]?>(), CommandFlags.PreferMaster)
             .Returns(RedisResult.Create([RedisResult.Create((RedisValue)500L), RedisResult.Create((RedisValue)(-1L))]));
         _database.HashScanAsync(_redisKey, Arg.Any<RedisValue>(), 2, Arg.Any<long>(), Arg.Any<int>(), CommandFlags.PreferMaster)
@@ -3232,6 +3243,16 @@ public class RedisHashCacheTests(ITestContextAccessor testContextAccessor) : IAs
         Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "lost", null, CommandStatus.Sent));
 
     private static RedisServerException OutOfMemory() => new(RedisErrorKind.None, CommandFlags.None, "OOM command not allowed when used memory > 'maxmemory'.");
+
+    // 21 fields are over ten batches of two: the next read of the key asks the script.
+    private async Task MeetALargeHashAsync()
+    {
+        _redisCacheOptions.HashFieldBatchSize = 2;
+        Sut = null;
+        _database.HashGetAllAsync(_redisKey, CommandFlags.PreferMaster).Returns([.. Enumerable.Range(0, 21).Select(i => new HashEntry($"f{i}", JsonConvert.SerializeObject("v")))]);
+        (await Sut.GetCacheEntryAsync<string>(_cacheKey, policy: null, testContextAccessor.Current.CancellationToken)).Value.Should().HaveCount(21);
+        _database.ClearReceivedCalls();
+    }
 
     private void UseBuiltInPipeline() =>
         _pipelineProvider.Get(ResiliencePipelineNames.Write).Returns(new DefaultResiliencePipelineProvider(new ResilienceOptions(), _time, NullLoggerFactory.Instance, _telemetry, disruptionState: null).Get(ResiliencePipelineNames.Write));
