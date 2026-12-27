@@ -8,6 +8,7 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
     private readonly List<string> _log = [];
     private int _reads;
     private int _writes;
+    private int _removes;
     private int _creates;
 
     public TestSignal? Changes { get; set; }
@@ -45,7 +46,7 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
 
     public int Writes => Volatile.Read(ref _writes);
 
-    public int Removes { get; private set; }
+    public int Removes => Volatile.Read(ref _removes);
 
     public int Creates => Volatile.Read(ref _creates);
 
@@ -167,7 +168,7 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
 
     public async ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken)
     {
-        Removes++;
+        Interlocked.Increment(ref _removes);
         Note($"remove:{key}");
         await BeforeSend(RemoveInFlight ?? InFlight, cancellationToken);
         return Result(Apply(WriteOutcome, () => Drop(key)));
