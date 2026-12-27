@@ -5,7 +5,7 @@ namespace UiPath.Caching.Migration;
 /// <summary>The one place that says which setting decides a call's path; <see cref="Order"/> is what the startup banner and the documentation list.</summary>
 internal static class RoutePrecedence
 {
-    public static IReadOnlyList<string> Order { get; } = ["cutover (UseCutoverWhen, or a switched group)", "bypass (flag, explicit request, library not started)", "group predicate"];
+    public static IReadOnlyList<string> Order { get; } = ["cutover (UseCutoverWhen, a switched group, or a key move that is not at off)", "bypass (flag, explicit request, library not started)", "group predicate"];
 
     /// <summary>No read of the switch state is recent enough to tell whether the group is switched: the call is not answered by either client.</summary>
     public static Route Unknown { get; } = new(RoutePath.Library, Route.CutoverStateUnknown, Tier: false, NoFallback: true, Hold: true);

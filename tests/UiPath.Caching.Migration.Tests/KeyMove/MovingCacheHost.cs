@@ -65,6 +65,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     private ServiceProvider? _services;
     private string _connection = string.Empty;
     private bool _withoutSource;
+    private bool _cutOver = true;
+    private int _sourceCalls;
     private Router _router = null!;
     private int _stage;
     private string? _observedPass;
@@ -81,7 +83,7 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         _inventoryRetryClock = new ManualTimeProvider(clock.GetUtcNow());
         _dryRunAt = clock.GetUtcNow();
         _versionFormat = new SegmentVersionFormat($"n:{_name}~", ",c:");
-        _in_place = new InPlaceSource(redis, versioned ? _name + "~v2" : _name);
+        _in_place = new InPlaceSource(redis, versioned ? _name + "~v2" : _name, CountSourceCall);
         _clockRead = clockRead;
         _stateOptions = new KeyMoveStateOptions
         {
@@ -142,6 +144,11 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
     /// <summary>The Redis key no script of the router reaches in a mixed group: each one is lost before it runs.</summary>
     public string? LostKey { get; set => Volatile.Write(ref field, value); }
+
+    /// <summary>How many reads, writes and deletes of the router reached the older client.</summary>
+    public int SourceCalls => Volatile.Read(ref _sourceCalls);
+
+    public CutoverCoordinator Cutovers => _router.Core.Cutovers!;
 
     public IReadOnlyList<string>? VersionsAtStart { get; private set; }
 
@@ -450,6 +457,15 @@ internal sealed class MovingCacheHost : IAsyncDisposable
     public async Task<StateRecord> StateAsync() =>
         await Runtime.Store.ReadAsync(Group, Ct) ?? throw new InvalidOperationException("The Redis state is absent.");
 
+    /// <summary>Writes a durable state straight into Redis, as a restore to another copy does.</summary>
+    public Task PutStateAsync(string state, string direction, long ep) =>
+        Db.HashSetAsync(Names.State(Group), [new("st", state), new("dir", direction), new("ep", ep), new("id", "restored-" + state), new("dur", "1")]).WaitAsync(Ct);
+
+    public Task LoseStateAsync() => Db.KeyDeleteAsync(Names.State(Group)).WaitAsync(Ct);
+
+    /// <summary>The key move reads the state, and the router does not.</summary>
+    public Task ReadStateAsync() => Node.Monitor.StepAsync(Group, Ct);
+
     public async Task ApproveAsync(string kind)
     {
         var confirmation = ApprovalKinds.ConfirmTexts.GetValueOrDefault(kind, "verified by the operator");
@@ -659,6 +675,16 @@ internal sealed class MovingCacheHost : IAsyncDisposable
         await StartRouterAsync(_connection, null, false, resume: true);
     }
 
+    /// <summary>Stops the router and starts another over the state and the keys that are there, with every setting of the group off, and lets it act on the stage it finds.</summary>
+    public async Task RestartWithCutoverOffAsync()
+    {
+        await StopMoverAsync();
+        await DisposeServicesAsync();
+        _cutOver = false;
+        await StartRouterAsync(_connection, null, false, resume: true);
+        await ApplyStateAsync();
+    }
+
     public async ValueTask DisposeAsync()
     {
         try
@@ -721,6 +747,8 @@ internal sealed class MovingCacheHost : IAsyncDisposable
 
         return await operation;
     }
+
+    private void CountSourceCall() => Interlocked.Increment(ref _sourceCalls);
 
     private string BesideName(string id) => $"{_name}-{id}";
 
@@ -848,11 +876,11 @@ internal sealed class MovingCacheHost : IAsyncDisposable
                 builder.MoverClock = MoverClock;
                 if (!failInitialVersionStamp)
                 {
-                    builder.UseCutoverWhen(_ => true);
+                    builder.UseCutoverWhen(_ => _cutOver);
                 }
 
                 builder
-                .UseLibraryWhen(_ => !failInitialVersionStamp)
+                .UseLibraryWhen(_ => _cutOver && !failInitialVersionStamp)
                 .UseEnvelope(new InPlaceEnvelopeProxy())
                 .UseSourceConnection(() => adverts)
                 .UseKeyMoveSetup(state)
@@ -918,10 +946,10 @@ internal sealed class MovingCacheHost : IAsyncDisposable
             return;
         }
 
-        builder.Add(new RouterCacheRegistration<List<long>> { Name = TextsId, Group = Group, Source = new InPlaceSource(_redis, BesideName(TextsId)), RedisKey = key => KeyOf(TextsId, MoveSide.InPlace, key) });
+        builder.Add(new RouterCacheRegistration<List<long>> { Name = TextsId, Group = Group, Source = new InPlaceSource(_redis, BesideName(TextsId), CountSourceCall), RedisKey = key => KeyOf(TextsId, MoveSide.InPlace, key) });
         foreach (var id in new[] { RowsId, KeptRowsId })
         {
-            builder.AddHash(new RouterHashCacheRegistration<List<long>> { Name = id, Group = Group, Source = new InPlaceHashSource(_redis, BesideName(id)), RedisKey = key => KeyOf(id, MoveSide.InPlace, key) });
+            builder.AddHash(new RouterHashCacheRegistration<List<long>> { Name = id, Group = Group, Source = new InPlaceHashSource(_redis, BesideName(id), CountSourceCall), RedisKey = key => KeyOf(id, MoveSide.InPlace, key) });
         }
     }
 

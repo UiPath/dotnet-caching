@@ -17,6 +17,9 @@ internal sealed class FakeCutoverStore : ICutoverStore
 
     public bool WritesDown { get; set; }
 
+    /// <summary>The server runs no script, so no acknowledgement can be published, and answers everything else.</summary>
+    public bool ScriptsRefused { get; set; }
+
     /// <summary>Runs before a call fails while <see cref="Down"/>, as the time it takes to fail.</summary>
     public Action? BeforeFailure { get; set; }
 
@@ -123,6 +126,11 @@ internal sealed class FakeCutoverStore : ICutoverStore
     public Task<AckPublish> PublishAckAsync(string group, string field, string incarnation, long generation, CancellationToken cancellationToken)
     {
         ThrowIfDown();
+        if (ScriptsRefused)
+        {
+            throw new RedisException("NOPERM this user has no permissions to run the 'eval' command");
+        }
+
         DuringStateRead?.Invoke();
         lock (_gate)
         {

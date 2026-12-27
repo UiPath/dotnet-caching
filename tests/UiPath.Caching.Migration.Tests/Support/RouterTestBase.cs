@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Hosting;
+using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.Support;
 
@@ -157,9 +158,10 @@ public abstract class RouterTestBase : IAsyncDisposable
         string? scope = null,
         SignalingTimeProvider? time = null,
         TopicKey? directTopic = null,
-        bool withoutSource = false)
+        bool withoutSource = false,
+        MoveRoutes? moves = null)
     {
-        var node = TestNode.Create(Bus, Clock, Store, cacheName ?? CacheName, useLibrary, localCap, pendingWindow, defaultExpiry: defaultExpiry, sharedCore: sharing?.Core, library: library, bypass: bypass, bypassInterval: bypassInterval, sourceTimeout: sourceTimeout, lazyLibrary: lazyLibrary, lazyLibraryAsync: lazyLibraryAsync, startBound: startBound, cleanupBound: cleanupBound, version: version, cacheNulls: cacheNulls, bridge: bridge, bridgeOrigin: bridgeOrigin, cutoverWhen: cutoverWhen, cutoverStore: cutoverStore, scope: scope, time: time, directTopic: directTopic, withoutSource: withoutSource);
+        var node = TestNode.Create(Bus, Clock, Store, cacheName ?? CacheName, useLibrary, localCap, pendingWindow, defaultExpiry: defaultExpiry, sharedCore: sharing?.Core, library: library, bypass: bypass, bypassInterval: bypassInterval, sourceTimeout: sourceTimeout, lazyLibrary: lazyLibrary, lazyLibraryAsync: lazyLibraryAsync, startBound: startBound, cleanupBound: cleanupBound, version: version, cacheNulls: cacheNulls, bridge: bridge, bridgeOrigin: bridgeOrigin, cutoverWhen: cutoverWhen, cutoverStore: cutoverStore, scope: scope, time: time, directTopic: directTopic, withoutSource: withoutSource, moves: moves);
         node.SourceBackend.Changes = Changes;
         node.LibraryBackend.Changes = Changes;
         node.Router.ModeChanged += (_, _) => Changes.Pulse();

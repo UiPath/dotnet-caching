@@ -57,12 +57,13 @@ internal sealed class InPlaceEnvelopeProxy : ISerializerProxy<byte[]>
 }
 
 /// <summary>The older client for one cache: key n:{cache},c:{key}, SET with an absolute expiry, and a clear that scans the cache's pattern.</summary>
-internal sealed class InPlaceSource(IConnectionMultiplexer redis, string cacheName) : ISourceCache<List<long>>
+internal sealed class InPlaceSource(IConnectionMultiplexer redis, string cacheName, Action? called = null) : ISourceCache<List<long>>
 {
     public string RedisKey(string key) => $"n:{cacheName},c:{key}";
 
     public async ValueTask<SourceRead<List<long>>> GetAsync(string key, CancellationToken cancellationToken)
     {
+        called?.Invoke();
         RedisValue raw;
         try
         {
@@ -90,6 +91,7 @@ internal sealed class InPlaceSource(IConnectionMultiplexer redis, string cacheNa
 
     public async ValueTask<WriteResult> SetAsync(string key, List<long> value, CacheExpiry expiry, CancellationToken cancellationToken)
     {
+        called?.Invoke();
         await WriteAsync(redis.GetDatabase(), RedisKey(key), InPlaceEnvelope.Write(value), expiry.Deadline, When.Always).ConfigureAwait(false);
         return WriteOutcome.Committed;
     }
@@ -101,6 +103,7 @@ internal sealed class InPlaceSource(IConnectionMultiplexer redis, string cacheNa
 
     public async ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken)
     {
+        called?.Invoke();
         await redis.GetDatabase().KeyDeleteAsync(RedisKey(key)).ConfigureAwait(false);
         return WriteOutcome.Committed;
     }
@@ -141,12 +144,13 @@ internal sealed class InPlaceSource(IConnectionMultiplexer redis, string cacheNa
 }
 
 /// <summary>The older client for one hash cache: key h:{cache},c:{key}, one envelope per field, an absolute expiry, and a clear that scans the cache's pattern.</summary>
-internal sealed class InPlaceHashSource(IConnectionMultiplexer redis, string cacheName) : ISourceHashCache<List<long>>
+internal sealed class InPlaceHashSource(IConnectionMultiplexer redis, string cacheName, Action? called = null) : ISourceHashCache<List<long>>
 {
     public string RedisKey(string key) => $"h:{cacheName},c:{key}";
 
     public async ValueTask<SourceRead<IDictionary<string, List<long>?>>> GetAsync(string key, string[]? fields, CancellationToken cancellationToken)
     {
+        called?.Invoke();
         HashEntry[] entries;
         try
         {
@@ -171,6 +175,7 @@ internal sealed class InPlaceHashSource(IConnectionMultiplexer redis, string cac
 
     public async ValueTask<WriteResult> SetAsync(string key, IDictionary<string, List<long>?> fields, HashCacheSetOption mode, CacheExpiry expiry, CancellationToken cancellationToken)
     {
+        called?.Invoke();
         var database = redis.GetDatabase();
         if (mode == HashCacheSetOption.KeyReplace)
         {
@@ -196,6 +201,7 @@ internal sealed class InPlaceHashSource(IConnectionMultiplexer redis, string cac
 
     public async ValueTask<WriteResult> RemoveAsync(string key, CancellationToken cancellationToken)
     {
+        called?.Invoke();
         await redis.GetDatabase().KeyDeleteAsync(RedisKey(key)).ConfigureAwait(false);
         return WriteOutcome.Committed;
     }

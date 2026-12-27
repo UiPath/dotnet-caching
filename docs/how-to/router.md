@@ -354,13 +354,27 @@ A router cache publishes on `router:{cache}` and listens there only. In a rollin
 
 A call is decided by the first of these that applies, and the router logs this order with its settings at startup:
 
-1. Cutover (`UseCutoverWhen`, or a switched group): the library path, never the source. While the router is in bypass the group has no local tier, so each of its reads goes to the library's Redis until bypass ends.
+1. Cutover (`UseCutoverWhen`, a switched group, or a [key move](#groups-with-a-key-move) that is not at `Off`): the library path, never the source. While the router is in bypass the group has no local tier, so each of its reads goes to the library's Redis until bypass ends.
 2. Bypass (the setting, an explicit request, or a library that has not started): source path, no local tier.
 3. The group predicate (`UseLibraryWhen`): library or source. A group that has never been read means source (`predicate_error`), except for a switched group. A read that fails keeps the last answer.
 
 ## Cutover
 
 `UseCutoverWhen((group, token) => ...)` is a live setting, polled in the background every 2 seconds by default, that moves a group to the library path. A group that has cut over ignores bypass and the group predicate and never falls back to the source, and that holds from the start. A node that starts with the bypass flag on still starts the library at once, and waits the usual start bound for it, when any group has cut over. A cutover that applies later starts it at once, or 1 s after a start that just failed. The flag keeps the library off only while no group has cut over, and every group that has not cut over stays in bypass on the source. A read the library cannot answer is a counted miss, `GetOrAddAsync` runs the factory and stores nothing in Redis, and a write the library did not send returns false.
+
+### Groups with a key move
+
+A group whose [key move](key-move.md) is not at `Off`, in either direction, is on the library path whatever the cutover setting, the bypass and the group predicate say. The source client knows only the in-place keys. A node that used it during or after a move would miss the standard keys, and would write in-place keys that no other node reads.
+
+- The router reads the recorded stage with the [switch state](#state-read): once before the first call, then on every pass.
+- A stage that cannot be read says nothing. The group keeps its path, and a group that has not cut over is answered unavailable once its last read is too old. The stage is read on the library's connection, so this holds even when only the source connection answers.
+- A record older than one that the router or the key move of this node already read, as in a Redis restored from a backup, counts as a stage that cannot be read.
+- A node that starts while the record is missing cannot tell a lost record from a move that never began, so keep the cutover setting on.
+- Back at `Off` the settings decide again. The source is used only after a later read finds `Off` once more. A record that is gone by then does not confirm it.
+- A group of an instance move is always on the library path, because that move starts only after a finished key move.
+- When only the key move holds the group, because the cutover setting is off or missing, the node logs a warning and raises the `cutover_setting_missing` alert once.
+- A key move alone records no switch and opens no format gate. A node that only its key move holds advertises `cut=<group>`, since it cannot reach the source, but its [acknowledgement record](#acknowledgement) does not agree to the switch. So no other node records the switch either, until the cutover setting is on everywhere.
+- Leave the cutover setting on after `Done`. A build without the key move registration does not know the stage, and a router without `UseCutoverWhen` does not read it. Never deploy such a build after `Done`.
 
 ### One flag getter for every setting
 
@@ -400,9 +414,9 @@ Each takes a `pollInterval` to change the interval. A read that fails keeps the 
 
 A node advertises `cut=<group>` only after every call that started before the cutover applied (including a library call that fell back to the source) has ended.
 
-- Withdrawing the setting withdraws the token at once. A node that had acknowledged keeps the source closed (calls are answered unavailable) until its withdrawal is recorded in Redis and that read shows no switch.
-- Each node keeps an acknowledgement record per group (`{prefix}mg:{app:group}:ack`, a hash by node field, expiring after a day and refreshed every pass).
-- A switch is recorded by a script that checks every live node's record is still the one the committing node read, so a withdrawal and a switch cannot both win.
+- Withdrawing the setting withdraws the token at once, unless a key move holds the group: then the token stays, and only the record below is withdrawn. A node that had acknowledged keeps the source closed (calls are answered unavailable) until its withdrawal is recorded in Redis and that read shows no switch.
+- Each node keeps an acknowledgement record per group (`{prefix}mg:{app:group}:ack`, a hash by node field, expiring after a day and refreshed every pass). It says yes only while the group has cut over by its setting or its switch.
+- A switch is recorded by a script that checks every live node's record is still the one the committing node read, so a withdrawal and a switch cannot both win. The token alone never records one.
 - The cutover needs a Redis that runs scripts. Without one it never switches, and a withdrawn cutover keeps its group unavailable.
 
 ### Switch state
@@ -417,7 +431,7 @@ The router records a group as switched in Redis, `{prefix}mg:{app:group}:sw` (no
 
 The router reads the state before the first call is admitted (at most the start bound), then every `AdvertiseInterval`, and again after every mode change.
 
-- A group that has not cut over may take the source only while a read succeeded within three intervals. Otherwise, and when the value is not one this version knows, the group is answered unavailable.
+- A group that has not cut over may take the source only while a read succeeded within three intervals. For a group with a key move, the stage must have been read too. Otherwise, and when the value is not one this version knows, the group is answered unavailable.
 - A call that has fallen from the library asks again before it takes the source. So does a write that waited on a factory or a lock. A state that went stale, a cutover that applied or a switch that was recorded meanwhile stops it: the write goes to the library or is not sent.
 
 ### Format gate
@@ -486,7 +500,7 @@ Any other group holds the gate as `stream_reader_without_router`. The router log
 - Until the first listing, and once the last one is older than `MaxViewAge` (Redis cannot be read, or a listing takes longer than that), the gate is closed as `stream_readers_unreadable`. A gate that was open keeps its last listing until then.
 - The groups are read once per refresh interval.
 - The key list is kept for half of `UpgradeHold`, 5 minutes at most (1 minute at most when it found no stream), so a stream created after a listing is found before a hold that began then can end. A listing whose keys are as old as `UpgradeHold`, which only failed listings leave, counts as no listing.
-- The streams are listed again before a switch is recorded. The pass that finds the gate ready asks for the listing and holds the gate as `stream_keys_pending`, and the pass that the listing wakes records the switch.
+- The streams are listed again before a switch is recorded, once every acknowledgement record agrees to it. The pass that finds the gate ready asks for the listing and holds the gate as `stream_keys_pending`, and the pass that the listing wakes records the switch.
 - One listing serves the groups that wait together. A group that cuts over while it runs waits for a listing that began after it did. So does a group that withdraws its cutover, stops asking for MessagePack or is held by a key move, and comes back while it runs.
 - A listing is given up after `MaxViewAge`. One that fails is tried again after a backoff that runs from the end of the attempt.
 - The gate's view is as old as the oldest read it rests on, and a switch is not recorded on a view older than `MaxViewAge` (`view_stale`). For a switch the view is as old as the start of the key listing.

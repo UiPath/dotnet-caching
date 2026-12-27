@@ -91,6 +91,17 @@ internal sealed partial class KeyMoveNode
     /// <summary>Counts a key the instance mover moved, by cache and group, on the same counter as the in-place mover.</summary>
     internal Action<string, string>? CountMoved { get; set; }
 
+    /// <summary>The stage of each group's move as the router's cutover reads it, on its own and before the node starts.</summary>
+    internal MoveRoutes? Routes
+    {
+        get;
+        init
+        {
+            field = value;
+            value?.ReadByNode = Monitor.LastDurable;
+        }
+    }
+
     internal KeyMoveSetup Setup { get; }
 
     internal GroupGate Groups { get; } = new();

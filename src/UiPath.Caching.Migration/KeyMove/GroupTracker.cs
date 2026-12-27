@@ -67,6 +67,18 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
         }
     }
 
+    /// <summary>The last durable state the node read, which a record that is lost later does not change; null before the first.</summary>
+    public ActedState? LastDurable
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _lastKnown;
+            }
+        }
+    }
+
     /// <summary>No state read has ended yet, neither with an answer nor with a failure.</summary>
     public bool Unanswered
     {
@@ -163,7 +175,7 @@ internal sealed class GroupTracker(GroupRegistration registration, TimeProvider 
                 return;
             }
 
-            _regressed = _lastKnown is { } known && (record.Ep < known.Ep || (record.Ep == known.Ep && record.Id != known.Id));
+            _regressed = _lastKnown?.Refuses(record) == true;
             if (!record.Durable || _regressed || SampleConflict(record, _sample) is not null)
             {
                 return;
