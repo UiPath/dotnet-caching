@@ -160,7 +160,7 @@ internal sealed class DryRunner
             patterns.Add(new ScanPass(destination, other, true));
         }
 
-        var run = new Run(space);
+        var run = new Run(space, cacheIds);
         // A key is counted once across every unit of the scan: resharding can leave one on two primaries.
         var seen = _distinctKeys ? new SeenKeys() : null;
         foreach (var cacheId in cacheIds)
@@ -303,6 +303,12 @@ internal sealed class DryRunner
         }
 
         if (!source || (inspection.Owners.Count == 0 && inspection.Blockers.Count > 0))
+        {
+            return;
+        }
+
+        // A key that only caches of other groups own is theirs to move, and the drain's inventory leaves it out too.
+        if (inspection.Owners.Count > 0 && !run.GroupCaches.Overlaps(inspection.Owners))
         {
             return;
         }
@@ -495,13 +501,15 @@ internal sealed class DryRunner
         }
     }
 
-    private sealed class Run(IGroupKeySpace space)
+    private sealed class Run(IGroupKeySpace space, IEnumerable<string> groupCaches)
     {
         private readonly Dictionary<string, CacheInventory> _caches = [with(StringComparer.Ordinal)];
 
         public IReadOnlyDictionary<string, CacheInventory> Caches => _caches;
 
         public IGroupKeySpace Space { get; } = space;
+
+        public HashSet<string> GroupCaches { get; } = groupCaches.ToHashSet(StringComparer.Ordinal);
 
         public long Scanned { get; set; }
 
@@ -514,7 +522,7 @@ internal sealed class DryRunner
 
         public Run Clone()
         {
-            var copy = new Run(Space) { Scanned = Scanned, Unconfirmed = Unconfirmed };
+            var copy = new Run(Space, GroupCaches) { Scanned = Scanned, Unconfirmed = Unconfirmed };
             copy.Alerts.Merge(Alerts);
             foreach (var (cacheId, inventory) in _caches)
             {
