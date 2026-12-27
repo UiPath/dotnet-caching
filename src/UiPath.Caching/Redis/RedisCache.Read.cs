@@ -120,6 +120,10 @@ internal sealed partial class RedisCache
         return reads;
     }
 
+    /// <summary>What a read of several keys reports per key; null when nothing listens, so the read allocates nothing for it.</summary>
+    private static (RedisKey Key, bool Hit)[]? InitReadsIfTracked(TelemetryScope operation, RedisKey[] redisKeys) =>
+        operation.IsEnabled ? InitReads(redisKeys) : null;
+
     /// <summary>The script's answer as today's read takes it: the PTTL is added to this node's now on receipt, as a GET and PTTL pair's is, so the deadline is late and never depends on the server's clock.</summary>
     private static (RedisValue Value, DateTimeOffset? Expiration) ReadReply(RedisResult reply, TimeProvider clock)
     {
@@ -632,7 +636,7 @@ internal sealed partial class RedisCache
             return MissingValues<T, TShape, TItem>(keys);
         }
         var operation = StartOperation<T>(nameof(GetAsyncInternal));
-        var reads = operation.IsEnabled ? InitReads(redisKeys) : null;
+        var reads = InitReadsIfTracked(operation, redisKeys);
         List<(RedisKey Key, RedisValue Read, int FormatId)>? unreadableKeys = null;
         try
         {
@@ -689,10 +693,7 @@ internal sealed partial class RedisCache
             operation.Stop();
             LogRedisCacheException(ex);
             retValues = MissingValues<T, TShape, TItem>(keys);
-            if (reads is not null)
-            {
-                reads = InitReads(redisKeys);
-            }
+            reads = InitReadsIfTracked(operation, redisKeys);
         }
         finally
         {
