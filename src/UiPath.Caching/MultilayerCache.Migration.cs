@@ -35,12 +35,14 @@ internal sealed partial class MultilayerCache
             }
 
             var options = _entryBuilder.BuildEntryOptions<T>(cacheKey, GetExpiration(expiration), token);
+            var stored = StoredFill(options.CacheKey.Name);
             var outcome = await migration.TryCreateAsync(options.CacheKey, value, expiration, policy ?? _defaultPolicy, token).ConfigureAwait(false);
+            FillReplaced(options.CacheKey.Name, stored, outcome == AddOutcome.Added);
             if (outcome is AddOutcome.Added or AddOutcome.Unknown)
             {
                 _replay?.Forget(options.CacheKey.Name);
                 RemoveLocal(options.CacheKey.Name);
-                await _eventPublisher.CacheRemovedAsync(options, typeof(T)).ConfigureAwait(false);
+                await _eventPublisher.CacheRemovedAsync(options, typeof(T), EventCause.Write).ConfigureAwait(false);
             }
 
             return outcome;
@@ -242,7 +244,7 @@ internal sealed partial class MultilayerCache
                 options.CacheKey.Name,
                 (Cache: this, Shape: new CacheShape<T>(this), Options: options, Value: value, Policy: policy, Sink: sink, Call: call),
                 null,
-                static (s, keeper) => s.Cache.WriteRecordedAsync(s.Options, s.Value, s.Policy, s.Sink, s.Call),
+                static (s, _) => s.Cache.ReplaceStoredAsync(s.Options.CacheKey.Name, s, static s => s.Cache.WriteRecordedAsync(s.Options, s.Value, s.Policy, s.Sink, s.Call)),
                 static (s, written, keeper) => (written, s.Cache.KeepAfterInnerWrite(written, false, s.Policy, (s.Shape, s.Options, s.Value, Keeper: keeper, Written: written, s.Policy), static (x, max) => x.Shape.KeepWritten(x.Keeper, x.Options, x.Value, max, null, x.Shape.Version(x.Written), x.Policy), s.Options.Token), s.Shape.Counted(written)),
                 options.Token).ConfigureAwait(false);
             return (written, counted);
@@ -298,7 +300,7 @@ internal sealed partial class MultilayerCache
                 options.CacheKey.Name,
                 (Cache: this, Options: options, Sink: sink),
                 static s => s.Cache.RemoveLocal(s.Options.CacheKey.Name),
-                static s => s.Cache.DeleteRecordedAsync<T>(s.Options, s.Sink),
+                static s => s.Cache.ReplaceStoredAsync(s.Options.CacheKey.Name, s, static s => s.Cache.DeleteRecordedAsync<T>(s.Options, s.Sink)),
                 options.Token).ConfigureAwait(false);
             await _eventPublisher.CacheRemovedAsync(options, typeof(T)).ConfigureAwait(false);
         }

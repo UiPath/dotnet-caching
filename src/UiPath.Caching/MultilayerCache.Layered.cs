@@ -117,7 +117,13 @@ internal sealed partial class MultilayerCache
                     options.CacheKey.Name,
                     (Cache: cache, Shape: this, Options: options, Value: value, Policy: policy, Seen: seen),
                     null,
-                    static (s, _) => s.Cache.WriteInnerStampedAsync(TOptions.EntryOf(s.Options), s.Value, s.Policy, s.Seen, TOptions.AnchorOf(s.Options)),
+                    static async (s, _) =>
+                    {
+                        var stored = s.Cache.StoredFill(s.Options.CacheKey.Name);
+                        var written = await s.Cache.WriteInnerStampedAsync(TOptions.EntryOf(s.Options), s.Value, s.Policy, s.Seen, TOptions.AnchorOf(s.Options)).ConfigureAwait(false);
+                        s.Cache.FillReplaced(s.Options.CacheKey.Name, stored, written == StampedWrite.Won);
+                        return written;
+                    },
                     static (s, written, keeper) =>
                     {
                         if (written == StampedWrite.Won)
@@ -176,7 +182,7 @@ internal sealed partial class MultilayerCache
                     return false;
                 }
 
-                return await cache.SetInnerValueAsync(TOptions.EntryOf(options), value, policy, TOptions.AnchorOf(options)).ConfigureAwait(false);
+                return await cache.ReplaceStoredAsync(options.CacheKey.Name, (Cache: cache, Options: options, Value: value, Policy: policy), static s => s.Cache.SetInnerValueAsync(TOptions.EntryOf(s.Options), s.Value, s.Policy, TOptions.AnchorOf(s.Options))).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!keepRefused && options.Token.IsCancellationRequested)
             {
@@ -189,7 +195,7 @@ internal sealed partial class MultilayerCache
             }
         }
 
-        public ValueTask<bool> AnnounceSetAsync(CacheEntryOptions options, VersionedWrite counted) => cache._eventPublisher.CacheSetAsync(options, typeof(T));
+        public ValueTask<bool> AnnounceSetAsync(CacheEntryOptions options, VersionedWrite counted, EventCause cause) => cache._eventPublisher.CacheSetAsync(options, typeof(T), cause);
 
         private static async ValueTask<ICacheEntry<T?>> ReadStampedForAdoptionAsync(IStampedTier tier, CacheEntryOptions options, CachePolicy policy, StampBox stamp)
         {

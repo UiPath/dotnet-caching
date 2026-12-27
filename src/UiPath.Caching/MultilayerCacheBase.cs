@@ -97,15 +97,9 @@ public abstract partial class MultilayerCacheBase : IDisposable
         _clock = clock;
         _systemClock = ReferenceEquals(clock, TimeProvider.System);
         var redisOptions = multiLayerCacheOptions as InMemoryRedisCacheOptions;
-        var drainTimeout = redisOptions?.BackgroundWriteDrainTimeout ?? InMemoryRedisCacheOptions.DefaultBackgroundWriteDrainTimeout;
-        if (drainTimeout != Timeout.InfiniteTimeSpan)
-        {
-            drainTimeout = drainTimeout < TimeSpan.Zero ? TimeSpan.Zero : BoundedTimeout(drainTimeout);
-        }
-
         _background = new BackgroundWrites(
             _innerTier.IsShared ? Math.Max(0, redisOptions?.MaxBackgroundWrites ?? InMemoryRedisCacheOptions.DefaultMaxBackgroundWrites) : 0,
-            drainTimeout,
+            DrainTimeout(redisOptions),
             cacheName,
             logger,
             telemetryProvider,
@@ -130,6 +124,10 @@ public abstract partial class MultilayerCacheBase : IDisposable
         {
             _peerRefresher = new PeerRefresher(this);
             _peerWrites = new PeerWriteGuard(_background, _topicProvider, _sourceUri, clock, logger);
+            if (innerCache is not IFencedFillTier { IsFenced: true })
+            {
+                RecordFills();
+            }
         }
 
         // From the start, so no write is out of turn when a peer's event removes an entry by its key: nothing would bring that write back.
@@ -250,6 +248,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
             {
                 _repeats?.Dispose();
                 _peerWrites?.Dispose();
+                _undoing?.Cancel();
                 _background.Drain();
                 _monitor.Dispose();
                 _peerRefresher?.Dispose();
@@ -776,6 +775,17 @@ public abstract partial class MultilayerCacheBase : IDisposable
             : ContendedAsync(_distributedLock.AcquireAsync(key, expiry, timeout, token));
 
         static async ValueTask<(IAsyncDisposable, bool)> ContendedAsync(ValueTask<IAsyncDisposable> lease) => (await lease.ConfigureAwait(false), true);
+    }
+
+    private static TimeSpan DrainTimeout(InMemoryRedisCacheOptions? options)
+    {
+        var timeout = options?.BackgroundWriteDrainTimeout ?? InMemoryRedisCacheOptions.DefaultBackgroundWriteDrainTimeout;
+        if (timeout == Timeout.InfiniteTimeSpan)
+        {
+            return timeout;
+        }
+
+        return timeout < TimeSpan.Zero ? TimeSpan.Zero : BoundedTimeout(timeout);
     }
 
     private static bool ExtendsLocalEntries(bool shared, ICacheEntryFactory? configured, IMemoryCacheFactory memoryCacheFactory) =>

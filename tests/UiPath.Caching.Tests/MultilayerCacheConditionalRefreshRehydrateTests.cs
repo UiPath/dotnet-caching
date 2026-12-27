@@ -125,7 +125,7 @@ public sealed class MultilayerCacheConditionalRefreshRehydrateTests : IDisposabl
         await broadcasting.GetOrAddAsync<string, int>(Key, 0, static (_, context, _) => Task.FromResult(context.NotModified()), Policy, Ct);
         await FinishedAsync();
 
-        await topic.Received(1).PublishAsync(Arg.Is<ICacheEvent>(e => e.Type == KnownEventTypes.CacheSet), Arg.Any<CancellationToken>());
+        await topic.Received(1).PublishAsync(Arg.Is<ICacheEvent>(e => e.Type == KnownEventTypes.CacheSet && PeerChanges.Of(e) == PeerChangeKinds.None), Arg.Any<CancellationToken>());
     }
 
     [Fact]

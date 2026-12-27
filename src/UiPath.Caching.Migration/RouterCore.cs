@@ -14,6 +14,7 @@ internal sealed partial class RouterCore(TimeProvider clock, PolledGroups<bool> 
     private readonly TaskCompletionSource _operationsDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _lastLoggedAt = long.MinValue;
     private long _lastVersionLoggedAt = long.MinValue;
+    private long _lastUndoLoggedAt = long.MinValue;
     private long _lastFaultLoggedAt = long.MinValue;
     private int _stopped;
     private int _active;
@@ -172,6 +173,15 @@ internal sealed partial class RouterCore(TimeProvider clock, PolledGroups<bool> 
     }
 
     /// <summary>Throttled like the publish failures, on a clock of its own.</summary>
+    public void LogFillKept(string cache)
+    {
+        if (Due(ref _lastUndoLoggedAt))
+        {
+            FillKeptLog(cache);
+        }
+    }
+
+    /// <summary>Throttled like the publish failures, on a clock of its own.</summary>
     public void LogVersionDeleteFailed(string cache, string version)
     {
         if (Due(ref _lastVersionLoggedAt))
@@ -236,6 +246,9 @@ internal sealed partial class RouterCore(TimeProvider clock, PolledGroups<bool> 
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Publishing an invalidation for cache {Cache} failed; peers may serve a local copy until its cap, and the publish is retried.")]
     private partial void PublishFailedLog(string cache);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A generated value of cache {Cache} was stored after another node removed its key, and taking it back was refused; the old value may be served until it expires.")]
+    private partial void FillKeptLog(string cache);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "A delete of cache {Cache} did not commit on its version {Version}; that version may serve the old value, and the delete is retried until the cache's entry life ends.")]
     private partial void VersionDeleteFailedLog(string cache, string version);

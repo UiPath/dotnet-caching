@@ -31,6 +31,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
     /// <summary>When off, events wait in <see cref="Node.Published"/> for <see cref="Deliver(Node, ICacheEvent)"/>.</summary>
     public bool AutoDeliver { get; set; } = true;
 
+    /// <summary>Takes each event as its node publishes it, before any delivery.</summary>
+    public Action<Node, ICacheEvent>? Carry { get; set; }
+
     /// <summary>Whether each node's inner tier hands back expired copies with a miss, read when the node is built.</summary>
     public bool StaleCopies { get; set; }
 
@@ -88,6 +91,8 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         await telemetry.Changes.WaitUntil(() => Outcomes(telemetry) >= outcomes);
     }
 
+    internal static BackgroundWrites BackgroundOf(MultilayerCacheBase cache) => (BackgroundWrites)BackgroundField.GetValue(cache)!;
+
     internal static Task BackgroundSettled(MultilayerCacheBase cache) =>
         ((BackgroundWrites)BackgroundField.GetValue(cache)!).WhenIdleAsync().WaitAsync(TestContext.Current.CancellationToken);
 
@@ -116,6 +121,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             from.Published.Add(@event);
         }
 
+        Carry?.Invoke(from, @event);
         from.OnPublish?.Invoke();
         if (from.PublishRefused)
         {
@@ -701,8 +707,14 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         /// <summary>What <see cref="IMigrationCache.WriteAsync{T}"/> and <see cref="IMigrationCache.DeleteAsync{T}"/> answer, once they have applied a committed one to the store.</summary>
         public StoreOutcome MigrationOutcome { get; set; } = StoreOutcome.Committed;
 
+        /// <summary>What <see cref="IMigrationCache.TryCreateAsync{T}"/> answers whatever the store holds, when set.</summary>
+        public AddOutcome? CreateOutcome { get; set; }
+
         /// <summary>When set, a migration write or delete waits for it before it answers.</summary>
         public Task? MigrationGate { get; set; }
+
+        /// <summary>Asked for each fill, and with true for each removal, before it reaches the store: what it waits for, or null.</summary>
+        public Func<bool, Task?>? Sending { get; set; }
 
         /// <summary>When set, a removal waits for it before it reaches the store.</summary>
         public Task? RemoveHold { get; set; }
@@ -816,11 +828,11 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         ValueTask<FillResult<T>> IAnchoredTier.TryFillAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, CancellationToken token)
             where T : default =>
-            throw new NotSupportedException();
+            ((ICache)(object)this).TryFillAsync(cacheKey, value, expiration, policy, token);
 
         ValueTask<FillResult<T>> IAnchoredTier.TryFillAfterAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, TimeSpan generatorElapsed, CachePolicy? policy, CancellationToken token)
             where T : default =>
-            throw new NotSupportedException();
+            ((IFencedFillTier)this).TryFillAfterAsync(cacheKey, value, expiration, generatorElapsed, policy, token);
 
         ValueTask<FillResult<T>[]> IAnchoredTier.TryFillManyAsync<T>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, TimeSpan? generatorElapsed, CancellationToken token)
             where T : default =>
@@ -908,7 +920,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             return won ? StampedWrite.Won : StampedWrite.Lost;
         }
 
-        ValueTask<FillResult<T>[]> IFillManyTier.TryFillManyAsync<T>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token, TimeSpan? generatorElapsed)
+        async ValueTask<FillResult<T>[]> IFillManyTier.TryFillManyAsync<T>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token, TimeSpan? generatorElapsed)
             where T : default
         {
             Record(nameof(IFillManyTier.TryFillManyAsync), policy);
@@ -918,13 +930,14 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                 GeneratorAges.Enqueue(age);
             }
 
+            await (Sending?.Invoke(false) ?? Task.CompletedTask);
             var results = new FillResult<T>[entries.Length];
             for (var i = 0; i < entries.Length; i++)
             {
                 results[i] = RemovedDuringFill(entries[i].Key, generatorElapsed) ? new FillResult<T>(FillOutcome.Removed, default) : FillOneAsync(entries[i].Key, entries[i].Value).AsTask().Result;
             }
 
-            return new(results);
+            return results;
         }
 
         async ValueTask<StoreOutcome> IMigrationCache.WriteAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token)
@@ -946,7 +959,11 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         }
 
         ValueTask<AddOutcome> IMigrationCache.TryCreateAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, CachePolicy? policy, CancellationToken token)
-            where T : default => throw new NotSupportedException();
+            where T : default
+        {
+            var added = CreateOutcome != AddOutcome.NotSent && Store.Values.TryAdd(cacheKey.Name, value);
+            return ValueTask.FromResult(CreateOutcome ?? (added ? AddOutcome.Added : AddOutcome.Exists));
+        }
 
         async ValueTask<StoreOutcome> IMigrationCache.DeleteAsync<T>(CacheKey cacheKey, CancellationToken token)
         {
@@ -1085,7 +1102,16 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             return new TestCacheEntry<T?> { Value = (T?)value, Expiration = Clock.ToDateTimeOffset(remaining), Found = true };
         }
 
-        private ValueTask<FillResult<string>> FillString(CacheKey key, string? value)
+        private ValueTask<FillResult<string>> FillString(CacheKey key, string? value) =>
+            Sending?.Invoke(false) is { } wait ? FillStringLaterAsync(wait, key, value) : FillStringNow(key, value);
+
+        private async ValueTask<FillResult<string>> FillStringLaterAsync(Task wait, CacheKey key, string? value)
+        {
+            await wait;
+            return await FillStringNow(key, value);
+        }
+
+        private ValueTask<FillResult<string>> FillStringNow(CacheKey key, string? value)
         {
             Interlocked.Increment(ref _fills);
             DuringFill?.Invoke(key.Name);
@@ -1163,7 +1189,7 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         private ValueTask<bool> RemoveAfter(CacheKey[] keys)
         {
-            return RemoveHold is { } hold ? new ValueTask<bool>(RemoveLaterAsync(hold)) : new ValueTask<bool>(Remove());
+            return (Sending?.Invoke(true) ?? RemoveHold) is { } hold ? new ValueTask<bool>(RemoveLaterAsync(hold)) : new ValueTask<bool>(Remove());
 
             async Task<bool> RemoveLaterAsync(Task held)
             {

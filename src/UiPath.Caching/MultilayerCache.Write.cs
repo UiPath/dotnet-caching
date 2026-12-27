@@ -276,7 +276,7 @@ internal sealed partial class MultilayerCache
             {
                 try
                 {
-                    return await s.Call.TryAddAsync(s.Cache._innerCache, s.Options, s.Value, s.Policy).ConfigureAwait(false);
+                    return await s.Cache.ReplaceStoredAsync(s.Options.CacheKey.Name, s, static s => s.Call.TryAddAsync(s.Cache._innerCache, s.Options, s.Value, s.Policy)).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (!(ex is OperationCanceledException && s.Options.Token.IsCancellationRequested))
                 {
@@ -472,18 +472,18 @@ internal sealed partial class MultilayerCache
 
         // Announced even when the write reports failure: across Redis Cluster slots it can have written some keys, and a peer
         // that drops an unchanged copy only reads it again.
-        var published = await PublishSetsAsync(setEntries).ConfigureAwait(false);
+        var published = await PublishSetsAsync(setEntries, EventCause.None).ConfigureAwait(false);
         return written && published && kept;
     }
 
     /// <summary>Every key is announced, even if one event is refused.</summary>
-    private async ValueTask<bool> PublishSetsAsync<T>(List<CacheEntryValue<T>> setEntries)
+    private async ValueTask<bool> PublishSetsAsync<T>(List<CacheEntryValue<T>> setEntries, EventCause cause)
     {
         var published = true;
         foreach (var cacheEntry in setEntries.Select(s => s.CacheEntry))
         {
             LogReplacingCachedKey(Logged(cacheEntry, typeof(T)));
-            published &= await Layered<T>().PublishSetAsync(cacheEntry).ConfigureAwait(false);
+            published &= await Layered<T>().PublishSetAsync(cacheEntry, cause: cause).ConfigureAwait(false);
         }
 
         return published;
@@ -573,7 +573,7 @@ internal sealed partial class MultilayerCache
                 options.CacheKey.Name,
                 (Cache: this, Options: options),
                 static s => s.Cache.RemoveLocal(s.Options.CacheKey.Name),
-                static s => RemoveInnerAsync(s.Cache._innerCache.RemoveAsync<T>(s.Options.CacheKey, s.Options.Token), s.Options.Token),
+                static s => s.Cache.ReplaceStoredAsync(s.Options.CacheKey.Name, s, static s => RemoveInnerAsync(s.Cache._innerCache.RemoveAsync<T>(s.Options.CacheKey, s.Options.Token), s.Options.Token)),
                 options.Token).ConfigureAwait(false);
             var eventFired = await _eventPublisher.CacheRemovedAsync(options, typeof(T)).ConfigureAwait(false);
             return removed && eventFired;
@@ -600,7 +600,7 @@ internal sealed partial class MultilayerCache
                 options.CacheKey.Name,
                 (Cache: this, Options: options),
                 static s => s.Cache.RemoveLocal(s.Options.CacheKey.Name),
-                static s => RemoveInnerAsync(s.Cache._innerCache.RemoveAsync<T>(s.Options.CacheKey, s.Options.Token), s.Options.Token),
+                static s => s.Cache.ReplaceStoredAsync(s.Options.CacheKey.Name, s, static s => RemoveInnerAsync(s.Cache._innerCache.RemoveAsync<T>(s.Options.CacheKey, s.Options.Token), s.Options.Token)),
                 options.Token).ConfigureAwait(false);
             if (!removed)
             {
@@ -660,7 +660,7 @@ internal sealed partial class MultilayerCache
                         s.Cache.RemoveLocal(option.CacheKey.Name);
                     }
                 },
-                static s => RemoveInnerAsync(s.Cache._innerCache.RemoveAsync<T>(Array.ConvertAll(s.Options, static o => o.CacheKey), s.Token), s.Token),
+                static s => s.Cache.ReplaceStoredAsync(s.Options, static o => o.CacheKey.Name, s, static s => RemoveInnerAsync(s.Cache._innerCache.RemoveAsync<T>(Array.ConvertAll(s.Options, static o => o.CacheKey), s.Token), s.Token)),
                 token).ConfigureAwait(false);
             foreach (var option in options)
             {
@@ -722,7 +722,7 @@ internal sealed partial class MultilayerCache
                 cacheEntries.Select(c => c.CacheEntry.CacheKey.Name),
                 (Cache: this, Entries: cacheEntries, Pairs: cacheKeyValuePairs, Policy: policy, KeepRefused: keepRefused, Call: call, Token: token),
                 null,
-                static (s, _) => s.Cache.SetBatchAsync(s.Entries, s.Pairs, s.Policy, s.KeepRefused, s.Call, s.Token),
+                static (s, _) => s.Cache.ReplaceStoredAsync(s.Entries, static e => e.CacheEntry.CacheKey.Name, s, static s => s.Cache.SetBatchAsync(s.Entries, s.Pairs, s.Policy, s.KeepRefused, s.Call, s.Token)),
                 static (s, set, keeper) =>
                 {
                     // Across Redis Cluster slots a write that reports failure can have written some keys, and this node does not hear

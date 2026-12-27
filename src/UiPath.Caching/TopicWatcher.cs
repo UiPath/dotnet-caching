@@ -1,7 +1,7 @@
 namespace UiPath.Caching;
 
 /// <summary>An owner's subscription to one topic.</summary>
-internal sealed class TopicWatcher(ITopicWatcherOwner owner, TopicKey topic) : ITopicObserver<ICacheEvent>, IMissedEventsObserver
+internal sealed class TopicWatcher(ITopicWatcherOwner owner, TopicKey topic) : ITopicObserver<ICacheEvent>, IMissedEventsObserver, IInvalidationEventObserver
 {
     private IDisposable? _subscription;
     private int _ended;
@@ -41,7 +41,18 @@ internal sealed class TopicWatcher(ITopicWatcherOwner owner, TopicKey topic) : I
         Interlocked.Exchange(ref _subscription, null)?.Dispose();
     }
 
-    public void OnNext(ICacheEvent value) => owner.Heard(value);
+    public void OnNext(ICacheEvent value)
+    {
+        if (string.Equals(value.Type, KnownEventTypes.TopicInvalidated, StringComparison.OrdinalIgnoreCase))
+        {
+            owner.Lost();
+            owner.Invalidated(topic, value);
+        }
+        else
+        {
+            owner.Heard(value);
+        }
+    }
 
     public void OnEventsMissed(MissedEventsReason reason) => owner.Lost();
 

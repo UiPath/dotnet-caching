@@ -39,7 +39,7 @@ public class CacheEventPublisherValidatorsTests
     }
 
     private static ValueTask<bool> PublishPeerSet(CacheEventPublisher publisher, CacheEntryOptions options) =>
-        publisher.CacheSetAsync(options, typeof(string), 1, new Dictionary<string, byte[]?>());
+        publisher.CacheSetAsync(options, typeof(string), 1, new Dictionary<string, byte[]?>(), EventCause.None);
 
     private static ValueTask<bool> PublishMetadataUpdate(CacheEventPublisher publisher, CacheEntryOptions options, bool viaInterface) =>
         viaInterface ? publisher.MetadataUpdatedAsync((ICacheEntryOptions)options, typeof(string)) : publisher.MetadataUpdatedAsync(options, typeof(string));

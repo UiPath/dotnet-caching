@@ -6,7 +6,9 @@ namespace UiPath.Caching.Migration;
 /// Evicts on a peer's key event; anything that says events were or may have been missed clears the cache's local entries.
 /// A topic invalidation reaches it as the event, since a merged removal names its keys; one that names none clears.
 /// </summary>
-internal sealed class PeerObserver(Uri ownSource, Action<string> evict, Action clear, bool skipRouters = false) : IObserver<ICacheEvent>, IMissedEventsObserver, IInvalidationEventObserver
+/// <param name="changed">Told what a peer did to each key, after <paramref name="evict"/>.</param>
+/// <param name="allChanged">Told what a peer did to every key, after <paramref name="clear"/>; missed events are not told, since nobody knows what they were.</param>
+internal sealed class PeerObserver(Uri ownSource, Action<string> evict, Action clear, bool skipRouters = false, Action<string, PeerChangeKinds>? changed = null, Action<PeerChangeKinds>? allChanged = null) : IObserver<ICacheEvent>, IMissedEventsObserver, IInvalidationEventObserver
 {
     /// <summary>The query pair every router stack adds to its source identity.</summary>
     private static readonly string RouterStackQuery = $"stack={Uri.EscapeDataString(RouterServiceCollectionExtensions.StackName)}";
@@ -19,21 +21,28 @@ internal sealed class PeerObserver(Uri ownSource, Action<string> evict, Action c
         }
 
         var invalidated = string.Equals(value.Type, KnownEventTypes.TopicInvalidated, StringComparison.OrdinalIgnoreCase);
+        var change = PeerChanges.Of(value);
         if (!invalidated && value.Key is { Length: > 0 } key)
         {
             evict(key);
+            changed?.Invoke(key, change);
         }
         else if (invalidated && RemovedKeys(value) is { } keys)
         {
             // A merged removal: it names its keys, so the rest of the cache stays.
-            foreach (var removed in keys)
+            foreach (var each in keys)
             {
-                evict(removed);
+                evict(each);
+                changed?.Invoke(each, change);
             }
         }
         else
         {
             clear();
+            if (invalidated)
+            {
+                allChanged?.Invoke(change);
+            }
         }
     }
 

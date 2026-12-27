@@ -672,8 +672,9 @@ internal sealed partial class RoutedCache<T>
                 deadline = null;
             }
 
+            var marks = MarksOf(entries.Length, i => entries[i].Key);
             var (results, complete, canceled) = await SendSourceBatchAsync(source, entries, deadline, token).ConfigureAwait(false);
-            SettleSourceBatch(entries, states, results, route);
+            SettleSourceBatch(entries, states, results, marks, route);
             return (results, route, complete, canceled);
         }
         finally
@@ -692,7 +693,7 @@ internal sealed partial class RoutedCache<T>
         }
     }
 
-    private void SettleSourceBatch(KeyValuePair<string, T?>[] entries, Dictionary<string, KeyState> states, WriteResult[] results, Route route)
+    private void SettleSourceBatch(KeyValuePair<string, T?>[] entries, Dictionary<string, KeyState> states, WriteResult[] results, long[]? marks, Route route)
     {
         var announcement = new Announcement();
         for (var i = 0; i < entries.Length; i++)
@@ -704,7 +705,8 @@ internal sealed partial class RoutedCache<T>
                 result = WriteOutcome.Unknown;
             }
 
-            announcement.StoresValue = entries[i].Value is not null;
+            announcement.Effect = entries[i].Value is null ? KeyEffect.Removes : DateTimeOffset.MaxValue;
+            announcement.Mark = marks?[i] ?? 0;
             Settle(key, result, route, states[key], announcement);
         }
     }
@@ -741,7 +743,7 @@ internal sealed partial class RoutedCache<T>
     }
 
     private async Task AnnounceSourceMutationAsync(string key, DateTimeOffset? expiry, Route route, long batchStarted) =>
-        await Task.WhenAll(PublishBridgeAsync(BridgeMessageKind.Key, key, batchStarted).AsTask(), PublishMutationAsync(key, expiry, route).AsTask()).ConfigureAwait(false);
+        await Task.WhenAll(PublishBridgeAsync(BridgeMessageKind.Key, key, batchStarted).AsTask(), PublishMutationAsync(key, expiry, route, expiry is null ? EventCause.None : EventCause.Write).AsTask()).ConfigureAwait(false);
 
     private readonly record struct SourceBatchRead(PathRead<T> Read, FillGuard Guard = default, bool IsLocal = false, FillMark Mark = default, bool SharedLocalHit = false, ExceptionDispatchInfo? StaleFallback = null);
 

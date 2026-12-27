@@ -256,8 +256,9 @@ public sealed partial class ChangeToken<T> : ICacheChangeToken, ITopicObserver<I
         }
     }
 
+    /// <summary>Properties that are not those of a refresh: what a write carries, or the cause alone.</summary>
     private static bool CarriesWriteFields(IDictionary<string, object?> properties) =>
-        properties.ContainsKey(KnownFieldNames.VersionKey) || properties.ContainsKey(KnownFieldNames.PeerFieldsKey);
+        properties.ContainsKey(KnownFieldNames.VersionKey) || properties.ContainsKey(KnownFieldNames.PeerFieldsKey) || properties.ContainsKey(KnownFieldNames.CauseKey);
 
     [LoggerMessage(Level = LogLevel.Trace, Message = "Waiting for message {Key} on topic {Topic}")]
     private static partial void LogWaitingForMessage(ILogger logger, LoggedKey key, TopicKey topic);

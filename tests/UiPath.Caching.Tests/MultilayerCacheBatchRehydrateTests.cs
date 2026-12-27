@@ -107,6 +107,7 @@ public class MultilayerCacheBatchRehydrateTests(ITestContextAccessor testContext
         await WaitForAsync(() => announced.Count == 2, token);
         _stored[(CacheKey)"a"].Should().Be("fresh1");
         _stored[(CacheKey)"b"].Should().Be("fresh2");
+        _cacheEventFactory.Received(2).Create(Arg.Any<string>(), KnownEventTypes.CacheSet, Arg.Is<CacheEventData>(d => Equals(d.Properties![KnownFieldNames.CauseKey], "fill")), Arg.Any<string?>());
     }
 
     [Fact]

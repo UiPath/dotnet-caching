@@ -82,6 +82,17 @@ One memory cache per node serves both paths, keyed by cache name and key as two 
 - The local deadline is the read start plus the TTL the library reports, bounded by the cap. The source reports no TTL, so the cap alone bounds its fills.
 - A value that the library path read out of a frame with a stale window is kept in no local copy.
 
+### Factory values stored after a peer's removal
+
+The router stores a factory value only if it has heard of no change to the key since the load began. A removal by another node can be heard later than that check, and the old value would then stay for its whole lifetime. So a node remembers for 10 seconds which factory values it stored on the library path, 4,096 at most in each cache, and removes the key again when it then hears that a peer removed it or cleared the cache, by prefix too, whatever the prefix. The removal goes to the library client, which stored the value, during bypass, a key move or an instance move too, and is published to the peers. It is never sent to the source client instead.
+
+- A write of the whole value or a removal by the node itself, once a client has committed it, ends this for the key. A refresh, a create that found the key, a conditional write that changed nothing, and a write that failed or whose outcome is not known do not.
+- An event that is sent again after a failed publish, or at the end of a pending outcome, still tells whether it was a write, a refresh or a removal. When a key has two different reasons, or a clear stands for too many keys, it is told as a removal.
+- The event of such a removal alone makes no other node remove the key. A node that has also heard a peer's write since its own load began does, because that write may be gone.
+- A library batch that stores without checking the key gives way to a peer's write as well, and to a write or removal of its own node while it loads.
+- The result can be one more miss, never an older value. `uipath.caching.router.fill_undone` counts each one. When the library client does not take the command, a throttled warning says that the value stays.
+- **Not covered:** a lost event, one that arrives after more than 10 seconds, a value stored on the source path or with `TryFillAsync` (which does not end what is remembered of an earlier value either), a store whose outcome is not known and that Redis takes only after the node has removed the key again, a removal that an older client announces over the bridge, and routed hash caches. A cache without broadcast or without an origin remembers nothing.
+
 ### Writes
 
 The Redis command completes, then the node evicts the key, then it publishes. The result a caller sees is the boolean the public write method returns. The adapter and library contract below uses the three `WriteOutcome` values.
@@ -97,7 +108,7 @@ A source adapter reports its result as a `WriteResult`. `WriteResult.UnknownWith
 - `PendingWindow` must cover the longest command lifetime of your source client.
 - For the library path the router uses the cache timeout plus the longest command timeout of the connected multiplexer (async, sync and the maintenance relaxed timeout). It reads this once without waiting for a connection and keeps it across disconnections (10 minutes until it has been read). A configured timeout above one day fails the router at startup.
 - `UseLibrarySettleBound` replaces that value with one you give.
-- A failed publish is kept once per key and retried by one worker with backoff, counted against the local cap. Past 1024 waiting keys the worker keeps one topic invalidation for the cache instead.
+- A failed publish is kept once per key and retried by one worker with backoff, counted against the local cap, or against 10 seconds when the cap is shorter and the nodes remember their [factory values](#factory-values-stored-after-a-peers-removal). Past 1024 waiting keys the worker keeps one topic invalidation for the cache instead.
 
 ### Events
 
@@ -149,7 +160,7 @@ The library cache must implement `IMigrationCache`. A stack whose cache does not
 
 `IRouter.Mode` is `Library` or `BypassLibrary`. `ModeReason` says why (`Flag`, `Requested`, `LibraryUnavailable`), and `ModeChanged` is raised once a transition has drained.
 
-In `BypassLibrary` every call takes the source path: no library client, no local-tier hit or fill, no retry on the other client. A write still evicts on this node. If the library is up, it hands its announcement to a bounded background worker, so the call never waits on the library and peers on the library stay coherent (a registration with no local cap announces nothing). Every publish is bounded by the source timeout.
+In `BypassLibrary` every call takes the source path: no library client, no local-tier hit or fill, no retry on the other client. A write still evicts on this node. If the library is up, it hands its announcement to a bounded background worker, so the call never waits on the library and peers on the library stay coherent (a registration with no local cap whose nodes remember no factory values announces nothing). Every publish is bounded by the source timeout.
 
 ### What holds a router in bypass
 
@@ -606,6 +617,7 @@ The meter is `UiPath.Caching.Migration`.
 | `uipath.caching.router.library_start_failed` | Failed library starts. | |
 | `uipath.caching.router.leave_timed_out` | Leaves of bypass that missed their deadline. | |
 | `uipath.caching.router.fill_dropped` | Factory values the store was closed to. | `cache`, `group`, `path`, `path_reason` |
+| `uipath.caching.router.fill_undone` | Factory values removed again because a peer had removed the key. `result` is `undone`, `unknown`, `refused`, `superseded` (this node changed the key first), `failed` or `dropped` (too many waited). | `cache`, `group`, `result` |
 | `uipath.caching.router.client_fault` | Unexpected client errors answered as a miss or as a write of unknown outcome. | `cache`, `group`, `path`, `path_reason` |
 | `uipath.caching.router.cleanup_timed_out` | Cleanup steps that did not finish in their bound and were left running. | |
 | `uipath.caching.router.origin_over_cap` | Origin loads that ran over the instance move's origin cap after waiting for a slot. | `cache`, `group` |

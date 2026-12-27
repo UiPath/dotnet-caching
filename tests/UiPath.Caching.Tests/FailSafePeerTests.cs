@@ -258,6 +258,7 @@ public class FailSafePeerTests
         peers.Store.Values.Values.Should().ContainSingle().Which.Should().Be("v2");
         (await a.Cache.GetAsync<string>(Key, policy, Ct)).Should().Be("v2");
         a.Published.Skip(announced).Should().ContainSingle("the late write tells the other nodes").Which.Type.Should().Be(KnownEventTypes.CacheSet);
+        PeerChanges.Of(a.Published.Last()).Should().Be(PeerChangeKinds.None, "a generated value is no write");
     }
 
     [Fact]

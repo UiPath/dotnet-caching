@@ -1,10 +1,10 @@
 namespace UiPath.Caching.Migration;
 
-/// <summary>One worker per cache for invalidations that could not be published: each key once, the time since its first failure counted against the local cap, and one topic invalidation instead of more than <see cref="MaxKeys"/> keys.</summary>
+/// <summary>One worker per cache for invalidations that could not be published: each key once, the time since its first failure counted against the budget, and one topic invalidation instead of more than <see cref="MaxKeys"/> keys. A key keeps the cause of its change; with two of them it is a removal, as the invalidation is.</summary>
 internal sealed class InvalidationRetrier(
     RouterCore core,
-    TimeSpan cap,
-    Func<string, ValueTask<bool>> publishKey,
+    Func<TimeSpan> budget,
+    Func<string, EventCause, ValueTask<bool>> publishKey,
     Func<ValueTask<bool>> publishClear,
     Action<Route> failed)
 {
@@ -40,8 +40,9 @@ internal sealed class InvalidationRetrier(
         }
     }
 
-    public void ReportKey(string key, Route route)
+    public void ReportKey(string key, Route route, EventCause cause = EventCause.None)
     {
+        var cap = budget();
         if (cap <= TimeSpan.Zero)
         {
             return;
@@ -52,12 +53,12 @@ internal sealed class InvalidationRetrier(
             var expires = core.Clock.After(cap);
             if (_clear is not null || (_keys.Count >= MaxKeys && !_keys.ContainsKey(key)))
             {
-                _clear = new Waiting(expires, route);
+                _clear = new Waiting(expires, route, EventCause.None);
                 _keys.Clear();
             }
             else
             {
-                _keys[key] = new Waiting(expires, route);
+                _keys[key] = new Waiting(expires, route, _keys.TryGetValue(key, out var held) && held.Cause != cause ? EventCause.None : cause);
             }
 
             Start();
@@ -66,6 +67,7 @@ internal sealed class InvalidationRetrier(
 
     public void ReportClear(Route route)
     {
+        var cap = budget();
         if (cap <= TimeSpan.Zero)
         {
             return;
@@ -73,7 +75,7 @@ internal sealed class InvalidationRetrier(
 
         lock (_gate)
         {
-            _clear = new Waiting(core.Clock.After(cap), route);
+            _clear = new Waiting(core.Clock.After(cap), route, EventCause.None);
             _keys.Clear();
             Start();
         }
@@ -194,7 +196,7 @@ internal sealed class InvalidationRetrier(
 
         foreach (var (key, waiting) in keys)
         {
-            if (!await TryAsync(() => publishKey(key)).ConfigureAwait(false))
+            if (!await TryAsync(() => publishKey(key, waiting.Cause)).ConfigureAwait(false))
             {
                 failed(waiting.Route);
                 return false;
@@ -226,5 +228,5 @@ internal sealed class InvalidationRetrier(
         }
     }
 
-    private sealed record Waiting(long Expires, Route Route);
+    private sealed record Waiting(long Expires, Route Route, EventCause Cause);
 }

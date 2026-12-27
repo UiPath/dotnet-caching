@@ -87,6 +87,31 @@ public sealed class InMemoryFlavorInvalidationIntegrationTests(RedisContainerFix
         await WaitUntilAsync(async () => await b.GetAsync<string>("key", null, Ct) is null);
     }
 
+    [Theory]
+    [InlineData(KnownCacheProviderNames.InMemoryRedisStreams, KnownCacheProviderNames.InMemoryStreams, KnownTopicNames.RedisStreams)]
+    [InlineData(KnownCacheProviderNames.InMemoryRedisPubSub, KnownCacheProviderNames.InMemoryPubSub, KnownTopicNames.RedisPubSub)]
+    public async Task A_removal_told_after_the_store_of_a_generated_value_takes_it_back(string flavor, string memoryOnly, string transport)
+    {
+        Assert.SkipUnless(fixture.Enabled, Skipped);
+        Assert.SkipWhen(transport == KnownTopicNames.RedisStreams && !fixture.StreamsUsable, RedisContainerFixture.StreamsSkipReason);
+        var app = App();
+        using var nodeA = Node(app, "a");
+        using var nodeB = Node(app, "b");
+        var a = nodeA.GetRequiredService<ICacheFactory>().CreateCache(flavor);
+        var redis = nodeB.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis);
+
+        // The store landed between the command of a removal and its event, which a memory-only cache of the peer sends alone.
+        var told = nodeB.GetRequiredService<ICacheFactory>().CreateCache(memoryOnly);
+        await PopulateAsync(told, "warm");
+        await PopulateAsync(a, "key");
+        (await redis.GetAsync<string>("key", null, Ct)).Should().Be(Original);
+        await SubscribedAsync(nodeA, transport);
+        await told.RemoveAsync<string>("key", Ct);
+
+        await WaitUntilAsync(async () => await redis.GetAsync<string>("key", null, Ct) is null);
+        (await a.GetAsync<string>("key", null, Ct)).Should().BeNull();
+    }
+
     private static async Task PopulateAsync(ICache cache, string key) =>
         await cache.GetOrAddAsync<string>(key, _ => Task.FromResult<string?>(Original), Lifetime, null, Ct);
 

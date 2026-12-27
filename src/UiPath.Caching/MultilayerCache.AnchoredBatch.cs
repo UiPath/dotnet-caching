@@ -98,6 +98,13 @@ internal sealed partial class MultilayerCache
         {
             LogBatchSetError(ex, entries);
         }
+        finally
+        {
+            foreach (var i in open)
+            {
+                FillStored(entries[i].CacheEntry, results[i], BatchToken(watched, entries[i].CacheEntry.CacheKey.Name));
+            }
+        }
 
         return results;
     }

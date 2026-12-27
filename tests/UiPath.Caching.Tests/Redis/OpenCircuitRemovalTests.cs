@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute.Extensions;
@@ -63,6 +64,49 @@ public class OpenCircuitRemovalTests
         _database.KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
 
         (await host.GetRequiredService<ICacheFactory>().CreateCache(KnownCacheProviderNames.Redis).RemoveAsync<string>(Key, Ct)).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_open_circuit_still_sends_the_undo_of_a_fill_whose_outcome_is_unknown(bool isHash)
+    {
+        await using var host = Host(layered: true);
+        _database.ScriptEvaluateReadOnlyAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(isHash ? RedisResult.Create([RedisResult.Create(Array.Empty<RedisValue>()), RedisResult.Create((RedisValue)(-2))]) : RedisResult.Create(RedisValue.Null));
+        var deleted = new ConcurrentQueue<string>();
+        _database.KeyDeleteAsync(Arg.Do<RedisKey>(key => deleted.Enqueue(key.ToString())), Arg.Any<CommandFlags>()).Returns(true);
+        var factory = host.GetRequiredService<ICacheFactory>();
+        var cache = factory.CreateCache(KnownCacheProviderNames.InMemoryRedis);
+        var hash = factory.CreateHashCache(KnownCacheProviderNames.InMemoryRedis);
+        var stored = (isHash ? (MultilayerCacheBase)hash : (MultilayerCacheBase)cache).StoredFills!;
+
+        // The last of them meets the open circuit.
+        for (var i = 0; i <= CallsToOpen; i++)
+        {
+            if (isHash)
+            {
+                await hash.GetOrAddAsync($"k{i}", _ => Task.FromResult<IDictionary<string, string?>>(new Dictionary<string, string?> { ["a"] = "1" }), policy: null, Ct);
+            }
+            else
+            {
+                await cache.GetOrAddAsync($"k{i}", _ => Task.FromResult<string?>("v"), policy: null, Ct);
+            }
+        }
+
+        stored.Count.Should().Be(CallsToOpen + 1, "each of them may have been stored");
+        for (var i = 0; i <= CallsToOpen; i++)
+        {
+            stored.Hear($"k{i}", PeerChangeKinds.Removal);
+        }
+
+        while (stored.Undoing > 0 || stored.Waiting > 0)
+        {
+            Ct.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+
+        deleted.Should().HaveCount(CallsToOpen + 1);
     }
 
     private static async Task RunAsync(IServiceProvider host, string write, int times)
@@ -179,7 +223,7 @@ public class OpenCircuitRemovalTests
         return _sent - CallsToOpen;
     }
 
-    private ServiceProvider Host()
+    private ServiceProvider Host(bool layered = false)
     {
         // Every command is sent and never answered, which no pipeline repeats for a write, so a call is one command.
         _database.ReturnsForAll(_ => Unanswered<bool>());
@@ -201,7 +245,14 @@ public class OpenCircuitRemovalTests
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(redis);
-        services.AddCaching(configuration, b => b.AddRedis(o => o.CacheNullValues = false).AddQueueRedis().AddMessagePackSerializer());
+        services.AddCaching(configuration, b =>
+        {
+            b.AddRedis(o => o.CacheNullValues = false).AddQueueRedis().AddMessagePackSerializer();
+            if (layered)
+            {
+                b.AddBroadcast().AddInMemoryRedis();
+            }
+        });
         services.Configure<ResilienceOptions>(o =>
         {
             o.ExceptionsAllowedBeforeBreaking = CallsToOpen;

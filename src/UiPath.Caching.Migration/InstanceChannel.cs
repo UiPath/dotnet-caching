@@ -35,11 +35,9 @@ internal sealed class InstanceChannel : IDisposable
         return new InstanceChannel(state, publisher, topic, handle, subscription, transport.Listening.Register(clearLocal));
     }
 
-    /// <summary>Publishes the removal of <paramref name="key"/>, or the clear of the cache when it is null, on the destination.</summary>
-    public ValueTask<bool> PublishAsync(string? key, TimeProvider clock) =>
-        key is null
-            ? _publisher.TopicInvalidatedAsync(_topic)
-            : _publisher.CacheRemovedAsync(new RouterEntryOptions(key, _topic, clock.GetUtcNow()), entryType: null);
+    /// <summary>Publishes the removal of <paramref name="key"/>, or the clear of the cache when it is null, on the destination. A write is told as a removal too, which <paramref name="cause"/> says.</summary>
+    public ValueTask<bool> PublishAsync(string? key, TimeProvider clock, EventCause cause = EventCause.None) =>
+        _publisher.RemovalAsync(key, _topic, clock, cause);
 
     public void Dispose()
     {

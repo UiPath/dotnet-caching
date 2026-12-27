@@ -263,7 +263,7 @@ internal sealed partial class MultilayerCache
 
             // Written before the events, so a node they wake reads the new value; announced even when the write reports
             // failure, since across Redis Cluster slots it can have written some keys.
-            var published = innerCacheDisconnected || await PublishSetsAsync(entries).ConfigureAwait(false);
+            var published = innerCacheDisconnected || await PublishSetsAsync(entries, EventCause.Fill).ConfigureAwait(false);
             if (!kept || !published || (!innerCacheDisconnected && !written))
             {
                 failed.AddRange(group.Select(e => e.CallerKey.Name));

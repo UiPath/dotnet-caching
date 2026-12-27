@@ -44,6 +44,9 @@ public sealed class MutationTests : RouterTestBase
         var bound = TimeSpan.FromSeconds(5);
         var stagger = TimeSpan.FromSeconds(2);
         var node = NewNode(useLibrary: _ => library, localCap: TimeSpan.Zero, sourceTimeout: bound);
+
+        // The retry of the publish that times out would add a timer.
+        node.Cache.TakeNothingBack();
         var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Bus.Hold = hold;
         var originalTimers = Clock.TimerCount;
@@ -128,18 +131,25 @@ public sealed class MutationTests : RouterTestBase
         peer.IsLocal("k").Should().BeFalse("a retry delivered the event");
     }
 
-    [Fact]
-    public async Task Publish_retries_stop_at_the_local_cap()
+    [Theory]
+    [InlineData(false, 2, 6)]
+    [InlineData(true, 7, 10)]
+    public async Task Publish_retries_stop_at_the_local_cap_or_once_no_peer_remembers_a_fill(bool remembersFills, int fewest, int most)
     {
         using var meters = new MeterCollector(CacheName);
         var writer = NewNode(localCap: TimeSpan.FromSeconds(2));
+        if (!remembersFills)
+        {
+            writer.Cache.TakeNothingBack();
+        }
+
         Bus.FailPublish = true;
 
         await writer.Cache.SetAsync("k", new Item("v"), default, Ct);
         await RunBackgroundAsync(writer, TimeSpan.FromSeconds(1));
 
         writer.Core.IsIdle.Should().BeTrue();
-        meters.Count(RouterTelemetry.RouterPublishFailed).Should().BeInRange(2, 6);
+        meters.Count(RouterTelemetry.RouterPublishFailed).Should().BeInRange(fewest, most);
     }
 
     [Fact]

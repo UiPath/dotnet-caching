@@ -63,8 +63,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         _inPlaceSource = registration.Source as IInPlaceSourceCache<T>;
         _eventName = RouterTopics.EventName(registration.Name, version);
         _topic = RouterTopics.Of(_eventName);
-        _pending = new PendingMutations(core, registration.Name, key => AnnounceRemovalAsync(key, ClearRoute), DetachKey);
-        _retrier = new InvalidationRetrier(core, registration.LocalCap, PublishRemovalOnceAsync, PublishClearOnceAsync, CountPublishFailure);
+        _pending = new PendingMutations(core, registration.Name, (key, cause) => AnnounceChangeAsync(key, ClearRoute, cause), DetachKey);
+        _retrier = new InvalidationRetrier(core, RetryBudget, PublishRemovalOnceAsync, PublishClearOnceAsync, CountPublishFailure);
         _versions = version is null ? null : new VersionUnion(version, registration.PreviousVersion);
         _versionStamp = core.KeyMoveVersions?.StampOf(registration.Name);
         _versionedKeys = version is null || registration.StandardKeyFormat is not { } format ? null : VersionedRedisKeys.Create(format, registration.Parts, version, registration.RedisKey, registration.Name, nameof(registration), registration.Reserved);
@@ -270,6 +270,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     {
         await _pending.FlushAsync().ConfigureAwait(false);
         await _retrier.FlushAsync().ConfigureAwait(false);
+        await FlushUndoneAsync().ConfigureAwait(false);
         if (!_versionTopics.IsEmpty)
         {
             foreach (var version in _versionTopics.Values)
@@ -300,7 +301,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         new($"Cache '{cache}' is in a group with an instance move, and the router also moves its keys in place: a group moves one way, so one of them must be removed.");
 
     /// <summary>One send of a removal announcement, as the retry worker makes it.</summary>
-    internal ValueTask<bool> AnnounceOnceAsync(string key) => PublishRemovalOnceAsync(key);
+    internal ValueTask<bool> AnnounceOnceAsync(string key) => PublishRemovalOnceAsync(key, EventCause.None);
 
     /// <summary>The retry worker of another version's topic; null until a publish to it was tried.</summary>
     internal InvalidationRetrier? VersionRetrier(string version) => _versionTopics.TryGetValue(version, out var topic) ? topic.Retrier : null;
@@ -484,7 +485,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         {
             CacheNulls = _registration.CacheNulls,
             Cache = library.Cache,
-            Landed = key => AnnounceRemovalAsync(key, LibraryRoute),
+            Noted = NotedChange,
         };
 
     [AsyncMethodBuilder(typeof(Pooled<>))]
@@ -506,7 +507,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     {
         var publisher = new CacheEventPublisher(_eventName, topics, events, NullLogger.Instance);
         var topic = topics.Create(_topic);
-        var peers = new PeerObserver(ownSource, EvictLocal, ClearLocal);
+        var peers = new PeerObserver(ownSource, EvictLocal, ClearLocal, changed: PeerChanged, allChanged: PeerChangedAll);
         var subscription = topic.Subscribe(transport is null ? peers : new ListeningObserver(RecordSide.Src, transport.Listening, peers));
         DirectPeerTopic? direct = null;
         InstanceChannel? channel = null;
@@ -515,12 +516,12 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             if (directTopic is { } key)
             {
                 var handle = topics.Create(key);
-                direct = new DirectPeerTopic(key, handle, handle.Subscribe(new PeerObserver(ownSource, EvictLocal, ClearLocal, skipRouters: true)));
+                direct = new DirectPeerTopic(key, handle, handle.Subscribe(new PeerObserver(ownSource, EvictLocal, ClearLocal, skipRouters: true, PeerChanged, PeerChangedAll)));
             }
 
             if (transport is not null)
             {
-                channel = InstanceChannel.Open(transport, ((InstanceMoveClient<T>)library).AdoptedState, _eventName, _topic, events, new PeerObserver(ownSource, EvictLocal, ClearLocal), ClearLocal);
+                channel = InstanceChannel.Open(transport, ((InstanceMoveClient<T>)library).AdoptedState, _eventName, _topic, events, new PeerObserver(ownSource, EvictLocal, ClearLocal, changed: PeerChanged, allChanged: PeerChangedAll), ClearLocal);
             }
         }
         catch
@@ -960,7 +961,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         // Cutover can still send a bypassed call to the library, so choose its versions when the command runs.
         var plain = _versions is not { } versions || versions.Others.Length == 0 || (route.Bypass && _cutover is null);
         return plain
-            ? MutateAsync(key, route, key, static (client, name, token) => client.RemoveAsync(name, token), null, guard, fill: null, cancellationToken)
+            ? MutateAsync(key, route, key, static (client, name, token) => client.RemoveAsync(name, token), KeyEffect.Removes, guard, fill: null, cancellationToken)
             : RemoveVersionsAsync(key, route, guard, cancellationToken);
     }
 
@@ -988,7 +989,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
                     reached = OthersOn(route, client);
                     return await DeleteOtherVersionsAsync(own, reached, key, route, standards, sourceOnly, token).ConfigureAwait(false);
                 },
-                null,
+                KeyEffect.Removes,
                 guard,
                 fill: null,
                 cancellationToken).ConfigureAwait(false);
@@ -1041,17 +1042,17 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             ? ValueTask.FromResult(false)
             : VersionDeleteRetries.SweepAsync(_versionedKeys, _sweep, version, _registration.Name, _core.StopToken);
 
-    private Task PublishVersionRemovalsAsync(string[] others, string key, Route route) =>
-        Task.WhenAll(others.Select(v => PublishVersionRemovalAsync(v, key, route)));
+    private Task PublishVersionRemovalsAsync(string[] others, string key, Route route, EventCause cause = EventCause.None) =>
+        Task.WhenAll(others.Select(v => PublishVersionRemovalAsync(v, key, route, cause)));
 
     // The peers of another version listen on that version's topic only; a publish that failed is retried by that version's own worker, as the own topic's is.
-    private async Task PublishVersionRemovalAsync(string version, string key, Route route)
+    private async Task PublishVersionRemovalAsync(string version, string key, Route route, EventCause cause = EventCause.None)
     {
         var target = TopicOf(version);
-        if (!await target.PublishRemovalAsync(key).ConfigureAwait(false))
+        if (!await target.PublishRemovalAsync(key, cause).ConfigureAwait(false))
         {
             CountPublishFailure(route);
-            target.Retrier.ReportKey(key, route);
+            target.Retrier.ReportKey(key, route, cause);
         }
     }
 
@@ -1071,11 +1072,11 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     private DateTimeOffset? Deadline(CacheExpiry expiry) =>
         ExpiryDeadline.Of(expiry, _core.Clock, _registration.DefaultExpiry);
 
-    private ValueTask<WriteOutcome> MutateAsync(string key, Route route, Func<IPathClient<T>, CancellationToken, ValueTask<WriteResult>> command, DateTimeOffset? setDeadline, FillGuard? guard, FillBox<T>? fill, CancellationToken cancellationToken) =>
-        MutateAsync(key, route, command, static (client, send, token) => send(client, token), setDeadline, guard, fill, cancellationToken);
+    private ValueTask<WriteOutcome> MutateAsync(string key, Route route, Func<IPathClient<T>, CancellationToken, ValueTask<WriteResult>> command, KeyEffect effect, FillGuard? guard, FillBox<T>? fill, CancellationToken cancellationToken) =>
+        MutateAsync(key, route, command, static (client, send, token) => send(client, token), effect, guard, fill, cancellationToken);
 
     [AsyncMethodBuilder(typeof(Pooled<>))]
-    private async ValueTask<WriteOutcome> MutateAsync<TCommand>(string key, Route route, TCommand arguments, Func<IPathClient<T>, TCommand, CancellationToken, ValueTask<WriteResult>> command, DateTimeOffset? setDeadline, FillGuard? guard, FillBox<T>? fill, CancellationToken cancellationToken)
+    private async ValueTask<WriteOutcome> MutateAsync<TCommand>(string key, Route route, TCommand arguments, Func<IPathClient<T>, TCommand, CancellationToken, ValueTask<WriteResult>> command, KeyEffect effect, FillGuard? guard, FillBox<T>? fill, CancellationToken cancellationToken)
     {
         // Before anything is sent: nothing to settle.
         cancellationToken.ThrowIfCancellationRequested();
@@ -1085,7 +1086,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         }
 
         var announcement = Interlocked.Exchange(ref _spareAnnouncement, null) ?? new Announcement();
-        announcement.StoresValue = setDeadline is not null;
+        announcement.Effect = effect;
         try
         {
             return await MutateLockedAsync(key, route, arguments, command, guard, announcement, fill, cancellationToken).ConfigureAwait(false);
@@ -1093,8 +1094,9 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         finally
         {
             var settled = announcement.Route;
-            var publishedDeadline = announcement.StoresValue ? setDeadline : null;
-            announcement.Route = null;
+            var publishedDeadline = announcement.Effect.Deadline;
+            var cause = announcement.Cause;
+            announcement.Reset();
             Interlocked.CompareExchange(ref _spareAnnouncement, announcement, null);
 
             // The key lock and the write slot are free by now: a slow publish holds back neither the next write of the key nor a clear.
@@ -1102,21 +1104,21 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             {
                 // Start the bridge first and await it last so neither channel blocks the other. The bridge also runs in bypass.
                 var bridged = PublishBridgeAsync(BridgeMessageKind.Key, key).AsTask();
-                await PublishMutationAsync(key, publishedDeadline, announced).ConfigureAwait(false);
+                await PublishMutationAsync(key, publishedDeadline, announced, cause).ConfigureAwait(false);
                 await bridged.ConfigureAwait(false);
             }
         }
     }
 
-    private ValueTask PublishMutationAsync(string key, DateTimeOffset? setDeadline, Route route)
+    private ValueTask PublishMutationAsync(string key, DateTimeOffset? setDeadline, Route route, EventCause cause)
     {
         if (route.Bypass)
         {
-            AnnounceFromBypass(key, route);
+            AnnounceFromBypass(key, route, cause);
             return ValueTask.CompletedTask;
         }
 
-        return PublishKeyAsync(key, setDeadline, route);
+        return PublishKeyAsync(key, setDeadline, route, cause);
     }
 
     private bool FillGuardChanged(string key, FillGuard expected)
@@ -1147,6 +1149,9 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
                 await state.Lock.WaitAsync(cancellationToken).ConfigureAwait(false);
                 try
                 {
+                    // Read before the check: an event the check does not see is one the counts show once the store returns.
+                    announcement.Heard = HeardOf(state);
+                    announcement.Generated = guard is not null;
                     if (guard is { } expected && FillGuardChanged(state, expected))
                     {
                         fill?.GuardRejected = true;
@@ -1154,6 +1159,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
                         return WriteOutcome.NotSent;
                     }
 
+                    announcement.Mark = guard is null && _stored is { } stored ? stored.Mark(key) : 0;
                     return await SendAsync(key, route, arguments, command, state, announcement, fill, cancellationToken).ConfigureAwait(false);
                 }
                 finally
@@ -1193,6 +1199,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<WriteResult> CommandAsync<TCommand>(IPathClient<T> client, string key, Route route, TCommand arguments, Func<IPathClient<T>, TCommand, CancellationToken, ValueTask<WriteResult>> command, KeyState state, Announcement announcement, CancellationToken cancellationToken)
     {
+        announcement.Client = client;
         try
         {
             return await command(client, arguments, cancellationToken).ConfigureAwait(false);
@@ -1234,17 +1241,21 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             return;
         }
 
+        if (result.RemovedValue)
+        {
+            announcement.Effect = KeyEffect.Removes;
+        }
+
         if (result.Outcome == WriteOutcome.Unknown)
         {
             var window = PendingWindow(result.SettleWithin);
             var settlement = Client(route).SettledAsync(key);
-            _pending.Begin(key, window, ReferenceEquals(settlement, PathClientTasks.NoPendingRetry) ? null : settlement);
+            _pending.Begin(key, window, ReferenceEquals(settlement, PathClientTasks.NoPendingRetry) ? null : settlement, cause: announcement.Cause);
             RouterTelemetry.CountPending(_registration.Name, _registration.Group, route);
         }
 
         _core.Tier.Evict(new LocalKey(_registration.Name, key));
         _library.KeyChanged(key);
-        announcement.StoresValue &= !result.RemovedValue;
         if (_inPlaceSource is not null && announcement.StoresValue && result.Outcome == WriteOutcome.Committed)
         {
             state.AdvanceForLocalWrite();
@@ -1257,31 +1268,32 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         // A caller that starts now must not join a load that began before this write.
         _flights.TryRemove(key, out _);
         announcement.Route = route;
+        NoteStored(key, result.Outcome == WriteOutcome.Committed, state, announcement);
     }
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    private async ValueTask PublishKeyAsync(string key, DateTimeOffset? setDeadline, Route route)
+    private async ValueTask PublishKeyAsync(string key, DateTimeOffset? setDeadline, Route route, EventCause cause)
     {
         bool published;
         if (_instanceChannel is { } channel)
         {
-            published = await PublishOnInstancesAsync(channel, key, setDeadline, announce: true).ConfigureAwait(false);
+            published = await PublishOnInstancesAsync(channel, key, cause, setDeadline, announce: true).ConfigureAwait(false);
         }
         else
         {
-            published = await PublishSourceKeyAsync(key, setDeadline).ConfigureAwait(false);
+            published = await PublishSourceKeyAsync(key, setDeadline, cause).ConfigureAwait(false);
         }
 
         if (!published)
         {
             CountPublishFailure(route);
-            _retrier.ReportKey(key, route);
+            _retrier.ReportKey(key, route, cause);
         }
     }
 
-    private ValueTask<bool> PublishSourceKeyAsync(string key, DateTimeOffset? setDeadline, bool ownTopic = true) =>
-        _publisher is { } publisher && setDeadline is null && Merging(ownTopic) is { } merger
+    private ValueTask<bool> PublishSourceKeyAsync(string key, DateTimeOffset? setDeadline, EventCause cause, bool ownTopic = true) =>
+        _publisher is { } publisher && setDeadline is null && cause == EventCause.None && Merging(ownTopic) is { } merger
             ? PublishMergingAsync(publisher, merger, key)
-            : PublishUnmergedSourceKeyAsync(key, setDeadline, ownTopic);
+            : PublishUnmergedSourceKeyAsync(key, setDeadline, cause, ownTopic);
 
     /// <summary>The merger of the removals on the cache's own topic; null where they are not merged: on the destination of an instance move, whose entries are held and replayed one per key.</summary>
     private RemovalMerger? Merging(bool ownTopic) => ownTopic && _instanceChannel is null ? _removals : null;
@@ -1293,21 +1305,33 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         return _direct is { } direct ? BothAsync(own, TryPublishRemovalAsync(publisher, key, direct.Key)) : own;
     }
 
-    private ValueTask<bool> PublishUnmergedSourceKeyAsync(string key, DateTimeOffset? setDeadline, bool ownTopic) =>
-        _publisher is { } publisher
-            ? PublishOnTopicsAsync(
-                (Publisher: publisher, Key: key, Expiration: setDeadline ?? _core.Clock.GetUtcNow(), Remove: setDeadline is null),
-                static s => s.State.Remove
-                    ? s.State.Publisher.CacheRemovedAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Expiration), entryType: null)
-                    : s.State.Publisher.CacheSetAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Expiration), entryType: null),
-                ownTopic)
-            : ValueTask.FromResult(false);
+    private ValueTask<bool> PublishUnmergedSourceKeyAsync(string key, DateTimeOffset? setDeadline, EventCause cause, bool ownTopic)
+    {
+        if (_publisher is not { } publisher)
+        {
+            return ValueTask.FromResult(false);
+        }
+
+        if (setDeadline is not { } expiration)
+        {
+            return PublishOnTopicsAsync(
+                (Publisher: publisher, Key: key, Expiration: _core.Clock.GetUtcNow(), Cause: cause),
+                static s => s.State.Publisher.CacheRemovedAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Expiration), entryType: null, s.State.Cause),
+                ownTopic);
+        }
+
+        // The type of a set tells a write already.
+        return PublishOnTopicsAsync(
+            (Publisher: publisher, Key: key, Expiration: expiration, Cause: cause == EventCause.Write ? EventCause.None : cause),
+            static s => s.State.Publisher.CacheSetAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Expiration), entryType: null, s.State.Cause),
+            ownTopic);
+    }
 
     /// <summary>Hands the announcement to the retrier worker, so the caller never waits on the library.</summary>
-    private void AnnounceFromBypass(string key, Route route)
+    private void AnnounceFromBypass(string key, Route route, EventCause cause)
     {
-        // No local copy on any node of this cache (the cap is the cache's own setting), so there is nothing to evict elsewhere.
-        if (_registration.LocalCap <= TimeSpan.Zero)
+        // No node of this cache has a local copy to evict (the cap is the cache's own setting) or remembers a fill to take back.
+        if (_registration.LocalCap <= TimeSpan.Zero && _stored is null)
         {
             return;
         }
@@ -1318,22 +1342,28 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             return;
         }
 
-        _retrier.ReportKey(key, route);
+        _retrier.ReportKey(key, route, cause);
     }
 
     // A pending key that settles is announced again on every topic its write reached: the own and each other live version's.
-    private async ValueTask AnnounceRemovalAsync(string key, Route route)
+    private async ValueTask AnnounceChangeAsync(string key, Route route, EventCause cause)
     {
+        if (cause == EventCause.Undo)
+        {
+            await AnnounceUndoneAsync(key, route).ConfigureAwait(false);
+            return;
+        }
+
         var bridged = PublishBridgeAsync(BridgeMessageKind.Key, key).AsTask();
-        if (!await PublishRemovalOnceAsync(key).ConfigureAwait(false))
+        if (!await PublishRemovalOnceAsync(key, cause).ConfigureAwait(false))
         {
             CountPublishFailure(route);
-            _retrier.ReportKey(key, route);
+            _retrier.ReportKey(key, route, cause);
         }
 
         if (_versions?.Others is { Length: > 0 } others)
         {
-            await PublishVersionRemovalsAsync(others, key, route).ConfigureAwait(false);
+            await PublishVersionRemovalsAsync(others, key, route, cause).ConfigureAwait(false);
         }
 
         await bridged.ConfigureAwait(false);
@@ -1342,6 +1372,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     private ValueTask ClearLocalAndPublishAsync()
     {
         ClearLocal();
+        _allHeard.Add(PeerChangeKinds.Removal);
+        _batchLoads.Hear(null, PeerChangeKinds.Removal);
         return PublishClearAsync();
     }
 
@@ -1366,55 +1398,54 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         _core.Bridge is { } bridge ? bridge.PublishAsync(kind, _registration.Name, key, batchStarted) : ValueTask.CompletedTask;
 
     // Without a started library nothing can be published; the failure is counted and retried like any other.
-    private ValueTask<bool> PublishRemovalOnceAsync(string key) =>
-        _instanceChannel is { } channel ? PublishOnInstancesAsync(channel, key) : PublishSourceRemovalAsync(key);
+    private ValueTask<bool> PublishRemovalOnceAsync(string key, EventCause cause) =>
+        _instanceChannel is { } channel ? PublishOnInstancesAsync(channel, key, cause) : PublishSourceRemovalAsync(key, cause);
 
     private ValueTask<bool> PublishClearOnceAsync() =>
-        _instanceChannel is { } channel ? PublishOnInstancesAsync(channel, null) : PublishSourceClearAsync();
+        _instanceChannel is { } channel ? PublishOnInstancesAsync(channel, null, EventCause.None) : PublishSourceClearAsync();
 
     // A key, or the clear for null, goes on each instance the adopted state publishes on, and on both while none is known; it is published only
     // once each of them took it, so the retrier sends it again on both. On the destination a key is always a removal, which evicts as a set does.
-    private ValueTask<bool> PublishOnInstancesAsync(InstanceChannel channel, string? key, DateTimeOffset? setDeadline = null, bool announce = false)
+    private ValueTask<bool> PublishOnInstancesAsync(InstanceChannel channel, string? key, EventCause cause, DateTimeOffset? setDeadline = null, bool announce = false)
     {
         var state = channel.State;
         var onSource = state is null || InstanceBroadcastPlan.Publishes(state, RecordSide.Src);
 
         // Direct caches of the value type stay on the source, so its direct peer topic is published in every state.
         var source = onSource || _direct is not null
-            ? PublishOnSourceAsync(key, setDeadline, announce, ownTopic: onSource)
+            ? PublishOnSourceAsync(key, setDeadline, announce, ownTopic: onSource, cause)
             : ValueTask.FromResult(true);
         var destination = state is null || InstanceBroadcastPlan.Publishes(state, RecordSide.Dst)
-            ? TryPublishAsync((Channel: channel, Key: key, _core.Clock), static s => s.Channel.PublishAsync(s.Key, s.Clock))
+            ? TryPublishAsync((Channel: channel, Key: key, _core.Clock, Cause: cause), static s => s.Channel.PublishAsync(s.Key, s.Clock, s.Cause))
             : ValueTask.FromResult(true);
         return BothAsync(source, destination);
     }
 
-    private ValueTask<bool> PublishOnSourceAsync(string? key, DateTimeOffset? setDeadline, bool announce, bool ownTopic)
+    private ValueTask<bool> PublishOnSourceAsync(string? key, DateTimeOffset? setDeadline, bool announce, bool ownTopic, EventCause cause)
     {
         if (key is null)
         {
             return PublishSourceClearAsync(ownTopic);
         }
 
-        return announce ? PublishSourceKeyAsync(key, setDeadline, ownTopic) : PublishSourceRemovalAsync(key, ownTopic);
+        return announce ? PublishSourceKeyAsync(key, setDeadline, cause, ownTopic) : PublishSourceRemovalAsync(key, cause, ownTopic);
     }
 
-    private ValueTask<bool> PublishSourceRemovalAsync(string key, bool ownTopic = true) =>
-        _publisher is { } publisher && Merging(ownTopic) is { } merger
+    private ValueTask<bool> PublishSourceRemovalAsync(string key, EventCause cause, bool ownTopic = true) =>
+        _publisher is { } publisher && cause == EventCause.None && Merging(ownTopic) is { } merger
             ? PublishMergingAsync(publisher, merger, key)
-            : PublishUnmergedSourceRemovalAsync(key, ownTopic);
+            : PublishUnmergedSourceRemovalAsync(key, cause, ownTopic);
 
-    private ValueTask<bool> PublishUnmergedSourceRemovalAsync(string key, bool ownTopic) =>
+    private ValueTask<bool> PublishUnmergedSourceRemovalAsync(string key, EventCause cause, bool ownTopic) =>
         _publisher is { } publisher
-            ? PublishOnTopicsAsync((Publisher: publisher, Key: key, _core.Clock), static s => s.State.Publisher.CacheRemovedAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Clock.GetUtcNow()), entryType: null), ownTopic)
+            ? PublishOnTopicsAsync((Publisher: publisher, Key: key, _core.Clock, Cause: cause), static s => s.State.Publisher.RemovalAsync(s.State.Key, s.Topic, s.State.Clock, s.State.Cause), ownTopic)
             : ValueTask.FromResult(false);
 
     private ValueTask<bool> PublishSourceClearAsync(bool ownTopic = true) =>
         _publisher is { } publisher ? PublishOnTopicsAsync(publisher, static s => s.State.TopicInvalidatedAsync(s.Topic), ownTopic) : ValueTask.FromResult(false);
 
-    private ValueTask<bool> TryPublishRemovalAsync(CacheEventPublisher publisher, string key, TopicKey topic) =>
-        TryPublishAsync((Publisher: publisher, Key: key, Topic: topic, _core.Clock), static state =>
-            state.Publisher.CacheRemovedAsync(new RouterEntryOptions(state.Key, state.Topic, state.Clock.GetUtcNow()), entryType: null));
+    private ValueTask<bool> TryPublishRemovalAsync(CacheEventPublisher publisher, string key, TopicKey topic, EventCause cause = EventCause.None) =>
+        TryPublishAsync((Publisher: publisher, Key: key, Topic: topic, _core.Clock, Cause: cause), static state => state.Publisher.RemovalAsync(state.Key, state.Topic, state.Clock, state.Cause));
 
     private void CountPublishFailure(Route route)
     {
@@ -1444,15 +1475,18 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             _owner = owner;
             _eventName = RouterTopics.EventName(owner._registration.Name, version);
             _topic = RouterTopics.Of(_eventName);
-            Retrier = new InvalidationRetrier(owner._core, owner._registration.LocalCap, PublishRemovalAsync, PublishClearAsync, owner.CountPublishFailure);
+            Retrier = new InvalidationRetrier(owner._core, owner.RetryBudget, PublishRemovalAsync, PublishClearAsync, owner.CountPublishFailure);
         }
 
         public InvalidationRetrier Retrier { get; }
 
-        public ValueTask<bool> PublishRemovalAsync(string key) =>
+        public ValueTask<bool> PublishRemovalAsync(string key, EventCause cause) =>
             Publisher() is { } publisher
-                ? _owner.TryPublishRemovalAsync(publisher, key, _topic)
+                ? _owner.TryPublishRemovalAsync(publisher, key, _topic, cause)
                 : ValueTask.FromResult(false);
+
+        public ValueTask<bool> PublishUndoneAsync(string? key) =>
+            Publisher() is { } publisher ? _owner.TryPublishUndoneAsync(publisher, _topic, key) : ValueTask.FromResult(false);
 
         public ValueTask<bool> PublishClearAsync() =>
             Publisher() is { } publisher ? _owner.TryPublishAsync((Publisher: publisher, Topic: _topic), static state => state.Publisher.TopicInvalidatedAsync(state.Topic)) : ValueTask.FromResult(false);
@@ -1472,7 +1506,39 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     {
         public Route? Route { get; set; }
 
-        public bool StoresValue { get; set; }
+        public KeyEffect Effect { get; set; }
+
+        public bool StoresValue => Effect.Deadline is not null;
+
+        /// <summary>The value came from a generator, so a change by a peer since is newer than it.</summary>
+        public bool Generated { get; set; }
+
+        /// <summary>The command takes back a generated value.</summary>
+        public bool Undoes { get; init; }
+
+        /// <summary>The last fill of the key that was remembered when the command was sent.</summary>
+        public long Mark { get; set; }
+
+        /// <summary>What the peers are told of the change.</summary>
+        public EventCause Cause => this switch
+        {
+            { Undoes: true } => EventCause.Undo,
+            { StoresValue: true } => Generated ? EventCause.Fill : EventCause.Write,
+            _ => Effect.KeepsValue ? EventCause.Refresh : EventCause.None,
+        };
+
+        /// <summary>What was heard before the guard of the generated value was checked: nothing of it came after the load began.</summary>
+        public HeardMark Heard { get; set; }
+
+        /// <summary>The client the last command went to.</summary>
+        public IPathClient<T>? Client { get; set; }
+
+        public void Reset()
+        {
+            Route = null;
+            Client = null;
+            Generated = false;
+        }
     }
 
     private sealed class LibraryAttachment(RoutedCache<T> owner, IPathClient<T> library, CacheEventPublisher publisher, ITopic<ICacheEvent> topic, IDisposable subscription, DirectPeerTopic? direct, VersionClients<IPathClient<T>>? versions, (ITopicProvider Topics, ICacheEventFactory Events, IVersionSweep? Sweep) channel) : IRouterParticipant.IAttachment
@@ -1509,6 +1575,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             // Before the publisher: whoever sees the publisher sees the merger.
             owner._removals = Removals;
             owner._publisher = publisher;
+            owner.RecordFills(library, channel.Topics);
             owner._library = library;
         }
 

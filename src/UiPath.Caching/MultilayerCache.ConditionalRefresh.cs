@@ -300,7 +300,7 @@ internal sealed partial class MultilayerCache
         if (filled.Won)
         {
             // Peers in a cooldown serve the value this one replaces, and need the event.
-            await Layered<T>().PublishSetAsync(store).ConfigureAwait(false);
+            await Layered<T>().PublishFillAsync(store).ConfigureAwait(false);
         }
 
         return (filled.Adopted ?? entry, filled.Won || filled.Adopted is not null, filled.Won, filled.Removed);

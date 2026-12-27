@@ -7,5 +7,10 @@ internal interface ITopicWatcherOwner
 
     void Lost();
 
+    /// <summary>A topic invalidation, told after <see cref="Lost"/>.</summary>
+    void Invalidated(TopicKey topic, ICacheEvent value)
+    {
+    }
+
     void Ended(TopicWatcher watcher);
 }

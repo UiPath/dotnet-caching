@@ -50,15 +50,24 @@ internal sealed class FakeBus
         set => Volatile.Write(ref _failNext, value);
     }
 
+    /// <summary>Limits <see cref="FailNext"/> to topics whose name contains this text.</summary>
+    public string FailNextFor { get; set; } = string.Empty;
+
     /// <summary>Runs at the moment of every publish, after the failure check.</summary>
     public Action<ICacheEvent>? OnPublish { get; set; }
+
+    /// <summary>When set, the nodes made from now on run with broadcast off.</summary>
+    public bool Off { get; set; }
+
+    /// <summary>When set, takes each event on its way to a node, to deliver it later; null delivers inside the publish.</summary>
+    public Action<ICacheEvent, Uri, Action>? Carry { get; set; }
 
     public List<ICacheEvent> Events { get; } = [];
 
     /// <summary>The topic of each event in <see cref="Events"/>, in the same order.</summary>
     public List<string> Topics { get; } = [];
 
-    public ITopicProvider For(Uri node) => new Provider(this, node);
+    public ITopicProvider For(Uri node) => Off ? NullTopicProvider.Instance : new Provider(this, node);
 
     public void Gap(Uri node, MissedEventsReason reason)
     {
@@ -104,7 +113,7 @@ internal sealed class FakeBus
             return false;
         }
 
-        if (TakeFailure())
+        if (topic.Contains(FailNextFor, StringComparison.Ordinal) && TakeFailure())
         {
             return false;
         }
@@ -122,7 +131,14 @@ internal sealed class FakeBus
         {
             if (subscribedTopic == topic && node != from)
             {
-                subject.OnNext(ev);
+                if (Carry is { } carry)
+                {
+                    carry(ev, node, () => subject.OnNext(ev));
+                }
+                else
+                {
+                    subject.OnNext(ev);
+                }
             }
         }
 

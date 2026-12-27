@@ -35,6 +35,8 @@
     <Compile Include="..\UiPath.Caching.Tests\Redis\RedisTestKeys.cs" Link="Support\Shared\RedisTestKeys.cs" />
     <Compile Include="..\UiPath.Caching.Tests\Redis\RedisConsumerClock.cs" Link="Support\Shared\RedisConsumerClock.cs" />
     <Compile Include="..\UiPath.Caching.Tests\Redis\SettledConnections.cs" Link="Support\Shared\SettledConnections.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Fakes\FillRaceModel.cs" Link="Support\Shared\FillRaceModel.cs" />
+    <Compile Include="..\UiPath.Caching.Tests\Fakes\FillRaceNode.cs" Link="Support\Shared\FillRaceNode.cs" />
     <Compile Include="..\UiPath.Caching.Tests\Fakes\Forwarding.cs" Link="Support\Shared\Forwarding.cs" />
     <Compile Include="..\UiPath.Caching.Tests\WarningLogger.cs" Link="Support\Shared\WarningLogger.cs" />
     <Compile Include="..\UiPath.Caching.Tests\KeepRunningTestsReachable.cs" Link="Support\Shared\KeepRunningTestsReachable.cs" />

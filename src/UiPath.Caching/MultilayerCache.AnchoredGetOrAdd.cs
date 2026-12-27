@@ -241,7 +241,7 @@ internal sealed partial class MultilayerCache
                 // Peers in a cooldown serve the value this one replaces, and need the event.
                 if (announce)
                 {
-                    await Layered<T>().PublishSetAsync(store).ConfigureAwait(false);
+                    await Layered<T>().PublishFillAsync(store).ConfigureAwait(false);
                     RecordLateWrite(true);
                 }
             }

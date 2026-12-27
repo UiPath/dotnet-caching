@@ -10,6 +10,16 @@ internal sealed class HashCacheEntryBuilder(
 
     internal ICacheKeyStrategy KeyStrategy { get; } = cacheKeyStrategy;
 
+    /// <summary>The options of a key that is already composed.</summary>
+    internal InternalHashCacheEntryOptions BuildStoredEntryOptions<T>(CacheKey storedKey, CancellationToken token) =>
+        new()
+        {
+            CacheKey = storedKey,
+            CallerKey = storedKey,
+            TopicKey = _topicKeyStrategy.GetTopicKey<T>(),
+            Token = token,
+        };
+
     internal InternalHashCacheEntryOptions BuildEntryOptions<T>(CacheKey cacheKey, CancellationToken token = default)
         => BuildEntryOptions<T>(cacheKey, default, token: token);
 

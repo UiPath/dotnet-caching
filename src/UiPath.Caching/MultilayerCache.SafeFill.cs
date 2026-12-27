@@ -15,7 +15,7 @@ internal sealed partial class MultilayerCache
 
         // After a read the inner tier could not confirm, nothing is written to it, but the value kept locally must still yield to a write or removal made meanwhile.
         MarkInnerRead(options.CacheKey.Name, options.TopicKey);
-        var fill = _background.BeginFill(options.CacheKey.Name, _fencedInner, independentTiming);
+        var fill = _background.BeginFill(options.CacheKey.Name, _fencedInner, independentTiming, options.TopicKey);
         return scope with { Fill = scope.InnerUnconfirmed ? FillTokens.MarkUnconfirmed(fill) : fill };
     }
 
@@ -55,6 +55,8 @@ internal sealed partial class MultilayerCache
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<FillResult<T>> TryFillOrReplaceAsync<T>(CacheEntryOptions options, T? value, CachePolicy policy, long fill = BackgroundWrites.Untracked)
     {
+        var sent = false;
+        FillResult<T> filled = default;
         try
         {
             // A late fail-safe value checks in the key's turn that nothing removed or replaced the key since its generator started.
@@ -69,18 +71,26 @@ internal sealed partial class MultilayerCache
                 return default;
             }
 
-            var filled = await TryInnerFillAsync(options, value, policy, fill).ConfigureAwait(false);
-            if (filled.Outcome != FillOutcome.Unreadable)
+            sent = true;
+            filled = await TryInnerFillAsync(options, value, policy, fill).ConfigureAwait(false);
+            if (filled.Outcome == FillOutcome.Unreadable)
             {
-                return filled;
+                filled = await HealUnreadableAsync(options, value, policy, fill).ConfigureAwait(false);
             }
 
-            return await HealUnreadableAsync(options, value, policy, fill).ConfigureAwait(false);
+            return filled;
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && options.Token.IsCancellationRequested))
         {
             LogInnerCacheSetError(ex, Logged(options, typeof(T)));
             return default;
+        }
+        finally
+        {
+            if (sent)
+            {
+                FillStored(options, filled, fill);
+            }
         }
     }
 
@@ -203,7 +213,7 @@ internal sealed partial class MultilayerCache
         foreach (var index in stillMissing)
         {
             var name = missOptions[index].CacheKey.Name;
-            watched[name] = _background.BeginFill(name, _fencedInner);
+            watched[name] = _background.BeginFill(name, _fencedInner, topic: missOptions[index].TopicKey);
         }
 
         return watched;
@@ -292,6 +302,13 @@ internal sealed partial class MultilayerCache
         catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
         {
             LogBatchSetError(ex, entries);
+        }
+        finally
+        {
+            foreach (var i in open)
+            {
+                FillStored(entries[i].CacheEntry, results[i], BatchToken(watched, entries[i].CacheEntry.CacheKey.Name));
+            }
         }
 
         return results;

@@ -6,8 +6,10 @@ public sealed class LibraryLandedAnnouncementTests : RouterTestBase
 {
     private const string Group = "g";
 
-    [Fact]
-    public async Task A_write_noted_while_the_connection_is_down_tells_the_peers_of_its_key_once_it_lands()
+    [Theory]
+    [InlineData(true, nameof(PeerChangeKinds.Write))]
+    [InlineData(false, nameof(PeerChangeKinds.Removal))]
+    public async Task A_change_noted_while_the_connection_is_down_tells_the_peers_of_its_key_once_it_lands(bool writes, string told)
     {
         var store = new FakeMigrationCache(Clock) { NoteWindow = TimeSpan.FromSeconds(30) };
         var cutover = TestSettings.Of(_ => true, Clock, groups: Group);
@@ -24,7 +26,9 @@ public sealed class LibraryLandedAnnouncementTests : RouterTestBase
         TestSettings.Refresh(cutover);
         core.Cutovers.EvaluateCutovers();
 
-        await cache.SetAsync("k", new Item("v"), default, Ct);
+        cache.StoredFills!.Add("k", won: true);
+        (writes ? await cache.SetAsync("k", new Item("v"), default, Ct) : await cache.RemoveAsync("k", Ct)).Should().Be(WriteOutcome.Unknown);
+        cache.StoredFills.Count.Should().Be(1, "the change has not landed");
 
         var landed = store.Landed.Should().ContainSingle().Subject;
         landed.Should().NotBeNull("the router gives the cache a way to tell the peers");
@@ -33,6 +37,8 @@ public sealed class LibraryLandedAnnouncementTests : RouterTestBase
         await landed!();
 
         Bus.Events.Skip(before).Should().ContainSingle(e => e.Type == KnownEventTypes.CacheRemoved, "the removal of the key reaches the other nodes").Which.Key.Should().Be("k");
+        PeerChanges.Of(Bus.Events[^1]).ToString().Should().Be(told);
+        cache.StoredFills.Count.Should().Be(0, "the change replaced what the fill had stored");
         await time.AdvanceUntilAsync(router.DisposeAsync().AsTask(), TimeSpan.FromSeconds(1), Ct);
     }
 }

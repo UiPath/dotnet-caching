@@ -318,6 +318,23 @@ public sealed class InstanceMoveClearTests : RouterTestBase
         held.Calls.Should().Be(keys);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_peers_clear_takes_back_the_fills_that_landed_after_it(bool onDestination)
+    {
+        var runtime = Runtime(InstanceStates.Record(KeyMoveStates.Copying, 3));
+        var routed = Attach(runtime);
+        routed.StoredFills!.Add("k", won: true);
+        var topic = (onDestination ? _destination : Bus).For(new Uri("urn:peer")).Create(RouterTopics.Of(RouterTopics.EventName("items", null)));
+
+        await topic.PublishAsync(
+            new CacheEvent { Id = "1", Source = new Uri("urn:peer"), Type = KnownEventTypes.TopicInvalidated, Data = new CacheEventData(KnownFieldNames.AllKeys) },
+            Ct);
+
+        routed.StoredFills.Count.Should().Be(0, "its undo has begun");
+    }
+
     private static int Invalidations(FakeBus bus) =>
         bus.Events.Count(e => e.Type == KnownEventTypes.TopicInvalidated);
 

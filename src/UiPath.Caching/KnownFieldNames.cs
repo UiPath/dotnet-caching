@@ -24,6 +24,12 @@ internal static class KnownFieldNames
     /// <summary>Peer-update event property: the write's metadata. Not <see cref="MetadataKey"/>, which a node acts on by keeping its copy.</summary>
     public const string PeerMetadataKey = CacheEventPropertyNames.PeerMetadata;
 
+    /// <summary>Event property that says what made a change where the event's type does not; see <c>EventCause</c>. A node that does not know it goes by the type.</summary>
+    public const string CauseKey = "_cause_";
+
+    /// <summary>Property of an invalidated topic of which only the keys that start with it were removed. A node that does not know it takes every key.</summary>
+    public const string PrefixKey = "_prefix_";
+
     /// <summary>The key a topic-wide event carries: it names no entry.</summary>
     public const string AllKeys = "*";
 

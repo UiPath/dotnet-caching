@@ -65,4 +65,16 @@ internal sealed class KeyGates
             }
         }
     }
+
+    /// <summary>What a peer did to the key; told after <see cref="Advance"/>, so a store that passed its check before either finds the change once it returns.</summary>
+    public void Hear(string key, PeerChangeKinds change)
+    {
+        lock (_gate)
+        {
+            if (_states.TryGetValue(key, out var state))
+            {
+                state.Hear(change);
+            }
+        }
+    }
 }

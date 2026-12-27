@@ -125,6 +125,24 @@ public sealed class PeerObserverTests
     }
 
     [Fact]
+    public void A_removal_whose_cause_cannot_be_read_evicts_its_key()
+    {
+        var removed = new CacheEvent
+        {
+            Id = "1",
+            Source = Peer,
+            Type = KnownEventTypes.CacheRemoved,
+            Data = new CacheEventData("k", new Dictionary<string, object?> { [KnownFieldNames.CauseKey] = Json("\"\\ud800\"") }),
+        };
+        var changes = new List<PeerChangeKinds>();
+
+        new PeerObserver(Own, key => _log.Add($"evict:{key}"), () => _log.Add("clear"), changed: (_, change) => changes.Add(change)).OnNext(removed);
+
+        _log.Should().Equal("evict:k");
+        changes.Should().Equal(PeerChangeKinds.Removal);
+    }
+
+    [Fact]
     public void Missed_events_still_clear()
     {
         Observer().OnEventsMissed(MissedEventsReason.Lost);

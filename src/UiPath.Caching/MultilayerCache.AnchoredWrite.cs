@@ -83,7 +83,7 @@ internal sealed partial class MultilayerCache
     {
         try
         {
-            return await ((IAnchoredTier)_innerCache).SetAsync<T?>(options.CacheKey, value, options.Expiration, anchor, policy, token).ConfigureAwait(false);
+            return await ReplaceStoredAsync(options.CacheKey.Name, (Tier: (IAnchoredTier)_innerCache, Options: options, Anchor: anchor, Value: value, Policy: policy, Token: token), static s => s.Tier.SetAsync<T?>(s.Options.CacheKey, s.Value, s.Options.Expiration, s.Anchor, s.Policy, s.Token)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -133,10 +133,10 @@ internal sealed partial class MultilayerCache
         NotCacheableException.ThrowIfNotCacheable<T>();
         return RunBatchAsync(
             keyValues,
-            (Cache: this, Expiration: expiration, Anchor: anchor, Policy: policy, Token: token),
+            (Cache: this, Expiration: expiration, Anchor: anchor, Policy: policy, Removals: RemovalsOfBatch(), Token: token),
             static kv => kv.Key,
-            static (s, chunk, count, announce) => s.Cache.SetChunkCoreAsync(chunk, count, s.Expiration, s.Policy, announce, new AnchoredInnerWriter(s.Anchor), s.Token),
-            static (s, first) => s.Cache._eventPublisher.TopicInvalidatedAsync(s.Cache._entryBuilder.BuildEntryOptions<T>(first, default, CancellationToken.None).TopicKey),
+            static (s, chunk, count, announce) => s.Cache.SetChunkCoreAsync(chunk, count, s.Expiration, s.Policy, announce ? null : s.Removals, new AnchoredInnerWriter(s.Anchor), s.Token),
+            static (s, first) => s.Cache._eventPublisher.TopicInvalidatedAsync(s.Cache._entryBuilder.BuildEntryOptions<T>(first, default, CancellationToken.None).TopicKey, CauseOf(s.Removals)),
             token);
     }
 

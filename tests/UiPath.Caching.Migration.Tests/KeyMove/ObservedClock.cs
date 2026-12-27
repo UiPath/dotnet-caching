@@ -23,9 +23,10 @@ internal sealed class ObservedClock(ManualTimeProvider manual) : TimeProvider
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
-        var due = GetTimestamp() + dueTime.Ticks;
         var timer = Manual.CreateTimer(callback, state, dueTime, period);
-        _timers.Writer.TryWrite((dueTime, due));
+
+        // Read after: an advance between the two would leave the timer due later than what is told.
+        _timers.Writer.TryWrite((dueTime, GetTimestamp() + dueTime.Ticks));
         return timer;
     }
 

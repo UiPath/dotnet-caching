@@ -2,8 +2,8 @@ using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
-/// <summary>Keys of one cache whose last write has an unknown outcome: off the local tier until the late commit can no longer land, then evicted and announced again. One timer per key, and a key's retirement and replacement never interleave.</summary>
-internal sealed class PendingMutations(RouterCore core, string cache, Func<string, ValueTask> announceRemoval, Action<string> detach)
+/// <summary>Keys of one cache whose last write has an unknown outcome: off the local tier until the late commit can no longer land, then evicted and announced again with the cause of the write, or as a removal when the writes had more than one. One timer per key, and a key's retirement and replacement never interleave.</summary>
+internal sealed class PendingMutations(RouterCore core, string cache, Func<string, EventCause, ValueTask> announceRemoval, Action<string> detach)
 {
     private static readonly TimeSpan MaxDelay = TimeSpan.FromDays(30);
 
@@ -29,7 +29,8 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
     /// <summary>Test seam: signals which retry hold the pending waiter will await.</summary>
     internal Action<Task>? AwaitingHold { get; set; }
 
-    public void Begin(string key, TimeSpan window, Task? hold = null, AdmittedUnit? admission = null)
+    /// <param name="cause">What the write was; null for a hold that is not a write of its own.</param>
+    public void Begin(string key, TimeSpan window, Task? hold = null, AdmittedUnit? admission = null, EventCause? cause = null)
     {
         var until = core.Clock.After(window);
         Entry entry;
@@ -39,11 +40,13 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
             {
                 existing.Until = existing.Until > until ? existing.Until : until;
                 existing.Hold = hold ?? existing.Hold;
+                existing.AddCause(cause);
                 existing.AddAdmission(admission);
                 return;
             }
 
             entry = new Entry { Until = until, Window = window, Hold = hold };
+            entry.AddCause(cause);
             entry.AddAdmission(admission);
             _entries[key] = entry;
             core.Tier.BeginPending(new LocalKey(cache, key));
@@ -80,21 +83,20 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
     /// <summary>The final eviction and announcement of every key still pending, once and best effort.</summary>
     public async Task FlushAsync()
     {
-        string[] keys;
+        KeyValuePair<string, Entry>[] entries;
         lock (_gate)
         {
-            keys = [.. _entries.Keys];
-            foreach (var key in keys)
+            entries = [.. _entries];
+            foreach (var (key, entry) in entries)
             {
-                var entry = _entries[key];
                 entry.Done = true;
                 Retire(key, entry);
             }
         }
 
-        foreach (var key in keys)
+        foreach (var (key, entry) in entries)
         {
-            await AnnounceAsync(key).ConfigureAwait(false);
+            await AnnounceAsync(key, entry).ConfigureAwait(false);
         }
     }
 
@@ -174,7 +176,7 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
             }
         }
 
-        await AnnounceAsync(key).ConfigureAwait(false);
+        await AnnounceAsync(key, entry).ConfigureAwait(false);
     }
 
     // Called under the gate. Even an already completed retry extends the protection window.
@@ -220,11 +222,11 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
         }
     }
 
-    private async Task AnnounceAsync(string key)
+    private async Task AnnounceAsync(string key, Entry entry)
     {
         try
         {
-            await announceRemoval(key).ConfigureAwait(false);
+            await announceRemoval(key, entry.Cause).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -246,6 +248,10 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
 
     private sealed class Entry
     {
+        private EventCause? _cause;
+
+        public EventCause Cause => _cause ?? EventCause.None;
+
         public long Until { get; set; }
 
         public TimeSpan Window { get; init; }
@@ -255,6 +261,9 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
         public bool Done { get; set; }
 
         public List<AdmittedUnit>? Admissions { get; private set; }
+
+        // Under the gate, until the entry is retired.
+        public void AddCause(EventCause? cause) => _cause = _cause is { } held && cause is { } added && held != added ? EventCause.None : cause ?? _cause;
 
         public void AddAdmission(AdmittedUnit? admission)
         {

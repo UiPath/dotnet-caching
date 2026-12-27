@@ -78,6 +78,7 @@ internal sealed partial class MultilayerHashCache
         {
             VersionedWrite counted = default;
             var version = options.Version;
+            var stored = options.Partial ? 0 : cache.StoredFill(options.CacheKey.Name);
             bool ret;
             try
             {
@@ -103,12 +104,13 @@ internal sealed partial class MultilayerHashCache
                 ret = false;
             }
 
+            cache.FillReplaced(options.CacheKey.Name, stored, ret);
             return new(ret, counted, version);
         }
 
-        public ValueTask<bool> AnnounceSetAsync(InternalHashCacheEntryOptions options, VersionedWrite counted) =>
+        public ValueTask<bool> AnnounceSetAsync(InternalHashCacheEntryOptions options, VersionedWrite counted, EventCause cause) =>
             counted.Fields is { } fields && counted.Version > 0
-                ? cache._eventPublisher.CacheSetAsync(options, typeof(T), counted.Version, fields)
-                : cache._eventPublisher.CacheSetAsync(options, typeof(T));
+                ? cache._eventPublisher.CacheSetAsync(options, typeof(T), counted.Version, fields, cause)
+                : cache._eventPublisher.CacheSetAsync(options, typeof(T), cause);
     }
 }

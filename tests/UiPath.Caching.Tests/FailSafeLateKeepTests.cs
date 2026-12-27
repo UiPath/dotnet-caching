@@ -79,6 +79,9 @@ public sealed class FailSafeLateKeepTests
         using var peers = new CachePeers { AutoDeliver = false };
         var a = peers.Add("a", clock: _clock, localClock: _clock);
         var b = peers.Add("b", clock: _clock, localClock: _clock);
+
+        // The undo of the fill could take the entry out before the event reaches its token.
+        a.Cache.TakeNothingBack();
         (await a.Cache.GetOrAddAsync(Key, static _ => Task.FromResult<string?>("v1"), FailSafe, Ct)).Should().Be("v1");
         a.Local.TryGetValue(Key.Name, out var stored).Should().BeTrue();
         var entry = (ILocalEntry)stored!;
@@ -88,6 +91,53 @@ public sealed class FailSafeLateKeepTests
         peers.Deliver(a, b.Published.Single(e => e.Key == Key.Name));
 
         entry.TokenChanged.Should().BeTrue("the mark is what a keep still in flight reads when no leaving has been heard yet");
+    }
+
+    [Fact]
+    public async Task A_keep_in_flight_when_an_undo_starts_leaves_no_value_though_the_entrys_token_is_told_after_the_undo()
+    {
+        using var peers = new CachePeers { AutoDeliver = false };
+        var a = peers.Add("a", clock: _clock, localClock: _clock);
+        var b = peers.Add("b", clock: _clock, localClock: _clock);
+        (await a.Cache.GetOrAddAsync(new CacheKey("warm"), static _ => Task.FromResult<string?>("w"), FailSafe, Ct)).Should().Be("w");
+        await b.Cache.RemoveAsync<string>(Key, Ct);
+        var removal = b.Published.Single(e => e.Key == Key.Name);
+
+        // The store of kept values hears the removal before the write reads its generation, so only the entry's mark or the undo can refuse the keep.
+        var watchers = a.Subscribers.OfType<TopicWatcher>().ToArray();
+        peers.Deliver(watchers.Single(watcher => watcher.Owner is StaleValues), removal);
+        ILocalEntry? entry = null;
+        a.AfterCommit = key =>
+        {
+            if (key == Key.Name)
+            {
+                a.AfterCommit = null;
+                entry = a.Local.TryGetValue(key, out var held) ? (ILocalEntry)held! : null;
+                peers.Deliver(watchers.Single(watcher => watcher.Owner is not StaleValues), removal);
+                a.Cache.StoredFills!.Undoing.Should().Be(1, "the undo begins between the commit and the keep");
+            }
+        };
+
+        (await a.Cache.GetOrAddAsync(Key, static _ => Task.FromResult<string?>("v1"), FailSafe, Ct)).Should().Be("v1");
+        // The bound only turns an undo that never ends into a failure; it is not a delay.
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        bound.CancelAfter(TimeSpan.FromSeconds(5));
+        while (a.Cache.StoredFills!.Undoing > 0)
+        {
+            bound.Token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+
+        entry!.TokenChanged.Should().BeFalse("the undo took the entry out before its token was told");
+        a.Local.TryGetValue(Key.Name, out _).Should().BeFalse();
+        foreach (var observer in a.Subscribers.Except(watchers).ToArray())
+        {
+            peers.Deliver(observer, removal);
+        }
+
+        peers.Store.Values.Should().NotContainKey(Key.Name);
+        _clock.Advance(LocalLifetime * 2);
+        (await TryAsync(a)).Should().BeNull("the undo waits for the keep and drops what it kept");
     }
 
     [Theory]

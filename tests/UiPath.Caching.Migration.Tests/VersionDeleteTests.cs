@@ -261,6 +261,20 @@ public sealed class VersionDeleteTests : RouterTestBase
     }
 
     [Fact]
+    public async Task A_removal_is_told_again_to_the_peers_on_the_previous_version_for_as_long_as_they_remember_their_fills()
+    {
+        var node = Versioned("v2", previous: "v1", localCap: TimeSpan.FromSeconds(1));
+
+        // The last of them is more than three seconds after the first.
+        Bus.FailNext = 6;
+        Bus.FailNextFor = "v1";
+        await node.Cache.RemoveAsync("k", Ct);
+        await RunBackgroundAsync(node, TimeSpan.FromMilliseconds(100));
+
+        Bus.Topics.Should().HaveCount(2).And.OnlyHaveUniqueItems();
+    }
+
+    [Fact]
     public async Task A_clear_clears_the_local_copies_of_peers_on_the_previous_version()
     {
         var old = Versioned("v1");
@@ -742,8 +756,8 @@ public sealed class VersionDeleteTests : RouterTestBase
         return new RoutedHashCache<Item>(core, registration, own ?? new FakeHashBackend([], Clock), "v2", v => v == "v1" ? older : throw new InvalidOperationException(v), _sweep);
     }
 
-    private TestNode Versioned(string version, string? previous = null, Func<CancellationToken, ValueTask<bool>>? bypass = null) =>
-        Own(TestNode.Create(Bus, Clock, _stores[version], CacheName, version: () => version, previousVersion: previous, versionClient: Client, bypass: bypass, sweep: _sweep));
+    private TestNode Versioned(string version, string? previous = null, Func<CancellationToken, ValueTask<bool>>? bypass = null, TimeSpan? localCap = null) =>
+        Own(TestNode.Create(Bus, Clock, _stores[version], CacheName, localCap: localCap, version: () => version, previousVersion: previous, versionClient: Client, bypass: bypass, sweep: _sweep));
 
     private FakeBackend Client(string version)
     {
