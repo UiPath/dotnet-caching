@@ -1,9 +1,9 @@
 namespace UiPath.Caching.Migration;
 
-/// <summary>One worker per cache for invalidations that could not be published: each key once, the time since its first failure counted against the local cap, and one topic invalidation instead of more than <see cref="MaxKeys"/> keys. A key keeps the cause of its change; with two of them it is a removal, as the invalidation is.</summary>
+/// <summary>One worker per cache for invalidations that could not be published: each key once, the time since its first failure counted against the budget, and one topic invalidation instead of more than <see cref="MaxKeys"/> keys. A key keeps the cause of its change; with two of them it is a removal, as the invalidation is.</summary>
 internal sealed class InvalidationRetrier(
     RouterCore core,
-    TimeSpan cap,
+    Func<TimeSpan> budget,
     Func<string, EventCause, ValueTask<bool>> publishKey,
     Func<ValueTask<bool>> publishClear,
     Action<Route> failed)
@@ -42,6 +42,7 @@ internal sealed class InvalidationRetrier(
 
     public void ReportKey(string key, Route route, EventCause cause = EventCause.None)
     {
+        var cap = budget();
         if (cap <= TimeSpan.Zero)
         {
             return;
@@ -66,6 +67,7 @@ internal sealed class InvalidationRetrier(
 
     public void ReportClear(Route route)
     {
+        var cap = budget();
         if (cap <= TimeSpan.Zero)
         {
             return;

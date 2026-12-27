@@ -141,9 +141,9 @@ internal sealed class FillWatches
     }
 
     /// <summary>What a peer did to the key; told after <see cref="Changed"/>.</summary>
-    public void Heard(string key, PeerChange change)
+    public void Heard(string key, PeerChangeKinds change)
     {
-        if (!Any || change == PeerChange.None)
+        if (!Any || change == PeerChangeKinds.None)
         {
             return;
         }
@@ -160,9 +160,9 @@ internal sealed class FillWatches
     }
 
     /// <summary>What a peer did to every key of the topic, or to those that start with <paramref name="prefix"/>; told after <see cref="ChangedAll"/>.</summary>
-    public void HeardAll(TopicKey topic, PeerChange change, string prefix)
+    public void HeardAll(TopicKey topic, PeerChangeKinds change, string prefix)
     {
-        if (!Any || change == PeerChange.None)
+        if (!Any || change == PeerChangeKinds.None)
         {
             return;
         }
@@ -184,7 +184,7 @@ internal sealed class FillWatches
     }
 
     /// <summary>What peers did to the key since <paramref name="token"/> was taken, while it is watched.</summary>
-    public PeerChange HeardSince(string key, long token)
+    public PeerChangeKinds HeardSince(string key, long token)
     {
         var shard = ShardOf(key);
         lock (shard.Gate)
@@ -194,14 +194,14 @@ internal sealed class FillWatches
                 ref var retry = ref FindRetry(shard, token);
                 if (Unsafe.IsNullRef(ref retry))
                 {
-                    return PeerChange.None;
+                    return PeerChangeKinds.None;
                 }
 
                 token = retry.Version;
             }
 
             ref var watch = ref CollectionsMarshal.GetValueRefOrNullRef(shard.Watches, key);
-            return Unsafe.IsNullRef(ref watch) ? PeerChange.None : watch.HeardSince(token);
+            return Unsafe.IsNullRef(ref watch) ? PeerChangeKinds.None : watch.HeardSince(token);
         }
     }
 
@@ -252,17 +252,17 @@ internal sealed class FillWatches
         private long _writtenAt;
         private long _undoneAt;
 
-        public void Hear(PeerChange change, long version)
+        public void Hear(PeerChangeKinds change, long version)
         {
-            _removedAt = change.HasFlag(PeerChange.Removal) ? version : _removedAt;
-            _writtenAt = change.HasFlag(PeerChange.Write) ? version : _writtenAt;
-            _undoneAt = change.HasFlag(PeerChange.Undo) ? version : _undoneAt;
+            _removedAt = change.HasFlag(PeerChangeKinds.Removal) ? version : _removedAt;
+            _writtenAt = change.HasFlag(PeerChangeKinds.Write) ? version : _writtenAt;
+            _undoneAt = change.HasFlag(PeerChangeKinds.Undo) ? version : _undoneAt;
         }
 
-        public readonly PeerChange HeardSince(long version) =>
-            (_removedAt > version ? PeerChange.Removal : PeerChange.None)
-            | (_writtenAt > version ? PeerChange.Write : PeerChange.None)
-            | (_undoneAt > version ? PeerChange.Undo : PeerChange.None);
+        public readonly PeerChangeKinds HeardSince(long version) =>
+            (_removedAt > version ? PeerChangeKinds.Removal : PeerChangeKinds.None)
+            | (_writtenAt > version ? PeerChangeKinds.Write : PeerChangeKinds.None)
+            | (_undoneAt > version ? PeerChangeKinds.Undo : PeerChangeKinds.None);
     }
 
     private struct RetryWatch(long version, long started)

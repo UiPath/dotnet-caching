@@ -25,9 +25,9 @@ internal sealed class BatchLoads
         }
     }
 
-    public void Hear(string? key, PeerChange change)
+    public void Hear(string? key, PeerChangeKinds change)
     {
-        if (Volatile.Read(ref _count) == 0)
+        if (change == PeerChangeKinds.None || Volatile.Read(ref _count) == 0)
         {
             return;
         }

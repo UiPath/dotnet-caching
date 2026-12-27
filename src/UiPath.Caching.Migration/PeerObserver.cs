@@ -8,7 +8,7 @@ namespace UiPath.Caching.Migration;
 /// </summary>
 /// <param name="changed">Told what a peer did to each key, after <paramref name="evict"/>.</param>
 /// <param name="allChanged">Told what a peer did to every key, after <paramref name="clear"/>; missed events are not told, since nobody knows what they were.</param>
-internal sealed class PeerObserver(Uri ownSource, Action<string> evict, Action clear, bool skipRouters = false, Action<string, PeerChange>? changed = null, Action<PeerChange>? allChanged = null) : IObserver<ICacheEvent>, IMissedEventsObserver, IInvalidationEventObserver
+internal sealed class PeerObserver(Uri ownSource, Action<string> evict, Action clear, bool skipRouters = false, Action<string, PeerChangeKinds>? changed = null, Action<PeerChangeKinds>? allChanged = null) : IObserver<ICacheEvent>, IMissedEventsObserver, IInvalidationEventObserver
 {
     /// <summary>The query pair every router stack adds to its source identity.</summary>
     private static readonly string RouterStackQuery = $"stack={Uri.EscapeDataString(RouterServiceCollectionExtensions.StackName)}";

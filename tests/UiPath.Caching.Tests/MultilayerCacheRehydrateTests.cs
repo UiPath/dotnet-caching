@@ -574,6 +574,7 @@ public class MultilayerCacheRehydrateTests(ITestContextAccessor testContextAcces
 
         await WaitForAsync(() => _topic.ReceivedCalls().Any(c => c.GetMethodInfo().Name == nameof(ITopic<>.PublishAsync)), token);
         await _topic.ReceivedWithAnyArgs(1).PublishAsync(default!, token);
+        _fixture.Create<ICacheEventFactory>().Received(1).Create(Arg.Any<string>(), KnownEventTypes.CacheSet, Arg.Is<CacheEventData>(d => Equals(d.Properties![KnownFieldNames.CauseKey], "fill")), Arg.Any<string?>());
     }
 
     [Fact]

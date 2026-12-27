@@ -10,16 +10,16 @@ namespace UiPath.Caching.Tests;
 public class PeerChangesTests
 {
     [Theory]
-    [InlineData(KnownEventTypes.CacheRemoved, (int)EventCause.None, (int)PeerChange.Removal)]
-    [InlineData(KnownEventTypes.TopicInvalidated, (int)EventCause.None, (int)PeerChange.Removal)]
-    [InlineData(KnownEventTypes.CacheSet, (int)EventCause.None, (int)PeerChange.Write)]
-    [InlineData(KnownEventTypes.CacheRefreshed, (int)EventCause.None, (int)PeerChange.None)]
-    [InlineData(KnownEventTypes.CacheRemoved, (int)EventCause.Write, (int)PeerChange.Write)]
-    [InlineData(KnownEventTypes.TopicInvalidated, (int)EventCause.Write, (int)PeerChange.Write)]
-    [InlineData(KnownEventTypes.CacheRemoved, (int)EventCause.Fill, (int)PeerChange.None)]
-    [InlineData(KnownEventTypes.CacheSet, (int)EventCause.Fill, (int)PeerChange.None)]
-    [InlineData(KnownEventTypes.CacheRemoved, (int)EventCause.Refresh, (int)PeerChange.None)]
-    [InlineData(KnownEventTypes.CacheRemoved, (int)EventCause.Undo, (int)PeerChange.Undo)]
+    [InlineData(KnownEventTypes.CacheRemoved, (int)EventCause.None, (int)PeerChangeKinds.Removal)]
+    [InlineData(KnownEventTypes.TopicInvalidated, (int)EventCause.None, (int)PeerChangeKinds.Removal)]
+    [InlineData(KnownEventTypes.CacheSet, (int)EventCause.None, (int)PeerChangeKinds.Write)]
+    [InlineData(KnownEventTypes.CacheRefreshed, (int)EventCause.None, (int)PeerChangeKinds.None)]
+    [InlineData(KnownEventTypes.CacheRemoved, (int)EventCause.Write, (int)PeerChangeKinds.Write)]
+    [InlineData(KnownEventTypes.TopicInvalidated, (int)EventCause.Write, (int)PeerChangeKinds.Write)]
+    [InlineData(KnownEventTypes.CacheRemoved, (int)EventCause.Fill, (int)PeerChangeKinds.None)]
+    [InlineData(KnownEventTypes.CacheSet, (int)EventCause.Fill, (int)PeerChangeKinds.None)]
+    [InlineData(KnownEventTypes.CacheRemoved, (int)EventCause.Refresh, (int)PeerChangeKinds.None)]
+    [InlineData(KnownEventTypes.CacheRemoved, (int)EventCause.Undo, (int)PeerChangeKinds.Undo)]
     public void The_cause_of_an_event_wins_over_its_type_before_and_after_the_wire(string type, int cause, int expected)
     {
         var data = new CacheEventData("k", PeerChanges.PropertiesOf((EventCause)cause));
@@ -27,10 +27,10 @@ public class PeerChangesTests
         var @event = new CacheEvent { Id = "1", Type = type, Source = source, Data = data };
         var cloud = new CacheCloudEventWrapper(new CloudEvent { Id = "1", Type = type, Source = source, Data = data, Time = DateTimeOffset.UnixEpoch });
 
-        PeerChanges.Of(@event).Should().Be((PeerChange)expected);
-        PeerChanges.Of(Carried(new CacheEventFormatter(), @event)).Should().Be((PeerChange)expected);
-        PeerChanges.Of(Carried(new MessagePackEventFormatter(), @event)).Should().Be((PeerChange)expected);
-        PeerChanges.Of(Carried(new CacheEventFormatterProxy(new JsonEventFormatter<CacheEventData>()), cloud)).Should().Be((PeerChange)expected);
+        PeerChanges.Of(@event).Should().Be((PeerChangeKinds)expected);
+        PeerChanges.Of(Carried(new CacheEventFormatter(), @event)).Should().Be((PeerChangeKinds)expected);
+        PeerChanges.Of(Carried(new MessagePackEventFormatter(), @event)).Should().Be((PeerChangeKinds)expected);
+        PeerChanges.Of(Carried(new CacheEventFormatterProxy(new JsonEventFormatter<CacheEventData>()), cloud)).Should().Be((PeerChangeKinds)expected);
     }
 
     /// <summary>3.1.x nodes share the topics in a rolling upgrade. They take a removal with properties for a refresh, which can put the removed value back, and a set with properties for no write, unless the write's version or fields are there. The version with no value is that sign: it carries nothing to apply.</summary>
@@ -60,6 +60,17 @@ public class PeerChangesTests
     }
 
     [Fact]
+    public void Each_event_has_properties_of_its_own_that_a_factory_may_add_to()
+    {
+        foreach (var cause in new[] { EventCause.Write, EventCause.Fill, EventCause.Refresh, EventCause.Undo })
+        {
+            PeerChanges.PropertiesOf(cause)!["mine"] = 1;
+
+            PeerChanges.PropertiesOf(cause).Should().NotContainKey("mine");
+        }
+    }
+
+    [Fact]
     public void A_cause_or_a_prefix_that_cannot_be_read_counts_as_none()
     {
         using var broken = JsonDocument.Parse("\"\\ud800\"");
@@ -71,8 +82,8 @@ public class PeerChangesTests
             Data = new CacheEventData("k", new Dictionary<string, object?> { [name] = broken.RootElement }),
         };
 
-        PeerChanges.Of(Event(KnownEventTypes.CacheRemoved, KnownFieldNames.CauseKey)).Should().Be(PeerChange.Removal);
-        PeerChanges.Of(Event(KnownEventTypes.CacheSet, KnownFieldNames.CauseKey)).Should().Be(PeerChange.Write);
+        PeerChanges.Of(Event(KnownEventTypes.CacheRemoved, KnownFieldNames.CauseKey)).Should().Be(PeerChangeKinds.Removal);
+        PeerChanges.Of(Event(KnownEventTypes.CacheSet, KnownFieldNames.CauseKey)).Should().Be(PeerChangeKinds.Write);
         PeerChanges.PrefixOf(Event(KnownEventTypes.TopicInvalidated, KnownFieldNames.PrefixKey)).Should().BeEmpty();
     }
 
@@ -87,7 +98,7 @@ public class PeerChangesTests
             Data = new CacheEventData("k", new Dictionary<string, object?> { [KnownFieldNames.CauseKey] = "later" }),
         };
 
-        PeerChanges.Of(Carried(new CacheEventFormatter(), @event)).Should().Be(PeerChange.Removal);
+        PeerChanges.Of(Carried(new CacheEventFormatter(), @event)).Should().Be(PeerChangeKinds.Removal);
     }
 
     [Fact]
@@ -105,7 +116,7 @@ public class PeerChangesTests
         PeerChanges.PrefixOf(some).Should().Be("users:");
         PeerChanges.PrefixOf(Carried(new CacheEventFormatter(), some)).Should().Be("users:");
         PeerChanges.PrefixOf(Carried(new MessagePackEventFormatter(), some)).Should().Be("users:");
-        PeerChanges.Of(some).Should().Be(PeerChange.Removal);
+        PeerChanges.Of(some).Should().Be(PeerChangeKinds.Removal);
         PeerChanges.PrefixOf(Clear(null)).Should().BeEmpty();
     }
 

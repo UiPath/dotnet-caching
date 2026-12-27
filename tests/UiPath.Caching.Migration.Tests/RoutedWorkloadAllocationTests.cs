@@ -64,15 +64,16 @@ public sealed class RoutedWorkloadAllocationTests : RouterTestBase
             await cache.SetAsync(entry.Key, Value, Lifetime, Ct);
         }
 
-        Func<int[], CancellationToken, Task<KeyValuePair<int, Item?>[]>> generator = static (_, _) => throw new InvalidOperationException("The batch was seeded.");
         var bytes = await AllocatedPerCallAsync(ReadAsync, Value);
         bytes.Should().BeLessThanOrEqualTo(budget);
 
         async ValueTask<Item?> ReadAsync()
         {
-            var result = await cache.GetOrAddAsync(entries, generator, Ct);
+            var result = await cache.GetOrAddAsync(entries, Generator, Ct);
             return result[^1].Value;
         }
+
+        static Task<KeyValuePair<int, Item?>[]> Generator(int[] keys, CancellationToken token) => throw new InvalidOperationException("The batch was seeded.");
     }
 
     // The doubles complete inline. Warm up before measuring so collection growth and JIT allocation stay outside the sample.

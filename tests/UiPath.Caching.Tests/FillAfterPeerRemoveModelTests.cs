@@ -9,14 +9,18 @@ public class FillAfterPeerRemoveModelTests(ITestOutputHelper output)
     private const int Steps = 24;
 
     private static readonly CachePolicy Policy = new() { DistributedExpiration = TimeSpan.FromMinutes(10), LocalExpiration = TimeSpan.FromMinutes(10) };
+    private static readonly CachePolicy FailSafe = new() { DistributedExpiration = TimeSpan.FromMinutes(10), LocalExpiration = TimeSpan.FromMinutes(10), FailSafeEnabled = true, FailSafeDistributedEnabled = true };
 
     [Theory]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    public async Task Every_node_ends_with_nothing_or_the_current_value(int count)
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(4, false)]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    [InlineData(4, true)]
+    public async Task Every_node_ends_with_nothing_or_the_current_value(int count, bool announcesFills)
     {
-        var model = await RunAsync(count, takesBack: true, writes: true);
+        var model = await RunAsync(count, takesBack: true, writes: true, announcesFills);
         model.Stale.Should().Be(0, model.Shortest);
     }
 
@@ -43,11 +47,13 @@ public class FillAfterPeerRemoveModelTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(3)]
-    [InlineData(4)]
-    public async Task Without_writes_an_undo_starts_no_chain(int count)
+    [InlineData(3, false)]
+    [InlineData(4, false)]
+    [InlineData(3, true)]
+    [InlineData(4, true)]
+    public async Task Without_writes_an_undo_starts_no_chain(int count, bool announcesFills)
     {
-        var model = await RunAsync(count, takesBack: true, writes: false);
+        var model = await RunAsync(count, takesBack: true, writes: false, announcesFills);
         model.Undos.Should().BePositive();
         model.Chains.Should().Be(0);
         model.Stale.Should().Be(0, model.Shortest);
@@ -55,9 +61,10 @@ public class FillAfterPeerRemoveModelTests(ITestOutputHelper output)
 
     private static ManualTimeProvider Clock() => new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
-    private async Task<FillRaceModel> RunAsync(int count, bool takesBack, bool writes)
+    /// <summary>Fills are announced when every load finds an expired copy, which a peer may serve too.</summary>
+    private async Task<FillRaceModel> RunAsync(int count, bool takesBack, bool writes, bool announcesFills = false)
     {
-        using var peers = new CachePeers(Clock()) { AutoDeliver = false };
+        using var peers = new CachePeers(Clock()) { AutoDeliver = false, StaleCopies = announcesFills };
         var nodes = Enumerable.Range(0, count).Select(i => new Node(peers, peers.Add($"n{i}", new InMemoryRedisCacheOptions { BatchTopicInvalidationThreshold = 0 }))).ToArray();
         peers.Carry = (from, ev) => Array.Find(nodes, node => node.Peer == from)!.Published(ev, to => peers.Deliver(((Node)to).Peer, ev));
         if (!takesBack)
@@ -68,7 +75,13 @@ public class FillAfterPeerRemoveModelTests(ITestOutputHelper output)
             }
         }
 
-        return await RunAsync(nodes, writes, $"{count} nodes, takes back {takesBack}, writes {writes}");
+        var model = await RunAsync(nodes, writes, $"{count} nodes, takes back {takesBack}, writes {writes}, announces fills {announcesFills}");
+        if (!writes)
+        {
+            nodes.Sum(node => node.Peer.Published.Count(ev => ev.Type == KnownEventTypes.CacheSet)).Should().Match(sets => announcesFills ? sets > 0 : sets == 0);
+        }
+
+        return model;
     }
 
     private async Task<FillRaceModel> RunAsync(FillRaceNode[] nodes, bool writes, string what)
@@ -112,9 +125,14 @@ public class FillAfterPeerRemoveModelTests(ITestOutputHelper output)
 
         protected override async Task LoadAsync(string key, int slot, Func<CancellationToken, Task<string>> generator)
         {
+            if (_peers.StaleCopies)
+            {
+                _peers.Store.Stale[key] = ("older", Clock().GetUtcNow().AddSeconds(-1), Clock().GetUtcNow().AddMinutes(5));
+            }
+
             if (slot < Slots - 1)
             {
-                await Peer.Cache.GetOrAddAsync<string>(key, async token => await generator(token), Policy, Ct);
+                await Peer.Cache.GetOrAddAsync<string>(key, async token => await generator(token), _peers.StaleCopies ? FailSafe : Policy, Ct);
                 return;
             }
 

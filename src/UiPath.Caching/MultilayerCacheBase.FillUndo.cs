@@ -6,6 +6,12 @@ public abstract partial class MultilayerCacheBase
 
     private CancellationTokenSource? _undoing;
 
+    /// <summary>How the store of one value type is taken back; one instance for each type, so a record allocates none.</summary>
+    private protected interface IFillUndo
+    {
+        Task<string> UndoAsync(MultilayerCacheBase cache, RecentFills.Due due, CancellationToken token);
+    }
+
     /// <summary>The fills a peer's removal takes back; null for a cache that hears no peers, or whose shared tier refuses a store that ran across a removal.</summary>
     internal RecentFills? StoredFills => _background.Stored;
 
@@ -16,7 +22,7 @@ public abstract partial class MultilayerCacheBase
     private protected static EventCause CauseOf(StrongBox<bool>? removals) => removals?.Value == true ? EventCause.None : EventCause.Write;
 
     /// <summary>Told inside the key's turn, once the store of a generated value has returned; <paramref name="won"/> is false when the outcome is not known. The look back comes after the record: an event heard while the store ran found none.</summary>
-    private protected void FillStored(string name, TopicKey topic, FillUndo undo, bool won, long fill)
+    private protected void FillStored(string name, TopicKey topic, IFillUndo undo, bool won, long fill)
     {
         if (_background.Stored is not { } stored)
         {
@@ -81,7 +87,7 @@ public abstract partial class MultilayerCacheBase
         _background.Stored = new RecentFills(
             _clock,
             work => _ = Task.Run(() => work(stop), CancellationToken.None),
-            (due, token) => ((FillUndo)due.Kind!).UndoAsync(this, due, token),
+            (due, token) => ((IFillUndo)due.Kind!).UndoAsync(this, due, token),
             FillUndone);
     }
 
@@ -95,11 +101,5 @@ public abstract partial class MultilayerCacheBase
         {
             Telemetry.TryTrackException(ex);
         }
-    }
-
-    /// <summary>How the store of one value type is taken back; one instance for each type, so a record allocates none.</summary>
-    private protected abstract class FillUndo
-    {
-        public abstract Task<string> UndoAsync(MultilayerCacheBase cache, RecentFills.Due due, CancellationToken token);
     }
 }

@@ -828,11 +828,11 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         ValueTask<FillResult<T>> IAnchoredTier.TryFillAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, CancellationToken token)
             where T : default =>
-            throw new NotSupportedException();
+            ((ICache)(object)this).TryFillAsync(cacheKey, value, expiration, policy, token);
 
         ValueTask<FillResult<T>> IAnchoredTier.TryFillAfterAsync<T>(CacheKey cacheKey, T? value, DateTimeOffset expiration, WriteAnchor anchor, TimeSpan generatorElapsed, CachePolicy? policy, CancellationToken token)
             where T : default =>
-            throw new NotSupportedException();
+            ((IFencedFillTier)this).TryFillAfterAsync(cacheKey, value, expiration, generatorElapsed, policy, token);
 
         ValueTask<FillResult<T>[]> IAnchoredTier.TryFillManyAsync<T>(KeyValuePair<CacheKey, T?>[] entries, DateTimeOffset expiration, WriteAnchor anchor, CachePolicy? policy, TimeSpan? generatorElapsed, CancellationToken token)
             where T : default =>

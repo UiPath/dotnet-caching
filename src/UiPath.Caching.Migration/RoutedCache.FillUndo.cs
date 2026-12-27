@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration;
@@ -6,9 +7,12 @@ namespace UiPath.Caching.Migration;
 internal sealed partial class RoutedCache<T>
 {
     private readonly BatchLoads _batchLoads = new();
+
+    // Keys whose undo was sent while the store it takes back could still land: taken back once more when their window ends, unless this node replaces the value first.
+    private readonly ConcurrentDictionary<string, bool> _takeAgain = new(StringComparer.Ordinal);
     private volatile RecentFills? _stored;
     private InvalidationRetrier? _undoneRetrier;
-    private HeardCounts _allHeard;
+    private HeardCounts _allHeard = new(default);
 
     /// <summary>The fills a peer's removal takes back; null for a cache that hears no peers or has no origin.</summary>
     internal RecentFills? StoredFills => _stored;
@@ -24,18 +28,21 @@ internal sealed partial class RoutedCache<T>
             return;
         }
 
-        _undoneRetrier = new InvalidationRetrier(_core, _registration.LocalCap, (key, _) => PublishUndoneOnceAsync(key), () => PublishUndoneOnceAsync(null), CountPublishFailure);
+        _undoneRetrier = new InvalidationRetrier(_core, RetryBudget, (key, _) => PublishUndoneOnceAsync(key), () => PublishUndoneOnceAsync(null), CountPublishFailure);
         _stored = new RecentFills(_core.Clock, _core.Run, UndoFillAsync, FillUndone);
     }
 
-    private void PeerChanged(string key, PeerChange change)
+    /// <summary>How long an event is sent again: for as long as a peer may hold a local copy, or remembers a fill that the event takes back.</summary>
+    private TimeSpan RetryBudget() => _stored is not null && _registration.LocalCap < RecentFills.Lifetime ? RecentFills.Lifetime : _registration.LocalCap;
+
+    private void PeerChanged(string key, PeerChangeKinds change)
     {
         _keys.Hear(key, change);
         _batchLoads.Hear(key, change);
         _stored?.Hear(key, change);
     }
 
-    private void PeerChangedAll(PeerChange change)
+    private void PeerChangedAll(PeerChangeKinds change)
     {
         _allHeard.Add(change);
         _batchLoads.Hear(null, change);
@@ -52,13 +59,14 @@ internal sealed partial class RoutedCache<T>
             return;
         }
 
-        state.Hear(PeerChange.Removal);
-        _batchLoads.Hear(key, PeerChange.Removal);
+        state.Hear(PeerChangeKinds.Removal);
+        _batchLoads.Hear(key, PeerChangeKinds.Removal);
         if (_stored is not { } stored || !replaced)
         {
             return;
         }
 
+        _takeAgain.TryRemove(key, out _);
         stored.Drop(key, mark);
         stored.HearOwn(key, mark);
     }
@@ -86,6 +94,10 @@ internal sealed partial class RoutedCache<T>
         if (!announcement.Generated || !announcement.StoresValue)
         {
             NoteOwnChange(key, committed, announcement.Effect.KeepsValue, state, announcement.Mark);
+            if (announcement.TakesAgain && _pending.Holds(key))
+            {
+                _takeAgain[key] = true;
+            }
         }
         else if (_stored is { } stored && !ReferenceEquals(announcement.Client, _source))
         {
@@ -96,10 +108,45 @@ internal sealed partial class RoutedCache<T>
     }
 
     /// <summary>The cache's remove of the key as it goes now, in the key's lock, announced as an undo. It goes to the library client, which stored the value, whatever client the current route takes.</summary>
-    private async Task<string> UndoFillAsync(RecentFills.Due due, CancellationToken stopping)
+    private Task<string> UndoFillAsync(RecentFills.Due due, CancellationToken stopping)
     {
-        var undo = new FillUndo(_stored!, due);
         var announcement = new Announcement { Undoes = true };
+        return TakeBackAsync(due.Key, announcement, Take, stopping);
+
+        bool Take()
+        {
+            // Asked before the undo settles, which may begin a window of its own.
+            announcement.TakesAgain = _pending.Holds(due.Key);
+            return _stored!.Take(due);
+        }
+    }
+
+    /// <summary>The window of a key has ended. A store of unknown outcome can no longer land, so what it left after its undo is taken back now.</summary>
+    private async ValueTask AnnounceSettledAsync(string key, EventCause cause)
+    {
+        if (_takeAgain.ContainsKey(key))
+        {
+            FillUndone(await TakeBackAsync(key, new Announcement { Undoes = true }, () => _takeAgain.TryRemove(key, out _), CancellationToken.None).ConfigureAwait(false));
+            _takeAgain.TryRemove(key, out _);
+        }
+
+        await AnnounceChangeAsync(key, ClearRoute, cause).ConfigureAwait(false);
+    }
+
+    /// <summary>A write or removal of the key was noted for after an outage. Once it has landed, it has replaced what was stored before the note, and the peers are told.</summary>
+    private Func<ValueTask> NotedChange(string key, EventCause cause)
+    {
+        var mark = _stored?.Mark(key) ?? 0;
+        return () =>
+        {
+            _stored?.Drop(key, mark);
+            return AnnounceChangeAsync(key, LibraryRoute, cause);
+        };
+    }
+
+    private async Task<string> TakeBackAsync(string key, Announcement announcement, Func<bool> take, CancellationToken stopping)
+    {
+        var undo = new FillUndo(key, take);
         var outcome = WriteOutcome.NotSent;
         try
         {
@@ -107,7 +154,7 @@ internal sealed partial class RoutedCache<T>
             if (!admitted.Stopped)
             {
                 var route = admitted with { Path = RoutePath.Library, NoFallback = true };
-                outcome = await MutateLockedAsync(due.Key, route, undo, static (client, undo, token) => undo.RemoveAsync(client, token), guard: null, announcement, fill: null, stopping).ConfigureAwait(false);
+                outcome = await MutateLockedAsync(key, route, undo, static (client, undo, token) => undo.RemoveAsync(client, token), guard: null, announcement, fill: null, stopping).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is CacheUnavailableException or OperationCanceledException)
@@ -118,7 +165,7 @@ internal sealed partial class RoutedCache<T>
 
         if (announcement.Route is { } settled)
         {
-            await AnnounceUndoneAsync(due.Key, settled).ConfigureAwait(false);
+            await AnnounceUndoneAsync(key, settled).ConfigureAwait(false);
         }
 
         if (outcome == WriteOutcome.NotSent)
@@ -221,13 +268,15 @@ internal sealed partial class RoutedCache<T>
         where TState : notnull
     {
         private const int ScannedStates = 16;
+        private const int ScannedKeys = 64;
 
         private static PlainBatchLoad<TState>? Spare;
 
         private RoutedCache<T>? _owner;
         private KeyValuePair<string, TState>[] _entries = [];
         private Func<TState[], CancellationToken, Task<KeyValuePair<TState, T?>[]>>? _generator;
-        private PeerChange[]? _heard;
+        private PeerChangeKinds[]? _heard;
+        private Dictionary<string, int>? _places;
         private volatile bool _ended;
         private TState[] _asked = [];
         private KeyValuePair<TState, T?>[]? _made;
@@ -256,8 +305,18 @@ internal sealed partial class RoutedCache<T>
             return true;
         }
 
-        public void Hear(string? key, PeerChange change)
+        public void Hear(string? key, PeerChangeKinds change)
         {
+            if (key is not null && _entries.Length > ScannedKeys)
+            {
+                if ((_places ??= Places()).TryGetValue(key, out var place))
+                {
+                    _heard![place] |= change;
+                }
+
+                return;
+            }
+
             for (var i = 0; i < _entries.Length; i++)
             {
                 if (key is null || string.Equals(_entries[i].Key, key, StringComparison.Ordinal))
@@ -285,6 +344,18 @@ internal sealed partial class RoutedCache<T>
             _owner!._batchLoads.Close(this);
         }
 
+        // The library asks for the first state of a key only, so the first place of the key is the one that counts.
+        private Dictionary<string, int> Places()
+        {
+            var places = new Dictionary<string, int>(_entries.Length, StringComparer.Ordinal);
+            for (var i = 0; i < _entries.Length; i++)
+            {
+                places.TryAdd(_entries[i].Key, i);
+            }
+
+            return places;
+        }
+
         private HashSet<TState> MadeStates()
         {
             HashSet<TState> asked = [.. _asked];
@@ -310,15 +381,14 @@ internal sealed partial class RoutedCache<T>
                 return false;
             }
 
-            foreach (var pair in _made ?? [])
+            var made = _made ?? [];
+            var first = 0;
+            while (first < made.Length && !states.Equals(made[first].Key, state))
             {
-                if (states.Equals(pair.Key, state))
-                {
-                    return Keeps(pair.Value);
-                }
+                first++;
             }
 
-            return false;
+            return first < made.Length && Keeps(made[first].Value);
         }
 
         private bool Keeps(T? value) => _owner!.CacheNullValues || !CacheValueHelpers.IsDefault(value);
@@ -327,7 +397,7 @@ internal sealed partial class RoutedCache<T>
         {
             if (_heard is null)
             {
-                _heard = new PeerChange[_entries.Length];
+                _heard = new PeerChangeKinds[_entries.Length];
                 _owner!._batchLoads.Open(this);
                 if (_ended)
                 {
@@ -342,14 +412,14 @@ internal sealed partial class RoutedCache<T>
     }
 
     /// <summary>The command of one undo: it asks first whether this node changed the key since, and a second client is asked in the same lock.</summary>
-    private sealed class FillUndo(RecentFills stored, RecentFills.Due due)
+    private sealed class FillUndo(string key, Func<bool> take)
     {
         private bool _taken;
 
         public ValueTask<WriteResult> RemoveAsync(IPathClient<T> client, CancellationToken token)
         {
-            _taken = _taken || stored.Take(due);
-            return _taken ? client.RemoveAsync(due.Key, token) : ValueTask.FromResult<WriteResult>(Unchanged);
+            _taken = _taken || take();
+            return _taken ? client.RemoveAsync(key, token) : ValueTask.FromResult<WriteResult>(Unchanged);
         }
     }
 }

@@ -141,13 +141,13 @@ public sealed class LibraryPathOutcomeTests
     [Fact]
     public async Task A_noted_write_hands_the_cache_a_callback_that_tells_the_peers_of_its_key_and_none_without_a_listener()
     {
-        var told = new List<string>();
+        var told = new List<(string Key, EventCause Cause)>();
         var store = new FakeMigrationCache(Clock) { NoteWindow = TimeSpan.FromSeconds(30) };
         var client = new LibraryPathClient<Item>(store, new FakeConnection { IsConnected = false }, k => $"mapped:{k}", () => TimeSpan.FromSeconds(4), () => new WriteLease(WriteFormats.MessagePackPolicy, null))
         {
-            Landed = key =>
+            Noted = (key, cause) => () =>
             {
-                told.Add(key);
+                told.Add((key, cause));
                 return ValueTask.CompletedTask;
             },
         };
@@ -159,7 +159,7 @@ public sealed class LibraryPathOutcomeTests
             await landed!();
         }
 
-        told.Should().Equal("k", "k");
+        told.Should().Equal(("k", EventCause.Write), ("k", EventCause.None));
 
         var silent = new FakeMigrationCache(Clock) { NoteWindow = TimeSpan.FromSeconds(30) };
         await LeasedClient(silent, new FakeConnection { IsConnected = false }, () => new WriteLease(WriteFormats.MessagePackPolicy, null)).SetAsync("k", new Item("v"), null, Ct);

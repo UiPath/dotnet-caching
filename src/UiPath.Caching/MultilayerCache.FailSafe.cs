@@ -372,7 +372,7 @@ internal sealed partial class MultilayerCache
         var (written, kept, counted) = await layered.SetInnerAsync(options, value, disconnected, policy, keepRefused: true, entry).ConfigureAwait(false);
         if (written)
         {
-            await layered.PublishSetAsync(options, counted).ConfigureAwait(false);
+            await layered.PublishFillAsync(options, counted).ConfigureAwait(false);
         }
 
         return kept;

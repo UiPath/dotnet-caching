@@ -132,7 +132,7 @@ public sealed class HardeningTests : RouterTestBase
         var attempts = 0;
         var retrier = new InvalidationRetrier(
             core,
-            TimeSpan.FromMinutes(1),
+            static () => TimeSpan.FromMinutes(1),
             (_, _) => ++attempts == 1 ? throw new TaskCanceledException() : ValueTask.FromResult(true),
             () => ValueTask.FromResult(true),
             _ => { });
@@ -157,7 +157,7 @@ public sealed class HardeningTests : RouterTestBase
     {
         var ticking = new TickingTimeProvider(Clock.GetUtcNow(), TimeSpan.FromMilliseconds(100));
         var core = new RouterCore(ticking, TestSettings.Of(_ => true), NullLogger.Instance);
-        var retrier = new InvalidationRetrier(core, TimeSpan.FromMilliseconds(150), (_, _) => ValueTask.FromResult(true), () => ValueTask.FromResult(true), _ => { });
+        var retrier = new InvalidationRetrier(core, static () => TimeSpan.FromMilliseconds(150), (_, _) => ValueTask.FromResult(true), () => ValueTask.FromResult(true), _ => { });
 
         retrier.ReportKey("k", new Route(RoutePath.Library, Route.Flag));
 

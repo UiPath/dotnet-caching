@@ -97,7 +97,7 @@ public class OpenCircuitRemovalTests
         stored.Count.Should().Be(CallsToOpen + 1, "each of them may have been stored");
         for (var i = 0; i <= CallsToOpen; i++)
         {
-            stored.Hear($"k{i}", PeerChange.Removal);
+            stored.Hear($"k{i}", PeerChangeKinds.Removal);
         }
 
         while (stored.Undoing > 0 || stored.Waiting > 0)

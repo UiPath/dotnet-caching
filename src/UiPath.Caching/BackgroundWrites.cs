@@ -180,22 +180,22 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     public void NoteChangeAll() => _fills.ChangedAll();
 
     /// <summary>What a peer did to the key; told after <see cref="Heard"/>. The mark comes first: a fill looks for it once its store is remembered, so one of the two finds the other.</summary>
-    public void HeardChange(string key, PeerChange change)
+    public void HeardChange(string key, PeerChangeKinds change)
     {
         _fills.Heard(key, change);
         Stored?.Hear(key, change);
     }
 
     /// <summary>What a peer did to every key of the topic, or to those that start with <paramref name="prefix"/>; told after <see cref="HeardAll"/>.</summary>
-    public void HeardChange(TopicKey topic, PeerChange change, string prefix = "")
+    public void HeardChange(TopicKey topic, PeerChangeKinds change, string prefix = "")
     {
         _fills.HeardAll(topic, change, prefix);
         Stored?.HearAll(change, topic, prefix);
     }
 
     /// <summary>What peers did to the key since <paramref name="token"/> was taken.</summary>
-    public PeerChange ChangesSince(string key, long token) =>
-        FillTokens.WatchOf(token) is var watch && watch != Untracked ? _fills.HeardSince(key, watch) : PeerChange.None;
+    public PeerChangeKinds ChangesSince(string key, long token) =>
+        FillTokens.WatchOf(token) is var watch && watch != Untracked ? _fills.HeardSince(key, watch) : PeerChangeKinds.None;
 
     /// <summary>A peer's change of the key.</summary>
     public void Heard(string key)

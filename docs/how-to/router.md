@@ -88,6 +88,7 @@ The router stores a factory value only if it has heard of no change to the key s
 
 - A write of the whole value or a removal by the node itself, once a client has committed it, ends this for the key. A refresh, a create that found the key, a conditional write that changed nothing, and a write that failed or whose outcome is not known do not.
 - An event that is sent again after a failed publish, or at the end of a pending outcome, still tells whether it was a write, a refresh or a removal. When a key has two different reasons, or a clear stands for too many keys, it is told as a removal.
+- When the outcome of the store is not known, it can land after that removal. If the key is still pending then, the node removes it once more when the pending window ends, unless it has replaced the value since.
 - The event of such a removal alone makes no other node remove the key. A node that has also heard a peer's write since its own load began does, because that write may be gone.
 - A library batch that stores without checking the key gives way to a peer's write as well, and to a write or removal of its own node while it loads.
 - The result can be one more miss, never an older value. `uipath.caching.router.fill_undone` counts each one. When the library client does not take the command, a throttled warning says that the value stays.
@@ -108,7 +109,7 @@ A source adapter reports its result as a `WriteResult`. `WriteResult.UnknownWith
 - `PendingWindow` must cover the longest command lifetime of your source client.
 - For the library path the router uses the cache timeout plus the longest command timeout of the connected multiplexer (async, sync and the maintenance relaxed timeout). It reads this once without waiting for a connection and keeps it across disconnections (10 minutes until it has been read). A configured timeout above one day fails the router at startup.
 - `UseLibrarySettleBound` replaces that value with one you give.
-- A failed publish is kept once per key and retried by one worker with backoff, counted against the local cap. Past 1024 waiting keys the worker keeps one topic invalidation for the cache instead.
+- A failed publish is kept once per key and retried by one worker with backoff, counted against the local cap, or against 10 seconds when the cap is shorter and the nodes remember their [factory values](#factory-values-stored-after-a-peers-removal). Past 1024 waiting keys the worker keeps one topic invalidation for the cache instead.
 
 ### Events
 
@@ -160,7 +161,7 @@ The library cache must implement `IMigrationCache`. A stack whose cache does not
 
 `IRouter.Mode` is `Library` or `BypassLibrary`. `ModeReason` says why (`Flag`, `Requested`, `LibraryUnavailable`), and `ModeChanged` is raised once a transition has drained.
 
-In `BypassLibrary` every call takes the source path: no library client, no local-tier hit or fill, no retry on the other client. A write still evicts on this node. If the library is up, it hands its announcement to a bounded background worker, so the call never waits on the library and peers on the library stay coherent (a registration with no local cap announces nothing). Every publish is bounded by the source timeout.
+In `BypassLibrary` every call takes the source path: no library client, no local-tier hit or fill, no retry on the other client. A write still evicts on this node. If the library is up, it hands its announcement to a bounded background worker, so the call never waits on the library and peers on the library stay coherent (a registration with no local cap whose nodes remember no factory values announces nothing). Every publish is bounded by the source timeout.
 
 ### What holds a router in bypass
 

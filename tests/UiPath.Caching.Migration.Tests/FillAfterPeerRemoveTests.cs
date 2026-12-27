@@ -56,6 +56,7 @@ public sealed class FillAfterPeerRemoveTests : RouterTestBase
         Hear(node);
 
         await SpinAsync(() => Stored("k") is null);
+        Stored("k").Should().BeNull();
     }
 
     [Fact]
@@ -191,6 +192,37 @@ public sealed class FillAfterPeerRemoveTests : RouterTestBase
         await node.Core.DrainAsync().WaitAsync(Ct);
 
         Stored("k").Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(64)]
+    [InlineData(65)]
+    [InlineData(200)]
+    public async Task A_change_heard_while_a_batch_loads_takes_back_its_key_alone(int count)
+    {
+        var (node, peer) = LatePair();
+        node.LibraryBackend.UsesPlainBatch = node.LibraryBackend.StoresBatchLoads = true;
+
+        // The first key is there twice, and a batch stores the first state of a key.
+        KeyValuePair<CacheKey, string>[] entries = [.. Enumerable.Range(0, count - 1).Select(static i => new KeyValuePair<CacheKey, string>(new CacheKey($"k{i}"), $"s{i}")), new(new CacheKey("k0"), "again")];
+
+        await ((ICache<Item>)node.Cache).GetOrAddAsync<string>(
+            entries,
+            async (states, _) =>
+            {
+                await peer.Cache.RemoveAsync("k0", Ct);
+                await peer.Cache.RemoveAsync($"k{count - 2}", Ct);
+                await peer.Cache.RemoveAsync("other", Ct);
+                await HearAsync(node);
+                return [.. states.Select(static state => new KeyValuePair<string, Item?>(state, Old))];
+            },
+            Ct);
+        await node.Core.DrainAsync().WaitAsync(Ct);
+
+        node.LibraryBackend.Removes.Should().Be(2);
+        Stored("k0").Should().BeNull();
+        Stored($"k{count - 2}").Should().BeNull();
+        Stored("k1").Should().Be(Old);
     }
 
     [Fact]
@@ -399,14 +431,14 @@ public sealed class FillAfterPeerRemoveTests : RouterTestBase
     }
 
     [Theory]
-    [InlineData("write", nameof(PeerChange.Write))]
-    [InlineData("fill", nameof(PeerChange.None))]
-    [InlineData("refresh", nameof(PeerChange.None))]
-    [InlineData("remove", nameof(PeerChange.Removal))]
-    [InlineData("write fill", nameof(PeerChange.Removal))]
-    [InlineData("write remove", nameof(PeerChange.Removal))]
-    [InlineData("write refresh", nameof(PeerChange.Removal))]
-    [InlineData("write write", nameof(PeerChange.Write))]
+    [InlineData("write", nameof(PeerChangeKinds.Write))]
+    [InlineData("fill", nameof(PeerChangeKinds.None))]
+    [InlineData("refresh", nameof(PeerChangeKinds.None))]
+    [InlineData("remove", nameof(PeerChangeKinds.Removal))]
+    [InlineData("write fill", nameof(PeerChangeKinds.Removal))]
+    [InlineData("write remove", nameof(PeerChangeKinds.Removal))]
+    [InlineData("write refresh", nameof(PeerChangeKinds.Removal))]
+    [InlineData("write write", nameof(PeerChangeKinds.Write))]
     public async Task A_change_that_could_not_be_published_is_told_again_with_its_cause(string changes, string told)
     {
         var node = NewNode();
@@ -429,11 +461,11 @@ public sealed class FillAfterPeerRemoveTests : RouterTestBase
     }
 
     [Theory]
-    [InlineData("write", nameof(PeerChange.Write))]
-    [InlineData("fill", nameof(PeerChange.None))]
-    [InlineData("refresh", nameof(PeerChange.None))]
-    [InlineData("remove", nameof(PeerChange.Removal))]
-    [InlineData("write remove", nameof(PeerChange.Removal))]
+    [InlineData("write", nameof(PeerChangeKinds.Write))]
+    [InlineData("fill", nameof(PeerChangeKinds.None))]
+    [InlineData("refresh", nameof(PeerChangeKinds.None))]
+    [InlineData("remove", nameof(PeerChangeKinds.Removal))]
+    [InlineData("write remove", nameof(PeerChangeKinds.Removal))]
     public async Task A_change_whose_outcome_is_not_known_is_told_with_its_cause_once_it_has_settled(string changes, string told)
     {
         var node = NewNode();
@@ -462,7 +494,7 @@ public sealed class FillAfterPeerRemoveTests : RouterTestBase
 
         await RunBackgroundAsync(node, TimeSpan.FromSeconds(30));
 
-        PeerChanges.Of(Bus.Events.Skip(before).Should().ContainSingle().Subject).Should().Be(PeerChange.Undo);
+        PeerChanges.Of(Bus.Events.Skip(before).Should().ContainSingle().Subject).Should().Be(PeerChangeKinds.Undo);
     }
 
     [Fact]
@@ -533,6 +565,74 @@ public sealed class FillAfterPeerRemoveTests : RouterTestBase
 
         Stored("k").Should().BeNull();
         Bus.Events.Should().HaveCount(3, "a store, a removal and an undo, each told once");
+    }
+
+    [Fact]
+    public async Task A_removal_in_bypass_is_told_when_the_cache_has_no_local_tier()
+    {
+        Bus.Carry = Carry;
+        var (node, peer) = (NewNode(localCap: TimeSpan.Zero), NewNode(localCap: TimeSpan.Zero));
+        await peer.Router.EnterBypassAsync(Ct);
+        await StoreLateAsync(node, peer, "k");
+        Stored("k").Should().Be(Old);
+
+        await RunBackgroundAsync(peer, TimeSpan.FromMilliseconds(100));
+        await HearAsync(node);
+
+        Stored("k").Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_event_that_a_peer_may_need_is_sent_again_for_as_long_as_the_peer_remembers_its_fills(bool undo)
+    {
+        Bus.Carry = Carry;
+        var (node, peer) = (NewNode(localCap: TimeSpan.FromSeconds(1)), NewNode(localCap: TimeSpan.FromSeconds(1)));
+        if (undo)
+        {
+            await StoreLateAsync(node, peer, "k");
+        }
+
+        // The last of them is more than three seconds after the first.
+        var before = Bus.Events.Count;
+        Bus.FailNext = 6;
+        if (undo)
+        {
+            Hear(node);
+        }
+        else
+        {
+            await node.Cache.RemoveAsync("k", Ct);
+        }
+
+        await RunBackgroundAsync(node, TimeSpan.FromMilliseconds(100));
+
+        PeerChanges.Of(Bus.Events.Skip(before).Should().ContainSingle().Subject).Should().Be(undo ? PeerChangeKinds.Undo : PeerChangeKinds.Removal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_store_that_lands_after_its_undo_is_taken_back_again_unless_the_node_has_written_since(bool writes)
+    {
+        var (node, peer) = LatePair();
+        node.LibraryBackend.WriteOutcome = WriteOutcome.Unknown;
+        await StoreLateAsync(node, peer, "k");
+        node.LibraryBackend.WriteOutcome = WriteOutcome.Committed;
+        Hear(node);
+        await SpinAsync(() => node.LibraryBackend.Removes == 1 && node.Cache.StoredFills!.Undoing == 0);
+        node.Cache.PendingKeyCount.Should().Be(1);
+        Put("k", Old);
+        if (writes)
+        {
+            await node.Cache.SetAsync("k", New, default, Ct);
+        }
+
+        await RunBackgroundAsync(node, TimeSpan.FromSeconds(30));
+
+        Stored("k").Should().Be(writes ? New : null);
+        node.LibraryBackend.Removes.Should().Be(writes ? 1 : 2);
     }
 
     [Fact]
@@ -660,7 +760,7 @@ public sealed class FillAfterPeerRemoveTests : RouterTestBase
         Hear(node);
         await RunBackgroundAsync(node, TimeSpan.FromMilliseconds(100));
 
-        PeerChanges.Of(Bus.Events[^1]).Should().Be(PeerChange.Undo);
+        PeerChanges.Of(Bus.Events[^1]).Should().Be(PeerChangeKinds.Undo);
     }
 
     private static Task ChangeAsync(TestNode node, string change) => change switch

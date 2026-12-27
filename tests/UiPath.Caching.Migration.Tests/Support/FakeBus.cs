@@ -50,6 +50,9 @@ internal sealed class FakeBus
         set => Volatile.Write(ref _failNext, value);
     }
 
+    /// <summary>Limits <see cref="FailNext"/> to topics whose name contains this text.</summary>
+    public string FailNextFor { get; set; } = string.Empty;
+
     /// <summary>Runs at the moment of every publish, after the failure check.</summary>
     public Action<ICacheEvent>? OnPublish { get; set; }
 
@@ -110,7 +113,7 @@ internal sealed class FakeBus
             return false;
         }
 
-        if (TakeFailure())
+        if (topic.Contains(FailNextFor, StringComparison.Ordinal) && TakeFailure())
         {
             return false;
         }

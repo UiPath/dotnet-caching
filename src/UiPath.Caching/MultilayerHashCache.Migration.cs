@@ -14,7 +14,7 @@ internal sealed partial class MultilayerHashCache : IMigrationHashCache
                 ? await migration.WriteAsync(cacheKey, values, options, policy, ct).ConfigureAwait(false)
                 : Plain(await _innerCache.SetAsync(cacheKey, values, options, policy, ct).ConfigureAwait(false)),
             token,
-            IsNullOrEmpty(values) && !_multiLayerCacheOptions.CacheNullValues ? EventCause.None : EventCause.Write,
+            RemovesKey(values, options) ? EventCause.None : EventCause.Write,
             replaces: options.SetOption != HashCacheSetOption.HashReplace);
 
     /// <summary>As <see cref="WriteAsync{T}"/>, for the delete of the key.</summary>
@@ -63,6 +63,10 @@ internal sealed partial class MultilayerHashCache : IMigrationHashCache
             EventCause.Refresh);
 
     private static StoreOutcome Plain(bool done) => done ? StoreOutcome.Committed : StoreOutcome.Unknown;
+
+    /// <summary>A write of no values where nulls are not cached; a merge that only brings metadata keeps the fields.</summary>
+    private bool RemovesKey<T>(IDictionary<string, T?> values, HashCacheEntryOptions options) =>
+        IsNullOrEmpty(values) && !_multiLayerCacheOptions.CacheNullValues && !(options is { SetOption: HashCacheSetOption.HashReplace, Metadata: not null });
 
     // The local copy goes first and every other node is told after, as for a delete; the store call is ordered with the key's other writes and is the only one that records the outcome.
     private async ValueTask<StoreOutcome> StoredAsync<T>(CacheKey cacheKey, Func<CancellationToken, ValueTask<StoreOutcome>> store, CancellationToken token, EventCause cause = EventCause.None, bool replaces = false)

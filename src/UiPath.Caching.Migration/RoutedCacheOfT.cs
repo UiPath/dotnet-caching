@@ -63,8 +63,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         _inPlaceSource = registration.Source as IInPlaceSourceCache<T>;
         _eventName = RouterTopics.EventName(registration.Name, version);
         _topic = RouterTopics.Of(_eventName);
-        _pending = new PendingMutations(core, registration.Name, (key, cause) => AnnounceChangeAsync(key, ClearRoute, cause), DetachKey);
-        _retrier = new InvalidationRetrier(core, registration.LocalCap, PublishRemovalOnceAsync, PublishClearOnceAsync, CountPublishFailure);
+        _pending = new PendingMutations(core, registration.Name, AnnounceSettledAsync, DetachKey);
+        _retrier = new InvalidationRetrier(core, RetryBudget, PublishRemovalOnceAsync, PublishClearOnceAsync, CountPublishFailure);
         _versions = version is null ? null : new VersionUnion(version, registration.PreviousVersion);
         _versionStamp = core.KeyMoveVersions?.StampOf(registration.Name);
         _versionedKeys = version is null || registration.StandardKeyFormat is not { } format ? null : VersionedRedisKeys.Create(format, registration.Parts, version, registration.RedisKey, registration.Name, nameof(registration), registration.Reserved);
@@ -485,7 +485,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         {
             CacheNulls = _registration.CacheNulls,
             Cache = library.Cache,
-            Landed = key => AnnounceChangeAsync(key, LibraryRoute, EventCause.None),
+            Noted = NotedChange,
         };
 
     [AsyncMethodBuilder(typeof(Pooled<>))]
@@ -1305,21 +1305,33 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         return _direct is { } direct ? BothAsync(own, TryPublishRemovalAsync(publisher, key, direct.Key)) : own;
     }
 
-    private ValueTask<bool> PublishUnmergedSourceKeyAsync(string key, DateTimeOffset? setDeadline, EventCause cause, bool ownTopic) =>
-        _publisher is { } publisher
-            ? PublishOnTopicsAsync(
-                (Publisher: publisher, Key: key, Expiration: setDeadline ?? _core.Clock.GetUtcNow(), Remove: setDeadline is null, Cause: setDeadline is not null && cause == EventCause.Write ? EventCause.None : cause),
-                static s => s.State.Remove
-                    ? s.State.Publisher.CacheRemovedAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Expiration), entryType: null, s.State.Cause)
-                    : s.State.Publisher.CacheSetAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Expiration), entryType: null, s.State.Cause),
-                ownTopic)
-            : ValueTask.FromResult(false);
+    private ValueTask<bool> PublishUnmergedSourceKeyAsync(string key, DateTimeOffset? setDeadline, EventCause cause, bool ownTopic)
+    {
+        if (_publisher is not { } publisher)
+        {
+            return ValueTask.FromResult(false);
+        }
+
+        if (setDeadline is not { } expiration)
+        {
+            return PublishOnTopicsAsync(
+                (Publisher: publisher, Key: key, Expiration: _core.Clock.GetUtcNow(), Cause: cause),
+                static s => s.State.Publisher.CacheRemovedAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Expiration), entryType: null, s.State.Cause),
+                ownTopic);
+        }
+
+        // The type of a set tells a write already.
+        return PublishOnTopicsAsync(
+            (Publisher: publisher, Key: key, Expiration: expiration, Cause: cause == EventCause.Write ? EventCause.None : cause),
+            static s => s.State.Publisher.CacheSetAsync(new RouterEntryOptions(s.State.Key, s.Topic, s.State.Expiration), entryType: null, s.State.Cause),
+            ownTopic);
+    }
 
     /// <summary>Hands the announcement to the retrier worker, so the caller never waits on the library.</summary>
     private void AnnounceFromBypass(string key, Route route, EventCause cause)
     {
-        // No local copy on any node of this cache (the cap is the cache's own setting), so there is nothing to evict elsewhere.
-        if (_registration.LocalCap <= TimeSpan.Zero)
+        // No node of this cache has a local copy to evict (the cap is the cache's own setting) or remembers a fill to take back.
+        if (_registration.LocalCap <= TimeSpan.Zero && _stored is null)
         {
             return;
         }
@@ -1360,8 +1372,8 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
     private ValueTask ClearLocalAndPublishAsync()
     {
         ClearLocal();
-        _allHeard.Add(PeerChange.Removal);
-        _batchLoads.Hear(null, PeerChange.Removal);
+        _allHeard.Add(PeerChangeKinds.Removal);
+        _batchLoads.Hear(null, PeerChangeKinds.Removal);
         return PublishClearAsync();
     }
 
@@ -1463,7 +1475,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
             _owner = owner;
             _eventName = RouterTopics.EventName(owner._registration.Name, version);
             _topic = RouterTopics.Of(_eventName);
-            Retrier = new InvalidationRetrier(owner._core, owner._registration.LocalCap, PublishRemovalAsync, PublishClearAsync, owner.CountPublishFailure);
+            Retrier = new InvalidationRetrier(owner._core, owner.RetryBudget, PublishRemovalAsync, PublishClearAsync, owner.CountPublishFailure);
         }
 
         public InvalidationRetrier Retrier { get; }
@@ -1495,6 +1507,9 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         public Route? Route { get; set; }
 
         public KeyEffect Effect { get; set; }
+
+        /// <summary>It took back a fill that may still land.</summary>
+        public bool TakesAgain { get; set; }
 
         public bool StoresValue => Effect.Deadline is not null;
 

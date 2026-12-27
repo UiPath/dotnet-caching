@@ -121,8 +121,8 @@ public sealed class InstanceListeningTests
     public async Task A_clear_or_a_merged_removal_arrives_as_the_event_it_is_from_a_side_the_node_listens_on()
     {
         var (bus, self, peer) = (new FakeBus(), new Uri("urn:self"), new Uri("urn:peer"));
-        var changed = new List<(string Key, PeerChange Change)>();
-        var allChanged = new List<PeerChange>();
+        var changed = new List<(string Key, PeerChangeKinds Change)>();
+        var allChanged = new List<PeerChangeKinds>();
         var peers = new PeerObserver(self, _evicted.Add, () => _cleared++, changed: (key, change) => changed.Add((key, change)), allChanged: allChanged.Add);
         using var source = bus.For(self).Create("src").Subscribe(new ListeningObserver(RecordSide.Src, _listening, peers));
         using var destination = bus.For(self).Create("dst").Subscribe(new ListeningObserver(RecordSide.Dst, _listening, peers));
@@ -131,7 +131,7 @@ public sealed class InstanceListeningTests
         await bus.For(peer).Create("dst").PublishAsync(Invalidated("a", "b"), TestContext.Current.CancellationToken);
 
         (_cleared, allChanged.Count).Should().Be((1, 1));
-        changed.Should().Equal(("a", PeerChange.Removal), ("b", PeerChange.Removal));
+        changed.Should().Equal(("a", PeerChangeKinds.Removal), ("b", PeerChangeKinds.Removal));
 
         // A side the node has left says nothing of the values, but its clear still empties the local tier.
         _listening.BeforeAck(InstanceStates.Acted(KeyMoveStates.Done, 3));

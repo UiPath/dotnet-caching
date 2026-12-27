@@ -399,7 +399,7 @@ public sealed class KeyMoveRouterTests(RedisFixture fixture)
         await kit.SetStateAsync(KeyMoveStates.Switching, direction: Reverse);
         using var metrics = new MeterCollector(node.CacheName);
 
-        node.Cache.StoredFills!.Hear("k", PeerChange.Removal);
+        node.Cache.StoredFills!.Hear("k", PeerChangeKinds.Removal);
         await node.Core.DrainAsync().WaitAsync(Ct);
 
         metrics.Count(RouterTelemetry.RouterFillUndone, "result", RecentFills.Refused).Should().Be(1);

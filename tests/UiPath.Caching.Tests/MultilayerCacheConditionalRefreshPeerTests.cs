@@ -75,6 +75,7 @@ public class MultilayerCacheConditionalRefreshPeerTests
         call.IsCompleted.Should().BeFalse("the caller waits for the inner write of a NotModified, which runs under the late-store guard");
         hold.SetResult();
         (await call).Should().Be("v1");
+        PeerChanges.Of(a.Published.Last()).Should().Be(PeerChangeKinds.None, "a generated value is no write");
     }
 
     [Fact]

@@ -60,5 +60,5 @@ internal sealed class VersionDeleteRetries(RouterCore core, TimeSpan life, Func<
 
     // Two racing reports may each build a worker, but GetOrAdd hands both the one it stored, and a worker starts nothing before its first report.
     private InvalidationRetrier Of(string version) =>
-        _workers.GetOrAdd(version, v => new InvalidationRetrier(core, life, (key, _) => delete(v, key), () => sweep(v), static _ => { }));
+        _workers.GetOrAdd(version, v => new InvalidationRetrier(core, () => life, (key, _) => delete(v, key), () => sweep(v), static _ => { }));
 }

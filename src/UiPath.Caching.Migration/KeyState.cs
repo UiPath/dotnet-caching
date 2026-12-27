@@ -6,7 +6,7 @@ internal sealed class KeyState : IDisposable
     private const int InvalidationBits = 32;
     private const long InvalidationStep = 1L << InvalidationBits;
     private long _generation;
-    private HeardCounts _heard;
+    private HeardCounts _heard = new(default);
 
     public SemaphoreSlim Lock { get; } = new(1, 1);
 
@@ -23,7 +23,7 @@ internal sealed class KeyState : IDisposable
 
     public void AdvanceForLocalWrite() => Interlocked.Increment(ref _generation);
 
-    public void Hear(PeerChange change) => _heard.Add(change);
+    public void Hear(PeerChangeKinds change) => _heard.Add(change);
 
     public void Dispose() => Lock.Dispose();
 }

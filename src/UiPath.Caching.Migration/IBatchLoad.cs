@@ -4,5 +4,5 @@ namespace UiPath.Caching.Migration;
 internal interface IBatchLoad
 {
     /// <summary>One caller at a time; a null <paramref name="key"/> stands for every key.</summary>
-    void Hear(string? key, PeerChange change);
+    void Hear(string? key, PeerChangeKinds change);
 }

@@ -472,18 +472,18 @@ internal sealed partial class MultilayerCache
 
         // Announced even when the write reports failure: across Redis Cluster slots it can have written some keys, and a peer
         // that drops an unchanged copy only reads it again.
-        var published = await PublishSetsAsync(setEntries).ConfigureAwait(false);
+        var published = await PublishSetsAsync(setEntries, EventCause.None).ConfigureAwait(false);
         return written && published && kept;
     }
 
     /// <summary>Every key is announced, even if one event is refused.</summary>
-    private async ValueTask<bool> PublishSetsAsync<T>(List<CacheEntryValue<T>> setEntries)
+    private async ValueTask<bool> PublishSetsAsync<T>(List<CacheEntryValue<T>> setEntries, EventCause cause)
     {
         var published = true;
         foreach (var cacheEntry in setEntries.Select(s => s.CacheEntry))
         {
             LogReplacingCachedKey(Logged(cacheEntry, typeof(T)));
-            published &= await Layered<T>().PublishSetAsync(cacheEntry).ConfigureAwait(false);
+            published &= await Layered<T>().PublishSetAsync(cacheEntry, cause: cause).ConfigureAwait(false);
         }
 
         return published;

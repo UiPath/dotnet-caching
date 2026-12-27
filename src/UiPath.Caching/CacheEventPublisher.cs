@@ -76,7 +76,7 @@ public sealed partial class CacheEventPublisher
         TopicInvalidatedAsync(topicKey, EventCause.None);
 
     internal ValueTask<bool> TopicInvalidatedAsync(TopicKey topicKey, EventCause cause) =>
-        TopicInvalidatedAsync(topicKey, PeerChanges.PropertiesOf(cause));
+        TopicInvalidatedAsync(topicKey, PropertiesOf(cause));
 
     /// <summary>Only the keys that start with <paramref name="prefix"/> were removed; a peer still drops its copies of the whole topic.</summary>
     internal ValueTask<bool> TopicInvalidatedAsync(TopicKey topicKey, string prefix) =>
@@ -99,8 +99,12 @@ public sealed partial class CacheEventPublisher
         where TOptions : struct, ICacheEntryOptions =>
         RaiseEventAsync(options, KnownEventTypes.CacheSet, entryType);
 
+    internal ValueTask<bool> CacheSetAsync<TOptions>(TOptions options, Type? entryType, EventCause cause)
+        where TOptions : struct, ICacheEntryOptions =>
+        RaiseEventAsync(options, KnownEventTypes.CacheSet, entryType, PropertiesOf(cause));
+
     /// <summary>The write counted its hash's writes and carries the fields it wrote, for a peer to add to its copy.</summary>
-    internal ValueTask<bool> CacheSetAsync<TOptions>(TOptions options, Type? entryType, long version, IReadOnlyDictionary<string, byte[]?> fields)
+    internal ValueTask<bool> CacheSetAsync<TOptions>(TOptions options, Type? entryType, long version, IReadOnlyDictionary<string, byte[]?> fields, EventCause cause)
         where TOptions : struct, ICacheEntryOptions
     {
         Dictionary<string, object?> properties = new()
@@ -112,6 +116,11 @@ public sealed partial class CacheEventPublisher
         if (EventMetadata(options.Metadata) is { } metadata)
         {
             properties[KnownFieldNames.PeerMetadataKey] = metadata;
+        }
+
+        if (PeerChanges.TextOf(cause) is { } text)
+        {
+            properties[KnownFieldNames.CauseKey] = text;
         }
 
         return RaiseEventAsync(options, KnownEventTypes.CacheSet, entryType, properties);
@@ -135,14 +144,13 @@ public sealed partial class CacheEventPublisher
 
     internal ValueTask<bool> CacheRemovedAsync<TOptions>(TOptions options, Type? entryType, EventCause cause)
         where TOptions : struct, ICacheEntryOptions =>
-        RaiseEventAsync(options, KnownEventTypes.CacheRemoved, entryType, PeerChanges.PropertiesOf(cause));
-
-    internal ValueTask<bool> CacheSetAsync<TOptions>(TOptions options, Type? entryType, EventCause cause)
-        where TOptions : struct, ICacheEntryOptions =>
-        RaiseEventAsync(options, KnownEventTypes.CacheSet, entryType, PeerChanges.PropertiesOf(cause));
+        RaiseEventAsync(options, KnownEventTypes.CacheRemoved, entryType, PropertiesOf(cause));
 
     private static IDictionary<string, string?>? EventMetadata(IDictionary<string, string?>? metadata) =>
         metadata is EntryValidators ? null : metadata;
+
+    // With broadcast off no event is built, so none needs them.
+    private IDictionary<string, object?>? PropertiesOf(EventCause cause) => _topicProvider is NullTopicProvider ? null : PeerChanges.PropertiesOf(cause);
 
     private ValueTask<bool> TopicInvalidatedAsync(TopicKey topicKey, IDictionary<string, object?>? properties)
     {

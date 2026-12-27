@@ -127,7 +127,7 @@ public abstract partial class MultilayerCacheBase
                 : FillFromInnerRead(options, mark, shape.Present(fetched.Value), policy, advance);
         }
 
-        /// <summary>Stores and announces the value, or only keeps it locally while the inner tier is disconnected.</summary>
+        /// <summary>Stores and announces a generated value, or only keeps it locally while the inner tier is disconnected.</summary>
         public async ValueTask<bool> StoreAsync(TOptions options, TValue value, bool disconnected, CachePolicy policy)
         {
             if (disconnected)
@@ -137,7 +137,7 @@ public abstract partial class MultilayerCacheBase
 
             // Written before the event, so a node it wakes reads the new value.
             var (written, kept, counted) = await SetInnerAsync(options, value, disconnected, policy, keepRefused: false).ConfigureAwait(false);
-            return written && await PublishSetAsync(options, counted).ConfigureAwait(false) && kept;
+            return written && await PublishFillAsync(options, counted).ConfigureAwait(false) && kept;
         }
 
         public async ValueTask<bool> InternalSetAsync(TOptions options, TValue value, bool disconnected, CachePolicy policy, bool keepRefused = false, ICacheEntry<TValue>? entry = null) =>
@@ -174,12 +174,15 @@ public abstract partial class MultilayerCacheBase
             }
         }
 
-        public ValueTask<bool> PublishSetAsync(TOptions options, VersionedWrite counted = default)
+        /// <summary>As <see cref="PublishSetAsync"/>, for a value that a generator made: a peer drops or refreshes its copy, but does not take it for a write.</summary>
+        public ValueTask<bool> PublishFillAsync(TOptions options, VersionedWrite counted = default) => PublishSetAsync(options, counted, EventCause.Fill);
+
+        public ValueTask<bool> PublishSetAsync(TOptions options, VersionedWrite counted = default, EventCause cause = EventCause.None)
         {
             ValueTask<bool> publishing;
             try
             {
-                publishing = shape.AnnounceSetAsync(options, counted);
+                publishing = shape.AnnounceSetAsync(options, counted, cause);
             }
             catch (Exception ex)
             {
@@ -450,7 +453,7 @@ public abstract partial class MultilayerCacheBase
                             : s.Shape.KeepLocal(s.Options, s.Value, s.Max, s.Policy));
                     });
                 return current && stored && !disconnected
-                    ? PublishSetAsync(options)
+                    ? PublishFillAsync(options)
                     : new ValueTask<bool>(stored);
             }
 
@@ -466,7 +469,7 @@ public abstract partial class MultilayerCacheBase
             {
                 case StampedWrite.Won:
                     // Written before the event, so a node it wakes reads the new value.
-                    return await PublishSetAsync(options).ConfigureAwait(false);
+                    return await PublishFillAsync(options).ConfigureAwait(false);
                 case StampedWrite.Lost:
                     var now = new StampBox();
                     if (await TryAdoptInnerAsync(originalCacheKey, entryExpiration, policy, duration, run, now, ct).ConfigureAwait(false))

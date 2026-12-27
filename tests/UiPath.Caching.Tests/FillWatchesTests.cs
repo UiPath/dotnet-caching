@@ -57,13 +57,13 @@ public class FillWatchesTests
         watches.Begin("a:4", topic: cleared);
 
         watches.ChangedAll();
-        watches.HeardAll(cleared, PeerChange.Removal, "a:");
+        watches.HeardAll(cleared, PeerChangeKinds.Removal, "a:");
 
-        watches.HeardSince("a:1", hit).Should().Be(PeerChange.Removal);
-        watches.HeardSince("b:1", otherKey).Should().Be(PeerChange.None);
-        watches.HeardSince("a:2", otherTopic).Should().Be(PeerChange.None);
-        watches.HeardSince("a:3", noTopic).Should().Be(PeerChange.Removal);
-        watches.HeardSince("a:4", mixed).Should().Be(PeerChange.Removal, "its fills name two topics");
+        watches.HeardSince("a:1", hit).Should().Be(PeerChangeKinds.Removal);
+        watches.HeardSince("b:1", otherKey).Should().Be(PeerChangeKinds.None);
+        watches.HeardSince("a:2", otherTopic).Should().Be(PeerChangeKinds.None);
+        watches.HeardSince("a:3", noTopic).Should().Be(PeerChangeKinds.Removal);
+        watches.HeardSince("a:4", mixed).Should().Be(PeerChangeKinds.Removal, "its fills name two topics");
     }
 
     [Fact]

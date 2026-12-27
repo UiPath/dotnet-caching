@@ -134,12 +134,12 @@ public sealed class PeerObserverTests
             Type = KnownEventTypes.CacheRemoved,
             Data = new CacheEventData("k", new Dictionary<string, object?> { [KnownFieldNames.CauseKey] = Json("\"\\ud800\"") }),
         };
-        var changes = new List<PeerChange>();
+        var changes = new List<PeerChangeKinds>();
 
         new PeerObserver(Own, key => _log.Add($"evict:{key}"), () => _log.Add("clear"), changed: (_, change) => changes.Add(change)).OnNext(removed);
 
         _log.Should().Equal("evict:k");
-        changes.Should().Equal(PeerChange.Removal);
+        changes.Should().Equal(PeerChangeKinds.Removal);
     }
 
     [Fact]

@@ -195,7 +195,7 @@ internal sealed partial class MultilayerCache
             }
         }
 
-        public ValueTask<bool> AnnounceSetAsync(CacheEntryOptions options, VersionedWrite counted) => cache._eventPublisher.CacheSetAsync(options, typeof(T));
+        public ValueTask<bool> AnnounceSetAsync(CacheEntryOptions options, VersionedWrite counted, EventCause cause) => cache._eventPublisher.CacheSetAsync(options, typeof(T), cause);
 
         private static async ValueTask<ICacheEntry<T?>> ReadStampedForAdoptionAsync(IStampedTier tier, CacheEntryOptions options, CachePolicy policy, StampBox stamp)
         {

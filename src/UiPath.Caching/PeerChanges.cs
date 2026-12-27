@@ -10,46 +10,44 @@ internal static class PeerChanges
     private const string RefreshCause = "refresh";
     private const string UndoCause = "undo";
 
-    // Shared by every event of the cause: nothing changes the properties of an event after it is made.
-    private static readonly Dictionary<string, object?> WriteProperties = Properties(WriteCause);
-    private static readonly Dictionary<string, object?> FillProperties = Properties(FillCause);
-    private static readonly Dictionary<string, object?> RefreshProperties = Properties(RefreshCause);
-    private static readonly Dictionary<string, object?> UndoProperties = Properties(UndoCause);
+    /// <summary>New ones for each event, since an event factory may add to them.</summary>
+    public static IDictionary<string, object?>? PropertiesOf(EventCause cause) => TextOf(cause) is { } text ? Properties(text) : null;
 
-    public static IDictionary<string, object?>? PropertiesOf(EventCause cause) => cause switch
+    /// <summary>The value of <see cref="KnownFieldNames.CauseKey"/>; null for an event that names no cause.</summary>
+    public static string? TextOf(EventCause cause) => cause switch
     {
-        EventCause.Write => WriteProperties,
-        EventCause.Fill => FillProperties,
-        EventCause.Refresh => RefreshProperties,
-        EventCause.Undo => UndoProperties,
+        EventCause.Write => WriteCause,
+        EventCause.Fill => FillCause,
+        EventCause.Refresh => RefreshCause,
+        EventCause.Undo => UndoCause,
         _ => null,
     };
 
-    public static PeerChange Of(ICacheEvent value)
+    public static PeerChangeKinds Of(ICacheEvent value)
     {
         switch (TextOf(value, KnownFieldNames.CauseKey))
         {
             case WriteCause:
-                return PeerChange.Write;
+                return PeerChangeKinds.Write;
             case FillCause or RefreshCause:
-                return PeerChange.None;
+                return PeerChangeKinds.None;
             case UndoCause:
-                return PeerChange.Undo;
+                return PeerChangeKinds.Undo;
         }
 
         if (Is(value, KnownEventTypes.CacheRemoved) || Is(value, KnownEventTypes.TopicInvalidated))
         {
-            return PeerChange.Removal;
+            return PeerChangeKinds.Removal;
         }
 
-        return Is(value, KnownEventTypes.CacheSet) ? PeerChange.Write : PeerChange.None;
+        return Is(value, KnownEventTypes.CacheSet) ? PeerChangeKinds.Write : PeerChangeKinds.None;
     }
 
     /// <summary>What the keys that an invalidated topic is about start with; empty for all of them.</summary>
     public static string PrefixOf(ICacheEvent value) => TextOf(value, KnownFieldNames.PrefixKey) ?? string.Empty;
 
     // The version without a value is for 3.1.x nodes, which take a removal with other properties for a refresh, and a set for no write.
-    private static Dictionary<string, object?> Properties(string cause) => new(StringComparer.Ordinal) { [KnownFieldNames.CauseKey] = cause, [KnownFieldNames.VersionKey] = null };
+    private static Dictionary<string, object?> Properties(string cause) => new(2, StringComparer.Ordinal) { [KnownFieldNames.CauseKey] = cause, [KnownFieldNames.VersionKey] = null };
 
     // In process the text arrives as it was sent; after a decode an unknown property stays a JsonElement.
     private static string? TextOf(ICacheEvent value, string name)

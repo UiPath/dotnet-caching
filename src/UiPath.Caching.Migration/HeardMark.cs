@@ -6,8 +6,8 @@ internal readonly record struct HeardMark(long Removals, long Writes, long Undos
     public static HeardMark operator +(HeardMark left, HeardMark right) =>
         new(left.Removals + right.Removals, left.Writes + right.Writes, left.Undos + right.Undos);
 
-    public PeerChange Since(HeardMark earlier) =>
-        (Removals != earlier.Removals ? PeerChange.Removal : PeerChange.None)
-        | (Writes != earlier.Writes ? PeerChange.Write : PeerChange.None)
-        | (Undos != earlier.Undos ? PeerChange.Undo : PeerChange.None);
+    public PeerChangeKinds Since(HeardMark earlier) =>
+        (Removals != earlier.Removals ? PeerChangeKinds.Removal : PeerChangeKinds.None)
+        | (Writes != earlier.Writes ? PeerChangeKinds.Write : PeerChangeKinds.None)
+        | (Undos != earlier.Undos ? PeerChangeKinds.Undo : PeerChangeKinds.None);
 }

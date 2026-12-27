@@ -11,6 +11,8 @@ public class FillAfterPeerRemoveTests
 
     private static readonly CachePolicy Background = new() { DistributedExpiration = TimeSpan.FromMinutes(10), LocalExpiration = TimeSpan.FromMinutes(10), BackgroundDistributedWrite = true };
 
+    private static readonly CachePolicy FailSafe = new() { DistributedExpiration = TimeSpan.FromMinutes(10), LocalExpiration = TimeSpan.FromMinutes(10), FailSafeEnabled = true, FailSafeDistributedEnabled = true };
+
     private readonly List<TaskCompletionSource> _gates = [];
     private readonly ManualTimeProvider _clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
@@ -299,14 +301,14 @@ public class FillAfterPeerRemoveTests
 
         await b.Cache.SetManyAsync<string>([new("x", empty), new("y", empty)], default, Policy, Ct);
         await plain.Cache.SetManyAsync<string>([new("x", empty), new("x", full), new("y", full)], default, Policy, Ct);
-        PeerChanges.Of(b.Published.Single()).Should().Be(PeerChange.Write, "an empty hash was stored");
-        PeerChanges.Of(plain.Published.Single()).Should().Be(PeerChange.Write, "the last value of a key counts");
+        PeerChanges.Of(b.Published.Single()).Should().Be(PeerChangeKinds.Write, "an empty hash was stored");
+        PeerChanges.Of(plain.Published.Single()).Should().Be(PeerChangeKinds.Write, "the last value of a key counts");
         peers.Deliver(a, b.Published.Single());
         peers.Deliver(a, plain.Published.Single());
         a.Cache.StoredFills!.Count.Should().Be(1);
 
         await plain.Cache.SetManyAsync<string>([new("x", full), new("x", empty), new("y", full)], default, Policy, Ct);
-        PeerChanges.Of(plain.Published[^1]).Should().Be(PeerChange.Removal);
+        PeerChanges.Of(plain.Published[^1]).Should().Be(PeerChangeKinds.Removal);
     }
 
     [Theory]
@@ -319,7 +321,7 @@ public class FillAfterPeerRemoveTests
 
         await node.Cache.SetManyAsync<string>([new("x", removes ? "new" : null), new("x", removes ? null : "new"), new("y", "new")], Policy, Ct);
 
-        PeerChanges.Of(node.Published.Single()).Should().Be(removes ? PeerChange.Removal : PeerChange.Write);
+        PeerChanges.Of(node.Published.Single()).Should().Be(removes ? PeerChangeKinds.Removal : PeerChangeKinds.Write);
     }
 
     [Theory]
@@ -353,7 +355,7 @@ public class FillAfterPeerRemoveTests
 
         await SpinAsync(() => Volatile.Read(ref sent));
         CachePeers.BackgroundOf(cache).HeardAll();
-        CachePeers.BackgroundOf(cache).HeardChange(new TopicKey("another"), PeerChange.Removal);
+        CachePeers.BackgroundOf(cache).HeardChange(new TopicKey("another"), PeerChangeKinds.Removal);
         landing.SetResult();
         await load;
 
@@ -617,13 +619,15 @@ public class FillAfterPeerRemoveTests
     }
 
     [Theory]
-    [InlineData("write", nameof(PeerChange.Write))]
-    [InlineData("merge", nameof(PeerChange.Write))]
-    [InlineData("empty", nameof(PeerChange.Removal))]
-    [InlineData("renew", nameof(PeerChange.None))]
-    [InlineData("renew expiry", nameof(PeerChange.None))]
-    [InlineData("delete", nameof(PeerChange.Removal))]
-    [InlineData("fields", nameof(PeerChange.Removal))]
+    [InlineData("write", nameof(PeerChangeKinds.Write))]
+    [InlineData("merge", nameof(PeerChangeKinds.Write))]
+    [InlineData("merge of metadata", nameof(PeerChangeKinds.Write))]
+    [InlineData("empty", nameof(PeerChangeKinds.Removal))]
+    [InlineData("empty with metadata", nameof(PeerChangeKinds.Removal))]
+    [InlineData("renew", nameof(PeerChangeKinds.None))]
+    [InlineData("renew expiry", nameof(PeerChangeKinds.None))]
+    [InlineData("delete", nameof(PeerChangeKinds.Removal))]
+    [InlineData("fields", nameof(PeerChangeKinds.Removal))]
     public async Task A_change_of_a_hash_through_the_migration_surface_tells_its_cause(string change, string told)
     {
         using var peers = new PeerCluster(_clock) { AutoDeliver = false };
@@ -635,6 +639,8 @@ public class FillAfterPeerRemoveTests
         {
             "write" => await Migration().WriteAsync("k", fields, new HashCacheEntryOptions(SetOption: HashCacheSetOption.KeyReplace), Policy, Ct),
             "merge" => await Migration().WriteAsync("k", fields, new HashCacheEntryOptions(SetOption: HashCacheSetOption.HashReplace), Policy, Ct),
+            "merge of metadata" => await Migration().WriteAsync("k", new Dictionary<string, string?>(), new HashCacheEntryOptions(Metadata: new Dictionary<string, string?> { ["m"] = "1" }, SetOption: HashCacheSetOption.HashReplace), Policy, Ct),
+            "empty with metadata" => await Migration().WriteAsync("k", new Dictionary<string, string?>(), new HashCacheEntryOptions(Metadata: new Dictionary<string, string?> { ["m"] = "1" }, SetOption: HashCacheSetOption.KeyReplace), Policy, Ct),
             "empty" => await Migration().WriteAsync("k", new Dictionary<string, string?>(), new HashCacheEntryOptions(SetOption: HashCacheSetOption.KeyReplace), Policy, Ct),
             "renew" => await Migration().RenewAsync<string>("k", new HashCacheEntryOptions(), Policy, Ct),
             "renew expiry" => await Migration().RenewExpiryAsync<string>("k", new HashCacheEntryOptions(), Policy, Ct),
@@ -646,7 +652,7 @@ public class FillAfterPeerRemoveTests
 
         peers.Deliver(a, sent);
 
-        if (told == nameof(PeerChange.Removal))
+        if (told == nameof(PeerChangeKinds.Removal))
         {
             await SpinAsync(() => peers.Redis.Fields() is null && a.Published.Count == 1);
             return;
@@ -710,6 +716,32 @@ public class FillAfterPeerRemoveTests
 
         peers.Store.Values.Should().BeEmpty();
         a.Local.TryGetValue("k", out _).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_generated_value_that_is_announced_is_told_as_a_fill(bool anchored)
+    {
+        using var peers = new CachePeers(_clock) { AutoDeliver = false, StaleCopies = true };
+        var (a, b) = (peers.Add("a"), peers.Add("b"));
+        a.Inner.TakesAnchor = b.Inner.TakesAnchor = anchored;
+        await a.Cache.GetOrAddAsync<string>(Key, _ => Task.FromResult<string?>("mine"), Policy, Ct);
+        peers.Store.RemoveQuietly("k");
+        peers.Store.Stale["k"] = ("older", _clock.GetUtcNow().AddSeconds(-1), _clock.GetUtcNow().AddMinutes(5));
+
+        await b.Cache.GetOrAddAsync<string>(Key, _ => Task.FromResult<string?>("theirs"), FailSafe, Ct);
+
+        var set = b.Published.Should().ContainSingle().Subject;
+        set.Type.Should().Be(KnownEventTypes.CacheSet);
+        PeerChanges.Of(set).Should().Be(PeerChangeKinds.None);
+
+        // A peer's fill and its undo leave the fill of this node, which either of the two would have found.
+        peers.Deliver(a, set);
+        await a.Settled();
+        a.Cache.StoredFills!.Hear("k", PeerChangeKinds.Undo);
+        a.Cache.StoredFills.Undoing.Should().Be(0);
+        a.Cache.StoredFills.Count.Should().Be(1);
     }
 
     [Fact]

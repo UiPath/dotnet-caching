@@ -21,8 +21,8 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
     /// <summary>A stored null reads as found, for a registration with <see cref="RouterCacheRegistration{T}.CacheNulls"/>.</summary>
     public bool CacheNulls { get; init; }
 
-    /// <summary>Tells the peers that a key written again after an outage has landed.</summary>
-    public Func<string, ValueTask>? Landed { get; init; }
+    /// <summary>Asked as a write or removal of a key is noted during an outage: what to run once it has landed.</summary>
+    public Func<string, EventCause, Func<ValueTask>>? Noted { get; init; }
 
     public TimeSpan? SettleWithin => settleWithin();
 
@@ -361,8 +361,8 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
             using var lease = writePolicy();
             var current = _hold ??= HoldNow;
             var window = remove
-                ? notes.NoteRemoval<T>(cacheKey, lease.Policy, current, LandedOf(key), cancellationToken)
-                : notes.NoteWrite(cacheKey, value, deadline ?? DateTimeOffset.MaxValue, lease.Policy, current, LandedOf(key), cancellationToken);
+                ? notes.NoteRemoval<T>(cacheKey, lease.Policy, current, Noted?.Invoke(key, EventCause.None), cancellationToken)
+                : notes.NoteWrite(cacheKey, value, deadline ?? DateTimeOffset.MaxValue, lease.Policy, current, Noted?.Invoke(key, EventCause.Write), cancellationToken);
             if (window is not { } kept)
             {
                 return false;
@@ -376,8 +376,6 @@ internal sealed class LibraryPathClient<T>(IMigrationCache store, IConnectionSta
             return false;
         }
     }
-
-    private Func<ValueTask>? LandedOf(string key) => Landed is { } landed ? () => landed(key) : null;
 
     private WriteHold HoldNow()
     {

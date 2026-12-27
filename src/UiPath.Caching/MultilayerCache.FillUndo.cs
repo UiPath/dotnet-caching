@@ -74,11 +74,11 @@ internal sealed partial class MultilayerCache
         }
     }
 
-    private sealed class StringUndo<T> : FillUndo
+    private sealed class StringUndo<T> : IFillUndo
     {
         public static readonly StringUndo<T> Instance = new();
 
-        public override Task<string> UndoAsync(MultilayerCacheBase cache, RecentFills.Due due, CancellationToken token) =>
+        public Task<string> UndoAsync(MultilayerCacheBase cache, RecentFills.Due due, CancellationToken token) =>
             ((MultilayerCache)cache).UndoFillAsync<T>(due, token);
     }
 }

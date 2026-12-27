@@ -104,7 +104,7 @@ internal sealed class RecentFills(TimeProvider clock, Action<Func<CancellationTo
             }
 
             _index ??= [with(StringComparer.Ordinal)];
-            var heard = PeerChange.None;
+            var heard = PeerChangeKinds.None;
             if (_index.TryGetValue(key, out var slot))
             {
                 if (!won)
@@ -191,9 +191,9 @@ internal sealed class RecentFills(TimeProvider clock, Action<Func<CancellationTo
     }
 
     /// <summary>What a peer did to the key: a store it may have made out of date is taken back in the background, once for each time it was remembered.</summary>
-    public void Hear(string key, PeerChange change)
+    public void Hear(string key, PeerChangeKinds change)
     {
-        if (change == PeerChange.None || !Any)
+        if (change == PeerChangeKinds.None || !Any)
         {
             return;
         }
@@ -212,7 +212,7 @@ internal sealed class RecentFills(TimeProvider clock, Action<Func<CancellationTo
         Start(starts, dropped);
     }
 
-    /// <summary>As <see cref="Hear(string, PeerChange)"/>, for a write or removal by this node that was sent at <paramref name="mark"/> and has landed: a store remembered since that asked for no absent key may have landed over it.</summary>
+    /// <summary>As <see cref="Hear(string, PeerChangeKinds)"/>, for a write or removal by this node that was sent at <paramref name="mark"/> and has landed: a store remembered since that asked for no absent key may have landed over it.</summary>
     public void HearOwn(string key, long mark)
     {
         if (!Any)
@@ -226,7 +226,7 @@ internal sealed class RecentFills(TimeProvider clock, Action<Func<CancellationTo
         {
             if (_index is { } index && index.TryGetValue(key, out var slot) && _slots[slot].Order > mark)
             {
-                Hear(slot, PeerChange.Write, clock.GetTimestamp(), ref starts, ref dropped);
+                Hear(slot, PeerChangeKinds.Write, clock.GetTimestamp(), ref starts, ref dropped);
                 Publish();
             }
         }
@@ -234,10 +234,10 @@ internal sealed class RecentFills(TimeProvider clock, Action<Func<CancellationTo
         Start(starts, dropped);
     }
 
-    /// <summary>As <see cref="Hear(string, PeerChange)"/>, for every store remembered for the topic whose key starts with <paramref name="prefix"/>.</summary>
-    public void HearAll(PeerChange change, TopicKey topic = default, string prefix = "")
+    /// <summary>As <see cref="Hear(string, PeerChangeKinds)"/>, for every store remembered for the topic whose key starts with <paramref name="prefix"/>.</summary>
+    public void HearAll(PeerChangeKinds change, TopicKey topic = default, string prefix = "")
     {
-        if (change == PeerChange.None || !Any)
+        if (change == PeerChangeKinds.None || !Any)
         {
             return;
         }
@@ -280,11 +280,11 @@ internal sealed class RecentFills(TimeProvider clock, Action<Func<CancellationTo
         }
     }
 
-    private void Hear(int slot, PeerChange change, long now, ref int starts, ref int dropped)
+    private void Hear(int slot, PeerChangeKinds change, long now, ref int starts, ref int dropped)
     {
         var heard = _slots[slot].Heard |= change;
-        var written = heard.HasFlag(PeerChange.Write) && (_slots[slot].Overwrites || heard.HasFlag(PeerChange.Undo));
-        if (written || heard.HasFlag(PeerChange.Removal))
+        var written = heard.HasFlag(PeerChangeKinds.Write) && (_slots[slot].Overwrites || heard.HasFlag(PeerChangeKinds.Undo));
+        if (written || heard.HasFlag(PeerChangeKinds.Removal))
         {
             Queue(slot, now, ref starts, ref dropped);
         }
@@ -449,7 +449,7 @@ internal sealed class RecentFills(TimeProvider clock, Action<Func<CancellationTo
         public TopicKey Topic;
         public long At;
         public long Order;
-        public PeerChange Heard;
+        public PeerChangeKinds Heard;
         public bool Overwrites;
         public int Previous;
         public int Next;

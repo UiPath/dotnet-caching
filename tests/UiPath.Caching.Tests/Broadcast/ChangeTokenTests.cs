@@ -961,8 +961,10 @@ public sealed class ChangeTokenTests : IAsyncLifetime
         Sut.Metadata.Should().BeNull();
     }
 
-    [Fact]
-    public async Task A_published_event_that_never_left_the_process_applies_as_a_peer_update()
+    [Theory]
+    [InlineData("None")]
+    [InlineData("Fill")]
+    public async Task A_published_event_that_never_left_the_process_applies_as_a_peer_update(string cause)
     {
         CacheEventData? published = null;
         CacheEventData Capture(CacheEventData data)
@@ -978,7 +980,7 @@ public sealed class ChangeTokenTests : IAsyncLifetime
         topics.Create(Arg.Any<TopicKey>()).PublishAsync(Arg.Any<ICacheEvent>(), Arg.Any<CancellationToken>()).Returns(true);
         var options = new CacheEntryOptions { CacheKey = new CacheKey(_key), TopicKey = "t", Metadata = new Dictionary<string, string?> { ["m"] = "v" } };
         await new CacheEventPublisher("cache", topics, factory, NullLogger.Instance)
-            .CacheSetAsync(options, typeof(string), 7, new Dictionary<string, byte[]?> { ["a"] = [1, 2], ["b"] = null });
+            .CacheSetAsync(options, typeof(string), 7, new Dictionary<string, byte[]?> { ["a"] = [1, 2], ["b"] = null }, Enum.Parse<EventCause>(cause));
         PeerUpdate? seen = null;
         ((IPeerAwareToken)Sut).PeerUpdateHandler = update =>
         {
@@ -993,6 +995,7 @@ public sealed class ChangeTokenTests : IAsyncLifetime
         seen.Fields["a"].Should().Equal(1, 2);
         seen.Fields["b"].Should().BeNull();
         seen.Metadata.Should().Equal(new Dictionary<string, string?> { ["m"] = "v" });
+        published!.Properties!.ContainsKey(KnownFieldNames.CauseKey).Should().Be(cause == "Fill");
     }
 
     [Fact]

@@ -2,7 +2,7 @@ namespace UiPath.Caching;
 
 /// <summary>What a peer's event says about a value that was generated before it.</summary>
 [Flags]
-internal enum PeerChange
+internal enum PeerChangeKinds
 {
     None = 0,
     Removal = 1,

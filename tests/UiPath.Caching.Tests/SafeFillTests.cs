@@ -270,6 +270,7 @@ public class SafeFillTests
         await b.Settled();
 
         b.Published.Should().HaveCount(announced + 1);
+        PeerChanges.Of(b.Published.Last()).Should().Be(PeerChangeKinds.None, "a generated value is no write");
     }
 
     [Fact]

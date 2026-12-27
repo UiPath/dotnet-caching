@@ -108,9 +108,9 @@ internal sealed partial class MultilayerHashCache
             return new(ret, counted, version);
         }
 
-        public ValueTask<bool> AnnounceSetAsync(InternalHashCacheEntryOptions options, VersionedWrite counted) =>
+        public ValueTask<bool> AnnounceSetAsync(InternalHashCacheEntryOptions options, VersionedWrite counted, EventCause cause) =>
             counted.Fields is { } fields && counted.Version > 0
-                ? cache._eventPublisher.CacheSetAsync(options, typeof(T), counted.Version, fields)
-                : cache._eventPublisher.CacheSetAsync(options, typeof(T));
+                ? cache._eventPublisher.CacheSetAsync(options, typeof(T), counted.Version, fields, cause)
+                : cache._eventPublisher.CacheSetAsync(options, typeof(T), cause);
     }
 }
