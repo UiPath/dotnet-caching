@@ -11,6 +11,7 @@ namespace UiPath.Caching.Migration.Tests;
 public sealed class CutoverKeyMoveTests : RouterTestBase
 {
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan AlertAfter = TimeSpan.FromSeconds(60);
 
     private readonly FakeCutoverStore _store = new();
     private readonly FakeMoveRecord _move = new();
@@ -657,6 +658,8 @@ public sealed class CutoverKeyMoveTests : RouterTestBase
         _store.DuringStateRead = () => cutovers.EvaluateCutovers();
         (await cutovers.RefreshAsync(Ct)).Should().BeTrue();
         cutovers.EvaluateCutovers();
+        Clock.Advance(AlertAfter);
+        cutovers.EvaluateCutovers();
 
         _alerts.Should().BeEmpty("the switch alone keeps the group there");
         Warnings(logger).Should().BeEmpty();
@@ -672,7 +675,12 @@ public sealed class CutoverKeyMoveTests : RouterTestBase
         _move.Record = Record(KeyMoveStates.Preparing);
         _store.Set("g", SwitchRead.Switched);
 
-        _store.DuringStateRead = () => cutovers.EvaluateCutovers();
+        _store.DuringStateRead = () =>
+        {
+            cutovers.EvaluateCutovers();
+            Clock.Advance(AlertAfter);
+            cutovers.EvaluateCutovers();
+        };
         await PassAsync(cutovers);
 
         _alerts.Should().BeEmpty();
@@ -689,8 +697,11 @@ public sealed class CutoverKeyMoveTests : RouterTestBase
 
         _move.Record = Record(KeyMoveStates.Copying);
         await PassAsync(cutovers);
+        Clock.Advance(AlertAfter);
+        await PassAsync(cutovers);
         await PassAsync(cutovers);
         _move.Record = Record(KeyMoveStates.Done);
+        Clock.Advance(AlertAfter);
         await PassAsync(cutovers);
 
         var alert = _alerts.Should().ContainSingle().Subject;
@@ -702,10 +713,51 @@ public sealed class CutoverKeyMoveTests : RouterTestBase
         await PassAsync(cutovers);
         _cutOver = false;
         await PassAsync(cutovers);
+        Clock.Advance(AlertAfter);
+        await PassAsync(cutovers);
         await PassAsync(cutovers);
 
         _alerts.Should().HaveCount(2, "the setting came and went again");
         Warnings(logger).Should().HaveCount(2);
+    }
+
+    // A node may answer no until it has read its own node list, so each start would raise the alert.
+    [Fact]
+    public async Task A_setting_that_says_yes_within_a_minute_of_the_start_raises_no_alert()
+    {
+        var logger = new RecordingLogger();
+        _move.Record = Record(KeyMoveStates.Done);
+        var cutovers = Coordinator(logger: logger);
+        await PassAsync(cutovers);
+        Clock.Advance(AlertAfter - TimeSpan.FromSeconds(1));
+        await PassAsync(cutovers);
+        cutovers.GroupFor("g").Applied.Should().BeTrue("the group is on the library path all the time");
+
+        Set(cutovers, true);
+        Clock.Advance(AlertAfter);
+        await PassAsync(cutovers);
+
+        _alerts.Should().BeEmpty();
+        Warnings(logger).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task The_wait_for_the_alert_begins_again_after_a_yes_and_ends_at_a_minute()
+    {
+        _move.Record = Record(KeyMoveStates.Done);
+        var cutovers = Coordinator();
+        await PassAsync(cutovers);
+        Clock.Advance(AlertAfter - TimeSpan.FromSeconds(1));
+        Set(cutovers, true);
+        Set(cutovers, false);
+
+        Clock.Advance(AlertAfter - TimeSpan.FromSeconds(1));
+        cutovers.EvaluateCutovers();
+        _alerts.Should().BeEmpty("the setting said yes in between");
+
+        Clock.Advance(TimeSpan.FromSeconds(1));
+        cutovers.EvaluateCutovers();
+        _alerts.Should().ContainSingle();
     }
 
     [Fact]
@@ -717,10 +769,14 @@ public sealed class CutoverKeyMoveTests : RouterTestBase
         var cutovers = Coordinator(setting: setting);
         cutovers.EvaluateCutovers();
         await cutovers.RefreshAsync(Ct);
+        Clock.Advance(AlertAfter);
+        cutovers.EvaluateCutovers();
         _alerts.Should().BeEmpty("the setting may still say yes");
 
         fails = true;
         await setting.RefreshAsync(Ct);
+        cutovers.EvaluateCutovers();
+        Clock.Advance(AlertAfter);
         cutovers.EvaluateCutovers();
         _alerts.Should().ContainSingle("a flag that does not exist fails every read");
 
@@ -729,6 +785,8 @@ public sealed class CutoverKeyMoveTests : RouterTestBase
         cutovers.EvaluateCutovers();
         fails = true;
         await setting.RefreshAsync(Ct);
+        cutovers.EvaluateCutovers();
+        Clock.Advance(AlertAfter);
         cutovers.EvaluateCutovers();
         _alerts.Should().ContainSingle("a failed read keeps the yes before it");
     }
@@ -740,6 +798,8 @@ public sealed class CutoverKeyMoveTests : RouterTestBase
         var cutovers = Coordinator(moves: new MoveRoutes([new GroupRegistration("g", false, true)], _move.ReadAsync, _ => throw new InvalidOperationException("handler")));
 
         cutovers.EvaluateCutovers();
+        (await cutovers.RefreshAsync(Ct)).Should().BeTrue();
+        Clock.Advance(AlertAfter);
 
         (await cutovers.RefreshAsync(Ct)).Should().BeTrue();
         cutovers.GroupFor("g").Applied.Should().BeTrue();
@@ -755,6 +815,8 @@ public sealed class CutoverKeyMoveTests : RouterTestBase
         await SettledAsync(node);
         await node.Core.Cutovers!.RefreshAsync(Ct);
         await node.Cache.TryGetAsync("other", Ct);
+        Clock.Advance(AlertAfter);
+        node.EvaluateCutovers();
 
         AssertNoSourceCall(node);
         _move.Reads.Should().BeEmpty();
@@ -773,6 +835,8 @@ public sealed class CutoverKeyMoveTests : RouterTestBase
         node.SourceBackend.Writes.Should().Be(1);
         _move.Reads.Should().BeEmpty();
         _store.Log.Should().Equal("read:g", "nodes");
+        Clock.Advance(AlertAfter);
+        node.EvaluateCutovers();
         _alerts.Should().BeEmpty();
     }
 

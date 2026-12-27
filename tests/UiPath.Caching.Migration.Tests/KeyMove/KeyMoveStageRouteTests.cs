@@ -18,6 +18,8 @@ public sealed class KeyMoveStageRouteTests(RedisFixture fixture)
 
     private const string DeadConnection = "127.0.0.1:1,abortConnect=false,connectTimeout=100";
 
+    private static readonly TimeSpan AlertAfter = TimeSpan.FromSeconds(60);
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private string Endpoint => $"{fixture.ConnectionString},defaultDatabase={Database}";
@@ -41,6 +43,10 @@ public sealed class KeyMoveStageRouteTests(RedisFixture fixture)
         }
 
         host.SourceCalls.Should().Be(0);
+        host.Alerts.Should().NotContain(alert => alert.Code == "cutover_setting_missing", "the setting may only be late");
+        host.Clock.Advance(AlertAfter);
+        host.Cutovers.EvaluateCutovers();
+        await ClusterKit.UntilAsync(() => Task.FromResult(host.Alerts.Any(alert => alert.Code == "cutover_setting_missing")));
         host.Alerts.Where(alert => alert.Code == "cutover_setting_missing").Should().ContainSingle().Which.Group.Should().Be(MovingCacheHost.Group);
     }
 
@@ -90,6 +96,8 @@ public sealed class KeyMoveStageRouteTests(RedisFixture fixture)
 
         (await SetValueAsync(host, MovingCacheHost.CacheId, "fresh", 1)).Should().BeTrue();
         host.SourceCalls.Should().Be(1);
+        host.Clock.Advance(AlertAfter);
+        host.Cutovers.EvaluateCutovers();
         host.Alerts.Should().NotContain(alert => alert.Code == "cutover_setting_missing");
     }
 

@@ -20,6 +20,9 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
 
     private static readonly TimeSpan StreamReaderLogEvery = TimeSpan.FromMinutes(10);
 
+    // A setting that waits for something, such as the node list, says no for the first seconds of every node.
+    private static readonly TimeSpan HeldByMoveWait = TimeSpan.FromSeconds(60);
+
     private readonly Dictionary<string, GroupCutover> _byName = [with(StringComparer.Ordinal)];
     private readonly HashSet<string> _failedPredicate = [];
     private readonly Lock _evaluating = new();
@@ -460,7 +463,7 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
 
         // A setting that has not answered yet may still say yes; one that only fails does not exist.
         var reading = CutoverSetting.Get(group.Group);
-        if (group.TakeHeldByMove(reading.Read ? !reading.Value : reading.Failed))
+        if (group.TakeHeldByMove(reading.Read ? !reading.Value : reading.Failed, core.Clock, HeldByMoveWait))
         {
             LogHeldByMove(group.Group);
             moves.TellSettingMissing(group.Group);

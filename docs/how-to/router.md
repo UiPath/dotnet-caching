@@ -383,7 +383,7 @@ A group whose [key move](key-move.md) is not at `Off`, in either direction, is o
 - A node that starts while the record is missing cannot tell a lost record from a move that never began, so keep the cutover setting on.
 - Back at `Off` the settings decide again. The source is used only after a later read finds `Off` once more. A record that is gone by then does not confirm it.
 - A group of an instance move is always on the library path, because that move starts only after a finished key move.
-- When only the key move holds the group, because the cutover setting is off or missing, the node logs a warning and raises the `cutover_setting_missing` alert once.
+- When only the key move holds the group, because the cutover setting is off or missing, the node logs a warning and raises the `cutover_setting_missing` alert once. It does so after 60 seconds without a yes, so a setting that is only late at the start of a node raises nothing.
 - A key move alone records no switch and opens no format gate. A node that only its key move holds advertises `cut=<group>`, since it cannot reach the source, but its [acknowledgement record](#acknowledgement) does not agree to the switch. So no other node records the switch either, until the cutover setting is on everywhere.
 - Leave the cutover setting on after `Done`. A build without the key move registration does not know the stage, and a router without `UseCutoverWhen` does not read it. Never deploy such a build after `Done`.
 
