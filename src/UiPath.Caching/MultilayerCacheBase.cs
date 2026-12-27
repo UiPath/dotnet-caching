@@ -101,7 +101,8 @@ public abstract partial class MultilayerCacheBase : IDisposable
             cacheName,
             logger,
             telemetryProvider,
-            clock);
+            clock,
+            remove: _memoryCache.Remove);
         BatchChunkSize = Math.Max(1, redisOptions?.BatchChunkSize ?? InMemoryRedisCacheOptions.DefaultBatchChunkSize);
         BatchConcurrentChunks = Math.Max(1, redisOptions?.BatchConcurrentChunks ?? InMemoryRedisCacheOptions.DefaultBatchConcurrentChunks);
         BatchTopicInvalidationThreshold = redisOptions?.BatchTopicInvalidationThreshold;
@@ -273,8 +274,40 @@ public abstract partial class MultilayerCacheBase : IDisposable
     /// <summary>Taken before an inner read of the key whose value may be kept locally; peers' writes on <paramref name="topic"/> after it refuse the fill.</summary>
     private protected long MarkInnerRead(string key, TopicKey topic)
     {
-        _peerWrites?.Watch(topic);
-        return _background.Mark(key);
+        if (_peerWrites is null)
+        {
+            return _background.Mark(key);
+        }
+
+        // Marked before the check: a topic that ends after it moves the mark.
+        _background.Track();
+        var mark = _background.Mark(key);
+        return _peerWrites.Watch(topic) ? mark : BackgroundWrites.Untracked;
+    }
+
+    /// <summary>Taken before a write of a key of <paramref name="topic"/>: the last peer's change heard. <see cref="BackgroundWrites.Unheard"/> when peers are not heard yet: the write keeps no local copy.</summary>
+    private protected long LastHeard(TopicKey topic)
+    {
+        // Read before the check: a topic that ends after it moves the number.
+        var heard = _background.LastHeard;
+        return _peerWrites?.Hears(topic) != false ? heard : BackgroundWrites.Unheard;
+    }
+
+    /// <summary>Whether peers' writes are heard before a background write of a key of <paramref name="topic"/>; when not yet, it goes in the foreground.</summary>
+    private protected bool HearsPeersInBackground(TopicKey topic)
+    {
+        if (_peerWrites?.Hears(topic) != false)
+        {
+            return true;
+        }
+
+        if (_background.TakesAny)
+        {
+            // In the order all the same: the next background write of the key waits for it.
+            _background.Activate();
+        }
+
+        return false;
     }
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Inner copy of {CacheKey} not kept locally: a write of it, or of a key sharing its stripe, came after the read began.")]
@@ -289,7 +322,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
     [LoggerMessage(Level = LogLevel.Warning, Message = "Set {CacheKey} is in the inner cache but its event was not published; other nodes keep their local copy until it expires.")]
     private protected partial void LogSetEventError(Exception ex, LoggedKey cacheKey);
 
-    private protected bool ApplyLocal<TState>(string key, TState state, Func<TState, bool> change) => _background.Apply(key, state, change);
+    private protected bool ApplyLocal<TState>(string key, TState state, Func<TState, bool> change, bool onlyCopy = false) => _background.Apply(key, state, change, onlyCopy);
 
     private protected void RemoveLocal(string key) =>
         _background.Apply(key, (Memory: _memoryCache, Key: key), static s =>

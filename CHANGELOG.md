@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Fixed
+
+- **A layered cache no longer keeps an old value after another instance wrote a newer one.** With a local tier and broadcast on, an instance could serve an old value or old hash fields until its local copy expired, when another instance's event arrived while its own write was in flight. Such a copy is now dropped, and the next read takes the value from Redis. The same holds for a write in flight when the topic reports lost events, and for a write made before the instance is subscribed to the topic: it does not wait for the subscription, and a background write then runs in the foreground. Caches without a distributed tier behave as before.
+
 ## [3.1.5] - 2026-12-14
 
 - **Dependency floors.** The `Microsoft.Extensions.*` floor for net10.0 rises from 10.0.13 to 10.0.16, and so does `Microsoft.Extensions.Logging.Abstractions` on every target. `UiPath.Caching.Azure` on net8.0 now takes `System.Text.Json` 10.0.16, so `Azure.Core` no longer brings in 10.0.3. 10.0.16 fixes GHSA-jhxf-6qff-p2jg and GHSA-mr7c-36pq-2g89. The others are unchanged from 3.1.4.

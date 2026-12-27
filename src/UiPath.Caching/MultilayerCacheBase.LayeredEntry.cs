@@ -83,7 +83,7 @@ public abstract partial class MultilayerCacheBase
                 if (disconnected)
                 {
                     cache.LogSettingLocalOnly(Logged(options));
-                    return (false, cache.ApplyLocal(options.CacheKey.Name, (Shape: shape, Options: options, Value: value, Max: policy.LocalExpirationDisconnected ?? cache._multiLayerCacheOptions.LocalMaxExpirationDisconnected, Entry: entry), static s => s.Shape.KeepWhileDisconnected(s.Options, s.Value, s.Max, s.Entry)), default);
+                    return (false, cache.ApplyLocal(options.CacheKey.Name, (Shape: shape, Options: options, Value: value, Max: policy.LocalExpirationDisconnected ?? cache._multiLayerCacheOptions.LocalMaxExpirationDisconnected, Entry: entry), static s => s.Shape.KeepWhileDisconnected(s.Options, s.Value, s.Max, s.Entry), onlyCopy: true), default);
                 }
 
                 return await cache._background.WriteAsync(
@@ -91,8 +91,9 @@ public abstract partial class MultilayerCacheBase
                     (Cache: cache, Shape: shape, Options: options, Value: value, Entry: entry, Policy: policy, KeepRefused: keepRefused),
                     null,
                     static (s, keeper) => s.Shape.WriteInnerAsync(s.Options, s.Value, s.Policy, s.KeepRefused, keeper),
-                    static (s, written, keeper) => (s.Shape.Written(written), s.Cache.KeepAfterInnerWrite(s.Shape.Written(written), s.KeepRefused, s.Policy, (s.Shape, s.Options, s.Value, s.Entry, Keeper: keeper, Written: written, s.Policy), static (x, max) => x.Shape.KeepWritten(x.Keeper, x.Options, x.Value, max, x.Entry, x.Shape.Version(x.Written), x.Policy), s.Options.Token), s.Shape.Counted(written)),
-                    options.Token).ConfigureAwait(false);
+                    static (s, written, keeper) => (s.Shape.Written(written), s.Cache.KeepAfterInnerWrite(s.Shape.Written(written), s.KeepRefused, s.Policy, (s.Shape, s.Options, s.Value, s.Entry, Keeper: s.Shape.Written(written) ? keeper : keeper.WhenRefused, Written: written, s.Policy), static (x, max) => x.Shape.KeepWritten(x.Keeper, x.Options, x.Value, max, x.Entry, x.Shape.Version(x.Written), x.Policy), s.Options.Token), s.Shape.Counted(written)),
+                    options.Token,
+                    cache.LastHeard(options.TopicKey)).ConfigureAwait(false);
             }
             catch (Exception ex)
             {

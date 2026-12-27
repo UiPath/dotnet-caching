@@ -24,9 +24,10 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
     /// <summary>When off, events wait in <see cref="Node.Published"/> for <see cref="Deliver"/>.</summary>
     public bool AutoDeliver { get; set; } = true;
 
-    public Node Add(string name, InMemoryRedisCacheOptions? options = null, RecordingTelemetryProvider? telemetry = null, TimeProvider? clock = null)
+    /// <param name="distributed">Whether the node reads and writes the shared store; without it, it has only its local tier.</param>
+    public Node Add(string name, InMemoryRedisCacheOptions? options = null, RecordingTelemetryProvider? telemetry = null, TimeProvider? clock = null, bool distributed = true)
     {
-        var node = new Node(this, name, options ?? new InMemoryRedisCacheOptions(), telemetry, clock ?? defaultClock ?? TimeProvider.System, defaultClock ?? TimeProvider.System);
+        var node = new Node(this, name, options ?? new InMemoryRedisCacheOptions(), telemetry, clock ?? defaultClock ?? TimeProvider.System, defaultClock ?? TimeProvider.System, distributed);
         _nodes.Add(node);
         return node;
     }
@@ -60,6 +61,10 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
     /// <summary>Whether a background write of <paramref name="key"/> is in flight, as a peer refresh's keep checks it: false once the write promoted its entry and left its turn.</summary>
     internal static bool WriteInFlight(MultilayerCacheBase cache, string key) =>
         ((BackgroundWrites)BackgroundField.GetValue(cache)!).WriteInFlight(key);
+
+    /// <summary>Whether the cache puts its writes in an order per key.</summary>
+    internal static bool OrdersWrites(MultilayerCacheBase cache) =>
+        ((BackgroundWrites)BackgroundField.GetValue(cache)!).Active;
 
     /// <summary>Polls <paramref name="condition"/> until it holds, for up to 10 s, and fails if it never does.</summary>
     internal static async Task Until(Func<bool> condition)
@@ -111,9 +116,10 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
         private readonly RecordingTelemetryProvider? _telemetry;
         private int _evicted;
 
-        public Node(CachePeers peers, string name, InMemoryRedisCacheOptions options, RecordingTelemetryProvider? telemetry, TimeProvider clock, TimeProvider localClock)
+        public Node(CachePeers peers, string name, InMemoryRedisCacheOptions options, RecordingTelemetryProvider? telemetry, TimeProvider clock, TimeProvider localClock, bool distributed)
         {
             Name = name;
+            Dispatch = new(Subject);
             _telemetry = telemetry;
             var cacheOptions = new CacheOptions { AppShortName = "test", ConnectionMonitorEnabled = true, SourceUri = new Uri($"urn:node:{name}") };
             var inner = DispatchProxy.Create<ICache, NodeInner>();
@@ -126,12 +132,12 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
             Topic = new NodeTopic(this, peers);
             var provider = Substitute.For<ITopicProvider>();
             provider.Enabled.Returns(true);
-            provider.Create(Arg.Any<TopicKey>()).Returns(Topic);
+            provider.Create(Arg.Any<TopicKey>()).Returns(call => TopicOf?.Invoke(call.Arg<TopicKey>()) ?? Topic);
             var topics = Substitute.For<ITopicFactory>();
             topics.Get(Arg.Any<string?>()).Returns(provider);
             Cache = RunTables.Track(new MultilayerCache(
                 KnownCacheProviderNames.InMemoryRedis,
-                inner,
+                distributed ? inner : NullCache.Instance,
                 new KeptMemoryCacheFactory(this, localClock),
                 tokens,
                 topics,
@@ -158,6 +164,15 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         /// <summary>Every observer that subscribed to the node's topic, in order: the change tokens of its local entries.</summary>
         public List<IObserver<ICacheEvent>> Subscribers { get; } = [];
+
+        /// <summary>Runs a test's code inside a dispatch of the node's events.</summary>
+        public Dispatch Dispatch { get; }
+
+        /// <summary>Asked for a topic as it is made; the node's own one when null, or when it answers null.</summary>
+        public Func<TopicKey, ITopic<ICacheEvent>?>? TopicOf { get; set; }
+
+        /// <summary>Runs before an observer subscribes to the node's topic.</summary>
+        public Action<IObserver<ICacheEvent>>? BeforeSubscribe { get; set; }
 
         /// <summary>Every observer that ended its subscription, in order.</summary>
         public List<IObserver<ICacheEvent>> Unsubscribed { get; } = [];
@@ -318,12 +333,13 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
             public IDisposable Subscribe(IObserver<ICacheEvent> observer)
             {
+                node.BeforeSubscribe?.Invoke(observer);
                 lock (node.Subscribers)
                 {
                     node.Subscribers.Add(observer);
                 }
 
-                return new Recorded(node, observer, node.Subject.Subscribe(observer));
+                return new Recorded(node, observer, node.Dispatch.Subscribe(observer));
             }
 
             public ValueTask<bool> PublishAsync(ICacheEvent @event, CancellationToken token = default) => peers.Publish(node, @event);
@@ -396,6 +412,9 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
 
         public bool ReadThrows { get; set; }
 
+        /// <summary>When set, a write does not reach the store and answers, after <see cref="AfterWrite"/>, that it was not written.</summary>
+        public bool Refuses { get; set; }
+
         /// <summary>When set, a removal waits for it before it reaches the store.</summary>
         public Task? RemoveHold { get; set; }
 
@@ -432,6 +451,8 @@ internal sealed class CachePeers(TimeProvider? defaultClock = null) : IDisposabl
                     return ReadOne.MakeGenericMethod(targetMethod.GetGenericArguments()).Invoke(this, [args![0], args[2]]);
                 case nameof(ICache.GetCacheEntriesAsync):
                     return ReadMany.MakeGenericMethod(targetMethod.GetGenericArguments()).Invoke(this, [args![0], args[2]]);
+                case nameof(ICache.SetAsync) when Refuses:
+                    return AfterWrite is { } refused ? new ValueTask<bool>(refused.ContinueWith(static _ => false, TaskScheduler.Default)) : new ValueTask<bool>(false);
                 case nameof(ICache.SetAsync) when args![0] is CacheKey key:
                     Store.Values[key.Name] = args[1];
                     return AfterWrite is { } after ? new ValueTask<bool>(after.ContinueWith(static _ => true, TaskScheduler.Default)) : new ValueTask<bool>(true);

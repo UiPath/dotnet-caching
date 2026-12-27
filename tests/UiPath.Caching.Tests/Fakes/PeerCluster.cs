@@ -265,6 +265,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
         public Node(PeerCluster cluster, string name, bool peerFieldUpdates, int maxFields, int maxBytes, bool monitorsConnection, Telemetry.RecordingTelemetryProvider? telemetry, TimeSpan? timeout, TimeProvider clock, ICacheEntryFactory? entries)
         {
             Name = name;
+            Dispatch = new(Subject);
             _telemetry = telemetry;
             var options = new InMemoryRedisCacheOptions { EntryFactory = entries, PeerFieldUpdates = peerFieldUpdates, PeerFieldUpdateMaxFields = maxFields, PeerFieldUpdateMaxBytes = maxBytes, ClearLocalOnReconnect = monitorsConnection ? false : null };
             if (timeout is { } bound)
@@ -283,7 +284,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             Topic = new NodeTopic(this, cluster);
             var provider = Substitute.For<ITopicProvider>();
             provider.Enabled.Returns(true);
-            provider.Create(Arg.Any<TopicKey>()).Returns(Topic);
+            provider.Create(Arg.Any<TopicKey>()).Returns(call => TopicOf?.Invoke(call.Arg<TopicKey>()) ?? Topic);
             var topics = Substitute.For<ITopicFactory>();
             topics.Get(Arg.Any<string?>()).Returns(provider);
             Cache = RunTables.Track(new MultilayerHashCache(
@@ -311,13 +312,13 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
 
         public KeyedSubject<ICacheEvent> Subject { get; } = new(NullLogger.Instance);
 
+        /// <summary>Asked for a topic as it is made; the node's own one when null, or when it answers null.</summary>
+        public Func<TopicKey, ITopic<ICacheEvent>?>? TopicOf { get; set; }
+
         public List<ICacheEvent> Published { get; } = [];
 
-        /// <summary>Every observer that subscribed to the node's topic, in order.</summary>
-        public List<IObserver<ICacheEvent>> Subscribers { get; } = [];
-
-        /// <summary>Runs once, on the writing thread, as the token of the next local entry subscribes: before that entry commits.</summary>
-        public Action? Subscribing { get; set; }
+        /// <summary>Runs a test's code inside a dispatch of the node's events.</summary>
+        public Dispatch Dispatch { get; }
 
         public int InnerReads => Inner.Reads;
 
@@ -361,22 +362,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
 
             public EventHandler? OnDisposed { get; set; }
 
-            public IDisposable Subscribe(IObserver<ICacheEvent> observer)
-            {
-                lock (node.Subscribers)
-                {
-                    node.Subscribers.Add(observer);
-                }
-
-                var subscription = node.Subject.Subscribe(observer);
-                if (node.Subscribing is { } subscribing)
-                {
-                    node.Subscribing = null;
-                    subscribing();
-                }
-
-                return subscription;
-            }
+            public IDisposable Subscribe(IObserver<ICacheEvent> observer) => node.Dispatch.Subscribe(observer);
 
             public ValueTask<bool> PublishAsync(ICacheEvent @event, CancellationToken token = default) => cluster.Publish(node, @event);
 

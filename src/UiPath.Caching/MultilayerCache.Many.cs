@@ -164,7 +164,7 @@ internal sealed partial class MultilayerCache
         for (var i = 0; i < entryCount; i++)
         {
             LogSettingLocalOnly(Logged(entries[i].CacheEntry, typeof(T)));
-            if (!ApplyLocal(entries[i].CacheEntry.CacheKey.Name, (Cache: this, Entry: entries[i], Max: max), static s => s.Cache.MemorySet(s.Entry.CacheEntry, s.Entry.Value, s.Max)))
+            if (!ApplyLocal(entries[i].CacheEntry.CacheKey.Name, (Cache: this, Entry: entries[i], Max: max), static s => s.Cache.MemorySet(s.Entry.CacheEntry, s.Entry.Value, s.Max), onlyCopy: true))
             {
                 (failed ??= []).Add(keys[i]);
             }
@@ -185,7 +185,8 @@ internal sealed partial class MultilayerCache
                 static (x, e, ex) => x.Cache.LogInnerCacheSetError(ex, x.Cache.Logged(e.CacheEntry, typeof(T))),
                 s.Token),
             static (s, issued, keeper) => s.Cache.KeepChunk(s.Entries, s.Count, issued, s.Policy, s.Announce, keeper, s.Token),
-            token);
+            token,
+            LastHeard(entries[0].CacheEntry.TopicKey));
 
     private (bool[] Written, bool[] Kept, CacheEntryOptions[] ToAnnounce, int[] AnnounceIndex, int AnnounceCount, bool Cancelled) KeepChunk<T>(CacheEntryValue<T>[] entries, int entryCount, Issued issued, CachePolicy policy, bool announce, BackgroundWrites.Keeper keeper, CancellationToken token)
     {

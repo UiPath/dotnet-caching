@@ -5,8 +5,14 @@ using UiPath.Caching.Telemetry;
 namespace UiPath.Caching;
 
 /// <summary>Detached inner-tier writes, at most <c>limit</c> at once, in issue order per key with the awaited ones.</summary>
-internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string cacheName, ILogger logger, ICachingTelemetryProvider telemetry, TimeProvider clock, Action<string>? onIssued = null)
+internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string cacheName, ILogger logger, ICachingTelemetryProvider telemetry, TimeProvider clock, Action<string>? onIssued = null, Action<string>? remove = null)
 {
+    /// <summary>The mark of a read whose order against the changes is not known: a fill from it is refused.</summary>
+    internal const long Untracked = -1;
+
+    /// <summary>In place of <see cref="LastHeard"/> for a write whose peers are not heard yet: it keeps nothing locally.</summary>
+    internal const long Unheard = -1;
+
     private const string FailedEvent = "cache.background_write.failed";
     private const string FillRefusedMetric = "cache.background_write.fill_refused";
     private const string CoalescedMetric = "cache.background_write.coalesced";
@@ -15,7 +21,6 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
     // Keys share counters by stripe; locks are shared by more stripes than counters are, so a cache with many stripes keeps few locks.
     private const int Stripes = 8192;
     private const int StripeLocks = 1024;
-    private const long Untracked = -1;
 
     private readonly Lock _gate = new();
     private readonly TelemetryTags<string> _refusedChanged = [new(TagCache, cacheName), new(TagReason, "changed")];
@@ -29,6 +34,15 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
     private long[] _changes = [];
     // Unordered writes in flight per stripe: the inner tier may change under a read until each ends.
     private int[] _writing = [];
+    // The number of the last peer's change heard per stripe, out of one sequence: a write compares it with the last number given as it began.
+    private long[] _heard = [];
+    private long _lastHeard;
+    // The number of the last loss told, on any topic, out of the same sequence.
+    private long _lastLoss;
+    // Changes applied locally per stripe: one applied while an event is told may have missed it.
+    private int[] _applied = [];
+    // Losses of events being told, on any topic.
+    private int _losing;
     private Lock[] _stripes = [];
     private volatile bool _counting;
     // The write order, from the first background write on.
@@ -47,8 +61,14 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
     /// <summary>Whether writes are ordered per key: from the first background write, or <see cref="Activate"/>.</summary>
     public bool Active => _active;
 
+    /// <summary>Whether a background write can ever find a place.</summary>
+    public bool TakesAny => limit > 0;
+
     /// <summary>Whether changes are counted per stripe, so a fill from a read begun before one is refused.</summary>
     public bool Counting => _counting;
+
+    /// <summary>The number of the last peer's change heard. A write takes it before it checks that peers are heard: a topic that ends after the check moves it.</summary>
+    public long LastHeard => Volatile.Read(ref _lastHeard);
 
     internal int InFlight => Volatile.Read(ref _inFlight);
 
@@ -130,11 +150,13 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         RunCore(key, state, local, work, false, true) ?? false;
 
     /// <summary>Places an awaited write of the key after the background writes issued before it.</summary>
-    public Turn Enter(string key)
+    /// <param name="heard">The <see cref="LastHeard"/> the write took, or <see cref="Unheard"/>; taken here when null.</param>
+    public Turn Enter(string key, long? heard = null)
     {
+        var began = heard ?? LastHeard;
         if (!_active)
         {
-            return EnterUnordered(key, null);
+            return EnterUnordered(key, null, began);
         }
 
         var mine = new Awaited();
@@ -144,14 +166,15 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
             previous = EnterLocked(key, mine);
         }
 
-        return new Turn(this, key, null, mine, previous ?? Task.CompletedTask);
+        return new Turn(this, key, null, mine, previous ?? Task.CompletedTask, began);
     }
 
-    public Turn Enter(IEnumerable<string> keys)
+    public Turn Enter(IEnumerable<string> keys, long? heard = null)
     {
+        var began = heard ?? LastHeard;
         if (!_active)
         {
-            return _counting ? EnterUnordered(null, keys as string[] ?? keys.ToArray()) : default;
+            return _counting ? EnterUnordered(null, keys as string[] ?? keys.ToArray(), began) : default;
         }
 
         var all = keys as string[] ?? keys.ToArray();
@@ -168,15 +191,16 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
             }
         }
 
-        return new Turn(this, null, all, mine, pending is null ? Task.CompletedTask : Task.WhenAll(pending));
+        return new Turn(this, null, all, mine, pending is null ? Task.CompletedTask : Task.WhenAll(pending), began);
     }
 
     /// <summary>Writes to the inner tier after the background writes issued before, then keeps locally in that order; <paramref name="before"/> runs first, in the turn. Exceptions leave through the caller.</summary>
-    public ValueTask<TResult> WriteAsync<TState, TWritten, TResult>(string key, TState state, Action<TState>? before, Func<TState, Keeper, ValueTask<TWritten>> write, Func<TState, TWritten, Keeper, TResult> keep, CancellationToken token) =>
-        WriteInTurnAsync(Enter(key), state, before, write, keep, token);
+    /// <param name="heard">The <see cref="LastHeard"/> the write took, or <see cref="Unheard"/>; taken here when null.</param>
+    public ValueTask<TResult> WriteAsync<TState, TWritten, TResult>(string key, TState state, Action<TState>? before, Func<TState, Keeper, ValueTask<TWritten>> write, Func<TState, TWritten, Keeper, TResult> keep, CancellationToken token, long? heard = null) =>
+        WriteInTurnAsync(Enter(key, heard), state, before, write, keep, token);
 
-    public ValueTask<TResult> WriteAsync<TState, TWritten, TResult>(IEnumerable<string> keys, TState state, Action<TState>? before, Func<TState, Keeper, ValueTask<TWritten>> write, Func<TState, TWritten, Keeper, TResult> keep, CancellationToken token) =>
-        WriteInTurnAsync(Enter(keys), state, before, write, keep, token);
+    public ValueTask<TResult> WriteAsync<TState, TWritten, TResult>(IEnumerable<string> keys, TState state, Action<TState>? before, Func<TState, Keeper, ValueTask<TWritten>> write, Func<TState, TWritten, Keeper, TResult> keep, CancellationToken token, long? heard = null) =>
+        WriteInTurnAsync(Enter(keys, heard), state, before, write, keep, token);
 
     /// <summary>For a write that keeps nothing locally, a removal or a refresh.</summary>
     public ValueTask<TResult> WriteAsync<TState, TResult>(string key, TState state, Action<TState>? before, Func<TState, ValueTask<TResult>> write, CancellationToken token) =>
@@ -266,7 +290,8 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
     }
 
     /// <summary>A local change of the key that a fill from an earlier read must not undo.</summary>
-    public bool Apply<TState>(string key, TState state, Func<TState, bool> change)
+    /// <param name="onlyCopy">The inner tier does not have the value: it stays while a loss is told, which may be another topic's.</param>
+    public bool Apply<TState>(string key, TState state, Func<TState, bool> change, bool onlyCopy = false)
     {
         if (!_counting)
         {
@@ -276,12 +301,11 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         var stripe = Stripe(key);
         lock (StripeLock(stripe))
         {
-            Interlocked.Increment(ref _changes[stripe]);
-            return change(state);
+            return ApplyLocked(key, stripe, state, change, onlyCopy);
         }
     }
 
-    /// <summary>A peer's change of the key: a fill from a read begun before it is refused.</summary>
+    /// <summary>A change of the key: a fill from a read begun before it is refused.</summary>
     public void Touch(string key)
     {
         if (!_counting)
@@ -296,12 +320,58 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         }
     }
 
-    /// <summary>Changes a peer made that were not heard: every fill from a read begun before is refused.</summary>
-    public void TouchAll()
+    /// <summary>A peer's event is about to reach the key's tokens. One that <paramref name="changes"/> the value refuses what a read or a write begun before it would keep. Returns what <see cref="Told"/> takes.</summary>
+    public long Telling(string key, bool changes)
+    {
+        if (!_counting)
+        {
+            return 0;
+        }
+
+        var stripe = Stripe(key);
+        // Taken for every event: a local change in progress ends first, so its token is there to be told.
+        lock (StripeLock(stripe))
+        {
+            if (changes)
+            {
+                HeardLocked(stripe);
+            }
+
+            return _applied[stripe];
+        }
+    }
+
+    /// <summary>The key's tokens were told. A local change applied meanwhile may have missed the event, or lost to what a token put back: the key is dropped.</summary>
+    /// <remarks>A fill does not count: its read began after the event, or it was refused.</remarks>
+    public void Told(string key, long telling)
     {
         if (!_counting)
         {
             return;
+        }
+
+        var stripe = Stripe(key);
+        lock (StripeLock(stripe))
+        {
+            if (_applied[stripe] != telling || Volatile.Read(ref _losing) != 0)
+            {
+                DropLocked(key, stripe);
+            }
+        }
+    }
+
+    /// <summary>Changes a peer made that were not heard: nothing a read or a write begun before would keep is kept.</summary>
+    public void HeardAll()
+    {
+        if (!_counting)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            // Numbered under a lock, so it never goes back.
+            _lastLoss = Interlocked.Increment(ref _lastHeard);
         }
 
         for (var held = 0; held < StripeLocks; held++)
@@ -311,8 +381,29 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
                 for (var stripe = held; stripe < Stripes; stripe += StripeLocks)
                 {
                     Interlocked.Increment(ref _changes[stripe]);
+                    // An event told meanwhile finds it moved.
+                    _applied[stripe]++;
                 }
             }
+        }
+    }
+
+    /// <summary>A loss is about to reach every token. It may miss a local change applied until <see cref="Lost"/>, so none stays but an only copy.</summary>
+    public void Losing()
+    {
+        Interlocked.Increment(ref _losing);
+        HeardAll();
+    }
+
+    public void Lost()
+    {
+        try
+        {
+            HeardAll();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _losing);
         }
     }
 
@@ -499,7 +590,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
     }
 
     /// <summary>A write outside the order, while only changes are counted: its stripes read as written until it ends, and its keep and its end move their counts.</summary>
-    private Turn EnterUnordered(string? key, string[]? keys)
+    private Turn EnterUnordered(string? key, string[]? keys, long began)
     {
         if (!_counting)
         {
@@ -518,7 +609,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
             }
         }
 
-        return new Turn(this, key, keys, null, Task.CompletedTask);
+        return new Turn(this, key, keys, null, Task.CompletedTask, began);
     }
 
     private void LeaveUnordered(string? key, string[]? keys)
@@ -548,6 +639,56 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
     }
 
     private Lock StripeLock(int stripe) => _stripes[stripe % StripeLocks];
+
+    private void HeardLocked(int stripe)
+    {
+        Interlocked.Increment(ref _changes[stripe]);
+        // Numbered under the lock, so a stripe's number never goes back.
+        _heard[stripe] = Interlocked.Increment(ref _lastHeard);
+    }
+
+    private bool ApplyLocked<TState>(string key, int stripe, TState state, Func<TState, bool> change, bool onlyCopy)
+    {
+        Interlocked.Increment(ref _changes[stripe]);
+        _applied[stripe]++;
+        var applied = change(state);
+        if (applied && !onlyCopy && Volatile.Read(ref _losing) != 0)
+        {
+            remove?.Invoke(key);
+        }
+
+        return applied;
+    }
+
+    private void DropLocked(string key, int stripe)
+    {
+        Interlocked.Increment(ref _changes[stripe]);
+        _applied[stripe]++;
+        remove?.Invoke(key);
+    }
+
+    /// <summary>Keeps a write's value. A <paramref name="whole"/> one is dropped instead, and counted as kept, when a peer's change was heard since the write began: no other event will drop it. Fields are laid over a copy that event reached.</summary>
+    private bool KeepUnlessHeard<TState>(string key, TState state, Func<TState, bool> set, bool whole, long began, bool refused)
+    {
+        if (!_counting)
+        {
+            return set(state);
+        }
+
+        var stripe = Stripe(key);
+        lock (StripeLock(stripe))
+        {
+            // A loss may not concern the key, so it does not take a refused value, the only copy.
+            var overtaken = began == Unheard ? !refused : whole && (_heard[stripe] > began || (!refused && Volatile.Read(ref _lastLoss) > began));
+            if (overtaken)
+            {
+                DropLocked(key, stripe);
+                return true;
+            }
+
+            return ApplyLocked(key, stripe, state, set, onlyCopy: refused);
+        }
+    }
 
     private bool InTails(string key)
     {
@@ -594,6 +735,8 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         {
             _changes = new long[Stripes];
             _writing = new int[Stripes];
+            _heard = new long[Stripes];
+            _applied = new int[Stripes];
             _stripes = Enumerable.Range(0, StripeLocks).Select(static _ => new Lock()).ToArray();
             _counting = true;
         }
@@ -806,7 +949,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         return tail.Background?.Task;
     }
 
-    private bool KeepLocal<TState>(Awaited mine, string key, TState state, Func<TState, bool> set, Func<TState, bool>? whenSuperseded = null, long version = 0)
+    private bool KeepLocal<TState>(Awaited mine, string key, TState state, Func<TState, bool> set, Func<TState, bool>? whenSuperseded, long version, bool whole, long began, bool refused)
     {
         Tail? tail;
         lock (_gate)
@@ -816,7 +959,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
 
         if (tail is null)
         {
-            return Apply(key, state, set);
+            return KeepUnlessHeard(key, state, set, whole, began, refused);
         }
 
         lock (tail.Gate)
@@ -840,7 +983,7 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
                 return whenSuperseded is null || Apply(key, state, whenSuperseded);
             }
 
-            return Apply(key, state, set);
+            return KeepUnlessHeard(key, state, set, whole, began, refused);
         }
     }
 
@@ -914,11 +1057,11 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
         }
     }
 
-    internal readonly struct Turn(BackgroundWrites? owner, string? key, string[]? keys, Awaited? mine, Task previous) : IDisposable
+    internal readonly struct Turn(BackgroundWrites? owner, string? key, string[]? keys, Awaited? mine, Task previous, long began) : IDisposable
     {
         public Task Previous => previous ?? Task.CompletedTask;
 
-        public Keeper Keeper => new(owner, mine);
+        public Keeper Keeper => new(owner, mine, began);
 
         public void Dispose()
         {
@@ -934,17 +1077,20 @@ internal sealed class BackgroundWrites(int limit, TimeSpan drainTimeout, string 
     }
 
     /// <summary>What a write's callbacks keep locally and report through; valid only inside them.</summary>
-    internal readonly struct Keeper(BackgroundWrites? owner, Awaited? mine)
+    internal readonly struct Keeper(BackgroundWrites? owner, Awaited? mine, long began, bool refused = false)
     {
-        /// <summary>Skipped, and counted as kept, when a background write of the key was issued after this one; <paramref name="whenSuperseded"/> then runs instead, under the same exclusion as a keep.</summary>
-        public bool Local<TState>(string of, TState state, Func<TState, bool> set, Func<TState, bool>? whenSuperseded = null, long version = 0)
+        /// <summary>For a value the inner tier refused, the only copy: dropped only when a peer's change of the key was heard, not for a loss or before peers are heard.</summary>
+        public Keeper WhenRefused => new(owner, mine, began, refused: true);
+
+        /// <summary>Skipped, and counted as kept, when a background write of the key was issued after this one; <paramref name="whenSuperseded"/> then runs instead, under the same exclusion as a keep. A <paramref name="whole"/> value is dropped when a peer's change was heard since the write began, any value when peers were not heard.</summary>
+        public bool Local<TState>(string of, TState state, Func<TState, bool> set, Func<TState, bool>? whenSuperseded = null, long version = 0, bool whole = true)
         {
             if (owner is null)
             {
                 return set(state);
             }
 
-            return mine is null ? owner.Apply(of, state, set) : owner.KeepLocal(mine, of, state, set, whenSuperseded, version);
+            return mine is null ? owner.KeepUnlessHeard(of, state, set, whole, began, refused) : owner.KeepLocal(mine, of, state, set, whenSuperseded, version, whole, began, refused);
         }
 
         public void Returned(string of, long version)

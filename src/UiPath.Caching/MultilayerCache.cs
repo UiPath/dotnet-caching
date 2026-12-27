@@ -1177,7 +1177,7 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
             // The starter's token, unless it cancelled while callers that joined still wait for the value: then the run's, which outlives it.
             var store = cacheEntryOptions.Token.IsCancellationRequested && !scope.IsAbandoned ? cacheEntryOptions with { Token = scope.Token } : cacheEntryOptions;
             // A peer that takes the distributed lock next must find the value.
-            var detached = !innerCacheDisconnected && policy.BackgroundDistributedWrite == true && !DistributedLockOn(policy.Lock) && _background.TryReserve(cacheEntryOptions.CacheKey.Name, false) && FillInBackground(store, ret, policy, entry);
+            var detached = !innerCacheDisconnected && policy.BackgroundDistributedWrite == true && !DistributedLockOn(policy.Lock) && HearsPeersInBackground(store.TopicKey) && _background.TryReserve(cacheEntryOptions.CacheKey.Name, false) && FillInBackground(store, ret, policy, entry);
             if (scope.InnerUnconfirmed)
             {
                 // Marked before it is visible, so no hit can refresh it ahead first.
@@ -1896,7 +1896,8 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
 
                 return added;
             },
-            options.Token).ConfigureAwait(false);
+            options.Token,
+            LastHeard(options.TopicKey)).ConfigureAwait(false);
         if (!added)
         {
             return false;
@@ -1934,7 +1935,7 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
             return await Layered<T>().InternalSetAsync(cacheEntryOptions, value, innerCacheDisconnected, policy).ConfigureAwait(false);
         }
 
-        if (policy.BackgroundDistributedWrite == true && _background.TryReserve(cacheEntryOptions.CacheKey.Name, true) && SetInBackground(cacheEntryOptions, value, policy) is { } detached)
+        if (policy.BackgroundDistributedWrite == true && HearsPeersInBackground(cacheEntryOptions.TopicKey) && _background.TryReserve(cacheEntryOptions.CacheKey.Name, true) && SetInBackground(cacheEntryOptions, value, policy) is { } detached)
         {
             return detached;
         }
@@ -2308,7 +2309,7 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
                 {
                     LogSettingLocalOnlyForCacheKeys(Logged(cacheEntries.Select(o => o.CacheEntry).ToArray(), typeof(T)));
                 }
-                return (false, Array.TrueForAll(cacheEntries, e => ApplyLocal(e.CacheEntry.CacheKey.Name, (Cache: this, Entry: e, Max: policy.LocalExpirationDisconnected ?? _multiLayerCacheOptions.LocalMaxExpirationDisconnected), static s => s.Cache.MemorySet(s.Entry.CacheEntry, s.Entry.Value, s.Max))));
+                return (false, Array.TrueForAll(cacheEntries, e => ApplyLocal(e.CacheEntry.CacheKey.Name, (Cache: this, Entry: e, Max: policy.LocalExpirationDisconnected ?? _multiLayerCacheOptions.LocalMaxExpirationDisconnected), static s => s.Cache.MemorySet(s.Entry.CacheEntry, s.Entry.Value, s.Max), onlyCopy: true)));
             }
 
             return await _background.WriteAsync(
@@ -2325,9 +2326,10 @@ internal sealed partial class MultilayerCache : MultilayerCacheBase, ICache, ISp
                         s.Cache.RemoveLocal(s.Entries);
                     }
 
-                    return (set, s.Cache.KeepAfterInnerWrite(set, s.KeepRefused, s.Policy, (s.Cache, s.Entries, Keeper: keeper, s.Policy), static (x, max) => Array.TrueForAll(x.Entries, e => x.Keeper.Local(e.CacheEntry.CacheKey.Name, (x.Cache, e, max, x.Policy), static y => y.Cache.MemorySet(y.e.CacheEntry, y.e.Value, y.max, null, y.Policy))), s.Token));
+                    return (set, s.Cache.KeepAfterInnerWrite(set, s.KeepRefused, s.Policy, (s.Cache, s.Entries, Keeper: set ? keeper : keeper.WhenRefused, s.Policy), static (x, max) => Array.TrueForAll(x.Entries, e => x.Keeper.Local(e.CacheEntry.CacheKey.Name, (x.Cache, e, max, x.Policy), static y => y.Cache.MemorySet(y.e.CacheEntry, y.e.Value, y.max, null, y.Policy))), s.Token));
                 },
-                token).ConfigureAwait(false);
+                token,
+                cacheEntries.Length == 0 ? null : LastHeard(cacheEntries[0].CacheEntry.TopicKey)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
