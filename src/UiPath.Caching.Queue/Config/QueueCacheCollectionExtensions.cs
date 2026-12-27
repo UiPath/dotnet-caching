@@ -18,24 +18,8 @@ public static class QueueCacheCollectionExtensions
             builder.AddQueueMemory(opt => builder.Configuration.GetSection(sectionName).Bind(opt));
 
         /// <summary>Registers the in-process backing (<c>InMemory</c>), which needs <c>AddCaching</c> but no Redis. The factory selects providers by <see cref="CacheOptions.DefaultCache"/> (default <c>InMemoryRedis</c>), so point it at <c>InMemory</c> when this is the only registered queue-cache backing.</summary>
-        public ICachingBuilder AddQueueMemory(Action<InMemoryQueueCacheOptions> configureOptions)
-        {
-            ArgumentNullException.ThrowIfNull(builder);
-            ArgumentNullException.ThrowIfNull(configureOptions);
-            var options = new InMemoryQueueCacheOptions();
-            configureOptions(options);
-            builder.Services.TryConfigure(configureOptions);
-            if (!builder.Enabled || !options.Enabled)
-            {
-                builder.Services.AddNullQueueCache();
-                return builder;
-            }
-
-            builder.Services.TryAddMemoryCacheFactory();
-            builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IQueueCacheProvider, InMemoryQueueCacheProvider>());
-            builder.Services.AddQueueCacheCore();
-            return builder;
-        }
+        public ICachingBuilder AddQueueMemory(Action<InMemoryQueueCacheOptions> configureOptions) =>
+            builder.AddQueue(configureOptions, static o => o.Enabled, redis: false, memory: true, ServiceDescriptor.Singleton<IQueueCacheProvider, InMemoryQueueCacheProvider>());
 
         public ICachingBuilder AddQueueRedis() =>
             builder.AddQueueRedis(KnownCacheProviderNames.Redis);
@@ -45,24 +29,8 @@ public static class QueueCacheCollectionExtensions
 
         /// <summary>Registers the Redis backing (<c>Redis</c>).</summary>
         /// <remarks>The core caching and Redis services must already be registered (<c>AddCaching(... builder.AddRedis())</c>); otherwise resolving <see cref="ISetCache"/> throws at first use.</remarks>
-        public ICachingBuilder AddQueueRedis(Action<RedisSetCacheOptions> configureOptions)
-        {
-            ArgumentNullException.ThrowIfNull(builder);
-            ArgumentNullException.ThrowIfNull(configureOptions);
-            var options = new RedisSetCacheOptions();
-            configureOptions.Invoke(options);
-            builder.Services.TryConfigure(configureOptions);
-            builder.Services.ReserveRedisKeyspace(RedisSetCache.RedisSetKeyspace, SetCacheKeyspaceOwner);
-            if (!builder.Enabled || !options.Enabled)
-            {
-                builder.Services.AddNullQueueCache();
-                return builder;
-            }
-
-            builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IQueueCacheProvider, RedisQueueCacheProvider>());
-            builder.Services.AddQueueCacheCore();
-            return builder;
-        }
+        public ICachingBuilder AddQueueRedis(Action<RedisSetCacheOptions> configureOptions) =>
+            builder.AddQueue(configureOptions, static o => o.Enabled, redis: true, memory: false, ServiceDescriptor.Singleton<IQueueCacheProvider, RedisQueueCacheProvider>());
 
         public ICachingBuilder AddQueueInMemoryRedis() =>
             builder.AddQueueInMemoryRedis(KnownCacheProviderNames.InMemoryRedis);
@@ -71,24 +39,40 @@ public static class QueueCacheCollectionExtensions
             builder.AddQueueInMemoryRedis(opt => builder.Configuration.GetSection(sectionName).Bind(opt));
 
         /// <summary>Registers the multilayer backing (<c>InMemoryRedis</c>): a local in-process snapshot in front of the Redis set cache. Also registers the <c>Redis</c> backing it takes its L2 from, with the same prerequisites as <see cref="AddQueueRedis(ICachingBuilder, Action{RedisSetCacheOptions})"/>.</summary>
-        public ICachingBuilder AddQueueInMemoryRedis(Action<InMemoryRedisQueueCacheOptions> configureOptions)
+        public ICachingBuilder AddQueueInMemoryRedis(Action<InMemoryRedisQueueCacheOptions> configureOptions) =>
+            // The multilayer provider resolves its Redis L2 through the factory, so the Redis provider must be present; TryAddEnumerable keeps this idempotent with an explicit AddQueueRedis.
+            builder.AddQueue(configureOptions, static o => o.Enabled, redis: true, memory: true, ServiceDescriptor.Singleton<IQueueCacheProvider, RedisQueueCacheProvider>(), ServiceDescriptor.Singleton<IQueueCacheProvider, InMemoryRedisQueueCacheProvider>());
+
+        /// <summary>The steps every backing shares. <paramref name="redis"/> reserves the set keyspace, which a disabled backing reserves too; <paramref name="memory"/> adds the memory cache factory.</summary>
+        private ICachingBuilder AddQueue<TOptions>(Action<TOptions> configureOptions, Func<TOptions, bool> enabled, bool redis, bool memory, params ReadOnlySpan<ServiceDescriptor> providers)
+            where TOptions : class, new()
         {
             ArgumentNullException.ThrowIfNull(builder);
             ArgumentNullException.ThrowIfNull(configureOptions);
-            var options = new InMemoryRedisQueueCacheOptions();
-            configureOptions.Invoke(options);
+            var options = new TOptions();
+            configureOptions(options);
             builder.Services.TryConfigure(configureOptions);
-            builder.Services.ReserveRedisKeyspace(RedisSetCache.RedisSetKeyspace, SetCacheKeyspaceOwner);
-            if (!builder.Enabled || !options.Enabled)
+            if (redis)
+            {
+                builder.Services.ReserveRedisKeyspace(RedisSetCache.RedisSetKeyspace, SetCacheKeyspaceOwner);
+            }
+
+            if (!builder.Enabled || !enabled(options))
             {
                 builder.Services.AddNullQueueCache();
                 return builder;
             }
 
-            builder.Services.TryAddMemoryCacheFactory();
-            // The multilayer provider resolves its Redis L2 through the factory, so the Redis provider must be present; TryAddEnumerable keeps this idempotent with an explicit AddQueueRedis.
-            builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IQueueCacheProvider, RedisQueueCacheProvider>());
-            builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IQueueCacheProvider, InMemoryRedisQueueCacheProvider>());
+            if (memory)
+            {
+                builder.Services.TryAddMemoryCacheFactory();
+            }
+
+            foreach (var provider in providers)
+            {
+                builder.Services.TryAddEnumerable(provider);
+            }
+
             builder.Services.AddQueueCacheCore();
             return builder;
         }

@@ -10,6 +10,7 @@ namespace UiPath.Caching.Tests.Redis;
 public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsyncLifetime
 {
     private const string PopResilienceKeyName = "set-pop";
+    private const string Unreadable = "not json";
     private readonly RedisSetCacheOptions _setCacheOptions = new() { ResilienceKeyName = PopResilienceKeyName };
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
 
@@ -493,6 +494,115 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
         actual.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("add")]
+    [InlineData("add many")]
+    [InlineData("pop")]
+    [InlineData("pop count")]
+    [InlineData("members")]
+    public async Task A_call_cancelled_while_its_command_runs_throws(string call)
+    {
+        using var cancelSource = CancellationTokenSource.CreateLinkedTokenSource(testContextAccessor.Current.CancellationToken);
+        var token = cancelSource.Token;
+        Task<T> CancelledByTheCaller<T>()
+        {
+            cancelSource.Cancel();
+            return Task.FromCanceled<T>(token);
+        }
+
+        _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(_ => CancelledByTheCaller<bool>());
+        _database.SetPopAsync(_redisKey, CommandFlags.DemandMaster).Returns(_ => CancelledByTheCaller<RedisValue>());
+        _database.SetPopAsync(_redisKey, Arg.Any<long>(), CommandFlags.DemandMaster).Returns(_ => CancelledByTheCaller<RedisValue[]>());
+        _database.SetMembersAsync(_redisKey, CommandFlags.PreferMaster).Returns(_ => CancelledByTheCaller<RedisValue[]>());
+        var item = _fixture.Create<TestDto>();
+        Func<Task> act = call switch
+        {
+            "add" => async () => await Sut.AddAsync(_cacheKey, item, policy: null, token: token),
+            "add many" => async () => await Sut.AddAsync(_cacheKey, [item, _fixture.Create<TestDto>()], policy: null, token: token),
+            "pop" => async () => await Sut.PopAsync<TestDto>(_cacheKey, policy: null, token: token),
+            "pop count" => async () => await Sut.PopAsync<TestDto>(_cacheKey, 2, policy: null, token: token),
+            "members" => async () => await Sut.MembersAsync<TestDto>(_cacheKey, policy: null, token: token),
+            _ => throw new ArgumentOutOfRangeException(nameof(call)),
+        };
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Theory]
+    [InlineData("pop")]
+    [InlineData("pop count")]
+    [InlineData("members")]
+    public async Task A_value_the_serializer_refuses_is_logged_and_answers_nothing(string call)
+    {
+        RedisValue refused = Unreadable;
+        _database.SetPopAsync(_redisKey, CommandFlags.DemandMaster).Returns(refused);
+        _database.SetPopAsync(_redisKey, Arg.Any<long>(), CommandFlags.DemandMaster).Returns([refused]);
+        _database.SetMembersAsync(_redisKey, CommandFlags.PreferMaster).Returns([refused]);
+        var token = testContextAccessor.Current.CancellationToken;
+
+        var answered = call switch
+        {
+            "pop" => await Sut.PopAsync<TestDto>(_cacheKey, policy: null, token: token) is null ? 0 : 1,
+            "pop count" => (await Sut.PopAsync<TestDto>(_cacheKey, 2, policy: null, token: token)).Count,
+            "members" => (await Sut.MembersAsync<TestDto>(_cacheKey, policy: null, token: token)).Count,
+            _ => throw new ArgumentOutOfRangeException(nameof(call)),
+        };
+
+        answered.Should().Be(0);
+        _logger.ReceivedCalls().Should().Contain(c => c.GetMethodInfo().Name == "Log" && (LogLevel)c.GetArguments()[0]! == LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task A_count_pop_answers_the_readable_values_when_one_is_refused()
+    {
+        var first = _fixture.Create<TestDto>();
+        var last = _fixture.Create<TestDto>();
+        _database.SetPopAsync(_redisKey, Arg.Any<long>(), CommandFlags.DemandMaster).Returns([_serializer.Serialize(first), Unreadable, "nor this", _serializer.Serialize(last)]);
+
+        var actual = await Sut.PopAsync<TestDto>(_cacheKey, 4, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        actual.Should().BeEquivalentTo([first, last]);
+        _logger.ReceivedCalls().Count(c => c.GetMethodInfo().Name == "Log" && (LogLevel)c.GetArguments()[0]! == LogLevel.Warning).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_members_read_answers_nothing_when_one_value_is_refused()
+    {
+        _database.SetMembersAsync(_redisKey, CommandFlags.PreferMaster).Returns([_serializer.Serialize(_fixture.Create<TestDto>()), Unreadable]);
+
+        var actual = await Sut.MembersAsync<TestDto>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        actual.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_failed_delete_of_a_lapsed_add_answers_zero()
+    {
+        _database.KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster).ThrowsAsync(new RedisException("delete failed"));
+
+        var actual = await Sut.AddAsync(_cacheKey, ItemsReadAfterTheDeadline(), TimeSpan.FromMinutes(1), policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        actual.Should().Be(0);
+        await _database.Received(1).KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster);
+        _logger.ReceivedCalls().Should().Contain(c => c.GetMethodInfo().Name == "Log" && (LogLevel)c.GetArguments()[0]! == LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task A_lapsed_add_cancelled_while_it_deletes_throws()
+    {
+        using var cancelSource = CancellationTokenSource.CreateLinkedTokenSource(testContextAccessor.Current.CancellationToken);
+        var token = cancelSource.Token;
+        _database.KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster).Returns(_ =>
+        {
+            cancelSource.Cancel();
+            return Task.FromCanceled<bool>(token);
+        });
+
+        Func<Task> act = async () => await Sut.AddAsync(_cacheKey, ItemsReadAfterTheDeadline(), TimeSpan.FromMinutes(1), policy: null, token: token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
     [Fact]
     public async Task ContainsItem_works()
     {
@@ -744,6 +854,13 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
         _connector.Database.Returns(_ => _database);
         _connector.IsConnected.Returns(_ => _isConnected);
         return ValueTask.CompletedTask;
+    }
+
+    // The items are read after the deadline is set, so the clock can pass it in between.
+    private IEnumerable<TestDto> ItemsReadAfterTheDeadline()
+    {
+        _now += TimeSpan.FromMinutes(2);
+        yield return _fixture.Create<TestDto>();
     }
 
     /// <summary>The transactions of two adds: the first loses its reply, and the second commits and adds <paramref name="added"/>.</summary>

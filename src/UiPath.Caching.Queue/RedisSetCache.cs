@@ -8,8 +8,6 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
     internal const string RedisSetKeyspace = "se";
 
     private readonly ILogger<RedisSetCache> _logger;
-    private readonly IRedisKeyStrategy _redisKeyStrategy;
-    private readonly CacheOptions _cacheOptions;
 
     public RedisSetCache(
         IRedisConnector redis,
@@ -37,11 +35,10 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
         }
 
         PopPipeline = resiliencePipelineProvider.Get(setCacheOptions.ResilienceKeyName);
-        _cacheOptions = cacheOptions;
-        _redisKeyStrategy = (redisCacheOptions.KeyFormat, redisCacheOptions.RedisKeyStrategyFactory) switch
+        RedisKeyStrategy = (redisCacheOptions.KeyFormat, redisCacheOptions.RedisKeyStrategyFactory) switch
         {
-            (null, var factory) => (factory ?? new DefaultRedisKeyStrategyFactory()).Create(_cacheOptions, RedisSetKeyspace),
-            (var format, null) => format.CreateStrategy(_cacheOptions.KeyNamespace, RedisSetKeyspace),
+            (null, var factory) => (factory ?? new DefaultRedisKeyStrategyFactory()).Create(cacheOptions, RedisSetKeyspace),
+            (var format, null) => format.CreateStrategy(cacheOptions.KeyNamespace, RedisSetKeyspace),
             _ => throw new InvalidOperationException(
                 $"{nameof(RedisCacheOptions)}.{nameof(RedisCacheOptions.KeyFormat)} cannot be combined with a custom {nameof(RedisCacheOptions.RedisKeyStrategyFactory)}."),
         };
@@ -61,7 +58,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
     internal IResiliencePipeline PopPipeline { get; }
 
     // The key layout this cache's own options give, which a key move checks against the layout of the other caches in the move.
-    internal IRedisKeyStrategy RedisKeyStrategy => _redisKeyStrategy;
+    internal IRedisKeyStrategy RedisKeyStrategy { get; }
 
     internal ICachingTelemetryProvider TelemetryProvider => Telemetry;
 
@@ -89,43 +86,36 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
         NotCacheableException.ThrowIfNotCacheable<T>();
         var redisKey = ToRedisKey(cacheKey, token);
         NoteWritten(redisKey);
-        T? ret = default;
-        var found = false;
         if (!IsConnected)
         {
-            return ret;
+            return default;
         }
 
-        var operation = StartOperation<T>();
+        var value = await NoteWrittenAfterAsync(
+            redisKey,
+            RunAsync(
+                PopPipeline,
+                StartOperation<T>(),
+                static (s, token) =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    return s.Self.Database.SetPopAsync(s.Key, CommandFlags.DemandMaster).AsValueTask();
+                },
+                (Self: this, Key: redisKey),
+                RedisValue.Null,
+                static popped => !popped.IsNull,
+                LogFailure,
+                token)).ConfigureAwait(false);
         try
         {
-            var value = await PopPipeline.ExecuteAsync(static (s, token) =>
-            {
-                token.ThrowIfCancellationRequested();
-                return s.Self.Database.SetPopAsync(s.Key, CommandFlags.DemandMaster).AsValueTask();
-            },
-            (Self: this, Key: redisKey),
-            RedisValue.Null,
-            token).ConfigureAwait(false);
-            if (!value.IsNull)
-            {
-                ret = Serializer.Deserialize<T>(value);
-                found = true;
-            }
-            operation.Stop();
+            return value.IsNull ? default : Serializer.Deserialize<T>(value);
         }
         catch (Exception ex)
         {
-            operation.Stop();
+            // As for a failed command: logged, and the call answers no item.
             LogRedisSetCacheException(ex);
+            return default;
         }
-        finally
-        {
-            NoteWritten(redisKey);
-            operation.Track(found);
-        }
-
-        return ret;
     }
 
     public async ValueTask<IReadOnlyCollection<T?>> PopAsync<T>(CacheKey cacheKey, long count, CachePolicy? policy, CancellationToken token = default)
@@ -143,33 +133,22 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
             return [];
         }
 
-        List<T?> ret = [];
-        var operation = StartOperation<T>();
-        try
-        {
-            var values = await PopPipeline.ExecuteAsync(static (s, token) =>
-            {
-                token.ThrowIfCancellationRequested();
-                return s.Self.Database.SetPopAsync(s.Key, s.Count, CommandFlags.DemandMaster).AsValueTask();
-            },
-            (Self: this, Key: redisKey, Count: count),
-            [],
-            token).ConfigureAwait(false);
-            ret = Deserialize<T>(values);
-            operation.Stop();
-        }
-        catch (Exception ex)
-        {
-            operation.Stop();
-            LogRedisSetCacheException(ex);
-        }
-        finally
-        {
-            NoteWritten(redisKey);
-            operation.Track(ret.Count > 0);
-        }
-
-        return ret;
+        var values = await NoteWrittenAfterAsync(
+            redisKey,
+            RunAsync(
+                PopPipeline,
+                StartOperation<T>(),
+                static (s, token) =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    return s.Self.Database.SetPopAsync(s.Key, s.Count, CommandFlags.DemandMaster).AsValueTask();
+                },
+                (Self: this, Key: redisKey, Count: count),
+                [],
+                static popped => popped is { Length: > 0 },
+                LogFailure,
+                token)).ConfigureAwait(false);
+        return Deserialize<T>(values, skipUnreadable: true);
     }
 
     public async ValueTask<IReadOnlyCollection<T?>> MembersAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
@@ -181,32 +160,20 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
             return [];
         }
 
-        List<T?> ret = [];
-        var operation = StartOperation<T>();
-        try
-        {
-            var values = await ReadPipeline.ExecuteAsync(static (s, token) =>
+        var values = await RunAsync(
+            ReadPipeline,
+            StartOperation<T>(),
+            static (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 return s.Self.Database.SetMembersAsync(s.Key, s.Self.ReadFlagsFor(s.Key)).AsValueTask();
             },
             (Self: this, Key: redisKey),
             [],
+            static members => members is { Length: > 0 },
+            LogFailure,
             token).ConfigureAwait(false);
-            ret = Deserialize<T>(values);
-            operation.Stop();
-        }
-        catch (Exception ex)
-        {
-            operation.Stop();
-            LogRedisSetCacheException(ex);
-        }
-        finally
-        {
-            operation.Track(ret.Count > 0);
-        }
-
-        return ret;
+        return Deserialize<T>(values, skipUnreadable: false);
     }
 
     public ValueTask<bool> ContainsItemAsync<T>(CacheKey cacheKey, T item, CancellationToken token = default)
@@ -323,14 +290,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
 
         if (expiration < now)
         {
-            _ = await NoteWrittenAfterAsync(redisKey, RemovePipeline.ExecuteAsync(static (s, token) =>
-            {
-                token.ThrowIfCancellationRequested();
-                return s.Self.Database.KeyDeleteAsync(s.Key, CommandFlags.DemandMaster).AsValueTask();
-            },
-            (Self: this, Key: redisKey),
-            default,
-            token)).ConfigureAwait(false);
+            await DeleteLapsedAsync(redisKey, token).ConfigureAwait(false);
             return ret;
         }
 
@@ -351,7 +311,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
             }
             operation.Stop();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
         {
             operation.Stop();
             LogRedisSetCacheException(ex);
@@ -359,28 +319,66 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
         finally
         {
             NoteWritten(redisKey);
-            operation.Track(ret > 0);
         }
 
+        // After the try: a call its token cancelled reports neither a hit nor a miss.
+        operation.Track(ret > 0);
         return ret;
     }
 
-    private List<T?> Deserialize<T>(RedisValue[] values)
+    private async ValueTask DeleteLapsedAsync(RedisKey redisKey, CancellationToken token)
+    {
+        try
+        {
+            _ = await NoteWrittenAfterAsync(redisKey, RemovePipeline.ExecuteAsync(static (s, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                return s.Self.Database.KeyDeleteAsync(s.Key, CommandFlags.DemandMaster).AsValueTask();
+            },
+            (Self: this, Key: redisKey),
+            default,
+            token)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
+        {
+            LogRedisSetCacheException(ex);
+        }
+    }
+
+    // A count pop has already removed every item, so it answers the readable ones. A members answer is kept as the whole set, so it is all or nothing.
+    private List<T?> Deserialize<T>(RedisValue[] values, bool skipUnreadable)
     {
         if (values is null || values.Length == 0)
         {
             return [];
         }
         var list = new List<T?>(values.Length);
+        Exception? failure = null;
         foreach (var v in values)
         {
             if (v.IsNull)
             {
                 continue;
             }
-            list.Add(Serializer.Deserialize<T>(v));
+            try
+            {
+                list.Add(Serializer.Deserialize<T>(v));
+            }
+            catch (Exception ex)
+            {
+                failure ??= ex;
+                if (!skipUnreadable)
+                {
+                    break;
+                }
+            }
         }
-        return list;
+        if (failure is null)
+        {
+            return list;
+        }
+        LogRedisSetCacheException(failure);
+        return skipUnreadable ? list : [];
     }
 
     private RedisKey ToRedisKey(CacheKey cacheKey, CancellationToken token = default)
@@ -390,7 +388,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
             throw new ArgumentNullException(nameof(cacheKey));
         }
         token.ThrowIfCancellationRequested();
-        return _redisKeyStrategy.GetRedisKey(cacheKey);
+        return RedisKeyStrategy.GetRedisKey(cacheKey);
     }
 
     private TelemetryScope StartOperation<T>([CallerMemberName] string methodName = "") =>

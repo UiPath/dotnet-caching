@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute.ExceptionExtensions;
 
 namespace UiPath.Caching.Tests;
 
@@ -132,6 +133,43 @@ public class MultilayerSetCacheTests
         popped.Should().Be("a");
         members.Should().BeEquivalentTo("b");
         await l2.ReceivedWithAnyArgs(1).MembersAsync<string>(default, default, Ct);
+    }
+
+    [Theory]
+    [InlineData("add")]
+    [InlineData("add many")]
+    [InlineData("pop")]
+    [InlineData("pop count")]
+    public async Task A_write_cancelled_in_the_inner_cache_drops_the_local_snapshot(string call)
+    {
+        var (sut, l2) = CreateSut();
+        SetupMembers(l2, "a");
+        using var cancelSource = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var token = cancelSource.Token;
+        Exception CancelledByTheCaller()
+        {
+            cancelSource.Cancel();
+            return new OperationCanceledException(token);
+        }
+
+        l2.AddAsync<string>(default, default(string)!, default, Ct).ThrowsAsyncForAnyArgs(_ => CancelledByTheCaller());
+        l2.AddAsync<string>(default, default(IEnumerable<string>)!, default, Ct).ThrowsAsyncForAnyArgs(_ => CancelledByTheCaller());
+        l2.PopAsync<string>(default, default, Ct).ThrowsAsyncForAnyArgs(_ => CancelledByTheCaller());
+        l2.PopAsync<string>(default, default, default, Ct).ThrowsAsyncForAnyArgs(_ => CancelledByTheCaller());
+        await sut.MembersAsync<string>("k", token: Ct);              // primes L1
+        Func<Task> act = call switch
+        {
+            "add" => async () => await sut.AddAsync("k", "b", token: token),
+            "add many" => async () => await sut.AddAsync("k", (IEnumerable<string>)TwoItems, (CachePolicy?)null, token),
+            "pop" => async () => await sut.PopAsync<string>("k", token: token),
+            "pop count" => async () => await sut.PopAsync<string>("k", 2, token: token),
+            _ => throw new ArgumentOutOfRangeException(nameof(call)),
+        };
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        await sut.MembersAsync<string>("k", token: Ct);
+
+        await l2.ReceivedWithAnyArgs(2).MembersAsync<string>(default, default, Ct);
     }
 
     [Fact]

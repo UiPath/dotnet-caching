@@ -21,6 +21,18 @@ public class InMemoryQueueCacheProviderTests
     }
 
     [Fact]
+    public void Each_queue_options_type_keeps_its_own_expiration_defaults()
+    {
+        var memory = new InMemoryQueueCacheOptions();
+        var multilayer = new InMemoryRedisQueueCacheOptions();
+
+        memory.DefaultExpiration.Should().Be(CachePolicy.DefaultDistributedExpiration);
+        memory.LocalMaxExpiration.Should().BeNull();
+        multilayer.DefaultExpiration.Should().BeNull();
+        multilayer.LocalMaxExpiration.Should().Be(TimeSpan.FromMinutes(1));
+    }
+
+    [Fact]
     public void Enabled_reflects_options() => CreateSut(new InMemoryQueueCacheOptions { Enabled = false }).Enabled.Should().BeFalse();
 
     [Fact]
