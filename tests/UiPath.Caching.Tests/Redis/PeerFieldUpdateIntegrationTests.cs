@@ -434,6 +434,7 @@ public sealed class PeerFieldUpdateIntegrationTests(RedisContainerFixture fixtur
         var key = Unique();
         var many = Enumerable.Range(0, 2000).ToDictionary(i => $"f{i}", i => (string?)$"v{i}");
         await writer.Hashes.SetAsync<string>(key, many, TimeSpan.FromMinutes(10), Ct);
+        (await peer.Redis.GetAsync<string>(key, Ct)).Should().HaveCount(2000, "the first read learns that the hash is large");
         (await peer.Hashes.GetAsync<string>(key, Ct)).Should().HaveCount(2000);
         peer.Profiler.Reset();
 

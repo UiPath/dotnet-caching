@@ -234,7 +234,7 @@ A command on a hash with many fields blocks Redis while it runs, so the Redis ha
 
 A replacing write (`KeyReplace`, the default) fills a staging key and renames it over the key. Readers see the old hash or the new one, never half of it. A merge (`HashReplace`) goes straight into the hash and is not atomic across chunks.
 
-A read of the whole hash goes by `HSCAN` pages once the hash holds more than ten times `HashFieldBatchSize` fields (on Redis 7 and later with read scripts). Its pages are not one snapshot. Keep a hash within a size that suits its readers, because every read of it moves every field.
+A read of the whole hash goes by `HSCAN` pages once the hash holds more than ten times `HashFieldBatchSize` fields (on Redis 7 and later with read scripts). A node learns the size from its first read of the hash, which is one `HGETALL`; from then on it reads that hash by pages. Its pages are not one snapshot. Keep a hash within a size that suits its readers, because every read of it moves every field.
 
 ## Pipelined merges
 
@@ -277,7 +277,7 @@ var entry = await cache.GetCacheEntryAsync(key, token);
 // entry.Found        bool (false when the key does not exist)
 ```
 
-On Redis 7 and later, with `ReadScriptsEnabled` on (the default), the read is one read-only script. Otherwise it is an `HGETALL` and a `PTTL` sent together in one round trip. The fallback pair is not atomic: a key that expires between the two commands reads as a value without a TTL. Both commands carry the read flag (`PreferMaster`, or `PreferReplica` with `ReadFrom` set to `Replica`).
+The read is a `PTTL` and an `HGETALL` sent together in one round trip, also where `ReadScriptsEnabled` is on: a script makes the server copy every field once more, which a large hash pays for in latency. The pair is not atomic. A key that expires between the two commands is a miss, and a key written between them can have more time left than the entry says, or read as one without a TTL. A hash that was larger than ten times `HashFieldBatchSize` at its last read is read with a script on Redis 7 and later, which hands it over by pages. Both commands carry the read flag (`PreferMaster`, or `PreferReplica` with `ReadFrom` set to `Replica`).
 
 Code that reads a value and then checks its expiration, as refresh-ahead and staleness checks do, halves its Redis command rate with this call. Replace each `GetAsync` plus `TimeToLiveAsync` (or `ExpireTimeAsync`) pair with `GetCacheEntryAsync`, then use `entry.Value` and `entry.Expiration`.
 
