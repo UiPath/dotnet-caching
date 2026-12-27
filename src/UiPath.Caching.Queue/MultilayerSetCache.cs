@@ -98,12 +98,7 @@ internal sealed class MultilayerSetCache : ISetCache
         var key = Key(cacheKey, token);
         if (_memorySetCache.TryGetMembers<T>(key, out var members))
         {
-            if (_connectionState.IsConnected || _useLocalOnlyWhenDisconnected)
-            {
-                return members;
-            }
-            _memorySetCache.Remove(key);
-            return [];
+            return LocalAnswers(key) ? members : [];
         }
         var fetched = await _inner.MembersAsync<T>(cacheKey, policy, token).ConfigureAwait(false);
         if (fetched.Count > 0)
@@ -119,12 +114,7 @@ internal sealed class MultilayerSetCache : ISetCache
         var key = Key(cacheKey, token);
         if (_memorySetCache.TryContainsItem(key, item, out var contains))
         {
-            if (_connectionState.IsConnected || _useLocalOnlyWhenDisconnected)
-            {
-                return contains;
-            }
-            _memorySetCache.Remove(key);
-            return false;
+            return LocalAnswers(key) && contains;
         }
         return await _inner.ContainsItemAsync(cacheKey, item, token).ConfigureAwait(false);
     }
@@ -135,12 +125,7 @@ internal sealed class MultilayerSetCache : ISetCache
         var key = Key(cacheKey, token);
         if (_memorySetCache.TryGetCount(key, out var count))
         {
-            if (_connectionState.IsConnected || _useLocalOnlyWhenDisconnected)
-            {
-                return count;
-            }
-            _memorySetCache.Remove(key);
-            return 0;
+            return LocalAnswers(key) ? count : 0;
         }
         return await _inner.CountAsync<T>(cacheKey, token).ConfigureAwait(false);
     }
@@ -151,12 +136,7 @@ internal sealed class MultilayerSetCache : ISetCache
         var key = Key(cacheKey, token);
         if (_memorySetCache.ContainsKey(key))
         {
-            if (_connectionState.IsConnected || _useLocalOnlyWhenDisconnected)
-            {
-                return true;
-            }
-            _memorySetCache.Remove(key);
-            return false;
+            return LocalAnswers(key);
         }
         return await _inner.ContainsAsync<T>(cacheKey, token).ConfigureAwait(false);
     }
@@ -235,6 +215,17 @@ internal sealed class MultilayerSetCache : ISetCache
     }
 
     private bool GetInnerCacheDisconnected() => !_sharedInner || (_useLocalOnlyWhenDisconnected && !_connectionState.IsConnected);
+
+    /// <summary>Whether the local copy of <paramref name="key"/> answers a read: while connected, or in local-only mode. Otherwise the copy is removed.</summary>
+    private bool LocalAnswers(string key)
+    {
+        if (_connectionState.IsConnected || _useLocalOnlyWhenDisconnected)
+        {
+            return true;
+        }
+        _memorySetCache.Remove(key);
+        return false;
+    }
 
     private DateTimeOffset? LocalWriteExpiration(DateTimeOffset? requested, CachePolicy? policy)
     {

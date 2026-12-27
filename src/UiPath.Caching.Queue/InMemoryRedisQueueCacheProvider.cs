@@ -3,11 +3,6 @@ namespace UiPath.Caching;
 /// <summary><see cref="IQueueCacheProvider"/> for the multilayer backing: a local snapshot (L1) in front of the Redis set cache (L2), taken from <see cref="IQueueCacheFactory"/> through a <see cref="Func{TResult}"/> resolved lazily, since the factory is built from the providers and a direct dependency would be a construction-time cycle.</summary>
 public sealed class InMemoryRedisQueueCacheProvider : IQueueCacheProvider
 {
-    private readonly InMemoryRedisQueueCacheOptions _options;
-    private readonly IMemoryCacheFactory _memoryCacheFactory;
-    private readonly Lazy<IQueueCacheFactory> _queueCacheFactory;
-    private readonly ISerializerProxy<byte[]> _serializer;
-    private readonly TimeProvider _clock;
     private readonly Lazy<MultilayerSetCache> _setCache;
 
     public InMemoryRedisQueueCacheProvider(
@@ -17,13 +12,11 @@ public sealed class InMemoryRedisQueueCacheProvider : IQueueCacheProvider
         ISerializerProxy<byte[]> serializer,
         TimeProvider clock)
     {
-        _clock = clock;
-        _options = optionsAccessor.Value;
-        _memoryCacheFactory = memoryCacheFactory;
-        _queueCacheFactory = new Lazy<IQueueCacheFactory>(queueCacheFactoryAccessor);
-        _serializer = serializer;
-        _setCache = new Lazy<MultilayerSetCache>(() => BuildSetCache());
-        Enabled = _options.Enabled;
+        ArgumentNullException.ThrowIfNull(queueCacheFactoryAccessor);
+        var options = optionsAccessor.Value;
+        Enabled = options.Enabled;
+        _setCache = new Lazy<MultilayerSetCache>(() =>
+            new MultilayerSetCache(Name, queueCacheFactoryAccessor().CreateSetCache(KnownCacheProviderNames.Redis), memoryCacheFactory, serializer, options, clock));
     }
 
     public string Name => KnownCacheProviderNames.InMemoryRedis;
@@ -39,11 +32,5 @@ public sealed class InMemoryRedisQueueCacheProvider : IQueueCacheProvider
         {
             _setCache.Value.Dispose();
         }
-    }
-
-    private MultilayerSetCache BuildSetCache()
-    {
-        var inner = _queueCacheFactory.Value.CreateSetCache(KnownCacheProviderNames.Redis);
-        return new(Name, inner, _memoryCacheFactory, _serializer, _options, _clock);
     }
 }

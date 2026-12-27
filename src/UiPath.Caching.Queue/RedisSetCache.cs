@@ -8,8 +8,6 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
     internal const string RedisSetKeyspace = "se";
 
     private readonly ILogger<RedisSetCache> _logger;
-    private readonly IRedisKeyStrategy _redisKeyStrategy;
-    private readonly CacheOptions _cacheOptions;
 
     public RedisSetCache(
         IRedisConnector redis,
@@ -37,11 +35,10 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
         }
 
         PopPipeline = resiliencePipelineProvider.Get(setCacheOptions.ResilienceKeyName);
-        _cacheOptions = cacheOptions;
-        _redisKeyStrategy = (redisCacheOptions.KeyFormat, redisCacheOptions.RedisKeyStrategyFactory) switch
+        RedisKeyStrategy = (redisCacheOptions.KeyFormat, redisCacheOptions.RedisKeyStrategyFactory) switch
         {
-            (null, var factory) => (factory ?? new DefaultRedisKeyStrategyFactory()).Create(_cacheOptions, RedisSetKeyspace),
-            (var format, null) => format.CreateStrategy(_cacheOptions.KeyNamespace, RedisSetKeyspace),
+            (null, var factory) => (factory ?? new DefaultRedisKeyStrategyFactory()).Create(cacheOptions, RedisSetKeyspace),
+            (var format, null) => format.CreateStrategy(cacheOptions.KeyNamespace, RedisSetKeyspace),
             _ => throw new InvalidOperationException(
                 $"{nameof(RedisCacheOptions)}.{nameof(RedisCacheOptions.KeyFormat)} cannot be combined with a custom {nameof(RedisCacheOptions.RedisKeyStrategyFactory)}."),
         };
@@ -61,7 +58,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
     internal IResiliencePipeline PopPipeline { get; }
 
     // The key layout this cache's own options give, which a key move checks against the layout of the other caches in the move.
-    internal IRedisKeyStrategy RedisKeyStrategy => _redisKeyStrategy;
+    internal IRedisKeyStrategy RedisKeyStrategy { get; }
 
     internal ICachingTelemetryProvider TelemetryProvider => Telemetry;
 
@@ -390,7 +387,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
             throw new ArgumentNullException(nameof(cacheKey));
         }
         token.ThrowIfCancellationRequested();
-        return _redisKeyStrategy.GetRedisKey(cacheKey);
+        return RedisKeyStrategy.GetRedisKey(cacheKey);
     }
 
     private TelemetryScope StartOperation<T>([CallerMemberName] string methodName = "") =>
