@@ -148,7 +148,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
                 static popped => popped is { Length: > 0 },
                 LogFailure,
                 token)).ConfigureAwait(false);
-        return Deserialize<T>(values);
+        return Deserialize<T>(values, skipUnreadable: true);
     }
 
     public async ValueTask<IReadOnlyCollection<T?>> MembersAsync<T>(CacheKey cacheKey, CachePolicy? policy, CancellationToken token = default)
@@ -173,7 +173,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
             static members => members is { Length: > 0 },
             LogFailure,
             token).ConfigureAwait(false);
-        return Deserialize<T>(values);
+        return Deserialize<T>(values, skipUnreadable: false);
     }
 
     public ValueTask<bool> ContainsItemAsync<T>(CacheKey cacheKey, T item, CancellationToken token = default)
@@ -290,14 +290,7 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
 
         if (expiration < now)
         {
-            _ = await NoteWrittenAfterAsync(redisKey, RemovePipeline.ExecuteAsync(static (s, token) =>
-            {
-                token.ThrowIfCancellationRequested();
-                return s.Self.Database.KeyDeleteAsync(s.Key, CommandFlags.DemandMaster).AsValueTask();
-            },
-            (Self: this, Key: redisKey),
-            default,
-            token)).ConfigureAwait(false);
+            await DeleteLapsedAsync(redisKey, token).ConfigureAwait(false);
             return ret;
         }
 
@@ -333,31 +326,59 @@ public sealed partial class RedisSetCache : RedisCacheBase, ISetCache
         return ret;
     }
 
-    private List<T?> Deserialize<T>(RedisValue[] values)
+    private async ValueTask DeleteLapsedAsync(RedisKey redisKey, CancellationToken token)
+    {
+        try
+        {
+            _ = await NoteWrittenAfterAsync(redisKey, RemovePipeline.ExecuteAsync(static (s, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                return s.Self.Database.KeyDeleteAsync(s.Key, CommandFlags.DemandMaster).AsValueTask();
+            },
+            (Self: this, Key: redisKey),
+            default,
+            token)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
+        {
+            LogRedisSetCacheException(ex);
+        }
+    }
+
+    // A count pop has already removed every item, so it answers the readable ones. A members answer is kept as the whole set, so it is all or nothing.
+    private List<T?> Deserialize<T>(RedisValue[] values, bool skipUnreadable)
     {
         if (values is null || values.Length == 0)
         {
             return [];
         }
         var list = new List<T?>(values.Length);
-        try
+        Exception? failure = null;
+        foreach (var v in values)
         {
-            foreach (var v in values)
+            if (v.IsNull)
             {
-                if (v.IsNull)
-                {
-                    continue;
-                }
+                continue;
+            }
+            try
+            {
                 list.Add(Serializer.Deserialize<T>(v));
             }
+            catch (Exception ex)
+            {
+                failure ??= ex;
+                if (!skipUnreadable)
+                {
+                    break;
+                }
+            }
         }
-        catch (Exception ex)
+        if (failure is null)
         {
-            // As for a failed command: logged, and the call answers no item.
-            LogRedisSetCacheException(ex);
-            return [];
+            return list;
         }
-        return list;
+        LogRedisSetCacheException(failure);
+        return skipUnreadable ? list : [];
     }
 
     private RedisKey ToRedisKey(CacheKey cacheKey, CancellationToken token = default)

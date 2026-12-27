@@ -10,6 +10,7 @@ namespace UiPath.Caching.Tests.Redis;
 public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsyncLifetime
 {
     private const string PopResilienceKeyName = "set-pop";
+    private const string Unreadable = "not json";
     private readonly RedisSetCacheOptions _setCacheOptions = new() { ResilienceKeyName = PopResilienceKeyName };
     private readonly IFixture _fixture = AutoFixtureCreator.NSubstitute();
 
@@ -533,7 +534,7 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
     [InlineData("members")]
     public async Task A_value_the_serializer_refuses_is_logged_and_answers_nothing(string call)
     {
-        RedisValue refused = "not json";
+        RedisValue refused = Unreadable;
         _database.SetPopAsync(_redisKey, CommandFlags.DemandMaster).Returns(refused);
         _database.SetPopAsync(_redisKey, Arg.Any<long>(), CommandFlags.DemandMaster).Returns([refused]);
         _database.SetMembersAsync(_redisKey, CommandFlags.PreferMaster).Returns([refused]);
@@ -549,6 +550,57 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
 
         answered.Should().Be(0);
         _logger.ReceivedCalls().Should().Contain(c => c.GetMethodInfo().Name == "Log" && (LogLevel)c.GetArguments()[0]! == LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task A_count_pop_answers_the_readable_values_when_one_is_refused()
+    {
+        var first = _fixture.Create<TestDto>();
+        var last = _fixture.Create<TestDto>();
+        _database.SetPopAsync(_redisKey, Arg.Any<long>(), CommandFlags.DemandMaster).Returns([_serializer.Serialize(first), Unreadable, "nor this", _serializer.Serialize(last)]);
+
+        var actual = await Sut.PopAsync<TestDto>(_cacheKey, 4, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        actual.Should().BeEquivalentTo([first, last]);
+        _logger.ReceivedCalls().Count(c => c.GetMethodInfo().Name == "Log" && (LogLevel)c.GetArguments()[0]! == LogLevel.Warning).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_members_read_answers_nothing_when_one_value_is_refused()
+    {
+        _database.SetMembersAsync(_redisKey, CommandFlags.PreferMaster).Returns([_serializer.Serialize(_fixture.Create<TestDto>()), Unreadable]);
+
+        var actual = await Sut.MembersAsync<TestDto>(_cacheKey, policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        actual.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_failed_delete_of_a_lapsed_add_answers_zero()
+    {
+        _database.KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster).ThrowsAsync(new RedisException("delete failed"));
+
+        var actual = await Sut.AddAsync(_cacheKey, ItemsReadAfterTheDeadline(), TimeSpan.FromMinutes(1), policy: null, token: testContextAccessor.Current.CancellationToken);
+
+        actual.Should().Be(0);
+        await _database.Received(1).KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster);
+        _logger.ReceivedCalls().Should().Contain(c => c.GetMethodInfo().Name == "Log" && (LogLevel)c.GetArguments()[0]! == LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task A_lapsed_add_cancelled_while_it_deletes_throws()
+    {
+        using var cancelSource = CancellationTokenSource.CreateLinkedTokenSource(testContextAccessor.Current.CancellationToken);
+        var token = cancelSource.Token;
+        _database.KeyDeleteAsync(_redisKey, CommandFlags.DemandMaster).Returns(_ =>
+        {
+            cancelSource.Cancel();
+            return Task.FromCanceled<bool>(token);
+        });
+
+        Func<Task> act = async () => await Sut.AddAsync(_cacheKey, ItemsReadAfterTheDeadline(), TimeSpan.FromMinutes(1), policy: null, token: token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
     [Fact]
@@ -802,6 +854,13 @@ public class RedisSetCacheTests(ITestContextAccessor testContextAccessor) : IAsy
         _connector.Database.Returns(_ => _database);
         _connector.IsConnected.Returns(_ => _isConnected);
         return ValueTask.CompletedTask;
+    }
+
+    // The items are read after the deadline is set, so the clock can pass it in between.
+    private IEnumerable<TestDto> ItemsReadAfterTheDeadline()
+    {
+        _now += TimeSpan.FromMinutes(2);
+        yield return _fixture.Create<TestDto>();
     }
 
     /// <summary>The transactions of two adds: the first loses its reply, and the second commits and adds <paramref name="added"/>.</summary>

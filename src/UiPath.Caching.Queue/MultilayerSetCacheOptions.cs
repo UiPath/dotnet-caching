@@ -10,10 +10,10 @@ public abstract class MultilayerSetCacheOptions : IMultilayerSetCacheOptions
     /// <summary>Indicates whether the backing is enabled.</summary>
     public bool Enabled { get; set; } = true;
 
-    /// <summary>Whole-set lifetime when neither the call nor the policy names one. Each options type states its default and what <see langword="null"/> means for it.</summary>
+    /// <summary>Whole-set lifetime when neither the call nor the policy names one. <see cref="InMemoryQueueCacheOptions"/> starts at <see cref="CachePolicy.DefaultDistributedExpiration"/>, which <see langword="null"/> also resolves to; <see cref="InMemoryRedisQueueCacheOptions"/> starts <see langword="null"/>, which inherits the backing tier's default.</summary>
     public TimeSpan? DefaultExpiration { get; set; }
 
-    /// <summary>Upper bound on how long a local set snapshot is served before it is re-fetched from the backing tier, which also bounds staleness for mutations on other nodes since the local tier gets no cross-node invalidation. <see langword="null"/> means no time bound.</summary>
+    /// <summary>Upper bound on how long a local set snapshot is served before it is re-fetched from the backing tier, which also bounds staleness for mutations on other nodes since the local tier gets no cross-node invalidation. <see cref="InMemoryRedisQueueCacheOptions"/> starts at one minute, <see cref="InMemoryQueueCacheOptions"/> at <see langword="null"/>, which means no time bound and is not recommended with a backing tier on several nodes.</summary>
     public TimeSpan? LocalMaxExpiration { get; set; }
 
     /// <summary>Monitors the backing tier's connection state. Must be enabled for <see cref="UseLocalOnlyWhenDisconnected"/> to take effect; without that, local snapshots are dropped while the tier is unreachable. Disabled by default.</summary>
