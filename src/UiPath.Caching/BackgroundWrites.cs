@@ -179,6 +179,8 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     /// <summary>A peer's change of the key.</summary>
     public void Heard(string key)
     {
+        // Before the turn: a fill that takes its turn after this one must find its watch ended, or it could keep the older value once the event was told to all.
+        NoteChange(key);
         if (_counting)
         {
             var stripe = Stripe(key);
@@ -188,15 +190,14 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
                 Volatile.Write(ref _heard[stripe], Interlocked.Increment(ref _lastHeard));
             }
         }
-
-        NoteChange(key);
     }
 
     /// <summary>Changes of a peer that were not heard.</summary>
     public void HeardAll()
     {
-        TouchAll();
+        // In this order for the reason in Heard.
         NoteChangeAll();
+        TouchAll();
     }
 
     /// <summary>A topic is about to be attached: what a write or a read begun before <see cref="Attached"/> finds is not kept, whatever its topic.</summary>

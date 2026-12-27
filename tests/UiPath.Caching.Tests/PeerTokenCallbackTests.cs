@@ -987,6 +987,41 @@ public class PeerTokenCallbackTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_peer_s_change_ends_the_watch_of_a_fill_before_it_takes_the_turn_of_the_key(bool lost)
+    {
+        var writes = new BackgroundWrites(0, TimeSpan.Zero, "c", NullLogger.Instance, Substitute.For<ICachingTelemetryProvider>(), _clock);
+        writes.Track();
+        var watch = writes.BeginFill(Key);
+        Thread? told = null;
+        var intact = true;
+
+        // A fill that checks its watch once the change has had its turn must find it ended, or it keeps the older value when the event was already told to all.
+        writes.Exclusive(Key, 0, _ =>
+        {
+            told = Started(() =>
+            {
+                if (lost)
+                {
+                    writes.HeardAll();
+                }
+                else
+                {
+                    writes.Heard(Key);
+                }
+            });
+            Until(() => (told.ThreadState & ThreadState.WaitSleepJoin) != 0).Should().BeTrue("the change waits for the turn");
+            intact = writes.FillIntact(Key, watch);
+            return true;
+        });
+
+        told!.Join(Bound).Should().BeTrue();
+        intact.Should().BeFalse();
+        writes.FillIntact(Key, watch).Should().BeFalse();
+    }
+
+    [Theory]
     [InlineData("write", false)]
     [InlineData("read", false)]
     [InlineData("generated", false)]

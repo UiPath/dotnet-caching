@@ -82,7 +82,7 @@ public class InMemoryRedisCacheOptions : IMultilayerCacheOptions, IMemoryCacheOp
     public bool PeerFieldUpdates { get; set; } = true;
 
     /// <summary>With Redis Active-Active, a node drops its local copy of a key again this long after a peer's invalidation of it, as well as at once, so a copy refilled from a replica that had not yet received the write is dropped and read again; null keeps the single drop.</summary>
-    /// <remarks>Set it above the replication lag, for example one second. It costs one extra Redis read per remote invalidation. Zero and negative values are rejected.</remarks>
+    /// <remarks>Set it above the replication lag, for example one second. It costs one extra Redis read per remote invalidation. An invalidation of a key with no live local entry, such as one that has expired, may schedule no second drop. Zero and negative values are rejected.</remarks>
     public TimeSpan? RepeatInvalidationAfter { get; set; }
 
     /// <summary>The most fields a write may carry to the other nodes; a write of more is dropped by them.</summary>
