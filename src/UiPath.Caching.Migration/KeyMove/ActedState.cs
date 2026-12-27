@@ -17,6 +17,9 @@ internal sealed record ActedState(string State, string Direction, long Ep, strin
         Run = RunOf(record),
     };
 
+    /// <summary>Whether <paramref name="record"/> is older than this identity, or another one of its epoch, as in a Redis restored to an older copy: it says nothing about the move.</summary>
+    public bool Refuses(StateRecord record) => record.Ep < Ep || (record.Ep == Ep && record.Id != Id);
+
     private static string? RunOf(StateRecord record)
     {
         var run = record.Direction == "rev" ? record.RetiringGeneration : record.ForwardGeneration;

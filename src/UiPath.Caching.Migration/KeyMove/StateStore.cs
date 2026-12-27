@@ -101,6 +101,10 @@ internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, Mo
     public async Task<bool> ClearHoldAsync(string group, params HoldKind[] kinds)
         => (await ResumeAsync(group, kinds, CancellationToken.None).ConfigureAwait(false)).Resumed;
 
+    /// <summary>The stored state through a view with the connector prefix, for a reader that has no node; null with no record.</summary>
+    internal static async Task<StateRecord?> ReadRecordAsync(IDatabase database, MoveKeyNames names, string group, CancellationToken cancellationToken) =>
+        StateRecord.Parse(await database.HashGetAllAsync(names.State(group), Master).WaitAsync(cancellationToken).ConfigureAwait(false));
+
     /// <summary>Handles the first-enable event for an application-registered instance move group.</summary>
     internal Task<InitResult> EnableInstanceMoveAsync(string group, CancellationToken cancellationToken) =>
         instanceSequence?.EnableRegisteredGroupAsync(group, scripts, cancellationToken) ??
@@ -172,8 +176,8 @@ internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, Mo
     }
 
     // Identity and inventory checks inside a step need the current state without sampling the journal again.
-    internal async Task<StateRecord?> ReadStoredAsync(string group, CancellationToken cancellationToken) =>
-        StateRecord.Parse(await ReadStateFieldsAsync(group, cancellationToken).ConfigureAwait(false));
+    internal Task<StateRecord?> ReadStoredAsync(string group, CancellationToken cancellationToken) =>
+        ReadRecordAsync(stateDatabase, names, group, cancellationToken);
 
     private static async Task<bool> ContractReconciledAsync(ContractJournal journal, RecordSide side, ContractEvidence evidence)
     {
@@ -237,9 +241,6 @@ internal sealed class StateStore(IDatabase stateDatabase, MoveKeyNames names, Mo
 
         return new ContractResumeResult(false, [.. pending.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], detail ?? ContractResumeResult.PendingDetail);
     }
-
-    private Task<HashEntry[]> ReadStateFieldsAsync(string group, CancellationToken cancellationToken) =>
-        stateDatabase.HashGetAllAsync(names.State(group), Master).WaitAsync(cancellationToken);
 
     private async Task<IReadOnlyList<(RecordSide Side, ContractEvidence Evidence)>?> ReadContractsAsync(string group, CancellationToken cancellationToken)
     {

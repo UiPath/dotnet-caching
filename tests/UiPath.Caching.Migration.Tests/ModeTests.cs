@@ -533,6 +533,6 @@ public sealed class ModeTests : RouterTestBase
         var banner = RouterBanner.Describe(builder, "node-1");
 
         banner.Should().Contain("node-1 (UseNodeIdentity)").And.Contain("bypass=UseBypassWhen").And.Contain("source timeout=00:00:07 (UseSourceTimeout)").And.Contain("00:00:09 (UseLibrarySettleBound)").And.Contain("cutover=none");
-        banner.Should().Contain("cutover (UseCutoverWhen, or a switched group) > bypass (flag, explicit request, library not started) > group predicate");
+        banner.Should().Contain("cutover (UseCutoverWhen, a switched group, or a key move that is not at off) > bypass (flag, explicit request, library not started) > group predicate");
     }
 }

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using UiPath.Caching.FeatureFlags;
+using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration.Tests.Support;
 
@@ -92,7 +93,8 @@ internal sealed class TestNode : IAsyncDisposable
         bool withoutSource = false,
         bool sourceClearAttested = false,
         Func<RouterCore, RoutedCache<Item>>? buildCache = null,
-        TimeSpan? cutoverPollInterval = null)
+        TimeSpan? cutoverPollInterval = null,
+        MoveRoutes? moves = null)
     {
         var source = new Uri($"urn:test-{node ?? Guid.NewGuid().ToString("N")}");
         var sourceBackend = new FakeBackend(store, clock);
@@ -115,7 +117,7 @@ internal sealed class TestNode : IAsyncDisposable
         if (cutoverSetting is not null)
         {
             core.AddPolled(cutoverSetting);
-            core.Cutovers = new CutoverCoordinator(core, cutoverSetting, cutoverStore, scope, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix, PollInterval = cutoverPollInterval ?? TimeSpan.FromSeconds(1) };
+            core.Cutovers = new CutoverCoordinator(core, cutoverSetting, cutoverStore, scope, TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(2), NullLogger.Instance) { OwnField = "n1" + RouterAdvertisement.FieldSuffix, PollInterval = cutoverPollInterval ?? TimeSpan.FromSeconds(1), Moves = moves };
         }
 
         var registration = new RouterCacheRegistration<Item>

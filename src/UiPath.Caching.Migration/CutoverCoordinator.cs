@@ -1,4 +1,5 @@
 using UiPath.Caching.FeatureFlags;
+using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration;
 
@@ -43,6 +44,9 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
 
     /// <summary>True while a key move holds a group's pending format switch.</summary>
     public Func<string, bool>? SwitchHold { get; init; }
+
+    /// <summary>The key moves of the router's groups, which hold a group on the library path; null with none.</summary>
+    public MoveRoutes? Moves { get; init; }
 
     public string? Scope { get; } = scope;
 
@@ -89,6 +93,11 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
             if (!_byName.TryGetValue(group, out var cutover))
             {
                 _byName[group] = cutover = new GroupCutover(group);
+                if (Moves?.Always(group) == true)
+                {
+                    cutover.SetMoving(true);
+                }
+
                 cutover.AppliedChanged += core.CutoverAppliedChanged;
                 _groups = [.. _byName.Values];
             }
@@ -97,12 +106,12 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
         }
     }
 
-    /// <summary>The tokens this node advertises: <c>cut=g</c> for an acknowledged group and <c>sw=g</c> for one it knows is switched.</summary>
+    /// <summary>The tokens this node advertises: <c>cut=g</c> for a group whose calls no longer reach the source and <c>sw=g</c> for one it knows is switched.</summary>
     public void AddTo(List<string> tokens)
     {
         foreach (var group in _groups)
         {
-            if (group.Acked)
+            if (group.Advertised)
             {
                 tokens.Add(RouterAdvertisement.Cutover + group.Group);
             }
@@ -219,10 +228,15 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
             Changed?.Invoke();
         }
 
+        foreach (var group in _groups)
+        {
+            TellHeldByMove(group);
+        }
+
         return changed;
     }
 
-    /// <summary>One pass over the switch state, the node list and the gate; false when something could not be read, which the next pass retries.</summary>
+    /// <summary>One pass over the switch state, the key moves, the node list and the gate; false when something could not be read, which the next pass retries.</summary>
     public async Task<bool> RefreshAsync(CancellationToken cancellationToken)
     {
         // One pass at a time: acknowledgements reach the store in the order they were made.
@@ -232,9 +246,19 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
             var nodes = new NodeCache(store, core.Clock, LogNodesFailed, cancellationToken);
             var healthy = true;
             var groups = _groups;
-            foreach (var group in groups)
+            var moves = ReadMoves(groups, cancellationToken);
+
+            // The groups with no key move go first and the others as their reads end, so none waits for the state of another group's move.
+            foreach (var group in groups.Where(group => Moves?.Follows(group.Group) != true))
             {
-                healthy &= await RefreshGroupAsync(group, nodes, cancellationToken).ConfigureAwait(false);
+                healthy &= await RefreshGroupAsync(group, null, nodes, cancellationToken).ConfigureAwait(false);
+            }
+
+            await foreach (var ended in Task.WhenEach(moves).WithCancellation(cancellationToken).ConfigureAwait(false))
+            {
+                var move = await ended.ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                healthy &= await RefreshGroupAsync(move.Group, move, nodes, cancellationToken).ConfigureAwait(false);
             }
 
             healthy &= await EvaluateGateAsync(groups, nodes, cancellationToken).ConfigureAwait(false);
@@ -386,10 +410,69 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
         return true;
     }
 
-    private async Task<bool> RefreshGroupAsync(GroupCutover group, NodeCache nodes, CancellationToken cancellationToken)
+    // The states are read together, so a pass waits once for a connection that does not answer.
+    private List<Task<MoveRead>> ReadMoves(GroupCutover[] groups, CancellationToken cancellationToken) =>
+        Moves is { } moves ? [.. groups.Where(group => moves.Follows(group.Group)).Select(group => ReadMoveAsync(moves, group, cancellationToken))] : [];
+
+    private async Task<MoveRead> ReadMoveAsync(MoveRoutes moves, GroupCutover group, CancellationToken cancellationToken)
+    {
+        // Taken before the read begins: only an earlier withdrawal is covered by what it finds, and the state may change as soon as the server read it.
+        var began = new MoveRead(group, group.Withdrawals, core.Clock.GetTimestamp(), null);
+        try
+        {
+            var read = moves.ReadAsync(group.Group, cancellationToken);
+            read.Forget();
+            return began with { Stage = await read.WaitAsync(refreshInterval, core.Clock, cancellationToken).ConfigureAwait(false) };
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                LogMoveReadFailed(ex, group.Group);
+            }
+
+            return began;
+        }
+    }
+
+    // A record that is gone releases nothing: the other nodes keep to the stage they last read.
+    private void ApplyMove(GroupCutover group, MoveStage? stage)
+    {
+        if (stage == MoveStage.Moving)
+        {
+            Notify(group.SetMoving(true));
+        }
+        else if (stage == MoveStage.Off && group.Moving)
+        {
+            Notify(group.SetMoving(false));
+
+            // The next pass confirms the withdrawal, with a state read that begins after it.
+            RequestRefresh();
+        }
+    }
+
+    private void TellHeldByMove(GroupCutover group)
+    {
+        if (Moves is not { } moves)
+        {
+            return;
+        }
+
+        // A setting that has not answered yet may still say yes; one that only fails does not exist.
+        var reading = CutoverSetting.Get(group.Group);
+        if (group.TakeHeldByMove(reading.Read ? !reading.Value : reading.Failed))
+        {
+            LogHeldByMove(group.Group);
+            moves.TellSettingMissing(group.Group);
+        }
+    }
+
+    private async Task<bool> RefreshGroupAsync(GroupCutover group, MoveRead? move, NodeCache nodes, CancellationToken cancellationToken)
     {
         // The withdrawal this read can confirm: one that happened after it began would not be covered by what it finds.
-        var withdrawals = group.Withdrawals;
+        var withdrawals = move?.Withdrawals ?? group.Withdrawals;
+        var moveKnown = move is not { Stage: null };
+        ApplyMove(group, move?.Stage);
         var generation = group.AckGeneration;
         SwitchRead read;
         try
@@ -419,24 +502,27 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
                 Notify(group.LatchSwitched(durable: true));
                 break;
             default:
-                if (!await ResolveMissingAsync(group, nodes, cancellationToken).ConfigureAwait(false))
+                if (!await ResolveMissingAsync(group, nodes, cancellationToken).ConfigureAwait(false) || !moveKnown)
                 {
                     return false;
                 }
 
-                group.ConfirmUnswitched(withdrawals, generation);
+                group.ConfirmUnswitched(withdrawals, generation, moveLost: move is { Stage: MoveStage.Absent });
                 break;
         }
 
-        group.StateRead(core.Clock);
-        return true;
+        group.StateRead(move?.BeganAt ?? core.Clock.GetTimestamp());
+        TellHeldByMove(group);
+        return moveKnown;
     }
 
     // Every change of the acknowledgement goes to the store before the state is read with it, so a withdrawal and the read that confirms it are one step there.
     private async Task<AckPublish> ReadOrPublishAsync(GroupCutover group, long generation, CancellationToken cancellationToken)
     {
         var cutoverStore = store ?? throw new InvalidOperationException("The router has no connection to keep the cutover state on.");
-        if (generation == 0 || (generation % 2 == 0 && group.PublishedGeneration == generation))
+
+        // Told on every pass while the node is advertised without agreeing: Redis may have come back with the record of an earlier agreement.
+        if (generation % 2 == 0 && group.PublishedGeneration == generation && !group.Acked)
         {
             return new AckPublish(true, await cutoverStore.ReadStateAsync(group.Group, cancellationToken).ConfigureAwait(false));
         }
@@ -449,7 +535,7 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
         var published = await cutoverStore.PublishAckAsync(group.Group, OwnField, _incarnation, generation, cancellationToken).ConfigureAwait(false);
         if (published.Applied)
         {
-            group.PublishedGeneration = generation;
+            Notify(group.SetPublished(generation));
         }
 
         return published;
@@ -590,7 +676,7 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
             return WriteFormat is null && Volatile.Read(ref _wanted) == 1 ? NoCutover : NotWanted;
         }
 
-        if (cutOver.Any(group => !group.Applied))
+        if (cutOver.Any(group => !group.CutOver))
         {
             return GroupNotCutOver;
         }
@@ -660,9 +746,18 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
                 return NotWanted;
             }
 
-            if (StreamReaders is { } source && !ListedForSwitch(source, cutOver, group, readers!))
+            if (StreamReaders is { } source)
             {
-                return StreamKeysPending;
+                // A node may not agree for as long as its setting is off, and a listing reads every key name, so none is asked for before.
+                if (group.KeysRequest is null && (await ReadAgreementsAsync(group, required, cancellationToken).ConfigureAwait(false)).Refused is { } early)
+                {
+                    return early;
+                }
+
+                if (!ListedForSwitch(source, cutOver, group, readers!))
+                {
+                    return StreamKeysPending;
+                }
             }
 
             var refused = await CommitAsync(group, required, SwitchStamp(nodes, readers), readers, cancellationToken).ConfigureAwait(false);
@@ -678,20 +773,14 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
     // Not latched until the store has taken it: a commit that is refused, or whose answer never came, is validated again when it runs, so a node that withdrew meanwhile is not bound by it, and a later read finds it if it did run.
     private async Task<string?> CommitAsync(GroupCutover group, IReadOnlyList<string> required, long viewStamp, StreamReaderView? readers, CancellationToken cancellationToken)
     {
+        var (expected, refused) = await ReadAgreementsAsync(group, required, cancellationToken).ConfigureAwait(false);
+        if (refused is not null)
+        {
+            return refused;
+        }
+
         try
         {
-            var records = await store!.ReadAcksAsync(group.Group, cancellationToken).ConfigureAwait(false);
-            var expected = new List<KeyValuePair<string, string>>(required.Count);
-            foreach (var field in required)
-            {
-                if (!records.TryGetValue(field, out var record) || !IsAcknowledgement(record))
-                {
-                    return AckNotRecorded;
-                }
-
-                expected.Add(new(field, record));
-            }
-
             if (SwitchHeld(group))
             {
                 return NotWanted;
@@ -710,7 +799,13 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
                 return StreamKeysPending;
             }
 
-            if (!await store.CommitSwitchAsync(group.Group, expected, cancellationToken).ConfigureAwait(false))
+            // The store learns of a setting that went off only with the next pass, and a group that its key move holds stays acknowledged here.
+            if (!group.CutOver)
+            {
+                return GroupNotCutOver;
+            }
+
+            if (!await store!.CommitSwitchAsync(group.Group, expected, cancellationToken).ConfigureAwait(false))
             {
                 return AckChanged;
             }
@@ -723,6 +818,32 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
 
         Notify(group.LatchSwitched(durable: true));
         return null;
+    }
+
+    // The acknowledgement records a switch of the group rests on, or why it cannot rest on them.
+    private async Task<(List<KeyValuePair<string, string>> Records, string? Refused)> ReadAgreementsAsync(GroupCutover group, IReadOnlyList<string> required, CancellationToken cancellationToken)
+    {
+        var agreed = new List<KeyValuePair<string, string>>(required.Count);
+        try
+        {
+            var records = await store!.ReadAcksAsync(group.Group, cancellationToken).ConfigureAwait(false);
+            foreach (var field in required)
+            {
+                if (!records.TryGetValue(field, out var record) || !IsAcknowledgement(record))
+                {
+                    return ([], AckNotRecorded);
+                }
+
+                agreed.Add(new(field, record));
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
+        {
+            LogStateWriteFailed(ex, group.Group);
+            return ([], StateNotWritten);
+        }
+
+        return (agreed, null);
     }
 
     private void Notify(bool changed)
@@ -807,6 +928,12 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
     [LoggerMessage(Level = LogLevel.Warning, Message = "The store holds a later acknowledgement of this node for group {Group}; the group stays unconfirmed until the next pass.")]
     private partial void LogAckSuperseded(string group);
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The state of the key move of group {Group} could not be read; the group keeps its path, and one that has not cut over fails closed once its last good read is too old.")]
+    private partial void LogMoveReadFailed(Exception exception, string group);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The cutover setting of group {Group} is off or missing, but its key move is not at off: the group stays on the library path. Turn the setting on and keep it on.")]
+    private partial void LogHeldByMove(string group);
+
     [LoggerMessage(Level = LogLevel.Information, Message = "The format gate is {State}.")]
     private partial void LogGate(string state);
 
@@ -824,6 +951,9 @@ internal sealed partial class CutoverCoordinator(RouterCore core, PolledGroups<b
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "The cutover gate stays closed: consumer groups on the application's streams are read by nodes that have no router entry (an older application build can be one): {Groups}. Stop those nodes, or attest that they read the new format with Cutover:IgnoreStreamReaders (all groups) or Cutover:IgnoredStreamReaders (named groups).")]
     private partial void LogStreamReadersWithoutRouter(string groups);
+
+    /// <summary>One read of the state of a group's key move: the withdrawals counted before it began, when it began, and what it found; null when the state could not be read, which says nothing about the move.</summary>
+    private sealed record MoveRead(GroupCutover Group, long Withdrawals, long BeganAt, MoveStage? Stage);
 
     private sealed record GateSnapshot(string? Reason, long Stamp, string[] Groups)
     {

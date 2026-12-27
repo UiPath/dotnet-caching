@@ -12,11 +12,17 @@ internal sealed class GroupCutover(string group)
     private int _wanted;
     private int _writing;
     private bool _cutOver;
+    private bool _moving;
+    private bool _heldByMove;
+    private int _switchReadInMove;
     private long _knownAt;
     private int _known;
     private int _unconfirmed;
     private long _withdrawals;
     private long _ackGeneration;
+    private bool _released;
+    private int _told;
+    private long _publishedGeneration;
     private long _wantChanges;
     private (long Request, long Epoch)? _keysRequest;
 
@@ -27,9 +33,16 @@ internal sealed class GroupCutover(string group)
 
     public bool Applied => Volatile.Read(ref _applied) == 1;
 
+    /// <summary>No call of this node can reach the source any more, whatever took the group to the library path.</summary>
     public bool Acked => Volatile.Read(ref _acked) == 1;
 
     public bool Switched => Volatile.Read(ref _switched) == 1;
+
+    /// <summary>The setting said yes, or the group is switched. Only this asks for a switch: a key move alone takes the group to the library path and records nothing.</summary>
+    public bool CutOver => Volatile.Read(ref _cutOver) || Switched;
+
+    /// <summary>The group's key move was not at off when this node last read it, so the group is on the library path whatever its setting says.</summary>
+    public bool Moving => Volatile.Read(ref _moving);
 
     /// <summary>The switch is recorded in Redis, as far as this node last saw.</summary>
     public bool Durable => Volatile.Read(ref _durable) == 1;
@@ -49,15 +62,14 @@ internal sealed class GroupCutover(string group)
     /// <summary>Counts the withdrawals of an acknowledged cutover; a state read confirms only the withdrawal that began before it.</summary>
     public long Withdrawals => Volatile.Read(ref _withdrawals);
 
-    /// <summary>Counts every change of the acknowledgement: odd while acknowledged, even otherwise. Redis holds the last one this node published.</summary>
+    /// <summary>Counts every change of the acknowledgement that a switch may rest on: odd while given, even otherwise. A group that only its key move holds gives none, as the switch cannot be undone. Redis holds the last one this node published.</summary>
     public long AckGeneration => Volatile.Read(ref _ackGeneration);
 
     /// <summary>The generation the store last took from this node, or an earlier one; never ahead of <see cref="AckGeneration"/>.</summary>
-    public long PublishedGeneration
-    {
-        get => Volatile.Read(ref field);
-        set => Volatile.Write(ref field, value);
-    }
+    public long PublishedGeneration => Volatile.Read(ref _publishedGeneration);
+
+    /// <summary>The node may say that it cannot reach the source. When only the key move holds the group, the store first has to hold this process's own record: that of an earlier one may agree to a switch.</summary>
+    public bool Advertised => Acked && (CutOver || Volatile.Read(ref _told) == 1);
 
     /// <summary>The closed gate reason last logged for the group; null while the gate is open for it. Only a refresh pass touches it.</summary>
     public string? LoggedHold { get; set; }
@@ -90,22 +102,25 @@ internal sealed class GroupCutover(string group)
     public bool StateKnown(TimeProvider clock, TimeSpan validity) =>
         Volatile.Read(ref _unconfirmed) == 0 && Volatile.Read(ref _known) == 1 && clock.GetElapsedTime(Volatile.Read(ref _knownAt)) <= validity;
 
-    /// <summary>Confirms a withdrawal: a state read begun after it was recorded found no switch, so the source may be used again.</summary>
-    public void ConfirmUnswitched(long withdrawals, long generation)
+    /// <summary>Confirms a withdrawal: a state read begun after it was recorded found no switch, so the source may be used again. With <paramref name="moveLost"/> the record of the key move was gone, which does not confirm that the move released the group.</summary>
+    public void ConfirmUnswitched(long withdrawals, long generation, bool moveLost)
     {
         lock (_gate)
         {
-            if (withdrawals == _withdrawals && generation == _ackGeneration && !Switched)
+            if (withdrawals == _withdrawals && generation == _ackGeneration && !Switched && !(moveLost && _released))
             {
+                _released = false;
                 Volatile.Write(ref _unconfirmed, 0);
             }
         }
     }
 
-    public void StateRead(TimeProvider clock)
+    /// <summary>The switch, and the key move of a group that has one, were read; what was read is as old as <paramref name="at"/>.</summary>
+    public void StateRead(long at)
     {
-        Volatile.Write(ref _knownAt, clock.GetTimestamp());
+        Volatile.Write(ref _knownAt, at);
         Volatile.Write(ref _known, 1);
+        Volatile.Write(ref _switchReadInMove, 1);
     }
 
     /// <summary>The setting's answer; returns whether the acknowledgement changed.</summary>
@@ -121,6 +136,43 @@ internal sealed class GroupCutover(string group)
 
         RaiseAppliedChanged(appliedChanged);
         return changed;
+    }
+
+    /// <summary>What the state of the group's key move said; returns whether the acknowledgement changed. A release waits for a read of its own before the source is used again, also when old calls kept the group from being acknowledged.</summary>
+    public bool SetMoving(bool moving)
+    {
+        bool changed;
+        bool appliedChanged;
+        lock (_gate)
+        {
+            if (moving && !_moving)
+            {
+                Volatile.Write(ref _switchReadInMove, 0);
+            }
+            else if (!moving && _moving)
+            {
+                // Counted with the setting on too, so the read that found the release never confirms it.
+                _released = true;
+                _withdrawals++;
+            }
+
+            _moving = moving;
+            changed = Recompute(out appliedChanged);
+        }
+
+        RaiseAppliedChanged(appliedChanged);
+        return changed;
+    }
+
+    /// <summary>True once for each time the key move alone begins to keep the group on the library path, with its setting off. False until the switch was read since the move began to hold the group, as a switched group stays there without either.</summary>
+    public bool TakeHeldByMove(bool settingOff)
+    {
+        lock (_gate)
+        {
+            var before = _heldByMove;
+            _heldByMove = settingOff && _moving && !Switched && Volatile.Read(ref _switchReadInMove) == 1;
+            return _heldByMove && !before;
+        }
     }
 
     public bool LatchSwitched(bool durable)
@@ -159,6 +211,22 @@ internal sealed class GroupCutover(string group)
 
     public void ForgetKeys() => _keysRequest = null;
 
+    /// <summary>The store took <paramref name="generation"/> from this node; returns whether the group is advertised only from now on.</summary>
+    public bool SetPublished(long generation)
+    {
+        lock (_gate)
+        {
+            var before = Advertised;
+            Volatile.Write(ref _publishedGeneration, generation);
+            if (Acked && generation == _ackGeneration)
+            {
+                Volatile.Write(ref _told, 1);
+            }
+
+            return Advertised && !before;
+        }
+    }
+
     public void SetDurable(bool durable) => Volatile.Write(ref _durable, durable ? 1 : 0);
 
     /// <summary>Acknowledges once nothing admitted before the cutover applied is still running; returns whether it changed.</summary>
@@ -180,10 +248,11 @@ internal sealed class GroupCutover(string group)
 
     private bool Recompute(out bool appliedChanged)
     {
-        var applied = _cutOver || Switched;
+        var agrees = _cutOver || Switched;
+        var applied = agrees || _moving;
         appliedChanged = applied != Applied;
         var before = Acked;
-        if (before && !applied)
+        if (appliedChanged && !applied && (before || _released))
         {
             // A peer may hold the acknowledgement it read and record the switch: the source stays closed until a read made after this shows none, and the flag is set before the source can be admitted.
             _withdrawals++;
@@ -195,11 +264,18 @@ internal sealed class GroupCutover(string group)
         // The drain reads the counter after the flag is published; a call that counts after that sees the flag and never counts.
         var acked = applied && (before || Volatile.Read(ref _sourceCalls) == 0);
         Volatile.Write(ref _acked, acked ? 1 : 0);
-        if (acked != before)
+        if (!acked)
         {
-            Interlocked.Increment(ref _ackGeneration);
+            Volatile.Write(ref _told, 0);
         }
 
-        return acked != before;
+        var given = _ackGeneration % 2 == 1;
+        if ((acked && agrees) == given)
+        {
+            return acked != before;
+        }
+
+        Interlocked.Increment(ref _ackGeneration);
+        return true;
     }
 }

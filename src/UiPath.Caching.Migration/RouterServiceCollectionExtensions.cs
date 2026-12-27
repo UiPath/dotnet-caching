@@ -1270,7 +1270,25 @@ public static partial class RouterServiceCollectionExtensions
         }
 
         var pause = setup.Groups.Any(group => group.InstanceMove) ? InstanceMovePauseOptions.Reader(root.GetRequiredService<IOptionsMonitor<InstanceMovePauseOptions>>()) : setup.PauseSettings;
-        return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey, State = state, PauseSettings = pause, ScanPace = ScanPaceOf(root, builder, timings) }, time) { CountMoved = RouterTelemetry.CountMoverMoved };
+        return new KeyMoveNode(setup with { Driver = timings?.ApplyTo(driver) ?? driver, RouterClaimKey = claimKey, State = state, PauseSettings = pause, ScanPace = ScanPaceOf(root, builder, timings) }, time) { CountMoved = RouterTelemetry.CountMoverMoved, Routes = MoveRoutesOf(root, builder, setup) };
+    }
+
+    // The state is read where the node keeps it, on the router's own connection, which a source connection of the cutover state is not. The node itself starts with the library, so it could not answer before the first call.
+    private static MoveRoutes MoveRoutesOf(IServiceProvider root, RouterBuilder builder, KeyMoveSetup setup)
+    {
+        string? prefix = null;
+        return new MoveRoutes(setup.Groups, ReadAsync, setup.Alert);
+
+        async Task<StateRecord?> ReadAsync(string group, CancellationToken cancellationToken)
+        {
+            var connector = RouterConnector(root, builder);
+            await connector.ConnectAsync(cancellationToken).ConfigureAwait(false);
+            prefix ??= await RouterKeyPrefixAsync(root, builder, cancellationToken).ConfigureAwait(false);
+
+            // The view adds the prefix, and the name of the state is the same on a cluster.
+            var names = new MoveKeyNames(string.Empty, setup.LibraryPrefix, cluster: false);
+            return await StateStore.ReadRecordAsync(SideConnections.Prefixed(SideConnections.Raw(connector.Database), prefix), names, group, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     // The node's scans wait the mover's least scan interval between pages, on the mover's clock.
@@ -1290,10 +1308,8 @@ public static partial class RouterServiceCollectionExtensions
                 LogCutoverWithoutSourceConnection(logger);
             }
 
-            var moves = keyMove is { HasGroups: true } ? builder.KeyMove : null;
-            var switchHold = keyMove is not null && moves is not null
-                ? WriteFormatSelector.HoldFrom(keyMove.Monitor, moves.Groups.Select(g => g.Name).ToHashSet(StringComparer.Ordinal))
-                : null;
+            var mover = keyMove is { HasGroups: true } ? keyMove : null;
+            var switchHold = mover is null ? null : WriteFormatSelector.HoldFrom(mover.Monitor, mover.Setup.Groups.Select(g => g.Name).ToHashSet(StringComparer.Ordinal));
 
             var cutoverWhen = new PolledGroups<bool>(builder.ListGroups(), cutoverPredicate, builder.CutoverPollInterval, clock);
             core.AddPolled(cutoverWhen);
@@ -1308,6 +1324,7 @@ public static partial class RouterServiceCollectionExtensions
             {
                 WriteFormat = writeFormatWhen,
                 SwitchHold = switchHold,
+                Moves = mover?.Routes,
                 StreamReaders = setup?.StreamReaders,
             };
             core.Cutovers = cutovers;
@@ -1316,7 +1333,7 @@ public static partial class RouterServiceCollectionExtensions
                 core.WriteFormats = new WriteFormatSelector(writeFormatWhen, cutovers, logger)
                 {
                     MoveHold = switchHold,
-                    Alert = moves?.Alert,
+                    Alert = mover?.Setup.Alert,
                 };
             }
             gate!.Attach(cutovers);

@@ -86,6 +86,13 @@ public class MoveKeyNamesTests
         }
     }
 
+    // The cutover reads the state without asking the server whether it is a cluster.
+    [Theory]
+    [InlineData("")]
+    [InlineData("{app}:")]
+    public void The_name_of_the_state_is_the_same_on_a_cluster(string connectorPrefix) =>
+        new MoveKeyNames(connectorPrefix, "lib:", cluster: true).State("g").Should().Be(new MoveKeyNames(string.Empty, "lib:", cluster: false).State("g"));
+
     [Fact]
     public void Forward_fence_of_an_untagged_standard_key_throws_under_an_untagged_prefix()
     {

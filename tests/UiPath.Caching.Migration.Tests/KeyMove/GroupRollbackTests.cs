@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using StackExchange.Redis;
 using UiPath.Caching.Migration.KeyMove;
+using static UiPath.Caching.Migration.Tests.KeyMove.MovingCacheCalls;
 
 namespace UiPath.Caching.Migration.Tests.KeyMove;
 
@@ -11,13 +12,10 @@ public sealed class GroupRollbackTests(RedisFixture fixture)
 {
     private const int LargeHash = 700;
     private const int DriverSteps = 50;
-    private static readonly TimeSpan Hour = TimeSpan.FromHours(1);
     private static readonly TimeSpan TenDays = TimeSpan.FromDays(10);
     private static readonly string[] Still = ["still-0", "still-1", "still-2"];
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
-
-    private static string[] Caches => [MovingCacheHost.CacheId, MovingCacheHost.TextsId, MovingCacheHost.RowsId, MovingCacheHost.KeptRowsId];
 
     [Theory]
     [InlineData(false)]
@@ -152,44 +150,6 @@ public sealed class GroupRollbackTests(RedisFixture fixture)
             (await ReadValueAsync(host, cache, "k")).Should().Be(2, "the standard key is read first");
         }
     }
-
-    // Copying without the mover, so nothing but a client moves a key.
-    private static async Task EnterCopyingAsync(MovingCacheHost host)
-    {
-        await host.PrepareMoveAsync();
-        await host.SetStageAsync(3);
-        await host.AdvanceAsync("S1");
-        await host.AdvanceAsync("S2");
-        await host.AdvanceAsync("S3");
-    }
-
-    private static bool HoldsHashes(string cache) => cache is MovingCacheHost.RowsId or MovingCacheHost.KeptRowsId;
-
-    private static ICache<List<long>> Values(MovingCacheHost host, string cache) => cache == MovingCacheHost.TextsId ? host.Texts : host.Cache;
-
-    // Writes the whole key; a hash holds the value in one field.
-    private static async Task<bool> SetValueAsync(MovingCacheHost host, string cache, string key, long value)
-    {
-        await host.FollowServerTimeAsync();
-        return HoldsHashes(cache)
-            ? await host.Rows(cache).SetAsync(CacheKey.Verbatim(key), new Dictionary<string, List<long>?> { ["a"] = [value] }, new HashCacheEntryOptions(TimeToLive: Hour, SetOption: HashCacheSetOption.KeyReplace), Ct)
-            : await Values(host, cache).SetAsync(CacheKey.Verbatim(key), [value], Hour, Ct);
-    }
-
-    private static async Task<long?> ReadValueAsync(MovingCacheHost host, string cache, string key)
-    {
-        if (!HoldsHashes(cache))
-        {
-            return (await Values(host, cache).GetAsync(CacheKey.Verbatim(key), Ct))?[0];
-        }
-
-        var fields = await host.Rows(cache).GetAsync(CacheKey.Verbatim(key), Ct);
-        return fields.TryGetValue("a", out var value) ? value![0] : null;
-    }
-
-    private static async Task<bool> RemoveValueAsync(MovingCacheHost host, string cache, string key) => HoldsHashes(cache)
-        ? await host.Rows(cache).RemoveAsync(CacheKey.Verbatim(key), Ct)
-        : await Values(host, cache).RemoveAsync(CacheKey.Verbatim(key), Ct);
 
     private static async Task MoveAsync(MovingCacheHost host, Journey journey)
     {

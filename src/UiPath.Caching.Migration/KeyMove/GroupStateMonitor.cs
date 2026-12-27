@@ -130,6 +130,9 @@ internal sealed class GroupStateMonitor(IStateReader reader, KeyMoveStateOptions
     /// <summary>The state an instance move client acts on: <see cref="GroupTracker.FollowedState"/>.</summary>
     public StateRecord? FollowedState(string group) => _groups.TryGetValue(group, out var tracker) ? tracker.FollowedState() : null;
 
+    /// <summary>The last durable state the node read; null before the first, and for a group the monitor does not track.</summary>
+    public ActedState? LastDurable(string group) => _groups.TryGetValue(group, out var tracker) ? tracker.LastDurable : null;
+
     /// <summary>True while no state read of the group has ended; false for a group the monitor does not track.</summary>
     public bool Unanswered(string group) => _groups.TryGetValue(group, out var tracker) && tracker.Unanswered;
 
