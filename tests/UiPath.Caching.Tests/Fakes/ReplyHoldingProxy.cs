@@ -77,9 +77,10 @@ internal sealed class ReplyHoldingProxy : IAsyncDisposable
                 _ = PumpAsync(redis.GetStream(), client.GetStream(), replies: true);
             }
         }
-        catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException)
+        catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException
+            || (ex is InvalidOperationException && _stop.IsCancellationRequested))
         {
-            // Stopped.
+            // Stopped. A listener stopped between two accepts refuses the next one with InvalidOperationException.
         }
     }
 
