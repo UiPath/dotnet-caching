@@ -117,6 +117,36 @@ public class SharedObserverCacheTests
     }
 
     [Fact]
+    public async Task A_removal_reaches_an_entry_that_the_factory_gave_two_keys()
+    {
+        using var peers = Peers();
+        var a = peers.Add("a", clock: _clock, localClock: _clock);
+        var b = peers.Add("b", new InMemoryRedisCacheOptions { EntryFactory = new OneEntryFactory() }, clock: _clock, localClock: _clock);
+        foreach (var key in new[] { Key, "second" })
+        {
+            await b.Cache.SetAsync(key, "same", Refreshing, Ct);
+            (await b.Cache.GetAsync<string>(key, Refreshing, Ct)).Should().Be("same");
+        }
+
+        await b.Settled();
+        b.Local.Get(Key).Should().BeSameAs(b.Local.Get("second"));
+        var before = b.Inner.SingleReads;
+        var gate = new TaskCompletionSource();
+        b.Inner.Hold = gate.Task;
+        await a.Cache.SetAsync("second", "new", Refreshing, Ct);
+        await b.Inner.Changes.WaitUntil(() => b.Inner.SingleReads == before + 1);
+        (await b.Cache.GetAsync<string>("second", Refreshing, Ct)).Should().Be("same", "a refresh reads the new value");
+
+        await a.Cache.RemoveAsync<string>(Key, Ct);
+
+        b.Local.TryGetValue(Key, out _).Should().BeFalse();
+        gate.SetResult();
+        await b.Settled();
+        (await b.Cache.GetAsync<string>(Key, Refreshing, Ct)).Should().BeNull();
+        (await b.Cache.GetAsync<string>("second", Refreshing, Ct)).Should().Be("new");
+    }
+
+    [Fact]
     public async Task Two_peer_writes_in_a_row_leave_the_last_value()
     {
         using var peers = Peers();
@@ -450,5 +480,31 @@ public class SharedObserverCacheTests
     {
         peers.Store.Values.Clear();
         _clock.Advance(LocalLifetime * 2);
+    }
+
+    /// <summary>Gives equal strings the same entry of the library's own kind, whatever their keys.</summary>
+    private sealed class OneEntryFactory : ICacheEntryFactory
+    {
+        private readonly CacheEntryFactory _inner = new();
+        private readonly Dictionary<(object, DateTimeOffset), object> _made = [];
+
+        public ICacheEntry<T> Create<T>(T value, DateTimeOffset expiration, IDictionary<string, string?>? properties = null)
+        {
+            if (value is not string)
+            {
+                return _inner.Create(value, expiration, properties);
+            }
+
+            lock (_made)
+            {
+                if (!_made.TryGetValue((value, expiration), out var made))
+                {
+                    made = _inner.Create(value, expiration, properties);
+                    _made.Add((value, expiration), made);
+                }
+
+                return (ICacheEntry<T>)made;
+            }
+        }
     }
 }

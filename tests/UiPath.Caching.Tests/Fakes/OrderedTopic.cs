@@ -17,11 +17,17 @@ internal sealed class OrderedTopic(string name = "topic") : ITopic<ICacheEvent>,
     /// <summary>When set, an observer is told a loss as it joins, as a topic tells one that joins while a loss is reported.</summary>
     public bool LosesWhileJoining { get; set; }
 
-    /// <summary>Runs as the observer of all the entries joins, before the topic has it.</summary>
+    /// <summary>Runs as the observer of all the entries joins, before the topic has it or refuses it.</summary>
     public Action? Joining { get; set; }
+
+    /// <summary>Runs once the topic has the observer of all the entries, before the cache is told that it joined.</summary>
+    public Action? Joined { get; set; }
 
     /// <summary>When set, the topic refuses the observer of all the entries, as one with a subject of another kind does.</summary>
     public bool Unordered { get; set; }
+
+    /// <summary>How many times the topic was asked to take an observer of all the entries.</summary>
+    public int Asked { get; private set; }
 
     /// <summary>The observers with no place that joined and have not left: the cache's one observer of all its entries is one.</summary>
     public IReadOnlyList<IObserver<ICacheEvent>> Sharing
@@ -71,18 +77,20 @@ internal sealed class OrderedTopic(string name = "topic") : ITopic<ICacheEvent>,
 
     public IDisposable? SubscribeAfterKeys(IObserver<ICacheEvent> observer)
     {
+        Asked++;
+        Joining?.Invoke();
         if (Unordered)
         {
             return null;
         }
 
-        Joining?.Invoke();
         lock (_joined)
         {
             _joined.Add(observer);
         }
 
         var subscription = Subject.SubscribeAfterKeys(observer);
+        Joined?.Invoke();
         if (LosesWhileJoining && observer is IMissedEventsObserver missed)
         {
             missed.OnEventsMissed(MissedEventsReason.Lost);

@@ -1,9 +1,11 @@
 using System.Text;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute.ExceptionExtensions;
 using StackExchange.Redis;
 using StackExchange.Redis.KeyspaceIsolation;
 using UiPath.Caching.Policies;
+using UiPath.Caching.Telemetry;
 
 namespace UiPath.Caching.Tests.Broadcast;
 
@@ -309,6 +311,48 @@ public class RedisPubSubTopicTests(ITestContextAccessor testContextAccessor) : I
     }
 
     [Fact]
+    public async Task An_entry_stored_while_the_first_subscription_goes_in_place_does_not_stay()
+    {
+        var token = testContextAccessor.Current.CancellationToken;
+        var sut = await Sut(startSubscription: false);
+        using var joining = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        // The subject compares the observers it holds with the one that joins, so this one holds the cache's in the middle of its join.
+        var there = new UnplacedEntry
+        {
+            Compared = () =>
+            {
+                joining.Set();
+                release.Wait(token);
+            },
+        };
+        using var staying = ((IDetachableTopic<ICacheEvent>)sut).SubscribeAfterKeys(there);
+        var options = new InMemoryRedisCacheOptions();
+        using var local = new MemoryCacheFactory(_clock, NullLoggerFactory.Instance).Get(options);
+        var setter = SetterOver(sut, local, options);
+        var expiration = _clock.GetUtcNow().AddHours(1);
+        var stored = new CacheEntryOptions { CacheKey = "k", TopicKey = _topicKey, Expiration = expiration };
+
+        // The value was read before a peer's write, which was published while the subscription was not in place.
+        var storing = Task.Run(() => setter.Set(stored, new CacheEntryFactory().Create("older", expiration), typeof(string), null), token);
+        joining.Wait(token);
+        try
+        {
+            _clock.Advance(TimeSpan.Zero);
+            there.Missed.Task.IsCompleted.Should().BeTrue("the subscription is in place and told the observers it found");
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        (await storing).Should().BeTrue();
+        local.TryGetValue("k", out _).Should().BeFalse("nothing else tells the cache of the write it missed");
+        setter.Set(stored, new CacheEntryFactory().Create("newer", expiration), typeof(string), null).Should().BeTrue();
+        local.TryGetValue("k", out _).Should().BeTrue("the subscription is in place now");
+    }
+
+    [Fact]
     public async Task A_subject_from_outside_the_library_takes_no_observer_after_the_keys()
     {
         var subject = new HeldSubject();
@@ -438,6 +482,28 @@ public class RedisPubSubTopicTests(ITestContextAccessor testContextAccessor) : I
         return Task.FromResult(_sut);
     }
 
+    /// <summary>The local tier of a layered string cache whose one observer joins <paramref name="topic"/>.</summary>
+    private LocalMemorySetter SetterOver(ITopic<ICacheEvent> topic, Microsoft.Extensions.Caching.Memory.IMemoryCache local, InMemoryRedisCacheOptions options)
+    {
+        var telemetry = Substitute.For<ICachingTelemetryProvider>();
+        var topics = Substitute.For<ITopicProvider>();
+        topics.Create(Arg.Any<TopicKey>()).Returns(topic);
+        return new LocalMemorySetter(
+            "cache",
+            new ChangeTokenFactory<byte[]>(Options.Create(new CacheOptions()), new SystemJsonByteSerializerProxy(), NullLoggerFactory.Instance, telemetry),
+            topics,
+            local,
+            NullLogger.Instance,
+            _clock,
+            options,
+            options,
+            telemetry)
+        {
+            DropsOnRefreshEvent = true,
+            OwnMemoryCache = true,
+        };
+    }
+
     private Task WaitForSubscribeAsync() =>
         _subscribeCalled.Task.WaitAsync(testContextAccessor.Current.CancellationToken);
 
@@ -491,6 +557,21 @@ public class RedisPubSubTopicTests(ITestContextAccessor testContextAccessor) : I
     private sealed class UnplacedEntry : IObserver<ICacheEvent>, IMissedEventsObserver
     {
         public TaskCompletionSource Missed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Runs when the subject compares it with another observer, which it does as that one joins.</summary>
+        public Action? Compared { get; init; }
+
+        public override bool Equals(object? obj)
+        {
+            if (!ReferenceEquals(this, obj))
+            {
+                Compared?.Invoke();
+            }
+
+            return ReferenceEquals(this, obj);
+        }
+
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
 
         public void OnNext(ICacheEvent value)
         {

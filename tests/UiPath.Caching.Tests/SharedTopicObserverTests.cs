@@ -250,6 +250,100 @@ public sealed class SharedTopicObserverTests : IDisposable
     }
 
     [Fact]
+    public async Task A_store_with_a_token_of_its_own_waits_for_the_removal_of_the_entry_before_it()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        Store("k", "old");
+
+        // Registered by its first store, so its next one takes a token.
+        var item = Store("first", "new");
+        Thread? storer = null;
+        Task? stored = null;
+        var waited = false;
+
+        InsideTheRemoval(() =>
+        {
+            _beforeStore = () => Volatile.Write(ref storer, Thread.CurrentThread);
+            stored = Task.Factory.StartNew(() => Sut.Set(OptionsOf("k"), item, typeof(string), null), cancellation, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+            // No clock decides it: this thread gives up the processor until the store waits for the lock, or is done.
+            while (!stored.IsCompleted && ((Volatile.Read(ref storer)?.ThreadState ?? ThreadState.Unstarted) & ThreadState.WaitSleepJoin) == 0)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                Thread.Yield();
+            }
+
+            waited = !stored.IsCompleted;
+        });
+
+        _topic.Subject.OnNext(Removal("k"));
+        await stored!.WaitAsync(cancellation);
+
+        waited.Should().BeTrue("a store committed between the removal's look at the key and the removal itself would leave with the older entry");
+        Read("k").Should().Be("new");
+        _topic.Tokens.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_entry_that_an_event_or_a_loss_takes_out_is_marked_before_it_leaves(bool lost)
+    {
+        var entry = Store("k", "v");
+        bool? marked = null;
+        InsideTheRemoval(() => marked = ((ILocalEntry)entry).TokenChanged);
+
+        if (lost)
+        {
+            _topic.Subject.Invalidate(MissedEventsReason.Lost);
+        }
+        else
+        {
+            _topic.Subject.OnNext(Removal("k"));
+        }
+
+        marked.Should().BeTrue("a fail-safe keep that runs once the entry left reads the mark");
+        Read("k").Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_entry_stored_under_two_keys_leaves_each_of_them(bool lost)
+    {
+        var target = new PeerRefreshTarget(Substitute.For<IPeerRefreshReader>(), new CachePolicy());
+        var entry = Store("a", "v", refresh: target);
+        Sut.Set(OptionsOf("b"), entry, typeof(string), null, target).Should().BeTrue();
+
+        // Handed to the refresh, so the entry stays, with the state of an event for its second key.
+        _topic.Subject.OnNext(Event(KnownEventTypes.CacheSet, "b"));
+        Read("a").Should().Be("v");
+        Read("b").Should().Be("v");
+        _tier.ClearReceivedCalls();
+        _repeated.Clear();
+        string? noted = null;
+        _tier.When(tier => tier.Invalidated(new CacheKey("a"))).Do(_ => noted = Read("a"));
+
+        if (lost)
+        {
+            _topic.Subject.Invalidate(MissedEventsReason.Lost);
+            Read("b").Should().BeNull();
+            _tier.Received().InvalidatedAll();
+        }
+        else
+        {
+            _topic.Subject.OnNext(Removal("a"));
+            Read("b").Should().Be("v");
+            _tier.Received(1).Invalidated(new CacheKey("a"));
+            _repeated.Should().Equal("a");
+            noted.Should().Be("v", "a reader that misses the entry before the tier has the note may refill the key from a replica that is behind");
+        }
+
+        Read("a").Should().BeNull();
+        _dropped.Should().Contain(("a", entry));
+    }
+
+    [Fact]
     public void An_event_told_after_the_old_entry_left_and_before_the_new_one_is_committed_leaves_no_entry()
     {
         Store("k", "old");
@@ -445,6 +539,19 @@ public sealed class SharedTopicObserverTests : IDisposable
     }
 
     [Fact]
+    public void An_event_told_as_the_cache_joins_the_topic_leaves_no_entry()
+    {
+        // The observer is on the topic and the store has no observer yet: only a generation read before the join shows the event.
+        _topic.Joined = () => _topic.Subject.OnNext(Removal("k"));
+
+        var entry = Store("k", "old");
+
+        Read("k").Should().BeNull();
+        _topic.Tokens.Should().Be(0);
+        _dropped.Should().Equal(("k", entry));
+    }
+
+    [Fact]
     public void After_the_cache_ended_its_observers_an_event_does_nothing_and_a_store_takes_a_token()
     {
         Store("k", "v");
@@ -507,6 +614,31 @@ public sealed class SharedTopicObserverTests : IDisposable
         next.Sharing.Should().ContainSingle();
         next.Subject.OnNext(Removal("later"));
         Read("later").Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_completed_topic_is_not_kept_by_the_cache_once_its_entries_left()
+    {
+        using var sut = new OneSetter(this);
+        var topic = CompletedAfterAStore(sut);
+
+        (await AliveAsync([topic], most: 0)).Should().Be(0);
+
+        sut.Store("later", "l", _topic);
+        Read("later").Should().Be("l");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_provider_that_makes_a_topic_for_each_store_leaves_none_of_them_in_the_cache(bool ordersItsOwnWay)
+    {
+        using var sut = new OneSetter(this);
+        var topics = StoreOverNewTopics(sut, ordersItsOwnWay);
+
+        // The entry the key holds has a token, which holds its topic.
+        (await AliveAsync(topics, most: 1)).Should().BeLessThanOrEqualTo(1);
+        Read("k").Should().Be("v");
     }
 
     [Fact]
@@ -693,9 +825,44 @@ public sealed class SharedTopicObserverTests : IDisposable
         Store("b", "2");
 
         _topic.Tokens.Should().Be(2);
+        _topic.Asked.Should().Be(1, "a topic that refused is not asked at each store");
         _topic.Sharing.Should().BeEmpty();
         _topic.Subject.OnNext(Removal("a"));
         Read("a").Should().BeNull();
+        Read("b").Should().Be("2");
+    }
+
+    [Fact]
+    public async Task A_store_that_waits_while_a_topic_refuses_the_observer_does_not_ask_it_again()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        Thread? storer = null;
+        Task? stored = null;
+        var waited = false;
+        _topic.Unordered = true;
+        _topic.Joining = () =>
+        {
+            _topic.Joining = null;
+            _beforeStore = () => Volatile.Write(ref storer, Thread.CurrentThread);
+            stored = Task.Factory.StartNew(() => Store("b", "2"), cancellation, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+            // No clock decides it: this thread gives up the processor until the store waits for the answer, or is done.
+            while (!stored.IsCompleted && ((Volatile.Read(ref storer)?.ThreadState ?? ThreadState.Unstarted) & ThreadState.WaitSleepJoin) == 0)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                Thread.Yield();
+            }
+
+            waited = !stored.IsCompleted;
+        };
+
+        Store("a", "1");
+        await stored!.WaitAsync(cancellation);
+
+        waited.Should().BeTrue();
+        _topic.Asked.Should().Be(1);
+        _topic.Tokens.Should().Be(2);
+        Read("a").Should().Be("1");
         Read("b").Should().Be("2");
     }
 
@@ -817,6 +984,47 @@ public sealed class SharedTopicObserverTests : IDisposable
         }
     }
 
+    /// <summary>How many of the targets live, looked at until at most <paramref name="most"/> do: the callback of an evicted entry holds what its token holds until a pool thread has run it.</summary>
+    private static async Task<int> AliveAsync(List<WeakReference> targets, int most)
+    {
+        var alive = targets.Count;
+        for (var look = 0; look < 50 && alive > most; look++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            await Task.Yield();
+            alive = targets.Count(target => target.IsAlive);
+        }
+
+        return alive;
+    }
+
+    /// <summary>A method of its own, so no local of the test keeps a topic.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static List<WeakReference> StoreOverNewTopics(OneSetter sut, bool ordersItsOwnWay)
+    {
+        var topics = new List<WeakReference>();
+        for (var i = 0; i < 100; i++)
+        {
+            ITopic<ICacheEvent> topic = ordersItsOwnWay ? new OrderedTopic { Unordered = true } : new ForeignTopic();
+            topics.Add(new WeakReference(topic));
+            sut.Store("k", "v", topic);
+        }
+
+        return topics;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference CompletedAfterAStore(OneSetter sut)
+    {
+        var topic = new OrderedTopic();
+        sut.Store("k", "v", topic);
+        topic.Sharing.Should().ContainSingle();
+        topic.Subject.OnCompleted();
+        sut.Remove("k");
+        return new WeakReference(topic);
+    }
+
     private static string KeyOfStripe(int stripe, string[] except)
     {
         for (var i = 0; ; i++)
@@ -841,10 +1049,17 @@ public sealed class SharedTopicObserverTests : IDisposable
         return entry;
     }
 
-    private LocalMemorySetter Setter() => new(
+    /// <summary>Runs a step inside the next removal by an event or a loss, under the stripe's lock: the memory cache reads the clock as the removal looks the key up, after the invalidation was told.</summary>
+    private void InsideTheRemoval(Action step)
+    {
+        _tier.When(t => t.Invalidated(Arg.Any<CacheKey>())).Do(_ => _clock.Reading = step);
+        _tier.When(t => t.InvalidatedAll()).Do(_ => _clock.Reading = step);
+    }
+
+    private LocalMemorySetter Setter(ITopicProvider? topics = null) => new(
         KnownCacheProviderNames.InMemoryRedis,
         new ChangeTokenFactory<byte[]>(Options.Create(new CacheOptions { SourceUri = Self }), new SystemJsonByteSerializerProxy(), NullLoggerFactory.Instance, Substitute.For<ICachingTelemetryProvider>()),
-        _topics,
+        topics ?? _topics,
         _local,
         NullLogger.Instance,
         _clock,
@@ -891,6 +1106,58 @@ public sealed class SharedTopicObserverTests : IDisposable
     }
 
     private string? Read(string key) => _local.TryGetValue(key, out var held) ? (string?)((ICacheEntry)held!).Value : null;
+
+    /// <summary>A setter whose provider hands out the topic of each store and keeps none, as a substitute may.</summary>
+    private sealed class OneSetter : ITopicProvider
+    {
+        private readonly SharedTopicObserverTests _test;
+        private readonly LocalMemorySetter _setter;
+        private ITopic<ICacheEvent>? _next;
+
+        public OneSetter(SharedTopicObserverTests test)
+        {
+            _test = test;
+            _setter = test.Setter(this);
+        }
+
+        public string Name => "own";
+
+        public bool Enabled => true;
+
+        public ICollection<TopicKey> Keys => [];
+
+        public ITopic<ICacheEvent> Create(TopicKey topicKey) => Interlocked.Exchange(ref _next, null)!;
+
+        public void Store(string key, string value, ITopic<ICacheEvent> topic)
+        {
+            _next = topic;
+            _setter.Set(_test.OptionsOf(key), _test.Entry(value), typeof(string), null).Should().BeTrue();
+        }
+
+        public void Remove(string key) => _test._local.Remove(key);
+
+        public void Remove(TopicKey topicKey)
+        {
+        }
+
+        public void Dispose() => _setter.EndSharing();
+    }
+
+    /// <summary>A topic of an application's own provider.</summary>
+    private sealed class ForeignTopic : ITopic<ICacheEvent>
+    {
+        private readonly KeyedSubject<ICacheEvent> _subject = new(NullLogger.Instance);
+
+        public TopicKey TopicKey { get; } = new("topic");
+
+        public EventHandler? OnDisposed { get; set; }
+
+        public IDisposable Subscribe(IObserver<ICacheEvent> observer) => _subject.Subscribe(observer);
+
+        public ValueTask<bool> PublishAsync(ICacheEvent @event, CancellationToken token = default) => new(true);
+
+        public void Dispose() => _subject.Dispose();
+    }
 
     /// <summary>The value of the stress test: stamped inside its store with what the shared tier holds then.</summary>
     private sealed class Stamp(int key)

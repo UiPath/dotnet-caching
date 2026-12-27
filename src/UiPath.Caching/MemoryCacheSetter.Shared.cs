@@ -52,6 +52,14 @@ internal abstract partial class MemoryCacheSetter
         }
     }
 
+    /// <summary>What a store registered the entry with, here or in another cache.</summary>
+    private static SharedRegistration? RegistrationOf(CacheEntryFactory.LocalEntry item) => item.Registration switch
+    {
+        SharedRegistration registration => registration,
+        SharedEntryState held => held.Registration,
+        _ => null,
+    };
+
     private static int Hash(string name) => StringComparer.Ordinal.GetHashCode(name);
 
     private static int Stripe(int hash) => (int)((uint)hash % GenerationStripes);
@@ -204,7 +212,7 @@ internal abstract partial class MemoryCacheSetter
         if (Volatile.Read(ref _lastShare) is { } last && ReferenceEquals(last.Topic, topic))
         {
             losses = last.Losses;
-            return last.Refused ? null : last;
+            return last;
         }
 
         return Subscribe(sharing, topic, out losses);
@@ -213,6 +221,13 @@ internal abstract partial class MemoryCacheSetter
     /// <summary>The topic's observer, made and joined to the topic by the first store under it; null when the topic cannot have one. A loss told while the store waits here, or while the observer joins, is after <paramref name="losses"/>.</summary>
     private TopicShare? Subscribe(Sharing sharing, ITopic<ICacheEvent> topic, out long losses)
     {
+        // A topic of another kind: nothing is kept of it, since its provider may make one for each store.
+        if (topic is not IDetachableTopic<ICacheEvent> detachable || sharing.Refusing.TryGetValue(topic, out _))
+        {
+            losses = 0;
+            return null;
+        }
+
         // Before the wait: a loss that ends during it has walked the keys without this store's.
         losses = sharing.Shares.TryGetValue(topic, out var known) ? known.Losses : 0;
 
@@ -233,7 +248,13 @@ internal abstract partial class MemoryCacheSetter
             if (share is not null)
             {
                 Volatile.Write(ref _lastShare, share);
-                return share.Refused ? null : share;
+                return share;
+            }
+
+            // Refused during the wait.
+            if (sharing.Refusing.TryGetValue(topic, out _))
+            {
+                return null;
             }
 
             share = new TopicShare(sharing, topic);
@@ -242,7 +263,7 @@ internal abstract partial class MemoryCacheSetter
             IDisposable? subscription;
             try
             {
-                subscription = (topic as IDetachableTopic<ICacheEvent>)?.SubscribeAfterKeys(share);
+                subscription = detachable.SubscribeAfterKeys(share);
             }
             catch
             {
@@ -252,9 +273,9 @@ internal abstract partial class MemoryCacheSetter
 
             if (subscription is null)
             {
-                // A topic of another kind, or one that tells its observers in an order of its own: its entries take tokens.
-                share.Refuse();
-                Volatile.Write(ref _lastShare, share);
+                // One that tells its observers in an order of its own: its entries take tokens.
+                sharing.Shares.TryRemove(new KeyValuePair<ITopic<ICacheEvent>, TopicShare>(topic, share));
+                sharing.Refusing.TryAdd(topic, share);
                 return null;
             }
 
@@ -283,12 +304,7 @@ internal abstract partial class MemoryCacheSetter
                 // No token is made for the node's own events: only what the token of a held entry shows of them is kept.
                 if (sharing.Context.TellsIgnored && Find(share, name) is { } own)
                 {
-                    sharing.Context.Ignored(value, share.Topic, own.Registration switch
-                    {
-                        SharedRegistration registration => registration.EntryType,
-                        SharedEntryState held => held.Registration.EntryType,
-                        _ => null,
-                    });
+                    sharing.Context.Ignored(value, share.Topic, RegistrationOf(own)?.EntryType);
                 }
 
                 return;
@@ -296,18 +312,22 @@ internal abstract partial class MemoryCacheSetter
 
             // Before the lookup: a store that this lookup does not find commits after the move, and so does not commit.
             sharing.Move(Hash(name));
-            if (Find(share, name) is { } item && Held(share, sharing, name, item) is { } state)
+            if (Find(share, name) is not { } item)
             {
-                if (state.Token is IObserver<ICacheEvent> token)
-                {
-                    // The token decides as one that had joined the topic: it hands a peer's write to the refresh, or changes.
-                    token.OnNext(value);
-                }
-                else
-                {
-                    Evict(sharing, name, state.CacheEntity);
-                    Missed(state.CacheKey, state.CacheEntity, lost: false);
-                }
+                return;
+            }
+
+            if (Held(share, sharing, name, item) is { Token: IObserver<ICacheEvent> token })
+            {
+                // The token decides as one that had joined the topic: it hands a peer's write to the refresh, or changes.
+                token.OnNext(value);
+            }
+            else
+            {
+                // Before the entry leaves, as a token tells it: a reader that misses it then takes the key from the primary.
+                Told(new CacheKey(name, RegistrationOf(item)!.Casing));
+                Drop(sharing, name, item);
+                TokenChanged?.Invoke(name, (ICacheEntry)item, false);
             }
         }
         catch (ObjectDisposedException) when (share.Ended)
@@ -362,25 +382,25 @@ internal abstract partial class MemoryCacheSetter
     /// <summary>Whether the entry is registered with the observer; the loss then expired it.</summary>
     private bool Expired(TopicShare share, Sharing sharing, string name, CacheEntryFactory.LocalEntry item, MissedEventsReason reason, bool first)
     {
-        switch (item.Registration)
+        if (!ReferenceEquals(RegistrationOf(item)?.Share, share))
         {
-            case SharedEntryState { State.Token: IMissedEventsObserver token } held when ReferenceEquals(held.Registration.Share, share):
-                token.OnEventsMissed(reason);
-                return true;
-            case SharedRegistration registration when ReferenceEquals(registration.Share, share):
-                if (first)
-                {
-                    Invalidations?.InvalidatedAll();
-                }
-
-                // Marked first, so a fail-safe keep that runs after this sees it, whatever the eviction tells later.
-                ((ILocalEntry)item).MarkTokenChanged();
-                Evict(sharing, name, item);
-                TokenChanged?.Invoke(name, (ICacheEntry)item, false);
-                return true;
-            default:
-                return false;
+            return false;
         }
+
+        if (item.Registration is SharedEntryState { State.Token: IMissedEventsObserver token } held && held.IsOf(name))
+        {
+            token.OnEventsMissed(reason);
+            return true;
+        }
+
+        if (first)
+        {
+            Invalidations?.InvalidatedAll();
+        }
+
+        Drop(sharing, name, item);
+        TokenChanged?.Invoke(name, (ICacheEntry)item, false);
+        return true;
     }
 
     private void Completed(TopicShare share, Sharing sharing)
@@ -393,16 +413,14 @@ internal abstract partial class MemoryCacheSetter
 
     /// <summary>The key's entry, when it is registered with the observer.</summary>
     private CacheEntryFactory.LocalEntry? Find(TopicShare share, string name) =>
-        memoryCache.TryGetValue(name, out var value) && value is CacheEntryFactory.LocalEntry item && item.Registration switch
-        {
-            SharedRegistration registration => ReferenceEquals(registration.Share, share),
-            SharedEntryState held => ReferenceEquals(held.Registration.Share, share),
-            _ => false,
-        }
+        memoryCache.TryGetValue(name, out var value) && value is CacheEntryFactory.LocalEntry item && ReferenceEquals(RegistrationOf(item)?.Share, share)
             ? item
             : null;
 
-    /// <summary>The state and the token of an entry that an event reached; made by the first event, since most entries never get one.</summary>
+    /// <summary>
+    /// The state and the token of an entry that an event reached; made by the first event, since most entries never get one.
+    /// Null when they are of another key: an entry factory may give one entry to two keys, and the token hears only the key it was made for.
+    /// </summary>
     private RefreshMetadataState? Held(TopicShare share, Sharing sharing, string name, CacheEntryFactory.LocalEntry item)
     {
         while (true)
@@ -410,7 +428,7 @@ internal abstract partial class MemoryCacheSetter
             switch (item.Registration)
             {
                 case SharedEntryState held when ReferenceEquals(held.Registration.Share, share):
-                    return held.State;
+                    return held.IsOf(name) ? held.State : null;
                 case SharedRegistration registration when ReferenceEquals(registration.Share, share):
                     var key = new CacheKey(name, registration.Casing);
                     var callerKey = registration.CallerKey.IsNull ? key : registration.CallerKey;
@@ -450,12 +468,25 @@ internal abstract partial class MemoryCacheSetter
         }
         else
         {
-            Invalidations?.Invalidated(key);
-            RepeatInvalidation?.Invoke(key.Name);
+            Told(key);
         }
 
         (item as ILocalEntry)?.MarkTokenChanged();
         TokenChanged?.Invoke(key.Name, item, false);
+    }
+
+    private void Told(CacheKey key)
+    {
+        Invalidations?.Invalidated(key);
+        RepeatInvalidation?.Invoke(key.Name);
+    }
+
+    /// <summary>Takes the entry out where no token of the key does it.</summary>
+    private void Drop(Sharing sharing, string name, CacheEntryFactory.LocalEntry item)
+    {
+        // Marked first, so a fail-safe keep that runs after this sees it, whatever the eviction tells later.
+        ((ILocalEntry)item).MarkTokenChanged();
+        Evict(sharing, name, item);
     }
 
     /// <summary>Removes the key only while it holds <paramref name="item"/>. Every store of the cache commits under the same lock, so a newer entry is never removed in its place.</summary>
@@ -493,6 +524,9 @@ internal abstract partial class MemoryCacheSetter
         public object TokenContext { get; } = tokenContext;
 
         public ConcurrentDictionary<ITopic<ICacheEvent>, TopicShare> Shares { get; } = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>The topics that could not take an observer, asked once each and not kept alive for it.</summary>
+        public ConditionalWeakTable<ITopic<ICacheEvent>, TopicShare> Refusing { get; } = [];
 
         /// <summary>The lock of the key's stripe: a store commits under it, and the observer moves the stripe and takes an entry out under it.</summary>
         public Lock Lock(int hash) => _locks[(uint)hash % CommitLocks];
@@ -557,7 +591,6 @@ internal abstract partial class MemoryCacheSetter
         private IDisposable? _subscription;
         private int _next;
         private volatile bool _ended;
-        private volatile bool _refused;
         private volatile bool _inUse;
 
         public ITopic<ICacheEvent> Topic => topic;
@@ -567,15 +600,10 @@ internal abstract partial class MemoryCacheSetter
         /// <summary>How many times events of the topic were lost.</summary>
         public long Losses => Interlocked.Read(ref _losses);
 
-        /// <summary>The topic could not take the observer.</summary>
-        public bool Refused => _refused;
-
         /// <summary>An entry may be registered with the observer.</summary>
         public bool InUse => _inUse;
 
         public void CountLoss() => Interlocked.Increment(ref _losses);
-
-        public void Refuse() => _refused = true;
 
         public void Attach(IDisposable subscription)
         {
@@ -682,5 +710,8 @@ internal abstract partial class MemoryCacheSetter
         public SharedRegistration Registration { get; } = registration;
 
         public RefreshMetadataState State { get; } = state;
+
+        /// <summary>Whether the state was made for the key.</summary>
+        public bool IsOf(string name) => string.Equals(State.CacheKey.Name, name, StringComparison.Ordinal);
     }
 }
