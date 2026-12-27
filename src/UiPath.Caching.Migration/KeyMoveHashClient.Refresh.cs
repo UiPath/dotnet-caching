@@ -31,7 +31,7 @@ internal sealed partial class KeyMoveHashClient<T>
     private static (WriteResult Result, bool Again) Mismatched(AdmittedUnit unit)
     {
         _ = unit.Readmit();
-        return (default, true);
+        return (WriteOutcome.NotSent, true);
     }
 
     private static HashMetadataClear MetadataClear(bool clearing, bool cachesNulls)
@@ -66,12 +66,11 @@ internal sealed partial class KeyMoveHashClient<T>
             return await RemoveAsync(key, cancellationToken).ConfigureAwait(false);
         }
 
-        return await RefreshManagedAsync(key, at.ToUnixTimeMilliseconds(), metadata, withOptions, plan, cancellationToken).ConfigureAwait(false);
+        return await RefreshManagedAsync(key, at.ToUnixTimeMilliseconds(), metadata, withOptions, plan, run: -1, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<WriteResult> RefreshManagedAsync(string key, long at, IDictionary<string, string?>? metadata, bool withOptions, KeyMovePlan plan, CancellationToken cancellationToken)
+    private async ValueTask<WriteResult> RefreshManagedAsync(string key, long at, IDictionary<string, string?>? metadata, bool withOptions, KeyMovePlan plan, int run, CancellationToken cancellationToken)
     {
-        var run = -1;
         while (true)
         {
             run++;
@@ -98,19 +97,38 @@ internal sealed partial class KeyMoveHashClient<T>
 
             // The identity changed, or the key moved: the refresh runs again under the rules in force.
             Count(RouterTelemetry.KeyMoveIdentityRerun);
-            if (run >= _options.MaxReruns)
+            if (run >= _options.MaxReruns || await NextPlanAsync(unit, cancellationToken).ConfigureAwait(false) is not { } next)
             {
-                return WriteOutcome.NotSent;
-            }
-
-            if (await NextPlanAsync(unit, cancellationToken).ConfigureAwait(false) is not { } next)
-            {
-                return WriteOutcome.NotSent;
+                return result;
             }
 
             plan = next;
+            if (result.Outcome == WriteOutcome.Unknown)
+            {
+                break;
+            }
+        }
+
+        return await RefreshAfterDeleteAsync(key, at, metadata, withOptions, plan, run, cancellationToken).ConfigureAwait(false);
+    }
+
+    // L is deleted, so a refresh that refreshes nothing from here on is half done.
+    private async ValueTask<WriteResult> RefreshAfterDeleteAsync(string key, long at, IDictionary<string, string?>? metadata, bool withOptions, KeyMovePlan plan, int run, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return AfterDelete(await RefreshManagedAsync(key, at, metadata, withOptions, plan, run, cancellationToken).ConfigureAwait(false), deleted: true);
+        }
+        catch (CacheUnavailableException)
+        {
+            return Typed(WriteOutcome.Unknown);
         }
     }
+
+    private WriteResult AfterDelete(WriteResult result, bool deleted) => deleted && result.Outcome == WriteOutcome.NotSent ? Typed(WriteOutcome.Unknown) : result;
+
+    // The result of a run that is to be repeated is NotSent, or Unknown once it deleted L.
+    private (WriteResult Result, bool Again) AfterDelete((WriteResult Result, bool Again) refreshed, bool deleted) => (AfterDelete(refreshed.Result, deleted), refreshed.Again);
 
     private async ValueTask<(WriteResult Result, bool Again)> RefreshOnceAsync(string key, long at, IDictionary<string, string?>? metadata, bool withOptions, KeyMovePlan plan, AdmittedUnit unit, CancellationToken cancellationToken)
     {
@@ -141,15 +159,17 @@ internal sealed partial class KeyMoveHashClient<T>
                 case KeyMoveMode.Switching:
                     return Judged(await ExpireAsync(data, l, unit, at, null, clearOfL).ConfigureAwait(false), unit);
                 case KeyMoveMode.Done:
-                    if (await ClearUnsweptSourceAsync(key, plan, unit, data, cancellationToken).ConfigureAwait(false) is { } stopped)
+                    var (stopped, _, deleted) = await ClearUnsweptSourceAsync(key, plan, unit, data, cancellationToken).ConfigureAwait(false);
+                    if (stopped is { } early)
                     {
-                        return stopped;
+                        return early;
                     }
 
                     // The keys have moved, so the hash is the library's own and the refresh is the library's options refresh, which sets or clears the metadata with the expiry on a hash that is there.
-                    return withOptions
+                    var refreshed = withOptions
                         ? (await PlainRefreshAsync(key, CacheExpiry.At(DateTimeOffset.FromUnixTimeMilliseconds(at)), metadata, withOptions, cancellationToken).ConfigureAwait(false), false)
                         : Judged(await ExpireAsync(data, n, unit, at, null).ConfigureAwait(false), unit);
+                    return AfterDelete(refreshed, deleted);
                 case KeyMoveMode.Copied when !_p.Plane.KeepsSourceFallback(_p.Group, _p.CacheId):
                     return Judged(await ExpireAsync(data, n, unit, at, ForwardFence(data, n), clearOfN).ConfigureAwait(false), unit);
                 case KeyMoveMode.ReverseS1:
@@ -176,7 +196,7 @@ internal sealed partial class KeyMoveHashClient<T>
         var promotions = mode == KeyMoveMode.Copied ? 0 : MaxEnsureAttempts;
         while (true)
         {
-            var (stopped, standard) = await ClearOlderSourceAsync(key, mode, unit, data, cancellationToken).ConfigureAwait(false);
+            var (stopped, standard, deleted) = await ClearOlderSourceAsync(key, mode, unit, data, cancellationToken).ConfigureAwait(false);
             if (stopped is { } result)
             {
                 return result;
@@ -189,14 +209,14 @@ internal sealed partial class KeyMoveHashClient<T>
 
             if (standard == StandardSide.Serves || promotions-- == 0)
             {
-                return Judged(await ExpireAsync(data, n, unit, at, ForwardFence(data, n), clear).ConfigureAwait(false), unit);
+                return AfterDelete(Judged(await ExpireAsync(data, n, unit, at, ForwardFence(data, n), clear).ConfigureAwait(false), unit), deleted);
             }
 
             var promoted = await _promotion.PromoteAsync(key, HashPromotionFlavour.Ensure, cancellationToken).ConfigureAwait(false);
             switch (promoted.Status)
             {
                 case HashPromotionStatus.Replan:
-                    return (default, true);
+                    return (WriteOutcome.NotSent, true);
                 case HashPromotionStatus.Unavailable:
                 case HashPromotionStatus.TooLarge:
                 case HashPromotionStatus.Unreadable:
@@ -226,7 +246,7 @@ internal sealed partial class KeyMoveHashClient<T>
             switch (promoted.Status)
             {
                 case HashPromotionStatus.Replan:
-                    return (default, true);
+                    return (WriteOutcome.NotSent, true);
                 case HashPromotionStatus.Unavailable:
                 case HashPromotionStatus.TooLarge:
                 case HashPromotionStatus.Unreadable:
@@ -244,7 +264,7 @@ internal sealed partial class KeyMoveHashClient<T>
     // An L that reads serve is refreshed itself; an extension lost against a concurrent replace is harmless.
     private async ValueTask<(WriteResult Result, bool Again)> RefreshReturningAsync(string key, long at, HashMetadataClear clearOfN, HashMetadataClear clearOfL, AdmittedUnit unit, KeyMoveData data, CancellationToken cancellationToken)
     {
-        var (stopped, standard) = await ClearOlderSourceAsync(key, KeyMoveMode.ReverseS1, unit, data, cancellationToken).ConfigureAwait(false);
+        var (stopped, standard, deleted) = await ClearOlderSourceAsync(key, KeyMoveMode.ReverseS1, unit, data, cancellationToken).ConfigureAwait(false);
         if (stopped is { } result)
         {
             return result;
@@ -252,64 +272,68 @@ internal sealed partial class KeyMoveHashClient<T>
 
         return standard != StandardSide.Serves && _p.Source is { } source
             ? Judged(await ExpireAsync(source, InPlace(key), unit, at, null, clearOfL).ConfigureAwait(false), unit)
-            : Judged(await ExpireAsync(data, Standard(key), unit, at, null, clearOfN).ConfigureAwait(false), unit);
+            : AfterDelete(Judged(await ExpireAsync(data, Standard(key), unit, at, null, clearOfN).ConfigureAwait(false), unit), deleted);
     }
 
     // In done a node one stage behind still reads L once N ends, until the sweep has deleted it.
-    private async ValueTask<(WriteResult Result, bool Again)?> ClearUnsweptSourceAsync(string key, KeyMovePlan plan, AdmittedUnit unit, KeyMoveData data, CancellationToken cancellationToken) =>
-        RunsOnStandardCopy(plan) ? null : (await ClearOlderSourceAsync(key, plan.Mode, unit, data, cancellationToken).ConfigureAwait(false)).Stopped;
+    private ValueTask<((WriteResult Result, bool Again)? Stopped, StandardSide Standard, bool Deleted)> ClearUnsweptSourceAsync(string key, KeyMovePlan plan, AdmittedUnit unit, KeyMoveData data, CancellationToken cancellationToken) =>
+        KeyMovePlanning.RunsOnStandardCopy(plan) ? default : ClearOlderSourceAsync(key, plan.Mode, unit, data, cancellationToken);
 
     // Reads go on to L once N ends, so an L behind an N that reads stop at goes before N is refreshed, as in the other writes of these stages.
-    private async ValueTask<((WriteResult Result, bool Again)? Stopped, StandardSide Standard)> ClearOlderSourceAsync(string key, KeyMoveMode mode, AdmittedUnit unit, KeyMoveData data, CancellationToken cancellationToken)
+    private async ValueTask<((WriteResult Result, bool Again)? Stopped, StandardSide Standard, bool Deleted)> ClearOlderSourceAsync(string key, KeyMoveMode mode, AdmittedUnit unit, KeyMoveData data, CancellationToken cancellationToken)
     {
         var l = InPlace(key);
         var type = await _reads.TypeAsync(_p.Source, l, SchedulePointStep.ProbeSource, cancellationToken).ConfigureAwait(false);
         if (type is null || _p.Source is not { } source)
         {
-            return ((WriteOutcome.NotSent, false), default);
+            return ((WriteOutcome.NotSent, false), default, false);
         }
 
         // No read returns anything from an L of another type.
         if (type != RedisType.Hash)
         {
-            return (null, StandardSide.Serves);
+            return (null, StandardSide.Serves, false);
         }
 
-        var snap = await _reads.SnapAsync(data, Standard(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false);
+        // Only with no origin does it matter whether the whole of N decodes.
+        var snap = _p.NoOrigin
+            ? await _reads.SnapAsync(data, Standard(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false)
+            : await _reads.DecidingFieldAsync(data, Standard(key), _p.Standard, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false);
         var standard = HashReads<T>.Interpret(snap, _p.Standard, authoritativeNull: true);
         var otherType = snap.Kind == ReadOutcome.Unreadable;
         if (standard.Kind == ReadOutcome.Unavailable || otherType)
         {
-            return ((WriteOutcome.NotSent, false), default);
+            return ((WriteOutcome.NotSent, false), default, false);
         }
 
         // With no origin, an L beside an N that does not decode may be the only copy that this node can read.
         if (standard.Kind == ReadOutcome.Unreadable && _p.NoOrigin)
         {
-            return (null, StandardSide.Serves);
+            return (null, StandardSide.Serves, false);
         }
 
         if (standard.FallsThrough)
         {
-            return (null, snap.Kind == ReadOutcome.Absent ? StandardSide.Missing : StandardSide.PassedOver);
+            return (null, snap.Kind == ReadOutcome.Absent ? StandardSide.Missing : StandardSide.PassedOver, false);
         }
 
-        return await DeleteOlderSourceAsync(source, l, unit, mode).ConfigureAwait(false) == MoveScripts.IdentityMismatch
-            ? (Mismatched(unit), default)
-            : (null, StandardSide.Serves);
+        var deleted = await DeleteOlderSourceAsync(source, l, unit, mode).ConfigureAwait(false);
+        return deleted == MoveScripts.IdentityMismatch
+            ? (Mismatched(unit), default, false)
+            : (null, StandardSide.Serves, deleted > 0);
     }
 
-    // The first step of a write that leaves no older L behind N: in returning L goes under its fence.
+    // The first step of a write that leaves no older L behind N: in returning L goes under its fence. An L that is no hash any more stays, as no read returns anything from it.
     private async ValueTask<long> DeleteOlderSourceAsync(KeyMoveData source, string l, AdmittedUnit unit, KeyMoveMode mode)
     {
         if (mode == KeyMoveMode.ReverseS1)
         {
             await At(SchedulePointStep.Bump).ConfigureAwait(false);
-            return await source.Scripts.BumpAsync(ReverseTarget(source, l), unit.Id, MoveScripts.NewNonce(), FenceTtlMs, BumpOperation.Delete).ConfigureAwait(false);
+            return await source.Scripts.BumpDeleteHashAsync(ReverseTarget(source, l), unit.Id, MoveScripts.NewNonce(), FenceTtlMs).ConfigureAwait(false);
         }
 
         await At(SchedulePointStep.SourceDelete).ConfigureAwait(false);
-        return await source.Scripts.SourceDeleteAsync(Key(l), ControlOf(source, l), unit.Id).ConfigureAwait(false);
+        return await source.Scripts.SourceDeleteHashAsync(Key(l), ControlOf(source, l), unit.Id).ConfigureAwait(false);
     }
 
     private FenceBump ForwardFence(KeyMoveData data, string n) => new(data.Names.ForwardFence(n), MoveScripts.NewNonce(), FenceTtlMs);

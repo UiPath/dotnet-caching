@@ -23,7 +23,9 @@ internal sealed partial class KeyMoveHashClient<T>
 
         ThrowIfFillRefused(options.Metadata, plan);
 
-        return FillManagedAsync(key, fields, options, stored, plan, cancellationToken);
+        return stored is { ObservedUnreadable: true }
+            ? FillOverUnreadableAsync(key, fields, options, stored, plan, cancellationToken)
+            : FillManagedAsync(key, fields, options, stored, plan, cancellationToken);
     }
 
     private static ValueTask DiscardStagingAsync(FillAttempt fill) => HashStaging.DeleteAsync(fill.Data, fill.Staging);
@@ -37,8 +39,19 @@ internal sealed partial class KeyMoveHashClient<T>
         box.Unreadable = held.Kind == ReadOutcome.Unreadable;
     }
 
-    private static bool LandsBesideSource(KeyMovePlan plan) =>
-        plan.Mode is KeyMoveMode.Copying or KeyMoveMode.Copied or KeyMoveMode.ReverseS1 || (plan.Mode == KeyMoveMode.Done && !RunsOnStandardCopy(plan));
+    // Once L is deleted, a fill that stores nothing is half done.
+    private async ValueTask<WriteResult> FillOverUnreadableAsync(string key, IDictionary<string, T?> fields, HashWriteOptions options, HashFillBox<T> box, KeyMovePlan plan, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await FillManagedAsync(key, fields, options, box, plan, cancellationToken).ConfigureAwait(false);
+            return result.Outcome == WriteOutcome.NotSent && box.DeletedSource ? Typed(WriteOutcome.Unknown) : result;
+        }
+        catch (CacheUnavailableException) when (box.DeletedSource)
+        {
+            return Typed(WriteOutcome.Unknown);
+        }
+    }
 
     // A fill publishes a whole hash only over an absent key or a tagged hash. A fill that loses returns the stored hash in the box.
     private async ValueTask<WriteResult> FillManagedAsync(string key, IDictionary<string, T?> fields, HashWriteOptions options, HashFillBox<T>? box, KeyMovePlan plan, CancellationToken cancellationToken)
@@ -71,7 +84,7 @@ internal sealed partial class KeyMoveHashClient<T>
             }
 
             using var unit = admitted ?? throw Unavailable();
-            if (await LosesToStandardAsync(key, plan.Mode, box, cancellationToken).ConfigureAwait(false))
+            if (await LosesToStoredAsync(key, plan, unit, box, cancellationToken).ConfigureAwait(false))
             {
                 return WriteOutcome.NotSent;
             }
@@ -97,15 +110,70 @@ internal sealed partial class KeyMoveHashClient<T>
         }
     }
 
-    // In copying-back and copied-back N outranks L, and nothing writes N again: a fill of L beside an N that reads stop at would be read by nobody, and its move would replace it.
-    private async ValueTask<bool> LosesToStandardAsync(string key, KeyMoveMode mode, HashFillBox<T>? box, CancellationToken cancellationToken)
+    private ValueTask<bool> LosesToStoredAsync(string key, KeyMovePlan plan, AdmittedUnit unit, HashFillBox<T>? box, CancellationToken cancellationToken)
     {
-        if (mode is not (KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4))
+        if (plan.Mode is KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4)
+        {
+            return LosesToStandardAsync(key, box, cancellationToken);
+        }
+
+        return KeyMovePlanning.MayHideSource(plan, box?.ReadIn, _p.CacheId) ? LosesToSourceAsync(key, plan, unit, box, cancellationToken) : ValueTask.FromResult(false);
+    }
+
+    // An L that is there can be newer than the made hash, and N would hide it. No read returns anything from an L of another type.
+    private async ValueTask<bool> LosesToSourceAsync(string key, KeyMovePlan plan, AdmittedUnit unit, HashFillBox<T>? box, CancellationToken cancellationToken)
+    {
+        if (await ReadSourceBesideAsync(key, cancellationToken).ConfigureAwait(false) is not { } source)
         {
             return false;
         }
 
-        var held = HashReads<T>.Interpret(await _reads.SnapAsync(_p.Destination, Standard(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
+        if (box is null)
+        {
+            return true;
+        }
+
+        // N is written before L is deleted, so an N that is read after L and that a read stops at is the newer one. Without its answer nobody knows who won.
+        var (standard, exists) = await ReadStandardAsync(key, cancellationToken).ConfigureAwait(false);
+        if (!standard.FallsThrough || source.Kind == ReadOutcome.Unavailable)
+        {
+            KeepFillWinner(box, standard);
+            return true;
+        }
+
+        return await LosesPastStandardAsync(key, plan, unit, box, standard, exists, cancellationToken).ConfigureAwait(false);
+    }
+
+    // No value of N answers. L does, unless a marker makes it obsolete or it went between the reads; and a caller hears of it only where a read goes on to it.
+    private async ValueTask<bool> LosesPastStandardAsync(string key, KeyMovePlan plan, AdmittedUnit unit, HashFillBox<T> box, HashRead<T> standard, bool exists, CancellationToken cancellationToken)
+    {
+        var helped = _p.NoOrigin ? await _helper.HelpMarkedAsync(key, unit.Id, cancellationToken).ConfigureAwait(false) : null;
+        if (helped == SupersessionAction.Retry || await ReadSourceBesideAsync(key, cancellationToken).ConfigureAwait(false) is not { } source)
+        {
+            return false;
+        }
+
+        KeepFillWinner(box, helped is null && KeyMovePlanning.ReadsOnToSource(_p.Plane, _p.Group, _p.CacheId, plan.Rules, exists) ? source : standard);
+        return true;
+    }
+
+    // Null where no read finds anything in L.
+    private async ValueTask<HashRead<T>?> ReadSourceBesideAsync(string key, CancellationToken cancellationToken)
+    {
+        var snap = await _reads.SnapAsync(_p.Source, InPlace(key), replica: false, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false);
+        return snap.Kind is ReadOutcome.Absent or ReadOutcome.Unreadable ? null : HashReads<T>.Interpret(snap, _p.InPlace);
+    }
+
+    private async ValueTask<(HashRead<T> Read, bool Exists)> ReadStandardAsync(string key, CancellationToken cancellationToken)
+    {
+        var snap = await _reads.SnapAsync(_p.Destination, Standard(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false);
+        return (HashReads<T>.Interpret(snap, _p.Standard, authoritativeNull: true), snap.Kind != ReadOutcome.Absent);
+    }
+
+    // In copying-back and copied-back N outranks L, and nothing writes N again: a fill of L beside an N that reads stop at would be read by nobody, and its move would replace it.
+    private async ValueTask<bool> LosesToStandardAsync(string key, HashFillBox<T>? box, CancellationToken cancellationToken)
+    {
+        var (held, _) = await ReadStandardAsync(key, cancellationToken).ConfigureAwait(false);
         if (held.FallsThrough)
         {
             return false;
@@ -179,7 +247,7 @@ internal sealed partial class KeyMoveHashClient<T>
 
         // The staging key sits in the destination's slot: L's for preparing, switching, copying-back and copied-back, N's otherwise.
         var staging = inPlace ? data.Names.ReverseStaging(l, MoveScripts.NewNonce()) : data.Names.ForwardStaging(n, MoveScripts.NewNonce());
-        var fill = new FillAttempt(data, l, n, staging, expireAt, plan.Mode, unit) { KeyName = key, MoveId = plan.Act?.MoveId, HidesSource = box is { ObservedUnreadable: true } && LandsBesideSource(plan) };
+        var fill = new FillAttempt(data, l, n, staging, expireAt, plan.Mode, unit) { KeyName = key, Move = MoveMark.Of(plan, unit), Hiding = box is { ObservedUnreadable: true } && KeyMovePlanning.LandsBesideSource(plan) ? box : null };
         var (code, early) = await SendFillAsync(fill, stored, cancellationToken).ConfigureAwait(false);
         if (early is { } settled)
         {
@@ -221,7 +289,7 @@ internal sealed partial class KeyMoveHashClient<T>
             await At(SchedulePointStep.Fill).ConfigureAwait(false);
 
             // Staging and admission took time; a server without scripts cannot compare the deadline itself, so it is judged here too.
-            if (fill.ExpireAt != MoveScripts.NoExpiry && _p.Clock.GetUtcNow().ToUnixTimeMilliseconds() >= fill.ExpireAt)
+            if (IsPast(fill))
             {
                 await DiscardStagingAsync(fill).ConfigureAwait(false);
                 return (0, WriteOutcome.NotSent);
@@ -239,7 +307,7 @@ internal sealed partial class KeyMoveHashClient<T>
     // An L that a whole read cannot decode still serves single fields once N ends, so it goes in the order of a replace: before N, and after it where N would be the only copy.
     private async ValueTask<(long Code, WriteResult? Early)> SendOverSourceAsync(FillAttempt fill)
     {
-        if (fill.HidesSource && !_p.NoOrigin)
+        if (fill.Hiding is { } box && !_p.NoOrigin)
         {
             if (_p.Source is not { } source || !source.IsConnected())
             {
@@ -247,20 +315,32 @@ internal sealed partial class KeyMoveHashClient<T>
                 return (0, WriteOutcome.NotSent);
             }
 
-            if (await DeleteOlderSourceAsync(source, fill.L, fill.Unit, fill.Mode).ConfigureAwait(false) == MoveScripts.IdentityMismatch)
+            var deleted = await DeleteOlderSourceAsync(source, fill.L, fill.Unit, fill.Mode).ConfigureAwait(false);
+            if (deleted == MoveScripts.IdentityMismatch)
             {
-                return (MoveScripts.IdentityMismatch, null);
+                return (deleted, null);
+            }
+
+            box.DeletedSource |= deleted > 0;
+
+            // The delete took time as well.
+            if (IsPast(fill))
+            {
+                await DiscardStagingAsync(fill).ConfigureAwait(false);
+                return (0, WriteOutcome.NotSent);
             }
         }
 
         var code = await FillScriptAsync(fill).ConfigureAwait(false);
-        return (code, code == MoveScripts.Published && fill.HidesSource && _p.NoOrigin ? await FinishOverSourceAsync(fill).ConfigureAwait(false) : null);
+        return (code, code == MoveScripts.Published && fill.Hiding is not null && _p.NoOrigin ? await FinishOverSourceAsync(fill).ConfigureAwait(false) : null);
     }
+
+    private bool IsPast(FillAttempt fill) => fill.ExpireAt != MoveScripts.NoExpiry && _p.Clock.GetUtcNow().ToUnixTimeMilliseconds() >= fill.ExpireAt;
 
     // Null when L is gone. The retry runs after this unit has left, so it admits its own.
     private async ValueTask<WriteResult?> FinishOverSourceAsync(FillAttempt fill)
     {
-        var deleted = await DeleteFilledSourceAsync(fill.L, fill.MoveId, fill.Unit).ConfigureAwait(false);
+        var deleted = await DeleteFilledSourceAsync(fill.L, fill.Move, fill.Unit).ConfigureAwait(false);
         if (deleted == SourceDelete.Gone)
         {
             return null;
@@ -268,13 +348,13 @@ internal sealed partial class KeyMoveHashClient<T>
 
         if (deleted == SourceDelete.Again)
         {
-            _retries.Add(fill.KeyName, _p.Clock.GetUtcNow() + _options.RetryLife, _ => RetrySourceDeleteAsync(fill.L, fill.MoveId), deletesSource: true);
+            _retries.Add(fill.KeyName, _p.Clock.GetUtcNow() + _options.RetryLife, _ => RetrySourceDeleteAsync(fill.L, fill.Move), deletesSource: true);
         }
 
         return WriteResult.UnknownWithin(_p.SettleWithin());
     }
 
-    private async Task<bool> RetrySourceDeleteAsync(string l, long? moveId)
+    private async Task<bool> RetrySourceDeleteAsync(string l, MoveMark move)
     {
         using var unit = _p.Plane.Enter(_p.Group, promotion: false);
         if (unit is null)
@@ -282,7 +362,7 @@ internal sealed partial class KeyMoveHashClient<T>
             return false;
         }
 
-        var deleted = SourceDeleteUnder(unit, moveId) ?? await DeleteFilledSourceAsync(l, moveId, unit).ConfigureAwait(false);
+        var deleted = SourceDeleteUnder(unit, move) ?? await DeleteFilledSourceAsync(l, move, unit).ConfigureAwait(false);
         if (deleted == SourceDelete.Kept)
         {
             Count(RouterTelemetry.KeyMoveRetrySuperseded);
@@ -291,7 +371,7 @@ internal sealed partial class KeyMoveHashClient<T>
         return deleted != SourceDelete.Again;
     }
 
-    private async ValueTask<SourceDelete> DeleteFilledSourceAsync(string l, long? moveId, AdmittedUnit unit)
+    private async ValueTask<SourceDelete> DeleteFilledSourceAsync(string l, MoveMark move, AdmittedUnit unit)
     {
         try
         {
@@ -312,7 +392,7 @@ internal sealed partial class KeyMoveHashClient<T>
                     return SourceDelete.Again;
                 }
 
-                if (SourceDeleteUnder(unit, moveId) is { } settled)
+                if (SourceDeleteUnder(unit, move) is { } settled)
                 {
                     return settled;
                 }
@@ -325,26 +405,31 @@ internal sealed partial class KeyMoveHashClient<T>
     }
 
     // Null when L is still the older copy under the identity of the unit. On the way back it can be the only copy, in a later move it can be newer, and the sweep of done has deleted it.
-    private SourceDelete? SourceDeleteUnder(AdmittedUnit unit, long? moveId)
+    private SourceDelete? SourceDeleteUnder(AdmittedUnit unit, MoveMark move)
     {
         var plan = PlanFor(write: true);
-        var present = plan.Act?.MoveId;
-        if (plan.Act?.Id != unit.Id || plan.Mode is KeyMoveMode.Wait or KeyMoveMode.Unavailable || (present is null && moveId is not null))
+        if (plan.Act?.Id != unit.Id || plan.Mode is KeyMoveMode.Wait or KeyMoveMode.Unavailable)
         {
             return SourceDelete.Again;
         }
 
-        if (present != moveId)
+        if (KeyMovePlanning.RunsOnStandardCopy(plan))
+        {
+            return SourceDelete.Gone;
+        }
+
+        if (plan.Mode is not (KeyMoveMode.Copying or KeyMoveMode.Copied or KeyMoveMode.Done))
         {
             return SourceDelete.Kept;
         }
 
-        return plan.Mode switch
+        var present = MoveMark.Of(plan, unit);
+        if (present.IsSameAs(move))
         {
-            KeyMoveMode.Copying or KeyMoveMode.Copied => null,
-            KeyMoveMode.Done => RunsOnStandardCopy(plan) ? SourceDelete.Gone : null,
-            _ => SourceDelete.Kept,
-        };
+            return null;
+        }
+
+        return present.Run is null && move.Run is not null ? SourceDelete.Again : SourceDelete.Kept;
     }
 
     private async ValueTask<long> FillScriptAsync(FillAttempt fill)
@@ -401,16 +486,24 @@ internal sealed partial class KeyMoveHashClient<T>
         KeepFillWinner(box, held);
     }
 
+    // What names a move to a waiting delete: its run, which lasts until L takes writes again, or the identity where the node knows no run.
+    private readonly record struct MoveMark(string Id, string? Run)
+    {
+        public static MoveMark Of(KeyMovePlan plan, AdmittedUnit unit) => new(unit.Id, plan.Act?.Run);
+
+        public bool IsSameAs(MoveMark other) => Id == other.Id || (Run is not null && Run == other.Run);
+    }
+
     private readonly record struct FillAttempt(KeyMoveData Data, string L, string N, RedisKey Staging, long ExpireAt, KeyMoveMode Mode, AdmittedUnit Unit)
     {
         public bool InPlace => LandsInPlace(Mode);
 
         public required string KeyName { get; init; }
 
-        /// <summary>The move that the fill was made in, which ends a waiting delete of L.</summary>
-        public long? MoveId { get; init; }
+        /// <summary>The move that the fill was made in, whose end is the end of a waiting delete of L.</summary>
+        public required MoveMark Move { get; init; }
 
-        /// <summary>The fill lands on N beside an L that the read before it could not decode.</summary>
-        public bool HidesSource { get; init; }
+        /// <summary>The box of a fill that lands on N beside an L that the read before it could not decode; null for any other.</summary>
+        public HashFillBox<T>? Hiding { get; init; }
     }
 }

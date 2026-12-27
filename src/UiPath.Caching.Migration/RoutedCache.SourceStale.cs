@@ -220,7 +220,7 @@ internal sealed partial class RoutedCache<T>
                 return value;
             }
 
-            var fill = new FillBox<T> { ObservedStale = read.Candidate };
+            var fill = new FillBox<T> { ObservedStale = read.Candidate, ReadIn = read.Guard.ReadIn };
             await FillAsync(read.Key.Key, value, result.Expiry, read.Write, read.Guard, fill, _core.StopToken).ConfigureAwait(false);
             if (fill.GuardRejected)
             {

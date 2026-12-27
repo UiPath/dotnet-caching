@@ -41,7 +41,7 @@ public sealed class KeyMoveFillTests(RedisFixture fixture)
         await kit.Db.StringSetAsync(kit.Names.ForwardFence(kit.N("k")), "before");
         await kit.Db.StringSetAsync(kit.L("k"), "other-L");
 
-        (await kit.Client.FillAsync("k", new Item("fill"), null, null, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
+        (await kit.Client.FillAsync("k", new Item("fill"), null, new FillBox<Item> { ReadIn = kit.Client.QuietRun }, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
 
         (await kit.GetAsync(kit.N("k"))).Should().Be("fill");
         (await kit.FenceAsync("k")).Should().NotBe("before");
@@ -78,7 +78,7 @@ public sealed class KeyMoveFillTests(RedisFixture fixture)
             if (step == SchedulePointStep.Publish && nth == 1)
             {
                 // The fill lands between the promoter's capture and its publish.
-                await kit.Client.FillAsync("k", new Item("fill"), null, null, Ct);
+                await kit.Client.FillAsync("k", new Item("fill"), null, new FillBox<Item> { ReadIn = kit.Client.QuietRun }, Ct);
             }
         };
 
@@ -94,7 +94,7 @@ public sealed class KeyMoveFillTests(RedisFixture fixture)
         await using var kit = await KeyMoveKit.CreateAsync(fixture);
         await kit.PrepareAsync("k");
         await kit.SetStateAsync("S5");
-        var box = new FillBox<Item>();
+        var box = new FillBox<Item> { ReadIn = kit.Client.QuietRun };
 
         (await kit.Client.FillAsync("k", new Item("fill"), null, box, Ct)).Outcome.Should().Be(WriteOutcome.Committed);
         (await kit.Client.FillAsync("k", new Item("late"), null, box, Ct)).Outcome.Should().Be(WriteOutcome.NotSent);

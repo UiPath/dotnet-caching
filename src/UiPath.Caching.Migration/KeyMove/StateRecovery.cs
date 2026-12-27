@@ -328,7 +328,7 @@ internal sealed class StateRecovery(StateStore store, IStateReader samples, IRec
     // The previous-generation fields are written with it, so the abandon of a recovery that stopped before its commit restores them.
     private static List<(string Field, string Value)> GenerationsAfterLoss(string state, string direction, string? recordedFg, string? recordedRg, string newId)
     {
-        var set = new List<(string, string)>();
+        var set = new List<(string, string)> { (StateFields.RecoveredAs, newId) };
         if (state != KeyMoveStates.Off && direction == "fwd")
         {
             var fg = string.IsNullOrEmpty(recordedFg) ? newId : recordedFg;

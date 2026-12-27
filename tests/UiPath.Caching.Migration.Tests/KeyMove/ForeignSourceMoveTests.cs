@@ -298,6 +298,118 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         await node.Time.AdvanceUntilAsync(settled, TimeSpan.FromMinutes(5), Ct);
     }
 
+    // The batch keeps the stage of its read for every key, so only a batch that crossed a stage asks for L again.
+    [Theory]
+    [InlineData(KeyMoveStates.Switching, true)]
+    [InlineData(KeyMoveStates.Copying, false)]
+    public async Task A_slow_batch_factory_never_hides_a_row_that_was_written_meanwhile(string read, bool crosses)
+    {
+        await using var kit = await OpenAsync();
+        await using var node = ManagedNode(kit, new ForeignHash(kit));
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(read, nPop: 0);
+        KeyValuePair<CacheKey, int>[] keys = [new("k", 1)];
+
+        var result = await ((ICache<Item>)node.Cache).GetOrAddAsync(
+            keys,
+            async (_, _) =>
+            {
+                if (crosses)
+                {
+                    await PutAsync(kit, "k", "newer");
+                    await kit.SetStateAsync(KeyMoveStates.Copying);
+                }
+
+                kit.Schedule.Reset();
+                return [new(1, new Item("made"))];
+            },
+            Ct);
+
+        result.Should().ContainSingle().Which.Value.Should().Be(new Item(crosses ? "newer" : "made"));
+        kit.Schedule.Steps.Should().Equal(crosses ? [SchedulePointStep.ReadSource, SchedulePointStep.ReadDestinationOnMaster, SchedulePointStep.ReadSource] : [SchedulePointStep.Fill]);
+        (await kit.ExistsAsync(kit.N("k"))).Should().Be(!crosses);
+    }
+
+    // The first row is written after its slice was read, and the stage moves on after the last check of the read.
+    [Theory]
+    [InlineData(KeyMoveStates.Preparing)]
+    [InlineData(KeyMoveStates.Switching)]
+    public async Task A_stage_that_moves_on_behind_the_read_of_a_batch_counts_as_crossed(string read)
+    {
+        await using var kit = await OpenAsync();
+        await using var node = ManagedNode(kit, new ForeignHash(kit));
+        var names = Enumerable.Range(0, KeyMoveClient<Item>.SourceBatchWidth + 1).Select(i => $"k{i}").ToArray();
+        await kit.PrepareAsync(names);
+        await kit.SetStateAsync(read, nPop: 0);
+        kit.Schedule.Hook = async (step, nth) =>
+        {
+            if (step == SchedulePointStep.ReadSource && nth == names.Length)
+            {
+                await PutAsync(kit, "k0", "newer");
+                await kit.MoveGateAsync();
+                kit.Plane.RulesRead = () => kit.ApplyRules(KeyMoveStates.Copying);
+            }
+        };
+
+        var result = await ((ICache<Item>)node.Cache).GetOrAddAsync(
+            [.. names.Select((name, i) => KeyValuePair.Create(new CacheKey(name), i))],
+            (states, _) => Task.FromResult<KeyValuePair<int, Item?>[]>([.. states.Select(state => KeyValuePair.Create<int, Item?>(state, new Item("made")))]),
+            Ct);
+
+        result.Single(pair => pair.Key == 0).Value.Should().Be(new Item("newer"));
+        (await kit.ExistsAsync(kit.N("k0"))).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_fill_that_crossed_a_stage_loses_to_a_row_that_serves_nothing(bool unreadable)
+    {
+        await using var kit = await OpenAsync();
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Copying);
+        if (unreadable)
+        {
+            await kit.Db.HashSetAsync(kit.L("k"), "body", "unreadable");
+        }
+        else
+        {
+            await PutAsync(kit, "k", null);
+        }
+
+        (await kit.Client.FillAsync("k", new Item("made"), null, new FillBox<Item>(), Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+
+        (await kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+    }
+
+    // The second load of a hit that expired keeps the stage of the first read.
+    [Fact]
+    public async Task A_batch_that_loads_an_expired_hit_again_does_not_ask_for_its_row()
+    {
+        await using var kit = await OpenAsync();
+        await using var node = ManagedNode(kit, new ForeignHash(kit));
+        await kit.PrepareAsync("expires", "missing");
+        await kit.SetStateAsync(KeyMoveStates.Copying);
+        var clock = (ManualTimeProvider)kit.Clock;
+        await kit.Db.StringSetAsync(kit.N("expires"), FramedItemCache.Windowed("old", clock.GetUtcNow().AddSeconds(1), TimeSpan.FromMinutes(1)), TimeSpan.FromSeconds(61));
+        KeyValuePair<CacheKey, int>[] keys = [new("expires", 1), new("missing", 2)];
+        var calls = new List<int[]>();
+
+        await ((ICache<Item>)node.Cache).GetOrAddAsync(
+            keys,
+            (states, _) =>
+            {
+                calls.Add(states);
+                clock.Advance(TimeSpan.FromSeconds(1));
+                kit.Schedule.Reset();
+                return Task.FromResult<KeyValuePair<int, Item?>[]>([.. states.Select(state => KeyValuePair.Create<int, Item?>(state, new Item("made")))]);
+            },
+            Ct);
+
+        calls.Select(states => string.Join(',', states)).Should().Equal("2", "1");
+        kit.Schedule.Steps[0].Should().Be(SchedulePointStep.Fill);
+    }
+
     [Fact]
     public async Task A_timed_set_that_commits_a_delete_cannot_authorize_an_older_batch_refill()
     {
@@ -2477,6 +2589,33 @@ public sealed class ForeignSourceMoveTests(RedisFixture fixture) : RouterTestBas
         factory.SetResult(new Item("late"));
         await published.Task.WaitAsync(Ct);
         (await source.ReadMoveSnapshotAsync("k", Ct)).Read.Value.Should().Be(new Item("late"));
+    }
+
+    [Fact]
+    public async Task A_late_factory_in_the_stage_of_its_read_does_not_ask_for_the_row_again()
+    {
+        await using var kit = await OpenAsync();
+        var timeout = TimeSpan.FromSeconds(7);
+        await using var node = ManagedNode(kit, new ForeignHash(kit), softTimeout: timeout);
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Copying);
+        var now = kit.Clock.GetUtcNow();
+        await PutAsync(kit, "k", "old", now, now.AddMinutes(1));
+        var factory = new TaskCompletionSource<Item?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = node.Cache.GetOrAddAsync("k", token => factory.Task.WaitAsync(token), cancellationToken: Ct).AsTask();
+        await node.Time.WaitForTimerWhileRunningAsync(timeout, read, Ct);
+        ((ManualTimeProvider)kit.Clock).Advance(timeout);
+        (await read).Should().Be(new Item("old"));
+
+        var first = new TaskCompletionSource<SchedulePointStep>(TaskCreationOptions.RunContinuationsAsynchronously);
+        kit.Schedule.Hook = (step, _) =>
+        {
+            first.TrySetResult(step);
+            return Task.CompletedTask;
+        };
+        factory.SetResult(new Item("late"));
+
+        (await first.Task.WaitAsync(Ct)).Should().Be(SchedulePointStep.Fill);
     }
 
     [Fact]

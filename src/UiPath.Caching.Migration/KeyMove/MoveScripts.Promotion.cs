@@ -388,6 +388,25 @@ internal sealed partial class MoveScripts
         return result;
     }
 
+    /// <summary>The marker of the control record that makes the in-place copy obsolete, or null for none that is in force.</summary>
+    public async Task<RedisValue> LiveMarkerAsync(RedisKey control, string markerField)
+    {
+        // One command, since the way back moves the generation from one field to the other.
+        var held = await _db.HashGetAsync(control, [markerField, MarkerBinding.BindingFieldName, MarkerBinding.IdentityField, StateFields.Fg, MarkerBinding.RetiringField], Master).ConfigureAwait(false);
+        if (held[0].IsNull)
+        {
+            return RedisValue.Null;
+        }
+
+        var current = held[1].IsNull ? held[2] : held[3];
+        if (!held[1].IsNull && held[1] != StateFields.Fg)
+        {
+            current = await _db.HashGetAsync(control, held[1], Master).ConfigureAwait(false);
+        }
+
+        return MarkerBinding.IsLive(held[0]!, current, held[4]) ? held[0] : RedisValue.Null;
+    }
+
     private static long ParseCaptureTime(string? s)
     {
         ArgumentNullException.ThrowIfNull(s);

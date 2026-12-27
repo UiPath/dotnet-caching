@@ -63,6 +63,8 @@ internal sealed partial class KeyMoveClient<T> : IPathClient<T>, IDisposable
         }
     }
 
+    public string? QuietRun => KeyMovePlanning.QuietRun(_p.Plane.RulesFor(_p.Group), _p.CacheId);
+
     public ILibraryBatch<T>? PlainBatch => Moving ? null : _plain.PlainBatch;
 
     internal KeyMoveClientParts<T> Parts => _p;

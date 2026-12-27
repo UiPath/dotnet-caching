@@ -41,6 +41,8 @@ internal sealed partial class KeyMoveHashClient<T> : IHashPathClient<T>, IDispos
 
     public IReadOnlyCollection<string> InFlightKeys => _retries.GetOutstandingKeys();
 
+    public string? QuietRun => KeyMovePlanning.QuietRun(_p.Plane.RulesFor(_p.Group), _p.CacheId);
+
     public bool Moving => PlanFor(write: false).Mode != KeyMoveMode.Plain || PlanFor(write: true).Mode != KeyMoveMode.Plain;
 
     internal KeyMoveHashClientParts<T> Parts => _p;

@@ -264,10 +264,11 @@ internal sealed partial class RoutedCache<T>
         var states = new KeyState[keys.Length];
         var guards = new FillGuard[keys.Length];
         var epoch = _epoch.Value;
+        var readIn = _library.QuietRun;
         for (var i = 0; i < keys.Length; i++)
         {
             var state = states[i] = _keys.Acquire(keys[i]);
-            guards[i] = new FillGuard(state.Generation, epoch);
+            guards[i] = new FillGuard(state.Generation, epoch, readIn);
         }
 
         try
@@ -353,7 +354,7 @@ internal sealed partial class RoutedCache<T>
         {
             expirations.Dequeue();
             var hit = reads[index];
-            var current = new FillGuard(states[index].Generation, _epoch.Value);
+            var current = new FillGuard(states[index].Generation, _epoch.Value, hit.Guard.ReadIn);
             var guard = RebaseSourceRetryGuard(hit.Guard, current);
             reads[index] = new SourceBatchRead(PathRead<T>.Of(ReadOutcome.Absent), guard);
             if (hit.IsLocal || current != hit.Guard)
@@ -547,7 +548,7 @@ internal sealed partial class RoutedCache<T>
     {
         var local = new LocalKey(_registration.Name, key);
         var mark = _core.Tier.Capture(local, _epoch);
-        var fill = new FillBox<T> { ObservedStale = observation.Read.Stale };
+        var fill = new FillBox<T> { ObservedStale = observation.Read.Stale, ReadIn = observation.Guard.ReadIn };
         var guard = observation.Guard;
         if (observation.Read.Kind == ReadOutcome.Unavailable && route.Path == RoutePath.Library)
         {

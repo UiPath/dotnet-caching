@@ -76,13 +76,15 @@ internal sealed partial class RoutedHashCache<T>
         }
     }
 
-    private async Task<IDictionary<string, T?>> LoadAsync(string key, Route route, Func<CancellationToken, Task<IDictionary<string, T?>>> factory, CacheExpiry expiry, CancellationToken cancellationToken)
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<IDictionary<string, T?>> LoadAsync(string key, Route route, Func<CancellationToken, Task<IDictionary<string, T?>>> factory, CacheExpiry expiry, CancellationToken cancellationToken)
     {
         var state = _keys.Acquire(key);
         try
         {
             var generation = state.Generation;
             var epoch = _epoch.Value;
+            var readIn = _library.QuietRun;
             var existing = await ReadAsync(key, null, route, cancellationToken).ConfigureAwait(false);
             if (existing.Read is { Kind: ReadOutcome.Found, Fields: { } hit })
             {
@@ -107,7 +109,7 @@ internal sealed partial class RoutedHashCache<T>
             }
 
             HashFields.ValidateForWrite(made);
-            var box = _library.KeepsStoredOnFill ? new HashFillBox<T> { ObservedUnreadable = existing.InPlaceUnreadable } : null;
+            var box = _library.KeepsStoredOnFill ? new HashFillBox<T> { ObservedUnreadable = existing.InPlaceUnreadable, ReadIn = readIn } : null;
             try
             {
                 await FillAsync(key, made, expiry, existing.Write, (generation, epoch), box, cancellationToken).ConfigureAwait(false);

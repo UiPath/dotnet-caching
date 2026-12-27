@@ -48,10 +48,10 @@ internal sealed class InterleavingContext(KeyMoveKit kit, HistoryOracle oracle, 
         End(mutation, (await kit.Client.RemoveAsync(Key, CancellationToken.None)).Outcome, strict: true);
     };
 
-    public Func<Task> Fill(string value) => async () =>
+    public Func<Task> Fill(string value, bool readKnown = true) => async () =>
     {
         var mutation = Begin(value);
-        End(mutation, (await kit.Client.FillAsync(Key, new Item(value), null, new FillBox<Item>(), CancellationToken.None)).Outcome);
+        End(mutation, (await kit.Client.FillAsync(Key, new Item(value), null, new FillBox<Item> { ReadIn = readKnown ? kit.Client.QuietRun : null }, CancellationToken.None)).Outcome);
     };
 
     public Func<Task> TryAdd(string value) => async () =>

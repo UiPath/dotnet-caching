@@ -57,7 +57,7 @@ internal sealed partial class KeyMoveClient<T>
     // A fill uses NX to write a value just made by the origin. If the key exists, the fill writes nothing and returns the stored value in the box.
     private async ValueTask<WriteResult> FillManagedAsync(string key, T value, DateTimeOffset? deadline, FillBox<T>? box, KeyMovePlan plan, CancellationToken cancellationToken)
     {
-        if (FillMilliseconds(deadline) is not { } px)
+        if (FillMilliseconds(deadline) is null)
         {
             return WriteOutcome.NotSent;
         }
@@ -85,7 +85,7 @@ internal sealed partial class KeyMoveClient<T>
             }
 
             using var unit = admitted ?? throw Unavailable();
-            if (await LosesToStandardAsync(key, plan.Mode, box, cancellationToken).ConfigureAwait(false))
+            if (await LosesToStoredAsync(key, plan, unit, box, cancellationToken).ConfigureAwait(false) || FillMilliseconds(deadline) is not { } px)
             {
                 return WriteOutcome.NotSent;
             }
@@ -106,15 +106,71 @@ internal sealed partial class KeyMoveClient<T>
         }
     }
 
-    // In copying-back and copied-back N outranks L, and nothing writes N again: a fill of L beside an N that reads stop at would be read by nobody, and its move would replace it.
-    private async ValueTask<bool> LosesToStandardAsync(string key, KeyMoveMode mode, FillBox<T>? box, CancellationToken cancellationToken)
+    private ValueTask<bool> LosesToStoredAsync(string key, KeyMovePlan plan, AdmittedUnit unit, FillBox<T>? box, CancellationToken cancellationToken)
     {
-        if (mode is not (KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4))
+        if (plan.Mode is KeyMoveMode.ReverseS3 or KeyMoveMode.ReverseS4)
+        {
+            return LosesToStandardAsync(key, box, cancellationToken);
+        }
+
+        return KeyMovePlanning.MayHideSource(plan, box?.ReadIn, _p.CacheId) ? LosesToSourceAsync(key, plan, unit, box, cancellationToken) : ValueTask.FromResult(false);
+    }
+
+    // An L that is there can be newer than the made value, and N would hide it. No read returns anything from an L of another type, and a foreign row that serves nothing still has its bytes.
+    private async ValueTask<bool> LosesToSourceAsync(string key, KeyMovePlan plan, AdmittedUnit unit, FillBox<T>? box, CancellationToken cancellationToken)
+    {
+        if (await ReadSourceBesideAsync(key, cancellationToken).ConfigureAwait(false) is not { } source)
         {
             return false;
         }
 
-        var held = Interpret(await SnapAsync(Standard(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false), _p.Standard, authoritativeNull: true);
+        if (box is null)
+        {
+            return true;
+        }
+
+        // N is written before L is deleted, so an N that is read after L and that a read stops at is the newer one. Without its answer nobody knows who won.
+        var (standard, exists) = await ReadStandardAsync(key, cancellationToken).ConfigureAwait(false);
+        if (!standard.FallsThrough || source.Kind == ReadOutcome.Unavailable)
+        {
+            KeepFillWinner(box, standard);
+            box.CachedNull |= standard.Stops;
+            return true;
+        }
+
+        return await LosesPastStandardAsync(key, plan, unit, box, standard, exists, cancellationToken).ConfigureAwait(false);
+    }
+
+    // No value of N answers. L does, unless a marker makes it obsolete or it went between the reads; and a caller hears of it only where a read goes on to it.
+    private async ValueTask<bool> LosesPastStandardAsync(string key, KeyMovePlan plan, AdmittedUnit unit, FillBox<T> box, PathRead<T> standard, bool exists, CancellationToken cancellationToken)
+    {
+        var helped = _p.NoOrigin ? await _helper.HelpMarkedAsync(key, unit.Id, cancellationToken).ConfigureAwait(false) : null;
+        if (helped == SupersessionAction.Retry || await ReadSourceBesideAsync(key, cancellationToken).ConfigureAwait(false) is not { } source)
+        {
+            return false;
+        }
+
+        KeepFillWinner(box, helped is null && KeyMovePlanning.ReadsOnToSource(_p.Plane, _p.Group, _p.CacheId, plan.Rules, exists) ? source : standard);
+        return true;
+    }
+
+    // Null where no read finds anything in L.
+    private async ValueTask<PathRead<T>?> ReadSourceBesideAsync(string key, CancellationToken cancellationToken)
+    {
+        var snap = await SourceSnapAsync(key, SchedulePointStep.ReadSource, cancellationToken).ConfigureAwait(false);
+        return snap is { Kind: ReadOutcome.Absent, Bytes: null } || (snap.Kind == ReadOutcome.Unreadable && _p.SourceLayout is null) ? null : Interpret(snap, Source.Codec);
+    }
+
+    private async ValueTask<(PathRead<T> Read, bool Exists)> ReadStandardAsync(string key, CancellationToken cancellationToken)
+    {
+        var snap = await SnapAsync(Standard(key), replica: false, SchedulePointStep.ReadDestinationOnMaster, cancellationToken).ConfigureAwait(false);
+        return (Interpret(snap, _p.Standard, authoritativeNull: true), snap.Kind != ReadOutcome.Absent);
+    }
+
+    // In copying-back and copied-back N outranks L, and nothing writes N again: a fill of L beside an N that reads stop at would be read by nobody, and its move would replace it.
+    private async ValueTask<bool> LosesToStandardAsync(string key, FillBox<T>? box, CancellationToken cancellationToken)
+    {
+        var (held, _) = await ReadStandardAsync(key, cancellationToken).ConfigureAwait(false);
         if (held.FallsThrough)
         {
             return false;

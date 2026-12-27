@@ -28,15 +28,18 @@ public class GroupStateMonitorTests
         rules.Acting.Should().Be(new ActedState("S1", "fwd", 5, "id", 0, false));
     }
 
-    [Fact]
-    public async Task The_acting_state_carries_the_move_of_the_record()
+    [Theory]
+    [InlineData("fwd", "run", "", "run")]
+    [InlineData("rev", "", "run", "run")]
+    [InlineData("rev", "", "", null)]
+    public async Task The_acting_state_carries_the_forward_run_of_the_record(string direction, string forward, string retiring, string? run)
     {
         var monitor = Monitor(listed: true);
-        _reader.State = FakeStateReader.Record("S1", 5) with { MoveId = 4 };
+        _reader.State = FakeStateReader.Record("S1", 5) with { Direction = direction, Values = new Dictionary<string, string> { [StateFields.Fg] = forward, [StateFields.Rg] = retiring } };
 
         await monitor.StepAsync(Group, CancellationToken.None);
 
-        monitor.RulesFor(Group).Acting!.MoveId.Should().Be(4);
+        monitor.RulesFor(Group).Acting!.Run.Should().Be(run);
     }
 
     [Fact]

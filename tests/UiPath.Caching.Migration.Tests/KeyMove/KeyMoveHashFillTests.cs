@@ -111,7 +111,7 @@ public sealed class KeyMoveHashFillTests(RedisFixture fixture)
     [InlineData("S3", "fwd", false)]
     [InlineData("S1", "rev", true)]
     [InlineData("S1", "rev", false)]
-    public async Task A_fill_that_fails_after_the_delete_of_L_leaves_a_miss(string state, string direction, bool scripts)
+    public async Task A_fill_that_fails_after_the_delete_of_L_leaves_a_miss_and_is_unknown(string state, string direction, bool scripts)
     {
         await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
         await kit.Kit.PrepareAsync("k");
@@ -128,7 +128,7 @@ public sealed class KeyMoveHashFillTests(RedisFixture fixture)
             }
         };
 
-        (await FillOverAsync(kit)).Outcome.Should().Be(WriteOutcome.NotSent);
+        (await FillOverAsync(kit)).Outcome.Should().Be(WriteOutcome.Unknown);
 
         (await kit.Client.ReadAsync("k", ["a"], Ct)).Kind.Should().Be(ReadOutcome.Absent);
     }
@@ -352,9 +352,10 @@ public sealed class KeyMoveHashFillTests(RedisFixture fixture)
         await using var kit = await StartNoOriginAsync();
         AtFirstDelete(kit, () => throw new TimeoutException("The command was not sent."));
         (await FillOverAsync(kit)).Outcome.Should().Be(WriteOutcome.Unknown);
+        await kit.Kit.SetStateAsync("S4");
         var known = kit.Kit.Plane.Rules;
 
-        kit.Kit.Plane.Rules = known with { Acting = known.Acting! with { MoveId = null } };
+        kit.Kit.Plane.Rules = known with { Acting = known.Acting! with { Run = null } };
         await kit.Client.Retries.RunDueAsync(all: true);
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeTrue();
 
@@ -362,6 +363,327 @@ public sealed class KeyMoveHashFillTests(RedisFixture fixture)
         await kit.Client.Retries.RunDueAsync(all: true);
         (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
         kit.Client.InFlightKeys.Should().BeEmpty();
+    }
+
+    // The identity of the stage names the move too, so a delete made before the node read the run goes on after it.
+    [Fact]
+    public async Task A_waiting_delete_of_L_made_without_a_known_move_goes_on_under_the_same_identity()
+    {
+        await using var kit = await StartNoOriginAsync();
+        var known = kit.Kit.Plane.Rules;
+        kit.Kit.Plane.Rules = known with { Acting = known.Acting! with { Run = null } };
+        AtFirstDelete(kit, () => throw new TimeoutException("The command was not sent."));
+        (await FillOverAsync(kit)).Outcome.Should().Be(WriteOutcome.Unknown);
+
+        kit.Kit.Plane.Rules = known;
+        await kit.Client.Retries.RunDueAsync(all: true);
+
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+        kit.Client.InFlightKeys.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_waiting_delete_of_L_made_without_a_known_move_never_takes_the_L_of_a_later_move()
+    {
+        await using var kit = await StartNoOriginAsync();
+        var known = kit.Kit.Plane.Rules;
+        kit.Kit.Plane.Rules = known with { Acting = known.Acting! with { Run = null } };
+        AtFirstDelete(kit, () => throw new TimeoutException("The command was not sent."));
+        (await FillOverAsync(kit)).Outcome.Should().Be(WriteOutcome.Unknown);
+
+        await kit.Kit.SetStateAsync("S4", direction: "rev");
+        await kit.Kit.SetStateAsync("S1");
+        await kit.Kit.SetStateAsync("S3");
+        await kit.Client.Retries.RunDueAsync(all: true);
+
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeTrue();
+        kit.Client.InFlightKeys.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_waiting_delete_of_L_ends_when_the_node_never_knew_a_move_and_the_identity_changed()
+    {
+        await using var kit = await StartNoOriginAsync();
+        ForgetRun(kit);
+        AtFirstDelete(kit, () => throw new TimeoutException("The command was not sent."));
+        (await FillOverAsync(kit)).Outcome.Should().Be(WriteOutcome.Unknown);
+
+        await kit.Kit.SetStateAsync("S4");
+        ForgetRun(kit);
+        await kit.Client.Retries.RunDueAsync(all: true);
+
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeTrue();
+        kit.Client.InFlightKeys.Should().BeEmpty();
+    }
+
+    // The sweep has deleted every L, so there is nothing to send.
+    [Fact]
+    public async Task A_waiting_delete_of_L_ends_with_the_sweep()
+    {
+        await using var kit = await StartNoOriginAsync();
+        AtFirstDelete(kit, () => throw new TimeoutException("The command was not sent."));
+        (await FillOverAsync(kit)).Outcome.Should().Be(WriteOutcome.Unknown);
+        await kit.Kit.SetStateAsync("S5", swept: true);
+        kit.Kit.Schedule.Reset();
+
+        await kit.Client.Retries.RunDueAsync(all: true);
+
+        kit.Client.InFlightKeys.Should().BeEmpty();
+        kit.Kit.Schedule.Steps.Should().BeEmpty();
+    }
+
+    // Copied can go back to copying, and L takes no write in either.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_waiting_delete_of_L_outlives_the_way_from_copied_back_to_copying(bool scripts)
+    {
+        await using var kit = await StartNoOriginAsync(scripts);
+        await kit.Kit.SetStateAsync("S4");
+        AtFirstDelete(kit, () => throw new TimeoutException("The command was not sent."));
+        (await FillOverAsync(kit)).Outcome.Should().Be(WriteOutcome.Unknown);
+
+        await kit.Kit.SetStateAsync("S3");
+        await kit.Client.Retries.RunDueAsync(all: true);
+
+        (await kit.Kit.ExistsAsync(kit.L("k"))).Should().BeFalse();
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "2" });
+        kit.Client.InFlightKeys.Should().BeEmpty();
+    }
+
+    // The type and the delete are one step: another program that puts a key of its own at L meanwhile keeps it.
+    [Theory]
+    [InlineData("S3", "fwd", false, true)]
+    [InlineData("S3", "fwd", false, false)]
+    [InlineData("S1", "rev", false, true)]
+    [InlineData("S1", "rev", false, false)]
+    [InlineData("S3", "fwd", true, true)]
+    [InlineData("S3", "fwd", true, false)]
+    public async Task A_fill_never_deletes_an_L_that_is_no_hash_any_more(string state, string direction, bool noOrigin, bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts, noOrigin);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync(state, direction: direction);
+        await kit.SetAsync(kit.L("k"), PartlyRead);
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step is SchedulePointStep.SourceDelete or SchedulePointStep.Bump)
+            {
+                await kit.Db.StringSetAsync(kit.L("k"), "text");
+            }
+        };
+
+        (await FillOverAsync(kit)).Outcome.Should().Be(WriteOutcome.Committed);
+
+        (await kit.Kit.GetAsync(kit.L("k"))).Should().Be("text");
+        (await kit.FieldsAsync(kit.N("k"))).Should().BeEquivalentTo(new Dictionary<string, string> { ["a"] = "2" });
+        kit.Client.InFlightKeys.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_waiting_delete_never_deletes_an_L_that_is_no_hash_any_more(bool scripts)
+    {
+        await using var kit = await StartNoOriginAsync(scripts);
+        AtFirstDelete(kit, () => throw new TimeoutException("The command was not sent."));
+        (await FillOverAsync(kit)).Outcome.Should().Be(WriteOutcome.Unknown);
+        await kit.Db.StringSetAsync(kit.L("k"), "text");
+
+        await kit.Client.Retries.RunDueAsync(all: true);
+
+        (await kit.Kit.GetAsync(kit.L("k"))).Should().Be("text");
+        kit.Client.InFlightKeys.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("hash", 1, true)]
+    [InlineData("hash", 1, false)]
+    [InlineData("string", MoveScripts.WrongKind, true)]
+    [InlineData("string", MoveScripts.WrongKind, false)]
+    [InlineData("none", 0, true)]
+    [InlineData("none", 0, false)]
+    public async Task The_delete_of_a_hash_tells_a_key_of_another_type_from_one_that_is_gone(string held, long reply, bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
+        await kit.Kit.PrepareAsync("plain", "fenced");
+        await kit.Kit.SetStateAsync("S3");
+        foreach (var key in new[] { kit.L("plain"), kit.L("fenced") })
+        {
+            if (held == "hash")
+            {
+                await kit.SetAsync(key, Filled);
+            }
+            else if (held == "string")
+            {
+                await kit.Db.StringSetAsync(key, "text");
+            }
+        }
+
+        var (names, move) = (kit.Kit.Names, kit.Kit.Scripts);
+        var fenced = new FencedKeys(names.ReverseFence(kit.L("fenced")), kit.L("fenced"), names.ControlFor(kit.Kit.Group, kit.L("fenced")));
+
+        (await move.SourceDeleteHashAsync(kit.L("plain"), names.ControlFor(kit.Kit.Group, kit.L("plain")), kit.Kit.Id)).Should().Be(reply);
+        (await move.BumpDeleteHashAsync(fenced, kit.Kit.Id, "nonce", 60_000)).Should().Be(reply);
+        (await move.BumpDeleteHashAsync(fenced, "ahead", "nonce", 60_000)).Should().Be(MoveScripts.IdentityMismatch);
+
+        foreach (var key in new[] { kit.L("plain"), kit.L("fenced") })
+        {
+            (await kit.Kit.ExistsAsync(key)).Should().Be(held == "string");
+        }
+
+        ((string?)await kit.Db.StringGetAsync(fenced.Fence)).Should().Be(held == "string" ? null : "nonce");
+    }
+
+    // The identity of the group, or a hash in L, can come between the look at an absent L and the fence that it gets.
+    [Theory]
+    [InlineData("identity", MoveScripts.IdentityMismatch)]
+    [InlineData("hash", 1)]
+    public async Task The_fence_of_an_absent_hash_is_replaced_without_scripts_only_under_the_identity_and_while_it_is_absent(string comes, long reply)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, useScripts: false);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S1", direction: "rev");
+        var (l, names) = (kit.L("k"), kit.Kit.Names);
+        var control = names.ControlFor(kit.Kit.Group, l);
+        var looks = 0;
+        var move = new MoveScripts(InterceptingProxy.Wrap(kit.Db, (method, _) => method.Name == nameof(IDatabase.KeyTypeAsync) && ++looks == 1 ? LookAsync() : InterceptingProxy.Proceed), useScripts: false, new Version(7, 0));
+
+        async Task<RedisType> LookAsync()
+        {
+            var type = await kit.Db.KeyTypeAsync(l);
+            if (comes == "hash")
+            {
+                await kit.SetAsync(l, Filled);
+            }
+            else
+            {
+                await kit.Db.HashSetAsync(control, "id", "ahead");
+            }
+
+            return type;
+        }
+
+        (await move.BumpDeleteHashAsync(new FencedKeys(names.ReverseFence(l), l, control), kit.Kit.Id, "nonce", 60_000)).Should().Be(reply);
+
+        looks.Should().Be(1);
+        ((string?)await kit.Db.StringGetAsync(names.ReverseFence(l))).Should().Be(comes == "hash" ? "nonce" : null);
+        (await kit.Kit.ExistsAsync(l)).Should().BeFalse();
+    }
+
+    // The delete of L takes time as staging does. The fake clock is ahead of the server, so only the client can see that the deadline passed.
+    [Theory]
+    [InlineData("S3", "fwd", true)]
+    [InlineData("S3", "fwd", false)]
+    [InlineData("S1", "rev", true)]
+    [InlineData("S1", "rev", false)]
+    public async Task A_fill_whose_deadline_passes_during_the_delete_of_L_publishes_nothing_and_is_unknown(string state, string direction, bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync(state, direction: direction);
+        await kit.SetAsync(kit.L("k"), PartlyRead);
+        kit.Kit.Schedule.Hook = (step, _) =>
+        {
+            if (step is SchedulePointStep.SourceDelete or SchedulePointStep.Bump)
+            {
+                kit.Kit.Time.Manual.Advance(TimeSpan.FromMinutes(5));
+            }
+
+            return Task.CompletedTask;
+        };
+        var box = new HashFillBox<Support.Item> { ObservedUnreadable = true, ReadIn = kit.Client.QuietRun };
+
+        (await kit.Client.FillAsync("k", KeyMoveHashKit.Items(("a", "2")), Fill(kit.Kit.Clock.GetUtcNow().AddMinutes(5)), box, Ct)).Outcome.Should().Be(WriteOutcome.Unknown);
+
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+        (await StagingAsync(kit)).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("S3", "fwd")]
+    [InlineData("S1", "rev")]
+    public async Task A_fill_whose_deadline_passes_before_the_delete_of_L_keeps_it(string state, string direction)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync(state, direction: direction);
+        await kit.SetAsync(kit.L("k"), PartlyRead);
+        kit.Kit.Schedule.Hook = (step, _) =>
+        {
+            if (step == SchedulePointStep.Fill)
+            {
+                kit.Kit.Time.Manual.Advance(TimeSpan.FromMinutes(5));
+            }
+
+            return Task.CompletedTask;
+        };
+        var box = new HashFillBox<Support.Item> { ObservedUnreadable = true, ReadIn = kit.Client.QuietRun };
+
+        (await kit.Client.FillAsync("k", KeyMoveHashKit.Items(("a", "2")), Fill(kit.Kit.Clock.GetUtcNow().AddMinutes(5)), box, Ct)).Outcome.Should().Be(WriteOutcome.NotSent);
+
+        (await kit.FieldsAsync(kit.L("k"))).Should().BeEquivalentTo(PartlyRead);
+        (await kit.Kit.ExistsAsync(kit.N("k"))).Should().BeFalse();
+    }
+
+    // The delete finds no L, so the fill that stores nothing changed nothing.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_fill_whose_L_ends_before_its_delete_and_that_stores_nothing_is_not_sent(bool scripts)
+    {
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, scripts);
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync("S3");
+        await kit.SetAsync(kit.L("k"), PartlyRead);
+        kit.Kit.Schedule.Hook = async (step, _) =>
+        {
+            if (step == SchedulePointStep.SourceDelete)
+            {
+                await kit.Db.KeyDeleteAsync([kit.L("k"), .. await StagingAsync(kit)]);
+            }
+        };
+
+        (await FillOverAsync(kit)).Outcome.Should().Be(WriteOutcome.NotSent);
+    }
+
+    // Another fill wins N after the delete of L, or the stage moves on and the next run finds that one: L is gone either way.
+    [Theory]
+    [InlineData("S3", "fwd", null)]
+    [InlineData("S1", "rev", null)]
+    [InlineData("S3", "fwd", "S4")]
+    [InlineData("S3", "fwd", "closed")]
+    public async Task A_fill_that_loses_N_after_the_delete_of_L_is_unknown_and_returns_the_winner(string state, string direction, string? next)
+    {
+        KeyMoveHashKit? started = null;
+        var won = false;
+        await using var kit = await KeyMoveHashKit.CreateAsync(fixture, interceptDb: db => InterceptingProxy.Wrap(db, (method, args) =>
+            started is { } at && !won && args.OfType<RedisKey[]>().Any(keys => keys.Contains(at.N("k"))) ? WinAsync(at) : InterceptingProxy.Proceed));
+        await kit.Kit.PrepareAsync("k");
+        await kit.Kit.SetStateAsync(state, direction: direction);
+        await kit.SetAsync(kit.L("k"), PartlyRead);
+        var box = new HashFillBox<Support.Item> { ObservedUnreadable = true, ReadIn = kit.Client.QuietRun };
+        started = kit;
+
+        async Task<RedisResult> WinAsync(KeyMoveHashKit at)
+        {
+            won = true;
+            (await at.Kit.ExistsAsync(at.L("k"))).Should().BeFalse("L goes first");
+            await at.SetAsync(at.N("k"), new Dictionary<string, string> { ["w"] = "won" });
+            if (next is null)
+            {
+                return RedisResult.Create(MoveScripts.DestinationExists, ResultType.Integer);
+            }
+
+            await at.Kit.SetStateAsync("S4");
+            at.Kit.Plane.Rules = at.Kit.Plane.Rules with { Writes = next == "closed" ? WriteRule.FailClosed : WriteRule.Follow };
+            return RedisResult.Create(MoveScripts.IdentityMismatch, ResultType.Integer);
+        }
+
+        (await kit.Client.FillAsync("k", KeyMoveHashKit.Items(("a", "2")), Fill(), box, Ct)).Outcome.Should().Be(WriteOutcome.Unknown);
+
+        won.Should().BeTrue();
+        (box.Stored?.Keys.Single()).Should().Be(next == "closed" ? null : "w");
     }
 
     // In a cluster each side has its own record, and the one of L can be ahead.
@@ -704,6 +1026,9 @@ public sealed class KeyMoveHashFillTests(RedisFixture fixture)
         };
     }
 
+    private static void ForgetRun(KeyMoveHashKit kit) =>
+        kit.Kit.Plane.Rules = kit.Kit.Plane.Rules with { Acting = kit.Kit.Plane.Rules.Acting! with { Run = null } };
+
     private static async Task MoveBackAsync(KeyMoveHashKit kit)
     {
         await kit.Db.KeyDeleteAsync([kit.L("k"), kit.N("k")]);
@@ -711,7 +1036,7 @@ public sealed class KeyMoveHashFillTests(RedisFixture fixture)
     }
 
     private static async Task<WriteResult> FillOverAsync(KeyMoveHashKit kit, bool unreadable = true) =>
-        await kit.Client.FillAsync("k", KeyMoveHashKit.Items(("a", "2")), Fill(), new HashFillBox<Support.Item> { ObservedUnreadable = unreadable }, Ct);
+        await kit.Client.FillAsync("k", KeyMoveHashKit.Items(("a", "2")), Fill(), new HashFillBox<Support.Item> { ObservedUnreadable = unreadable, ReadIn = kit.Client.QuietRun }, Ct);
 
     private static HashWriteOptions Fill(DateTimeOffset? deadline = null) => new(HashCacheSetOption.KeyReplace, deadline);
 
