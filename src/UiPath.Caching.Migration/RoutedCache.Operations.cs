@@ -43,7 +43,7 @@ internal sealed partial class RoutedCache<T>
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         using var admission = Admit(out var route);
         var resolved = Resolve(expiry);
-        var outcome = await MutateAsync(key, route with { NoFallback = true }, (client, token) => client.RefreshAsync(key, resolved, token), null, null, fill: null, cancellationToken).ConfigureAwait(false);
+        var outcome = await MutateAsync(key, route with { NoFallback = true }, (client, token) => client.RefreshAsync(key, resolved, token), KeyEffect.Refreshes, null, fill: null, cancellationToken).ConfigureAwait(false);
         return outcome == WriteOutcome.Committed;
     }
 }

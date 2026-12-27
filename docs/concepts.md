@@ -160,6 +160,19 @@ Three consequences matter when you turn it on:
 
 Do not mutate a value after passing it to a write, because the local tier holds it. A local fill that races a write or a peer's event for the same key keeps nothing locally, so an older value cannot replace a newer one. The `uipath.caching.background_write.fill_refused` and `uipath.caching.background_write.coalesced` metrics count those cases. The options are in [reference/settings.md](reference/settings.md).
 
+### A generated value stored after a peer removed the key
+
+A node can store a generated value just after another node removed the key, because the removal's event arrives a little later than the removal. The node remembers for 10 seconds which keys it generated and stored, 4,096 at most in each cache. When it then hears that a peer removed such a key, or cleared the topic or a prefix that the key has, it removes the key from the distributed tier and publishes that. A later read generates the value again. A generated `null` that the cache stores counts as a value.
+
+A write of the whole value or a removal by the node itself, once Redis has taken it, ends this for the key. A refresh, a create that found the key, a conditional write that found the same value, a `HashReplace` merge, and a write that failed or whose outcome is not known do not, because the old value or part of it can still be there.
+
+- An event marks why it was sent in the property `_cause_`, beside a `_version_` with no value, by which 3.1.x nodes read it as an event without properties. When a node takes a value back, its event alone makes no other node do the same, so nodes that generate a hot key do not remove each other's values. A peer that has also heard a write of the key since its own load began does take its value back, because the first node may have removed that write.
+- A clear by prefix names its prefix in the property `_prefix_`. The nodes still drop all their local copies of the topic, but remove only the generated values whose key has the prefix. A clear from an older node names none and counts for every key.
+- The removal can also take a newer value that a peer wrote meanwhile. That costs a miss, never an older value.
+- `uipath.caching.fill.undone` counts these, tagged `cache.name` and `result`: `undone`, `unknown` (the command failed or timed out), `refused` (the cache was disposed), `superseded` (the node changed the key first), `failed` or `dropped` (more than 4,096 keys waited).
+
+This does not cover an event that is lost or arrives after more than 10 seconds, a `Redis` cache with no local tier, which hears no events, a value stored with `TryFillAsync`, or the values that a many-key `GetOrAddAsync` generates again in the background before they expire. A `TryFillAsync` that stores a value does not end what the node remembers of an earlier fill of the key, since its value may have been loaded before the removal, so a removal heard later can take it back. With `RemoveTombstone` on, the store itself is refused, and the node remembers nothing.
+
 ### Refresh on a peer's write
 
 By default, when a peer writes a key that this node holds and has read recently (within the policy's `LocalExpiration`), the node keeps serving its copy and refreshes it from the distributed tier in the background. An entry no local read has hit in that time is idle and is dropped, as it would be without this feature. After a peer's write, the node serves its old copy until the refresh lands, typically one round trip. A local write always wins over a refresh. `RefreshLocalRetryWindow` (100 ms by default) lets a refresh that could not settle be read again for a short time.

@@ -45,6 +45,28 @@ public class FillWatchesTests
     }
 
     [Fact]
+    public void A_clear_is_heard_by_the_watches_of_its_topic_and_prefix()
+    {
+        var (cleared, other) = (new TopicKey("cleared"), new TopicKey("other"));
+        var watches = new FillWatches();
+        var hit = watches.Begin("a:1", topic: cleared);
+        var otherKey = watches.Begin("b:1", topic: cleared);
+        var otherTopic = watches.Begin("a:2", topic: other);
+        var noTopic = watches.Begin("a:3");
+        var mixed = watches.Begin("a:4", topic: other);
+        watches.Begin("a:4", topic: cleared);
+
+        watches.ChangedAll();
+        watches.HeardAll(cleared, PeerChange.Removal, "a:");
+
+        watches.HeardSince("a:1", hit).Should().Be(PeerChange.Removal);
+        watches.HeardSince("b:1", otherKey).Should().Be(PeerChange.None);
+        watches.HeardSince("a:2", otherTopic).Should().Be(PeerChange.None);
+        watches.HeardSince("a:3", noTopic).Should().Be(PeerChange.Removal);
+        watches.HeardSince("a:4", mixed).Should().Be(PeerChange.Removal, "its fills name two topics");
+    }
+
+    [Fact]
     public void A_timed_retry_uses_its_own_start_and_retains_it_for_a_queued_write()
     {
         var watches = new FillWatches();

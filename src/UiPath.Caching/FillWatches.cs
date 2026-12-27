@@ -12,8 +12,8 @@ internal sealed class FillWatches
 
     public bool Any => Volatile.Read(ref _watched) != 0;
 
-    /// <summary>Starts or joins a key watch. With independent timing, the token carries this fill's start while sharing the key's change tracking.</summary>
-    public long Begin(string key, long started = 0, bool independentTiming = false)
+    /// <summary>Starts or joins a key watch. With independent timing, the token carries this fill's start while sharing the key's change tracking. A watch hears the clears of <paramref name="topic"/>, and of every topic when it has none or the key's fills name more than one.</summary>
+    public long Begin(string key, long started = 0, bool independentTiming = false, TopicKey topic = default)
     {
         var shard = ShardOf(key);
         lock (shard.Gate)
@@ -23,7 +23,12 @@ internal sealed class FillWatches
             {
                 watch.Version = ++shard.Sequence;
                 watch.Started = started;
+                watch.Topic = topic;
                 Interlocked.Increment(ref _watched);
+            }
+            else if (watch.Topic != topic)
+            {
+                watch.Topic = default;
             }
 
             watch.Count++;
@@ -135,6 +140,71 @@ internal sealed class FillWatches
         }
     }
 
+    /// <summary>What a peer did to the key; told after <see cref="Changed"/>.</summary>
+    public void Heard(string key, PeerChange change)
+    {
+        if (!Any || change == PeerChange.None)
+        {
+            return;
+        }
+
+        var shard = ShardOf(key);
+        lock (shard.Gate)
+        {
+            ref var watch = ref CollectionsMarshal.GetValueRefOrNullRef(shard.Watches, key);
+            if (!Unsafe.IsNullRef(ref watch))
+            {
+                watch.Hear(change, watch.Version + shard.Epoch);
+            }
+        }
+    }
+
+    /// <summary>What a peer did to every key of the topic, or to those that start with <paramref name="prefix"/>; told after <see cref="ChangedAll"/>.</summary>
+    public void HeardAll(TopicKey topic, PeerChange change, string prefix)
+    {
+        if (!Any || change == PeerChange.None)
+        {
+            return;
+        }
+
+        foreach (var shard in _shards)
+        {
+            lock (shard.Gate)
+            {
+                foreach (var key in shard.Watches.Keys)
+                {
+                    ref var watch = ref CollectionsMarshal.GetValueRefOrNullRef(shard.Watches, key);
+                    if ((watch.Topic == topic || watch.Topic == default) && key.StartsWith(prefix, StringComparison.Ordinal))
+                    {
+                        watch.Hear(change, watch.Version + shard.Epoch);
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>What peers did to the key since <paramref name="token"/> was taken, while it is watched.</summary>
+    public PeerChange HeardSince(string key, long token)
+    {
+        var shard = ShardOf(key);
+        lock (shard.Gate)
+        {
+            if (token < BackgroundWrites.Untracked)
+            {
+                ref var retry = ref FindRetry(shard, token);
+                if (Unsafe.IsNullRef(ref retry))
+                {
+                    return PeerChange.None;
+                }
+
+                token = retry.Version;
+            }
+
+            ref var watch = ref CollectionsMarshal.GetValueRefOrNullRef(shard.Watches, key);
+            return Unsafe.IsNullRef(ref watch) ? PeerChange.None : watch.HeardSince(token);
+        }
+    }
+
     /// <summary>Every watch of every key, running or later, is past the tokens taken so far.</summary>
     public void ChangedAll()
     {
@@ -175,6 +245,24 @@ internal sealed class FillWatches
         public int Count;
         public long Version;
         public long Started;
+        public TopicKey Topic;
+
+        // The version the last of each change by a peer left, 0 with none.
+        private long _removedAt;
+        private long _writtenAt;
+        private long _undoneAt;
+
+        public void Hear(PeerChange change, long version)
+        {
+            _removedAt = change.HasFlag(PeerChange.Removal) ? version : _removedAt;
+            _writtenAt = change.HasFlag(PeerChange.Write) ? version : _writtenAt;
+            _undoneAt = change.HasFlag(PeerChange.Undo) ? version : _undoneAt;
+        }
+
+        public readonly PeerChange HeardSince(long version) =>
+            (_removedAt > version ? PeerChange.Removal : PeerChange.None)
+            | (_writtenAt > version ? PeerChange.Write : PeerChange.None)
+            | (_undoneAt > version ? PeerChange.Undo : PeerChange.None);
     }
 
     private struct RetryWatch(long version, long started)

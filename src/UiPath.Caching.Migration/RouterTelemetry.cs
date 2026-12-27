@@ -20,6 +20,7 @@ internal static class RouterTelemetry
     internal const string RouterPublishFailed = "uipath.caching.router.publish_failed";
     internal const string RouterPending = "uipath.caching.router.pending";
     internal const string RouterFillDropped = "uipath.caching.router.fill_dropped";
+    internal const string RouterFillUndone = "uipath.caching.router.fill_undone";
     internal const string RouterOriginOverCap = "uipath.caching.router.origin_over_cap";
     internal const string RouterClientFault = "uipath.caching.router.client_fault";
     internal const string RouterModeChange = "uipath.caching.router.mode_change";
@@ -82,6 +83,7 @@ internal static class RouterTelemetry
     private static readonly Counter<long> PublishFailed = RouterMeter.CreateCounter<long>(RouterPublishFailed);
     private static readonly Counter<long> Pending = RouterMeter.CreateCounter<long>(RouterPending);
     private static readonly Counter<long> FillDropped = RouterMeter.CreateCounter<long>(RouterFillDropped);
+    private static readonly Counter<long> FillUndone = RouterMeter.CreateCounter<long>(RouterFillUndone);
     private static readonly Counter<long> OriginOverCap = RouterMeter.CreateCounter<long>(RouterOriginOverCap);
     private static readonly Counter<long> ClientFault = RouterMeter.CreateCounter<long>(RouterClientFault);
     private static readonly Counter<long> ModeChange = RouterMeter.CreateCounter<long>(RouterModeChange);
@@ -114,6 +116,15 @@ internal static class RouterTelemetry
 
     /// <summary>A client step that threw: the read is answered as a miss, the write as not confirmed.</summary>
     public static void CountClientFault(string cache, string group, Route route) => Add(ClientFault, cache, group, route.Path, route.Reason);
+
+    /// <summary>A generated value that was stored after a peer removed its key: the result of taking it back.</summary>
+    public static void CountFillUndone(string cache, string group, string result)
+    {
+        if (FillUndone.Enabled)
+        {
+            FillUndone.Add(1, new TagList { { "cache", cache }, { "group", group }, { "result", result } });
+        }
+    }
 
     /// <summary>An origin load that ran over the cap, after it waited for a slot and none came free.</summary>
     public static void CountOriginOverCap(string cache, string group)

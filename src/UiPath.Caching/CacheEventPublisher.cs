@@ -72,23 +72,15 @@ public sealed partial class CacheEventPublisher
     public ValueTask<bool> CacheRemovedAsync(ICacheEntryOptions options, Type? entryType) =>
         RaiseEventAsync(options, KnownEventTypes.CacheRemoved, entryType);
 
-    public ValueTask<bool> TopicInvalidatedAsync(TopicKey topicKey)
-    {
-        try
-        {
-            if (_topicProvider is NullTopicProvider)
-            {
-                return new ValueTask<bool>(true);
-            }
+    public ValueTask<bool> TopicInvalidatedAsync(TopicKey topicKey) =>
+        TopicInvalidatedAsync(topicKey, EventCause.None);
 
-            var ev = _cacheEventFactory.Create(_cacheName, KnownEventTypes.TopicInvalidated, new CacheEventData(KnownFieldNames.AllKeys));
-            return _topicProvider.Create(topicKey).PublishAsync(ev, CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-            return ValueTask.FromException<bool>(ex);
-        }
-    }
+    internal ValueTask<bool> TopicInvalidatedAsync(TopicKey topicKey, EventCause cause) =>
+        TopicInvalidatedAsync(topicKey, PeerChanges.PropertiesOf(cause));
+
+    /// <summary>Only the keys that start with <paramref name="prefix"/> were removed; a peer still drops its copies of the whole topic.</summary>
+    internal ValueTask<bool> TopicInvalidatedAsync(TopicKey topicKey, string prefix) =>
+        TopicInvalidatedAsync(topicKey, new Dictionary<string, object?>(StringComparer.Ordinal) { [KnownFieldNames.PrefixKey] = prefix });
 
     /// <summary>For the caches' own option structs, which come in as they are rather than boxed into the interface.</summary>
     internal ValueTask<bool> MetadataUpdatedAsync<TOptions>(TOptions options, Type? entryType)
@@ -141,8 +133,34 @@ public sealed partial class CacheEventPublisher
         where TOptions : struct, ICacheEntryOptions =>
         RaiseEventAsync(options, KnownEventTypes.CacheRemoved, entryType);
 
+    internal ValueTask<bool> CacheRemovedAsync<TOptions>(TOptions options, Type? entryType, EventCause cause)
+        where TOptions : struct, ICacheEntryOptions =>
+        RaiseEventAsync(options, KnownEventTypes.CacheRemoved, entryType, PeerChanges.PropertiesOf(cause));
+
+    internal ValueTask<bool> CacheSetAsync<TOptions>(TOptions options, Type? entryType, EventCause cause)
+        where TOptions : struct, ICacheEntryOptions =>
+        RaiseEventAsync(options, KnownEventTypes.CacheSet, entryType, PeerChanges.PropertiesOf(cause));
+
     private static IDictionary<string, string?>? EventMetadata(IDictionary<string, string?>? metadata) =>
         metadata is EntryValidators ? null : metadata;
+
+    private ValueTask<bool> TopicInvalidatedAsync(TopicKey topicKey, IDictionary<string, object?>? properties)
+    {
+        try
+        {
+            if (_topicProvider is NullTopicProvider)
+            {
+                return new ValueTask<bool>(true);
+            }
+
+            var ev = _cacheEventFactory.Create(_cacheName, KnownEventTypes.TopicInvalidated, new CacheEventData(KnownFieldNames.AllKeys, properties));
+            return _topicProvider.Create(topicKey).PublishAsync(ev, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            return ValueTask.FromException<bool>(ex);
+        }
+    }
 
     private ValueTask<bool> RaiseEventAsync<TOptions>(TOptions options, string eventType, Type? entryType, IDictionary<string, object?>? properties = null)
         where TOptions : ICacheEntryOptions

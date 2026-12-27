@@ -733,6 +733,42 @@ public sealed class ChangeTokenTests : IAsyncLifetime
         Sut.Metadata.Should().NotBeNull();
     }
 
+    [Theory]
+    [InlineData((int)EventCause.Write, true)]
+    [InlineData((int)EventCause.Fill, true)]
+    [InlineData((int)EventCause.Refresh, true)]
+    [InlineData((int)EventCause.Undo, true)]
+    [InlineData((int)EventCause.Undo, false)]
+    public void A_removal_that_tells_its_cause_is_no_refresh_before_or_after_one(int cause, bool asSent)
+    {
+        var refreshable = new List<bool>();
+        Sut.RegisterChangeCallback(_ => refreshable.Add(Sut.MetadataHasChanged || Sut.Expiration is not null), null);
+        var refresh = PeerEvent(KnownEventTypes.CacheRefreshed, new Dictionary<string, object?> { [KnownFieldNames.ExpirationKey] = Clock.GetUtcNow().AddMinutes(5) });
+        var removal = PeerEvent(KnownEventTypes.CacheRemoved, CauseProperties((EventCause)cause, asSent));
+
+        Sut.OnNext(refresh);
+        Sut.OnNext(removal);
+        Sut.OnNext(refresh);
+
+        refreshable.Should().Equal([true, false, false], "the refresh callback would otherwise put the removed value back");
+        Sut.Expiration.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData((int)EventCause.Write, true)]
+    [InlineData((int)EventCause.Fill, true)]
+    [InlineData((int)EventCause.Fill, false)]
+    public void A_peer_set_that_tells_its_cause_reaches_the_refresh_hook(int cause, bool asSent)
+    {
+        var calls = 0;
+        ((IPeerAwareToken)Sut).RegisterPeerRefresh(_ => { calls++; return true; }, null);
+
+        Sut.OnNext(PeerEvent(KnownEventTypes.CacheSet, CauseProperties((EventCause)cause, asSent)));
+
+        calls.Should().Be(1);
+        Sut.HasChanged.Should().BeFalse();
+    }
+
     [Fact]
     public void A_removal_after_a_refresh_clears_the_previous_notification_data()
     {
@@ -1084,6 +1120,18 @@ public sealed class ChangeTokenTests : IAsyncLifetime
         var thread = new Thread(() => action()) { IsBackground = true };
         thread.Start();
         return thread.Join(timeout);
+    }
+
+    /// <summary>As the publisher sends it, or with the cause alone.</summary>
+    private static Dictionary<string, object?> CauseProperties(EventCause cause, bool asSent)
+    {
+        var properties = new Dictionary<string, object?>(PeerChanges.PropertiesOf(cause)!);
+        if (!asSent)
+        {
+            properties.Remove(KnownFieldNames.VersionKey);
+        }
+
+        return properties;
     }
 
     private TestCacheEvent PeerEvent(string type, Dictionary<string, object?>? properties = null) =>

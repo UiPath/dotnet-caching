@@ -549,7 +549,7 @@ internal sealed partial class RoutedCache<T>
         try
         {
             using var admission = Admit(out var route);
-            return await MutateAsync(key, route, (client, ct) => DeleteOnAsync(client, key, standards, ct), null, null, fill: null, token).ConfigureAwait(false);
+            return await MutateAsync(key, route, (client, ct) => DeleteOnAsync(client, key, standards, ct), KeyEffect.Removes, null, fill: null, token).ConfigureAwait(false);
         }
         catch (CacheUnavailableException)
         {
@@ -585,7 +585,7 @@ internal sealed partial class RoutedCache<T>
             {
                 all = false;
                 VersionDeleteFailed(version, keys[i], route);
-                _pending.Begin(keys[i], _registration.PendingWindow);
+                _pending.Begin(keys[i], _registration.PendingWindow, cause: EventCause.None);
                 RouterTelemetry.CountPending(_registration.Name, _registration.Group, route);
             }
         }
@@ -627,7 +627,7 @@ internal sealed partial class RoutedCache<T>
         if ((_cutover is null || _core.WriteFormats is null) &&
             await TryPlainBatchAsync(
                 request,
-                static (batch, args, ct) => batch.GetOrAddAsync(args.Entries, args.Generator, args.Owner.Resolve(args.Expiry), ct),
+                static (batch, args, ct) => args.Owner.LoadPlainBatchAsync(batch, args.Entries, args.Generator, args.Expiry, ct),
                 token).ConfigureAwait(false) is { } plain)
         {
             return plain;
@@ -719,14 +719,14 @@ internal sealed partial class RoutedCache<T>
             }
 
             var keys = setKeys.Concat(removeKeys).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-            var (stored, failure) = await WritePlainBatchAsync(keys, batch, call, deadline, route, token).ConfigureAwait(false);
+            var setNames = setKeys.ToHashSet(StringComparer.Ordinal);
+            var (stored, failure) = await WritePlainBatchAsync(keys, setNames, batch, call, deadline, route, token).ConfigureAwait(false);
             if (stored is not { } sent)
             {
                 return null;
             }
 
-            var setNames = setKeys.ToHashSet(StringComparer.Ordinal);
-            await Task.WhenAll(keys.Select(k => PublishKeyAsync(k, setNames.Contains(k) ? deadline ?? DateTimeOffset.MaxValue : null, route).AsTask())).ConfigureAwait(false);
+            await Task.WhenAll(keys.Select(k => PublishKeyAsync(k, setNames.Contains(k) ? deadline ?? DateTimeOffset.MaxValue : null, route, setNames.Contains(k) ? EventCause.Write : EventCause.None).AsTask())).ConfigureAwait(false);
             if (failure is OperationCanceledException)
             {
                 ExceptionDispatchInfo.Capture(failure).Throw();
@@ -741,7 +741,7 @@ internal sealed partial class RoutedCache<T>
     }
 
     // Null when nothing was sent: a deadline that passed while the batch waited for its keys is a delete, which the plain batch cannot send to the other versions.
-    private async ValueTask<(bool? Stored, Exception? Failure)> WritePlainBatchAsync(string[] keys, ILibraryBatch<T> batch, Func<ILibraryBatch<T>, ValueTask<bool>> call, DateTimeOffset? deadline, Route route, CancellationToken token)
+    private async ValueTask<(bool? Stored, Exception? Failure)> WritePlainBatchAsync(string[] keys, HashSet<string> setNames, ILibraryBatch<T> batch, Func<ILibraryBatch<T>, ValueTask<bool>> call, DateTimeOffset? deadline, Route route, CancellationToken token)
     {
         await _fence.EnterWriteAsync(token).ConfigureAwait(false);
         var states = new KeyState[keys.Length];
@@ -765,10 +765,11 @@ internal sealed partial class RoutedCache<T>
                 state.Advance();
             }
 
+            var marks = MarksOf(keys.Length, i => keys[i]);
             var (stored, failure) = await SendPlainBatchAsync(batch, call).ConfigureAwait(false);
             for (var i = 0; i < keys.Length; i++)
             {
-                RetireBatchKey(keys[i], states[i], !stored, route);
+                RetireBatchKey(keys[i], states[i], (marks?[i] ?? 0, setNames.Contains(keys[i]) ? EventCause.Write : EventCause.None), !stored, route);
             }
 
             return (stored, failure);
@@ -789,14 +790,14 @@ internal sealed partial class RoutedCache<T>
         }
     }
 
-    private void RetireBatchKey(string key, KeyState state, bool uncertain, Route route)
+    private void RetireBatchKey(string key, KeyState state, (long Mark, EventCause Cause) change, bool uncertain, Route route)
     {
         if (uncertain)
         {
             var settle = Client(route).SettleWithin;
             var window = settle is { } bound && bound > _registration.PendingWindow ? bound : _registration.PendingWindow;
             var settlement = Client(route).SettledAsync(key);
-            _pending.Begin(key, window, ReferenceEquals(settlement, PathClientTasks.NoPendingRetry) ? null : settlement);
+            _pending.Begin(key, window, ReferenceEquals(settlement, PathClientTasks.NoPendingRetry) ? null : settlement, cause: change.Cause);
             RouterTelemetry.CountPending(_registration.Name, _registration.Group, route);
         }
 
@@ -804,6 +805,7 @@ internal sealed partial class RoutedCache<T>
         _library.KeyChanged(key);
         state.Advance();
         _flights.TryRemove(key, out _);
+        NoteOwnChange(key, !uncertain, keepsValue: false, state, change.Mark);
     }
 
     private ILibraryBatch<T>? PlainBatchOf(Route route) => route.Path == RoutePath.Library && !route.Hold && !route.Bypass ? Client(route).PlainBatch : null;

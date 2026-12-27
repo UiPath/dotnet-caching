@@ -338,6 +338,74 @@ public sealed class KeyMoveRouterTests(RedisFixture fixture)
         answers.Split(' ').Should().Equal(SurfaceAnswers(state, direction, noOrigin).Split(' '));
     }
 
+    // The removal of a generated value goes where any removal goes, so no side of the key keeps it.
+    [Theory]
+    [InlineData(KeyMoveStates.Preparing, Forward)]
+    [InlineData(KeyMoveStates.Copying, Forward)]
+    [InlineData(KeyMoveStates.Copied, Forward)]
+    [InlineData(KeyMoveStates.Done, Forward)]
+    [InlineData(KeyMoveStates.Preparing, Reverse)]
+    [InlineData(KeyMoveStates.Copying, Reverse)]
+    [InlineData(KeyMoveStates.Copied, Reverse)]
+    public async Task A_factory_value_stored_after_a_peers_removal_leaves_every_side(string state, string direction)
+    {
+        var clock = NewClock();
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, clock: clock);
+        var bus = new FakeBus();
+        await using var node = NodeOf(kit, clock, bus);
+        await using var peer = NodeOf(kit, clock, bus);
+        var late = new List<Action>();
+        bus.Carry = (_, to, deliver) =>
+        {
+            if (to == node.Source)
+            {
+                late.Add(deliver);
+            }
+        };
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(state, direction: direction);
+
+        // The removal has landed when the store begins, and its event has not.
+        await node.Cache.GetOrAddAsync(
+            "k",
+            async _ =>
+            {
+                await peer.Cache.RemoveAsync("k", Ct);
+                return new Item("old");
+            },
+            CacheExpiry.After(TimeSpan.FromMinutes(5)),
+            Ct);
+        (await peer.Cache.TryGetAsync("k", Ct))!.Name.Should().Be("old");
+
+        late.ForEach(static deliver => deliver());
+        await node.Core.DrainAsync().WaitAsync(Ct);
+
+        (await kit.Db.KeyExistsAsync([kit.L("k"), kit.N("k")])).Should().Be(0);
+        (await node.Cache.TryGetAsync("k", Ct)).Should().BeNull();
+    }
+
+    // A stage that takes no write refuses the removal too, and nothing waits for the stage to end.
+    [Fact]
+    public async Task A_factory_value_stays_when_the_stage_refuses_its_removal()
+    {
+        var clock = NewClock();
+        await using var kit = await KeyMoveKit.CreateAsync(fixture, clock: clock);
+        var bus = new FakeBus();
+        await using var node = NodeOf(kit, clock, bus);
+        await using var peer = NodeOf(kit, clock, bus);
+        await kit.PrepareAsync("k");
+        await kit.SetStateAsync(KeyMoveStates.Copied, direction: Reverse);
+        await node.Cache.GetOrAddAsync("k", _ => Task.FromResult<Item?>(new Item("old")), CacheExpiry.After(TimeSpan.FromMinutes(5)), Ct);
+        await kit.SetStateAsync(KeyMoveStates.Switching, direction: Reverse);
+        using var metrics = new MeterCollector(node.CacheName);
+
+        node.Cache.StoredFills!.Hear("k", PeerChange.Removal);
+        await node.Core.DrainAsync().WaitAsync(Ct);
+
+        metrics.Count(RouterTelemetry.RouterFillUndone, "result", RecentFills.Refused).Should().Be(1);
+        (await kit.Db.KeyExistsAsync([kit.L("k"), kit.N("k")])).Should().BePositive();
+    }
+
     private static ManualTimeProvider NewClock() => new(new DateTimeOffset(2026, 11, 18, 12, 0, 0, TimeSpan.Zero));
 
     private static TestNode NodeOf(KeyMoveKit kit, ManualTimeProvider clock, FakeBus bus, TimeSpan? localCap = null) =>

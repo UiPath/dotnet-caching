@@ -20,15 +20,18 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
     /// <summary>When off, events wait in <see cref="Node.Published"/> for <see cref="Deliver"/>.</summary>
     public bool AutoDeliver { get; set; } = true;
 
+    /// <summary>Takes each event as its node publishes it, before any delivery.</summary>
+    public Action<Node, ICacheEvent>? Carry { get; set; }
+
     /// <summary>Whether each node's local tier cannot move a deadline in place, so a promotion stores its entry again; read when the node is built.</summary>
     public bool StoresAgain { get; set; }
 
     /// <summary>Whether each node's local tier is the library's own memory cache, with none of the hooks here; read when the node is built.</summary>
     public bool ListableLocal { get; set; }
 
-    public Node Add(string name, bool peerFieldUpdates = true, int maxFields = 16, int maxBytes = 1024, bool monitorsConnection = false, Telemetry.RecordingTelemetryProvider? telemetry = null, TimeSpan? timeout = null, TimeProvider? clock = null, TimeSpan? repeatInvalidationAfter = null, bool shared = true, ICacheEntryFactory? entries = null)
+    public Node Add(string name, bool peerFieldUpdates = true, int maxFields = 16, int maxBytes = 1024, bool monitorsConnection = false, Telemetry.RecordingTelemetryProvider? telemetry = null, TimeSpan? timeout = null, TimeProvider? clock = null, TimeSpan? repeatInvalidationAfter = null, bool shared = true, ICacheEntryFactory? entries = null, InMemoryRedisCacheOptions? options = null)
     {
-        var node = new Node(this, name, peerFieldUpdates, maxFields, maxBytes, monitorsConnection, telemetry, timeout, clock ?? defaultClock ?? new ManualTimeProvider(DateTimeOffset.UnixEpoch), repeatInvalidationAfter, shared, entries);
+        var node = new Node(this, name, peerFieldUpdates, maxFields, maxBytes, monitorsConnection, telemetry, timeout, clock ?? defaultClock ?? new ManualTimeProvider(DateTimeOffset.UnixEpoch), repeatInvalidationAfter, shared, entries, options);
         _nodes.Add(node);
         return node;
     }
@@ -51,6 +54,7 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             from.Published.Add(@event);
         }
 
+        Carry?.Invoke(from, @event);
         if (AutoDeliver)
         {
             foreach (var node in _nodes)
@@ -292,11 +296,11 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
     {
         private readonly Telemetry.RecordingTelemetryProvider _telemetry;
 
-        public Node(PeerCluster cluster, string name, bool peerFieldUpdates, int maxFields, int maxBytes, bool monitorsConnection, Telemetry.RecordingTelemetryProvider? telemetry, TimeSpan? timeout, TimeProvider clock, TimeSpan? repeatInvalidationAfter = null, bool shared = true, ICacheEntryFactory? entries = null)
+        public Node(PeerCluster cluster, string name, bool peerFieldUpdates, int maxFields, int maxBytes, bool monitorsConnection, Telemetry.RecordingTelemetryProvider? telemetry, TimeSpan? timeout, TimeProvider clock, TimeSpan? repeatInvalidationAfter = null, bool shared = true, ICacheEntryFactory? entries = null, InMemoryRedisCacheOptions? given = null)
         {
             Name = name;
             _telemetry = telemetry ?? new Telemetry.RecordingTelemetryProvider();
-            var options = new InMemoryRedisCacheOptions { EntryFactory = entries, PeerFieldUpdates = peerFieldUpdates, PeerFieldUpdateMaxFields = maxFields, PeerFieldUpdateMaxBytes = maxBytes, ClearLocalOnReconnect = monitorsConnection ? false : null, RepeatInvalidationAfter = repeatInvalidationAfter };
+            var options = given ?? new InMemoryRedisCacheOptions { EntryFactory = entries, PeerFieldUpdates = peerFieldUpdates, PeerFieldUpdateMaxFields = maxFields, PeerFieldUpdateMaxBytes = maxBytes, ClearLocalOnReconnect = monitorsConnection ? false : null, RepeatInvalidationAfter = repeatInvalidationAfter };
             if (timeout is { } bound)
             {
                 options.Timeout = bound;
@@ -559,6 +563,9 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
         /// <summary>When set, a counted write waits for it before it reaches the store.</summary>
         public Task? Hold { get; set; }
 
+        /// <summary>Asked for each fill, and with true for each removal, before it reaches the store: what it waits for, or null.</summary>
+        public Func<bool, Task?>? Sending { get; set; }
+
         /// <summary>When set, a field removal waits for it before it reaches the store.</summary>
         public Task? RemoveHold { get; set; }
 
@@ -719,7 +726,8 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
                 case nameof(IHashCache.ExpireTimeAsync):
                     return new ValueTask<DateTimeOffset?>(Store.Expiration());
                 case nameof(IHashCache.RemoveAsync):
-                    return new ValueTask<bool>(Store.Remove(((CacheKey)args![0]!).Name));
+                    var removed = ((CacheKey)args![0]!).Name;
+                    return Sending?.Invoke(true) is { } landing ? new ValueTask<bool>(RemoveAfterAsync(landing, removed)) : new ValueTask<bool>(Store.Remove(removed));
                 case nameof(IHashCache.SetAsync):
                     Interlocked.Increment(ref _plainWrites);
                     Store.WriteUncounted(((CacheKey)args![0]!).Name, (IDictionary<string, string?>)args[1]!, args.OfType<HashCacheEntryOptions>().Single());
@@ -732,6 +740,11 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
         private async ValueTask<VersionedWrite> WriteVersionedAsync<T>(CacheKey cacheKey, IDictionary<string, T?> values, HashCacheEntryOptions options, PeerFieldLimits limits, bool onlyIfAbsent, CancellationToken token, bool counted = true)
         {
             Interlocked.Increment(ref _countedWrites);
+            if (onlyIfAbsent && Sending?.Invoke(false) is { } landing)
+            {
+                await landing;
+            }
+
             if (Hold is { } hold)
             {
                 await hold.WaitAsync(token);
@@ -754,6 +767,12 @@ internal sealed class PeerCluster(TimeProvider? defaultClock = null) : IDisposab
             }
 
             return ReportsUnwritten ? written with { Written = false } : written;
+        }
+
+        private async Task<bool> RemoveAfterAsync(Task landing, string key)
+        {
+            await landing;
+            return Store.Remove(key);
         }
 
         private ValueTask<bool> RemoveFieldsAfter(string key, string[] fields)

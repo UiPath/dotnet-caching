@@ -43,7 +43,7 @@ internal sealed partial class MultilayerCache
         // A peer may keep a fail-safe copy of a key that neither the shared tier nor this node still lists.
         var topicKey = _entryBuilder.BuildStoredEntryOptions<T>(CacheKey.Verbatim(storedPrefix), token).TopicKey;
         token.ThrowIfCancellationRequested();
-        removed &= await _eventPublisher.TopicInvalidatedAsync(topicKey).ConfigureAwait(false);
+        removed &= await _eventPublisher.TopicInvalidatedAsync(topicKey, storedPrefix).ConfigureAwait(false);
 
         if (!removed)
         {

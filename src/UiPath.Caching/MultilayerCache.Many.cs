@@ -53,10 +53,10 @@ internal sealed partial class MultilayerCache
         NotCacheableException.ThrowIfNotCacheable<T>();
         return RunBatchAsync(
             keyValues,
-            (Cache: this, Expiration: expiration, Policy: policy, Token: token),
+            (Cache: this, Expiration: expiration, Policy: policy, Removals: RemovalsOfBatch(), Token: token),
             static kv => kv.Key,
-            static (s, chunk, count, announce) => s.Cache.SetChunkAsync(chunk, count, s.Expiration, s.Policy, announce, s.Token),
-            static (s, first) => s.Cache._eventPublisher.TopicInvalidatedAsync(s.Cache._entryBuilder.BuildEntryOptions<T>(first, default, CancellationToken.None).TopicKey),
+            static (s, chunk, count, announce) => s.Cache.SetChunkAsync(chunk, count, s.Expiration, s.Policy, announce ? null : s.Removals, s.Token),
+            static (s, first) => s.Cache._eventPublisher.TopicInvalidatedAsync(s.Cache._entryBuilder.BuildEntryOptions<T>(first, default, CancellationToken.None).TopicKey, CauseOf(s.Removals)),
             token);
     }
 
@@ -82,7 +82,7 @@ internal sealed partial class MultilayerCache
                     s.Cache.RemoveLocal(name);
                 }
             },
-            static s => IssueAsync(s.Options, s.Count, s.Cache, static (c, o) => c._innerCache.RemoveAsync<T>(o.CacheKey, o.Token), static (c, o, ex) => c.LogInnerCacheRemoveError(ex, c.Logged(o, typeof(T))), s.Token),
+            static s => IssueAsync(s.Options, s.Count, s.Cache, static (c, o) => c.ReplaceStoredAsync(o.CacheKey.Name, (Cache: c, Options: o), static x => x.Cache._innerCache.RemoveAsync<T>(x.Options.CacheKey, x.Options.Token)), static (c, o, ex) => c.LogInnerCacheRemoveError(ex, c.Logged(o, typeof(T))), s.Token),
             token).ConfigureAwait(false);
 
         // As the single remove does, a key whose delete failed is still announced: the delete may have landed, and a node that drops its copy costs one read. A cancel announces what it issued.
@@ -114,17 +114,19 @@ internal sealed partial class MultilayerCache
         return failed;
     }
 
-    private ValueTask<List<CacheKey>?> SetChunkAsync<T>(KeyValuePair<CacheKey, T?>[] chunk, int count, DateTimeOffset expiration, CachePolicy policy, bool announce, CancellationToken token) =>
-        SetChunkCoreAsync(chunk, count, expiration, policy, announce, default(PlainInnerWriter), token);
+    private ValueTask<List<CacheKey>?> SetChunkAsync<T>(KeyValuePair<CacheKey, T?>[] chunk, int count, DateTimeOffset expiration, CachePolicy policy, StrongBox<bool>? unannounced, CancellationToken token) =>
+        SetChunkCoreAsync(chunk, count, expiration, policy, unannounced, default(PlainInnerWriter), token);
 
-    /// <summary>One chunk of a many-key set; <typeparamref name="TWriter"/> is today's inner write or the one that hands the anchor.</summary>
-    private async ValueTask<List<CacheKey>?> SetChunkCoreAsync<T, TWriter>(KeyValuePair<CacheKey, T?>[] chunk, int count, DateTimeOffset expiration, CachePolicy policy, bool announce, TWriter call, CancellationToken token)
+    /// <summary>One chunk of a many-key set; <typeparamref name="TWriter"/> is today's inner write or the one that hands the anchor. Each key is announced unless <paramref name="unannounced"/> is there, which learns whether a removal was sent.</summary>
+    private async ValueTask<List<CacheKey>?> SetChunkCoreAsync<T, TWriter>(KeyValuePair<CacheKey, T?>[] chunk, int count, DateTimeOffset expiration, CachePolicy policy, StrongBox<bool>? unannounced, TWriter call, CancellationToken token)
         where TWriter : struct, IInnerWriter
     {
+        var announce = unannounced is null;
         var (keys, entries, entryCount, removals) = Partition(chunk, count, expiration, token);
         List<CacheKey>? failed = null;
         if (removals is not null)
         {
+            unannounced?.Value = true;
             AddFailed(ref failed, await RemoveChunkAsync<T>([.. removals], removals.Count, announce, token).ConfigureAwait(false));
         }
 
@@ -226,7 +228,7 @@ internal sealed partial class MultilayerCache
                 s.Entries,
                 s.Count,
                 (s.Cache, s.Expiration, s.Policy, s.Call),
-                static (x, e) => x.Call.SetAsync(x.Cache._innerCache, e.CacheEntry.CacheKey, e.Value, x.Expiration, x.Policy, e.CacheEntry.Token),
+                static (x, e) => x.Cache.ReplaceStoredAsync(e.CacheEntry.CacheKey.Name, (x, e), static s => s.x.Call.SetAsync(s.x.Cache._innerCache, s.e.CacheEntry.CacheKey, s.e.Value, s.x.Expiration, s.x.Policy, s.e.CacheEntry.Token)),
                 static (x, e, ex) => x.Cache.LogInnerCacheSetError(ex, x.Cache.Logged(e.CacheEntry, typeof(T))),
                 s.Token),
             static (s, issued, keeper) => s.Cache.KeepChunk(s.Entries, s.Count, issued, s.Policy, s.Announce, keeper, s.Token),

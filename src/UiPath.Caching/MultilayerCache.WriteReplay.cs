@@ -203,7 +203,9 @@ internal sealed partial class MultilayerCache
     {
         try
         {
+            var stored = StoredFill(options.CacheKey.Name);
             var answer = await ((IReplayTier)_innerCache).ReplaySetAsync(options.CacheKey, value, options.Expiration, policy, note.Stamp, token).ConfigureAwait(false);
+            FillReplaced(options.CacheKey.Name, stored, answer is ReplayAnswer.Written or ReplayAnswer.Same);
             switch (answer)
             {
                 case ReplayAnswer.Written or ReplayAnswer.Same:
@@ -228,7 +230,9 @@ internal sealed partial class MultilayerCache
     {
         try
         {
+            var stored = StoredFill(options.CacheKey.Name);
             var answer = await ((IReplayTier)_innerCache).ReplayRemoveAsync(options.CacheKey, note.Stamp, note.Random, token).ConfigureAwait(false);
+            FillReplaced(options.CacheKey.Name, stored, answer is ReplayAnswer.Written or ReplayAnswer.Same);
             if (answer is ReplayAnswer.Written or ReplayAnswer.Same)
             {
                 _ = await _eventPublisher.CacheRemovedAsync(options.WithToken(token), typeof(T)).ConfigureAwait(false);

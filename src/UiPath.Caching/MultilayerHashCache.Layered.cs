@@ -78,6 +78,7 @@ internal sealed partial class MultilayerHashCache
         {
             VersionedWrite counted = default;
             var version = options.Version;
+            var stored = options.Partial ? 0 : cache.StoredFill(options.CacheKey.Name);
             bool ret;
             try
             {
@@ -103,6 +104,7 @@ internal sealed partial class MultilayerHashCache
                 ret = false;
             }
 
+            cache.FillReplaced(options.CacheKey.Name, stored, ret);
             return new(ret, counted, version);
         }
 

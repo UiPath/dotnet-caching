@@ -19,7 +19,7 @@ internal sealed partial class MultilayerHashCache
         }
 
         MarkInnerRead(options.CacheKey.Name, options.TopicKey);
-        return _background.BeginFill(options.CacheKey.Name);
+        return _background.BeginFill(options.CacheKey.Name, topic: options.TopicKey);
     }
 
     private void EndFill(string name, long fill)
@@ -61,6 +61,7 @@ internal sealed partial class MultilayerHashCache
     private async ValueTask<(FillState State, VersionedWrite Counted)> FillInnerAsync<T>(InternalHashCacheEntryOptions options, IDictionary<string, T?> values, CachePolicy policy, ISharedHashTier tier, long fill, BackgroundWrites.Keeper keeper)
     {
         VersionedWrite counted = default;
+        var sent = false;
         try
         {
             // Just before the command: a write or removal since the generator started leaves the key to it.
@@ -69,6 +70,7 @@ internal sealed partial class MultilayerHashCache
                 return (FillState.Superseded, default);
             }
 
+            sent = true;
             counted = await tier.FillVersionedAsync<T?>(options.CacheKey, values, new HashCacheEntryOptions(options.Expiration, null, options.Metadata, options.SetOption), policy, _peerLimits, _versioned is not null, options.Token).ConfigureAwait(false);
             if (_versioned is not null)
             {
@@ -78,6 +80,13 @@ internal sealed partial class MultilayerHashCache
         catch (Exception ex) when (!(ex is OperationCanceledException && options.Token.IsCancellationRequested))
         {
             LogInnerCacheSetError(ex, Logged(options, typeof(T)));
+        }
+        finally
+        {
+            if (sent)
+            {
+                FillStored<T>(options, counted, fill);
+            }
         }
 
         if (counted.Written)
@@ -198,6 +207,8 @@ internal sealed partial class MultilayerHashCache
             return await WriteDetachedAsync(options, values, policy, local, token).ConfigureAwait(false);
         }
 
+        VersionedWrite counted = default;
+        var sent = false;
         try
         {
             // The key may have changed while the write waited in the queue, or before the hash was kept ahead of it: that change told the kept copy nothing.
@@ -209,7 +220,8 @@ internal sealed partial class MultilayerHashCache
                 return false;
             }
 
-            var counted = await tier.FillVersionedAsync<T?>(options.CacheKey, values, new HashCacheEntryOptions(options.Expiration, null, options.Metadata, options.SetOption), policy, _peerLimits, _versioned is not null, token).ConfigureAwait(false);
+            sent = true;
+            counted = await tier.FillVersionedAsync<T?>(options.CacheKey, values, new HashCacheEntryOptions(options.Expiration, null, options.Metadata, options.SetOption), policy, _peerLimits, _versioned is not null, token).ConfigureAwait(false);
             local.Counted = counted;
             Returned(options.CacheKey.Name, local.Pending, counted.Written ? counted.Version : 0);
             if (counted.Existed)
@@ -231,6 +243,13 @@ internal sealed partial class MultilayerHashCache
             Returned(options.CacheKey.Name, local.Pending, 0);
             LogInnerCacheSetError(ex, Logged(options, typeof(T)));
             return false;
+        }
+        finally
+        {
+            if (sent)
+            {
+                FillStored<T>(options, counted, fill);
+            }
         }
     }
 }

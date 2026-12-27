@@ -66,6 +66,9 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
     /// <summary>A fill of some key is in progress.</summary>
     public bool Filling => _fills.Any;
 
+    /// <summary>The fills a peer's removal takes back; null for a cache that hears no peers.</summary>
+    public RecentFills? Stored { get; set; }
+
     internal int InFlight => Volatile.Read(ref _inFlight);
 
 
@@ -155,8 +158,8 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
         RunCore(key, state, local, work, false, !fill, dropped, overtaken) ?? false;
 
     /// <summary>Starts watching the key for changes by anything but a fill; the token it returns is what <see cref="FillIntact"/> takes.</summary>
-    public long BeginFill(string key, bool timed = false, bool independentTiming = false) =>
-        _fills.Begin(key, timed ? Math.Max(1, clock.GetTimestamp()) : 0, timed && independentTiming);
+    public long BeginFill(string key, bool timed = false, bool independentTiming = false, TopicKey topic = default) =>
+        _fills.Begin(key, timed ? Math.Max(1, clock.GetTimestamp()) : 0, timed && independentTiming, topic);
 
     /// <summary>How long the watch of the key has run, for a watch begun timed and a token that was taken; null otherwise.</summary>
     public TimeSpan? FillElapsed(string key, long token) =>
@@ -175,6 +178,24 @@ internal sealed partial class BackgroundWrites(int limit, TimeSpan drainTimeout,
 
     /// <summary>Changes that were not heard, or an invalidation of every key: every fill in progress is superseded.</summary>
     public void NoteChangeAll() => _fills.ChangedAll();
+
+    /// <summary>What a peer did to the key; told after <see cref="Heard"/>. The mark comes first: a fill looks for it once its store is remembered, so one of the two finds the other.</summary>
+    public void HeardChange(string key, PeerChange change)
+    {
+        _fills.Heard(key, change);
+        Stored?.Hear(key, change);
+    }
+
+    /// <summary>What a peer did to every key of the topic, or to those that start with <paramref name="prefix"/>; told after <see cref="HeardAll"/>.</summary>
+    public void HeardChange(TopicKey topic, PeerChange change, string prefix = "")
+    {
+        _fills.HeardAll(topic, change, prefix);
+        Stored?.HearAll(change, topic, prefix);
+    }
+
+    /// <summary>What peers did to the key since <paramref name="token"/> was taken.</summary>
+    public PeerChange ChangesSince(string key, long token) =>
+        FillTokens.WatchOf(token) is var watch && watch != Untracked ? _fills.HeardSince(key, watch) : PeerChange.None;
 
     /// <summary>A peer's change of the key.</summary>
     public void Heard(string key)

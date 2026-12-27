@@ -130,6 +130,10 @@ public abstract partial class MultilayerCacheBase : IDisposable
         {
             _peerRefresher = new PeerRefresher(this);
             _peerWrites = new PeerWriteGuard(_background, _topicProvider, _sourceUri, clock, logger);
+            if (innerCache is not IFencedFillTier { IsFenced: true })
+            {
+                RecordFills();
+            }
         }
 
         // From the start, so no write is out of turn when a peer's event removes an entry by its key: nothing would bring that write back.
@@ -250,6 +254,7 @@ public abstract partial class MultilayerCacheBase : IDisposable
             {
                 _repeats?.Dispose();
                 _peerWrites?.Dispose();
+                _undoing?.Cancel();
                 _background.Drain();
                 _monitor.Dispose();
                 _peerRefresher?.Dispose();

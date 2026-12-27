@@ -189,6 +189,7 @@ internal sealed partial class MultilayerCache
         var name = options.CacheKey.Name;
         var mark = MarkInnerRead(name, options.TopicKey);
         ChangeResult<T> changed;
+        var stored = StoredFill(name);
         var guarded = new ThrowRecordingComparer<T>(comparer);
         try
         {
@@ -200,6 +201,7 @@ internal sealed partial class MultilayerCache
             changed = default;
         }
 
+        FillReplaced(name, stored, changed.Outcome is ChangeOutcome.Filled or ChangeOutcome.Replaced);
         switch (changed.Outcome)
         {
             case ChangeOutcome.Filled:

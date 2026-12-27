@@ -101,7 +101,7 @@ public sealed class StopAndFenceTests : RouterTestBase
     public async Task A_pending_key_that_is_begun_again_while_timers_fire_keeps_its_protection()
     {
         var node = NewNode();
-        var pending = new PendingMutations(node.Core, "stress", _ => ValueTask.CompletedTask, _ => { });
+        var pending = new PendingMutations(node.Core, "stress", (_, _) => ValueTask.CompletedTask, _ => { });
         var window = TimeSpan.FromMilliseconds(20);
         using var stop = new CancellationTokenSource();
         var clockTask = Task.Run(

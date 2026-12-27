@@ -240,7 +240,7 @@ internal sealed partial class MultilayerHashCache
                 options.CacheKey.Name,
                 (Cache: this, Options: options),
                 static s => s.Cache.RemoveLocal(s.Options.CacheKey.Name),
-                static s => RemoveInnerAsync(s.Cache._innerCache.RemoveAsync<T>(s.Options.CacheKey, s.Options.Token), s.Options.Token),
+                static s => s.Cache.ReplaceStoredAsync(s.Options.CacheKey.Name, s, static s => RemoveInnerAsync(s.Cache._innerCache.RemoveAsync<T>(s.Options.CacheKey, s.Options.Token), s.Options.Token)),
                 options.Token).ConfigureAwait(false);
 
             var eventFired = await _eventPublisher.CacheRemovedAsync(options, typeof(T)).ConfigureAwait(false);

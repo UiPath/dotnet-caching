@@ -38,6 +38,9 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
     /// <summary>Runs after a write is counted and before it is applied, to hold a command in flight.</summary>
     public Func<CancellationToken, Task>? InFlight { get; set; }
 
+    /// <summary>As <see cref="InFlight"/>, for removals alone.</summary>
+    public Func<CancellationToken, Task>? RemoveInFlight { get; set; }
+
     public int Reads => Volatile.Read(ref _reads);
 
     public int Writes => Volatile.Read(ref _writes);
@@ -60,6 +63,9 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
 
     /// <summary>When set, the backend offers the library's own batch, as the plain library path does.</summary>
     public bool UsesPlainBatch { get; set; }
+
+    /// <summary>When set, a batch get-or-add stores what its generator made, and one whose keys are all stored does not run it.</summary>
+    public bool StoresBatchLoads { get; set; }
 
     /// <summary>When set, the library batch write throws after it was sent, as a timeout does.</summary>
     public Exception? BatchFails { get; set; }
@@ -96,6 +102,8 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
     }
 
     public bool KeepsStoredOnFill => true;
+
+    public bool NoOrigin { get; set; }
 
     public async ValueTask<PathRead<Item>> ReadAsync(string key, CancellationToken cancellationToken)
     {
@@ -161,7 +169,7 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
     {
         Removes++;
         Note($"remove:{key}");
-        await BeforeSend(InFlight, cancellationToken);
+        await BeforeSend(RemoveInFlight ?? InFlight, cancellationToken);
         return Result(Apply(WriteOutcome, () => Drop(key)));
     }
 
@@ -240,7 +248,20 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
             return WriteOutcome.NotSent;
         }
 
-        return await SetAsync(key, value, deadline, cancellationToken);
+        var inFlight = InFlight;
+        Count(ref _writes);
+        LastDeadline = deadline;
+        Note($"set:{key}");
+        await BeforeSend(inFlight, cancellationToken);
+        if (inFlight is not null && Lookup(key) is { } landed)
+        {
+            // Only an absent key is written, and the server decides that when the command lands.
+            stored?.Lost = true;
+            stored?.Stored = landed;
+            return WriteOutcome.NotSent;
+        }
+
+        return Result(Apply(WriteOutcome, () => Put(key, value)));
     }
 
     public ValueTask<FillResult<Item>> TryFillAsync(string key, Item? value, DateTimeOffset? deadline, CancellationToken cancellationToken)
@@ -336,10 +357,7 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
         }
     }
 
-    private static ValueTask<SwapResult<Item>> Swap(ChangeOutcome outcome, Item? current, WriteOutcome write, DateTimeOffset? expiration = null) =>
-        ValueTask.FromResult(new SwapResult<Item>(new ChangeResult<Item>(outcome, current, expiration), write));
-
-    private async Task BeforeSend(Func<CancellationToken, Task>? inFlight, CancellationToken cancellationToken)
+    internal async Task BeforeSend(Func<CancellationToken, Task>? inFlight, CancellationToken cancellationToken)
     {
         if (inFlight is not null)
         {
@@ -351,6 +369,9 @@ internal sealed class FakeBackend(Dictionary<string, Item> store, ManualTimeProv
             throw failure;
         }
     }
+
+    private static ValueTask<SwapResult<Item>> Swap(ChangeOutcome outcome, Item? current, WriteOutcome write, DateTimeOffset? expiration = null) =>
+        ValueTask.FromResult(new SwapResult<Item>(new ChangeResult<Item>(outcome, current, expiration), write));
 
     private WriteResult Result(WriteOutcome outcome) =>
         outcome == WriteOutcome.Unknown && SettleWithin is { } within ? WriteResult.UnknownWithin(within) : outcome;
@@ -456,6 +477,53 @@ internal sealed class FakeBatch(FakeBackend owner, Dictionary<string, Item> stor
     {
         owner.BatchCalls.Add("getoradd");
         owner.LastBatchExpiry = expiry;
+        if (owner.StoresBatchLoads)
+        {
+            return AllStored(entries) ?? await LoadAsync(entries, generator, cancellationToken);
+        }
+
         return await generator([.. entries.Select(e => e.Value)], cancellationToken);
+    }
+
+    // As the library's batch does: one key for each state and one state for each key, both the first, and a plain set of what was made for the states it asked for, with no look at what is there by now.
+    private async Task<KeyValuePair<TState, Item?>[]> LoadAsync<TState>(KeyValuePair<string, TState>[] entries, Func<TState[], CancellationToken, Task<KeyValuePair<TState, Item?>[]>> generator, CancellationToken cancellationToken)
+        where TState : notnull
+    {
+        Dictionary<TState, string> missing;
+        lock (store)
+        {
+            missing = entries.DistinctBy(static entry => entry.Value).DistinctBy(static entry => entry.Key).Where(entry => !store.ContainsKey(entry.Key)).ToDictionary(static entry => entry.Value, static entry => entry.Key);
+        }
+
+        var made = await generator([.. missing.Keys], cancellationToken);
+        await owner.BeforeSend(owner.InFlight, cancellationToken);
+        lock (store)
+        {
+            foreach (var (state, value) in made.Where(pair => missing.ContainsKey(pair.Key) && (pair.Value is not null || owner.StoresNull)))
+            {
+                store[missing[state]] = value!;
+            }
+
+            return [.. entries.DistinctBy(static entry => entry.Value).Select(entry => new KeyValuePair<TState, Item?>(entry.Value, store.GetValueOrDefault(entry.Key)))];
+        }
+    }
+
+    private KeyValuePair<TState, Item?>[]? AllStored<TState>(KeyValuePair<string, TState>[] entries)
+    {
+        var found = new KeyValuePair<TState, Item?>[entries.Length];
+        lock (store)
+        {
+            for (var i = 0; i < entries.Length; i++)
+            {
+                if (!store.TryGetValue(entries[i].Key, out var value))
+                {
+                    return null;
+                }
+
+                found[i] = new(entries[i].Value, value);
+            }
+        }
+
+        return found;
     }
 }

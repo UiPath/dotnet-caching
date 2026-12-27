@@ -56,7 +56,7 @@ public sealed class RoutedWorkloadAllocationTests : RouterTestBase
     public async Task BatchHit(bool library, int budget)
     {
         var node = NewCache(library);
-        node.LibraryBackend.UsesPlainBatch = true;
+        node.LibraryBackend.UsesPlainBatch = node.LibraryBackend.StoresBatchLoads = true;
         ICache<Item> cache = node.Cache;
         KeyValuePair<CacheKey, int>[] entries = [new("a", 1), new("b", 2), new("c", 3), new("d", 4)];
         foreach (var entry in entries)
@@ -64,11 +64,7 @@ public sealed class RoutedWorkloadAllocationTests : RouterTestBase
             await cache.SetAsync(entry.Key, Value, Lifetime, Ct);
         }
 
-        // FakeBatch delegates resolution to the generator. The source fallback reads the seeded values itself.
-        var hits = Task.FromResult(entries.Select(entry => new KeyValuePair<int, Item?>(entry.Value, Value)).ToArray());
-        Func<int[], CancellationToken, Task<KeyValuePair<int, Item?>[]>> generator = library
-            ? (_, _) => hits
-            : static (_, _) => throw new InvalidOperationException("The source batch was seeded.");
+        Func<int[], CancellationToken, Task<KeyValuePair<int, Item?>[]>> generator = static (_, _) => throw new InvalidOperationException("The batch was seeded.");
         var bytes = await AllocatedPerCallAsync(ReadAsync, Value);
         bytes.Should().BeLessThanOrEqualTo(budget);
 

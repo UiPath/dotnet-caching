@@ -296,6 +296,7 @@ public sealed class LibraryPathOutcomeTests
         add.Failure.Should().Be(WriteResult.UnknownWithin(TimeSpan.FromSeconds(30)));
         (await client.SetIfChangedAsync("k", null, EqualityComparer<Item>.Default, null, Ct)).Write.Should().Be(add.Failure);
         (await client.TryFillAsync("k", null, null, Ct)).Outcome.Should().Be(FillOutcome.Failed);
+        (await client.FillAsync("k", new Item("value"), null, null, Ct)).Should().Be(add.Failure);
         (await client.RefreshAsync("k", default, Ct)).Should().Be(add.Failure);
         (await client.TimeToLiveAsync("k", Ct)).Should().BeNull();
         (await client.ExpireTimeAsync("k", Ct)).Should().BeNull();

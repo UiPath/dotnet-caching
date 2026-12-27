@@ -96,7 +96,11 @@ internal sealed partial class MultilayerHashCache : IAsyncDisposable
         }
     }
 
-    private async ValueTask<bool> WriteDetachedAsync<T>(InternalHashCacheEntryOptions options, IDictionary<string, T?> values, CachePolicy policy, LocalEntry<T> local, CancellationToken token)
+    private ValueTask<bool> WriteDetachedAsync<T>(InternalHashCacheEntryOptions options, IDictionary<string, T?> values, CachePolicy policy, LocalEntry<T> local, CancellationToken token) => options.Partial
+        ? WriteDetachedCoreAsync(options, values, policy, local, token)
+        : ReplaceStoredAsync(options.CacheKey.Name, (Cache: this, Options: options, Values: values, Policy: policy, Local: local, Token: token), static s => s.Cache.WriteDetachedCoreAsync(s.Options, s.Values, s.Policy, s.Local, s.Token));
+
+    private async ValueTask<bool> WriteDetachedCoreAsync<T>(InternalHashCacheEntryOptions options, IDictionary<string, T?> values, CachePolicy policy, LocalEntry<T> local, CancellationToken token)
     {
         try
         {

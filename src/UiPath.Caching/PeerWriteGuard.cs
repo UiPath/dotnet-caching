@@ -94,6 +94,15 @@ internal sealed partial class PeerWriteGuard(BackgroundWrites background, ITopic
         else if (value.Key is { } key && (Is(type, KnownEventTypes.CacheSet) || Is(type, KnownEventTypes.CacheRemoved) || ChangesMetadata(value)))
         {
             background.Heard(key);
+            background.HeardChange(key, PeerChanges.Of(value));
+        }
+    }
+
+    void ITopicWatcherOwner.Invalidated(TopicKey topic, ICacheEvent value)
+    {
+        if (!string.Equals(_source, Text(value.Source), StringComparison.OrdinalIgnoreCase))
+        {
+            background.HeardChange(topic, PeerChanges.Of(value), PeerChanges.PrefixOf(value));
         }
     }
 

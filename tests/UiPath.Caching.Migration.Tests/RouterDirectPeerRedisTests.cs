@@ -168,6 +168,36 @@ public sealed class RouterDirectPeerRedisTests(RedisFixture fixture) : IAsyncLif
     [Theory]
     [InlineData(KnownTopicNames.RedisStreams)]
     [InlineData(KnownTopicNames.RedisPubSub)]
+    public async Task A_removal_told_after_the_routers_store_of_a_factory_value_takes_it_back(string transport)
+    {
+        Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 and REDIS_CONNECTION_STRING to run.");
+        var (routerNode, directNode) = await PairAsync(transport);
+        var router = RouterCache(routerNode);
+        var direct = DirectCache(directNode);
+        var key = NewKey();
+
+        await RedisTopicSignals.ObserveChangeAsync(DirectNodeTopic(directNode), RouterDirectTopic(routerNode), () => direct.SetAsync(key, [2], Lifetime, Ct).AsTask(), Ct, message => message.Key == key);
+        await DeleteDirectCopyAsync(key);
+
+        // The store lands between the command of the direct node's removal and its event.
+        await router.GetOrAddAsync(key, _ => Task.FromResult<List<long>?>([1]), Lifetime, Ct);
+        (await Db.KeyExistsAsync(SourceKeyOf(key))).Should().BeTrue();
+        var removed = new CacheEvent { Id = Guid.NewGuid().ToString(), Type = KnownEventTypes.CacheRemoved, Source = new Uri($"urn:direct-host-{_app}"), Data = new CacheEventData(key, null) };
+        var routerSource = RouterSource(routerNode);
+        await RedisTopicSignals.ObserveChangeAsync(
+            RouterDirectTopic(routerNode),
+            DirectNodeTopic(directNode),
+            () => DirectNodeTopic(directNode).PublishAsync(removed, Ct).AsTask(),
+            Ct,
+            message => message.Key == key && message.Source == routerSource && message.Type == KnownEventTypes.CacheRemoved);
+
+        (await Db.KeyExistsAsync(SourceKeyOf(key))).Should().BeFalse();
+        (await direct.GetAsync(key, Ct)).Should().BeNull("the direct node dropped its copy on the router's event");
+    }
+
+    [Theory]
+    [InlineData(KnownTopicNames.RedisStreams)]
+    [InlineData(KnownTopicNames.RedisPubSub)]
     public async Task A_router_does_not_apply_its_own_event_from_either_topic(string transport)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 and REDIS_CONNECTION_STRING to run.");

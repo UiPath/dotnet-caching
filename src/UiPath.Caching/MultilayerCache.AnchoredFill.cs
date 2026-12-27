@@ -54,6 +54,8 @@ internal sealed partial class MultilayerCache
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<FillResult<T>> TryFillOrReplaceAnchoredAsync<T>(CacheEntryOptions options, WriteAnchor anchor, T? value, CachePolicy policy, long fill = BackgroundWrites.Untracked)
     {
+        var sent = false;
+        FillResult<T> filled = default;
         try
         {
             // A late fail-safe value checks in the key's turn that nothing removed or replaced the key since its generator started.
@@ -68,18 +70,26 @@ internal sealed partial class MultilayerCache
                 return default;
             }
 
-            var filled = await TryInnerFillAsync(options, value, policy, fill, anchor).ConfigureAwait(false);
-            if (filled.Outcome != FillOutcome.Unreadable)
+            sent = true;
+            filled = await TryInnerFillAsync(options, value, policy, fill, anchor).ConfigureAwait(false);
+            if (filled.Outcome == FillOutcome.Unreadable)
             {
-                return filled;
+                filled = await HealUnreadableAsync(options, value, policy, fill, anchor).ConfigureAwait(false);
             }
 
-            return await HealUnreadableAsync(options, value, policy, fill, anchor).ConfigureAwait(false);
+            return filled;
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && options.Token.IsCancellationRequested))
         {
             LogInnerCacheSetError(ex, Logged(options, typeof(T)));
             return default;
+        }
+        finally
+        {
+            if (sent)
+            {
+                FillStored(options, filled, fill);
+            }
         }
     }
 

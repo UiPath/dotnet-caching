@@ -13,7 +13,9 @@ internal sealed partial class MultilayerHashCache : IMigrationHashCache
             async ct => _innerCache is IMigrationHashCache migration
                 ? await migration.WriteAsync(cacheKey, values, options, policy, ct).ConfigureAwait(false)
                 : Plain(await _innerCache.SetAsync(cacheKey, values, options, policy, ct).ConfigureAwait(false)),
-            token);
+            token,
+            IsNullOrEmpty(values) && !_multiLayerCacheOptions.CacheNullValues ? EventCause.None : EventCause.Write,
+            replaces: options.SetOption != HashCacheSetOption.HashReplace);
 
     /// <summary>As <see cref="WriteAsync{T}"/>, for the delete of the key.</summary>
     public ValueTask<StoreOutcome> DeleteAsync<T>(CacheKey cacheKey, CancellationToken token = default) =>
@@ -22,7 +24,8 @@ internal sealed partial class MultilayerHashCache : IMigrationHashCache
             async ct => _innerCache is IMigrationHashCache migration
                 ? await migration.DeleteAsync<T>(cacheKey, ct).ConfigureAwait(false)
                 : Plain(await _innerCache.RemoveAsync<T>(cacheKey, ct).ConfigureAwait(false)),
-            token);
+            token,
+            replaces: true);
 
     /// <summary>As <see cref="WriteAsync{T}"/>, for the delete of fields; an inner tier that cannot remove single fields reports <see cref="StoreOutcome.NotSent"/>.</summary>
     public ValueTask<StoreOutcome> DeleteFieldsAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token = default)
@@ -46,7 +49,8 @@ internal sealed partial class MultilayerHashCache : IMigrationHashCache
             async ct => _innerCache is IMigrationHashCache migration
                 ? await migration.RenewAsync<T>(cacheKey, options, policy, ct).ConfigureAwait(false)
                 : Plain(await _innerCache.RefreshAsync<T>(cacheKey, options, policy, ct).ConfigureAwait(false)),
-            token);
+            token,
+            EventCause.Refresh);
 
     /// <summary>As <see cref="WriteAsync{T}"/>, for the expiry-only refresh. An inner tier without <see cref="IMigrationHashCache"/> reports <see cref="StoreOutcome.Committed"/> for a true refresh and <see cref="StoreOutcome.Unknown"/> otherwise.</summary>
     public ValueTask<StoreOutcome> RenewExpiryAsync<T>(CacheKey cacheKey, HashCacheEntryOptions options, CachePolicy? policy, CancellationToken token = default) =>
@@ -55,12 +59,13 @@ internal sealed partial class MultilayerHashCache : IMigrationHashCache
             async ct => _innerCache is IMigrationHashCache migration
                 ? await migration.RenewExpiryAsync<T>(cacheKey, options with { ExpireTime = GetExpiration(options, policy ?? _defaultPolicy), TimeToLive = null }, policy, ct).ConfigureAwait(false)
                 : Plain(await _innerCache.RefreshAsync<T>(cacheKey, GetExpiration(options, policy ?? _defaultPolicy), policy, ct).ConfigureAwait(false)),
-            token);
+            token,
+            EventCause.Refresh);
 
     private static StoreOutcome Plain(bool done) => done ? StoreOutcome.Committed : StoreOutcome.Unknown;
 
     // The local copy goes first and every other node is told after, as for a delete; the store call is ordered with the key's other writes and is the only one that records the outcome.
-    private async ValueTask<StoreOutcome> StoredAsync<T>(CacheKey cacheKey, Func<CancellationToken, ValueTask<StoreOutcome>> store, CancellationToken token)
+    private async ValueTask<StoreOutcome> StoredAsync<T>(CacheKey cacheKey, Func<CancellationToken, ValueTask<StoreOutcome>> store, CancellationToken token, EventCause cause = EventCause.None, bool replaces = false)
     {
         if (token.IsCancellationRequested || !_sharedInner || GetInnerCacheDisconnected())
         {
@@ -87,13 +92,15 @@ internal sealed partial class MultilayerHashCache : IMigrationHashCache
         {
             await _background.WriteAsync(
                 options.CacheKey.Name,
-                (Cache: this, Options: options, Sink: sink, Store: store),
+                (Cache: this, Options: options, Sink: sink, Store: store, Replaces: replaces),
                 static s => s.Cache.RemoveLocal(s.Options.CacheKey.Name),
                 static async s =>
                 {
                     try
                     {
+                        var stored = s.Replaces ? s.Cache.StoredFill(s.Options.CacheKey.Name) : 0;
                         var outcome = await s.Store(s.Options.Token).ConfigureAwait(false);
+                        s.Cache.FillReplaced(s.Options.CacheKey.Name, stored, outcome == StoreOutcome.Committed);
                         s.Sink.Record(outcome);
                         return outcome == StoreOutcome.Committed;
                     }
@@ -104,7 +111,7 @@ internal sealed partial class MultilayerHashCache : IMigrationHashCache
                     }
                 },
                 options.Token).ConfigureAwait(false);
-            await _eventPublisher.CacheRemovedAsync(options, typeof(T)).ConfigureAwait(false);
+            await _eventPublisher.CacheRemovedAsync(options, typeof(T), cause).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (options.Token.IsCancellationRequested)
         {

@@ -67,7 +67,7 @@ internal sealed partial class MultilayerCache : IAsyncDisposable
     {
         try
         {
-            return await _innerCache.SetAsync<T?>(options.CacheKey, value, options.Expiration, policy, token).ConfigureAwait(false);
+            return await ReplaceStoredAsync(options.CacheKey.Name, (Cache: this, Options: options, Value: value, Policy: policy, Token: token), static s => s.Cache._innerCache.SetAsync<T?>(s.Options.CacheKey, s.Value, s.Options.Expiration, s.Policy, s.Token)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
