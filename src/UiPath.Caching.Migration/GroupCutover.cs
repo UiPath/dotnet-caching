@@ -13,7 +13,8 @@ internal sealed class GroupCutover(string group)
     private int _writing;
     private bool _cutOver;
     private bool _moving;
-    private bool _heldByMove;
+    private long? _heldByMoveSince;
+    private bool _heldByMoveTold;
     private int _switchReadInMove;
     private long _knownAt;
     private int _known;
@@ -164,14 +165,26 @@ internal sealed class GroupCutover(string group)
         return changed;
     }
 
-    /// <summary>True once for each time the key move alone begins to keep the group on the library path, with its setting off. False until the switch was read since the move began to hold the group, as a switched group stays there without either.</summary>
-    public bool TakeHeldByMove(bool settingOff)
+    /// <summary>True once for each time the key move alone has kept the group on the library path for <paramref name="wait"/>, with its setting off all that time. The wait begins only once the switch was read since the move began to hold the group, as a switched group stays there without either.</summary>
+    public bool TakeHeldByMove(bool settingOff, TimeProvider clock, TimeSpan wait)
     {
         lock (_gate)
         {
-            var before = _heldByMove;
-            _heldByMove = settingOff && _moving && !Switched && Volatile.Read(ref _switchReadInMove) == 1;
-            return _heldByMove && !before;
+            if (!settingOff || !_moving || Switched || Volatile.Read(ref _switchReadInMove) == 0)
+            {
+                _heldByMoveSince = null;
+                _heldByMoveTold = false;
+                return false;
+            }
+
+            _heldByMoveSince ??= clock.GetTimestamp();
+            if (_heldByMoveTold || clock.GetElapsedTime(_heldByMoveSince.Value) < wait)
+            {
+                return false;
+            }
+
+            _heldByMoveTold = true;
+            return true;
         }
     }
 
