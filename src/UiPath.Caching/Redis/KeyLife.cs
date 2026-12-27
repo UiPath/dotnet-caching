@@ -1,7 +1,7 @@
 namespace UiPath.Caching.Redis;
 
 /// <summary>What the caller knows about a key's remaining life when it interprets a value.</summary>
-internal readonly struct KeyLife
+internal readonly struct KeyLife : IEquatable<KeyLife>
 {
     private const byte LateKind = 1;
     private const byte AnchoredKind = 2;
@@ -78,4 +78,12 @@ internal readonly struct KeyLife
         judgedAt = clock.GetTimestamp();
         return TimeSpan.FromTicks(_ticks) - clock.GetElapsedTime(_sentAt, judgedAt);
     }
+
+    /// <summary>Typed, so a pipeline that compares the default of an anchored read does not box it.</summary>
+    public bool Equals(KeyLife other) =>
+        _kind == other._kind && _ticks == other._ticks && _sentAt == other._sentAt && _bounded == other._bounded;
+
+    public override bool Equals(object? obj) => obj is KeyLife other && Equals(other);
+
+    public override int GetHashCode() => HashCode.Combine(_kind, _ticks, _sentAt, _bounded);
 }

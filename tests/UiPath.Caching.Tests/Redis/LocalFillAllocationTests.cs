@@ -1,6 +1,7 @@
 using AwesomeAssertions.Execution;
 using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.Config;
+using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Redis;
 
@@ -103,6 +104,7 @@ public sealed class LocalFillAllocationTests(RedisContainerFixture fixture, ITes
         var node = new ServiceCollection()
             .AddSingleton<TimeProvider>(new ManualTimeProvider(DateTimeOffset.UnixEpoch))
             .AddLogging()
+            .WithoutResilience()
             .AddCaching(
                 b =>
                 {

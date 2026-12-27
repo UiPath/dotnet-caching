@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Internal;
+using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using UiPath.Caching;
 using UiPath.Caching.Policies;
@@ -62,6 +63,51 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
         results[0].Outcome.Should().Be(FillOutcome.Failed);
         results[1].Outcome.Should().Be(FillOutcome.Existed);
         results[1].Existing.Should().Be("stored");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_batch_none_of_whose_commands_was_sent_is_sent_again(bool scripts)
+    {
+        _options.ReadScriptsEnabled = scripts;
+        UseBuiltInPipeline();
+        SetsInTurn(NotSent(), NotSent());
+
+        var results = await FillAsync();
+
+        results.Should().OnlyContain(r => r.Outcome == FillOutcome.Added, "the second attempt was answered");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_batch_with_a_command_that_may_have_run_is_not_sent_again(bool scripts)
+    {
+        _options.ReadScriptsEnabled = scripts;
+        UseBuiltInPipeline();
+        SetsInTurn(NotSent(), new RedisTimeoutException(CommandFlags.None, "client timeout", CommandStatus.Sent));
+
+        var results = await FillAsync();
+
+        results.Should().OnlyContain(r => r.Outcome == FillOutcome.Failed, "a second attempt would find the value the first one stored");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Batches_whose_every_command_fails_open_the_circuit(bool scripts)
+    {
+        _options.ReadScriptsEnabled = scripts;
+        UseBuiltInPipeline(new ResilienceOptions { ExceptionsAllowedBeforeBreaking = 2 });
+        var unanswered = new RedisTimeoutException(CommandFlags.None, "client timeout", CommandStatus.Sent);
+        SetsInTurn(unanswered, unanswered, unanswered, unanswered);
+        await FillAsync();
+        await FillAsync();
+
+        var results = await FillAsync();
+
+        results.Should().OnlyContain(r => r.Outcome == FillOutcome.Failed, "the circuit is open, so nothing was sent");
     }
 
     [Fact]
@@ -191,6 +237,21 @@ public class RedisCacheFillManyTests(ITestContextAccessor testContextAccessor) :
         _sut?.Dispose();
         GC.SuppressFinalize(this);
         return ValueTask.CompletedTask;
+    }
+
+    private static RedisConnectionException NotSent() => new(ConnectionFailureType.SocketFailure, CommandFlags.None, "no connection", null, CommandStatus.WaitingToBeSent);
+
+    private void UseBuiltInPipeline(ResilienceOptions? options = null) =>
+        _fixture.Inject<IResiliencePipelineProvider>(new DefaultResiliencePipelineProvider(options ?? new ResilienceOptions(), new ManualTimeProvider(), NullLoggerFactory.Instance, _telemetry, disruptionState: null));
+
+    // The commands fail in turn, whichever key they are for, and every later one stores its value.
+    private void SetsInTurn(params Exception[] failures)
+    {
+        var sent = 0;
+        _batch.StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), When.NotExists, CommandFlags.DemandMaster)
+            .Returns(_ => ++sent <= failures.Length ? Task.FromException<bool>(failures[sent - 1]) : Task.FromResult(true));
+        _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(_ => ++sent <= failures.Length ? Task.FromException<RedisResult>(failures[sent - 1]) : Task.FromResult(NoReply));
     }
 
     private void ScriptThrows(Exception error) =>

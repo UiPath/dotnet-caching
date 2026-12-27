@@ -421,11 +421,10 @@ public sealed class KeyMoveSetClientTests(RedisFixture fixture)
         await kit.UseAsync(Key);
         await kit.StateAsync(KeyMoveStates.Done, swept: true);
         (await kit.Client.AddAsync<string>(Key, ["x", "y"], null, Ct)).Should().Be(2, "the add finds the old side gone");
-        var writes = kit.Writes.Calls;
 
         (await kit.Client.RemoveItemsAsync(Key, ["x"], Ct)).Should().Be(1);
 
-        (kit.Writes.Calls - writes).Should().Be(1, "only the new side is written");
+        kit.Removals.Calls.Should().Be(1, "only the new side is written");
         (await kit.MembersAsync(kit.N(Key))).Should().Equal("y");
     }
 
@@ -442,7 +441,7 @@ public sealed class KeyMoveSetClientTests(RedisFixture fixture)
         (await kit.Client.AddAsync<string>(Key, members, null, Ct)).Should().Be(MoveScripts.MaxDrainMembers, "the first chunk was written before the failure");
 
         await kit.Db.SetAddAsync(kit.L(Key), [.. members.Select(m => (RedisValue)m)]);
-        kit.Writes.Before = call => FailAt(call, (2 * MoveScripts.MaxDrainMembers) + 4);
+        kit.Removals.Before = static call => FailAt(call, 3);
         (await kit.Client.RemoveItemsAsync(Key, members, Ct)).Should().Be(2 * MoveScripts.MaxDrainMembers, "both sides of the first chunk were removed before the failure");
         kit.Failures.Should().HaveCount(2);
 
@@ -465,9 +464,11 @@ public sealed class KeyMoveSetClientTests(RedisFixture fixture)
         await kit.Db.SetAddAsync(kit.L(Key), "x");
 
         kit.Writes.Fail = new RedisException("down");
+        kit.Removals.Fail = new RedisException("down");
         (await kit.Client.AddAsync<string>(Key, "y", null, Ct)).Should().BeFalse();
         (await kit.Client.RemoveItemAsync(Key, "x", Ct)).Should().BeFalse();
         kit.Writes.Fail = null;
+        kit.Removals.Fail = null;
         kit.Reads.GiveUp = true;
         (await kit.Client.CountAsync<string>(Key, Ct)).Should().Be(0, "a broken circuit answers as an empty set");
         kit.Reads.GiveUp = false;
@@ -489,11 +490,11 @@ public sealed class KeyMoveSetClientTests(RedisFixture fixture)
         await kit.Db.SetAddAsync(kit.L(Key), ["a", "b"]);
         await kit.Db.SetAddAsync(kit.N(Key), "c");
         var control = kit.Kit.Names.ControlFor(kit.Kit.Group, kit.N(Key));
-        kit.Writes.Before = call => RefuseCall(kit, control, call, refused: 2);
+        kit.Removals.Before = call => RefuseCall(kit, control, call, refused: 2);
 
         (await kit.Client.RemoveItemsAsync(Key, ["a", "c"], Ct)).Should().Be(2);
 
-        kit.Writes.Calls.Should().Be(4, "the replan repeats only the chunk it stopped in");
+        kit.Removals.Calls.Should().Be(4, "the replan repeats only the chunk it stopped in");
         (await kit.MembersAsync(kit.L(Key))).Should().Equal("b");
         (await kit.Db.KeyExistsAsync(kit.N(Key))).Should().BeFalse();
     }

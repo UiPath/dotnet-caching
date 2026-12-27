@@ -1,3 +1,5 @@
+using UiPath.Caching.Policies;
+
 namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisHashCache
@@ -77,7 +79,7 @@ internal sealed partial class RedisHashCache
         {
             if (expiration < now && !requireKey)
             {
-                ret = await _write.ExecuteAsync(static (s, token) =>
+                ret = await _remove.ExecuteAsync(static (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
                     return s.Self.Database.KeyDeleteAsync(s.Key, CommandFlags.DemandMaster).AsValueTask();
@@ -89,10 +91,6 @@ internal sealed partial class RedisHashCache
             else
             {
                 ret = await RefreshInTransactionAsync<T>(cacheKey, redisKey, options, expiration, now, writer, trace, requireKey, expiryOnly, token).ConfigureAwait(false);
-                if (!ret)
-                {
-                    LogRedisTransactionFailed();
-                }
             }
             operation.Stop();
         }
@@ -117,7 +115,7 @@ internal sealed partial class RedisHashCache
 
     private async ValueTask<bool> RefreshInTransactionAsync<T>(CacheKey cacheKey, RedisKey redisKey, HashCacheEntryOptions options, DateTimeOffset expiration, DateTimeOffset now, ICacheValueSerializer? writer, SendTrace? trace, bool requireKey, bool expiryOnly, CancellationToken token)
     {
-        await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
+        await EnsureConnectedAsync(_atMostOnceWrite, token).ConfigureAwait(false);
         var expired = expiration < now;
         var refresh = HashRefresh.Pool.Rent();
         try
@@ -125,7 +123,16 @@ internal sealed partial class RedisHashCache
             // Serialized once, before the pipeline: a value that cannot be serialized is no Redis failure, and each attempt queues the same bytes. The holder keeps it, so a refresh that waits on Redis carries one reference across the wait.
             var metadata = expired || expiryOnly ? default : SerializeMetadataWrite(Logged(cacheKey, redisKey, typeof(T)), options.Metadata, writer);
             refresh.Start(this, redisKey, expiration, expired, requireKey, expiryOnly, metadata, trace);
-            return await _write.ExecuteAsync(static (refresh, token) => refresh.Cache.RefreshOnceAsync(refresh, token), refresh, false, token).ConfigureAwait(false);
+
+            var refreshed = await RefreshFor(expired, requireKey, changesMetadata: !expiryOnly).ExecuteAsync(static (refresh, token) => refresh.Cache.RefreshOnceAsync(refresh, token), refresh, false, token).ConfigureAwait(false);
+
+            // Not for a call the pipeline gave up, as an open breaker does: no transaction was sent.
+            if (!refreshed && refresh.Ran)
+            {
+                LogRedisTransactionFailed();
+            }
+
+            return refreshed;
         }
         finally
         {
@@ -135,10 +142,22 @@ internal sealed partial class RedisHashCache
         }
     }
 
+    /// <summary>The pipeline of a refresh. Metadata is not written or cleared again once that may have landed: it would undo the metadata a peer wrote since or, on a key a peer removed since, leave a hash of the metadata alone. A removal that needs the hash to be there is not run twice either: it would answer that there was none.</summary>
+    private IResiliencePipeline RefreshFor(bool expired, bool requireKey, bool changesMetadata)
+    {
+        if (expired)
+        {
+            return requireKey ? _atMostOnceRemove : _remove;
+        }
+
+        return changesMetadata ? _atMostOnceWrite : _write;
+    }
+
     /// <summary>One attempt of a refresh. StackExchange.Redis runs a transaction once, and executing the same one again sends nothing and answers true, so each attempt builds its own. An attempt whose life left is under 1 ms sends nothing and answers false.</summary>
     private ValueTask<bool> RefreshOnceAsync(HashRefresh refresh, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        refresh.Ran = true;
         var expires = !refresh.Expired && refresh.Expiration != DateTimeOffset.MaxValue;
         var left = expires ? refresh.Expiration - Clock.GetUtcNow() : TimeSpan.Zero;
         if (expires && !RedisUtils.Sendable(left))
@@ -243,6 +262,9 @@ internal sealed partial class RedisHashCache
 
         public SendTrace? Trace { get; private set; }
 
+        /// <summary>An attempt started. False after the call, the pipeline gave it up without one.</summary>
+        public bool Ran { get; set; }
+
         public void Start(RedisHashCache cache, RedisKey key, DateTimeOffset expiration, bool expired, bool requireKey, bool expiryOnly, MetadataWrite metadata, SendTrace? trace)
         {
             Cache = cache;
@@ -256,6 +278,10 @@ internal sealed partial class RedisHashCache
         }
 
         /// <summary>Drops every reference, so a pooled holder keeps nothing of the call alive.</summary>
-        public void Clear() => Start(null!, default, default, false, false, false, default, null);
+        public void Clear()
+        {
+            Start(null!, default, default, false, false, false, default, null);
+            Ran = false;
+        }
     }
 }

@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text;
 using Microsoft.Extensions.Configuration;
 using UiPath.Caching.Azure;
+using UiPath.Caching.Policies;
 using UiPath.Caching.Polly;
 
 namespace UiPath.Caching.Tests.Config;
@@ -36,6 +37,7 @@ public class AppSettingsAllJsonBindingTests
         { "Caching:Redis:FormatNegotiation", [typeof(FormatNegotiationOptions)], [] },
         { "Caching:InMemory", [typeof(InMemoryCacheOptions)], [] },
         { "Caching:ResiliencePolicies", [typeof(ResiliencePoliciesOptions)], [] },
+        { "Caching:ResiliencePolicies", [typeof(ResilienceOptions)], [] },
         { "Caching:Queue:Redis", [typeof(RedisSetCacheOptions)], [] },
         { "Caching:Queue:InMemory", [typeof(InMemoryQueueCacheOptions)], [] },
         { "Caching:Queue:InMemoryRedis", [typeof(InMemoryRedisQueueCacheOptions)], [] },

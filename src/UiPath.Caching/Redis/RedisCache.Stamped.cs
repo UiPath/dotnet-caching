@@ -122,7 +122,7 @@ internal sealed partial class RedisCache : IStampedTier
                     serialized = FramedUntil(serialized, deadline.At, format.Frame, payload.HeadRoom).Stored;
                 }
 
-                var written = await _write.ExecuteAsync(static async (s, token) =>
+                var written = await _atMostOnceWrite.ExecuteAsync(static async (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
                     if (!s.Expected.IsNull)

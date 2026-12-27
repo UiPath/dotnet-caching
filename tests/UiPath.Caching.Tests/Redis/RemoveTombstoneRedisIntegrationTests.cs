@@ -380,7 +380,7 @@ public sealed class RemoveTombstoneRedisIntegrationTests(RedisContainerFixture f
     public async Task A_second_remove_between_the_read_and_the_swap_keeps_the_fence(bool scripts)
     {
         Assert.SkipUnless(fixture.Enabled, "Set RUN_REDIS_INTEGRATION_TESTS=1 (Docker required) to run.");
-        var fenced = (RedisCache)(await Node("a", scripts, Grace)).Provider.CreateCache();
+        var fenced = (RedisCache)(await Node("a", scripts, Grace, resilience: false)).Provider.CreateCache();
         var cache = fenced;
         var key = $"it-{Guid.NewGuid():N}";
         await cache.SetAsync(key, "old", Ttl, Ct);
@@ -940,10 +940,16 @@ public sealed class RemoveTombstoneRedisIntegrationTests(RedisContainerFixture f
         return found.Length == 0 && allowMissing ? $"missing:{key}" : found.Single();
     }
 
-    private async Task<TestNode> Node(string source, bool scripts, TimeSpan? grace, Action<RedisCacheOptions>? configure = null, bool serializers = false, TimeProvider? clock = null, ILogger? logs = null)
+    private async Task<TestNode> Node(string source, bool scripts, TimeSpan? grace, Action<RedisCacheOptions>? configure = null, bool serializers = false, TimeProvider? clock = null, ILogger? logs = null, bool resilience = true)
     {
         var telemetry = new Telemetry.RecordingTelemetryProvider();
-        var provider = new ServiceCollection()
+        var services = new ServiceCollection();
+        if (!resilience)
+        {
+            services.WithoutResilience();
+        }
+
+        var provider = services
             .AddSingleton<ICachingTelemetryProvider>(telemetry)
             .AddSingleton(clock ?? Clock)
             .AddLogging(b =>

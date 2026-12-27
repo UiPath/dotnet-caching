@@ -88,8 +88,8 @@ internal sealed partial class RedisCache
         {
             if (IsDefault(value) && !_cacheNullValues)
             {
-                await RemoveAsync<T>(redisKey, token).ConfigureAwait(false);
-                ret = true;
+                // False when the removal failed or the pipeline gave it up, as an open breaker does: the old value is still there.
+                ret = await RemoveAsync<T>(redisKey, token).ConfigureAwait(false);
             }
             else
             {

@@ -284,6 +284,32 @@ public class RedisStreamsTopicTests(ITestContextAccessor testContextAccessor) : 
         fields.Value.Should().ContainSingle().Which.Name.Should().Be((RedisValue)_redisStreamsTopicOptions.FieldName);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_open_circuit_still_sends_an_event(bool notify)
+    {
+        _redisStreamsTopicOptions.NotifyEnabled = notify;
+        _fixture.Inject<IResiliencePipelineProvider>(new DefaultResiliencePipelineProvider(new ResilienceOptions { ExceptionsAllowedBeforeBreaking = 2 }, _clock, Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance, NullTelemetryProvider.Instance, disruptionState: null));
+        var unanswered = Task.FromException<RedisValue>(new RedisTimeoutException(CommandFlags.None, "client timeout", CommandStatus.Sent));
+        _database
+            .StreamAddAsync(
+                key: Arg.Any<RedisKey>(),
+                streamPairs: Arg.Any<NameValueEntry[]>(),
+                messageId: Arg.Any<RedisValue?>(),
+                maxLength: Arg.Any<long?>(),
+                useApproximateMaxLength: Arg.Any<bool>(),
+                limit: Arg.Any<long?>(),
+                trimMode: Arg.Any<StreamTrimMode>(),
+                flags: Arg.Any<CommandFlags>())
+            .Returns(unanswered, unanswered, Task.FromResult<RedisValue>("1-1"));
+        var ev = _fixture.Create<ICacheEvent>();
+        await Sut.PublishAsync(ev, testContextAccessor.Current.CancellationToken);
+        await Sut.PublishAsync(ev, testContextAccessor.Current.CancellationToken);
+
+        (await Sut.PublishAsync(ev, testContextAccessor.Current.CancellationToken)).Should().BeTrue("an event that is not sent leaves the old value in the memory of the other nodes");
+    }
+
     [Fact]
     public async Task Publish_event_exception()
     {

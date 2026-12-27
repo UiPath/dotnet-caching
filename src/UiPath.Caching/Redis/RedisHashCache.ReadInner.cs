@@ -297,7 +297,7 @@ internal sealed partial class RedisHashCache
         where TFormat : struct, IValueFormat
     {
         var redisKey = ToRedisKey(cacheKey, token);
-        await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
+        await EnsureConnectedAsync(_atMostOnceRemove, token).ConfigureAwait(false);
         var read = await _write.ExecuteAsync(
             static async ValueTask<HashEntry[]?> (s, token) =>
             {
@@ -320,7 +320,8 @@ internal sealed partial class RedisHashCache
         }
 
         // Only the hash that was read: a field a peer wrote since leaves the key to it. Each attempt builds its own transaction, since a transaction runs once.
-        return await _write.ExecuteAsync(
+        // Not repeated once it may have run: a second run would delete a hash that a peer has recreated with the same fields, or answer that nothing was removed.
+        return await _atMostOnceRemove.ExecuteAsync(
             static (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
@@ -384,11 +385,18 @@ internal sealed partial class RedisHashCache
         var committed = await _read.ExecuteAsync(static (s, token) =>
         {
             token.ThrowIfCancellationRequested();
+            s.Read.Ran = true;
             return ReadHashEntryOnceAsync(s.Self, s.Key, s.Read, s.Atomic);
         },
         (Self: this, Key: redisKey, Read: read, Atomic: atomic),
         default,
         token).ConfigureAwait(false);
+        if (!committed && !read.Ran && !atomic)
+        {
+            // The pipeline gave the call up, as an open breaker does: a miss, with no failure to throw and log for each one.
+            return Default<T>();
+        }
+
         if (!committed || !read.TryGet(out var entries, out var expiration))
         {
             throw new InvalidOperationException("Unable to read from redis");
@@ -410,6 +418,9 @@ internal sealed partial class RedisHashCache
         private int _state;
         private HashEntry[]? _entries;
         private DateTimeOffset? _expiration;
+
+        /// <summary>An attempt started. False after the call, the pipeline gave it up without one.</summary>
+        public bool Ran { get; set; }
 
         public void TrySet(HashEntry[] entries, DateTimeOffset? expiration)
         {

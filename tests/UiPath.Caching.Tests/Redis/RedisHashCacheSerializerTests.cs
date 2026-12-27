@@ -104,6 +104,26 @@ public class RedisHashCacheSerializerTests(ITestContextAccessor testContextAcces
     }
 
     [Fact]
+    public async Task A_chunked_hash_replace_does_not_drop_the_metadata_again_after_a_lost_connection()
+    {
+        var registry = new ValueSerializerRegistry([RegistryEntry.Of("fast", _fast)]);
+        var builtIn = new DefaultResiliencePipelineProvider(new ResilienceOptions(), _time, NullLoggerFactory.Instance, _telemetry, disruptionState: null).Get(ResiliencePipelineNames.Write);
+        var sut = Create(registry, fieldBatchSize: 2, write: builtIn);
+        CaptureWrites();
+        var drops = 0;
+        _database.HashDeleteAsync(Arg.Any<RedisKey>(), KnownFieldNames.MetadataKey, Arg.Any<CommandFlags>()).Returns(_ =>
+        {
+            drops++;
+            return Task.FromException<bool>(new RedisConnectionException(ConnectionFailureType.SocketClosed, CommandFlags.None, "lost reply", null, CommandStatus.Sent));
+        });
+        var options = new HashCacheEntryOptions(_time.GetUtcNow().AddMinutes(5), Metadata: new Dictionary<string, string?>(), SetOption: HashCacheSetOption.HashReplace);
+
+        await sut.SetAsync("k", new Dictionary<string, string?> { ["a"] = "x", ["b"] = "y", ["c"] = "z" }, options, ResolvedPolicy(registry), Token);
+
+        drops.Should().Be(1, "a second run would drop the metadata a peer wrote in between");
+    }
+
+    [Fact]
     public async Task A_key_replace_with_empty_metadata_needs_no_field_delete_for_a_non_json_write()
     {
         var sut = Create(out var registry);
@@ -736,7 +756,7 @@ public class RedisHashCacheSerializerTests(ITestContextAccessor testContextAcces
         return Create(registry, cacheNullValues: cacheNullValues, logger: logger, auditThreshold: auditThreshold);
     }
 
-    private RedisHashCache Create(ValueSerializerRegistry registry, ISerializerProxy<byte[]>? proxy = null, CachePolicy? defaultPolicy = null, bool cacheNullValues = false, ILogger<RedisHashCache>? logger = null, int auditThreshold = 0, int? fieldBatchSize = null)
+    private RedisHashCache Create(ValueSerializerRegistry registry, ISerializerProxy<byte[]>? proxy = null, CachePolicy? defaultPolicy = null, bool cacheNullValues = false, ILogger<RedisHashCache>? logger = null, int auditThreshold = 0, int? fieldBatchSize = null, IResiliencePipeline? write = null)
     {
         var connector = Substitute.For<IRedisConnector>();
         connector.Database.Returns(_database);
@@ -747,7 +767,7 @@ public class RedisHashCacheSerializerTests(ITestContextAccessor testContextAcces
         _transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
         var pipelines = Substitute.For<IResiliencePipelineProvider>();
         pipelines.Get(ResiliencePipelineNames.Read).Returns(EmptyResiliencePipeline.Instance);
-        pipelines.Get(ResiliencePipelineNames.Write).Returns(_write);
+        pipelines.Get(ResiliencePipelineNames.Write).Returns(write ?? _write);
         var strategy = Substitute.For<IRedisKeyStrategy>();
         strategy.GetRedisKey(Arg.Any<CacheKey>()).Returns(call => (RedisKey)$"test:hash:{call.Arg<CacheKey>()}");
         var strategies = Substitute.For<IRedisKeyStrategyFactory>();

@@ -1,4 +1,5 @@
 using System.Buffers;
+using UiPath.Caching.Policies;
 using UiPath.Caching.Serialization;
 
 namespace UiPath.Caching.Redis;
@@ -238,8 +239,8 @@ internal sealed partial class RedisCache
                 }
                 else
                 {
-                    await RemoveAsync<T>(redisKey, token).ConfigureAwait(false);
-                    ret = true;
+                    // False when the removal failed or the pipeline gave it up, as an open breaker does: the old value is still there.
+                    ret = await RemoveAsync<T>(redisKey, token).ConfigureAwait(false);
                 }
             }
             else
@@ -383,7 +384,7 @@ internal sealed partial class RedisCache
                 _auditKeySize?.Invoke(Logged(keyValues[i].Key, redisKeys[i], typeof(T)), stored[g]);
             }
 
-            return await _write.ExecuteAsync(
+            return await WriteForSlot(stored.AsSpan(0, group.Length)).ExecuteAsync(
                 static (s, token) => s.Self.CommitPlainSlotOnceAsync(s.Keys, s.Group, s.Stored, s.Life, token),
                 (Self: this, Keys: redisKeys, Group: group, Stored: stored, Life: life),
                 default,
@@ -393,6 +394,20 @@ internal sealed partial class RedisCache
         {
             ArrayPool<RedisValue>.Shared.Return(stored, clearArray: true);
         }
+    }
+
+    /// <summary>The pipeline of one slot of a batch set. Null bytes mark a key the slot removes, and a slot that removes one is sent whole on an open circuit too, since its transaction is one command.</summary>
+    private IResiliencePipeline WriteForSlot(ReadOnlySpan<RedisValue> stored)
+    {
+        foreach (var value in stored)
+        {
+            if (value.IsNull)
+            {
+                return _remove;
+            }
+        }
+
+        return _write;
     }
 
     /// <summary>One attempt of a plain slot with the life left now. A key whose value is not stored is removed in any case, as a single set removes it; the values are set only while that life can be sent.</summary>
@@ -471,7 +486,7 @@ internal sealed partial class RedisCache
 
     /// <summary>Each attempt sends the life left at that attempt: an instant's remainder through its anchor, or each relative life less the time since the call.</summary>
     private ValueTask<bool> CommitFramedSlotAsync(RedisKey[] keys, RedisValue[] stored, TimeSpan[] lives, FrameSpec spec, SendLife life, CancellationToken token) =>
-        _write.ExecuteAsync(
+        WriteForSlot(stored).ExecuteAsync(
             static (s, token) => s.CommitOnceAsync(token),
             new FramedSlot(this, keys, stored, lives, spec.Until, spec.Anchor, life),
             default,
@@ -544,14 +559,14 @@ internal sealed partial class RedisCache
     {
         if (EntryMetadataEnabled)
         {
-            return _write.ExecuteAsync(static (s, token) => s.Self.AddOverExpiredFrameAsync(s.Key, s.Serialized, s.Life, s.Format, token),
+            return _atMostOnceWrite.ExecuteAsync(static (s, token) => s.Self.AddOverExpiredFrameAsync(s.Key, s.Serialized, s.Life, s.Format, token),
                 (Self: this, Key: redisKey, Serialized: serialized, Life: life, Format: format),
                 default,
                 token);
         }
 
         // A frame needs EntryMetadataEnabled (FrameFor), so the add below only ever stores bare bytes.
-        return _write.ExecuteAsync(static (s, token) =>
+        return _atMostOnceWrite.ExecuteAsync(static (s, token) =>
         {
             token.ThrowIfCancellationRequested();
             if (s.Life.Left(s.Self.Clock) is var left && !RedisUtils.Sendable(left))
@@ -576,7 +591,7 @@ internal sealed partial class RedisCache
         var operation = StartOperation<T>();
         try
         {
-            ret = await _write.ExecuteAsync(static async (s, token) =>
+            ret = await _remove.ExecuteAsync(static async (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 await s.Self.RemoveKeyAsync(s.Key).ConfigureAwait(false);
@@ -614,11 +629,11 @@ internal sealed partial class RedisCache
         var operation = StartOperation<T>();
         try
         {
-            await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
+            await EnsureConnectedAsync(_remove, token).ConfigureAwait(false);
             var responses = await PerSlotAsync(
                 SlotGroups(redisKey, _logger),
                 (Self: this, Keys: redisKey, Grace: grace, Token: token),
-                static (s, group) => s.Self._write.ExecuteAsync(static (r, token) =>
+                static (s, group) => s.Self._remove.ExecuteAsync(static (r, token) =>
                 {
                     token.ThrowIfCancellationRequested();
                     return r.Self.RemoveKeysAsync(r.Keys, r.Grace).AsValueTask();

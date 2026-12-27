@@ -258,6 +258,7 @@ public sealed class InstanceMoveEvidenceRedisTests(TwoServerFixture fixture) : I
     public async Task A_node_that_reads_a_pending_successor_keeps_its_readiness_under_the_state_it_acts_on()
     {
         var router = await StartAsync(withoutSource: true, slotIndependent: true);
+        await ReceivingAsync(router, CacheName, _clock!);
         var acting = await ActAsync(router, Group, KeyMoveStates.Switching);
 
         var still = await ActAsync(router, Group, KeyMoveStates.Copying, durable: false);

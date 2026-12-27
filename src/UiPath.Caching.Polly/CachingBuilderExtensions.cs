@@ -22,9 +22,15 @@ public static class CachingBuilderExtensions
             ResiliencePoliciesOptions options = new();
             configureOptions.Invoke(options);
             builder.Services.Configure(configureOptions);
-            if (!builder.Enabled || !options.Enabled)
+            if (!builder.Enabled)
             {
                 return builder;
+            }
+
+            // Turned off here means no pipeline, not the core library's default one.
+            if (!options.Enabled)
+            {
+                return builder.AddCallback();
             }
 
             if (options.TelemetryEnabled && configureTelemetryOptions is not null)
@@ -80,10 +86,15 @@ public static class CachingBuilderExtensions
                 return EmptyResiliencePipelineProvider.Instance;
             }
 
-            var factory = serviceProvider.GetRequiredService<ResiliencePipelineFactory>();
-            var registry = serviceProvider.GetRequiredService<ResiliencePipelineRegistry>();
+            // Turned off, the strategies registered neither; an application's own factory then has no pipeline to build.
+            if (serviceProvider.GetService<ResiliencePipelineFactory>() is not { } factory
+                || serviceProvider.GetService<ResiliencePipelineRegistry>() is not { } registry)
+            {
+                return EmptyResiliencePipelineProvider.Instance;
+            }
 
-            return new ResiliencePipelineProvider(factory, registry);
+            // The settings hold every call in order, so strategies turned off after they were turned on are off.
+            return new ResiliencePipelineProvider(factory, registry, serviceProvider.GetRequiredService<IOptionsMonitor<ResiliencePoliciesOptions>>().CurrentValue.Enabled);
         }
     }
 

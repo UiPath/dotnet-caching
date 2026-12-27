@@ -322,6 +322,7 @@ public sealed class EntryFrameReadAllocationTests(RedisContainerFixture fixture,
         var node = new ServiceCollection()
             .AddSingleton<TimeProvider>(new ManualTimeProvider(DateTimeOffset.UnixEpoch))
             .AddLogging()
+            .WithoutResilience()
             .AddCaching(
                 b =>
                 {

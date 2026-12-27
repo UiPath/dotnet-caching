@@ -39,6 +39,15 @@ public class CachingBuilder(IServiceCollection services, IConfiguration? configu
 
         if (Enabled)
         {
+            // The default of an earlier AddCaching call gives way to a package this one adds; it is added again below when none does.
+            for (var i = Services.Count - 1; i >= 0; i--)
+            {
+                if (Services[i].ServiceType == typeof(IResiliencePipelineProvider) && DefaultResiliencePipelineProvider.IsDefault(Services[i]))
+                {
+                    Services.RemoveAt(i);
+                }
+            }
+
             foreach (var callback in _callbacks)
             {
                 callback(this);
@@ -70,7 +79,7 @@ public class CachingBuilder(IServiceCollection services, IConfiguration? configu
             Services.TryAddSingleton(sp => ValueMigration.Create(sp)!);
         }
 
-        Services.TryAddSingleton<IResiliencePipelineProvider>(EmptyResiliencePipelineProvider.Instance);
+        AddDefaultResilience();
         Services.TryAddSingleton<IChangeTokenFactory>(NullChangeTokenFactory.Instance);
         Services.TryAddSingleton<ITopicFactory>(NullTopicFactory.Instance);
         Services.TryAddSingleton<ICachingTelemetryProvider>(NullTelemetryProvider.Instance);
@@ -99,6 +108,27 @@ public class CachingBuilder(IServiceCollection services, IConfiguration? configu
         sp.GetService<IRedisConnector>() is not null && ValueReader.IsHeaderFree(sp.GetRequiredService<ISerializerProxy<byte[]>>())
             ? sp.GetService<IOptions<RedisCacheOptions>>()?.Value.FormatNegotiation.Mode ?? FormatNegotiationMode.Auto
             : FormatNegotiationMode.Force;
+
+    /// <summary>The pipeline used unless the application or the Polly package registered its own provider; built on first use, so a host without Redis never reads its settings.</summary>
+    private void AddDefaultResilience()
+    {
+        Services.AddOptions();
+
+        // First, so a value the application sets in code wins wherever it was registered; after the section of an earlier AddCaching call, so the later call wins.
+        var at = 0;
+        for (var i = Services.Count - 1; i >= 0; i--)
+        {
+            if (Services[i].ImplementationInstance is ResilienceSection)
+            {
+                at = i + 1;
+                break;
+            }
+        }
+
+        Services.Insert(at, ServiceDescriptor.Singleton<IConfigureOptions<ResilienceOptions>>(new ResilienceSection(Configuration)));
+        Services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<ResilienceOptions>, ResilienceOptionsValidator>());
+        Services.TryAddSingleton(DefaultResiliencePipelineProvider.Create);
+    }
 
     private void ThrowIfLegacySerializerRegistered()
     {

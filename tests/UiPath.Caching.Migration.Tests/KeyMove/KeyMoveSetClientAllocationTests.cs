@@ -17,7 +17,7 @@ public sealed class KeyMoveSetClientAllocationTests
     public async Task A_call_in_plain_mode_allocates_no_more_than_the_plain_cache(string name)
     {
         var plain = new InlineSetCache();
-        var runtime = new SetCacheRuntime(new KeyMoveSetKit.TextSerializer(), new RecordingPipeline(), new RecordingPipeline(), new RecordingPipeline(), NullTelemetryProvider.Instance, _ => { }, _ => TimeSpan.FromMinutes(1));
+        var runtime = new SetCacheRuntime(new KeyMoveSetKit.TextSerializer(), new RecordingPipeline(), new RecordingPipeline(), new RecordingPipeline(), new RecordingPipeline(), NullTelemetryProvider.Instance, _ => { }, _ => TimeSpan.FromMinutes(1));
         using var client = new KeyMoveSetClient(new KeyMoveSetClientParts("g", Key, k => "l:" + k, k => "n:" + k, plain, new StubPlane("g", new EpochGate()), new ManualTimeProvider(DateTimeOffset.UnixEpoch), runtime));
         var call = Call.Named(name);
 

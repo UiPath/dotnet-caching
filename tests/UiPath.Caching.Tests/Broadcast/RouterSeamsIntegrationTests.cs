@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
+using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.Broadcast;
@@ -295,6 +296,7 @@ public sealed class RouterSeamsIntegrationTests(RedisContainerFixture fixture) :
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(new ManualTimeProvider(DateTimeOffset.UnixEpoch));
         services.AddLogging();
+        services.WithoutResilience();
         services.AddCaching(configuration, b => Chain(b.AddRedisConnection(), pubSubEnabled: false, configurePubSub: null));
         services.AddNamedCachingOnPrimaryConnection(stack, configuration, b => Chain(b, pubSubEnabled: false, configurePubSub: null));
         var provider = services.BuildServiceProvider();
@@ -323,6 +325,7 @@ public sealed class RouterSeamsIntegrationTests(RedisContainerFixture fixture) :
         var usesPubSub = transport == KnownTopicNames.RedisPubSub;
         var provider = new ServiceCollection()
             .AddSingleton<TimeProvider>(new ManualTimeProvider(DateTimeOffset.UnixEpoch))
+            .WithoutResilience()
             .AddCaching(
                 b =>
                 {

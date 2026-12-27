@@ -55,7 +55,7 @@ public sealed partial class RedisPubSubTopic<T> : ITopic<T>, ITopicSubscriptionS
         _redisChannel = redisChannelStrategy.GetRedisChannel(topicKey);
         _stopTokenSource = CancellationTokenSource.CreateLinkedTokenSource(stopToken);
         _formatter = formatter;
-        _write = resiliencePipelineProvider.Get(ResiliencePipelineNames.Write);
+        _write = DefaultResiliencePipeline.ForRemovals(resiliencePipelineProvider.Get(ResiliencePipelineNames.Write), repeatable: false);
         _redis = redis;
         _logger = logger;
         _options = options;

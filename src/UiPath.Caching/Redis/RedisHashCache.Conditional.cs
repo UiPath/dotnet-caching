@@ -1,4 +1,5 @@
 using System.Globalization;
+using UiPath.Caching.Policies;
 
 namespace UiPath.Caching.Redis;
 
@@ -6,6 +7,10 @@ namespace UiPath.Caching.Redis;
 internal sealed partial class RedisHashCache
 {
     private const long GuardHeld = 1;
+
+    // The place of the life among the arguments of SetFieldsIfScript, and the life that is over, with which the script deletes the hash.
+    private const int LifeArgument = 2;
+    private const string LapsedLife = "0";
 
     // KEYS 1 hash. ARGV 1 guard field, 2 guard bytes, 3 life ('-1' leaves the life, '-2' takes the expiry off, '0' is a life that is over, '@' and Unix milliseconds is an absolute deadline, which the script turns into the time left by the clock of the server, once before it writes anything and again right before it sets the expiry (a server before 7.0 lets its clock run while a script does), so only PEXPIRE is needed, any other number a life in milliseconds), 4 count field, 5 tag field, then field and value pairs.
     // Nothing is written unless the key is a hash that holds the guard field with exactly the guard bytes. A hash that carries a count keeps counting, so peers that follow it see the write.
@@ -68,7 +73,7 @@ internal sealed partial class RedisHashCache
         var arguments = new RedisValue[5 + (entries.Length * 2)];
         arguments[0] = guardField;
         arguments[1] = guard;
-        arguments[2] = life;
+        arguments[LifeArgument] = life;
         arguments[3] = KnownFieldNames.VersionKey;
         arguments[4] = KnownFieldNames.TagsKey;
         for (var i = 0; i < entries.Length; i++)
@@ -127,7 +132,8 @@ internal sealed partial class RedisHashCache
 
         try
         {
-            return await RunConditionalAsync<T>(redisKey, SetFieldsIfScript, arguments, options, token).ConfigureAwait(false);
+            // Past its deadline the write is a removal, which an open circuit does not stop.
+            return await RunConditionalAsync<T>(arguments[LifeArgument] == LapsedLife ? _atMostOnceRemove : _atMostOnceWrite, redisKey, SetFieldsIfScript, arguments, options, token).ConfigureAwait(false);
         }
         finally
         {
@@ -173,7 +179,7 @@ internal sealed partial class RedisHashCache
 
         try
         {
-            return await RunConditionalAsync<T>(redisKey, RemoveIfScript, arguments, null, token).ConfigureAwait(false);
+            return await RunConditionalAsync<T>(_atMostOnceRemove, redisKey, RemoveIfScript, arguments, null, token).ConfigureAwait(false);
         }
         finally
         {
@@ -194,7 +200,7 @@ internal sealed partial class RedisHashCache
             // The deadline goes to the server as it is, not as a span counted here: a command that runs after the deadline then deletes the hash instead of giving it a new life.
             return RedisUtils.Sendable(at - Clock.GetUtcNow())
                 ? "@" + Math.Ceiling((at - DateTimeOffset.UnixEpoch).TotalMilliseconds).ToString("F0", CultureInfo.InvariantCulture)
-                : "0";
+                : LapsedLife;
         }
 
         // The longest span is the no-expiry sentinel of every cache, not a finite life.
@@ -206,15 +212,15 @@ internal sealed partial class RedisHashCache
         return options.TimeToLive is { } span ? Milliseconds(CacheExpiration.ThrowIfNotPositive(span)) : "-1";
     }
 
-    private async ValueTask<StoreOutcome> RunConditionalAsync<T>(RedisKey redisKey, string script, RedisValue[] arguments, HashCacheEntryOptions? life, CancellationToken token)
+    private async ValueTask<StoreOutcome> RunConditionalAsync<T>(IResiliencePipeline pipeline, RedisKey redisKey, string script, RedisValue[] arguments, HashCacheEntryOptions? life, CancellationToken token)
     {
         var trace = new SendTrace();
         var operation = StartOperation<T>("ConditionalWrite");
         NoteWritten(redisKey);
         try
         {
-            await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
-            await _write.ExecuteAsync(
+            await EnsureConnectedAsync(pipeline, token).ConfigureAwait(false);
+            await pipeline.ExecuteAsync(
                 static async (s, token) =>
                 {
                     token.ThrowIfCancellationRequested();
@@ -237,14 +243,14 @@ internal sealed partial class RedisHashCache
 
                     if (life is not null)
                     {
-                        s.Arguments[2] = life;
+                        s.Arguments[LifeArgument] = life;
                     }
 
                     try
                     {
                         return await s.Trace.AcknowledgeScriptAsync(s, static call => call.Self.Database.ScriptEvaluateAsync(call.Script, [call.Key], call.Arguments, CommandFlags.DemandMaster), GuardHeld).ConfigureAwait(false);
                     }
-                    catch (Exception ex) when (ex is RedisException or TimeoutException && !RedisUtils.ScriptNeverRan(ex) && !SendTrace.NeverWritten(ex))
+                    catch (Exception ex) when (ex is RedisException or TimeoutException && !RedisUtils.NeverRan(ex))
                     {
                         // The script may have run: another attempt could apply it twice, so no other is sent and the call ends as unknown. The failure goes on to the pipeline.
                         s.Trace.Ambiguous = ex;

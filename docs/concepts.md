@@ -42,7 +42,7 @@ flowchart LR
     ML -->|read first| LT[(Local tier: in-process)]
     ML -->|miss / write| DT[(Distributed tier: Redis)]
     ML -. wraps .-> SF[Single-flight\nlock]
-    ML -. wraps .-> POL[Polly pipeline]
+    ML -. wraps .-> POL[Resilience pipeline]
     DT -.write fan-out.-> TOPIC{{Redis Streams\nbackplane}}
     TOPIC -->|invalidation event| OtherLT[(Other nodes' local tier)]
     OtherLT -.evicts.-> MLB[MultilayerCache on node B]
@@ -372,7 +372,7 @@ When the connection monitor is on and Redis is unreachable, the behavior follows
 
 ### Retries and serialization
 
-Popping is destructive and not idempotent: a retried `SPOP` removes a second member, and the first is lost with the failed reply. Pops therefore run on the pipeline named by `RedisSetCacheOptions.ResilienceKeyName`, which defaults to none. Opt in only where losing a member is acceptable. Everything else uses the standard `Read` and `Write` pipelines.
+Popping is destructive and not idempotent: a retried `SPOP` removes a second member, and the first is lost with the failed reply. Pops therefore run on the pipeline named by `RedisSetCacheOptions.ResilienceKeyName`, which defaults to none. Name a pipeline that retries only where losing a member is acceptable. Everything else uses the standard `Read` and `Write` pipelines.
 
 Membership is decided on serialized bytes, in both tiers, so the serializer is part of the contract. Two equal values must serialize identically, or the same logical member is stored twice and the tiers disagree about the set's contents.
 

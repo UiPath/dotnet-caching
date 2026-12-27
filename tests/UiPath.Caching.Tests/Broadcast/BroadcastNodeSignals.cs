@@ -2,6 +2,7 @@ using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.CloudEvents;
 using UiPath.Caching.Telemetry;
+using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Telemetry;
 
 namespace UiPath.Caching.Tests.Broadcast;
@@ -73,6 +74,7 @@ internal sealed class BroadcastNodeSignals : IObserver<ICacheEvent>, IMissedEven
         return signals;
     }
 
+    /// <summary>Waits until the topic hears its peers. The node must run <see cref="ResilienceServiceCollectionExtensions.WithoutResilience"/>: a timeout of its pipeline is a timer on the same clock, which this would take for the topic's and run out.</summary>
     public static async Task ReadyAsync(ITopic<ICacheEvent> topic, ManualTimeProvider clock, TimeSpan? due = null)
     {
         if (topic is RedisPubSubTopic<ICacheEvent> channel)

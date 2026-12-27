@@ -33,9 +33,10 @@ internal sealed partial class RedisCache : IFillManyTier
             var scripted = open.Select(j => FillAfterAsync(self, keys[group[j]], serialized[group[j]], deadline, lost: false, fence, token).AsTask()).ToArray();
             for (var k = 0; k < open.Count; k++)
             {
-                raws[open[k]] = (await self.SettleAsync(scripted[k]).ConfigureAwait(false)).Value;
+                raws[open[k]] = (await self.SettleAsync(scripted[k], log: false).ConfigureAwait(false)).Value;
             }
 
+            self.ReportFailures(scripted);
             return raws;
         }
 
@@ -68,7 +69,7 @@ internal sealed partial class RedisCache : IFillManyTier
         List<int>? lost = null;
         for (var k = 0; k < open.Count; k++)
         {
-            switch (await self.SettleAsync(sets[k]).ConfigureAwait(false))
+            switch (await self.SettleAsync(sets[k], log: false).ConfigureAwait(false))
             {
                 case (true, true):
                     raws[open[k]] = new FillRaw(true, RedisValue.Null, DateTimeOffset.MaxValue);
@@ -79,6 +80,7 @@ internal sealed partial class RedisCache : IFillManyTier
             }
         }
 
+        self.ReportFailures(sets);
         if (lost is not null)
         {
             var reads = lost.Select(j => FillAfterAsync(self, keys[group[j]], serialized[group[j]], deadline, lost: true, fence, token).AsTask()).ToArray();
@@ -113,7 +115,7 @@ internal sealed partial class RedisCache : IFillManyTier
     }
 
     /// <summary>The command's answer, or none when it failed; a cancellation is not a failure of the key.</summary>
-    private async ValueTask<(bool Answered, TResult? Value)> SettleAsync<TResult>(Task<TResult> command)
+    private async ValueTask<(bool Answered, TResult? Value)> SettleAsync<TResult>(Task<TResult> command, bool log = true)
     {
         try
         {
@@ -121,8 +123,53 @@ internal sealed partial class RedisCache : IFillManyTier
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            LogRedisCacheException(ex);
+            if (log)
+            {
+                LogRedisCacheException(ex);
+            }
+
             return (false, default);
+        }
+    }
+
+    /// <summary>Logs each failure of a slot that has an answer. A slot with none fails as a whole, so the pipeline counts it and sends it again when no command of it ran.</summary>
+    /// <param name="commands">Commands that have all ended, none of them cancelled.</param>
+    private void ReportFailures(Task[] commands)
+    {
+        Exception? failure = null;
+        var failed = 0;
+        foreach (var command in commands)
+        {
+            if (command.Exception is not { InnerException: { } ex })
+            {
+                continue;
+            }
+
+            failed++;
+
+            // The one that may have run decides for the slot.
+            if (failure is null || RedisUtils.NeverRan(failure))
+            {
+                failure = ex;
+            }
+        }
+
+        if (failure is null)
+        {
+            return;
+        }
+
+        if (failed == commands.Length)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+        }
+
+        foreach (var command in commands)
+        {
+            if (command.Exception is { InnerException: { } ex })
+            {
+                LogRedisCacheException(ex);
+            }
         }
     }
 
@@ -183,12 +230,12 @@ internal sealed partial class RedisCache : IFillManyTier
                 }
             }
 
-            await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
+            await EnsureConnectedAsync(_atMostOnceWrite, token).ConfigureAwait(false);
             var groups = SlotGroups(redisKeys, _logger);
             var slots = await PerSlotAsync(
                 groups,
                 (Self: this, Keys: redisKeys, Serialized: serialized, Storable: storable, Deadline: deadline, Fence: fence, Token: token),
-                static (s, group) => s.Self._write.ExecuteAsync(
+                static (s, group) => s.Self._atMostOnceWrite.ExecuteAsync(
                     static (x, token) => FillSlotOnceAsync(x.Self, x.Keys, x.Serialized, x.Storable, x.Group, x.Deadline, x.Fence, token),
                     (s.Self, s.Keys, s.Serialized, s.Storable, Group: group, s.Deadline, s.Fence),
                     null,

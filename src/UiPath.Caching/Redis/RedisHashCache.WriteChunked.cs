@@ -42,7 +42,15 @@ internal sealed partial class RedisHashCache
             throw new RedisException($"{what} of {key} did not commit.");
         }
 
-        await ObserveAllAsync(third is null ? [first, second] : [first, second, third]).ConfigureAwait(false);
+        try
+        {
+            await ObserveAllAsync(third is null ? [first, second] : [first, second, third]).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (RedisUtils.NeverRan(ex))
+        {
+            // The transaction ran, so the commands beside the refused one applied.
+            throw RedisUtils.AppliedInPart(ex);
+        }
     }
 
     private static async Task SettleAsync(List<Task> pending)
@@ -59,6 +67,10 @@ internal sealed partial class RedisHashCache
             }
         }
     }
+
+    /// <summary>Whether a chunk landed or may have. Every chunk has ended.</summary>
+    private static bool MayHaveLanded(List<Task> chunks) =>
+        chunks.Exists(static chunk => !chunk.IsFaulted || !RedisUtils.NeverRan(chunk.Exception.InnerException!));
 
     /// <summary>Awaits every task and rethrows the first failure.</summary>
     private static async Task ObserveAllAsync(List<Task> pending)
@@ -111,11 +123,16 @@ internal sealed partial class RedisHashCache
             trace?.MarkAnswered(true);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
             // A chunk still in flight reads the caller's buffers, which are released once this returns.
             await SettleAsync(pending).ConfigureAwait(false);
             DropReplacementStaging(staging, setOption);
+            if (setOption == HashCacheSetOption.HashReplace && MayHaveLanded(pending) && RedisUtils.NeverRan(ex))
+            {
+                throw RedisUtils.AppliedInPart(ex);
+            }
+
             throw;
         }
     }
@@ -163,16 +180,21 @@ internal sealed partial class RedisHashCache
         return true;
     }
 
-    [AsyncMethodBuilder(typeof(Pooled<>))]
-    private async ValueTask<bool> WriteChunkSetAsync(RedisKey target, HashEntry[] entries, HashCacheSetOption setOption, DateTimeOffset expiration, WriteReport? report, SendTrace? trace, List<Task> pending)
+    private ValueTask<bool> WriteChunkSetAsync(RedisKey target, HashEntry[] entries, HashCacheSetOption setOption, DateTimeOffset expiration, WriteReport? report, SendTrace? trace, List<Task> pending)
     {
         if (trace is null || setOption != HashCacheSetOption.HashReplace || report?.OnlyIfAbsent == true)
         {
             QueueChunks(target, entries, setOption, expiration, pending);
-            return true;
+            return new ValueTask<bool>(true);
         }
 
-        // A traced merge acts on an absent key or a hash only, which each chunk checks in the step that writes it; one after the other, so that a refusal says whether an earlier chunk landed.
+        return MergeChunksInTurnAsync(target, entries, expiration, trace);
+    }
+
+    /// <summary>A traced merge acts on an absent key or a hash only, which each chunk checks in the step that writes it; one after the other, so that a refusal says whether an earlier chunk landed.</summary>
+    [AsyncMethodBuilder(typeof(Pooled<>))]
+    private async ValueTask<bool> MergeChunksInTurnAsync(RedisKey target, HashEntry[] entries, DateTimeOffset expiration, SendTrace trace)
+    {
         var index = 0;
         for (var start = 0; start < entries.Length; start += _fieldBatchSize, index++)
         {
@@ -198,6 +220,10 @@ internal sealed partial class RedisHashCache
                 // The first chunk was refused, so nothing was applied.
                 trace.MarkAnswered(false);
                 return false;
+            }
+            catch (Exception ex) when (index > 0 && RedisUtils.NeverRan(ex))
+            {
+                throw RedisUtils.AppliedInPart(ex);
             }
         }
 

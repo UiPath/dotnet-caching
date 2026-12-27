@@ -28,7 +28,19 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
     private readonly IMemorySerializerProxy? _memorySerializer;
     private readonly ICacheEntryFactory _cacheEntryFactory;
     private readonly IResiliencePipeline _read;
+
+    /// <summary>The write pipeline for a command that leaves the same value when it runs twice, which it may repeat after a lost connection.</summary>
     private readonly IResiliencePipeline _write;
+
+    /// <summary>The write pipeline for a command that counts, or could bring back a removed key with no TTL. It never repeats a command that may have run.</summary>
+    private readonly IResiliencePipeline _atMostOnceWrite;
+
+    /// <summary><see cref="_write"/> for a removal, which an open circuit does not stop: one that is not sent leaves the old hash until its TTL.</summary>
+    private readonly IResiliencePipeline _remove;
+
+    /// <summary><see cref="_remove"/> for a removal that depends on what the hash holds, so it must not run twice.</summary>
+    private readonly IResiliencePipeline _atMostOnceRemove;
+
     private readonly IRedisKeyStrategy _redisKeyStrategy;
     private readonly CacheOptions _cacheOptions;
     private readonly bool _auditLargeValues;
@@ -58,7 +70,11 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
         _logReadScriptUnavailable = LogReadScriptUnavailable;
         _rewriteScriptRefused = RewriteScriptsRefused;
         _read = new ConnectingPipeline(redis, resiliencePipelineProvider.Get(ResiliencePipelineNames.Read));
-        _write = new ConnectingPipeline(redis, resiliencePipelineProvider.Get(ResiliencePipelineNames.Write));
+        var write = resiliencePipelineProvider.Get(ResiliencePipelineNames.Write);
+        _write = new ConnectingPipeline(redis, DefaultResiliencePipeline.ForRepeatableWrites(write));
+        _atMostOnceWrite = new ConnectingPipeline(redis, DefaultResiliencePipeline.ForAtMostOnceWrites(write));
+        _remove = new ConnectingPipeline(redis, DefaultResiliencePipeline.ForRemovals(write, repeatable: true));
+        _atMostOnceRemove = new ConnectingPipeline(redis, DefaultResiliencePipeline.ForRemovals(write, repeatable: false));
         _cacheOptions = cacheOptions;
         _cacheEntryFactory = redisCacheOptions.EntryFactory ?? new CacheEntryFactory();
         _redisKeyStrategy = RedisKeyStrategies.Resolve(redisCacheOptions, _cacheOptions, GetType());
@@ -217,7 +233,7 @@ internal sealed partial class RedisHashCache : RedisCacheBase, IHashCache, ISpan
         NotCacheableException.ThrowIfNotCacheable<T>();
         var redisKey = ToRedisKey(cacheKey, token);
         NoteWritten(redisKey);
-        return NoteWrittenAfterAsync(redisKey, RunAsync(_write, StartOperation<T>(), static (s, token) => s.Self.Database.KeyDeleteAsync(s.Key, CommandFlags.DemandMaster).AsValueTask(), (Self: this, Key: redisKey), false, static removed => removed, _logFailure, token));
+        return NoteWrittenAfterAsync(redisKey, RunAsync(_remove, StartOperation<T>(), static (s, token) => s.Self.Database.KeyDeleteAsync(s.Key, CommandFlags.DemandMaster).AsValueTask(), (Self: this, Key: redisKey), false, static removed => removed, _logFailure, token));
     }
 
     public ValueTask<bool> RemoveFieldsAsync<T>(CacheKey cacheKey, string[] fields, CancellationToken token = default) =>

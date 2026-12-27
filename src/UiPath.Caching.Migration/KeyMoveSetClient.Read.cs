@@ -252,7 +252,7 @@ internal sealed partial class KeyMoveSetClient
             var chunk = remove.Chunks[remove.Next];
             foreach (var (data, set, control, side) in ends)
             {
-                var code = await RunOnAsync(side, _r.Write, () => data.Scripts.SetRemoveAsync(set, control, sides.Id, side, chunk), token).ConfigureAwait(false);
+                var code = await RunOnAsync(side, _r.Remove, () => data.Scripts.SetRemoveAsync(set, control, sides.Id, side, chunk), token).ConfigureAwait(false);
                 if (Replans(code))
                 {
                     return false;
@@ -274,10 +274,10 @@ internal sealed partial class KeyMoveSetClient
             var chunk = remove.Chunks[remove.Next];
             if (!otherAbsent)
             {
-                remove.Removed += await RunOnAsync(sides.OtherSide, _r.Write, () => sides.OtherData.Db.SetRemoveAsync(sides.Other, chunk, Master), token).ConfigureAwait(false);
+                remove.Removed += await RunOnAsync(sides.OtherSide, _r.Remove, () => sides.OtherData.Db.SetRemoveAsync(sides.Other, chunk, Master), token).ConfigureAwait(false);
             }
 
-            remove.Removed += await RunOnAsync(sides.TargetSide, _r.Write, () => sides.TargetData.Db.SetRemoveAsync(sides.Target, chunk, Master), token).ConfigureAwait(false);
+            remove.Removed += await RunOnAsync(sides.TargetSide, _r.Remove, () => sides.TargetData.Db.SetRemoveAsync(sides.Target, chunk, Master), token).ConfigureAwait(false);
         }
     }
 
@@ -295,8 +295,8 @@ internal sealed partial class KeyMoveSetClient
             async () =>
             {
                 var deleted = await Task.WhenAll(
-                    RunOnAsync(sides.OtherSide, _r.Write, () => sides.OtherData.Db.KeyDeleteAsync(sides.Other, Master), token),
-                    RunOnAsync(sides.TargetSide, _r.Write, () => sides.TargetData.Db.KeyDeleteAsync(sides.Target, Master), token)).ConfigureAwait(false);
+                    RunOnAsync(sides.OtherSide, _r.Remove, () => sides.OtherData.Db.KeyDeleteAsync(sides.Other, Master), token),
+                    RunOnAsync(sides.TargetSide, _r.Remove, () => sides.TargetData.Db.KeyDeleteAsync(sides.Target, Master), token)).ConfigureAwait(false);
                 return deleted[0] || deleted[1];
             },
             false,

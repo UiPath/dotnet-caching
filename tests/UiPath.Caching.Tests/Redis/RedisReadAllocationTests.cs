@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.Config;
+using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Redis;
 
@@ -74,6 +75,7 @@ public sealed class RedisReadAllocationTests(RedisContainerFixture fixture)
         return new ServiceCollection()
             .AddSingleton<TimeProvider>(new ManualTimeProvider(DateTimeOffset.UnixEpoch))
             .AddLogging()
+            .WithoutResilience()
             .AddCaching(
                 b =>
                 {

@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 using UiPath.Caching.Config;
 using UiPath.Caching.Policies;
+using UiPath.Caching.Tests.Fakes;
 
 namespace UiPath.Caching.Tests.Redis;
 
@@ -192,7 +193,7 @@ public sealed partial class EntryFrameReadIntegrationTests(RedisContainerFixture
 
         var mux = await ConnectionMultiplexer.ConnectAsync(connectionString);
         var log = new CommandLog();
-        var collection = new ServiceCollection().AddSingleton<TimeProvider>(_time).AddSingleton<IRedisConnector>(new TestConnector(mux, log));
+        var collection = new ServiceCollection().AddSingleton<TimeProvider>(_time).AddSingleton<IRedisConnector>(new TestConnector(mux, log)).WithoutResilience();
         services?.Invoke(collection);
         var provider = collection
             .AddCaching(

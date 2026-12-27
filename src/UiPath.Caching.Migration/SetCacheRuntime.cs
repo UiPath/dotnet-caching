@@ -8,11 +8,12 @@ internal sealed record SetCacheRuntime(
     ISerializerProxy<byte[]> Serializer,
     IResiliencePipeline Read,
     IResiliencePipeline Write,
+    IResiliencePipeline Remove,
     IResiliencePipeline Pop,
     ICachingTelemetryProvider Telemetry,
     Action<Exception> LogFailure,
     Func<CachePolicy?, TimeSpan> PolicyLife)
 {
     public static SetCacheRuntime Of(RedisSetCache cache) =>
-        new(cache.Serializer, cache.ReadPipeline, cache.WritePipeline, cache.PopPipeline, cache.TelemetryProvider, cache.LogFailure, cache.LifeFor);
+        new(cache.Serializer, cache.ReadPipeline, cache.WritePipeline, cache.RemovePipeline, cache.PopPipeline, cache.TelemetryProvider, cache.LogFailure, cache.LifeFor);
 }

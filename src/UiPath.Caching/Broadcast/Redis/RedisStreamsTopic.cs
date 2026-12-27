@@ -129,7 +129,7 @@ public sealed partial class RedisStreamsTopic<T> : ITopic<T>, ITopicSubscription
         TopicKey = topicKey;
         _connectionState = connectionState;
         _formatter = formatter;
-        _write = resiliencePipelineProvider.Get(ResiliencePipelineNames.Write);
+        _write = DefaultResiliencePipeline.ForRemovals(resiliencePipelineProvider.Get(ResiliencePipelineNames.Write), repeatable: false);
         _stopTokenSource = CancellationTokenSource.CreateLinkedTokenSource(stopToken);
         _redis = redis;
         _logger = logger;

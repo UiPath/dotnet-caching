@@ -183,6 +183,21 @@ public class RedisPubSubTopicTests(ITestContextAccessor testContextAccessor) : I
 
 
     [Fact]
+    public async Task An_open_circuit_still_sends_an_event()
+    {
+        _resiliencePipelineProvider = new DefaultResiliencePipelineProvider(new ResilienceOptions { ExceptionsAllowedBeforeBreaking = 2 }, _clock, Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance, NullTelemetryProvider.Instance, disruptionState: null);
+        _database.Multiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object?>()).Returns(_database);
+        var unanswered = Task.FromException<long>(new RedisTimeoutException(CommandFlags.None, "client timeout", CommandStatus.Sent));
+        _database.PublishAsync(Arg.Any<RedisChannel>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>()).Returns(unanswered, unanswered, Task.FromResult(1L));
+        var sut = await Sut();
+        var ev = new TestCacheEvent { Id = Guid.NewGuid().ToString(), Source = new Uri("urn:machine") };
+        await sut.PublishAsync(ev, testContextAccessor.Current.CancellationToken);
+        await sut.PublishAsync(ev, testContextAccessor.Current.CancellationToken);
+
+        (await sut.PublishAsync(ev, testContextAccessor.Current.CancellationToken)).Should().BeTrue("an event that is not sent leaves the old value in the memory of the other nodes");
+    }
+
+    [Fact]
     public async Task A_connector_that_prefixes_its_keys_publishes_on_the_channel_it_subscribes_to()
     {
         _database.Multiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object?>()).Returns(_database);

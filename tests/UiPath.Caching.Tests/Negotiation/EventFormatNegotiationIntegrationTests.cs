@@ -8,6 +8,7 @@ using UiPath.Caching.Config;
 using UiPath.Caching.MessagePack;
 using UiPath.Caching.Negotiation;
 using UiPath.Caching.Tests.Broadcast;
+using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Redis;
 
 namespace UiPath.Caching.Tests.Negotiation;
@@ -307,6 +308,7 @@ public class EventFormatNegotiationIntegrationTests(RedisContainerFixture fixtur
         new ServiceCollection()
             .AddLogging()
             .AddSingleton<TimeProvider>(new ManualTimeProvider(_now))
+            .WithoutResilience()
             .AddCaching(
                 b =>
                 {

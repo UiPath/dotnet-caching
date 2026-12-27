@@ -4,6 +4,7 @@ using UiPath.Caching.Config;
 using UiPath.Caching.MessagePack;
 using UiPath.Caching.Telemetry;
 using UiPath.Caching.Tests.Broadcast;
+using UiPath.Caching.Tests.Fakes;
 using UiPath.Caching.Tests.Redis;
 using UiPath.Caching.Tests.Telemetry;
 
@@ -176,6 +177,7 @@ public sealed class MessagePackIntegrationTests(RedisContainerFixture fixture) :
         var provider = new ServiceCollection()
             .AddSingleton<TimeProvider>(clock)
             .AddSingleton<ICachingTelemetryProvider, RecordingTelemetryProvider>()
+            .WithoutResilience()
             .AddCaching(
                 b =>
                 {

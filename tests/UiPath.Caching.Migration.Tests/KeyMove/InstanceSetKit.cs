@@ -29,6 +29,8 @@ internal sealed class InstanceSetKit : IAsyncDisposable
 
     public RecordingPipeline Writes { get; } = new();
 
+    public RecordingPipeline Removals { get; } = new();
+
     public RecordingPipeline Pops { get; } = new();
 
     public RecordSide Target => Reverse ? RecordSide.Src : RecordSide.Dst;
@@ -107,5 +109,5 @@ internal sealed class InstanceSetKit : IAsyncDisposable
     }
 
     private SetCacheRuntime SetRuntime() =>
-        new(new KeyMoveSetKit.TextSerializer(), new RecordingPipeline(), Writes, Pops, NullTelemetryProvider.Instance, _ => { }, _ => TimeSpan.FromMinutes(1));
+        new(new KeyMoveSetKit.TextSerializer(), new RecordingPipeline(), Writes, Removals, Pops, NullTelemetryProvider.Instance, _ => { }, _ => TimeSpan.FromMinutes(1));
 }

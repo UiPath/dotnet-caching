@@ -28,6 +28,8 @@ internal sealed class KeyMoveSetKit : IAsyncDisposable
 
     public RecordingPipeline Writes { get; } = new();
 
+    public RecordingPipeline Removals { get; } = new();
+
     public RecordingPipeline Pops { get; } = new();
 
     public List<Exception> Failures { get; } = [];
@@ -45,11 +47,11 @@ internal sealed class KeyMoveSetKit : IAsyncDisposable
 
     // Another node: its own client and hints over the same plane, gate and scripts.
     public KeyMoveSetClient NewNode() =>
-        new(new KeyMoveSetClientParts(Kit.Group, Kit.Cid, Kit.L, Kit.N, Plain, Kit.Plane, Kit.Clock, new SetCacheRuntime(new TextSerializer(), Reads, Writes, Pops, NullTelemetryProvider.Instance, Failures.Add, PolicyLife)));
+        new(new KeyMoveSetClientParts(Kit.Group, Kit.Cid, Kit.L, Kit.N, Plain, Kit.Plane, Kit.Clock, new SetCacheRuntime(new TextSerializer(), Reads, Writes, Removals, Pops, NullTelemetryProvider.Instance, Failures.Add, PolicyLife)));
 
     // A node whose set cache already keys the new side.
     public KeyMoveSetClient NewKeysNode() =>
-        new(new KeyMoveSetClientParts(Kit.Group, Kit.Cid, Kit.N, Kit.N, Plain, Kit.Plane, Kit.Clock, new SetCacheRuntime(new TextSerializer(), Reads, Writes, Pops, NullTelemetryProvider.Instance, Failures.Add, PolicyLife)) { KeysOnNewSide = true });
+        new(new KeyMoveSetClientParts(Kit.Group, Kit.Cid, Kit.N, Kit.N, Plain, Kit.Plane, Kit.Clock, new SetCacheRuntime(new TextSerializer(), Reads, Writes, Removals, Pops, NullTelemetryProvider.Instance, Failures.Add, PolicyLife)) { KeysOnNewSide = true });
 
     // A node whose drain path runs with the serializer, pipelines and expiration of a real set cache.
     public KeyMoveSetClient NodeOf(ISetCache plain, SetCacheRuntime runtime) =>

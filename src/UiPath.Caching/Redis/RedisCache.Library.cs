@@ -212,7 +212,7 @@ internal sealed partial class RedisCache : IWriteNotes
                     }
 
                     s.Trace.MarkSent();
-                    return s.Trace.AcknowledgeAsync(s.Self.Database.StringSetAsync(s.Key, send.Bytes, send.Ttl, When.Always, CommandFlags.DemandMaster));
+                    return s.Trace.AcknowledgeAsync((s.Self, s.Key, send.Bytes, send.Ttl), static c => c.Self.Database.StringSetAsync(c.Key, c.Bytes, c.Ttl, When.Always, CommandFlags.DemandMaster));
                 },
                 (Self: this, Key: redisKey, Stored: stored, Until: until, Anchor: anchor, Trace: trace),
                 default,
@@ -251,12 +251,11 @@ internal sealed partial class RedisCache : IWriteNotes
         var operation = StartOperation<T>();
         try
         {
-            ret = await _write.ExecuteAsync(static (s, token) =>
+            ret = await _remove.ExecuteAsync(static (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 s.Trace.MarkSent();
-                var grace = s.Self._libraryGrace!.Value;
-                return s.Trace.AcknowledgeAsync(s.Self.Database.StringSetAsync(s.Key, s.Self.NewTombstone(grace), grace, When.Always, CommandFlags.DemandMaster));
+                return s.Trace.AcknowledgeAsync((s.Self, s.Key, Grace: s.Self._libraryGrace!.Value), static c => c.Self.Database.StringSetAsync(c.Key, c.Self.NewTombstone(c.Grace), c.Grace, When.Always, CommandFlags.DemandMaster));
             },
             (Self: this, Key: redisKey, Trace: trace),
             default,

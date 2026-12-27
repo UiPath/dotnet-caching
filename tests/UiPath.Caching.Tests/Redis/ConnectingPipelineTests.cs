@@ -1,5 +1,7 @@
 using StackExchange.Redis;
+using UiPath.Caching.Policies;
 using UiPath.Caching.Tests.Fakes;
+using UiPath.Caching.Tests.Policies;
 
 namespace UiPath.Caching.Tests.Redis;
 
@@ -124,6 +126,111 @@ public sealed class ConnectingPipelineTests
         (await Execute(sut, withState, static () => new ValueTask<int>(1))).Should().Be(1);
 
         source.Consumed.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_write_of_the_built_in_pipeline_waits_for_the_connect_past_the_attempt_timeout_and_then_runs(bool withState)
+    {
+        var (rig, redis, connected) = Connecting(ResiliencePipelineNames.Write);
+        var sut = new ConnectingPipeline(redis, DefaultResiliencePipeline.ForRepeatableWrites(rig.Pipeline));
+
+        var result = withState
+            ? sut.ExecuteAsync(RunUnlessCanceled, 7, 0, TestContext.Current.CancellationToken).AsTask()
+            : sut.ExecuteAsync(token => RunUnlessCanceled(7, token), 0, TestContext.Current.CancellationToken).AsTask();
+        rig.Clock.Advance(TimeSpan.FromSeconds(5));
+        result.IsCompleted.Should().BeFalse();
+        connected.SetResult();
+
+        (await result).Should().Be(7);
+    }
+
+    [Fact]
+    public async Task A_write_that_connects_inside_its_attempt_runs_with_the_attempts_token()
+    {
+        var (rig, redis, connected) = Connecting(ResiliencePipelineNames.Write);
+        var sut = new ConnectingPipeline(redis, rig.Pipeline);
+        CancellationToken seen = default;
+
+        var result = sut.ExecuteAsync(
+            token =>
+            {
+                seen = token;
+                return new ValueTask<int>(7);
+            },
+            0,
+            TestContext.Current.CancellationToken).AsTask();
+        connected.SetResult();
+
+        (await result).Should().Be(7);
+        seen.Should().NotBe(TestContext.Current.CancellationToken, "a pipeline that bounds its attempts bounds this command too");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_connect_that_loses_its_connection_never_sent_the_command_so_a_write_is_repeated(bool thrown)
+    {
+        var lost = WriteRetryTests.Lost(CommandStatus.Sent);
+        var redis = Substitute.For<IRedisConnector>();
+        var connects = 0;
+#pragma warning disable CA2012 // NSubstitute stores the ValueTask to hand it back.
+        redis.ConnectAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            if (++connects > 1)
+            {
+                return ValueTask.CompletedTask;
+            }
+
+            return thrown ? throw lost : ValueTask.FromException(lost);
+        });
+#pragma warning restore CA2012
+        var sut = new ConnectingPipeline(redis, new ResiliencePipelineRig(PipelineKind.BuiltIn, name: ResiliencePipelineNames.Write).Pipeline);
+
+        (await sut.ExecuteAsync(RunUnlessCanceled, 7, 0, TestContext.Current.CancellationToken)).Should().Be(7);
+        connects.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_caller_that_cancels_releases_a_write_that_waits_for_the_connect()
+    {
+        var (rig, redis, _) = Connecting(ResiliencePipelineNames.Write);
+        var sut = new ConnectingPipeline(redis, rig.Pipeline);
+        using var caller = new CancellationTokenSource();
+
+        var result = sut.ExecuteAsync(RunUnlessCanceled, 7, 0, caller.Token).AsTask();
+        await caller.CancelAsync();
+
+        (await result.Invoking(r => r).Should().ThrowAsync<OperationCanceledException>()).Which.CancellationToken.Should().Be(caller.Token);
+    }
+
+    [Fact]
+    public async Task A_read_gives_up_the_connect_at_the_attempt_timeout()
+    {
+        var (rig, redis, _) = Connecting(ResiliencePipelineNames.Read);
+        var sut = new ConnectingPipeline(redis, rig.Pipeline);
+
+        var result = sut.ExecuteAsync(RunUnlessCanceled, 7, 0, TestContext.Current.CancellationToken).AsTask();
+        rig.Clock.Advance(TimeSpan.FromSeconds(1));
+
+        await result.Invoking(r => r).Should().ThrowAsync<TimeoutException>();
+    }
+
+    private static ValueTask<int> RunUnlessCanceled(int value, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return new ValueTask<int>(value);
+    }
+
+    private static (ResiliencePipelineRig Rig, IRedisConnector Redis, TaskCompletionSource Connected) Connecting(string name)
+    {
+        var connected = new TaskCompletionSource();
+        var redis = Substitute.For<IRedisConnector>();
+#pragma warning disable CA2012 // NSubstitute stores the ValueTask to hand it back.
+        redis.ConnectAsync(Arg.Any<CancellationToken>()).Returns(call => new ValueTask(connected.Task.WaitAsync(call.Arg<CancellationToken>())));
+#pragma warning restore CA2012
+        return (new ResiliencePipelineRig(PipelineKind.BuiltIn, name: name), redis, connected);
     }
 
     // Both overloads: the one that takes state, and the one whose command closes over what it needs.

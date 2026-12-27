@@ -6,7 +6,6 @@ This page takes you from an empty project to a working `ICache<T>`. You install 
 
 ```bash
 dotnet add package UiPath.Caching
-dotnet add package UiPath.Caching.Polly
 dotnet add package UiPath.Caching.CloudEvents
 ```
 
@@ -23,7 +22,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using UiPath.Caching.CloudEvents;
 using UiPath.Caching.Config;
-using UiPath.Caching.Polly;
 
 public static class CachingExtensions
 {
@@ -37,7 +35,6 @@ public static class CachingExtensions
             .AddRedis()
             .AddInMemoryRedis()
             .AddMemory()
-            .AddResilienceStrategies()
             .AddCloudEvents();
     }
 }
@@ -56,8 +53,9 @@ The builder calls do the following:
 - `AddRedisConnection` registers the Redis connection that the other calls use.
 - `AddBroadcast` registers the topics that carry invalidations between nodes.
 - `AddRedis`, `AddInMemoryRedis` and `AddMemory` register the three cache providers. The `DefaultCache` setting picks the one an injected cache uses. It defaults to `InMemoryRedis`, the two-tier provider.
-- `AddResilienceStrategies` wraps the Redis reads and writes of the caches in a retry, timeout and circuit breaker pipeline.
 - `AddCloudEvents` wraps broadcast events in the CloudEvents envelope.
+
+The Redis reads and writes run behind a timeout, a retry and a circuit breaker, with no call to add them. See [Timeout, retry and circuit breaker](how-to/resilience.md#timeout-retry-and-circuit-breaker) for the settings and how to turn them off.
 
 ### Setting options from code
 
@@ -181,7 +179,7 @@ Run the app and call `GetUserAsync(42, ct)`. Then check these:
 ## 6. Next steps
 
 - [Concepts](concepts.md) explains providers, tiers, topics, locks, policies and telemetry.
-- [Resilience](how-to/resilience.md) covers single-flight, rehydration, jitter, named policies, fail-safe and the Polly pipelines.
+- [Resilience](how-to/resilience.md) covers single-flight, rehydration, jitter, named policies, fail-safe, and the timeout, retry and circuit breaker around Redis.
 - [Broadcast](how-to/broadcast.md) covers cross-node invalidation over Redis Streams and Pub/Sub.
 - [Hash cache](how-to/hash-cache.md) covers `IHashCache<T>`: one entry with many fields.
 - [Telemetry and strategies](how-to/telemetry-and-strategies.md) covers OpenTelemetry and custom key strategies.

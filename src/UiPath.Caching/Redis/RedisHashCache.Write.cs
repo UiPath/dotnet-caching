@@ -1,3 +1,5 @@
+using UiPath.Caching.Policies;
+
 namespace UiPath.Caching.Redis;
 
 internal sealed partial class RedisHashCache
@@ -290,12 +292,16 @@ internal sealed partial class RedisHashCache
 
     private async ValueTask<bool> WriteInChunksConnectedAsync(RedisKey redisKey, RedisKey staging, HashEntry[] hashEntries, HashCacheSetOption chunkOption, DateTimeOffset expiration, WriteReport? report, SendTrace? trace, CancellationToken token)
     {
-        await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
-        return await _write.ExecuteAsync(static (s, token) => s.Self.WriteInChunksAsync(s.Key, s.Staging, s.Entries, s.Option, s.Expiration, s.Report, token, s.Trace), (Self: this, Key: redisKey, Staging: staging, Entries: hashEntries, Option: chunkOption, Expiration: expiration, Report: report, Trace: trace), default, token).ConfigureAwait(false);
+        await EnsureConnectedAsync(_atMostOnceWrite, token).ConfigureAwait(false);
+        return await WriteFor(report, chunkOption).ExecuteAsync(static (s, token) => s.Self.WriteInChunksAsync(s.Key, s.Staging, s.Entries, s.Option, s.Expiration, s.Report, token, s.Trace), (Self: this, Key: redisKey, Staging: staging, Entries: hashEntries, Option: chunkOption, Expiration: expiration, Report: report, Trace: trace), default, token).ConfigureAwait(false);
     }
 
+    /// <summary>The pipeline of a hash write. Only a whole replacement with no condition leaves the same hash when it runs twice. One that counts itself in the version field would count twice, a conditional one would answer for its own first run, and a merge would bring back, with its fields alone, a hash a peer removed since.</summary>
+    private IResiliencePipeline WriteFor(WriteReport? report, HashCacheSetOption setOption) =>
+        setOption == HashCacheSetOption.HashReplace || report is { Counts: true } or { OnlyIfAbsent: true } or { OnlyIfTagged: true } ? _atMostOnceWrite : _write;
+
     private ValueTask<bool> DeleteKeyAsync(RedisKey redisKey, CancellationToken token, SendTrace? trace = null) =>
-        _write.ExecuteAsync(
+        _remove.ExecuteAsync(
             [AsyncMethodBuilder(typeof(Pooled<>))] static async ValueTask<bool> (s, token) =>
             {
                 token.ThrowIfCancellationRequested();
@@ -324,7 +330,7 @@ internal sealed partial class RedisHashCache
         var attempt = 0;
         while (true)
         {
-            await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
+            await EnsureConnectedAsync(_atMostOnceWrite, token).ConfigureAwait(false);
             var type = await Database.KeyTypeAsync(redisKey, CommandFlags.DemandMaster).ConfigureAwait(false);
             if (expiration <= Clock.GetUtcNow())
             {
@@ -340,8 +346,9 @@ internal sealed partial class RedisHashCache
             }
 
             var committed = await WriteInTransactionOnceAsync(redisKey, hashEntries, setOption, expiration, report, dropMetadata, trace, held: type, token: token).ConfigureAwait(false);
-            if (committed || attempt >= 2)
+            if (committed || attempt >= 2 || !trace.HasSend)
             {
+                // With no send the pipeline gave the call up, as an open breaker does, or the life ran out: the key did not change type under it.
                 return committed;
             }
 
@@ -352,20 +359,20 @@ internal sealed partial class RedisHashCache
     [AsyncMethodBuilder(typeof(Pooled<>))]
     private async ValueTask<bool> WriteInTransactionOnceAsync(RedisKey redisKey, HashEntry[] hashEntries, HashCacheSetOption setOption, DateTimeOffset expiration, WriteReport? report, bool dropMetadata, SendTrace? trace, RedisType? held, CancellationToken token)
     {
-        await EnsureConnectedAsync(_write, token).ConfigureAwait(false);
+        await EnsureConnectedAsync(_atMostOnceWrite, token).ConfigureAwait(false);
         var write = HashWrite.Pool.Rent();
         try
         {
             write.Start(this, redisKey, hashEntries, setOption, expiration, report, dropMetadata, trace, held);
-            var committed = await _write.ExecuteAsync(static (write, token) => write.Cache.WriteOnceAsync(write, token), write, false, token).ConfigureAwait(false);
+            var committed = await WriteFor(report, setOption).ExecuteAsync(static (write, token) => write.Cache.WriteOnceAsync(write, token), write, false, token).ConfigureAwait(false);
             if (!committed && write.NoTag is { WasSatisfied: false } && write.Hash is { WasSatisfied: true })
             {
                 report!.Tagged = true;
             }
 
-            if (write.Lapsed)
+            if (write.Lapsed || !write.Ran)
             {
-                // Nothing was sent: the key is as it was, and a fill found nothing held.
+                // Nothing was sent, by a life that ran out or by a pipeline that gave the call up, as an open breaker does: the key is as it was, and a fill found nothing held.
                 return false;
             }
 
@@ -383,6 +390,7 @@ internal sealed partial class RedisHashCache
     private ValueTask<bool> WriteOnceAsync(HashWrite write, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        write.Ran = true;
         write.NoTag = null;
         write.Hash = null;
         write.Counted = null;
@@ -437,14 +445,31 @@ internal sealed partial class RedisHashCache
         var stored = batch.HashSetAsync(redisKey, hashEntries, CommandFlags.DemandMaster);
         var expiring = batch.KeyExpireAsync(redisKey, left, CommandFlags.DemandMaster);
         batch.Execute();
+        Exception? notExpiring = null;
+        bool expires;
+        try
+        {
+            expires = await expiring.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            notExpiring = ex;
+            expires = !RedisUtils.NeverRan(ex);
+        }
+
+        // The failure of the fields says whether the merge may be sent again, unless the hash has the new expiry or may have it.
         try
         {
             await stored.ConfigureAwait(false);
         }
-        finally
+        catch (Exception ex) when (expires && RedisUtils.NeverRan(ex))
         {
-            // Awaited on every path, so a failed expiry is never left unobserved.
-            await expiring.ConfigureAwait(false);
+            throw RedisUtils.AppliedInPart(ex);
+        }
+
+        if (notExpiring is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(RedisUtils.AppliedInPart(notExpiring));
         }
 
         return true;
@@ -535,6 +560,9 @@ internal sealed partial class RedisHashCache
         /// <summary>The attempt that ran last sent nothing: the life left was under 1 ms.</summary>
         public bool Lapsed { get; set; }
 
+        /// <summary>An attempt started. False after the call, the pipeline gave it up without one.</summary>
+        public bool Ran { get; set; }
+
         public void Start(RedisHashCache cache, RedisKey key, HashEntry[] entries, HashCacheSetOption setOption, DateTimeOffset expiration, WriteReport? report, bool dropMetadata, SendTrace? trace, RedisType? held)
         {
             Cache = cache;
@@ -556,6 +584,7 @@ internal sealed partial class RedisHashCache
             Hash = null;
             Counted = null;
             Lapsed = false;
+            Ran = false;
         }
     }
 }

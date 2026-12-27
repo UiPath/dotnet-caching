@@ -173,7 +173,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
     public async Task A_write_and_a_removal_through_the_library_path_with_the_limit_off_stay_within_their_budget()
     {
         Assert.SkipUnless(fixture.Enabled, Skip);
-        var node = NewNode("pin", () => true, () => "messagepack");
+        var node = NewNode("pin", () => true, () => "messagepack", resilience: false);
         var store = (RedisCache)((Router)node.GetRequiredService<IRouter>()).Core.StartedParts!.Store;
         var client = new LibraryPathClient<List<long>>(store, new FakeConnection(), RedisKeyOf, TimeSpan.FromSeconds(1));
         List<long> value = [1];
@@ -640,7 +640,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
 
     private string RedisKeyOf(string key) => $"n:{_cacheName},c:{key}";
 
-    private ServiceProvider NewNode(string name, Func<bool> cutOver, Func<string?> format, Func<bool>? useLibrary = null, bool deadLibrary = false, ISourceCache<List<long>>? source = null, Action<KeyMoveAlert>? moveAlert = null, TimeProvider? clock = null, bool includeHash = false, int replayLimit = 0, string? libraryEndpoint = null, bool namespaceInCode = false)
+    private ServiceProvider NewNode(string name, Func<bool> cutOver, Func<string?> format, Func<bool>? useLibrary = null, bool deadLibrary = false, ISourceCache<List<long>>? source = null, Action<KeyMoveAlert>? moveAlert = null, TimeProvider? clock = null, bool includeHash = false, int replayLimit = 0, string? libraryEndpoint = null, bool namespaceInCode = false, bool resilience = true)
     {
         if (clock is ManualTimeProvider manual)
         {
@@ -655,6 +655,7 @@ public sealed class WriteFormatRedisTests(RedisFixture fixture) : IAsyncLifetime
             ["Caching:DefaultCache"] = KnownCacheProviderNames.Redis,
             ["Caching:Connections:Redis:ConnectionString"] = deadLibrary ? "127.0.0.1:1" : $"{libraryEndpoint ?? fixture.ConnectionString},name=wf{name}",
             ["Caching:Connections:Redis:WarmUpOnStart"] = "false",
+            ["Caching:ResiliencePolicies:Enabled"] = resilience ? null : "false",
             ["Caching:Connections:Redis:PlannedMaintenanceEnabled"] = "false",
             ["Caching:Redis:FormatNegotiation:AdvertiseInterval"] = "00:00:01",
             ["Caching:Redis:FormatNegotiation:ViewInterval"] = ViewInterval.ToString("c"),

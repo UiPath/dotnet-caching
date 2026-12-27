@@ -339,6 +339,7 @@ public class FormatNegotiationIntegrationTests(RedisContainerFixture fixture)
             .AddLogging()
             .AddSingleton(telemetry ?? NullTelemetryProvider.Instance)
             .AddSingleton<TimeProvider>(new ManualTimeProvider(_now))
+            .WithoutResilience()
             .AddCaching(
                 b =>
                 {

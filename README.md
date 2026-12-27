@@ -10,7 +10,6 @@ The library is built for multi-tenant services that need a fast in-process tier,
 
 ```bash
 dotnet add package UiPath.Caching
-dotnet add package UiPath.Caching.Polly
 dotnet add package UiPath.Caching.CloudEvents
 ```
 
@@ -21,13 +20,12 @@ Register the services in `Program.cs`:
 ```csharp
 using UiPath.Caching.CloudEvents;
 using UiPath.Caching.Config;
-using UiPath.Caching.Polly;
 
 builder.Services.AddCaching(
     builder.Configuration,
     b => b.AddRedisConnection().AddBroadcast()
           .AddRedis().AddInMemoryRedis().AddMemory()
-          .AddResilienceStrategies().AddCloudEvents());
+          .AddCloudEvents());
 ```
 
 Add the key namespace and the Redis connection to `appsettings.json`:
@@ -65,7 +63,7 @@ Every other setting has a default. The [quickstart](docs/quickstart.md) explains
 - Single-flight. One generator runs per key on a miss, and the other callers wait for its result. See [Stampede protection](docs/how-to/resilience.md#stampede-protection).
 - Rehydration. A background refresh renews a hot key before it expires. See [Rehydration](docs/how-to/resilience.md#rehydration).
 - Fail-safe. When the source fails, the cache can return the last value it held. See [Fail-safe](docs/how-to/resilience.md#fail-safe).
-- Retry, timeout and circuit breaker pipelines around Redis operations. See [Polly resilience](docs/how-to/resilience.md#polly-resilience).
+- Retry, timeout and circuit breaker around Redis operations, on by default. See [Timeout, retry and circuit breaker](docs/how-to/resilience.md#timeout-retry-and-circuit-breaker).
 - Named policies. A policy sets expiration, jitter, rehydration and locking for one cached type. See [Named policies](docs/how-to/resilience.md#named-policies).
 - Hash caches and set caches. See [Hash cache](docs/how-to/hash-cache.md) and [Set caches](docs/concepts.md#set-caches).
 - Quiet fills, which send no invalidation event when a write changes nothing for the other nodes. See [Quiet fills](docs/how-to/quiet-fills.md).
@@ -81,7 +79,7 @@ Every other setting has a default. The [quickstart](docs/quickstart.md) explains
 |---|---|
 | `UiPath.Caching.Abstractions` | Always. It comes with `UiPath.Caching`. |
 | `UiPath.Caching` | Always. It holds the providers, topics and locks. |
-| `UiPath.Caching.Polly` | Resilience pipelines. Recommended. |
+| `UiPath.Caching.Polly` | Optional. The same resilience built on Polly, for pipelines of your own or a Polly strategy chain you change. |
 | `UiPath.Caching.CloudEvents` | The CloudEvents envelope for broadcast events. Recommended. |
 | `UiPath.Caching.OpenTelemetry` | The OpenTelemetry adapter: an `ActivitySource` and a `Meter` named `UiPath.Caching`. |
 | `UiPath.Caching.Azure` | Microsoft Entra ID authentication for Azure Managed Redis and Azure Cache for Redis. |

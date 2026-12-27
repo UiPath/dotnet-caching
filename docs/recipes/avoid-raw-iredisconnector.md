@@ -83,7 +83,7 @@ After: there are two correct shapes, depending on what you need.
 Hand-rolled patterns on `IRedisConnector.Database` skip every safety net the library provides:
 
 - No telemetry. The `Caching.Stats.*` metrics and events such as `uipath.caching.distributedlock.unavailable` do not cover hand-rolled calls, so you lose visibility into how the cache is used.
-- No resilience. The Polly pipeline (`AddResilienceStrategies`) wraps the library's Redis operations with retry and a circuit breaker. Hand-rolled `StringSetAsync` calls bypass it.
+- No resilience. The library wraps its Redis operations in a timeout, a retry and a circuit breaker. Hand-rolled `StringSetAsync` calls bypass it.
 - No local tier. `InMemoryRedis` consumers get in-process caching in front of Redis. Hand-rolled `StringGet` hits Redis on every call.
 - No tested edge cases. The library covers cluster reconfigurations, planned maintenance and hung connections. Hand-rolled code has to handle them itself.
 
