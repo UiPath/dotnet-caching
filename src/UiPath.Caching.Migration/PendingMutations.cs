@@ -29,14 +29,6 @@ internal sealed class PendingMutations(RouterCore core, string cache, Func<strin
     /// <summary>Test seam: signals which retry hold the pending waiter will await.</summary>
     internal Action<Task>? AwaitingHold { get; set; }
 
-    public bool Holds(string key)
-    {
-        lock (_gate)
-        {
-            return _entries.ContainsKey(key);
-        }
-    }
-
     /// <param name="cause">What the write was; null for a hold that is not a write of its own.</param>
     public void Begin(string key, TimeSpan window, Task? hold = null, AdmittedUnit? admission = null, EventCause? cause = null)
     {

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using UiPath.Caching.Migration.KeyMove;
 
 namespace UiPath.Caching.Migration;
@@ -7,9 +6,6 @@ namespace UiPath.Caching.Migration;
 internal sealed partial class RoutedCache<T>
 {
     private readonly BatchLoads _batchLoads = new();
-
-    // Keys whose undo was sent while the store it takes back could still land: taken back once more when their window ends, unless this node replaces the value first.
-    private readonly ConcurrentDictionary<string, bool> _takeAgain = new(StringComparer.Ordinal);
     private volatile RecentFills? _stored;
     private InvalidationRetrier? _undoneRetrier;
     private HeardCounts _allHeard = new(default);
@@ -66,7 +62,6 @@ internal sealed partial class RoutedCache<T>
             return;
         }
 
-        _takeAgain.TryRemove(key, out _);
         stored.Drop(key, mark);
         stored.HearOwn(key, mark);
     }
@@ -94,10 +89,6 @@ internal sealed partial class RoutedCache<T>
         if (!announcement.Generated || !announcement.StoresValue)
         {
             NoteOwnChange(key, committed, announcement.Effect.KeepsValue, state, announcement.Mark);
-            if (announcement.TakesAgain && _pending.Holds(key))
-            {
-                _takeAgain[key] = true;
-            }
         }
         else if (_stored is { } stored && !ReferenceEquals(announcement.Client, _source))
         {
@@ -108,45 +99,10 @@ internal sealed partial class RoutedCache<T>
     }
 
     /// <summary>The cache's remove of the key as it goes now, in the key's lock, announced as an undo. It goes to the library client, which stored the value, whatever client the current route takes.</summary>
-    private Task<string> UndoFillAsync(RecentFills.Due due, CancellationToken stopping)
+    private async Task<string> UndoFillAsync(RecentFills.Due due, CancellationToken stopping)
     {
+        var undo = new FillUndo(_stored!, due);
         var announcement = new Announcement { Undoes = true };
-        return TakeBackAsync(due.Key, announcement, Take, stopping);
-
-        bool Take()
-        {
-            // Asked before the undo settles, which may begin a window of its own.
-            announcement.TakesAgain = _pending.Holds(due.Key);
-            return _stored!.Take(due);
-        }
-    }
-
-    /// <summary>The window of a key has ended. A store of unknown outcome can no longer land, so what it left after its undo is taken back now.</summary>
-    private async ValueTask AnnounceSettledAsync(string key, EventCause cause)
-    {
-        if (_takeAgain.ContainsKey(key))
-        {
-            FillUndone(await TakeBackAsync(key, new Announcement { Undoes = true }, () => _takeAgain.TryRemove(key, out _), CancellationToken.None).ConfigureAwait(false));
-            _takeAgain.TryRemove(key, out _);
-        }
-
-        await AnnounceChangeAsync(key, ClearRoute, cause).ConfigureAwait(false);
-    }
-
-    /// <summary>A write or removal of the key was noted for after an outage. Once it has landed, it has replaced what was stored before the note, and the peers are told.</summary>
-    private Func<ValueTask> NotedChange(string key, EventCause cause)
-    {
-        var mark = _stored?.Mark(key) ?? 0;
-        return () =>
-        {
-            _stored?.Drop(key, mark);
-            return AnnounceChangeAsync(key, LibraryRoute, cause);
-        };
-    }
-
-    private async Task<string> TakeBackAsync(string key, Announcement announcement, Func<bool> take, CancellationToken stopping)
-    {
-        var undo = new FillUndo(key, take);
         var outcome = WriteOutcome.NotSent;
         try
         {
@@ -154,7 +110,7 @@ internal sealed partial class RoutedCache<T>
             if (!admitted.Stopped)
             {
                 var route = admitted with { Path = RoutePath.Library, NoFallback = true };
-                outcome = await MutateLockedAsync(key, route, undo, static (client, undo, token) => undo.RemoveAsync(client, token), guard: null, announcement, fill: null, stopping).ConfigureAwait(false);
+                outcome = await MutateLockedAsync(due.Key, route, undo, static (client, undo, token) => undo.RemoveAsync(client, token), guard: null, announcement, fill: null, stopping).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is CacheUnavailableException or OperationCanceledException)
@@ -165,7 +121,7 @@ internal sealed partial class RoutedCache<T>
 
         if (announcement.Route is { } settled)
         {
-            await AnnounceUndoneAsync(key, settled).ConfigureAwait(false);
+            await AnnounceUndoneAsync(due.Key, settled).ConfigureAwait(false);
         }
 
         if (outcome == WriteOutcome.NotSent)
@@ -179,6 +135,17 @@ internal sealed partial class RoutedCache<T>
             WriteOutcome.NotSent => RecentFills.Refused,
             WriteOutcome.Unknown => RecentFills.Unknown,
             _ => RecentFills.Superseded,
+        };
+    }
+
+    /// <summary>A write or removal of the key was noted for after an outage. Once it has landed, it has replaced what was stored before the note, and the peers are told.</summary>
+    private Func<ValueTask> NotedChange(string key, EventCause cause)
+    {
+        var mark = _stored?.Mark(key) ?? 0;
+        return () =>
+        {
+            _stored?.Drop(key, mark);
+            return AnnounceChangeAsync(key, LibraryRoute, cause);
         };
     }
 
@@ -412,14 +379,14 @@ internal sealed partial class RoutedCache<T>
     }
 
     /// <summary>The command of one undo: it asks first whether this node changed the key since, and a second client is asked in the same lock.</summary>
-    private sealed class FillUndo(string key, Func<bool> take)
+    private sealed class FillUndo(RecentFills stored, RecentFills.Due due)
     {
         private bool _taken;
 
         public ValueTask<WriteResult> RemoveAsync(IPathClient<T> client, CancellationToken token)
         {
-            _taken = _taken || take();
-            return _taken ? client.RemoveAsync(key, token) : ValueTask.FromResult<WriteResult>(Unchanged);
+            _taken = _taken || stored.Take(due);
+            return _taken ? client.RemoveAsync(due.Key, token) : ValueTask.FromResult<WriteResult>(Unchanged);
         }
     }
 }

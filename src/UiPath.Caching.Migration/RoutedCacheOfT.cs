@@ -63,7 +63,7 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         _inPlaceSource = registration.Source as IInPlaceSourceCache<T>;
         _eventName = RouterTopics.EventName(registration.Name, version);
         _topic = RouterTopics.Of(_eventName);
-        _pending = new PendingMutations(core, registration.Name, AnnounceSettledAsync, DetachKey);
+        _pending = new PendingMutations(core, registration.Name, (key, cause) => AnnounceChangeAsync(key, ClearRoute, cause), DetachKey);
         _retrier = new InvalidationRetrier(core, RetryBudget, PublishRemovalOnceAsync, PublishClearOnceAsync, CountPublishFailure);
         _versions = version is null ? null : new VersionUnion(version, registration.PreviousVersion);
         _versionStamp = core.KeyMoveVersions?.StampOf(registration.Name);
@@ -1507,9 +1507,6 @@ internal sealed partial class RoutedCache<T> : IRouterParticipant, IInstanceRece
         public Route? Route { get; set; }
 
         public KeyEffect Effect { get; set; }
-
-        /// <summary>It took back a fill that may still land.</summary>
-        public bool TakesAgain { get; set; }
 
         public bool StoresValue => Effect.Deadline is not null;
 

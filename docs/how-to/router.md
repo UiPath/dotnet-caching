@@ -88,11 +88,10 @@ The router stores a factory value only if it has heard of no change to the key s
 
 - A write of the whole value or a removal by the node itself, once a client has committed it, ends this for the key. A refresh, a create that found the key, a conditional write that changed nothing, and a write that failed or whose outcome is not known do not.
 - An event that is sent again after a failed publish, or at the end of a pending outcome, still tells whether it was a write, a refresh or a removal. When a key has two different reasons, or a clear stands for too many keys, it is told as a removal.
-- When the outcome of the store is not known, it can land after that removal. If the key is still pending then, the node removes it once more when the pending window ends, unless it has replaced the value since.
 - The event of such a removal alone makes no other node remove the key. A node that has also heard a peer's write since its own load began does, because that write may be gone.
 - A library batch that stores without checking the key gives way to a peer's write as well, and to a write or removal of its own node while it loads.
 - The result can be one more miss, never an older value. `uipath.caching.router.fill_undone` counts each one. When the library client does not take the command, a throttled warning says that the value stays.
-- **Not covered:** a lost event, one that arrives after more than 10 seconds, a value stored on the source path or with `TryFillAsync` (which does not end what is remembered of an earlier value either), a removal that an older client announces over the bridge, and routed hash caches. A cache without broadcast or without an origin remembers nothing.
+- **Not covered:** a lost event, one that arrives after more than 10 seconds, a value stored on the source path or with `TryFillAsync` (which does not end what is remembered of an earlier value either), a store whose outcome is not known and that Redis takes only after the node has removed the key again, a removal that an older client announces over the bridge, and routed hash caches. A cache without broadcast or without an origin remembers nothing.
 
 ### Writes
 

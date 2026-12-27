@@ -611,30 +611,6 @@ public sealed class FillAfterPeerRemoveTests : RouterTestBase
         PeerChanges.Of(Bus.Events.Skip(before).Should().ContainSingle().Subject).Should().Be(undo ? PeerChangeKinds.Undo : PeerChangeKinds.Removal);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_store_that_lands_after_its_undo_is_taken_back_again_unless_the_node_has_written_since(bool writes)
-    {
-        var (node, peer) = LatePair();
-        node.LibraryBackend.WriteOutcome = WriteOutcome.Unknown;
-        await StoreLateAsync(node, peer, "k");
-        node.LibraryBackend.WriteOutcome = WriteOutcome.Committed;
-        Hear(node);
-        await SpinAsync(() => node.LibraryBackend.Removes == 1 && node.Cache.StoredFills!.Undoing == 0);
-        node.Cache.PendingKeyCount.Should().Be(1);
-        Put("k", Old);
-        if (writes)
-        {
-            await node.Cache.SetAsync("k", New, default, Ct);
-        }
-
-        await RunBackgroundAsync(node, TimeSpan.FromSeconds(30));
-
-        Stored("k").Should().Be(writes ? New : null);
-        node.LibraryBackend.Removes.Should().Be(writes ? 1 : 2);
-    }
-
     [Fact]
     public async Task A_refused_undo_is_counted_and_logged()
     {
